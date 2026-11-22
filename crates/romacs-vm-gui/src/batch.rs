@@ -272,12 +272,14 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool) {
 /// `--compile-lisp FILE`: a compile process. The batch session's VM, with
 /// the session's `load-path` (`compiled_lisp::LOAD_PATH`), compiles FILE
 /// and publishes its artifact, whose path the last line of standard
-/// output names.
+/// output names. A FILE that failed to compile, now or when the held
+/// artifact was made, exits with `COMPILE_FAILED_EXIT`, its record
+/// written: it loads as source.
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
     let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
     configure_compiled_lisp(store.as_deref(), false);
-    super::spawn_evaluator(move || -> Result<(), String> {
+    let failed = super::spawn_evaluator(move || -> Result<bool, String> {
         let mut vm = boot(store, true)?;
         // A tree's compile (none given) keeps the chain's own.
         if let Ok(path) = std::env::var(romacs_vm::compiled_lisp::LOAD_PATH)
@@ -287,14 +289,19 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
             vm.set_load_path(&dirs)?;
         }
         let load_path = vm.compile_load_path()?;
-        let (artifact, held) = vm.compile_lisp_file(&file)?;
+        let (artifact, held, failed) = vm.compile_lisp_file(&file)?;
         vm.shutdown_background_processes()?;
         // For a person reading the compile log; the process that started this
         // one reads its record alone. The tree's compile checks what it finds
         // on the same `load-path'.
         println!("romacs-compile: {} {}", if held { "held" } else { "compiled" }, artifact.display());
-        romacs_vm::compiled_lisp::write_record(&artifact, held, load_path)
-    })?.join().map_err(|_| "compile process panicked".to_owned())?
+        romacs_vm::compiled_lisp::write_record(&artifact, held, load_path)?;
+        Ok(failed.is_some())
+    })?.join().map_err(|_| "compile process panicked".to_owned())??;
+    if failed {
+        std::process::exit(romacs_vm::compiled_lisp::COMPILE_FAILED_EXIT);
+    }
+    Ok(())
 }
 
 /// `--compile-lisp-tree [--jobs N]`: compile the installation's Lisp
@@ -319,7 +326,7 @@ pub fn compile_lisp_tree(jobs: usize) -> Result<(), String> {
     }
     if !empty("errors") {
         eprintln!("romacs-compile: some files of the tree failed to compile and load as source (see the summary)");
-        std::process::exit(2);
+        std::process::exit(romacs_vm::compiled_lisp::COMPILE_FAILED_EXIT);
     }
     Ok(())
 }

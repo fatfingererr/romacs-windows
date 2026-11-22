@@ -211,6 +211,13 @@ const NO_PRUNE: &str = "ROMACS_COMPILE_NO_PRUNE";
 /// and its standard error appended to the compile log (`run_compile`).
 const RECORD: &str = "ROMACS_COMPILE_RECORD";
 
+/// The exit status of a compile process whose file failed to compile: its
+/// artifact says why (the file loads as source) and its record is written,
+/// as for a file that compiled. `--compile-lisp-tree` exits with it when
+/// such files are its only faults. A caller can tell a broken file from a
+/// good one by it (romacs#406), a held artifact's as a fresh one's.
+pub const COMPILE_FAILED_EXIT: i32 = 2;
+
 /// A compile process's record (`write_record`): the artifact it published,
 /// whether one holding already was there (so it compiled nothing), and the
 /// `load-path' it searched.
@@ -314,7 +321,9 @@ fn compile_command(configured: &Configured, path: &Path, load_path: &[String])
 
 /// Run the compile process PROGRAM ARGS in ENVIRONMENT, its standard error
 /// appended to the store's compile log, within the compile deadline: its
-/// record (`RECORD`) when it succeeded. Its standard output, what the
+/// record (`RECORD`) when it succeeded, or exited with
+/// `COMPILE_FAILED_EXIT` (its artifact records why the file failed to
+/// compile; it loads as source). Its standard output, what the
 /// file's compile-time code prints, is dropped, as it always was: nothing
 /// reads it, and no log write can fail the compile.
 fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, mut environment: Vec<(OsString, OsString)>) -> Option<Record> {
@@ -347,7 +356,7 @@ fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, 
         }
     };
     let text = host::read_file(&record.0);
-    status.is_some_and(|s| s.success()).then_some(())?;
+    status.is_some_and(|s| s.success() || s.code() == Some(COMPILE_FAILED_EXIT)).then_some(())?;
     Record::read(&text.ok()?, store)
 }
 
@@ -590,25 +599,47 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
 
     /// The compile process: compile SOURCE, publish its artifact in the
     /// configured store and say where on standard output, with whether an
-    /// artifact whose inputs hold was there already (then nothing compiles).
-    /// The walk's refusals and errors make a source-only artifact, so the
-    /// next load reads source without compiling again until an input
-    /// changes.
-    pub fn compile_lisp_file(&mut self, source: &Path) -> Result<(PathBuf, bool)> {
+    /// artifact whose inputs hold was there already (then nothing compiles),
+    /// and why its compile failed, if it did. Why it loads as source is said
+    /// on standard error, a held artifact's as a fresh one's. The walk's
+    /// refusals and errors make a source-only artifact, so the next load
+    /// reads source without compiling again until an input changes.
+    pub fn compile_lisp_file(&mut self, source: &Path) -> Result<(PathBuf, bool, Option<String>)> {
         let configured = configured().ok_or("compiled Lisp is not configured in this process")?;
-        let config = &configured.config;
         let identity = configured.identity().ok_or("no compile world")?;
         let source = host::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let load_path = self.load_path_roots()?;
-        if let Ok(Some((held, _))) = self.stored(configured, &source, &load_path) {
-            return Ok((held, true));
-        }
-        let digest = store::source_digest(&config.store, &source).map_err(|e| e.to_string())?;
+        let (path, held, status) = match self.stored(configured, &source, &load_path) {
+            Ok(Some((held, artifact))) => (held, true, artifact.status),
+            _ => {
+                let (path, status) = self.compile_fresh(configured, identity, &source)?;
+                (path, false, status)
+            }
+        };
+        let failed = match status {
+            store::Status::Compiled => None,
+            store::Status::Source(reason) => {
+                eprintln!("romacs-compile: {}: {reason}", source.display());
+                None
+            }
+            store::Status::Error(reason) => {
+                eprintln!("romacs-compile: {}: {reason}", source.display());
+                Some(reason)
+            }
+        };
+        Ok((path, held, failed))
+    }
+
+    /// Compile SOURCE, keyed by IDENTITY, and publish its artifact: its
+    /// path and status.
+    fn compile_fresh(&mut self, configured: &Configured, identity: &str, source: &Path) -> Result<(PathBuf, store::Status)> {
+        let config = &configured.config;
+        let digest = store::source_digest(&config.store, source).map_err(|e| e.to_string())?;
         let root = config.root.as_deref();
-        let key = store::key(identity, root, &source, &digest);
+        let key = store::key(identity, root, source, &digest);
         host::enter_record();
         let mut names = unit::Names::default();
-        let walked = self.compile_walk(&source, &mut names);
+        let walked = self.compile_walk(source, &mut names);
         let records = host::leave_record();
         let inputs: Vec<Json> = records.into_iter()
             .filter(|r| {
@@ -621,14 +652,8 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let mut inputs = inputs;
         let (status, units) = match walked {
             Ok(Ok(units)) => (store::Status::Compiled, units),
-            Ok(Err(reason)) => {
-                eprintln!("romacs-compile: {}: {reason}", source.display());
-                (store::Status::Source(reason), vec![])
-            }
-            Err(reason) => {
-                eprintln!("romacs-compile: {}: {reason}", source.display());
-                (store::Status::Error(reason.to_string()), vec![])
-            }
+            Ok(Err(reason)) => (store::Status::Source(reason), vec![]),
+            Err(reason) => (store::Status::Error(reason.to_string()), vec![]),
         };
         // A unit that kept a path of the tree (`macroexp-file-name' under
         // `eval-when-compile', say), as a string or as a symbol's name in the
@@ -638,7 +663,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         if let Some(record) = store::root_record(root, captured) {
             inputs.push(record);
         }
-        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, &source), &inputs, &names.names, &units);
+        let (bytes, inputs_digest) = store::encode(&status, &store::rooted_path(root, source), &inputs, &names.names, &units);
         let path = store::publish(&config.store, &key, &inputs_digest, &bytes).map_err(|e| e.to_string())?;
         if !configured.no_prune
             && let Ok(removed) = store::prune(&config.store, store::BUDGET, &Default::default())
@@ -646,7 +671,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         {
             crate::host::event_line("romacs-compile", &json!({"pruned": removed.len()}));
         }
-        Ok((path, false))
+        Ok((path, status))
     }
 
     /// Walk SOURCE and compile what it emits: the units, or why the walk
