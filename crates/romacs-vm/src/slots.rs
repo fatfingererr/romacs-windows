@@ -20,6 +20,9 @@ pub(crate) struct Slots {
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
+    /// This heap's flag byte (`table::L1`): any bit set sends a write to the
+    /// slow path, out of line.
+    flags: u8,
 }
 
 impl std::ops::Deref for Slots {
@@ -39,6 +42,9 @@ impl std::ops::Index<usize> for Slots {
 impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
+        if self.flags != 0 {
+            self.flagged_write(i);
+        }
         let slot = &mut self.list[i];
         // In bounds: the cards cover every slot (`push`).
         self.cards[i / CARD] = 1;
@@ -54,6 +60,16 @@ impl<'a> IntoIterator for &'a Slots {
 }
 
 impl Slots {
+    /// The slow path of a write to slot I of a flagged heap, before the write.
+    #[cold]
+    #[inline(never)]
+    fn flagged_write(&mut self, i: usize) {
+        let _ = i;
+    }
+    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
+    pub(crate) fn set_flags(&mut self, flags: u8) {
+        self.flags = flags;
+    }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
         let i = self.list.len();

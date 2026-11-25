@@ -41,6 +41,9 @@ pub(crate) struct Functions {
     /// More changed than `CHANGED_LIMIT`: the record is void until the next
     /// collection.
     lost: bool,
+    /// This heap's flag byte (`table::L1`): any bit set sends a store to a
+    /// live id to the slow path, out of line.
+    flags: u8,
 }
 
 impl std::ops::Deref for Functions {
@@ -60,6 +63,17 @@ impl<'a> IntoIterator for &'a Functions {
 }
 
 impl Functions {
+    /// The slow path of a store to function ID of a flagged heap, before the
+    /// store.
+    #[cold]
+    #[inline(never)]
+    fn flagged_store(&mut self, id: usize) {
+        let _ = id;
+    }
+    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
+    pub(crate) fn set_flags(&mut self, flags: u8) {
+        self.flags = flags;
+    }
     fn record(&mut self, id: usize) {
         if let Some(kept @ &mut UNTOUCHED) = self.image.get_mut(id) {
             *kept = TOUCHED;
@@ -87,11 +101,17 @@ impl Functions {
     }
     /// FUNCTION in place of function ID.
     pub(crate) fn set(&mut self, id: usize, function: Arc<Function>) {
+        if self.flags != 0 {
+            self.flagged_store(id);
+        }
         self.record(id);
         self.list[id] = function;
     }
     /// Function ID, to change in place.
     pub(crate) fn change(&mut self, id: usize) -> &mut Arc<Function> {
+        if self.flags != 0 {
+            self.flagged_store(id);
+        }
         self.record(id);
         &mut self.list[id]
     }

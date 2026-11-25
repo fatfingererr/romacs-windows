@@ -1,0 +1,13 @@
+//! The write log's barrier switch from Lisp (`crate::stamps`).
+use super::Leaf;
+
+impl Leaf<'_> {
+    /// `Vm::l1`.
+    pub(crate) fn l1(&self) -> bool {
+        self.vm.l1()
+    }
+    /// `Vm::set_l1`.
+    pub(crate) fn set_l1(&mut self, on: bool) {
+        self.vm.set_l1(on);
+    }
+}

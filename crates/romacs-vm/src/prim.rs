@@ -2086,6 +2086,7 @@ mod leaf {
     mod flight;
     mod host_calls;
     mod display_stats;
+    mod l1_barrier;
     mod fontify_stops;
     mod markdown;
     mod compiled_lisp;

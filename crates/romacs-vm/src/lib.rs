@@ -142,6 +142,7 @@ mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
+mod stamps;
 mod gc_mark;
 mod table;
 mod handle;

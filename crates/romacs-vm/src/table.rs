@@ -50,6 +50,12 @@ const DIRTY: u8 = 0x08;
 /// The entry survived a collection.
 const OLD: u8 = 0x10;
 const LOW_BITS: u64 = 0x0101_0101_0101_0101;
+/// A heap's flag byte, which the barrier's holder test reads at every store
+/// and handout: any bit set sends the store to the slow path, out of line.
+/// On beta a heap is a table (and `Slots`, and `Functions`). `L1`: the write
+/// log is on (P2-BUILD-PLAN §7); with it clear the byte is 0 and a store
+/// touches no stamp.
+pub(crate) const L1: u8 = 0x01;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
@@ -330,6 +336,8 @@ pub(crate) struct Table<T> {
     cards: Vec<u8>,
     /// The restored image's entries (`ImageSet`).
     image: ImageSet,
+    /// This heap's flag byte (`L1`).
+    flags: u8,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
@@ -340,7 +348,7 @@ pub(crate) struct Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), image_reached: false, cards: Vec::new(),
+            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, image_reached: false, cards: Vec::new(),
             #[cfg(test)]
             reused: 0,
         }
@@ -464,8 +472,27 @@ impl<T> Table<T> {
     /// for one test of I.
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
+        if self.flags != 0 {
+            self.flagged_store(i);
+        }
         let (entry, color, barrier, _) = self.store_parts(i);
         (entry, color, barrier)
+    }
+    /// The slow path of a store or handout into entry I of a flagged heap,
+    /// before the write.
+    #[cold]
+    #[inline(never)]
+    fn flagged_store(&mut self, i: usize) {
+        let _ = i;
+    }
+    /// This heap's flag byte (`L1`).
+    #[inline(always)]
+    pub(crate) fn flags(&self) -> u8 {
+        self.flags
+    }
+    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
+    pub(crate) fn set_flags(&mut self, flags: u8) {
+        self.flags = flags;
     }
     /// As `store_at`, with the image's set beside: what a hash table's
     /// stores need.
