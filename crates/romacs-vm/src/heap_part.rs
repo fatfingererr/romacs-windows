@@ -3,11 +3,11 @@
 //!
 //! A store site holds no `Vm`, so a first store's before-image stays beside
 //! the heap's stamps, one per storage location and segment: `Cons`, `Cell`,
-//! `Whole` (a fixed-size small object), `Closure`, `Sym` (a symbol slot),
-//! `Fn` (a function) or `Holder`. A holder-only kind (a vector over `SMALL`
-//! slots, a record of any size, a hash or char table, a buffer, any other
-//! object) gives `Holder` alone: its contents are the ordered receiver's,
-//! written by funnels that hold the `Vm` (`Vm::l1_slot_write` and its kin in
+//! `Whole` (a fixed-size small object; a string, bool vector or byte array of
+//! any size), `Closure`, `Sym` (a symbol slot), `Fn` (a function) or `Holder`.
+//! A holder-only kind (a vector over `SMALL` slots, a record of any size, a
+//! hash or char table, a buffer, a process, any other object) gives `Holder`
+//! alone: its contents are the ordered receiver's, written by funnels that hold the `Vm` (`Vm::l1_slot_write` and its kin in
 //! `stamps.rs`), so no storage location is logged twice. Every part is a
 //! collector root, its targets and old values remapped by a compaction, and
 //! every boundary empties it.
@@ -15,7 +15,7 @@ use crate::data::Object;
 use crate::{Closure, Function, Value};
 use std::sync::Arc;
 
-/// The most slots a vector, or bytes a string, imaged whole may have.
+/// The most slots a vector imaged whole may have.
 pub(crate) const SMALL: usize = 64;
 
 /// A first store's before-image.
@@ -151,13 +151,16 @@ impl HeapEntry for Object {
     fn index(target: Value) -> usize {
         target.payload() as usize - 1
     }
-    /// A fixed-size small object whole; anything else `Holder`. A buffer's
-    /// scalars are L1b's to define (its `Scalars`); until then it is a
-    /// holder like the rest.
+    /// A fixed-size small object whole, and a string, bool vector or byte
+    /// array whole at any size (none has a seam of its own for a slot, so one
+    /// image is its one authority, its size changing or not: S24); anything
+    /// else `Holder`. A buffer's scalars are L1b's to define (its `Scalars`);
+    /// until then it is a holder like the rest, as a process is (L1b logs its
+    /// fields from their setters).
     fn image(&self) -> Image {
         let whole = match self {
             Object::Vector(values) => values.len() <= SMALL,
-            Object::String(s) | Object::RawString(s) => s.bytes().len() <= SMALL,
+            Object::String(_) | Object::RawString(_) | Object::BoolVector(_) | Object::Bytes(_) => true,
             Object::Float(_) | Object::Bignum(_) | Object::Marker(_) | Object::Overlay(_) | Object::Window(_)
             | Object::Frame(_) | Object::WindowConfiguration(_) => true,
             _ => false,
