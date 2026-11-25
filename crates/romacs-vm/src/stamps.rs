@@ -115,6 +115,13 @@ impl Stamps {
     pub(crate) fn part(&self) -> &[(usize, Image)] {
         &self.part
     }
+    /// The part's function images: each id and the function it held.
+    pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &crate::Function)> {
+        self.part.iter().filter_map(|(i, image)| match image {
+            Image::Fn(function) => Some((*i, &**function)),
+            _ => None,
+        })
+    }
     /// Every entry of the part and its image, to mark or rewrite.
     pub(crate) fn part_mut(&mut self) -> &mut [(usize, Image)] {
         &mut self.part

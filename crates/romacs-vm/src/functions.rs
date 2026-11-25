@@ -139,6 +139,11 @@ impl Functions {
         self.record(id);
         &mut self.list[id]
     }
+    /// L1's function images (`heap_part.rs`): each id first stored in the
+    /// segment and the function it held.
+    pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &Function)> {
+        self.stamps.images()
+    }
     /// L1's stamps and part (`stamps.rs`), for tests.
     #[cfg(test)]
     pub(crate) fn stamps(&self) -> &Stamps {

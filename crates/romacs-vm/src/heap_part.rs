@@ -176,6 +176,18 @@ pub(crate) fn detached(function: &Function) -> Function {
     copy
 }
 
+impl crate::Vm {
+    /// L1's function images, rooted as a table function is: each image's id,
+    /// and what its own body holds and names (`gc_mark::function_edges`),
+    /// onto a mark's VALUES and CODE.
+    pub(crate) fn part_function_roots(&self, in_obarray: &[bool], values: &mut Vec<Value>, code: &mut Vec<usize>) {
+        for (id, function) in self.functions.images() {
+            code.push(id);
+            crate::gc_mark::function_edges(function, in_obarray, &self.generated_symbols, values, code);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "heap_part_tests.rs"]
 mod tests;

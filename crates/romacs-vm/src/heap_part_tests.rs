@@ -211,3 +211,33 @@ fn a_puthash_records_its_holder_once() {
     vm.eval_source_raw("(puthash 'hp-k 4 hp-h)").expect("runs");
     assert_eq!(holders(&vm), 1, "and once again in the next segment");
 }
+
+#[test]
+fn a_function_image_roots_the_code_it_names() {
+    // A request function its closure site names, held by an Fn image alone:
+    // the image roots it as the table function did, so it is not retired.
+    let mut vm = Vm::new();
+    vm.set_gc_stress(0);
+    vm.eval_source_raw("(defun hp-outer () (lambda (x) (+ x 1)))").expect("runs");
+    let slot = vm.slot("hp-outer");
+    let closure = vm.slots[slot].function.index_if(4).expect("a closure");
+    let outer = vm.closures[closure].function;
+    let child = vm.functions[outer].code.iter()
+        .find_map(|op| if let crate::Op::Closure(_, child, _) = op { Some(*child) } else { None })
+        .expect("a closure site");
+    assert!(vm.request_code.live[child] && !vm.request_code.permanent[child], "the child is request code");
+    vm.set_l1(true);
+    let mut without = detached(&vm.functions[outer]);
+    without.code.retain(|op| !matches!(op, crate::Op::Closure(..)));
+    vm.functions.set(outer, Arc::new(without));
+    assert_eq!(vm.functions.images().count(), 1, "the old function is in the part");
+    vm.gc_stress.verify = true;
+    vm.collect(&mut []);
+    assert!(vm.request_code.live[child], "the code the image names lives");
+    vm.allocation.compact = true;
+    vm.collect(&mut []);
+    assert!(vm.request_code.live[child], "through a compaction too");
+    vm.segment_boundary();
+    vm.collect(&mut []);
+    assert!(!vm.request_code.live[child], "and is retired once the boundary drops the image");
+}

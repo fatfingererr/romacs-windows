@@ -887,67 +887,76 @@ impl Marking {
         }
     }
     /// What function ID holds: its literals, the symbols and functions it
-    /// names, and its lowered code in every program. The work it took.
+    /// names (`function_edges`), and its lowered code in every program. The
+    /// work it took.
     fn trace_code(&self, view: &MarkView<'_>, id: usize, w: &mut Worker) -> usize {
-        let in_obarray = view.in_obarray;
-        let keep = |v: &Value| traced(*v, in_obarray);
         let function = &view.functions[id];
-        // R215: a lazily held body is reachable exactly when its function is,
-        // which may be through a closure alone.
-        if let Some(lazy) = &function.lazy {
-            w.stack.push(lazy.body);
-        }
-        let capture_names = function.environment.iter()
-            .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
-        for name in capture_names.chain(function.lazy.iter().flat_map(|lazy| &lazy.names)) {
-            if let Name::Generated(id) = name && let Some(&slot) = view.generated_symbols.get(id) {
-                w.stack.push(Value::reference(slot + 1, 7));
-            }
-        }
-        // A pending compiled-Lisp body: what its code will name.
-        if let Some(body) = &function.pending {
-            w.stack.extend(body.values.iter().copied());
-            w.code.extend(body.children.iter().copied());
-        }
-        // The lambda list, which slot 0 answers, outlives the lazy body.
-        let mut nested = Vec::new();
-        for form in function.lazy.iter().flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
-            let mut next = Some(form);
-            while let Some(form) = next.take().or_else(|| nested.pop()) {
-                match form {
-                    Form::Generated(id) => if let Some(&slot) = view.generated_symbols.get(id) { w.stack.push(Value::reference(slot + 1, 7)); },
-                    Form::List(items) | Form::Vector(items) => nested.extend(items),
-                    Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
-                    _ => {}
-                }
-            }
-        }
-        for op in &function.code {
-            let mut op = *op;
-            op.visit_values(&mut |v| if keep(v) { w.stack.push(*v) });
-            // Only a symbol interned in an obarray of its own can die.
-            let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
-            // A direct call's cache is not followed: its target is read only
-            // under its slot's version, and then the slot's cell holds it. A
-            // site's lowered entry still names the function it last entered
-            // (`Program::trace_function'), so that function's code, though
-            // not what a closure of it captured, lives until the site runs
-            // again.
-            match op {
-                Op::Global(_, slot) | Op::SetGlobal(slot, _) | Op::Bind(slot, _)
-                | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
-                | Op::Define(slot, _) | Op::DefineMacro(slot, _)
-                | Op::Sealed(_, slot, _, _)
-                | Op::Direct(_, slot, _, _, _) => w.stack.extend(symbol(slot)),
-                Op::Closure(_, child, _) => w.code.push(child),
-                _ => {}
-            }
-        }
+        function_edges(function, view.in_obarray, view.generated_symbols, &mut w.stack, &mut w.code);
         for program in std::iter::once(view.execution).chain(view.spare_programs) {
             program.trace_function(id, &mut w.stack, &mut w.code);
         }
         // A lazily held body has no ops yet, but a queue of them is still work.
         function.code.len() + 1
+    }
+}
+
+/// What FUNCTION's own body holds, to mark: its literals and lazy body, the
+/// symbols it names that can die (generated ones, and those of an obarray of
+/// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
+/// and pending body name onto CODE. A table function's (`trace_code`, which
+/// adds its lowered code) and a heap part's (`Vm::part_function_roots`).
+pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], generated_symbols: &HashMap<GeneratedName, usize>, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
+    let keep = |v: &Value| traced(*v, in_obarray);
+    // R215: a lazily held body is reachable exactly when its function is,
+    // which may be through a closure alone.
+    if let Some(lazy) = &function.lazy {
+        stack.push(lazy.body);
+    }
+    let capture_names = function.environment.iter()
+        .flat_map(|layout| &layout.slots).filter_map(|slot| slot.name.as_ref());
+    for name in capture_names.chain(function.lazy.iter().flat_map(|lazy| &lazy.names)) {
+        if let Name::Generated(id) = name && let Some(&slot) = generated_symbols.get(id) {
+            stack.push(Value::reference(slot + 1, 7));
+        }
+    }
+    // A pending compiled-Lisp body: what its code will name.
+    if let Some(body) = &function.pending {
+        stack.extend(body.values.iter().copied());
+        code.extend(body.children.iter().copied());
+    }
+    // The lambda list, which slot 0 answers, outlives the lazy body.
+    let mut nested = Vec::new();
+    for form in function.lazy.iter().flat_map(|lazy| &lazy.args).chain(function.params.iter().flatten()) {
+        let mut next = Some(form);
+        while let Some(form) = next.take().or_else(|| nested.pop()) {
+            match form {
+                Form::Generated(id) => if let Some(&slot) = generated_symbols.get(id) { stack.push(Value::reference(slot + 1, 7)); },
+                Form::List(items) | Form::Vector(items) => nested.extend(items),
+                Form::Dotted(items, tail) => { nested.extend(items); nested.push(tail); }
+                _ => {}
+            }
+        }
+    }
+    for op in &function.code {
+        let mut op = *op;
+        op.visit_values(&mut |v| if keep(v) { stack.push(*v) });
+        // Only a symbol interned in an obarray of its own can die.
+        let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
+        // A direct call's cache is not followed: its target is read only
+        // under its slot's version, and then the slot's cell holds it. A
+        // site's lowered entry still names the function it last entered
+        // (`Program::trace_function'), so that function's code, though
+        // not what a closure of it captured, lives until the site runs
+        // again.
+        match op {
+            Op::Global(_, slot) | Op::SetGlobal(slot, _) | Op::Bind(slot, _)
+            | Op::BindLate(slot, _) | Op::ReadLate(_, _, slot) | Op::WriteLate(_, _, slot)
+            | Op::Define(slot, _) | Op::DefineMacro(slot, _)
+            | Op::Sealed(_, slot, _, _)
+            | Op::Direct(_, slot, _, _, _) => stack.extend(symbol(slot)),
+            Op::Closure(_, child, _) => code.push(child),
+            _ => {}
+        }
     }
 }
 

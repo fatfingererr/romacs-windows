@@ -1996,6 +1996,9 @@ impl Vm {
                 pending
             }
         };
+        // L1's function images, as a table function, in every collection
+        // (`heap_part.rs`).
+        self.part_function_roots(in_obarray, &mut pending, &mut code_pending);
         // A minor reads what was put since the last collection (`minor`).
         if minor_changed.is_none() {
             for (id, entry) in &self.conditions.entries {
