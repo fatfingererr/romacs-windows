@@ -49,7 +49,7 @@ impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
         if self.flags != 0 {
-            self.flagged_write(i);
+            return self.index_mut_flagged(i);
         }
         let slot = &mut self.list[i];
         // In bounds: the cards cover every slot (`push`).
@@ -78,6 +78,16 @@ impl Slots {
             };
             self.stamps.take(i, Image::Sym(Box::new(image)));
         }
+    }
+    /// `index_mut` in a flagged heap, out of line: the hook, then the slot,
+    /// returned, so the inlined write has nothing to take back from a call.
+    #[cold]
+    #[inline(never)]
+    fn index_mut_flagged(&mut self, i: usize) -> &mut Slot {
+        self.flagged_write(i);
+        let slot = &mut self.list[i];
+        self.cards[i / CARD] = 1;
+        slot
     }
     /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
     /// the barrier's hooks: its card alone.

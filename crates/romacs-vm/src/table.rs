@@ -544,8 +544,17 @@ impl<T: HeapEntry> Table<T> {
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
         if self.flags != 0 {
-            self.flagged_store(i);
+            return self.store_at_flagged(i);
         }
+        let (entry, color, barrier, _) = self.store_parts(i);
+        (entry, color, barrier)
+    }
+    /// `store_at` in a flagged heap, out of line: the hook, then the parts,
+    /// returned, so the inlined store has nothing to take back from a call.
+    #[cold]
+    #[inline(never)]
+    fn store_at_flagged(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
+        self.flagged_store(i);
         let (entry, color, barrier, _) = self.store_parts(i);
         (entry, color, barrier)
     }
@@ -630,6 +639,15 @@ impl<T> Table<T> {
     /// Its index.
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> usize {
+        if self.flags != 0 {
+            return self.alloc_flagged(value);
+        }
+        self.alloc_stamped(value, false)
+    }
+    /// `alloc` in a flagged heap, out of line, so the inlined allocation is
+    /// beta's behind one test.
+    #[inline(never)]
+    fn alloc_flagged(&mut self, value: T) -> usize {
         let stamp = self.flags & L1 != 0;
         self.alloc_stamped(value, stamp)
     }
@@ -658,6 +676,14 @@ impl<T> Table<T> {
     /// A new entry at the end, whatever is free below it. Its index.
     #[inline]
     pub(crate) fn push(&mut self, value: T) -> usize {
+        if self.flags != 0 {
+            return self.push_flagged(value);
+        }
+        self.push_stamped(value, false)
+    }
+    /// `push` in a flagged heap, out of line (`alloc_flagged`).
+    #[inline(never)]
+    fn push_flagged(&mut self, value: T) -> usize {
         let stamp = self.flags & L1 != 0;
         self.push_stamped(value, stamp)
     }
