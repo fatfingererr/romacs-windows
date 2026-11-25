@@ -13,7 +13,7 @@ use crate::Slot;
 use crate::heap_part::{Image, SlotImage};
 use crate::stamps::Stamps;
 use crate::Value;
-use crate::table::L1;
+use crate::table::{L1, RECORDS};
 
 /// Slots to a card.
 const CARD: usize = 64;
@@ -70,7 +70,7 @@ impl Slots {
     #[cold]
     #[inline(never)]
     fn flagged_write(&mut self, i: usize) {
-        if self.flags & L1 != 0 && self.stamps.first(i) {
+        if self.flags & RECORDS == L1 && self.stamps.first(i) {
             let slot = &self.list[i];
             let image = SlotImage {
                 value: slot.value, function: slot.function, plist: slot.plist, localness: slot.localness,

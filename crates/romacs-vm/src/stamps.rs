@@ -22,7 +22,7 @@
 //! (`Vm::set_replaying`) every heap's `L1` bit is clear, so nothing is
 //! recorded and `S` stays.
 use crate::heap_part::Image;
-use crate::table::L1;
+use crate::table::{L1, REPLAYING};
 use crate::{Value, Vm};
 
 /// The last segment past the heaps' offset whose `B + 1` fits a stamp.
@@ -211,16 +211,17 @@ impl Vm {
             heap.visit_part(f);
         }
     }
-    /// Lisp is being replayed, or no longer: every heap's `L1` bit is
-    /// cleared while it is, so nothing is recorded, and restored after.
-    /// `S` stays, and no stamp is touched.
+    /// Lisp is being replayed, or no longer: with L1 on, every heap's
+    /// `REPLAYING` bit is set while it is, so the slow paths record nothing.
+    /// The `L1` bit stays, so stamps go on following their tables; `S`
+    /// stays, and no stamp is touched.
     #[cfg_attr(not(test), expect(dead_code, reason = "L1c's replay sets it"))]
     pub(crate) fn set_replaying(&mut self, replaying: bool) {
         self.mutator.replaying = replaying;
-        let set = self.l1 && !replaying;
+        let set = self.l1 && replaying;
         for heap in self.heaps() {
             let flag = heap.l1_parts().0;
-            *flag = if set { *flag | L1 } else { *flag & !L1 };
+            *flag = if set { *flag | REPLAYING } else { *flag & !REPLAYING };
         }
     }
     /// Whether the ordered receiver records now: L1 is on and nothing is
@@ -343,7 +344,11 @@ impl Vm {
     pub(crate) fn set_l1(&mut self, on: bool) {
         self.segment_boundary();
         self.l1 = on;
-        let flags = if on && !self.mutator.replaying { L1 } else { 0 };
+        let flags = match (on, self.mutator.replaying) {
+            (false, _) => 0,
+            (true, false) => L1,
+            (true, true) => L1 | REPLAYING,
+        };
         for heap in self.heaps() {
             let (flag, stamps, len) = heap.l1_parts();
             *flag = flags;

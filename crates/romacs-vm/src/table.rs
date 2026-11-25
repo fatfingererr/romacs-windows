@@ -58,6 +58,11 @@ const LOW_BITS: u64 = 0x0101_0101_0101_0101;
 /// log is on (P2-BUILD-PLAN §7); with it clear the byte is 0 and a store
 /// touches no stamp.
 pub(crate) const L1: u8 = 0x01;
+/// Beside `L1`: this mutator replays Lisp (`Vm::set_replaying`), so the slow
+/// paths record nothing. Stamps still follow the table (`L1` alone says so).
+pub(crate) const REPLAYING: u8 = 0x02;
+/// The bits under which a first store is recorded: `L1`, not replaying.
+pub(crate) const RECORDS: u8 = L1 | REPLAYING;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
@@ -476,7 +481,7 @@ impl Table<Object> {
             if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
             self.flagged_store(i);
         }
-        let (l1, born) = (self.flags & L1 != 0, self.born(i));
+        let (l1, born) = (self.flags & RECORDS == L1, self.born(i));
         let (entry, color, barrier, image) = self.store_parts(i);
         let Object::HashTable(table) = entry else { return None };
         let weak = table.weakness != crate::hash::Weakness::None;
@@ -549,7 +554,7 @@ impl<T: HeapEntry> Table<T> {
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, i: usize) {
-        if self.flags & L1 != 0 && self.stamps.first(i) {
+        if self.flags & RECORDS == L1 && self.stamps.first(i) {
             let image = self.entries[i].image();
             self.stamps.take(i, image);
         }

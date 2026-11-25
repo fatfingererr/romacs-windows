@@ -12,7 +12,7 @@
 use crate::Function;
 use crate::heap_part::Image;
 use crate::stamps::Stamps;
-use crate::table::L1;
+use crate::table::{L1, RECORDS};
 use std::sync::Arc;
 
 /// Ids recorded before the record is given up as lost: a minor that finds
@@ -73,7 +73,7 @@ impl Functions {
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, id: usize) -> bool {
-        self.flags & L1 != 0 && self.stamps.first(id)
+        self.flags & RECORDS == L1 && self.stamps.first(id)
     }
     fn record(&mut self, id: usize) {
         if let Some(kept @ &mut UNTOUCHED) = self.image.get_mut(id) {
