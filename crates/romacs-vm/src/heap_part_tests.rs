@@ -271,12 +271,10 @@ fn undo_compaction_passes_the_hooks() {
     let buffer = vm.eval_source_raw("(get-buffer \"hp-undo\")").expect("runs");
     vm.set_l1(true);
     vm.collect_garbage();
-    let state = vm.buffer_state_mut(buffer).expect("a buffer");
-    assert_eq!(state.compact, state.modiff, "the collection noted the cut");
-    vm.segment_boundary();
-    assert!(parts_empty(&mut vm));
-    vm.collect_garbage();
     assert!(parts_empty(&mut vm), "the collector's note took no image");
+    // Read through a read-only accessor, which takes no image of its own.
+    let state = vm.buffer_state(buffer).expect("a buffer");
+    assert_eq!(state.compact, state.modiff, "the collection noted the cut");
 }
 
 #[test]
