@@ -1982,20 +1982,8 @@ impl Vm {
             pending.extend([old, self.slots[slot].value, buffer, Value::reference(slot + 1, 7)]);
         }
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
-        let active = !self.mutator.stack.at_rest();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
-        // A minor reads the functions changed since the last collection, and
-        // no other code root.
-        let mut code_pending: Vec<_> = match &minor_changed {
-            Some(changed) => changed.clone(),
-            None => {
-                let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
-                    .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
-                    .collect();
-                self.source_code_roots(&mut pending);
-                pending
-            }
-        };
+        let mut code_pending = self.code_roots(minor_changed.as_deref());
         // L1's function images, as a table function, in every collection
         // (`heap_part.rs`).
         self.part_function_roots(in_obarray, &mut pending, &mut code_pending);
@@ -2082,6 +2070,21 @@ impl Vm {
         let code_marks = code_marks.into_iter().map(|mark| mark.into_inner()).collect();
         let payload = marking.marked_payload(&own);
         Some(Marked { marking, own, doomed, code_marks, census, payload, state })
+    }
+    /// The functions a mark starts from: a minor's, those changed since the
+    /// last collection (MINOR_CHANGED), and no other; any other mark's, the
+    /// live request code (all of it while Lisp runs, else the permanent) and
+    /// the source cache's.
+    fn code_roots(&self, minor_changed: Option<&[usize]>) -> Vec<usize> {
+        if let Some(changed) = minor_changed {
+            return changed.to_vec();
+        }
+        let active = !self.mutator.stack.at_rest();
+        let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
+            .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
+            .collect();
+        self.source_code_roots(&mut pending);
+        pending
     }
     /// The roots a mark starts from outside the heap's own entries, those it
     /// traces (`traced`): ROOTS and the external ones, suspended
