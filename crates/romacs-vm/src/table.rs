@@ -1151,9 +1151,9 @@ impl<T: HeapEntry> crate::stamps::Heap for Table<T> {
     }
     fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
         for (i, image) in self.stamps.part_mut() {
-            let mut target = T::target(*i as usize);
+            let mut target = T::target(*i);
             f(&mut target);
-            *i = u32::try_from(T::index(target)).expect("an entry index fits a stamp's");
+            *i = T::index(target);
             image.visit_values(&mut |v| f(v));
         }
     }

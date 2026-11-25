@@ -172,6 +172,7 @@ impl Mutator {
     /// A fresh context: its own `C-g' word, as a hosted VM's
     /// (`gap_probe::as_hosted`), its process's OS signals its own, an empty
     /// register file (`Registers::new`), and every other field empty.
+    // SMELL(long-function): the context's one constructor, a field a line
     pub(crate) fn new() -> Self {
         Mutator {
             replaying: false,

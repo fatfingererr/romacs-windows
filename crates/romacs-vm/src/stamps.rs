@@ -28,6 +28,9 @@ use crate::{Value, Vm};
 /// The last segment past the heaps' offset whose `B + 1` fits a stamp.
 const LAST_SEGMENT: u64 = (u32::MAX / 2) as u64;
 
+/// `B` of the segment just past the heaps' offset.
+const FIRST_BORN: u32 = 2;
+
 /// The heaps' stamps have no room for segment S: they would wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SegmentsExhausted;
@@ -67,7 +70,7 @@ pub(crate) struct Stamps {
     /// One an entry while the heap's `L1` bit is set; none while it is clear.
     of: Vec<u32>,
     /// Each entry first stored into in the segment, once, and what it held.
-    part: Vec<(u32, Image)>,
+    part: Vec<(usize, Image)>,
 }
 
 impl Stamps {
@@ -105,15 +108,15 @@ impl Stamps {
     /// Keep IMAGE, entry I's before its first store in the segment.
     #[inline]
     pub(crate) fn take(&mut self, i: usize, image: Image) {
-        self.part.push((u32::try_from(i).expect("an entry index fits a stamp's"), image));
+        self.part.push((i, image));
     }
     /// The heap's part: each entry first stored into in the segment, once.
     #[cfg(test)]
-    pub(crate) fn part(&self) -> &[(u32, Image)] {
+    pub(crate) fn part(&self) -> &[(usize, Image)] {
         &self.part
     }
     /// Every entry of the part and its image, to mark or rewrite.
-    pub(crate) fn part_mut(&mut self) -> &mut [(u32, Image)] {
+    pub(crate) fn part_mut(&mut self) -> &mut [(usize, Image)] {
         &mut self.part
     }
     /// What entry I's stamp says, while the heap has stamps.
@@ -270,7 +273,8 @@ impl Vm {
     /// just below `S`, which goes on rising: on beta's one mutator a boundary
     /// has no segment open, so that only logs more.
     pub(crate) fn segment_boundary(&mut self) {
-        self.segment = self.segment.checked_add(1).expect("2^64 segments");
+        // A u64: at a boundary a nanosecond, 584 years to wrap.
+        self.segment += 1;
         let born = match born_stamp(self.segment, self.stamp_base) {
             Ok(born) => born,
             Err(SegmentsExhausted) => {
@@ -278,7 +282,7 @@ impl Vm {
                     heap.l1_parts().1.renormalise();
                 }
                 self.stamp_base = self.segment - 1;
-                born_stamp(self.segment, self.stamp_base).expect("a segment just past the offset")
+                born_stamp(self.segment, self.stamp_base).unwrap_or(FIRST_BORN)
             }
         };
         for heap in self.heaps() {

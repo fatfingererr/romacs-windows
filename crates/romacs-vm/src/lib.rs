@@ -1762,6 +1762,7 @@ impl Vm {
             self.specials.insert(name.into());
         }
     }
+    // SMELL(long-function): the VM's one constructor, a field a line
     pub fn new() -> Self {
         // emacs_wd is taken when Emacs starts, not when first used.
         let _ = environment::startup_directory();

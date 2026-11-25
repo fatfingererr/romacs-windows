@@ -13,7 +13,7 @@ fn object(v: Value) -> usize {
     v.index_if(0).expect("an object") - 1
 }
 
-fn kinds(part: &[(u32, Image)]) -> Vec<(u32, String)> {
+fn kinds(part: &[(usize, Image)]) -> Vec<(usize, String)> {
     part.iter().map(|(i, image)| (*i, format!("{image:?}"))).collect()
 }
 
@@ -33,7 +33,7 @@ fn one_image_per_location_and_segment() {
     vm.conses.set_cdr(old, Value::TRUE);
     let part = vm.conses.stamps().part();
     assert_eq!(part.len(), 1, "the second store into the same cons takes nothing");
-    assert!(matches!(part[0], (i, Image::Cons(Value::TRUE, Value::NIL)) if i as usize == old), "the cons as it was");
+    assert!(matches!(part[0], (i, Image::Cons(Value::TRUE, Value::NIL)) if i == old), "the cons as it was");
     vm.segment_boundary();
     assert!(parts_empty(&mut vm), "every boundary empties the parts");
     vm.conses.set_car(old, Value::TRUE);
@@ -60,7 +60,7 @@ fn holder_only_kinds() {
     vm.update_element(big, 0, Value::TRUE).expect("a slot");
     vm.update_element(record, 1, Value::TRUE).expect("a slot");
     let part = kinds(vm.objects.stamps().part());
-    let want = [(small as u32, "Whole".to_string()), (big as u32, "Holder".to_string()), (record as u32, "Holder".to_string())];
+    let want = [(small, "Whole".to_string()), (big, "Holder".to_string()), (record, "Holder".to_string())];
     assert_eq!(part, want, "a small vector whole; a big one and a record hold their place alone");
 }
 
@@ -171,7 +171,7 @@ fn parts_are_roots_through_a_compaction() {
     let part = vm.conses.stamps().part();
     assert_eq!(part.len(), 1);
     let (i, Image::Cons(car, _)) = &part[0] else { panic!("a cons image") };
-    assert_eq!(*i as usize, moved, "the target moved with its entry");
+    assert_eq!(*i, moved, "the target moved with its entry");
     let car = car.index_if(3).expect("the old car, kept alive by the part");
     assert_eq!(vm.conses[car], (Value::TRUE, Value::TRUE));
 }
@@ -191,7 +191,7 @@ fn a_reused_symbol_slot_is_born() {
     assert_eq!(vm.slots.stamps().state(free), Some(crate::stamps::Stamp::Born), "the reused symbol reads born");
     assert_eq!(vm.mutator.l1_ordered.born, before + 1, "with its Born record");
     vm.slots[free].value = Value::TRUE;
-    assert!(vm.slots.stamps().part().iter().all(|(i, _)| *i as usize != free), "no image of the dead slot");
+    assert!(vm.slots.stamps().part().iter().all(|(i, _)| *i != free), "no image of the dead slot");
 }
 
 #[test]
@@ -203,10 +203,10 @@ fn a_puthash_records_its_holder_once() {
     let table = vm.eval_source_raw("hp-h").expect("runs");
     let table = object(table);
     vm.set_l1(true);
-    let holders = |vm: &Vm| kinds(vm.objects.stamps().part()).iter().filter(|(i, _)| *i as usize == table).count();
+    let holders = |vm: &Vm| kinds(vm.objects.stamps().part()).iter().filter(|(i, _)| *i == table).count();
     vm.eval_source_raw("(puthash 'hp-k 2 hp-h) (puthash 'hp-j 3 hp-h) (remhash 'hp-k hp-h)").expect("runs");
     assert_eq!(holders(&vm), 1, "one Holder for the table, however many operations");
-    assert!(matches!(vm.objects.stamps().part().iter().find(|(i, _)| *i as usize == table), Some((_, Image::Holder))));
+    assert!(matches!(vm.objects.stamps().part().iter().find(|(i, _)| *i == table), Some((_, Image::Holder))));
     vm.segment_boundary();
     vm.eval_source_raw("(puthash 'hp-k 4 hp-h)").expect("runs");
     assert_eq!(holders(&vm), 1, "and once again in the next segment");

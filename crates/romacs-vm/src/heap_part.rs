@@ -76,10 +76,9 @@ impl Image {
                 f(&mut slot.function);
                 f(&mut slot.plist);
             }
-            Image::Fn(function) => {
-                let function = Arc::get_mut(function).expect("an image's function is its part's alone");
-                crate::gc::visit_function_values(function, f);
-            }
+            // The part's alone by construction (`Functions::set`, `change`),
+            // so this copies nothing.
+            Image::Fn(function) => crate::gc::visit_function_values(Arc::make_mut(function), f),
             Image::Holder => {}
         }
     }

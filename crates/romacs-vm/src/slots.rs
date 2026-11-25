@@ -147,7 +147,7 @@ impl crate::stamps::Heap for Slots {
     /// A slot never moves: its symbol is marked, never rewritten.
     fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
         for (i, image) in self.stamps.part_mut() {
-            f(&mut Value::reference(*i as usize + 1, 7));
+            f(&mut Value::reference(*i + 1, 7));
             image.visit_values(&mut |v| f(v));
         }
     }
