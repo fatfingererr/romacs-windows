@@ -154,24 +154,24 @@ fn collector_writes_and_replay_pass_the_hooks() {
 
 #[test]
 fn parts_are_roots_through_a_compaction() {
+    // The target is held by its part alone: were parts not marked, the
+    // compaction would free it (or refuse to rewrite an unmarked root).
     let mut vm = Vm::new();
     for _ in 0..200 {
         cons(&mut vm, Value::NIL);
     }
     let young = vm.alloc_cons(Value::TRUE, Value::TRUE);
-    let target = vm.alloc_cons(young, Value::NIL);
-    vm.mutator.external_roots.push(target);
+    let tag = Value::integer(7_777).unwrap();
+    let at = vm.alloc_cons(young, tag).index_if(3).expect("a cons");
     vm.set_l1(true);
-    let at = target.index_if(3).expect("a cons");
     vm.conses.set_car(at, Value::NIL);
     vm.allocation.compact = true;
     vm.collect(&mut []);
-    let moved = vm.mutator.external_roots[0].index_if(3).expect("a cons");
-    assert!(moved < at, "the garbage below it went");
     let part = vm.conses.stamps().part();
     assert_eq!(part.len(), 1);
-    let (i, Image::Cons(car, _)) = &part[0] else { panic!("a cons image") };
-    assert_eq!(*i, moved, "the target moved with its entry");
+    let (moved, Image::Cons(car, _)) = &part[0] else { panic!("a cons image") };
+    assert!(*moved < at, "the garbage below it went");
+    assert_eq!(vm.conses[*moved], (Value::NIL, tag), "the target moved with its entry, kept by its part");
     let car = car.index_if(3).expect("the old car, kept alive by the part");
     assert_eq!(vm.conses[car], (Value::TRUE, Value::TRUE));
 }
@@ -214,8 +214,10 @@ fn a_puthash_records_its_holder_once() {
 
 #[test]
 fn a_function_image_roots_the_code_it_names() {
-    // A request function its closure site names, held by an Fn image alone:
-    // the image roots it as the table function did, so it is not retired.
+    // P0A-7: a request function its closure site names, held by an Fn image
+    // alone: the image roots it as the table function did, through a full
+    // collection, so it is neither retired nor its id reused until the
+    // boundary drops the image.
     let mut vm = Vm::new();
     vm.set_gc_stress(0);
     vm.eval_source_raw("(defun hp-outer () (lambda (x) (+ x 1)))").expect("runs");
@@ -237,7 +239,93 @@ fn a_function_image_roots_the_code_it_names() {
     vm.allocation.compact = true;
     vm.collect(&mut []);
     assert!(vm.request_code.live[child], "through a compaction too");
+    assert!(!vm.request_code.is_free(child), "and its id is not free for reuse");
     vm.segment_boundary();
     vm.collect(&mut []);
     assert!(!vm.request_code.live[child], "and is retired once the boundary drops the image");
+}
+
+#[test]
+fn a_reverse_gives_every_old_slot_to_the_write_log() {
+    // P0A-1: an old 65-slot vector with distinct elements, reversed.
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(setq hp-rev (let ((v (make-vector 65 0))) (dotimes (i 65) (aset v i i)) v))").expect("runs");
+    let i = object(vm.eval_source_raw("hp-rev").expect("runs"));
+    vm.set_l1(true);
+    vm.eval_source_raw("(nreverse hp-rev)").expect("runs");
+    let log: Vec<(usize, Value)> = vm.mutator.l1_ordered.slot_log.iter().filter(|e| e.0 == i).map(|e| (e.1, e.2)).collect();
+    let want: Vec<(usize, Value)> = (0..65).map(|k| (k, Value::integer(k as i64).unwrap())).collect();
+    assert_eq!(log, want, "every slot with its old value, before the write");
+    assert_eq!(vm.eval_source_raw("(aref hp-rev 0)").expect("runs"), Value::integer(64).unwrap());
+}
+
+#[test]
+fn undo_compaction_passes_the_hooks() {
+    // P0A-2: a collection cuts an undo list over its limits and notes the
+    // buffer compacted, past the hooks, with L1 on.
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(with-current-buffer (get-buffer-create \"hp-undo\") (buffer-enable-undo)
+       (set (make-local-variable 'undo-limit) 200) (set (make-local-variable 'undo-strong-limit) 400)
+       (set (make-local-variable 'undo-outer-limit) 100000)
+       (dotimes (i 300) (insert \"xyzzy\") (undo-boundary)))").expect("runs");
+    let buffer = vm.eval_source_raw("(get-buffer \"hp-undo\")").expect("runs");
+    vm.set_l1(true);
+    vm.collect_garbage();
+    let state = vm.buffer_state_mut(buffer).expect("a buffer");
+    assert_eq!(state.compact, state.modiff, "the collection noted the cut");
+    vm.segment_boundary();
+    assert!(parts_empty(&mut vm));
+    vm.collect_garbage();
+    assert!(parts_empty(&mut vm), "the collector's note took no image");
+}
+
+#[test]
+fn stamps_follow_the_tables_through_a_replay() {
+    // P0A-3: allocation and compaction across a replay transition.
+    let mut vm = Vm::new();
+    let old = cons(&mut vm, Value::TRUE);
+    vm.mutator.external_roots.push(Value::reference(old, 3));
+    vm.set_l1(true);
+    vm.set_replaying(true);
+    let during: Vec<Value> = (0..300).map(|_| vm.alloc_cons(Value::NIL, Value::NIL)).collect();
+    vm.mutator.external_roots.extend(&during);
+    vm.set_replaying(false);
+    let after = cons(&mut vm, Value::NIL);
+    assert_eq!(vm.conses.stamps().len(), vm.conses.len(), "a stamp an entry, replaying or not");
+    assert_eq!(vm.conses.stamps().state(after), Some(crate::stamps::Stamp::Born));
+    vm.set_replaying(true);
+    vm.allocation.compact = true;
+    vm.collect(&mut []);
+    vm.set_replaying(false);
+    assert_eq!(vm.conses.stamps().len(), vm.conses.len(), "and through a compaction while replaying");
+    let old = vm.mutator.external_roots[0].index_if(3).expect("a cons");
+    vm.segment_boundary();
+    vm.conses.set_car(old, Value::NIL);
+    assert!(matches!(vm.conses.stamps().part(), [(i, Image::Cons(Value::TRUE, _))] if *i == old), "recording resumes");
+}
+
+/// S24: one Whole image of OBJECT's first write in the segment, whatever its
+/// writes do to its size after.
+fn one_whole_of(vm: &Vm, object: usize) -> Object {
+    let images: Vec<&Image> = vm.objects.stamps().part().iter().filter(|(i, _)| *i == object).map(|(_, image)| image).collect();
+    let [Image::Whole(old)] = images[..] else { panic!("one Whole image, not {images:?}") };
+    (**old).clone()
+}
+
+#[test]
+fn strings_bool_vectors_and_byte_arrays_are_whole_at_any_size() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(setq hp-s (string-to-multibyte (make-string 20 ?a)) hp-b (make-bool-vector 100 nil) hp-y (unibyte-string 255 254 253 252))").expect("runs");
+    let [s, b, y] = ["hp-s", "hp-b", "hp-y"].map(|name| object(vm.eval_source_raw(name).expect("runs")));
+    assert!(matches!(vm.objects[y], Object::Bytes(_)), "a byte array");
+    vm.set_l1(true);
+    // 20 bytes first written, then grown past SMALL: four bytes a character.
+    vm.eval_source_raw("(dotimes (i 20) (aset hp-s i ?🙂)) (dotimes (i 100) (aset hp-b i t)) (dotimes (i 4) (aset hp-y i 1))").expect("runs");
+    assert_eq!(vm.eval_source_raw("(string-bytes hp-s)").expect("runs"), Value::integer(80).unwrap(), "grown past SMALL");
+    let Object::String(old) = one_whole_of(&vm, s) else { panic!("a string") };
+    assert_eq!(old.bytes(), [b'a'; 20], "the string as it was");
+    let Object::BoolVector(old) = one_whole_of(&vm, b) else { panic!("a bool vector") };
+    assert!(old.bytes.iter().all(|&byte| byte == 0), "the bool vector as it was");
+    let Object::Bytes(old) = one_whole_of(&vm, y) else { panic!("a byte array") };
+    assert_eq!(old, [255, 254, 253, 252], "the byte array as it was");
 }

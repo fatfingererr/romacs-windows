@@ -27,6 +27,11 @@ pub(super) struct RequestCode {
 }
 
 impl RequestCode {
+    /// Whether function ID is free for an install to reuse, for tests.
+    #[cfg(test)]
+    pub(super) fn is_free(&self, id: usize) -> bool {
+        self.free.contains(&id)
+    }
     /// The function ids free for a request to take.
     pub(super) fn free_ids(&self) -> &[usize] {
         &self.free
