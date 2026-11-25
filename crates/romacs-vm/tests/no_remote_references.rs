@@ -329,7 +329,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
 type MayCall = fn(&str) -> bool;
 
 fn collector(file: &str) -> bool {
-    ["table.rs", "table_tests.rs", "table_image_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
+    ["table.rs", "table_tests.rs", "table_image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
 }
 
 /// The collector, and the char table and keymap cursor files that give it
