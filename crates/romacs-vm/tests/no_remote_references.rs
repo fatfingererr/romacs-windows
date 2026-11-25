@@ -335,6 +335,8 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
+    // A secret's wipe (`clear-string`), which L1 must not copy.
+    ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
 ];
 
 /// Whether a file under `src` may call a method.

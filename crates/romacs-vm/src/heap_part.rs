@@ -84,6 +84,20 @@ impl Image {
     }
 }
 
+impl Image {
+    /// Zero, where it lies, any text this image holds: a wiped string's
+    /// first-store image must keep no copy of the secret (`clear-string`).
+    pub(crate) fn wipe(&mut self) {
+        if let Image::Whole(object) = self {
+            match &mut **object {
+                Object::String(s) | Object::RawString(s) => s.wipe(),
+                Object::Bytes(bytes) => zeroize::Zeroize::zeroize(bytes),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The Values of an object imaged whole (`HeapEntry for Object`).
 fn visit_whole(object: &mut Object, f: &mut impl FnMut(&mut Value)) {
     match object {

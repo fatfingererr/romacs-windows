@@ -118,6 +118,12 @@ impl Stamps {
     pub(crate) fn part(&self) -> &[(usize, Image)] {
         &self.part
     }
+    /// Zero every image entry I has in the part (`Image::wipe`).
+    pub(crate) fn wipe_images(&mut self, i: usize) {
+        for (_, image) in self.part.iter_mut().filter(|(at, _)| *at == i) {
+            image.wipe();
+        }
+    }
     /// The part's function images: each id and the function it held.
     pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &crate::Function)> {
         self.part.iter().filter_map(|(i, image)| match image {

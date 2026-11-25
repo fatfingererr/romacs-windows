@@ -329,3 +329,35 @@ fn strings_bool_vectors_and_byte_arrays_are_whole_at_any_size() {
     let Object::Bytes(old) = one_whole_of(&vm, y) else { panic!("a byte array") };
     assert_eq!(old, [255, 254, 253, 252], "the byte array as it was");
 }
+
+/// P0A-8: no image in any part holds SECRET.
+fn no_image_holds(vm: &mut Vm, secret: &[u8]) -> bool {
+    vm.objects.stamps().part().iter().all(|(_, image)| match image {
+        Image::Whole(object) => match &**object {
+            Object::String(s) | Object::RawString(s) => !s.bytes().windows(secret.len()).any(|w| w == secret),
+            Object::Bytes(bytes) => !bytes.windows(secret.len()).any(|w| w == secret),
+            _ => true,
+        },
+        _ => true,
+    })
+}
+
+#[test]
+fn clear_string_leaves_no_copy_of_the_secret() {
+    // P0A-8: a string over SMALL and a byte array, cleared at their first
+    // write, and after an ordinary write that imaged them.
+    let mut vm = Vm::new();
+    let secret = "s3cret-".repeat(10);
+    vm.eval_source_raw(&format!("(setq hp-p1 (copy-sequence \"{secret}\") hp-p2 (copy-sequence \"{secret}\")
+       hp-y1 (unibyte-string 200 201 202 203 204 205) hp-y2 (unibyte-string 200 201 202 203 204 205))")).expect("runs");
+    let [p1, p2, y1, y2] = ["hp-p1", "hp-p2", "hp-y1", "hp-y2"].map(|name| object(vm.eval_source_raw(name).expect("runs")));
+    vm.set_l1(true);
+    vm.eval_source_raw("(clear-string hp-p1) (clear-string hp-y1)").expect("runs");
+    let imaged = |vm: &Vm, i: usize| vm.objects.stamps().part().iter().any(|(at, _)| *at == i);
+    assert!(!imaged(&vm, p1) && !imaged(&vm, y1), "a first-write clear takes no image");
+    vm.eval_source_raw("(aset hp-p2 0 ?x) (aset hp-y2 0 1)").expect("runs");
+    assert!(imaged(&vm, p2) && imaged(&vm, y2), "an ordinary write imaged them");
+    vm.eval_source_raw("(clear-string hp-p2) (clear-string hp-y2)").expect("runs");
+    assert!(no_image_holds(&mut vm, secret.as_bytes()), "the string's earlier image is zeroed");
+    assert!(no_image_holds(&mut vm, &[201, 202, 203, 204, 205]), "and the byte array's");
+}

@@ -854,13 +854,16 @@ mod leaf {
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
             let bytes=self.string_view(value)?.bytes.len();
-            // The old text is wiped where it lies, not only replaced.
-            match self.object_mut(value)? {
+            // The old text is wiped where it lies, not only replaced, and
+            // past L1's hooks, which would keep a copy of it (P0A-8).
+            let i = self.writable_object(value)?;
+            let entry = self.vm.objects.unlogged_entry_mut(i);
+            match entry {
                 data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
                 data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
                 _ => {}
             }
-            *self.object_mut(value)? = data::Object::Bytes(vec![0;bytes]);
+            *entry = data::Object::Bytes(vec![0;bytes]);
             Ok(Value::NIL)
         }
         pub fn sxhash(&self, value: Value) -> Value {

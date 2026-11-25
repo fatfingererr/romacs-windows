@@ -570,6 +570,16 @@ impl<T: HeapEntry> Table<T> {
             self.stamps.take(i, image);
         }
     }
+    /// Entry I to wipe (`clear-string`), past L1's hooks: its card and
+    /// `DIRTY` alone, and any image of it the heap's part took in the segment
+    /// zeroed, so no copy of the secret is left. The wipe is a write L1 does
+    /// not log and cannot undo.
+    pub(crate) fn unlogged_entry_mut(&mut self, i: usize) -> &mut T {
+        self.stamps.wipe_images(i);
+        let (entry, color, _, _) = self.store_parts(i);
+        *color |= DIRTY;
+        entry
+    }
     /// Entry I as the collector writes it, past the barrier's hooks: its
     /// card and `DIRTY` alone.
     pub(crate) fn collector_entry_mut(&mut self, i: usize) -> &mut T {
