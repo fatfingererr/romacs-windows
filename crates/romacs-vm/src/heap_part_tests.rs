@@ -313,15 +313,18 @@ fn one_whole_of(vm: &Vm, object: usize) -> Object {
 #[test]
 fn strings_bool_vectors_and_byte_arrays_are_whole_at_any_size() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(setq hp-s (string-to-multibyte (make-string 20 ?a)) hp-b (make-bool-vector 100 nil) hp-y (unibyte-string 255 254 253 252))").expect("runs");
-    let [s, b, y] = ["hp-s", "hp-b", "hp-y"].map(|name| object(vm.eval_source_raw(name).expect("runs")));
+    vm.eval_source_raw("(setq hp-s (string-to-multibyte (make-string 20 ?a)) hp-l (string-to-multibyte (make-string 80 ?b))
+       hp-b (make-bool-vector 100 nil) hp-y (unibyte-string 255 254 253 252))").expect("runs");
+    let [s, l, b, y] = ["hp-s", "hp-l", "hp-b", "hp-y"].map(|name| object(vm.eval_source_raw(name).expect("runs")));
     assert!(matches!(vm.objects[y], Object::Bytes(_)), "a byte array");
     vm.set_l1(true);
     // 20 bytes first written, then grown past SMALL: four bytes a character.
-    vm.eval_source_raw("(dotimes (i 20) (aset hp-s i ?🙂)) (dotimes (i 100) (aset hp-b i t)) (dotimes (i 4) (aset hp-y i 1))").expect("runs");
+    vm.eval_source_raw("(dotimes (i 20) (aset hp-s i ?🙂)) (dotimes (i 80) (aset hp-l i ?c)) (dotimes (i 100) (aset hp-b i t)) (dotimes (i 4) (aset hp-y i 1))").expect("runs");
     assert_eq!(vm.eval_source_raw("(string-bytes hp-s)").expect("runs"), Value::integer(80).unwrap(), "grown past SMALL");
     let Object::String(old) = one_whole_of(&vm, s) else { panic!("a string") };
     assert_eq!(old.bytes(), [b'a'; 20], "the string as it was");
+    let Object::String(old) = one_whole_of(&vm, l) else { panic!("a string") };
+    assert_eq!(old.bytes(), [b'b'; 80], "a string over SMALL at its first write, as it was");
     let Object::BoolVector(old) = one_whole_of(&vm, b) else { panic!("a bool vector") };
     assert!(old.bytes.iter().all(|&byte| byte == 0), "the bool vector as it was");
     let Object::Bytes(old) = one_whole_of(&vm, y) else { panic!("a byte array") };
