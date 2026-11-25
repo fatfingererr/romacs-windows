@@ -142,6 +142,7 @@ impl Vm {
         let (mut values, mut code) = (roots.to_vec(), Vec::new());
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
+        self.visit_heap_parts(&mut |v| values.push(*v));
         values.extend(self.doomed_finalizers.iter().copied());
         values.extend(self.permanent_symbol_names.values().copied());
         self.reference_buffer_roots(&mut values);

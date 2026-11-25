@@ -1219,8 +1219,10 @@ impl Vm {
         let dead: Vec<usize> = self.obarray_symbol_names.keys().copied().filter(|slot| !live.contains(slot)).collect();
         for slot in dead {
             let version = self.slots[slot].version.checked_add(1).expect("symbol version exhausted");
-            self.slots[slot] = Slot::new();
-            self.slots[slot].version = version;
+            // The collector's write: past L1's hooks, so no image of a dead slot.
+            let reset = self.slots.collector_slot_mut(slot);
+            *reset = Slot::new();
+            reset.version = version;
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
@@ -1590,18 +1592,12 @@ impl Vm {
         for f in self.functions.collector_iter_mut() {
             // Function Arcs are private to this VM; no executable shares IR.
             let f = Arc::get_mut(f).expect("source IR must be exclusively owned at a wait point");
-            for op in &mut f.code {
-                op.visit_values(&mut |v| rewrite(v));
-            }
             // Retired functions dropped their bodies before forwarding, so
             // every body still present was marked through its function.
-            if let Some(lazy) = &mut f.lazy {
-                rewrite(&mut Arc::get_mut(lazy).expect("lazy body is private at a wait point").body);
-            }
-            if let Some(body) = &mut f.pending {
-                body.values.iter_mut().for_each(|v| rewrite(v));
-            }
+            visit_function_values(f, &mut rewrite);
         }
+        // L1's heap parts, their targets and old values (`heap_part.rs`).
+        self.visit_heap_parts(&mut rewrite);
         for program in std::iter::once(&mut self.mutator_rest.execution).chain(self.mutator_rest.spare_programs.iter_mut()) {
             program.visit_values(&mut |v| rewrite(v));
         }
@@ -2093,6 +2089,9 @@ impl Vm {
         let keep = |v: &Value| traced(*v, in_obarray);
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
+        // L1's heap parts hold their targets and old values strongly
+        // (`heap_part.rs`), in every collection.
+        self.visit_heap_parts(&mut |v| if keep(v) { pending.push(*v) });
         for engine in &mut self.mutator_rest.suspended {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
@@ -3329,5 +3328,19 @@ mod tests {
         assert_eq!((vm.conses.unused(), vm.cells.unused(), vm.closures.unused(), vm.objects.unused(), vm.heap_objects()), (1, 1, 1, 1, 1), "counted free");
         assert_eq!((vm.conses.len(), vm.cells.len(), vm.objects.len()), (2, 1, 1), "never cut");
         assert_eq!(vm.alloc_cons(Value::NIL, Value::NIL), Value::reference(2, 3), "never reused");
+    }
+}
+
+/// Every Value FUNCTION's code, lazy body and pending body hold, to rewrite
+/// or mark: the table's functions, and a heap part's (`heap_part.rs`).
+pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(&mut Value)) {
+    for op in &mut function.code {
+        op.visit_values(&mut |v| f(v));
+    }
+    if let Some(lazy) = &mut function.lazy {
+        f(&mut Arc::get_mut(lazy).expect("lazy body is private at a wait point").body);
+    }
+    if let Some(body) = &mut function.pending {
+        body.values.iter_mut().for_each(f);
     }
 }

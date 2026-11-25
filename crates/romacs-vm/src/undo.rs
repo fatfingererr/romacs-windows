@@ -277,8 +277,9 @@ impl Vm {
     pub(super) fn apply_undo_edits(&mut self, edits: Vec<UndoEdit>) {
         for edit in edits {
             match edit {
-                UndoEdit::Cdr(i, next) => self.conses.set_cdr(i, next),
-                UndoEdit::List(buffer, list) => self.set_undo_list_of(buffer, list),
+                // The collector's writes: past L1's hooks (`heap_part.rs`).
+                UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
+                UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
                 UndoEdit::Compacted(buffer) => self.note_undo_compacted(Value::reference(buffer + 1, 0)),
                 UndoEdit::Offer => self.undo_offers_due = true,
             }

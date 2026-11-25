@@ -1046,7 +1046,7 @@ mod leaf {
             }
             let object = self.writable_object(v)?;
             let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
-            self.vm.objects.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+            self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
             Ok(value)
         }
         pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {

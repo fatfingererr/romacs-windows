@@ -16,8 +16,14 @@
 //! segment reads old. While a heap's `L1` bit is clear it has no stamps at
 //! all, and neither its stores nor its allocations touch one; switching L1 on
 //! is itself a boundary, so whatever was stamped before reads old.
-use crate::Vm;
+//!
+//! A first store's before-image stays beside the stamps, in the heap's part
+//! (`heap_part.rs`), until the boundary empties it. While Lisp is replayed
+//! (`Vm::set_replaying`) every heap's `L1` bit is clear, so nothing is
+//! recorded and `S` stays.
+use crate::heap_part::Image;
 use crate::table::L1;
+use crate::{Value, Vm};
 
 /// The last segment past the heaps' offset whose `B + 1` fits a stamp.
 const LAST_SEGMENT: u64 = (u32::MAX / 2) as u64;
@@ -32,6 +38,17 @@ pub(crate) fn born_stamp(s: u64, base: u64) -> Result<u32, SegmentsExhausted> {
     Ok(2 * u32::try_from(past).map_err(|_| SegmentsExhausted)?)
 }
 
+/// The ordered receiver's calls, by kind: what L1b's turn log will take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct OrderedCalls {
+    /// Slot writes into vectors over `SMALL` slots and records.
+    pub(crate) slots: u64,
+    /// Records' slot vectors replaced whole.
+    pub(crate) reshapes: u64,
+    /// Symbol slots made or reused for an interned symbol.
+    pub(crate) born: u64,
+}
+
 /// What an entry's stamp says in the open segment.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,13 +58,16 @@ pub(crate) enum Stamp {
     Logged,
 }
 
-/// One heap's stamps, beside its entries, and the open segment's `B`.
+/// One heap's stamps, beside its entries, the open segment's `B`, and the
+/// heap's part: the before-images of its first stores in the segment.
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Stamps {
     /// `B`, captured at the segment's boundary.
     born: u32,
     /// One an entry while the heap's `L1` bit is set; none while it is clear.
     of: Vec<u32>,
+    /// Each entry first stored into in the segment, once, and what it held.
+    part: Vec<(u32, Image)>,
 }
 
 impl Stamps {
@@ -76,6 +96,26 @@ impl Stamps {
             _ => false,
         }
     }
+    /// Whether entry I was born in the segment: L1's own funnels log nothing
+    /// for it. False while the heap has no stamps.
+    #[inline]
+    pub(crate) fn born(&self, i: usize) -> bool {
+        self.of.get(i) == Some(&self.born)
+    }
+    /// Keep IMAGE, entry I's before its first store in the segment.
+    #[inline]
+    pub(crate) fn take(&mut self, i: usize, image: Image) {
+        self.part.push((u32::try_from(i).expect("an entry index fits a stamp's"), image));
+    }
+    /// The heap's part: each entry first stored into in the segment, once.
+    #[cfg(test)]
+    pub(crate) fn part(&self) -> &[(u32, Image)] {
+        &self.part
+    }
+    /// Every entry of the part and its image, to mark or rewrite.
+    pub(crate) fn part_mut(&mut self) -> &mut [(u32, Image)] {
+        &mut self.part
+    }
     /// What entry I's stamp says, while the heap has stamps.
     #[cfg(test)]
     pub(crate) fn state(&self, i: usize) -> Option<Stamp> {
@@ -91,13 +131,17 @@ impl Stamps {
     pub(crate) fn len(&self) -> usize {
         self.of.len()
     }
-    /// A boundary: BORN is the new segment's `B`.
+    /// A boundary: the part is emptied, and BORN is the new segment's `B`.
     fn open(&mut self, born: u32) {
+        if !self.part.is_empty() {
+            self.part.clear();
+        }
         self.born = born;
     }
     /// L1 went ON, with LEN entries all old, or off, with no stamp left.
     fn enable(&mut self, on: bool, len: usize) {
         self.of = if on { vec![0; len] } else { Vec::new() };
+        self.part.clear();
     }
     /// `S` started over: every stamp old.
     fn renormalise(&mut self) {
@@ -133,16 +177,89 @@ impl Stamps {
 pub(crate) trait Heap {
     /// Its flag byte, its stamps and how many entries it has.
     fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize);
+    /// Its part's targets, as Values, and every Value of its images, to mark
+    /// or rewrite (a target rewritten moves its entry's index).
+    fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value));
 }
 
 impl Vm {
     /// Every heap the barrier covers.
-    fn heaps(&mut self) -> [&mut dyn Heap; 6] {
+    pub(crate) fn heaps(&mut self) -> [&mut dyn Heap; 6] {
         [&mut self.conses, &mut self.cells, &mut self.closures, &mut self.objects, &mut self.slots, &mut self.functions]
     }
     /// Whether the write log's barrier is on.
     pub(crate) fn l1(&self) -> bool {
-        self.conses.flags() & L1 != 0
+        self.l1
+    }
+    /// Every heap part's targets and images' Values: collector roots,
+    /// rewritten by a compaction (`heap_part.rs`).
+    pub(crate) fn visit_heap_parts(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        for heap in self.heaps() {
+            heap.visit_part(f);
+        }
+    }
+    /// Lisp is being replayed, or no longer: every heap's `L1` bit is
+    /// cleared while it is, so nothing is recorded, and restored after.
+    /// `S` stays, and no stamp is touched.
+    pub(crate) fn set_replaying(&mut self, replaying: bool) {
+        self.mutator.replaying = replaying;
+        let set = self.l1 && !replaying;
+        for heap in self.heaps() {
+            let flag = heap.l1_parts().0;
+            *flag = if set { *flag | L1 } else { *flag & !L1 };
+        }
+    }
+    /// Whether the ordered receiver records now: L1 is on and nothing is
+    /// replayed.
+    fn ordered_on(&self) -> bool {
+        self.l1 && !self.mutator.replaying
+    }
+    /// The ordered receiver's call points (`Mutator`'s turn log, L1b's; a
+    /// count until then). A slot write into a vector over `SMALL` slots or a
+    /// record, before the write (`Vm::update_element`).
+    fn l1_slot_write(&mut self, i: usize, k: usize, old: Value) {
+        let _ = (i, k, old);
+        self.mutator.l1_ordered.slots += 1;
+    }
+    /// Record I's slot vector OLD is replaced whole (`records_reshape`),
+    /// before the replacement.
+    pub(crate) fn l1_record_reshape(&mut self, i: usize, old: &[Value]) {
+        if self.ordered_on() && !self.objects.born(i) {
+            let _ = old;
+            self.mutator.l1_ordered.reshapes += 1;
+        }
+    }
+    /// Symbol slot SLOT was made for a new interned symbol, or reused for one
+    /// from the obarray's free slots: L1's Born record.
+    pub(crate) fn l1_born_symbol(&mut self, slot: usize) {
+        if self.ordered_on() {
+            let _ = slot;
+            self.mutator.l1_ordered.born += 1;
+        }
+    }
+    /// Store NEW in slot K of the vector or record at entry I: every slot
+    /// write's one seam. With L1 on, a slot of an ordered holder (a vector
+    /// over `SMALL` slots, a record) gives its old value to the ordered
+    /// receiver first, once K is valid and unless the holder was born in the
+    /// segment. GC's card and `DIRTY`, and the heap's own hook (`Holder`),
+    /// are `Table::update_element`'s.
+    #[inline]
+    pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), crate::table::SlotFault> {
+        if self.objects.flags() & L1 != 0 {
+            self.ordered_slot(i, k)?;
+        }
+        self.objects.update_element(i, k, new)
+    }
+    /// `update_element`'s capture, out of line.
+    #[cold]
+    #[inline(never)]
+    fn ordered_slot(&mut self, i: usize, k: usize) -> Result<(), crate::table::SlotFault> {
+        if let Some(old) = self.objects.ordered_slot(i, k)?
+            && self.ordered_on()
+        {
+            self.l1_slot_write(i, k, old);
+        }
+        Ok(())
     }
     /// A segment boundary, the one entry point of every kind (a wait, an
     /// escape, a frame end, `garbage-collect`, a turn's dispatch and end):
@@ -173,7 +290,8 @@ impl Vm {
     /// is quiescent; with two, both must be.
     pub(crate) fn set_l1(&mut self, on: bool) {
         self.segment_boundary();
-        let flags = if on { L1 } else { 0 };
+        self.l1 = on;
+        let flags = if on && !self.mutator.replaying { L1 } else { 0 };
         for heap in self.heaps() {
             let (flag, stamps, len) = heap.l1_parts();
             *flag = flags;

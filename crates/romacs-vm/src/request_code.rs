@@ -69,7 +69,7 @@ impl Vm {
         let id = if request
             && let Some(id) = code.free.pop()
         {
-            self.functions.set(id, Arc::new(function));
+            self.functions.set_fresh(id, Arc::new(function));
             code.live[id] = true;
             id
         } else {
@@ -431,7 +431,8 @@ impl Vm {
                 self.request_code.free_caches.push(cache);
             }
         }
-        let f = Arc::get_mut(self.functions.change(id)).expect("request code is private at a wait point");
+        // Retirement is the collector's: past L1's hooks, which would share the Arc.
+        let f = Arc::get_mut(self.functions.collector_change(id)).expect("request code is private at a wait point");
         f.code = Vec::new();
         f.sites = Vec::new();
         f.capture_mutations = Vec::new();

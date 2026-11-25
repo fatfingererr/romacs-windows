@@ -10,7 +10,9 @@
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
 //! values are, not which, and marks nothing.
 use crate::Slot;
+use crate::heap_part::{Image, SlotImage};
 use crate::stamps::Stamps;
+use crate::Value;
 use crate::table::L1;
 
 /// Slots to a card.
@@ -68,8 +70,27 @@ impl Slots {
     #[cold]
     #[inline(never)]
     fn flagged_write(&mut self, i: usize) {
+        if self.flags & L1 != 0 && self.stamps.first(i) {
+            let slot = &self.list[i];
+            let image = SlotImage {
+                value: slot.value, function: slot.function, plist: slot.plist, localness: slot.localness,
+                declared_special: slot.declared_special,
+            };
+            self.stamps.take(i, Image::Sym(Box::new(image)));
+        }
+    }
+    /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
+    /// the barrier's hooks: its card alone.
+    pub(crate) fn collector_slot_mut(&mut self, i: usize) -> &mut Slot {
+        let slot = &mut self.list[i];
+        self.cards[i / CARD] = 1;
+        slot
+    }
+    /// Slot I, free, is taken for a new symbol (the obarray's free slots):
+    /// born, as a pushed one is, so no image is taken of what it held.
+    pub(crate) fn reborn(&mut self, i: usize) {
         if self.flags & L1 != 0 {
-            self.stamps.first(i);
+            self.stamps.born_at(i);
         }
     }
     /// L1's stamps (`stamps.rs`), for tests.
@@ -122,5 +143,12 @@ impl Slots {
 impl crate::stamps::Heap for Slots {
     fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
         (&mut self.flags, &mut self.stamps, self.list.len())
+    }
+    /// A slot never moves: its symbol is marked, never rewritten.
+    fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        for (i, image) in self.stamps.part_mut() {
+            f(&mut Value::reference(*i as usize + 1, 7));
+            image.visit_values(&mut |v| f(v));
+        }
     }
 }

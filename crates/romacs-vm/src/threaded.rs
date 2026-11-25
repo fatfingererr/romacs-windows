@@ -5621,6 +5621,24 @@ unsafe fn nconc2(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
+        // A flagged heap stamps what it allocates: out of line, by tail call.
+        if e.vm.conses.flags() != 0 {
+            return cons_flagged(e, r, pc);
+        }
+        let i = &*pc;
+        *r.add(i.a) = e.vm.alloc_cons_unflagged(*r.add(i.d), *r.add(i.d + 1));
+        advance(e, r, pc)
+    }
+}
+/// `cons` in a flagged heap (`table::L1`).
+/// # Safety
+/// As `cons`.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn cons_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
         let i = &*pc;
         *r.add(i.a) = e.vm.alloc_cons(*r.add(i.d), *r.add(i.d + 1));
         advance(e, r, pc)
@@ -5654,6 +5672,25 @@ unsafe fn cold(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
 unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        // A flagged heap stamps what it allocates: out of line, by tail call.
+        if e.vm.cells.flags() != 0 {
+            return cell_flagged(e, r, pc);
+        }
+        let reg = (*pc).a;
+        let index = e.vm.alloc_cell_unflagged(*r.add(reg));
+        *r.add(reg) = Value::reference(index, 5);
+        advance(e, r, pc)
+    }
+}
+/// `cell` in a flagged heap (`table::L1`).
+/// # Safety
+/// As `cell`.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn cell_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let reg = (*pc).a;
