@@ -120,6 +120,8 @@ const FIELDS: &[(&str, Class)] = &[
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
     ("world_image", Root),
     ("names", Free), ("initial_obarray", Free), ("symbol_names", Free),
+    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
+    ("segment", Free), ("stamp_base", Free),
     // Read for the symbols marked, which own-obarray ones are only if reached.
     ("obarray_symbol_names", Rescanned),
     ("permanent_symbol_names", Root),
