@@ -267,14 +267,24 @@ impl Vm {
     }
     /// A segment boundary, the one entry point of every kind (a wait, an
     /// escape, a frame end, `garbage-collect`, a turn's dispatch and end):
-    /// `S` advances and every heap takes the new segment's `B`, once, fixed
-    /// until the next. No stamp is cleared. Should the heaps' stamps have no
-    /// room for `S`, every one of them becomes old and their offset moves to
-    /// just below `S`, which goes on rising: on beta's one mutator a boundary
-    /// has no segment open, so that only logs more.
+    /// `S` advances, and with L1 on every heap takes the new segment's `B`,
+    /// once, fixed until the next, and empties its part (`open_heaps`); with
+    /// L1 off that is all. No stamp is cleared. On beta's one mutator a
+    /// boundary has no segment open, so the reset at the end of the heaps'
+    /// stamp room only logs more.
     pub(crate) fn segment_boundary(&mut self) {
         // A u64: at a boundary a nanosecond, 584 years to wrap.
         self.segment += 1;
+        // Off, no heap holds a stamp or an image: `S` alone moves (L1b's
+        // boundaries run at every turn and wait).
+        if self.l1 {
+            self.open_heaps();
+        }
+    }
+    /// Every heap takes the open segment's `B` and empties its part. Should
+    /// the heaps' stamps have no room for `S`, every one of them becomes old
+    /// and their offset moves to just below `S`.
+    fn open_heaps(&mut self) {
         let born = match born_stamp(self.segment, self.stamp_base) {
             Ok(born) => born,
             Err(SegmentsExhausted) => {
@@ -301,6 +311,9 @@ impl Vm {
             let (flag, stamps, len) = heap.l1_parts();
             *flag = flags;
             stamps.enable(on, len);
+        }
+        if on {
+            self.open_heaps();
         }
     }
 }

@@ -139,3 +139,33 @@ fn an_empty_heap_with_l1_on_keeps_its_stamps() {
     let i = t.alloc(Value::NIL);
     assert_eq!(t.stamps().state(i), Some(Stamp::Born));
 }
+
+/// The instructions a boundary costs in Rust, off and on (L1b-0 runs one at
+/// every turn's open and close and every wait): a counted loop, its figures
+/// printed. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run it alone, with --ignored --nocapture"]
+fn boundary_cost() {
+    const N: u64 = 100_000;
+    let Some(_) = crate::host::thread_instructions() else { return };
+    let mut vm = Vm::new();
+    let per = |vm: &mut Vm| {
+        let start = crate::host::thread_instructions().expect("a counter");
+        for _ in 0..N {
+            vm.segment_boundary();
+        }
+        (crate::host::thread_instructions().expect("a counter") - start) / N
+    };
+    let off = per(&mut vm);
+    vm.set_l1(true);
+    let on = per(&mut vm);
+    let held = cons_index(vm.alloc_cons(Value::NIL, Value::NIL));
+    let start = crate::host::thread_instructions().expect("a counter");
+    for _ in 0..N {
+        vm.segment_boundary();
+        vm.conses.set_car(held, Value::NIL);
+    }
+    let one_image = (crate::host::thread_instructions().expect("a counter") - start) / N;
+    println!("segment_boundary: off {off}, on {on}, on with one image to drop (and its store) {one_image} instructions");
+    assert!(off <= 10, "off, a boundary is S += 1: {off}");
+}
