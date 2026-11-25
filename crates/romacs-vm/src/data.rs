@@ -532,8 +532,10 @@ impl Vm {
         self.allocation.consed.conses += 1;
         Value::reference(self.conses.alloc((car, cdr)), 3)
     }
-    /// As `alloc_cons`, for a caller that found the conses' flag byte 0.
-    #[inline]
+    /// As `alloc_cons`, for a caller that found the conses' flag byte 0. Out
+    /// of line, as the `cons` handler calls `alloc_cons` on beta: inlined it
+    /// would grow the handler eightfold.
+    #[inline(never)]
     pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
         self.allocation.allocated += size_of::<(Value, Value)>() as u64;
         self.allocation.consed.conses += 1;
