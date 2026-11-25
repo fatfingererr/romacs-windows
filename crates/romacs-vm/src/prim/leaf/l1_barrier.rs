@@ -10,7 +10,9 @@ impl Leaf<'_> {
     pub(crate) fn set_l1(&mut self, on: bool) {
         self.vm.set_l1(on);
     }
-    /// `Vm::segment_boundary`: the new segment, `S`.
+    /// `Vm::segment_boundary`: the new segment, `S` (`romacs--segment-boundary`,
+    /// a test hook).
+    #[cfg(feature = "test-hooks")]
     pub(crate) fn segment_boundary(&mut self) -> u64 {
         self.vm.segment_boundary();
         self.vm.segment
