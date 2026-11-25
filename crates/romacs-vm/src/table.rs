@@ -442,13 +442,29 @@ impl Table<Object> {
     /// vector of at most `SMALL` slots (its heap part images it whole) or a
     /// holder born in the segment.
     pub(crate) fn ordered_slot(&self, i: usize, k: usize) -> Result<Option<Value>, SlotFault> {
+        Ok(self.ordered_slots(i, k..k + 1)?.map(|old| old[0]))
+    }
+    /// As `ordered_slot`, for the slots RANGE (`Vm::update_elements`).
+    pub(crate) fn ordered_slots(&self, i: usize, range: std::ops::Range<usize>) -> Result<Option<&[Value]>, SlotFault> {
         let (ordered, items) = match self.entries.get(i) {
             Some(Object::Vector(items)) => (items.len() > crate::heap_part::SMALL, items),
             Some(Object::Record(items)) => (true, items),
             _ => return Err(SlotFault::NotSlots),
         };
-        let old = *items.get(k).ok_or(SlotFault::OutOfRange)?;
+        let old = items.get(range).ok_or(SlotFault::OutOfRange)?;
         Ok((ordered && !self.born(i)).then_some(old))
+    }
+    /// The slots RANGE of the vector or record at entry I, to rewrite in
+    /// place: `update_element` for many slots at once, through the same
+    /// barrier (`Vm::update_elements`).
+    pub(crate) fn elements_mut(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], SlotFault> {
+        let (entry, color, _) = self.store_at(i);
+        let (Object::Vector(items) | Object::Record(items)) = entry else {
+            return Err(SlotFault::NotSlots);
+        };
+        let slots = items.get_mut(range).ok_or(SlotFault::OutOfRange)?;
+        *color |= DIRTY;
+        Ok(slots)
     }
     /// The hash table at entry I, if it is one, and what its stores tell. Not
     /// `entry_mut`: a whole-entry hook would re-trace the table on every put.

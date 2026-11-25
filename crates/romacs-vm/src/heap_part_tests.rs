@@ -93,7 +93,7 @@ fn a_record_reshape_is_ordered() {
     let mut vm = Vm::new();
     vm.eval_source_raw("(setq hp-r (record 'hp-tag 1 2))").expect("runs");
     vm.set_l1(true);
-    let before = vm.mutator.l1_ordered;
+    let before = vm.mutator.l1_ordered.clone();
     vm.eval_source_raw("(romacs-records-reshape (list hp-r) 'hp-tag [1 nil] nil)").expect("runs");
     assert_eq!(vm.mutator.l1_ordered.reshapes, before.reshapes + 1, "its old shape, before it is replaced");
     assert_eq!(vm.mutator.l1_ordered.slots, before.slots, "and no slot write besides");

@@ -42,10 +42,13 @@ pub(crate) fn born_stamp(s: u64, base: u64) -> Result<u32, SegmentsExhausted> {
 }
 
 /// The ordered receiver's calls, by kind: what L1b's turn log will take.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct OrderedCalls {
     /// Slot writes into vectors over `SMALL` slots and records.
     pub(crate) slots: u64,
+    /// Each slot write's holder, slot and old value, for tests.
+    #[cfg(test)]
+    pub(crate) slot_log: Vec<(usize, usize, Value)>,
     /// Records' slot vectors replaced whole.
     pub(crate) reshapes: u64,
     /// Symbol slots made or reused for an interned symbol.
@@ -231,6 +234,8 @@ impl Vm {
     fn l1_slot_write(&mut self, i: usize, k: usize, old: Value) {
         let _ = (i, k, old);
         self.mutator.l1_ordered.slots += 1;
+        #[cfg(test)]
+        self.mutator.l1_ordered.slot_log.push((i, k, old));
     }
     /// Record I's slot vector OLD is replaced whole (`records_reshape`),
     /// before the replacement.
@@ -260,6 +265,31 @@ impl Vm {
             self.ordered_slot(i, k)?;
         }
         self.objects.update_element(i, k, new)
+    }
+    /// The slots RANGE of the vector or record at entry I, to rewrite in
+    /// place (a reverse, a fill): `update_element`'s seam for many slots.
+    /// With L1 on, each slot of an ordered holder gives its old value to the
+    /// ordered receiver first, once RANGE is valid.
+    pub(crate) fn update_elements(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], crate::table::SlotFault> {
+        if self.objects.flags() & L1 != 0 {
+            self.ordered_range(i, range.clone())?;
+        }
+        self.objects.elements_mut(i, range)
+    }
+    /// `update_elements`' capture, out of line.
+    #[cold]
+    #[inline(never)]
+    fn ordered_range(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<(), crate::table::SlotFault> {
+        let start = range.start;
+        if let Some(old) = self.objects.ordered_slots(i, range)?
+            && self.ordered_on()
+        {
+            let old = old.to_vec();
+            for (k, old) in old.into_iter().enumerate() {
+                self.l1_slot_write(i, start + k, old);
+            }
+        }
+        Ok(())
     }
     /// `update_element`'s capture, out of line.
     #[cold]
