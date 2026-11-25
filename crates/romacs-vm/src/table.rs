@@ -481,7 +481,8 @@ impl Table<Object> {
             if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
             self.flagged_store(i);
         }
-        let (l1, born) = (self.flags & RECORDS == L1, self.born(i));
+        let l1 = self.flags & RECORDS == L1;
+        let born = l1 && self.born(i);
         let (entry, color, barrier, image) = self.store_parts(i);
         let Object::HashTable(table) = entry else { return None };
         let weak = table.weakness != crate::hash::Weakness::None;

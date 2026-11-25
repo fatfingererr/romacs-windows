@@ -12,7 +12,7 @@ fn cons_index(v: Value) -> usize {
 #[test]
 fn off_touches_no_stamp() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(setq st-x (list 1 2 3)) (setcar st-x 4) (setq st-v (make-vector 3 nil)) (aset st-v 0 st-x) (fset 'st-f (lambda () st-x)) (garbage-collect)")
+    vm.eval_source_raw("(setq st-x (list 1 2 3)) (setcar st-x 4) (setq st-v (make-vector 3 nil)) (aset st-v 0 st-x) (fset 'st-f (lambda () st-x)) (setq st-h (make-hash-table)) (puthash 'k st-x st-h) (remhash 'k st-h) (garbage-collect)")
         .expect("runs");
     assert!(!vm.l1());
     for heap in vm.heaps() {
