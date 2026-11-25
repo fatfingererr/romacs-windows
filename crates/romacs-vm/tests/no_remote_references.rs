@@ -330,7 +330,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
     // L1's hooks' bypasses (`heap_part.rs`): the collector's writes, each
     // from where it is made.
-    ("collector_entry_mut", |file| collector(file) || file == "forwarded.rs"),
+    ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_set_cdr", |file| collector(file) || ["undo.rs", "heap_part_tests.rs"].contains(&file)),
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),

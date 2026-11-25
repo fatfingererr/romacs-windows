@@ -280,7 +280,7 @@ impl Vm {
                 // The collector's writes: past L1's hooks (`heap_part.rs`).
                 UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
                 UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
-                UndoEdit::Compacted(buffer) => self.note_undo_compacted(Value::reference(buffer + 1, 0)),
+                UndoEdit::Compacted(buffer) => self.collector_note_undo_compacted(buffer),
                 UndoEdit::Offer => self.undo_offers_due = true,
             }
         }
@@ -289,6 +289,16 @@ impl Vm {
     /// `BUF_COMPACT` (BUFFER) = `BUF_MODIFF` (BUFFER).
     fn note_undo_compacted(&mut self, buffer: Value) {
         let state = self.buffer_state_mut(buffer).expect("a buffer");
+        state.compact = state.modiff;
+    }
+    /// As `note_undo_compacted`, for the collector (`apply_undo_edits`) and
+    /// the buffer at entry BUFFER: past L1's hooks, its card and `DIRTY` alone.
+    fn collector_note_undo_compacted(&mut self, buffer: usize) {
+        let state = match self.objects.collector_entry_mut(buffer) {
+            data::Object::Buffer(b) => &mut b.state,
+            data::Object::ByteBuffer(b) => &mut b.state,
+            _ => return,
+        };
         state.compact = state.modiff;
     }
 
