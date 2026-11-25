@@ -10,6 +10,8 @@
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
 //! values are, not which, and marks nothing.
 use crate::Slot;
+use crate::stamps::Stamps;
+use crate::table::L1;
 
 /// Slots to a card.
 const CARD: usize = 64;
@@ -23,6 +25,8 @@ pub(crate) struct Slots {
     /// This heap's flag byte (`table::L1`): any bit set sends a write to the
     /// slow path, out of line.
     flags: u8,
+    /// L1's stamp of each slot while `L1` is set (`stamps.rs`).
+    stamps: Stamps,
 }
 
 impl std::ops::Deref for Slots {
@@ -64,11 +68,14 @@ impl Slots {
     #[cold]
     #[inline(never)]
     fn flagged_write(&mut self, i: usize) {
-        let _ = i;
+        if self.flags & L1 != 0 {
+            self.stamps.first(i);
+        }
     }
-    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
-    pub(crate) fn set_flags(&mut self, flags: u8) {
-        self.flags = flags;
+    /// L1's stamps (`stamps.rs`), for tests.
+    #[cfg(test)]
+    pub(crate) fn stamps(&self) -> &Stamps {
+        &self.stamps
     }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
@@ -78,6 +85,7 @@ impl Slots {
         }
         self.cards[i / CARD] = 1;
         self.list.push(slot);
+        if self.flags & L1 != 0 { self.stamps.pushed(); }
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
@@ -87,6 +95,7 @@ impl Slots {
     pub(crate) fn clear(&mut self) {
         self.list.clear();
         self.cards.clear();
+        self.stamps.truncate(0);
     }
     /// The ranges of slots that may have been written since the last
     /// collection, a card each.
@@ -107,5 +116,11 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
+    }
+}
+
+impl crate::stamps::Heap for Slots {
+    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
+        (&mut self.flags, &mut self.stamps, self.list.len())
     }
 }

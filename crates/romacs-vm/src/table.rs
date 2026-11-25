@@ -34,6 +34,7 @@
 use crate::Value;
 use crate::data::Object;
 use crate::hash::HashTable;
+use crate::stamps::Stamps;
 use std::ops::Index;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -338,6 +339,8 @@ pub(crate) struct Table<T> {
     image: ImageSet,
     /// This heap's flag byte (`L1`).
     flags: u8,
+    /// L1's stamp of each entry while `L1` is set (`stamps.rs`).
+    stamps: Stamps,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
@@ -348,7 +351,7 @@ pub(crate) struct Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, image_reached: false, cards: Vec::new(),
+            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Vec::new(),
             #[cfg(test)]
             reused: 0,
         }
@@ -483,16 +486,19 @@ impl<T> Table<T> {
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, i: usize) {
-        let _ = i;
+        if self.flags & L1 != 0 {
+            self.stamps.first(i);
+        }
     }
     /// This heap's flag byte (`L1`).
     #[inline(always)]
     pub(crate) fn flags(&self) -> u8 {
         self.flags
     }
-    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
-    pub(crate) fn set_flags(&mut self, flags: u8) {
-        self.flags = flags;
+    /// L1's stamps (`stamps.rs`), for tests.
+    #[cfg(test)]
+    pub(crate) fn stamps(&self) -> &Stamps {
+        &self.stamps
     }
     /// As `store_at`, with the image's set beside: what a hash table's
     /// stores need.
@@ -548,6 +554,7 @@ impl<T> Table<T> {
         self.cursor = i + 1;
         self.cards[i / CARD] = 1;
         self.colors[i] = IN_USE;
+        if self.flags & L1 != 0 { self.stamps.born_at(i); }
         self.entries[i] = value;
         i
     }
@@ -561,6 +568,7 @@ impl<T> Table<T> {
         let i = self.colors.len();
         if i / CARD == self.cards.len() { self.cards.push(1) } else { self.cards[i / CARD] = 1 }
         self.colors.push(IN_USE);
+        if self.flags & L1 != 0 { self.stamps.pushed(); }
         self.entries.push(value);
         self.entries.len() - 1
     }
@@ -717,6 +725,7 @@ impl<T> Table<T> {
         self.free -= self.entries.len() - len;
         self.entries.truncate(len);
         self.colors.truncate(len);
+        self.stamps.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:
@@ -727,6 +736,7 @@ impl<T> Table<T> {
             let keep = len.saturating_mul(2).max(floor);
             self.entries.shrink_to(keep);
             self.colors.shrink_to(keep);
+            self.stamps.shrink_to(keep);
             return;
         }
         let keep = len.saturating_add(budget).saturating_mul(2);
@@ -778,6 +788,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
+        self.stamps.compact(map);
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
@@ -788,6 +799,7 @@ impl<T> Table<T> {
         // Cards and colours for them first, whatever FILLER does (`store_at`).
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
+        self.stamps.prepend(n);
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
         self.dense();
     }
@@ -797,6 +809,7 @@ impl<T> Table<T> {
         // cards before the colours.
         self.cards.resize(self.entries.len().div_ceil(CARD), 0);
         self.colors.resize(self.entries.len(), OLD | IN_USE);
+        debug_assert!(self.stamps.is_empty() || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
         // The image's colours are written only where a mark is to clear:
         // its pages stay the image's.
         let image = self.image.len.min(self.colors.len());
@@ -1050,3 +1063,9 @@ mod tests;
 #[cfg(test)]
 #[path = "table_image_tests.rs"]
 mod image_tests;
+
+impl<T> crate::stamps::Heap for Table<T> {
+    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
+        (&mut self.flags, &mut self.stamps, self.entries.len())
+    }
+}

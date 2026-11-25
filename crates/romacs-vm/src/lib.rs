@@ -1426,6 +1426,9 @@ pub struct Vm {
     buffer_resolutions: usize,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
+    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
+    /// only by `Vm::segment_boundary`.
+    segment: u32,
     /// The rest of that context, which no world image holds: the engines'
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
@@ -1780,6 +1783,7 @@ impl Vm {
             #[cfg(test)]
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
+            segment: 1,
             mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),

@@ -10,6 +10,8 @@
 //! (`collector_iter_mut`) changes where values are, not which, and records
 //! nothing.
 use crate::Function;
+use crate::stamps::Stamps;
+use crate::table::L1;
 use std::sync::Arc;
 
 /// Ids recorded before the record is given up as lost: a minor that finds
@@ -44,6 +46,8 @@ pub(crate) struct Functions {
     /// This heap's flag byte (`table::L1`): any bit set sends a store to a
     /// live id to the slow path, out of line.
     flags: u8,
+    /// L1's stamp of each id while `L1` is set (`stamps.rs`).
+    stamps: Stamps,
 }
 
 impl std::ops::Deref for Functions {
@@ -68,11 +72,14 @@ impl Functions {
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, id: usize) {
-        let _ = id;
+        if self.flags & L1 != 0 {
+            self.stamps.first(id);
+        }
     }
-    /// Set this heap's flag byte, at a boundary (`Vm::set_l1`).
-    pub(crate) fn set_flags(&mut self, flags: u8) {
-        self.flags = flags;
+    /// L1's stamps (`stamps.rs`), for tests.
+    #[cfg(test)]
+    pub(crate) fn stamps(&self) -> &Stamps {
+        &self.stamps
     }
     fn record(&mut self, id: usize) {
         if let Some(kept @ &mut UNTOUCHED) = self.image.get_mut(id) {
@@ -97,6 +104,7 @@ impl Functions {
         let id = self.list.len();
         self.record(id);
         self.list.push(function);
+        if self.flags & L1 != 0 { self.stamps.pushed(); }
         id
     }
     /// FUNCTION in place of function ID.
@@ -119,6 +127,7 @@ impl Functions {
     #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.list.clear();
+        self.stamps.truncate(0);
         self.settle();
     }
     /// The ids changed since the last collection, or none if the record was
@@ -206,5 +215,11 @@ mod tests {
         functions.change(b);
         assert_eq!(functions.image_touched(), [b], "neither a new id nor one free at the restore is the image's");
         assert_eq!(functions.image_untouched().collect::<Vec<_>>(), [a]);
+    }
+}
+
+impl crate::stamps::Heap for Functions {
+    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
+        (&mut self.flags, &mut self.stamps, self.list.len())
     }
 }
