@@ -403,13 +403,13 @@ impl Table<(Value, Value)> {
     }
     #[inline]
     pub(crate) fn set_car(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry.0 = new;
     }
     #[inline]
     pub(crate) fn set_cdr(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry.1 = new;
     }
@@ -423,7 +423,7 @@ impl Table<(Value, Value)> {
 impl Table<Value> {
     #[inline]
     pub(crate) fn set(&mut self, i: usize, new: Value) {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         *entry = new;
     }
@@ -433,7 +433,7 @@ impl Table<Object> {
     /// Store NEW in slot K of the vector or record at entry I.
     #[inline]
     pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), SlotFault> {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         let (Object::Vector(items) | Object::Record(items)) = entry else {
             return Err(SlotFault::NotSlots);
         };
@@ -463,7 +463,7 @@ impl Table<Object> {
     /// place: `update_element` for many slots at once, through the same
     /// barrier (`Vm::update_elements`).
     pub(crate) fn elements_mut(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], SlotFault> {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         let (Object::Vector(items) | Object::Record(items)) = entry else {
             return Err(SlotFault::NotSlots);
         };
@@ -524,7 +524,7 @@ impl<T: WholeEntry + HeapEntry> Table<T> {
     /// table while it lives, and nothing runs Lisp without the VM it is part of.
     #[inline]
     pub(crate) fn entry_mut(&mut self, i: usize) -> &mut T {
-        let (entry, color, _) = self.store_at(i);
+        let (entry, color) = self.store_at(i);
         *color |= DIRTY;
         entry
     }
@@ -539,24 +539,25 @@ impl<T: WholeEntry + HeapEntry> Table<T> {
 }
 
 impl<T: HeapEntry> Table<T> {
-    /// Entry I, its colour and the log, borrowed apart: what a store needs,
-    /// for one test of I.
+    /// Entry I and its colour, borrowed apart: what a store needs, for one
+    /// test of I. Two references, so the flagged path returns them in
+    /// registers: a handler that inlines a store keeps its dispatch a jump.
     #[inline(always)]
-    fn store_at(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
+    fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
         if self.flags != 0 {
             return self.store_at_flagged(i);
         }
-        let (entry, color, barrier, _) = self.store_parts(i);
-        (entry, color, barrier)
+        let (entry, color, _, _) = self.store_parts(i);
+        (entry, color)
     }
     /// `store_at` in a flagged heap, out of line: the hook, then the parts,
     /// returned, so the inlined store has nothing to take back from a call.
     #[cold]
     #[inline(never)]
-    fn store_at_flagged(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier) {
+    fn store_at_flagged(&mut self, i: usize) -> (&mut T, &mut u8) {
         self.flagged_store(i);
-        let (entry, color, barrier, _) = self.store_parts(i);
-        (entry, color, barrier)
+        let (entry, color, _, _) = self.store_parts(i);
+        (entry, color)
     }
     /// The slow path of a store or handout into entry I of a flagged heap,
     /// before the write: L1's first store of the segment into an old entry
