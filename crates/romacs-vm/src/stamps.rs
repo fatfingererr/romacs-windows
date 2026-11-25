@@ -84,6 +84,7 @@ impl Stamps {
         Some(if stamp < self.born { Stamp::Old } else if stamp == self.born { Stamp::Born } else { Stamp::Logged })
     }
     /// Whether the heap holds any stamp.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.of.is_empty()
     }
@@ -108,11 +109,8 @@ impl Stamps {
         self.of.truncate(len);
     }
     /// A compaction kept the entries MAP does not send to `usize::MAX`, in
-    /// order: their stamps go with them.
+    /// order: their stamps go with them. The caller tested the heap's `L1` bit.
     pub(crate) fn compact(&mut self, map: &[usize]) {
-        if self.of.is_empty() {
-            return;
-        }
         let mut i = 0;
         self.of.retain(|_| {
             let live = map[i] != usize::MAX;
@@ -121,11 +119,10 @@ impl Stamps {
         });
     }
     /// N free fillers went in front of every entry: old, as a free entry's
-    /// stamp is until its reuse writes `B`.
+    /// stamp is until its reuse writes `B`. The caller tested the heap's `L1`
+    /// bit.
     pub(crate) fn prepend(&mut self, n: usize) {
-        if !self.of.is_empty() {
-            self.of.splice(0..0, std::iter::repeat_n(0, n));
-        }
+        self.of.splice(0..0, std::iter::repeat_n(0, n));
     }
     /// Give back what is held beyond KEEP stamps.
     pub(crate) fn shrink_to(&mut self, keep: usize) {
@@ -147,10 +144,6 @@ impl Vm {
     /// Whether the write log's barrier is on.
     pub(crate) fn l1(&self) -> bool {
         self.conses.flags() & L1 != 0
-    }
-    /// `S`, the open segment.
-    pub(crate) fn segment(&self) -> u32 {
-        self.segment
     }
     /// A segment boundary, the one entry point of every kind (a wait, an
     /// escape, a frame end, `garbage-collect`, a turn's dispatch and end):
@@ -185,11 +178,6 @@ impl Vm {
             *flag = flags;
             stamps.enable(on, len);
         }
-    }
-    /// Set `S`, for a test of its exhaustion.
-    #[cfg(test)]
-    pub(crate) fn set_segment(&mut self, s: u32) {
-        self.segment = s;
     }
 }
 

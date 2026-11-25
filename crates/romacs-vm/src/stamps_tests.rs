@@ -61,15 +61,15 @@ fn every_heap_is_stamped() {
 #[test]
 fn enabling_advances_the_segment() {
     let mut vm = Vm::new();
-    let s = vm.segment();
+    let s = vm.segment;
     vm.set_l1(true);
-    assert_eq!(vm.segment(), s + 1, "enabling is a boundary");
+    assert_eq!(vm.segment, s + 1, "enabling is a boundary");
     let i = cons_index(vm.alloc_cons(Value::NIL, Value::NIL));
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Born));
     vm.set_l1(false);
     assert!(vm.conses.stamps().is_empty(), "off holds no stamp");
     vm.set_l1(true);
-    assert_eq!(vm.segment(), s + 3);
+    assert_eq!(vm.segment, s + 3);
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Old), "what was born before the enable reads old");
 }
 
@@ -80,12 +80,12 @@ fn exhaustion_is_checked() {
     assert!(born_stamp(LAST_SEGMENT).checked_add(1).is_some(), "the last segment's logged stamp fits");
     let mut vm = Vm::new();
     vm.set_l1(true);
-    vm.set_segment(LAST_SEGMENT - 1);
+    vm.segment = LAST_SEGMENT - 1;
     vm.segment_boundary();
     let i = cons_index(vm.alloc_cons(Value::NIL, Value::NIL));
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Born));
     vm.segment_boundary();
-    assert_eq!(vm.segment(), 1, "an exhausted S starts over");
+    assert_eq!(vm.segment, 1, "an exhausted S starts over");
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Old), "and every stamp reads old");
     vm.conses.set_car(i, Value::TRUE);
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Logged));
@@ -122,4 +122,15 @@ fn stamps_move_with_their_entries() {
     let i = t.alloc(Value::NIL);
     assert_eq!(t.stamps().len(), t.len());
     assert_eq!(t.stamps().state(i), Some(Stamp::Born), "a reused or pushed entry is born");
+}
+
+#[test]
+fn an_empty_heap_with_l1_on_keeps_its_stamps() {
+    let mut t = stamped(0);
+    t.collector_prepend(3, || Value::NIL);
+    assert_eq!(t.stamps().len(), 3, "fillers in front of nothing are stamped while on");
+    t.collector_compact(&[0, usize::MAX, 1], |_| {});
+    assert_eq!(t.stamps().len(), 2);
+    let i = t.alloc(Value::NIL);
+    assert_eq!(t.stamps().state(i), Some(Stamp::Born));
 }

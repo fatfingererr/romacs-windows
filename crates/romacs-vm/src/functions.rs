@@ -76,11 +76,6 @@ impl Functions {
             self.stamps.first(id);
         }
     }
-    /// L1's stamps (`stamps.rs`), for tests.
-    #[cfg(test)]
-    pub(crate) fn stamps(&self) -> &Stamps {
-        &self.stamps
-    }
     fn record(&mut self, id: usize) {
         if let Some(kept @ &mut UNTOUCHED) = self.image.get_mut(id) {
             *kept = TOUCHED;

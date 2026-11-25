@@ -788,7 +788,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
-        self.stamps.compact(map);
+        if self.flags & L1 != 0 { self.stamps.compact(map); }
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
@@ -799,7 +799,7 @@ impl<T> Table<T> {
         // Cards and colours for them first, whatever FILLER does (`store_at`).
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
-        self.stamps.prepend(n);
+        if self.flags & L1 != 0 { self.stamps.prepend(n); }
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
         self.dense();
     }
@@ -809,7 +809,7 @@ impl<T> Table<T> {
         // cards before the colours.
         self.cards.resize(self.entries.len().div_ceil(CARD), 0);
         self.colors.resize(self.entries.len(), OLD | IN_USE);
-        debug_assert!(self.stamps.is_empty() || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
+        debug_assert!(self.flags & L1 == 0 || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
         // The image's colours are written only where a mark is to clear:
         // its pages stay the image's.
         let image = self.image.len.min(self.colors.len());
