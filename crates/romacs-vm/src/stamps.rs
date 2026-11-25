@@ -201,6 +201,7 @@ impl Vm {
     /// Lisp is being replayed, or no longer: every heap's `L1` bit is
     /// cleared while it is, so nothing is recorded, and restored after.
     /// `S` stays, and no stamp is touched.
+    #[cfg_attr(not(test), expect(dead_code, reason = "L1c's replay sets it"))]
     pub(crate) fn set_replaying(&mut self, replaying: bool) {
         self.mutator.replaying = replaying;
         let set = self.l1 && !replaying;

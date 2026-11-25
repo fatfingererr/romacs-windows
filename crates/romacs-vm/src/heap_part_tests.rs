@@ -4,7 +4,6 @@
 //! through a compaction.
 use super::*;
 use crate::Vm;
-use crate::stamps::Heap;
 
 fn cons(vm: &mut Vm, car: Value) -> usize {
     vm.alloc_cons(car, Value::NIL).index_if(3).expect("a cons")
@@ -193,4 +192,22 @@ fn a_reused_symbol_slot_is_born() {
     assert_eq!(vm.mutator.l1_ordered.born, before + 1, "with its Born record");
     vm.slots[free].value = Value::TRUE;
     assert!(vm.slots.stamps().part().iter().all(|(i, _)| *i as usize != free), "no image of the dead slot");
+}
+
+#[test]
+fn a_puthash_records_its_holder_once() {
+    // S12: a hash table's store takes the flagged holder test, below which
+    // `hash_mut` hands out the table.
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(setq hp-h (make-hash-table :test 'eq)) (puthash 'hp-k 1 hp-h)").expect("runs");
+    let table = vm.eval_source_raw("hp-h").expect("runs");
+    let table = object(table);
+    vm.set_l1(true);
+    let holders = |vm: &Vm| kinds(vm.objects.stamps().part()).iter().filter(|(i, _)| *i as usize == table).count();
+    vm.eval_source_raw("(puthash 'hp-k 2 hp-h) (puthash 'hp-j 3 hp-h) (remhash 'hp-k hp-h)").expect("runs");
+    assert_eq!(holders(&vm), 1, "one Holder for the table, however many operations");
+    assert!(matches!(vm.objects.stamps().part().iter().find(|(i, _)| *i as usize == table), Some((_, Image::Holder))));
+    vm.segment_boundary();
+    vm.eval_source_raw("(puthash 'hp-k 4 hp-h)").expect("runs");
+    assert_eq!(holders(&vm), 1, "and once again in the next segment");
 }
