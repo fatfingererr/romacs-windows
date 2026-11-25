@@ -75,18 +75,23 @@ fn enabling_advances_the_segment() {
 
 #[test]
 fn exhaustion_is_checked() {
-    assert_eq!(next_segment(LAST_SEGMENT), Err(SegmentsExhausted), "no wrap");
-    assert_eq!(next_segment(LAST_SEGMENT - 1), Ok(LAST_SEGMENT));
-    assert!(born_stamp(LAST_SEGMENT).checked_add(1).is_some(), "the last segment's logged stamp fits");
+    assert_eq!(born_stamp(LAST_SEGMENT + 1, 0), Err(SegmentsExhausted), "no wrap");
+    assert_eq!(born_stamp(LAST_SEGMENT + 9, 9), Ok(born_stamp(LAST_SEGMENT, 0).expect("fits")));
+    assert!(born_stamp(LAST_SEGMENT, 0).expect("fits").checked_add(1).is_some(), "the last segment's logged stamp fits");
     let mut vm = Vm::new();
     vm.set_l1(true);
     vm.segment = LAST_SEGMENT - 1;
     vm.segment_boundary();
     let i = cons_index(vm.alloc_cons(Value::NIL, Value::NIL));
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Born));
+    // A stamp kept outside the heaps, as `S` itself (L1b's text family's).
+    let kept = vm.segment;
     vm.segment_boundary();
-    assert_eq!(vm.segment, 1, "an exhausted S starts over");
-    assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Old), "and every stamp reads old");
+    assert_eq!(vm.segment, LAST_SEGMENT + 1, "S goes on rising past the heaps' room");
+    assert_ne!(kept, vm.segment, "so what was born before never reads born again");
+    assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Old), "every heap stamp reads old");
+    let j = cons_index(vm.alloc_cons(Value::NIL, Value::NIL));
+    assert_eq!(vm.conses.stamps().state(j), Some(Stamp::Born));
     vm.conses.set_car(i, Value::TRUE);
     assert_eq!(vm.conses.stamps().state(i), Some(Stamp::Logged));
 }
@@ -96,12 +101,12 @@ fn stamped(n: usize) -> Table<Value> {
     let mut t = Table::default();
     let (flags, stamps, _) = t.l1_parts();
     *flags = L1;
-    stamps.open(born_stamp(5));
+    stamps.open(born_stamp(5, 0).expect("fits"));
     stamps.enable(true, 0);
     for _ in 0..n {
         t.push(Value::NIL);
     }
-    t.l1_parts().1.open(born_stamp(6));
+    t.l1_parts().1.open(born_stamp(6, 0).expect("fits"));
     for i in (1..n).step_by(2) {
         t.set(i, Value::TRUE);
     }

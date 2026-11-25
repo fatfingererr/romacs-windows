@@ -3,8 +3,11 @@
 //! beside its entries, and the segment counter `S` they are read against.
 //!
 //! A segment runs from one boundary to the next (`Vm::segment_boundary`).
-//! Its born stamp is `B = 2S`, captured into every heap at the boundary, so
-//! it is fixed for the segment. An entry's stamp says, against `B`:
+//! `S` only grows and never repeats, so a stamp kept anywhere as `S` itself
+//! (a text family's, an anchor's) can never read born again. The heaps'
+//! stamps are narrower: they count from an offset, `Vm::stamp_base`, so the
+//! segment's born stamp is `B = 2(S - base)`, captured into every heap at the
+//! boundary and fixed for the segment. An entry's stamp says, against `B`:
 //! - below `B`: old, made before the segment and not stored into in it;
 //! - `B`: born in the segment;
 //! - `B + 1`: logged, first-stored in the segment.
@@ -16,21 +19,17 @@
 use crate::Vm;
 use crate::table::L1;
 
-/// The last segment whose `B + 1` fits a stamp.
-const LAST_SEGMENT: u32 = u32::MAX / 2;
+/// The last segment past the heaps' offset whose `B + 1` fits a stamp.
+const LAST_SEGMENT: u64 = (u32::MAX / 2) as u64;
 
-/// `S` has no next: its stamps would wrap.
+/// The heaps' stamps have no room for segment S: they would wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SegmentsExhausted;
 
-/// The segment after S, never wrapping.
-pub(crate) fn next_segment(s: u32) -> Result<u32, SegmentsExhausted> {
-    s.checked_add(1).filter(|&next| next <= LAST_SEGMENT).ok_or(SegmentsExhausted)
-}
-
-/// Segment S's born stamp, `B`.
-pub(crate) fn born_stamp(s: u32) -> u32 {
-    2 * s
+/// Segment S's born stamp in the heaps, counted from BASE, never wrapping.
+pub(crate) fn born_stamp(s: u64, base: u64) -> Result<u32, SegmentsExhausted> {
+    let past = s.checked_sub(base).filter(|&past| past <= LAST_SEGMENT).ok_or(SegmentsExhausted)?;
+    Ok(2 * u32::try_from(past).map_err(|_| SegmentsExhausted)?)
 }
 
 /// What an entry's stamp says in the open segment.
@@ -148,20 +147,22 @@ impl Vm {
     /// A segment boundary, the one entry point of every kind (a wait, an
     /// escape, a frame end, `garbage-collect`, a turn's dispatch and end):
     /// `S` advances and every heap takes the new segment's `B`, once, fixed
-    /// until the next. No stamp is cleared. Should `S` have no next, every
-    /// stamp becomes old and `S` starts over at 1: on beta's one mutator a
-    /// boundary has no segment open, so that only logs more.
+    /// until the next. No stamp is cleared. Should the heaps' stamps have no
+    /// room for `S`, every one of them becomes old and their offset moves to
+    /// just below `S`, which goes on rising: on beta's one mutator a boundary
+    /// has no segment open, so that only logs more.
     pub(crate) fn segment_boundary(&mut self) {
-        self.segment = match next_segment(self.segment) {
-            Ok(next) => next,
+        self.segment = self.segment.checked_add(1).expect("2^64 segments");
+        let born = match born_stamp(self.segment, self.stamp_base) {
+            Ok(born) => born,
             Err(SegmentsExhausted) => {
                 for heap in self.heaps() {
                     heap.l1_parts().1.renormalise();
                 }
-                1
+                self.stamp_base = self.segment - 1;
+                born_stamp(self.segment, self.stamp_base).expect("a segment just past the offset")
             }
         };
-        let born = born_stamp(self.segment);
         for heap in self.heaps() {
             heap.l1_parts().1.open(born);
         }
