@@ -10,4 +10,3 @@ fn romacs_l1(cx; optional set: Value, on: Value) {
     }
     Ok(if cx.l1() { Value::TRUE } else { Value::NIL })
 }}
-
