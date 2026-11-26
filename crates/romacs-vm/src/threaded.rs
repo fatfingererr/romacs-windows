@@ -473,7 +473,9 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure.
+    // Nonzero only for a direct, capture-free, exact-arity closure, or a
+    // closure a generic call reaches through its symbol, TARGET
+    // (`remember_symbol`).
     world_version: u64,
     target: Value,
     function: usize,
@@ -3051,6 +3053,7 @@ unsafe fn invoke(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
+        let mut target = target;
         if !target.tag_is(4) {
             let entry = *en.entries.get_unchecked((*pc).site);
             if entry.target == target {
@@ -3061,7 +3064,12 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            return resolve_entry(e, r, pc, target, start, argc);
+            // A closure called through its symbol, no function cell written
+            // since (`remember_symbol`): the symbol's cell holds it still.
+            if entry.target != target || entry.world_version != en.vm.world_version || !symbol_entry(target) {
+                return resolve_entry(e, r, pc, target, start, argc);
+            }
+            target = en.vm.slots.get_unchecked(target.payload() as usize - 1).function;
         }
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -3307,6 +3315,9 @@ unsafe fn invoke_full(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
+        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            remember_symbol(&mut e, (*pc).site, function, target);
+        }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
         }
@@ -4176,6 +4187,36 @@ unsafe fn t2_dispatch(
 // a native frame. Without LTO, as under the gate profile, `HashSet::contains`
 // is not inlined and takes `&slot`. The helpers below keep that scratch, and
 // the prepare_apply Result with its error drop, out of the dispatching frame.
+/// Whether TARGET is a symbol a call site may remember (`remember_symbol`).
+#[inline(always)]
+fn symbol_entry(target: Value) -> bool {
+    target.tag_is(7) && target != Value::UNBOUND
+}
+/// Remember at the generic call SITE (`Op::Call`) that SYMBOL's function is
+/// CLOSURE, so `invoke` enters it without resolving SYMBOL again for as long
+/// as no function cell is written: every write advances `world_version`
+/// (`Vm::define_function`), and the site's entry then misses. Only where the
+/// site already enters CLOSURE's function, and SYMBOL's own cell holds
+/// CLOSURE: an alias, a macro and an autoload are resolved on every call. The
+/// call still names SYMBOL in the backtrace, read from its register
+/// (`trace_call`).
+#[inline(never)]
+fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
+    let slot = symbol.payload() as usize - 1;
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure) || e.vm.macros.contains(&slot) {
+        return;
+    }
+    let Some(function) = e.vm.closures.get(closure.payload() as usize).map(|closure| closure.function) else { return };
+    let world = e.vm.world_version;
+    if let Some(entry) = e.entries.get_mut(site)
+        && entry.lowered
+        && entry.function == function
+        && entry.primitive.is_none()
+    {
+        entry.target = symbol;
+        entry.world_version = world;
+    }
+}
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
 fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
