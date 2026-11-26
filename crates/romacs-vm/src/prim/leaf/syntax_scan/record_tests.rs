@@ -116,16 +116,25 @@ fn sub_leaf(step: usize, callback: &str) -> String {
       (let* ((cold (condition-case err (scan-sexps 1 1) (error err))) (stats (romacs-syntax-summaries-stats))
              (warm (condition-case err (scan-sexps 1 1) (error err))))
         (widen)
-        (list cold warm (plist-get stats :leaf-scans) (plist-get (romacs-syntax-summaries-stats) :skipped))))"#)
+        (list cold warm (plist-get stats :leaf-scans) (plist-get (romacs-syntax-summaries-stats) :skipped) (plist-get stats :joins))))"#)
 }
 
-/// The values, leaves recorded by the cold scan and characters the warm
-/// one folded, of SHOWN.
-fn sub_leaf_counts(shown: &str) -> (String, i64, i64) {
-    let mut fields = shown.strip_suffix(')').unwrap_or(shown).rsplitn(3, ' ');
-    let folded = fields.next().unwrap().parse().unwrap_or(-1);
-    let recorded = fields.next().unwrap().parse().unwrap_or(-1);
-    (fields.next().unwrap_or("").to_owned(), recorded, folded)
+/// What SHOWN, a `sub_leaf' value, says.
+struct SubLeaf {
+    /// The cold and warm scans' values.
+    values: String,
+    /// Leaves the cold scan recorded, reads it joined across a stop, and
+    /// characters the warm scan folded.
+    recorded: i64,
+    joins: i64,
+    folded: i64,
+}
+
+fn sub_leaf_counts(shown: &str) -> SubLeaf {
+    let mut fields = shown.strip_suffix(')').unwrap_or(shown).rsplitn(4, ' ');
+    let mut count = || fields.next().unwrap().parse().unwrap_or(-1);
+    let (joins, folded, recorded) = (count(), count(), count());
+    SubLeaf { values: fields.next().unwrap_or("").to_owned(), recorded, joins, folded }
 }
 
 /// A propertizer moving the frontier 300 characters at a time stops every
@@ -140,19 +149,18 @@ fn a_leaf_read_across_stops_for_lisp_is_recorded() {
     }
     for callback in ["", "(unless (get 'sub-leaf 'narrowed) (put 'sub-leaf 'narrowed t) (narrow-to-region 1 (- (point-max) 50)))"] {
         let (plain, served) = parity(&sub_leaf(300, callback));
-        let (plain_values, ..) = sub_leaf_counts(&plain);
-        let (values, recorded, folded) = sub_leaf_counts(&served);
-        assert_eq!(values, plain_values, "callback {callback:?}");
+        let SubLeaf { values, recorded, folded, .. } = sub_leaf_counts(&served);
+        assert_eq!(values, sub_leaf_counts(&plain).values, "callback {callback:?}");
         assert!(recorded >= 15, "callback {callback:?}: {recorded} leaves recorded across stops ({served})");
         assert!(folded >= 15 * 1024, "callback {callback:?}: the warm scan folded {folded} characters ({served})");
     }
 }
 
 /// Callbacks that change what a pending leaf read means: a touch over the
-/// text already read, a suffix touch that makes the leaf's cut unsafe (a
-/// slash given first-half comment-start syntax before a second-half star
-/// at the next leaf's start), a `modify-syntax-entry' on the same table,
-/// and a quit. The scans, cold and warm, give what the plain scanner gives.
+/// text already read, a `modify-syntax-entry' on the same table, and a
+/// quit. The scans, cold and warm, give what the plain scanner gives; the
+/// touch and the write refuse joins that a callback changing nothing
+/// makes.
 #[test]
 fn a_callback_that_changes_a_pending_read_is_seen() {
     if !own_process("record_tests::a_callback_that_changes_a_pending_read_is_seen") {
@@ -161,24 +169,55 @@ fn a_callback_that_changes_a_pending_read_is_seen() {
     let touch_prefix = "(when (< pos 1500) (put-text-property 10 11 'syntax-table (string-to-syntax \"(\")))";
     let write_table = "(when (< pos 1500) (modify-syntax-entry ?a \"(\"))";
     let quit = "(when (and (< pos 1500) (not (boundp 'quitted))) (setq quitted t) (throw 'out nil))";
+    let caught = |callback: &str| sub_leaf(300, callback)
+        .replace("(condition-case err (scan-sexps 1 1) (error err))", "(catch 'out (condition-case err (scan-sexps 1 1) (error err)))");
+    let unchanged = sub_leaf_counts(&parity(&caught("")).1).joins;
     for callback in [touch_prefix, write_table, quit] {
-        let scenario = sub_leaf(300, callback).replace("(condition-case err (scan-sexps 1 1) (error err))", "(catch 'out (condition-case err (scan-sexps 1 1) (error err)))");
-        let (plain, served) = parity(&scenario);
-        assert_eq!(sub_leaf_counts(&served).0, sub_leaf_counts(&plain).0, "callback {callback}");
+        let (plain, served) = parity(&caught(callback));
+        let counts = sub_leaf_counts(&served);
+        assert_eq!(counts.values, sub_leaf_counts(&plain).values, "callback {callback}");
+        if callback != quit {
+            assert!(counts.joins < unchanged, "callback {callback}: {} joins, {unchanged} with a callback that changes nothing", counts.joins);
+        }
     }
-    let suffix = r#"(with-temp-buffer
+}
+
+/// A suffix touch that makes a pending read's leaf cut unsafe: a slash at
+/// the cut after 3072, given first-half comment-start syntax before the
+/// second-half star at the next leaf's start, by the first callback inside
+/// that leaf (the stop at 2101, which the read has not reached past). The
+/// leaf's read is joined across none of its four stops and not recorded,
+/// where a callback that changes nothing joins it across all four; the
+/// scans give what the plain scanner gives.
+#[test]
+fn a_suffix_touch_at_a_pending_reads_cut_refuses_it() {
+    if !own_process("record_tests::a_suffix_touch_at_a_pending_reads_cut_refuses_it") {
+        return;
+    }
+    let scenario = |touch: &str| format!(r#"(with-temp-buffer
       (let ((st (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st))) (modify-syntax-entry ?* ". 23" st) (modify-syntax-entry ?/ "." st) (set-syntax-table st))
       (set (make-local-variable 'parse-sexp-ignore-comments) t)
-      (insert "(") (while (< (point) 1024) (insert "a")) (insert "/* (c) */") (dotimes (_ 800) (insert "(a b) ")) (insert ")")
+      (insert "(") (while (< (point) 3072) (insert "a ")) (insert "/* (c) */") (dotimes (_ 800) (insert "(a b) ")) (insert ")")
       (set (make-local-variable 'parse-sexp-lookup-properties) t)
       (set (make-local-variable 'syntax-propertize--done) 1)
       (fset 'internal--syntax-propertize
-            (lambda (pos) (when (< pos 1024) (put-text-property 1024 1025 'syntax-table (string-to-syntax ". 1")))
+            (lambda (pos) (when (and {touch} (< 2049 pos 3072)) (put-text-property 3072 3073 'syntax-table (string-to-syntax ". 1")))
               (setq syntax-propertize--done (min (point-max) (+ pos 300)))))
-      (mapcar (lambda (f) (condition-case err (funcall f) (error err)))
-              (list (lambda () (scan-sexps 1 1)) (lambda () (scan-sexps 1 1)) (lambda () (scan-lists 1025 1 1)) (lambda () (scan-sexps 1 1)))))"#;
-    let (plain, served) = parity(suffix);
-    assert_eq!(served, plain, "a suffix touch at the cut");
+      (let ((values (mapcar (lambda (f) (condition-case err (funcall f) (error err)))
+                            (list (lambda () (scan-sexps 1 1)) (lambda () (scan-sexps 1 1)) (lambda () (scan-lists 3073 1 1)) (lambda () (scan-sexps 1 1))))))
+        (list values (plist-get (romacs-syntax-summaries-stats) :joins) (plist-get (romacs-syntax-summaries-stats) :leaf-scans))))"#);
+    let counts = |shown: &str| -> (String, i64, i64) {
+        let mut fields = shown.strip_suffix(')').unwrap().rsplitn(3, ' ');
+        let scans = fields.next().unwrap().parse().unwrap_or(-1);
+        let joins = fields.next().unwrap().parse().unwrap_or(-1);
+        (fields.next().unwrap().to_owned(), joins, scans)
+    };
+    let (plain, served) = parity(&scenario("t"));
+    let (values, joins, scans) = counts(&served);
+    assert_eq!(values, counts(&plain).0, "a suffix touch at the cut");
+    let (_, unchanged_joins, unchanged_scans) = counts(&parity(&scenario("nil")).1);
+    assert_eq!(unchanged_joins - joins, 4, "the touched leaf's stops joined: {joins} joins, untouched {unchanged_joins}");
+    assert!(scans < unchanged_scans, "the touched leaf is not recorded: {scans} leaves recorded, untouched {unchanged_scans}");
 }
 
 /// Sol's reentrant witness: a scan with comments visible stops for the
@@ -205,20 +244,77 @@ fn a_reentrant_suspension_is_not_joined() {
       (with-temp-buffer {text}
         {}
         (let ((outer (condition-case err (scan-lists 1 10001 1) (error err))))
-          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1)))))"#,
+          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins)))))"#,
         callback("(let ((parse-sexp-ignore-comments t)) (scan-lists 1 10000 1))"));
+    // The values, and the reads joined across a stop: the outer run's read
+    // is not joined; with no inner scan, it is.
+    let split = |shown: &str| shown.strip_suffix(')').unwrap().rsplit_once(' ').map(|(values, joins)| (values.to_owned(), joins.to_owned())).unwrap();
     let (plain, served) = parity(&same);
-    assert_eq!(served, plain, "one buffer");
+    assert_eq!(split(&served).0, split(&plain).0, "one buffer");
     assert!(plain.contains("2056"), "{plain}");
+    assert_eq!(split(&served).1, "0", "one buffer: {served}");
+    let quiet = same.replace("(let ((parse-sexp-ignore-comments t)) (scan-lists 1 10000 1))", "nil");
+    assert_eq!(split(&parity(&quiet).1).1, "1", "no inner scan");
     let two = format!(r#"(let ((table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)) (inside nil) (b (get-buffer-create "b")))
       (with-current-buffer b {text})
       (with-temp-buffer {text}
         {}
         (let ((outer (condition-case err (scan-lists 1 10001 1) (error err))))
-          (with-current-buffer b (list outer (scan-lists 1 2 1) (scan-lists 1 2 1))))))"#,
+          (with-current-buffer b (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins))))))"#,
         callback("(progn (set-buffer b) (let ((parse-sexp-ignore-comments t)) (scan-lists 1 10000 1)))"));
     let (plain, served) = parity(&two);
-    assert_eq!(served, plain, "two buffers");
+    assert_eq!(split(&served).0, split(&plain).0, "two buffers");
+    assert_eq!(split(&served).1, "0", "two buffers: {served}");
+}
+
+/// Sol's S1c review B1: a scan under `romacs-syntax-summaries-check' that
+/// keeps a leaf read at a stop for Lisp, then stops on the check's
+/// mismatch, must still use up the read's id. Buffer A: 4,499 spaces, a
+/// closer, 500 spaces, and a descriptor at 1500 changed in place to a
+/// closer (the ledger's divergence, which the check sees) with the
+/// frontier at 2400; restored, A means what it did. Buffer B: A's text
+/// with an opener at 2300, its frontier at 2400, and a callback that
+/// switches to A and moves A's frontier to the end, so B's rerun goes on
+/// in A. Each buffer's text is made by one insert, so the rerun's check
+/// that the callback left the text alone, made in A, passes. A's read
+/// must not be joined to that rerun under a reissued id: a fresh
+/// `(scan-lists 1 1 1)' in A is 4501.
+#[test]
+fn a_diagnostic_stop_uses_up_its_reads_id() {
+    if !own_process("record_tests::a_diagnostic_stop_uses_up_its_reads_id") {
+        return;
+    }
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let value = vm.eval_source_raw(r#"(let ((a (get-buffer-create "a")) (b (get-buffer-create "b"))
+          (descriptor (cons 1 nil)) (switched nil))
+      (mapc (lambda (buffer)
+        (with-current-buffer buffer
+          (insert (concat (make-string 2299 ? ) (if (eq buffer b) "(" " ") (make-string 2199 ? ) ")" (make-string 500 ? )))
+          (set (make-local-variable 'parse-sexp-lookup-properties) t)
+          (set (make-local-variable 'syntax-propertize--done) (point-max))))
+        (list a b))
+      (set-buffer a)
+      (put-text-property 1500 1501 'syntax-table descriptor)
+      (narrow-to-region 1 2500)
+      (condition-case nil (scan-lists 1 10000 1) (scan-error nil))
+      (widen)
+      (setcar descriptor 5)
+      (setq syntax-propertize--done 2400)
+      (fset 'internal--syntax-propertize (lambda (_) (setq syntax-propertize--done (point-max))))
+      (set-default 'romacs-syntax-summaries-check t)
+      (let ((diagnostic (condition-case err (scan-lists 1 1 1)
+                          (error (eq 0 (string-match "romacs-syntax-summaries-check" (car (cdr err))))))))
+        (set-default 'romacs-syntax-summaries-check nil)
+        (setcar descriptor 1)
+        (set-buffer b)
+        (setq syntax-propertize--done 2400)
+        (fset 'internal--syntax-propertize
+              (lambda (_) (set-buffer a) (setq switched t) (setq syntax-propertize--done (point-max))))
+        (condition-case nil (scan-lists 1 10000 1) (error nil))
+        (set-buffer a)
+        (list diagnostic switched (condition-case err (scan-lists 1 1 1) (error err)))))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(t t 4501)", "the diagnostic stop, the callback's switch, A's fresh scan");
 }
 
 /// Sol's A3 witness: 4,499 spaces, a closer, 500 spaces, the frontier at
