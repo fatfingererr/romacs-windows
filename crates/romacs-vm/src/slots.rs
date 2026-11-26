@@ -52,11 +52,7 @@ impl std::ops::IndexMut<usize> for Slots {
         if self.flags != 0 {
             return self.index_mut_flagged(i);
         }
-        let slot = &mut self.list[i];
-        // In bounds: the cards cover every slot (`push`).
-        self.cards[i / CARD] = 1;
-        slot.written_since_restore = true;
-        slot
+        self.write_handout(i)
     }
 }
 impl<'a> IntoIterator for &'a Slots {
@@ -87,15 +83,22 @@ impl Slots {
     #[inline(never)]
     fn index_mut_flagged(&mut self, i: usize) -> &mut Slot {
         self.flagged_write(i);
-        let slot = &mut self.list[i];
-        self.cards[i / CARD] = 1;
-        slot
+        self.write_handout(i)
     }
     /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
-    /// the barrier's hooks: its card alone.
+    /// the barrier's hooks.
     pub(crate) fn collector_slot_mut(&mut self, i: usize) -> &mut Slot {
+        self.write_handout(i)
+    }
+    /// Slot I, about to be written: its card set and its symbol marked
+    /// written since the world's restore (`romacs--written-p`). Every
+    /// handout of a writable slot ends here, flagged or not.
+    #[inline(always)]
+    fn write_handout(&mut self, i: usize) -> &mut Slot {
         let slot = &mut self.list[i];
+        // In bounds: the cards cover every slot (`push`).
         self.cards[i / CARD] = 1;
+        slot.written_since_restore = true;
         slot
     }
     /// Slot I, free, is taken for a new symbol (the obarray's free slots):
