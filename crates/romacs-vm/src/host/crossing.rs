@@ -1,0 +1,350 @@
+//! The lower half of L1b's escape and wait rules (`owner-log/l1b/SPEC.md`
+//! §3.1, §3.2): what a host crossing tells the running mutator. The state
+//! is the mutator's own (`Tally`, in `Boundaries`); host functions hold no
+//! `Vm`, so they reach it through the scope the mutator installed on this
+//! thread while it runs Lisp, issues or waits (`scoped`). `Vm::issue` arms
+//! the span and `Vm::wait` opens a wait; a crossing only marks progress and
+//! counts. A crossing with no mutator in scope (another thread, startup
+//! before any VM) changes and counts nothing.
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// A host crossing's class (L1-0's census classes, `// HOST(CLASS)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub enum Class {
+    /// May wait on an outside peer: inside `Vm::wait`.
+    Block,
+    /// Seen outside, or a host write with no logged inverse: inside `Vm::issue`.
+    Escape,
+    /// Makes a resource: inside `Vm::issue`.
+    Acquisition,
+    /// Consumes input without waiting.
+    Take,
+    /// A host write the VM can undo.
+    LoggedInverse,
+    /// A query.
+    Pure,
+    /// A write to a content-keyed derived store (DESIGN §2.3's `cache`: the
+    /// compiled-Lisp store's writes during a `load`), inside `kept`: no
+    /// boundary, never late.
+    Cache,
+    /// A fresh, uncontended lock file (DESIGN §2.3's `owned`), inside
+    /// `kept`: no boundary, never late.
+    Owned,
+}
+
+impl Class {
+    /// Every class, in the order `effects` counts them.
+    pub const ALL: [Class; 8] = [Class::Block, Class::Escape, Class::Acquisition, Class::Take, Class::LoggedInverse, Class::Pure, Class::Cache, Class::Owned];
+
+    /// The class's name, as `// HOST(CLASS)` spells it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Block => "block",
+            Class::Escape => "escape",
+            Class::Acquisition => "acquisition",
+            Class::Take => "take",
+            Class::LoggedInverse => "logged-inverse",
+            Class::Pure => "pure",
+            Class::Cache => "cache",
+            Class::Owned => "owned",
+        }
+    }
+
+    /// Whether the effect leaves the machine, so that an issuance carries it.
+    fn escapes(self) -> bool {
+        matches!(self, Class::Escape | Class::Acquisition)
+    }
+}
+
+/// An escaping operation's progress (`ESCAPE`, L1b §3.2): `Armed` once
+/// `Vm::issue` passed its pre-issue point, `Out` once a crossing issued
+/// something, which the next `take_step` commits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub enum Span {
+    #[default]
+    Idle,
+    Armed,
+    Out,
+}
+
+/// What the crossings of the open segment counted, and the late ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Crossings {
+    /// This segment's crossings, by `Class::ALL`'s order.
+    pub effects: [u64; 8],
+    /// Escaping crossings that found no armed span (`:late-escapes`).
+    pub late_escapes: u64,
+    /// Blocking crossings that found no open wait (`:unpaired-waits`).
+    pub unpaired_waits: u64,
+}
+
+/// One mutator's escape span and crossing counts: the mutator's (`Vm`'s
+/// `Boundaries`), shared with this thread's scope while it runs.
+#[derive(Debug, Default, romacs_snapshot::Snapshot)]
+pub struct Tally {
+    // CELL(Plain): the span, a Copy enum
+    span: Cell<Span>,
+    // CELL(Plain): whether the mutator is inside `Vm::wait`
+    waiting: Cell<bool>,
+    // CELL(Plain): whether an entry put this tally in its thread's scope (`Vm::in_scope`)
+    entered: Cell<bool>,
+    // CELL(Plain): the disposition of the `kept` scope the mutator is in, a Copy enum
+    kept: Cell<Option<Class>>,
+    // CELL(Plain): `Crossings`' counts, a cell each
+    effects: [Cell<u64>; 8],
+    // CELL(Plain): a count
+    late_escapes: Cell<u64>,
+    // CELL(Plain): a count
+    unpaired_waits: Cell<u64>,
+}
+
+impl Tally {
+    /// The span.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        self.span.get()
+    }
+
+    /// Set the span: `Vm::issue`'s arming and return, and the boundary's.
+    pub fn set_span(&self, span: Span) {
+        self.span.set(span);
+    }
+
+    /// Whether the mutator is inside `kept`, where nothing is issued.
+    pub fn kept(&self) -> bool {
+        self.kept.get().is_some()
+    }
+
+    /// Whether an entry put this tally in its thread's scope.
+    #[must_use]
+    pub fn entered(&self) -> bool {
+        self.entered.get()
+    }
+
+    /// The counts so far.
+    pub fn crossings(&self) -> Crossings {
+        Crossings {
+            effects: self.effects.each_ref().map(Cell::get),
+            late_escapes: self.late_escapes.get(),
+            unpaired_waits: self.unpaired_waits.get(),
+        }
+    }
+
+    /// A boundary opened a segment: its crossings start from none.
+    pub fn open_segment(&self) {
+        self.effects.iter().for_each(|count| count.set(0));
+    }
+
+    /// Reset every count (`romacs-turn-log-summary`'s RESET).
+    pub fn reset(&self) {
+        self.open_segment();
+        self.late_escapes.set(0);
+        self.unpaired_waits.set(0);
+    }
+
+    /// Count a crossing of CLASS: an escaping one with no armed span is
+    /// late, a blocking one outside a wait unpaired.
+    fn count(&self, class: Class) {
+        // A kept scope disposes of its escapes; its waits and takes stay theirs.
+        let class = match self.kept.get() {
+            Some(kept) if class.escapes() => kept,
+            _ => class,
+        };
+        bump(&self.effects[class as usize]);
+        if class.escapes() && self.span.get() == Span::Idle {
+            bump(&self.late_escapes);
+        }
+        if class == Class::Block && !self.waiting.get() {
+            bump(&self.unpaired_waits);
+        }
+    }
+
+    /// Progress of CLASS, counted: an armed span is `Out`. A crossing that
+    /// found the span `Idle` was late and leaves it `Idle` (§3.2): only
+    /// `Vm::issue` arms.
+    fn progress(&self, class: Class) {
+        self.count(class);
+        if class.escapes() && self.kept.get().is_none() && self.span.get() == Span::Armed {
+            self.span.set(Span::Out);
+        }
+    }
+}
+
+thread_local! {
+    // The tally of the mutator running on this thread, if any.
+    static ACTIVE: RefCell<Option<Rc<Tally>>> = const { RefCell::new(None) };
+}
+
+/// One more of COUNT.
+fn bump(count: &Cell<u64>) {
+    count.set(count.get() + 1);
+}
+
+/// Run F with TALLY's mutator in scope on this thread, the scope before it
+/// restored after, on every exit.
+pub fn scoped<R>(tally: &Rc<Tally>, f: impl FnOnce() -> R) -> R {
+    /// The scope to put back (PREVIOUS) when the call installed another (SWAPPED).
+    struct Restore { swapped: bool, previous: Option<Rc<Tally>> }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if self.swapped {
+                let previous = self.previous.take();
+                ACTIVE.with(|active| *active.borrow_mut() = previous);
+            }
+        }
+    }
+    let current = ACTIVE.with(|active| active.borrow().as_ref().is_some_and(|t| Rc::ptr_eq(t, tally)));
+    let previous = if current { None } else { ACTIVE.with(|active| active.replace(Some(tally.clone()))) };
+    let _restore = Restore { swapped: !current, previous };
+    f()
+}
+
+/// An outermost entry's scope (`Vm::in_scope`): TALLY, moved into this
+/// thread's scope and marked entered, until dropped, which puts back the
+/// scope before it and clears the mark on every exit, a caught panic's
+/// included. One `Rc` moves in and out; nothing is cloned.
+pub struct Entered {
+    previous: Option<Rc<Tally>>,
+}
+
+/// TALLY entered into this thread's scope until the guard drops.
+#[must_use]
+pub fn enter(tally: Rc<Tally>) -> Entered {
+    tally.entered.set(true);
+    Entered { previous: ACTIVE.with(|active| active.replace(Some(tally))) }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        if let Some(tally) = ACTIVE.with(|active| active.replace(previous)) {
+            tally.entered.set(false);
+        }
+    }
+}
+
+/// A flag of a tally set for an extent, and put back on every exit, a
+/// caught panic's included: a VM used again after one finds its scope as
+/// it was (`Vm::catching`).
+pub struct Flagged {
+    tally: Rc<Tally>,
+    flag: Option<Flag>,
+}
+
+/// Which flag `Flagged` holds, with the value it puts back.
+enum Flag {
+    Waiting,
+    Span(Span),
+}
+
+impl Flagged {
+    /// TALLY inside a wait until dropped.
+    #[must_use]
+    pub fn waiting(tally: &Rc<Tally>) -> Self {
+        tally.waiting.set(true);
+        Self { tally: Rc::clone(tally), flag: Some(Flag::Waiting) }
+    }
+
+    /// TALLY's span, armed by an issuance, put back to OUTER if the
+    /// issuance unwinds before it closes (`closed`).
+    #[must_use]
+    pub fn armed(tally: &Rc<Tally>, outer: Span) -> Self {
+        Self { tally: Rc::clone(tally), flag: Some(Flag::Span(outer)) }
+    }
+
+    /// The issuance closed normally: nothing to put back.
+    pub fn closed(mut self) {
+        self.flag = None;
+    }
+}
+
+impl Drop for Flagged {
+    fn drop(&mut self) {
+        match self.flag.take() {
+            Some(Flag::Waiting) => self.tally.waiting.set(false),
+            Some(Flag::Span(span)) => self.tally.span.set(span),
+            None => {}
+        }
+    }
+}
+
+/// Run F, an effect of DESIGN §2.3's disposition CLASS (`Cache`: a
+/// content-keyed derived store's maintenance, recomputed, never replayed;
+/// `Owned`: a fresh, uncontended lock file, which replay removes), with its
+/// crossings counted as CLASS: no boundary, and nothing in it issued
+/// (`Vm::issue` runs its operation unarmed). The census lists who calls it.
+pub fn kept<R>(class: Class, f: impl FnOnce() -> R) -> R {
+    /// The disposition put back on every exit, a caught panic's included.
+    struct Restore(Option<(Rc<Tally>, Option<Class>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some((tally, outer)) = self.0.take() { tally.kept.set(outer); }
+        }
+    }
+    let active = ACTIVE.with(|active| active.borrow().clone());
+    let _restore = Restore(active.map(|tally| { let outer = tally.kept.replace(Some(class)); (tally, outer) }));
+    f()
+}
+
+/// Check that no mutator runs on this thread inside a segment: the claim of
+/// every `// HOST(API, thread)` site, which calls this beside its tag. The
+/// census checks such a site at source level by path and bare calls only;
+/// this catches a method call that reaches it from a mutator in any debug
+/// or test build. A release build pays nothing.
+///
+/// # Panics
+/// In such a build, when a mutator's tally is in this thread's scope.
+pub fn assert_off_mutator() {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    ACTIVE.with(|active| assert!(active.borrow().is_none(), "a HOST(thread) site ran on a mutator inside a segment"));
+}
+
+/// Check that an effect of CLASS runs where its class needs, when a
+/// mutator is in scope: a blocking one inside `Vm::wait`, an escaping one
+/// inside an issuance or a kept disposition (`kept`). The claim of every
+/// `// HOST(API, via CALLER)` site, which calls this beside its tag: the
+/// census checks CALLER's route at source level, this every route a test
+/// or debug build takes, a method call's too. A release build pays nothing.
+///
+/// # Panics
+/// In such a build, when the effect runs unwrapped on a mutator.
+pub fn assert_wrapped(class: Class) {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    ACTIVE.with(|active| {
+        let Some(tally) = active.borrow().as_ref().map(Rc::clone) else { return };
+        let wrapped = match class {
+            Class::Block => tally.waiting.get(),
+            Class::Escape | Class::Acquisition => tally.span.get() != Span::Idle || tally.kept.get().is_some(),
+            _ => true,
+        };
+        assert!(wrapped, "a HOST(via) {} site ran unwrapped on a mutator", class.name());
+    });
+    #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
+    let _ = class;
+}
+
+/// Run F on the tally in scope, if a mutator is.
+fn with_active(f: impl FnOnce(&Tally)) {
+    ACTIVE.with(|active| {
+        if let Some(tally) = active.borrow().as_deref() {
+            f(tally);
+        }
+    });
+}
+
+/// Progress of CLASS: an escaping operation issued something, so an armed
+/// span is `Out`; counted as `gated` does. Exception sites and descriptor
+/// operations call it, after each step that left something out.
+pub fn crossing(class: Class) {
+    with_active(|tally| tally.progress(class));
+}
+
+/// The world build's gate passed an effect of CLASS (`host::effect`): count
+/// it. The span moves only when the operation succeeds (`Vm::issue`) or
+/// marks its progress (`crossing`): a failed operation proves nothing
+/// escaped.
+pub(super) fn gated(class: Class) {
+    with_active(|tally| tally.count(class));
+}

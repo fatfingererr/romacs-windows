@@ -1750,7 +1750,8 @@ pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Resu
             vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
             Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
         } else {
-            vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args))
+            // Host crossings in the run reach this mutator's tally (L1b §3.2).
+            vm.in_scope(|vm| vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args)))
         };
         vm.mutator.eval_depth = saved;
         result
@@ -3859,12 +3860,13 @@ unsafe fn generated_step(
             return Continue::Read(Box::new((Pc::new(pc), Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
         }
         let step = e.vm.call_generated(target, base + start, argc);
-        // A region attached under id pressure (`frozen.rs`): poll, and
-        // collect, soon. A poll the call asked for (`Vm::poll_requested') is
-        // `leave_native''s, which every way out of the step reaches: its
-        // value, a collection, an escape (`route_escape'), or a call step's
-        // last continuation.
-        if e.vm.region_collect { e.budget = 0; }
+        // The step path's one test (`Vm::attention`): a region attached
+        // under id pressure (`frozen.rs`), poll and collect soon; an issued
+        // escape, commit it before any Lisp (`attend`). A poll the call
+        // asked for (`Vm::poll_requested') is `leave_native''s, which every
+        // way out of the step reaches: its value, a collection, an escape
+        // (`route_escape'), or a call step's last continuation.
+        if e.vm.attention != 0 { attend(e); }
         take_step(e, r, pc, step)
     }
 }
@@ -3883,7 +3885,7 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
     });
     lend::read(&mut m, gc.by_ref(), (target, start, argc), (pc, saved_depth), |e, (pc, saved_depth), step| {
         // As at a generated call's return: a requested poll is `take_step''s.
-        if e.vm.region_collect { e.budget = 0; }
+        if e.vm.attention != 0 { attend(e); }
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
         e.code.resize_with(e.vm.functions.len(), Code::none);
@@ -3901,6 +3903,22 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
             take_step(e, r, pc.get(), step)
         }
     })
+}
+/// What `Vm::attention` asks of a generated call's return, each reason
+/// apart: a region collection soon (its bit stays until the collection), and
+/// an issued escape's commit before any Lisp runs or any escape routes
+/// (`Vm::drain_escape`, which clears its own).
+#[cold]
+#[inline(never)]
+fn attend(e: &mut Engine<'_>) {
+    if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
+    e.vm.drain_escape();
+}
+/// THEN's index in the engine's continuations, added there if new.
+fn continuation_index(e: &mut Engine<'_>, then: prim::Then) -> usize {
+    if let Some(index) = e.continuations.iter().position(|&known| std::ptr::fn_addr_eq(known, then)) { return index }
+    e.continuations.push(then);
+    e.continuations.len() - 1
 }
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
 /// continuation ran in its own activation (which a further Call then reuses).
@@ -4009,17 +4027,7 @@ unsafe fn take_step(
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len();
         }
-        let index = match e
-            .continuations
-            .iter()
-            .position(|&known| std::ptr::fn_addr_eq(known, then))
-        {
-            Some(index) => index,
-            None => {
-                e.continuations.push(then);
-                e.continuations.len() - 1
-            }
-        };
+        let index = continuation_index(e, then);
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4073,6 +4081,8 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
         let saved = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
         let step = e.vm.resume_generated(then, result, &saved);
         drop(saved);
+        // A continuation's issued escape commits before any Lisp runs.
+        e.vm.drain_escape();
         take_step(e, k, pc, step)
     }
 }
@@ -4545,7 +4555,7 @@ unsafe fn leaf_call(
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             return leaf_failed(e, r, pc, target, start, argc);
         }
-        if en.vm.region_collect || (en.vm.poll_requested() && en.vm.may_collect(1)) {
+        if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
             en.budget = 0;
         }
         *r.add((*pc).a) = value;
@@ -4573,6 +4583,7 @@ unsafe fn leaf_failed_step(
         enter_native(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
         let step = e.vm.leaf_step(fault);
+        e.vm.drain_escape();
         take_step(e, r, pc, step)
     }
 }
@@ -5027,7 +5038,11 @@ fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc:
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
-    let explicit = m.leaf((), |e, ()| std::mem::replace(&mut e.vm.collection_log.explicit, true));
+    // `garbage-collect` closes its segment before the mark (L1b §3).
+    let explicit = m.leaf((), |e, ()| {
+        e.vm.boundary(crate::boundary::Kind::Collect);
+        std::mem::replace(&mut e.vm.collection_log.explicit, true)
+    });
     let collected = lend::collect(&mut m, gc.by_ref(), false);
     let runner = m.leaf((pc.a(), collected, explicit), |e, (dest, collected, explicit)| {
         if !collected {

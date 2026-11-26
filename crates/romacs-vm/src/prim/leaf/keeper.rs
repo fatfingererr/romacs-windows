@@ -37,7 +37,7 @@ impl Leaf<'_> {
         self.vm.list_values(list).map_err(Fault::Error)?.into_iter().map(|item| self.string_bytes(item)).collect()
     }
 
-    fn plist(&mut self, items: &[(&str, Value)]) -> Value {
+    pub(super) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
         items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
             let key = self.intern(key);
             let tail = self.cons(*value, tail);

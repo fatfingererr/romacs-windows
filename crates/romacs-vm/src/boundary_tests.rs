@@ -1,0 +1,134 @@
+//! The step path's one test (`Vm::attention`) with two reasons at once.
+use crate::Vm;
+
+fn eval(vm: &mut Vm, source: &str) -> String {
+    let value = vm.eval_source_raw(source).unwrap();
+    vm.display(value).unwrap()
+}
+
+#[test]
+fn a_region_collection_and_an_escape_in_one_step_both_run() {
+    let mut vm = Vm::new();
+    let escapes = "(cdr (assq 'escape (plist-get (romacs-turn-log-summary) :boundaries)))";
+    let before = eval(&mut vm, escapes).parse::<u64>().unwrap();
+    let collections = vm.gc_stats.collections;
+    // One primitive step asks for a region collection and issues an escape,
+    // so the generated call's one exit test finds both bits.
+    eval(&mut vm, "(let ((s (make-string 3 ?x))) (romacs--test-attend-both) (dotimes (i 1000) (list i)) s)");
+    let after = eval(&mut vm, escapes).parse::<u64>().unwrap();
+    assert_eq!(after - before, 1, "the escape committed once");
+    assert!(vm.gc_stats.collections > collections, "the region collection ran");
+    assert_eq!(vm.attention, 0, "each reason cleared its own bit");
+}
+
+#[test]
+fn a_crossing_counts_only_for_the_mutator_in_scope() {
+    use crate::host::{self, Class, Span};
+    let (first, second) = (Vm::new(), Vm::new());
+    let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
+    let (a, b) = (late(&first), late(&second));
+    // With no mutator in scope (startup, another thread), a crossing
+    // changes and counts nothing: no later VM inherits it.
+    host::crossing(Class::Escape);
+    assert_eq!((late(&first), late(&second)), (a, b));
+    // Interleaved on one thread: each crossing is the mutator's in scope,
+    // and the outer scope comes back after the inner.
+    let (outer, inner) = (first.mutator.boundaries.tally.clone(), second.mutator.boundaries.tally.clone());
+    host::scoped(&outer, || {
+        host::scoped(&inner, || host::crossing(Class::Escape));
+        host::crossing(Class::Escape);
+    });
+    assert_eq!((late(&first), late(&second)), (a + 1, b + 1));
+    // A crossing that found no armed span is late and leaves it Idle.
+    assert_eq!(first.mutator.boundaries.tally.span(), Span::Idle);
+    assert_eq!(first.attention & crate::ATTEND_ESCAPE, 0);
+}
+
+#[test]
+fn an_issuance_proves_progress_by_its_marks_alone() {
+    use crate::host::{self, Class, Span};
+    let mut vm = Vm::new();
+    let span = |vm: &Vm| (vm.mutator.boundaries.tally.span(), vm.attention & crate::ATTEND_ESCAPE != 0);
+    // A nonblocking send that took nothing succeeds with nothing out.
+    let _ = vm.issue_marked(Class::Escape, || Ok::<(), ()>(()));
+    assert_eq!(span(&vm), (Span::Idle, false));
+    // A writer that wrote a prefix and then failed has the prefix out.
+    let _ = vm.issue_marked(Class::Escape, || {
+        host::crossing(Class::Escape);
+        Err::<(), ()>(())
+    });
+    assert_eq!(span(&vm), (Span::Out, true));
+}
+
+#[test]
+fn a_qualified_site_on_a_mutator_trips_its_runtime_check() {
+    use crate::host::{self, Class};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut vm = Vm::new();
+    let tally = vm.mutator.boundaries.tally.clone();
+    // Off any mutator, both checks hold.
+    assert!(catch_unwind(host::assert_off_mutator).is_ok());
+    assert!(catch_unwind(|| host::assert_wrapped(Class::Escape)).is_ok());
+    // A `thread` site reached on a mutator, and a `via` escape outside an
+    // issuance, each fail.
+    assert!(catch_unwind(AssertUnwindSafe(|| host::scoped(&tally, host::assert_off_mutator))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| host::scoped(&tally, || host::assert_wrapped(Class::Escape)))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| host::scoped(&tally, || host::assert_wrapped(Class::Block)))).is_err());
+    // Inside an issuance and a wait, the `via` check holds.
+    let issued = vm.issue(Class::Escape, || Ok::<_, ()>(catch_unwind(|| host::assert_wrapped(Class::Escape)).is_ok()));
+    assert_eq!(issued, Ok(true));
+    assert!(vm.wait("test", || catch_unwind(|| host::assert_wrapped(Class::Block)).is_ok()));
+}
+
+#[test]
+fn a_take_commits_a_pending_escape_before_it() {
+    // S26: a take's boundary never erases an issued escape; the escape
+    // commits in its own boundary first.
+    use super::Kind;
+    use crate::host::{self, Class, Span};
+    let mut vm = Vm::new();
+    let at = |kind: Kind| Kind::ALL.iter().position(|&k| k == kind).unwrap();
+    let counts = |vm: &Vm| (vm.mutator.boundaries.counts[at(Kind::Escape)], vm.mutator.boundaries.counts[at(Kind::Take)]);
+    let (escapes, takes) = counts(&vm);
+    let _ = vm.issue_marked(Class::Escape, || {
+        host::crossing(Class::Escape);
+        Ok::<(), ()>(())
+    });
+    assert_eq!(vm.mutator.boundaries.tally.span(), Span::Out);
+    vm.take_settled();
+    assert_eq!(counts(&vm), (escapes + 1, takes + 1), "the escape's boundary, then the take's");
+    assert_eq!(vm.mutator.boundaries.start, Kind::Take);
+    assert_eq!(vm.mutator.boundaries.tally.span(), Span::Idle);
+    assert_eq!(vm.attention & crate::ATTEND_ESCAPE, 0);
+}
+
+#[test]
+fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
+    use crate::host::{self, Class, Span};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut vm = Vm::new();
+    let tally = vm.mutator.boundaries.tally.clone();
+    // A panic inside a kept disposition inside an issuance inside an
+    // entry, caught outside all three: each flag goes back.
+    let caught = catch_unwind(AssertUnwindSafe(|| vm.in_scope(|vm| {
+        vm.issue(Class::Escape, || host::kept(Class::Cache, || -> Result<(), ()> { panic!("caught") }))
+    })));
+    assert!(caught.is_err());
+    assert!(!tally.entered() && !tally.kept(), "the entry and kept flags went back");
+    assert_eq!(tally.span(), Span::Idle, "the armed span went back");
+    // The same VM's next issued write commits, and its crossing counts.
+    let escapes = "(cdr (assq 'escape (plist-get (romacs-turn-log-summary) :boundaries)))";
+    let before = eval(&mut vm, escapes).parse::<u64>().unwrap();
+    eval(&mut vm, "(romacs--test-issue-then-call (lambda () nil) (lambda () nil))");
+    assert_eq!(eval(&mut vm, escapes).parse::<u64>().unwrap() - before, 1, "the escape committed");
+    // A crossing counts in the segment it falls in, under its armed span.
+    let escape = Class::ALL.iter().position(|c| *c == Class::Escape).unwrap();
+    let late = tally.crossings().late_escapes;
+    let counted = vm.in_scope(|vm| vm.issue_marked(Class::Escape, || {
+        let before = tally.crossings().effects[escape];
+        host::crossing(Class::Escape);
+        Ok::<_, ()>(tally.crossings().effects[escape] - before)
+    }));
+    assert_eq!(counted, Ok(1), "its crossing counted");
+    assert_eq!(tally.crossings().late_escapes, late, "under its armed span");
+}

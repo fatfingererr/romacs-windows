@@ -2,7 +2,7 @@
 //! query of a recipe is recorded with its site and classified, a per-process
 //! fact read outside startup is noted, and an effect is not performed and fails.
 use romacs_vm::Vm;
-use romacs_vm::host::{self, Class, Fact, Pinned, Site};
+use romacs_vm::host::{self, FactClass, Fact, Pinned, Site};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,22 +61,22 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 #[test]
 fn class_is_the_closed_p_set() {
     for name in host::P_ENV {
-        assert_eq!(host::class(Fact::Env(name.as_bytes()), None), Class::P, "{name}");
+        assert_eq!(host::class(Fact::Env(name.as_bytes()), None), FactClass::P, "{name}");
     }
     for name in ["HOME", "SHELL", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "XDG_CONFIG_HOME", "ROMACS_RUNTIME_ROOT", "UNLISTED"] {
-        assert_eq!(host::class(Fact::Env(name.as_bytes()), None), Class::K, "{name}");
+        assert_eq!(host::class(Fact::Env(name.as_bytes()), None), FactClass::K, "{name}");
     }
     for fact in [Fact::Environment, Fact::CurrentDir, Fact::Pid, Fact::Clock, Fact::Monotonic, Fact::Seed, Fact::Processors] {
-        assert_eq!(host::class(fact, None), Class::P, "{fact:?}");
+        assert_eq!(host::class(fact, None), FactClass::P, "{fact:?}");
     }
-    assert_eq!(host::class(Fact::Other, None), Class::K);
-    assert_eq!(host::class(Fact::Effect, None), Class::F);
+    assert_eq!(host::class(Fact::Other, None), FactClass::K);
+    assert_eq!(host::class(Fact::Effect, None), FactClass::F);
     let site = |file: &str, head: &str| Site { file: file.into(), line: 79, head: head.into() };
     let baked = site("/x/lisp/version.el", "(defconst emacs-build-time (if emacs-build-system");
-    assert_eq!(host::class(Fact::Clock, Some(&baked)), Class::B);
-    assert_eq!(host::class(Fact::Pid, Some(&baked)), Class::P);
-    assert_eq!(host::class(Fact::Clock, Some(&site("/x/lisp/version.el", "(defconst emacs-build-number 1"))), Class::P);
-    assert_eq!(host::class(Fact::Clock, Some(&site("/x/other.el", "(defconst emacs-build-time"))), Class::P);
+    assert_eq!(host::class(Fact::Clock, Some(&baked)), FactClass::B);
+    assert_eq!(host::class(Fact::Pid, Some(&baked)), FactClass::P);
+    assert_eq!(host::class(Fact::Clock, Some(&site("/x/lisp/version.el", "(defconst emacs-build-number 1"))), FactClass::P);
+    assert_eq!(host::class(Fact::Clock, Some(&site("/x/other.el", "(defconst emacs-build-time"))), FactClass::P);
 }
 
 #[test]

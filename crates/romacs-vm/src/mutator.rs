@@ -18,6 +18,8 @@ pub(crate) struct Mutator {
     /// The ordered receiver's calls (`stamps.rs`): counts until L1b's turn
     /// log takes them.
     pub(crate) l1_ordered: crate::stamps::OrderedCalls,
+    /// The boundaries this mutator ran and its pending take (`boundary.rs`).
+    pub(crate) boundaries: crate::boundary::Boundaries,
     /// search.c's match data (`m_search_regs`): the last successful match.
     pub(crate) regexp: regexp::MatchState,
     /// The current buffer as `buffer_index` last resolved it: the slot's
@@ -171,6 +173,7 @@ impl Mutator {
         Mutator {
             replaying: false,
             l1_ordered: Default::default(),
+            boundaries: crate::boundary::Boundaries::default(),
             regexp: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),

@@ -2156,6 +2156,7 @@ mod leaf {
     mod host_calls;
     mod display_stats;
     mod l1_barrier;
+    mod boundary;
     mod fontify_stops;
     mod markdown;
     mod compiled_lisp;
@@ -2347,7 +2348,7 @@ impl Arg for List {
 macro_rules! defsubr {
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      fn $id:ident ($($params:tt)*) -> Step $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [], $id, ($($params)*), $body);
     };
     // A reading primitive: the header gives its arity, and its arguments
     // stay in the engine's registers (`ReadCall`), for its leaves to read.
@@ -2370,13 +2371,20 @@ macro_rules! defsubr {
     };
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [], $id, ($($params)*), $body);
+    };
+    // A primitive whose body declares an expected lint, `#[expect(LINT,
+    // reason = "...")]`: one that cannot fail, say.
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     #[$meta:meta] fn $id:ident ($($params:tt)*) $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$meta], $id, ($($params)*), $body);
     };
     (@max $count:expr) => { Some($count) };
     (@max $count:expr, $rest:ident) => { None };
-    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, $id:ident,
+    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, [$($meta:meta)?], $id:ident,
      ($cx:ident $(, $arg:ident : $ty:ty)*
       $(; optional $($opt:ident : $oty:ty),+)? $(; rest $rest:ident)? $(,)?), $body:block) => {
+        $(#[$meta])?
         #[allow(unused_variables, unused_mut)]
         pub(crate) fn $id($cx: &mut $crate::prim::Leaf<'_> $(, $arg: $ty)*
             $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$out $body

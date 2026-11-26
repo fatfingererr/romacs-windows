@@ -105,7 +105,7 @@ const FIELDS: &[(&str, Class)] = &[
     // and before any heap Value names it, with no collection between
     // (frozen.rs), so no store.
     ("regions", Rescanned),
-    ("region_free", Free), ("region_young", Free), ("region_collect", Free), ("isolates", Free), ("keeper", Free), ("inotify", Free),
+    ("region_free", Free), ("region_young", Free), ("attention", Free), ("isolates", Free), ("keeper", Free), ("inotify", Free),
     ("buffer_slot", Free), ("multibyte_slot", Free), ("truncate_lines_slot", Free), ("obarray_slot", Free),
     ("permanent_local_slot", Free), ("permanent_local_hook_slot", Free), ("change_major_mode_hook_slot", Free),
     ("defun_start_epoch", Free),
@@ -125,8 +125,9 @@ const FIELDS: &[(&str, Class)] = &[
     // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
     ("segment", Free), ("stamp_base", Free),
     // Whether L1 is on, whether this mutator replays, and the ordered
-    // receiver's count (stamps.rs): flags and a number.
-    ("l1", Free), ("replaying", Free), ("l1_ordered", Free),
+    // receiver's count (stamps.rs), and the boundaries run (boundary.rs):
+    // flags and numbers.
+    ("l1", Free), ("replaying", Free), ("l1_ordered", Free), ("boundaries", Free),
     // Read for the symbols marked, which own-obarray ones are only if reached.
     ("obarray_symbol_names", Rescanned),
     ("permanent_symbol_names", Root),

@@ -786,7 +786,7 @@ impl Vm {
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
         // Frozen region ids are scarce: at 75% in use, collect now.
-        if self.region_collect {
+        if self.attention & crate::ATTEND_REGION_COLLECT != 0 {
             return true;
         }
         let (allocated, budget) = self.collection_budget();
