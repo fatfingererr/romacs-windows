@@ -24,8 +24,29 @@ struct Live<'a> {
     // CELL(Plain): whether its polls are held.
     held: Cell<bool>,
 }
+thread_local! {
+    /// Where a test makes the quit probe due: once the scan has read the
+    /// character at this offset, every probe asks to stop. With how many
+    /// probes it answered so, and the furthest offset read.
+    static DUE_FROM: Cell<Option<usize>> = const { Cell::new(None) };
+    static DUE_ANSWERS: Cell<u64> = const { Cell::new(0) };
+    static SEEN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether DUE_FROM makes the probe due now, counted.
+fn due_now() -> bool {
+    let due = DUE_FROM.with(Cell::get).is_some_and(|from| SEEN.with(Cell::get) >= from);
+    if due {
+        DUE_ANSWERS.with(|n| n.set(n.get() + 1));
+    }
+    due
+}
+
 impl Text for Live<'_> {
-    fn char_at(&self, at: Pos) -> u32 { self.text.get(at.byte).copied().map_or(0, u32::from) }
+    fn char_at(&self, at: Pos) -> u32 {
+        SEEN.with(|seen| seen.set(seen.get().max(at.byte)));
+        self.text.get(at.byte).copied().map_or(0, u32::from)
+    }
     fn inc(&self, at: Pos) -> Pos { Pos { char: at.char + 1, byte: at.byte + 1 } }
     fn dec(&self, at: Pos) -> Pos { Pos { char: at.char - 1, byte: at.byte - 1 } }
     fn pos(&self, charpos: i64) -> Pos {
@@ -40,10 +61,13 @@ impl Text for Live<'_> {
         if self.held.get() {
             return false;
         }
+        if due_now() {
+            return true;
+        }
         self.steps.set(self.steps.get() + 1);
         self.polls.is_some_and(|every| self.steps.get().is_multiple_of(every))
     }
-    fn stop_uncounted(&self) -> bool { self.stop_due() }
+    fn stop_uncounted(&self) -> bool { due_now() || self.stop_due() }
     fn hold_polls(&self) -> u32 { u32::from(self.held.replace(true)) }
     fn release_polls(&self, held: u32) { self.held.set(held != 0); }
 }
@@ -569,4 +593,94 @@ fn randomized_forward(seed: u64, cases: u64) {
     assert!(stopped * 5 > calls, "{stopped} of {calls} calls stopped for Lisp");
     assert!(folds[0] * 10 > calls && folds[1] * 10 > calls && skipped > 20 * calls,
             "folds {folds:?} and {skipped} characters skipped over {calls} calls");
+}
+
+/// TEXT's scan of CALL through INDEX with the probe due from DUE_FROM and
+/// the frontier DONE: what it gave, and how many probes answered due.
+fn due_run(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (due_from, done): (Option<usize>, Option<i64>),
+           resume: Option<Scan>, call: Call) -> (Result<Option<i64>, Stopped<Box<Scan>>>, u64) {
+    DUE_FROM.with(|due| due.set(due_from));
+    SEEN.with(|seen| seen.set(0));
+    let answers = DUE_ANSWERS.with(Cell::get);
+    let run = indexed(index, text, table, (None, done), resume, call);
+    DUE_FROM.with(|due| due.set(None));
+    (run, DUE_ANSWERS.with(Cell::get) - answers)
+}
+
+/// A leaf of `(' 14 word characters `)' after a leaf of words, a COUNT 1
+/// `scan-lists' entering the index before it, and the probe falling due
+/// as the scan reads the closer. The scan's read of the leaf stops at its
+/// cut with the closer's count pending, a stop that stands in for the
+/// scanner's own poll there (Sol's S1c B2): the leaf is published, then
+/// the probe asked, so the scan stops for the poll at the cut and goes on
+/// from there to the scanner's value. With the real frontier at the cut,
+/// the stop for `internal--syntax-propertize' comes first, the probe not
+/// asked.
+#[test]
+fn a_probe_due_at_a_cut_is_asked_after_the_leaf_is_published() {
+    let text = format!("{}({}){}", "x".repeat(16), "a".repeat(14), "y".repeat(32));
+    let (text, table) = (text.as_bytes(), lists_table());
+    let call = Call { from: 1, count: 1, depth: 0, sexpflag: false };
+    let closer = 31;
+    let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    let (run, _) = due_run(&mut index, text, &table, (Some(closer), None), None, call);
+    let Err(Stopped { halt: Halt::Poll, suspended: Some(scan) }) = run else {
+        panic!("a poll at the cut, not {:?}", run.map_err(|stopped| stopped.halt))
+    };
+    assert_eq!(scan.reached().char, 33, "the continuation is at the cut");
+    assert!(index.stats.leaf_scans >= 2, "the leaves before the cut are recorded: {:?}", index.stats);
+    assert_eq!(indexed(&mut index, text, &table, (None, None), Some(*scan), call).ok(), Some(Some(33)));
+    let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    let (run, asked) = due_run(&mut index, text, &table, (Some(closer), Some(33)), None, call);
+    assert!(matches!(run, Err(Stopped { halt: Halt::Propertize(_, 33), .. })), "the propertizer first: {:?}", run.map_err(|stopped| stopped.halt));
+    assert_eq!(asked, 0, "the probe is not asked at the real frontier");
+}
+
+/// A scan a poll stops inside a leaf keeps what it recorded of the whole
+/// leaves before it and records nothing of that leaf; a scan whose count
+/// runs out inside a leaf records nothing of it either. The next scan reads
+/// that leaf and records it.
+#[test]
+fn a_leaf_read_in_part_records_nothing() {
+    let text = format!("({})", "x ".repeat(40));
+    let (text, table) = (text.as_bytes(), lists_table());
+    let call = Call { from: 1, count: 1, depth: 0, sexpflag: true };
+    let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    // Polled inside the third leaf (offsets 32 to 48).
+    let (run, _) = due_run(&mut index, text, &table, (Some(40), None), None, call);
+    let Err(Stopped { halt: Halt::Poll, suspended: Some(scan) }) = run else { panic!("a poll inside the third leaf") };
+    assert!((33..=48).contains(&scan.reached().char), "stopped inside the third leaf, at {}", scan.reached().char);
+    assert_eq!(index.stats.leaf_scans, 2, "the two whole leaves are recorded, the third is not");
+    assert_eq!(indexed(&mut index, text, &table, (None, None), Some(*scan), call).ok(), Some(Some(83)));
+    let scans = index.stats.leaf_scans;
+    // A count that runs out inside the second leaf records nothing of it.
+    let mut short = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    let words = Call { from: 1, count: 12, depth: 0, sexpflag: true };
+    let lists = format!("{}{}", "x ".repeat(12), "(x) ".repeat(20));
+    assert_eq!(indexed(&mut short, lists.as_bytes(), &table, (None, None), None, words).ok(), Some(Some(24)));
+    assert_eq!(short.stats.leaf_scans, 1, "the first leaf whole, the second, where the scan ends, not");
+    assert!(index.stats.leaf_scans >= scans, "{:?}", index.stats);
+}
+
+/// A binding count records the whole leaves it crosses before its last
+/// event, under the same key as a larger or unbounded count from the same
+/// place: the larger count folds them, and a COUNT 1 match after a scan to
+/// the end folds what that recorded.
+#[test]
+fn records_serve_other_call_classes() {
+    let text = format!("({}) {}", "(ab) ".repeat(30), "(cd) ".repeat(30));
+    let (text, table) = (text.as_bytes(), lists_table());
+    let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    let at = |from, count| Call { from, count, depth: 0, sexpflag: true };
+    let expected = |call: Call| run(None, text, &table, &mut vec![None; text.len()], (Options::default(), None, None), call, &mut no_callback).result;
+    let served = |index: &mut SyntaxIndex, call: Call| indexed(index, text, &table, (None, None), None, call).map_err(|stopped| stopped.halt);
+    assert_eq!(served(&mut index, at(2, 20)), expected(at(2, 20)));
+    let (skipped, scans) = (index.stats.skipped, index.stats.leaf_scans);
+    assert!(scans >= 4, "the binding count recorded the leaves it crossed: {:?}", index.stats);
+    assert_eq!(served(&mut index, at(2, 100)), expected(at(2, 100)));
+    assert!(index.stats.skipped - skipped >= 4 * 16, "the larger count folded them: {:?}", index.stats);
+    assert_eq!(served(&mut index, at(1, 100)), expected(at(1, 100)));
+    let skipped = index.stats.skipped;
+    assert_eq!(served(&mut index, at(1, 1)), expected(at(1, 1)));
+    assert!(index.stats.skipped - skipped >= 8 * 16, "the COUNT 1 match folded what the scan to the end recorded: {:?}", index.stats);
 }

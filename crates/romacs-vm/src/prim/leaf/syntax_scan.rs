@@ -1176,6 +1176,9 @@ impl Leaf<'_> {
 }
 
 #[cfg(test)]
+mod record_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::{Value, Vm};
 
