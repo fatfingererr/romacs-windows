@@ -40,6 +40,7 @@ impl Default for TopGeometry {
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: frame accessors
 pub(super) struct Frame {
     pub root: Value,
     pub selected: Value,
@@ -120,6 +121,7 @@ pub(crate) struct ChildGeometry {
     pub border: u32,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: terminal accessors
 pub(super) struct Terminal {
     pub frame: Value,
     pub live: bool,

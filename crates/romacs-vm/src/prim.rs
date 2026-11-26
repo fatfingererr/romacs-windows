@@ -341,6 +341,7 @@ mod leaf {
         }
         /// xdisp.c safe_calln (see `Vm::safe_call').
         pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
+            // REENTRY(safe_call, held): a leaf: its engine is not suspended
             self.vm.safe_call(function, args)
         }
         /// What a function `:height' of the face NAME came to, None for none.
@@ -383,6 +384,7 @@ mod leaf {
         /// leaf, a watcher's signal stays pending as itself and a `throw',
         /// which the leaf cannot carry out, is refused by name.
         pub(crate) fn write(&mut self, write: crate::watchers::NativeWrite) -> std::result::Result<(), Fault> {
+            // REENTRY(write_from_native, held): a native writer: queued for its engine's completion, or, with no engine to complete it, its watchers hold collection (rooted_write unset)
             self.vm.write_from_native(write).map_err(|fault| match fault {
                 Fault::Error(text) => self.watcher_fault(text),
                 fault => fault,
@@ -2806,6 +2808,7 @@ impl Vm {
         for path in prims::PRELUDES {
             let file = crate::host::runtime_lisp(path)?;
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            // REENTRY(eval_source_raw, boundary): VM setup: no caller Values
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(value)

@@ -405,6 +405,7 @@ fn test_height(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<i6
 /// function's value when it is an integer (safe_calln), else None.
 fn function_height(cx: &mut Leaf<'_>, function: Value, under: i64) -> std::result::Result<Option<i64>, Fault> {
     if !super::vars::function_p(cx, function)? { return Ok(None); }
+    // REENTRY(safe_call, held): a leaf: its engine is not suspended
     Ok(cx.safe_call(function, &[Value::integer(under).unwrap()]).integer_value())
 }
 

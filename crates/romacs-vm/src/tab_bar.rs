@@ -18,6 +18,7 @@ impl Vm {
         // collecting after the call that returns it.
         let table = self.display_faces()?;
         let face = self.intern("face");
+        // REENTRY(call_prepared_source_raw, clean): no arguments; only the returned row is read after it, by reads that do not allocate
         let row = match self.call_prepared_source_raw("(lambda () (romacs--tab-bar-string))", &[]) {
             Ok(row) => row,
             Err(error) => {

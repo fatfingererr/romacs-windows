@@ -2959,6 +2959,7 @@ impl Vm {
         }
         let args = [window, Value::integer(start as i64)?, Value::integer(end as i64)?];
         let call = "(lambda (window start end) (romacs--redisplay-fontify window start end))";
+        // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums; the window and buffer are #: slots, read back by redisplay_window_fontify
         if let Err(error) = self.call_prepared_source_raw(call, &args) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
@@ -3077,6 +3078,7 @@ impl Vm {
         let position = |n: usize| Value::integer(i64::try_from(n).unwrap_or(i64::MAX));
         let args = [window, position(start)?, position(end)?];
         let call = "(lambda (window start end) (when (fboundp 'romacs-treesit--stopgap) (romacs-treesit--stopgap window start end)))";
+        // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums and the window, which slots[root] holds and nothing reads back after the call
         if let Err(error) = self.call_prepared_source_raw(call, &args) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }

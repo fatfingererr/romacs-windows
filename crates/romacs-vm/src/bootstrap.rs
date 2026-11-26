@@ -65,6 +65,7 @@ impl Vm {
                     let tail = self.alloc_cons(a[1], documentation);
                     let value = self.alloc_cons(hook, tail);
                     let write = crate::watchers::NativeWrite { kind: crate::watchers::WriteKind::Defalias, slot, value };
+                    // REENTRY(write_from_native, held): defalias-fset-function: queued for the legacy call's engine, which always runs here, so the hook runs at the drain; with no engine it would run at once, the list rooted in `perform_write`'s frame
                     self.write_from_native(write).map_err(crate::watchers::fault_text)?;
                     return Ok(a[0]);
                 }
