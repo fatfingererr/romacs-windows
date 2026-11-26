@@ -531,6 +531,9 @@ impl SyntaxIndex {
         // checked whole, as the first one's cost, not leaf by leaf as later
         // ones reach them. A cut tree checks a context's leaf ends over the
         // parse's own range: a second context must not check every leaf.
+        if !self.cut_whole {
+            self.cut_fresh(scanner, context);
+        }
         let range = if self.cut_whole { (offset(from), offset(to.max(from))) } else { (0, chars) };
         self.ready(scanner, context, range);
         self.cut_whole = true;

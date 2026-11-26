@@ -90,11 +90,9 @@ impl SyntaxIndex {
     /// scan reaches them.
     fn drive<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, (chars, context): (usize, Context),
                       mut scan: Scan, sexpflag: bool, segment: &mut Segment) -> Run {
-        let (done, zv) = (scanner.options.propertize_done, scanner.zv.char);
+        let zv = scanner.zv.char;
         let flags = (sexpflag, scanner.options.ignore_comments, scanner.options.multibyte_syntax_as_symbol);
-        // A folded leaf ends before ZV, and below the frontier.
-        let before_zv = offset(zv).saturating_sub(1);
-        let limit = done.map_or(before_zv, |done| before_zv.min(usize::try_from(done - 1).unwrap_or(0)));
+        let (before_zv, limit) = fold_limit(scanner);
         let mut slot = None;
         loop {
             let at = offset(scan.reached().char);
@@ -140,30 +138,43 @@ impl SyntaxIndex {
             if position(next) >= zv {
                 return scanner.lists(scan, sexpflag);
             }
-            // Read to the leaf's end, stopping there as for propertization.
-            let entry = recordable.map(|_| {
-                (scan.low, scan.assigned) = (scan.depth, None);
-                scan
-            });
-            scanner.options.propertize_done = Some(done.map_or(position(next), |done| done.min(position(next))));
-            let run = scanner.lists(scan, sexpflag);
-            scanner.options.propertize_done = done;
-            let Err(Stopped { halt: Halt::Propertize(_, charpos), suspended: Some(suspended) }) = run else { return run };
-            if let (Some(context), Some(entry)) = (recordable, entry)
-                && charpos == position(next)
-                && suspended.reached().char == position(next)
-            {
-                self.record_leaf(context, leaf_start, (&entry, &suspended), flags);
-            }
-            // The real frontier first, then the poll this stop stood in for.
-            if let Err(halt) = scanner.update_forward(charpos) {
-                return Err(Stopped { halt, suspended: Some(suspended) });
-            }
-            if scanner.text.stop_uncounted() {
-                return Err(Stopped { halt: Halt::Poll, suspended: Some(suspended) });
-            }
-            scan = *suspended;
+            scan = match self.read_leaf(scanner, scan, (leaf_start, next), recordable, (flags, sexpflag)) {
+                Ok(scan) => scan,
+                Err(run) => return run,
+            };
         }
+    }
+
+    /// Read SCAN, in a scan with SEXPFLAG, to the end NEXT of the leaf at
+    /// offset START, stopping there as for propertization, and record the
+    /// leaf for context slot RECORDABLE where the read crossed it whole. The
+    /// scan at the leaf's end, or the run's end or stop. At the leaf's end:
+    /// the real frontier first, then the record, then the quit probe that
+    /// stop stood in for.
+    fn read_leaf<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, mut scan: Scan, (start, next): (usize, usize),
+                          recordable: Option<u8>, (flags, sexpflag): (Flags, bool)) -> Result<Scan, Run> {
+        let done = scanner.options.propertize_done;
+        let entry = recordable.map(|_| {
+            (scan.low, scan.assigned) = (scan.depth, None);
+            scan
+        });
+        scanner.options.propertize_done = Some(done.map_or(position(next), |done| done.min(position(next))));
+        let run = scanner.lists(scan, sexpflag);
+        scanner.options.propertize_done = done;
+        let Err(Stopped { halt: Halt::Propertize(_, charpos), suspended: Some(suspended) }) = run else { return Err(run) };
+        if let (Some(context), Some(entry)) = (recordable, entry)
+            && charpos == position(next)
+            && suspended.reached().char == position(next)
+        {
+            self.record_leaf(context, start, (&entry, &suspended), flags);
+        }
+        if let Err(halt) = scanner.update_forward(charpos) {
+            return Err(Err(Stopped { halt, suspended: Some(suspended) }));
+        }
+        if scanner.text.stop_uncounted() {
+            return Err(Err(Stopped { halt: Halt::Poll, suspended: Some(suspended) }));
+        }
+        Ok(*suspended)
     }
 
     /// Record in the leaf at offset START, for context slot CONTEXT, the
@@ -179,12 +190,14 @@ impl SyntaxIndex {
         }
         let look = Look { context };
         stats.leaf_scans += 1;
+        // The excursion last, so it is first: composing reads it at every
+        // leaf, an exact entry only where no excursion fits.
+        Self::remember(stats, leaf, Entry::Exact(context, key, Some(exact)));
         if let Some(excursion) = excursion
-            && Self::excursion(stats, look, &mut *leaf, key.mode()).is_none()
+            && Self::kept_excursion(look, leaf, key.mode()).is_none()
         {
             Self::remember(stats, leaf, Entry::Excursion(context, key.mode(), Some(excursion)));
         }
-        Self::remember(stats, leaf, Entry::Exact(context, key, Some(exact)));
     }
 
     /// The leaf holding offset AT: its start, characters, and whether it
@@ -362,4 +375,13 @@ fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
         node = &mut node.children[i];
     }
     node
+}
+
+/// The last offset a forward scan of SCANNER can fold: before ZV and below
+/// the propertize frontier (a folded leaf ends there). With the one before
+/// ZV.
+fn fold_limit<T: Text>(scanner: &Scanner<'_, T>) -> (usize, usize) {
+    let before_zv = offset(scanner.zv.char).saturating_sub(1);
+    let limit = scanner.options.propertize_done.map_or(before_zv, |done| before_zv.min(usize::try_from(done - 1).unwrap_or(0)));
+    (before_zv, limit)
 }
