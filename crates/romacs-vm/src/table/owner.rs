@@ -82,7 +82,14 @@ pub(crate) struct Heaps {
     cards: Vec<(Vec<usize>, usize)>,
     /// The end of the highest card not the world's.
     pub(super) owned_end: usize,
+    /// A world allocation found no free entry in a world card: until a sweep
+    /// frees some, or a new card's padding adds some, none is searched for
+    /// again (each search would cross the owners' free entries anew).
+    world_full: bool,
     pub(super) stats: Stats,
+    /// Cards a world allocation's searches entered, for tests.
+    #[cfg(test)]
+    pub(crate) searched: u64,
 }
 
 /// What the owner paths did, for the rig's Z line.
@@ -105,7 +112,9 @@ pub(crate) struct Stats {
 impl Default for Heaps {
     fn default() -> Self {
         Self { card: Vec::new(), flags: [0; 256], owner: WORLD_HEAP, cursors: Vec::new(), cards: Vec::new(),
-            owned_end: 0, stats: Stats::default() }
+            owned_end: 0, world_full: false, stats: Stats::default(),
+            #[cfg(test)]
+            searched: 0 }
     }
 }
 
@@ -149,6 +158,11 @@ impl<T> Table<T> {
     pub(crate) fn has_owned_cards(&self) -> bool {
         self.heaps.owned_end > 0
     }
+    /// Cards a world allocation's searches entered (`next_free_world`).
+    #[cfg(test)]
+    pub(crate) fn heaps_searched(&self) -> u64 {
+        self.heaps.searched
+    }
     /// What the owner paths did.
     pub(crate) fn owner_stats(&self) -> Stats {
         self.heaps.stats
@@ -159,18 +173,29 @@ impl<T> Table<T> {
     }
     /// A world allocation's free entry at or above `cursor`, in a world card.
     #[inline]
-    pub(super) fn next_free_world(&self) -> Option<usize> {
+    pub(super) fn next_free_world(&mut self) -> Option<usize> {
+        if self.heaps.world_full {
+            return None;
+        }
         let mut at = self.cursor;
         loop {
-            at += memchr::memchr(FREE, self.colors.get(at..)?)?;
+            #[cfg(test)]
+            { self.heaps.searched += 1; }
+            let Some(found) = self.colors.get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
+                self.heaps.world_full = true;
+                return None;
+            };
+            at += found;
             if self.heaps.card[at / CARD] == WORLD_HEAP {
                 return Some(at);
             }
             at = (at / CARD + 1) * CARD;
         }
     }
-    /// Every search for a free owner entry starts again (after a sweep).
+    /// Free entries were counted again (a sweep, a stopped collection): every
+    /// search for one, the world's and each owner's, starts again.
     pub(super) fn owner_cards_swept(&mut self) {
+        self.heaps.world_full = false;
         for (_, from) in &mut self.heaps.cards {
             *from = 0;
         }
@@ -265,6 +290,10 @@ impl<T: Fill> Table<T> {
         if self.flags & super::L1 != 0 { self.stamps.extend_to(start + CARD); }
         self.entries.extend(std::iter::repeat_with(T::fill).take(added));
         self.free += added;
+        // The padding is the world's last card's.
+        if added > CARD {
+            self.heaps.world_full = false;
+        }
         let card = start / CARD;
         self.heaps.card[card] = heap;
         let h = usize::from(heap);

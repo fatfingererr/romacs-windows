@@ -890,6 +890,8 @@ impl<T> Table<T> {
             quarantined += usize::from(*color == QUARANTINED);
         }
         (self.free, self.quarantined, self.cursor, self.marking, self.sticky, self.image_reached) = (free, quarantined, 0, false, 0, false);
+        #[cfg(feature = "owner-heaps")]
+        self.owner_cards_swept();
         self.generation += 1;
     }
     /// After a completed mark: every dead entry through DESTROY, which leaves

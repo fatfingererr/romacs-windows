@@ -169,3 +169,27 @@ fn a_capture_refuses_owner_state() {
         assert_eq!(written, 0, "nothing written");
     }
 }
+
+/// P0B-4: with free entries only in owners' cards, world allocations search
+/// once a sweep, not once each: what they cross is the owners' cards once,
+/// whatever the number of allocations.
+#[test]
+fn world_allocation_does_not_rescan_owner_cards() {
+    for cards in [4u64, 64] {
+        let mut t: crate::table::Table<u64> = crate::table::Table::default();
+        t.open_owner(1);
+        for n in 0..cards * 64 {
+            t.alloc(n);
+        }
+        t.close_owner();
+        // Every owner entry dies: free entries in owners' cards alone.
+        let freed = t.sweep(false, |entry| *entry = u64::MAX);
+        assert_eq!(freed as u64, cards * 64);
+        let before = t.heaps_searched();
+        for n in 0..1000 {
+            t.alloc(n);
+        }
+        // One search, one card each: not 1000 times that.
+        assert!(t.heaps_searched() - before <= cards + 1, "searched {} cards for {cards} owner cards", t.heaps_searched() - before);
+    }
+}
