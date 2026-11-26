@@ -135,6 +135,9 @@ const FIELDS: &[(&str, Class)] = &[
     ("names_added", Root),
     // Object indices and call-cache ids, as a minor reads them (gc.rs).
     ("shared_holders", Free), ("caches_filled", Free), ("payload_settled", Free),
+    // Owner turns (`owner-heaps`): buffers' heaps by object index, no Value;
+    // no compaction moves an index once a heap exists (`Vm::will_compact`).
+    ("owner_turns", Free),
     // Weak references to nodes the case tables own.
     ("native_case_roots", Cache),
     ("obarray_free_slots", Free), ("generated_symbols", Free), ("generated_slots", Free),
