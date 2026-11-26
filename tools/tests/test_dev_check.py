@@ -319,8 +319,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(check.failed_runs(log, '9 s'), ('FAIL', '1 test(s) failed of what the change reaches; and a package did not build (9 s)', [
             'romacs-vm::all quit_async::c_g_stops: it did not stop',
             'crates/romacs-gnu-tests/tests/x.rs:3:16: error[E0433]: cannot find type `Path` in this scope; fix: make it compile'],
-            [('romacs-vm::all', 'quit_async::c_g_stops')]))
-        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log'], []))
+            None))
+        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log'], None))
 
     def test_a_failing_rule_is_named_with_what_it_printed(self):
         log = '\n'.join([
@@ -442,25 +442,66 @@ class Nonincremental(unittest.TestCase):
             self.assertNotIn(self.NAME, cmd[-1])
 
     def test_failed_test_identities_include_both_builds(self):
-        def fail(cmd, env, stdout):
-            if 'romacs-vm' not in cmd:
-                return 0
-            binary, name = ((self.BINARY, self.NAME) if env['CARGO_INCREMENTAL'] == '0'
-                            else ('romacs-vm::all', 'quit_polls::one_poll'))
-            stdout.write(f'        FAIL [   0.1s] (1/2) {binary} {name}\n')
-            stdout.write(f'        FAIL [   0.1s] {binary} {name}\n')
-            return 100
-
-        stage, _ = self.run_stage(answer(files=[self.BINARY]), fail)
+        stage, _ = self.run_stage(answer(files=[self.BINARY]), self.fail_runs)
         self.assertEqual(stage[0], 'FAIL')
-        self.assertEqual(stage[-1], [('romacs-vm::all', 'quit_polls::one_poll'), (self.BINARY, self.NAME)])
+        self.assertEqual(self.failed_receipt(stage)['failed_tests'], [
+            {'binary_id': 'romacs-vm::all', 'test': 'quit_polls::one_poll'},
+            {'binary_id': self.BINARY, 'test': self.NAME},
+        ])
+
+    def test_mixed_failures_leave_the_receipt_unknown(self):
+        cases = [
+            (101, 'error: could not compile'), (103, 'error: setup script failed'), (-9, ''),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'TIMEOUT [')),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'SIGABRT [')),
+            (100, self.failure_log(self.BINARY, self.NAME, failed=2)),
+            (100, 'error: setup script failed\n' + self.failure_log(self.BINARY, self.NAME)),
+            (100, self.failure_log(self.BINARY, self.NAME).replace('Starting 2', 'Starting 3')),
+        ]
+        for code, output in cases:
+            with self.subTest(code=code, output=output):
+                def fail(cmd, env, stdout):
+                    if env['CARGO_INCREMENTAL'] == '0':
+                        stdout.write(output)
+                        return code
+                    return self.fail_runs(cmd, env, stdout)
+
+                stage, _ = self.run_stage(answer(files=[self.BINARY]), fail)
+                self.assertEqual(stage[0], 'FAIL')
+                self.assertNotIn('failed_tests', self.failed_receipt(stage))
+
+    def failed_receipt(self, stage):
+        status, summary, findings, failed = stage
+        return check.receipt('tree', 'head', 'beta', [('tests', status, summary, findings)], 1, True, failed)
+
+    def fail_runs(self, cmd, env, stdout):
+        if 'romacs-vm' not in cmd:
+            return self.pass_run(stdout)
+        binary, name = ((self.BINARY, self.NAME) if env['CARGO_INCREMENTAL'] == '0'
+                        else ('romacs-vm::all', 'quit_polls::one_poll'))
+        stdout.write(self.failure_log(binary, name))
+        return 100
+
+    def failure_log(self, binary, name, failed=1):
+        row = f'        FAIL [   0.1s] (1/2) {binary} {name}\n'
+        return ('    Starting 2 tests across 1 binary\n' + row + '  stderr ───\n' +
+                f'     Summary [   0.1s] 2 tests run: {2 - failed} passed, {failed} failed, 0 skipped\n' +
+                row + 'error: test run failed\n')
+
+    def pass_run(self, stdout):
+        stdout.write('    Starting 1 test across 1 binary\n'
+                     '     Summary [   0.1s] 1 test run: 1 passed, 0 skipped\n')
+        return 0
 
     def run_stage(self, selection, run_result=None):
         calls = []
 
         def run(cmd, *, env, stdout, **kwargs):
             calls.append((cmd, env))
-            return subprocess.CompletedProcess(cmd, run_result(cmd, env, stdout) if run_result else 0)
+            # Like the child process, write through the descriptor, outside the log's text buffer.
+            with os.fdopen(os.dup(stdout.fileno()), 'w', encoding='utf-8') as child_log:
+                status = run_result(cmd, env, child_log) if run_result else self.pass_run(child_log)
+            return subprocess.CompletedProcess(cmd, status)
 
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
@@ -485,7 +526,7 @@ class Everything(unittest.TestCase):
         check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
         def execute(root, runs, threads, separate, target):
             seen.extend((runs, separate))
-            return status, Path('/dev/null'), '1 s, log x'
+            return status, Path('/dev/null'), '1 s, log x', None if status else []
         check.execute = execute
         try:
             return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
