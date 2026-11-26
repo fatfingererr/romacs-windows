@@ -65,6 +65,7 @@ pub(crate) struct Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         if !self.reaped {
+            // TODO(#436): the GC twin's cleanup, outside the write log's accounting, until the twin slice
             let _ = crate::host::kill(self.child, libc::SIGKILL);
             let _ = crate::subprocess::wait_blocking(self.child);
         }
@@ -98,7 +99,9 @@ pub(crate) fn fork_marks(vm: &mut Vm, roots: &[Value]) -> Option<Pending> {
 /// fresh memory a fork made after it would have to copy, or fold into the
 /// heap's file (`romacs_allocator::file_heap`).
 fn spawn(vm: &mut Vm, collection: u64, work: impl FnOnce(&mut Vm) -> Result<Vec<u8>, String>) -> Option<Pending> {
+    // TODO(#436): the GC twin's fork, outside the write log's accounting, until the twin slice
     let (read, write) = crate::host::pipe().ok()?;
+    // TODO(#436): the GC twin's fork, outside the write log's accounting, until the twin slice
     match crate::host::fork_threaded() {
         Ok(0) => {
             drop(read);
@@ -143,7 +146,9 @@ fn child(vm: &mut Vm, write: OwnedFd, work: impl FnOnce(&mut Vm) -> Result<Vec<u
         Err(text) => [b"NO".as_slice(), text.as_bytes()].concat(),
     };
     // HOST(escape): writes to the twin's pipe
+    // TODO(#436): the GC twin's child report, outside the write log's accounting, until the twin slice
     let _ = std::fs::File::from(write).write_all(&bytes);
+    // TODO(#436): the GC twin's child exit, outside the write log's accounting, until the twin slice
     crate::host::exit_at_once(0)
 }
 
@@ -390,6 +395,7 @@ pub(crate) fn check(vm: &mut Vm, pending: Pending) {
     let collection = pending.collection;
     match settle(vm, pending, DEADLINE) {
         // HOST(escape): stdout and stderr are sends another process reads
+        // TODO(#436): the GC twin's diagnostic line, outside the write log's accounting, until the twin slice
         Ok(Agreed { live, dead, kept_m8, kept_via, rounds, bound_rounds, bound_us, child_us }) => eprintln!("{}", serde_json::json!({
             "twin": "agreed", "collection": collection, "live": live, "dead": dead, "kept_m8": kept_m8, "kept_via": kept_via,
             "rounds": rounds, "bound_rounds": bound_rounds, "bound_us": bound_us, "child_us": child_us})),
@@ -400,7 +406,9 @@ pub(crate) fn check(vm: &mut Vm, pending: Pending) {
 /// The process ends: its twin and its collector disagreed about WHAT.
 fn diverged(collection: u64, what: &str) -> ! {
     // HOST(escape): stdout and stderr are sends another process reads
+    // TODO(#436): the GC twin's diagnostic line, outside the write log's accounting, until the twin slice
     eprintln!("{}", serde_json::json!({"twin": "diverged", "collection": collection, "what": what}));
+    // TODO(#436): the GC twin's exit on divergence, outside the write log's accounting, until the twin slice
     crate::host::exit_at_once(DIVERGED)
 }
 

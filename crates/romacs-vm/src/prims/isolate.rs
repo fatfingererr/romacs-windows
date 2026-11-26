@@ -115,7 +115,10 @@ fn isolate_claim(cx, generation: Value) {
 // (romacs--isolate-interrupted-p): take the pending interrupt, if any.
 defsubr! { name = "romacs--isolate-interrupted-p", gnu = "romacs:isolate", effect = Global,
 fn isolate_interrupted_p(cx) {
-    Ok(if cx.process_signals() && crate::host::take_interrupt() { Value::TRUE } else { Value::NIL })
+    let taken = cx.process_signals() && crate::host::take_interrupt();
+    // A take whose record is the value returned, which the worker acts on at once.
+    if taken { cx.take_settled(); }
+    Ok(if taken { Value::TRUE } else { Value::NIL })
 }}
 
 // (romacs--isolate-terminated-p): a termination signal was noted, or the

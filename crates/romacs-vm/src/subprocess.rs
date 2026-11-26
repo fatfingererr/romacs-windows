@@ -167,10 +167,12 @@ impl Table {
     }
     /// Reap killed children recorded by `delete-process' and `call-process'.
     pub(crate) fn reap_deleted(&mut self) {
+        crate::host::assert_wrapped(crate::host::Class::Escape);
         self.deleted.retain(|(pid, file)| {
             let done = reaped(*pid);
             if done && let Some(file) = file {
-                let _ = crate::host::remove_file(file);
+                // HOST(via reap_children): the reap's unlink, inside its issuance (Vm::issue)
+                if crate::host::remove_file(file).is_ok() { crate::host::crossing(crate::host::Class::Escape); }
             }
             if done { crate::isolate::child_reaped(*pid); }
             !done
@@ -184,8 +186,14 @@ impl Drop for Table {
     /// host outlives the VM, so these and the deleted children then pass to
     /// the host's reaper where GNU leaves them to init.
     fn drop(&mut self) {
-        let deleted = std::mem::take(&mut self.deleted).into_iter().map(|(pid, file)| Orphan { pid, pidfd: crate::host::pidfd_open(pid), file });
+        let deleted = std::mem::take(&mut self.deleted).into_iter().map(|(pid, file)| {
+            crate::host::assert_off_mutator();
+            // HOST(thread): the VM's end: its table drops with it, and no turn follows
+            Orphan { pid, pidfd: crate::host::pidfd_open(pid), file }
+        });
         let live = self.channels.values_mut().filter(|c| c.pidfd.is_some() && c.pid > 0).map(|c| {
+            crate::host::assert_off_mutator();
+            // HOST(thread): the VM's end: its table drops with it, and no turn follows
             let _ = crate::host::kill(-c.pid, libc::SIGHUP);
             Orphan { pid: c.pid, pidfd: c.pidfd.take(), file: None }
         });
@@ -257,8 +265,10 @@ impl Reaper {
     }
 
     fn start(&'static self, start: Start) -> io::Result<std::fs::File> {
+        crate::host::assert_wrapped(crate::host::Class::Escape);
+        // HOST(via process_spawn): the reaper starts with a spawn, inside its issuance (Vm::issue)
         let wake = std::fs::File::from(crate::host::eventfd()?);
-        // HOST(acquisition): duplicates the reaper's wake descriptor
+        // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
         let read_end = wake.try_clone()?;
         start(Box::new(move || self.run(read_end)))?;
         Ok(wake)
@@ -288,6 +298,8 @@ fn reap(orphan: &Orphan) -> bool {
         return false;
     }
     if let Some(file) = &orphan.file {
+        crate::host::assert_off_mutator();
+        // HOST(thread): the host's reaper thread, which holds no Vm
         let _ = crate::host::remove_file(file);
     }
     true
@@ -319,12 +331,12 @@ pub(crate) fn last_error() -> io::Error {
 
 pub(crate) fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     let flags = rustix::fs::fcntl_getfl(fd)?;
-    // HOST(escape): changes a process descriptor's flags: no inverse (the closing rule)
+    // HOST(pure): in-process: this session's own end of a pipe, pty or socket it made (L1b-0's ruling (b))
     Ok(rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?)
 }
 
 pub(crate) fn dup(fd: &OwnedFd) -> io::Result<OwnedFd> {
-    // HOST(acquisition): duplicates a descriptor: a new one, which must be closed
+    // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
     fd.try_clone()
 }
 
@@ -353,7 +365,7 @@ pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
     s.local_modes |= LocalModes::ICANON;
     s.special_codes[SpecialCodeIndex::VEOF] = 4;
     s.special_codes[SpecialCodeIndex::VEOL] = 0xff;
-    // HOST(escape): a pty's modes, which the child sees
+    // HOST(pure): in-process: the modes of a pty this session made, before any child has it (L1b-0's ruling (b))
     let _ = rustix::termios::tcsetattr(fd, OptionalActions::Now, &s);
 }
 
@@ -365,7 +377,7 @@ pub(crate) fn tty_eof_char(fd: BorrowedFd<'_>) -> u8 {
 /// A close-on-exec duplicate of FD numbered 3 or above, so placing a child's
 /// standard descriptors cannot close it first.
 fn duplicate_above_stdio(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    // HOST(acquisition): duplicates a descriptor above the standard three
+    // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
     Ok(rustix::io::fcntl_dupfd_cloexec(fd, 3)?)
 }
 
@@ -386,6 +398,7 @@ pub(crate) struct Spawn<'a> {
 pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     // A process creation retries a reaper that failed to start.
     REAPER.adopt(Vec::new(), spawn_reaper);
     // A program named by a path and no controlling terminal: posix_spawn,
@@ -393,11 +406,13 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     if !spec.controlling_tty && spec.argv.first().is_some_and(|p| p.contains(&b'/')) {
         let fds = [duplicate_above_stdio(spec.stdin)?, duplicate_above_stdio(spec.stdout)?, duplicate_above_stdio(spec.stderr)?];
         let env: Vec<Vec<u8>> = spec.env.iter().filter(|e| e.contains(&b'=')).cloned().collect();
+        // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
         let pid = crate::host::spawn_child(spec.argv, &env, spec.dir, fds.each_ref().map(|fd| fd.as_raw_fd()))?;
         crate::isolate::child_spawned(pid);
         return Ok(pid);
     }
     let os = |b: &[u8]| std::ffi::OsStr::from_bytes(b).to_os_string();
+    // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
     let mut command = crate::host::command(os(&spec.argv[0]))?;
     command.args(spec.argv[1..].iter().map(|a| os(a)));
     command.env_clear();
@@ -416,21 +431,25 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     unsafe {
         command.pre_exec(move || {
             // HOST(escape): in the forked child before exec: a session of its own
+            // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             if tty {
                 // HOST(escape): the forked child's controlling terminal, before exec; the spawn is the acquisition
+                // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
                 libc::ioctl(0, libc::TIOCSCTTY, 0);
             }
             for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPROF] {
                 // HOST(escape): in the forked child before exec: the default dispositions it starts with
+                // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
                 libc::signal(signal, libc::SIG_DFL);
             }
             Ok(())
         });
     }
     // HOST(acquisition): starts the child; host::command is its world-build guard
+    // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
     let child = command.spawn()?;
     // The Child handle is dropped without waiting: the table reaps the pid.
     let pid = child.id() as i32;
@@ -485,6 +504,7 @@ pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
     loop {
         // HOST(block): waits for the child to end (`call-process`)
+        // TODO(#436): a child's reap, paired where its caller runs it in Vm::wait (call-process); the twin's is not yet
         match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()) {
             Ok(Some((_, status))) => {
                 crate::isolate::child_reaped(pid);
@@ -537,12 +557,16 @@ pub(crate) fn write(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
 
 /// write(2), except that a socket never raises SIGPIPE.
 fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
-    // HOST(escape): a process or network send
-    match rustix::net::send(fd, buf, rustix::net::SendFlags::NOSIGNAL) {
-        // HOST(escape): a process or network send
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(escape, via process_flush): a process or network send, inside its issuance
+    let sent = match rustix::net::send(fd, buf, rustix::net::SendFlags::NOSIGNAL) {
+        // HOST(escape, via process_flush): a process or network send, inside its issuance
         Err(rustix::io::Errno::NOTSOCK) => rustix::io::write(fd, buf),
         sent => sent,
-    }
+    };
+    // What went is progress, a mark each positive write (L1b §3.2).
+    if sent.is_ok_and(|n| n > 0) { crate::host::crossing(crate::host::Class::Escape); }
+    sent
 }
 
 /// Poll FDS (descriptor, events) for at most TIMEOUT; the revents of each.
@@ -557,8 +581,8 @@ pub struct ProcessWatch {
 
 impl ProcessWatch {
     pub fn start(mut fds: Vec<(RawFd, i16)>, ready: impl FnOnce() + Send + 'static) -> io::Result<Self> {
-        // HOST(std::net, acquisition): ProcessWatch's cancel pair: a socket pair private to this process that
-        // stops its own poll thread; it reaches no host fact
+        // HOST(std::net, pure): in-process: ProcessWatch's cancel pair, a socket pair private to this process
+        // that stops its own poll thread; it reaches no host fact
         let (cancel, stop) = std::os::unix::net::UnixStream::pair()?;
         // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         let thread = std::thread::Builder::new().name("process-watch".into()).spawn(move || {
@@ -581,12 +605,29 @@ impl ProcessWatch {
 impl Drop for ProcessWatch {
     fn drop(&mut self) {
         use std::io::Write;
-        // HOST(escape): wakes ProcessWatch's poll thread through its private pair: no outside party, but no inverse
+        // HOST(pure): in-process: wakes ProcessWatch's poll thread through its private pair, which no outside party sees
         let _ = (&self.cancel).write_all(&[0]);
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
     }
 }
 
+/// FDS's events now, without waiting: a query, which any caller may make.
+pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
+    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
+    // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
+    // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns,
+    // returning at once; a descriptor is only a number to it.
+    // HOST(pure): a poll with no timeout, which never waits: a query
+    let n = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, 0) };
+    if n < 0 {
+        let error = last_error();
+        return if error.kind() == io::ErrorKind::Interrupted { Ok(vec![0; fds.len()]) } else { Err(error) };
+    }
+    Ok(set.iter().map(|p| p.revents).collect())
+}
+
+/// FDS polled for at most TIMEOUT: a wait, which its caller runs in
+/// `Vm::wait` (or off the mutator).
 pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -> io::Result<Vec<i16>> {
     let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
     let millis = match timeout {
@@ -599,6 +640,7 @@ pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -
     // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns. A
     // descriptor is only a number to it: one closed meanwhile answers
     // POLLNVAL, and no memory is reached through it.
+    // TODO(#436): a poll's wait, paired where its caller runs it in Vm::wait; not every caller does yet
     let n = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, millis) };
     if n < 0 {
         let error = last_error();
@@ -665,6 +707,8 @@ pub(crate) fn socket_address(fd: BorrowedFd<'_>, local: bool) -> io::Result<Opti
 /// server_accept_connection's accept: the connection, close-on-exec, with
 /// the peer's address.
 pub(crate) fn accept(listener: BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<Address>)> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via process_accept): the connection, inside its issuance (Vm::issue)
     let (fd, address) = crate::host::accept(listener)?;
     Ok((fd, address.and_then(decode_sockaddr)))
 }

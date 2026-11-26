@@ -31,7 +31,7 @@ impl Leaf<'_> {
     /// (`call_process_stop`) and ends the wait with the quit beside what was
     /// read before it. An inhibited press stays in `quit-flag`.
     pub(in crate::prim) fn call_process_wait(&mut self, pid: i32, mut reader: Option<OwnedFd>) -> Result<(Vec<u8>, Option<Fault>)> {
-        let pidfd = crate::host::pidfd_open(pid);
+        let pidfd = self.issue(crate::host::Class::Acquisition, || crate::host::pidfd_open(pid).ok_or(())).ok();
         let mut bytes = Vec::new();
         let mut buf = vec![0; 64 * 1024];
         let mut budget_expired = false;
@@ -129,8 +129,11 @@ impl Leaf<'_> {
     /// the main VM's quit gives None and waits for that C-g. What became of
     /// the child is the answer (`ChildEnd`).
     pub(crate) fn call_process_stop(&mut self, pid: i32, pidfd: Option<&OwnedFd>, grace: Option<std::time::Duration>) -> ChildEnd {
-        let kill = |signal| if crate::host::kill(-pid, signal).is_err() { let _ = crate::host::kill(pid, signal); };
-        kill(libc::SIGINT);
+        // Each signal is an issued escape (DESIGN §2.3): the group's, else the child's.
+        let kill = |cx: &mut Self, signal| {
+            let _ = cx.issue(crate::host::Class::Escape, || crate::host::kill(-pid, signal).or_else(|_| crate::host::kill(pid, signal)));
+        };
+        kill(self, libc::SIGINT);
         let fds: Vec<_> = pidfd.map(|fd| (fd.as_raw_fd(), libc::POLLIN)).into_iter().collect();
         let tick = pidfd.is_none().then_some(Self::CHILD_TICK);
         let mut deadline = grace.map(|grace| crate::host::monotonic() + grace);
@@ -140,12 +143,12 @@ impl Leaf<'_> {
             }
             let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
             if self.vm.mutator.quit.take_one() != 0 || left.is_some_and(|left| left.is_zero()) {
-                kill(libc::SIGKILL);
+                kill(self, libc::SIGKILL);
                 break;
             }
             let timeout = match (tick, left) { (Some(tick), Some(left)) => Some(tick.min(left)), (tick, left) => tick.or(left) };
             if self.vm.poll_for(&fds, timeout, WaitFor::ChildStop).is_err() {
-                if deadline.is_some() { kill(libc::SIGKILL); }
+                if deadline.is_some() { kill(self, libc::SIGKILL); }
                 break;
             }
         }
@@ -154,7 +157,7 @@ impl Leaf<'_> {
         // SIGINT ignored) would outlive the cancel. The leader is not reaped
         // yet (`sp::exited' waits with WNOWAIT), so its group id cannot have
         // been reused, and this SIGKILL reaches only the child's own group.
-        if deadline.is_some() { kill(libc::SIGKILL); }
+        if deadline.is_some() { kill(self, libc::SIGKILL); }
         self.call_process_reap(pid, &fds, Self::KILL_GRACE)
     }
 
@@ -167,11 +170,11 @@ impl Leaf<'_> {
         while !sp::exited(pid) {
             let left = end.saturating_duration_since(crate::host::monotonic());
             if left.is_zero() { break; }
-            let _ = sp::poll(fds, Some(left.min(Self::CHILD_TICK)));
+            let _ = self.vm.wait("poll", || sp::poll(fds, Some(left.min(Self::CHILD_TICK))));
         }
         if sp::exited(pid) {
             // Dead, or no child of ours any more: nothing left to own.
-            let _ = sp::wait_blocking(pid);
+            let _ = self.vm.wait("wait-blocking", || sp::wait_blocking(pid));
             return ChildEnd::Reaped;
         }
         self.vm.subprocesses.deleted.push((pid, None));

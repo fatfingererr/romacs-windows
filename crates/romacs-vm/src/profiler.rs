@@ -262,7 +262,7 @@ impl Vm {
             return Err("Invalid sampling interval".into());
         }
         let ticks = Arc::new(AtomicU64::new(0));
-        let sampler = crate::host::cpu_sampler(interval as u64, ticks.clone())
+        let sampler = self.issue(crate::host::Class::Acquisition, || crate::host::cpu_sampler(interval as u64, ticks.clone()))
             .map_err(|_| "Unable to start profiler timer".to_string())?;
         if self.profiler.cpu_log.is_none() {
             self.profiler.cpu_log = Some(self.profiler_log());

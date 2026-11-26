@@ -413,8 +413,8 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
         let letters = temp_name_letters().map_err(|e| errno(cx, operation, &[prefix], e))?;
         let path = format!("{head}{letters}{tail}");
         let made = match kind {
-            0 => host::open_output(&path, host::OpenOptions::new().write(true).create_new(true).mode(0o600)).map(drop),
-            1 => host::create_dir(&path, 0o700),
+            0 => cx.issue(host::Class::Acquisition, || host::open_output(&path, host::OpenOptions::new().write(true).create_new(true).mode(0o600)).map(drop)),
+            1 => cx.issue(host::Class::Acquisition, || host::create_dir(&path, 0o700)),
             _ => match host::symlink_metadata(&path) {
                 Ok(_) => Err(std::io::Error::from_raw_os_error(libc::EEXIST)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -464,7 +464,7 @@ fn delete_directory_internal(cx, directory: Value) -> Step {
 fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let (path, expanded) = match dir_to_file(cx, expanded, delete_directory_expanded, saved, 0, true)? { Ok(file) => file, Err(call) => return call };
     native_encoding(cx)?;
-    host::remove_dir(&path).map_err(|e| errno(cx, "Removing directory", &[expanded], e))?;
+    cx.issue(host::Class::Escape, || host::remove_dir(&path)).map_err(|e| errno(cx, "Removing directory", &[expanded], e))?;
     Ok(Step::Done(Value::NIL))
 }
 
@@ -517,21 +517,41 @@ fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> st
     Ok(())
 }
 
+/// INPUT's contents into OUTPUT, FILE's and NEWNAME's: a clone where the
+/// file system has one, else the rest read and written, whatever
+/// copy_file_range did, as GNU does; the clone and each write issued.
+fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host::Input, file: Value, newname: Value) -> std::result::Result<(), Fault> {
+    use std::io::Write;
+    let Ok(cloned) = cx.issue(host::Class::Escape, || Ok::<_, std::convert::Infallible>(host::clone_file(output, input)));
+    if cloned { return Ok(()) }
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(errno(cx, "Read error", &[file], e)),
+        };
+        // HOST(escape): writes `write-region`'s bytes
+        cx.issue(host::Class::Escape, || output.write_all(&buffer[..count])).map_err(|e| errno(cx, "Write error", &[newname], e))?;
+    }
+}
+
 /// Create a name with CREATE; over an existing PATH, unlink it and try
 /// once more when OK allows (Fadd_name_to_file, Fmake_symbolic_link).
 fn create_name(
     cx: &mut Leaf<'_>,
-    create: impl Fn() -> std::io::Result<()>,
+    create: impl Fn(&mut Leaf<'_>) -> std::io::Result<()>,
     path: &std::path::Path,
     name: Value,
     ok: Value,
     operation: &str,
 ) -> std::result::Result<std::io::Result<()>, Fault> {
-    match create() {
+    match create(cx) {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
             may_replace(cx, ok, name, operation)?;
             let _ = cx.filesave_unlink(path);
-            Ok(create())
+            Ok(create(cx))
         }
         result => Ok(result),
     }
@@ -553,7 +573,6 @@ fn copy_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Val
 }}
 
 fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let (file, newname) = match cp_stages(cx, value, saved, 6, false, copy_staged)? {
         Ok(names) => names,
@@ -565,6 +584,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, file, "copy-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "copy-file", args)? { return call; }
     native_encoding(cx)?;
+    // TODO(#436): copy-file's source opened by path, unpaired, until the shared-read slice
     let mut input = host::open_input(&source, libc::O_NONBLOCK)
         .map_err(|e| errno(cx, "Opening input file", &[file], e))?;
     let status = input.stat().map_err(|e| errno(cx, "Input file status", &[file], e))?;
@@ -576,7 +596,8 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         return Err(refusal("copy-file ACL preservation"));
     }
     let new_mask = status.mode() & if preserve_uid_gid != Value::NIL { 0o700 } else { 0o777 };
-    let created = host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask));
+    // TODO(#436): the copy's destination opened by path, which a FIFO there blocks, until its own slice
+    let created = cx.issue(host::Class::Acquisition, || host::open_output(&target, host::OpenOptions::new().write(true).create_new(true).mode(new_mask)));
     let (mut output, already_exists) = match created {
         Ok(output) => (output, false),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
@@ -584,7 +605,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
             // Opened without O_TRUNC, unlike GNU's (fileio.c:2393): the
             // existing NEWNAME may be FILE itself through a link, and is
             // truncated only once the check below rules that out.
-            let output = host::open_output(&target, host::OpenOptions::new().write(true))
+            let output = cx.issue(host::Class::Acquisition, || host::open_output(&target, host::OpenOptions::new().write(true)))
                 .map_err(|e| errno(cx, "Opening output file", &[newname], e))?;
             (output, true)
         }
@@ -602,30 +623,17 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         // GNU's O_TRUNC truncates a regular file and leaves anything else (a
         // FIFO, a device) as it is; so does this.
         if existing.file_type().is_file() {
-            host::truncate(&output).map_err(|e| errno(cx, "Opening output file", &[newname], e))?;
+            cx.issue(host::Class::Escape, || host::truncate(&output)).map_err(|e| errno(cx, "Opening output file", &[newname], e))?;
         }
     }
-    if !host::clone_file(&output, &input) {
-        // Read and write the rest, whatever copy_file_range did, as GNU does.
-        let mut buffer = vec![0; 1 << 16];
-        loop {
-            let count = match input.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => count,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(errno(cx, "Read error", &[file], e)),
-            };
-            // HOST(escape): writes `write-region`'s bytes
-            output.write_all(&buffer[..count]).map_err(|e| errno(cx, "Write error", &[newname], e))?;
-        }
-    }
+    copy_contents(cx, &mut output, &mut input, file, newname)?;
     let realmask = umask()?;
     let mut preserved = status.mode() & 0o7777;
     let mut default = status.mode() & 0o777 & !realmask;
     if preserve_uid_gid != Value::NIL
-        && host::fchown(&output, Some(status.uid()), Some(status.gid())).is_err()
+        && cx.issue(host::Class::Escape, || host::fchown(&output, Some(status.uid()), Some(status.gid()))).is_err()
     {
-        if host::fchown(&output, None, Some(status.gid())).is_ok() {
+        if cx.issue(host::Class::Escape, || host::fchown(&output, None, Some(status.gid()))).is_ok() {
             preserved &= !0o4000;
         } else {
             // The group is wrong: drop set-id bits, give group the other bits.
@@ -642,7 +650,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     };
     if let Some(mode) = mode {
         // HOST(escape): `write-region`'s mode on the file it wrote: metadata others see, with no inverse
-        output.set_permissions(std::fs::Permissions::from_mode(mode))
+        cx.issue(host::Class::Escape, || output.set_permissions(std::fs::Permissions::from_mode(mode)))
             .map_err(|e| errno(cx, "Copying permissions to", &[newname], e))?;
     }
     if keep_time != Value::NIL {
@@ -650,7 +658,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
             // HOST(pure): builds the times as a value; set_times below applies them
             .set_accessed(atime).set_modified(status.modified()?)));
         // HOST(escape): `copy-file`'s preserved times on the copy: metadata others see
-        if times.and_then(|times| output.set_times(times)).is_err() {
+        if cx.issue(host::Class::Escape, || times.and_then(|times| output.set_times(times))).is_err() {
             let message = cx.string("Cannot set file date");
             let data = cx.cons(newname, Value::NIL);
             let data = cx.cons(message, data);
@@ -677,7 +685,7 @@ fn add_name_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, file, "add-name-to-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "add-name-to-file", args)? { return call; }
     native_encoding(cx)?;
-    create_name(cx, || host::hard_link(&source, &target), &target, newname, ok_if_already_exists, "add-name-to-file")?
+    create_name(cx, |cx| cx.issue(host::Class::Acquisition, || host::hard_link(&source, &target)), &target, newname, ok_if_already_exists, "add-name-to-file")?
         .map_err(|e| errno(cx, "Adding new name", &[file, newname], e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -717,7 +725,7 @@ fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         return Err(Fault::Wrong("filenamep", target));
     }
     let literal = super::fileio::file_name_path(cx, target)?;
-    create_name(cx, || host::symlink(&literal, &link), &link, linkname, ok_if_already_exists, "make-symbolic-link")?
+    create_name(cx, |cx| cx.issue(host::Class::Acquisition, || host::symlink(&literal, &link)), &link, linkname, ok_if_already_exists, "make-symbolic-link")?
         .map_err(|e| errno(cx, "Making symbolic link", &[target, linkname], e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -845,17 +853,17 @@ fn acl_perms(perm: u16) -> String {
 
 /// acl_to_text: one line per entry, a named user or group by its name when
 /// it has one, and the rights a mask withholds noted as `#effective'.
-fn acl_text(entries: &[AclEntry]) -> String {
+/// NAMES gives a user's (`true`) or group's name by its id.
+fn acl_text(entries: &[AclEntry], names: impl Fn(bool, u32) -> Option<String>) -> String {
     let mask = entries.iter().find(|e| e.0 == ACL_MASK).map(|e| e.1);
     let mut text = String::new();
     for &(tag, perm, id) in entries {
-        let user = || host::user_by_uid(id, 1 << 16).ok().and_then(|p| p.name).map_or(id.to_string(), |n| String::from_utf8_lossy(&n).into_owned());
-        let group = || host::group_by_gid(id, 1 << 16).ok().map_or(id.to_string(), |n| String::from_utf8_lossy(&n).into_owned());
+        let name = |user| names(user, id).unwrap_or_else(|| id.to_string());
         let qualified = match tag {
             ACL_USER_OBJ => "user:".to_owned(),
-            ACL_USER => format!("user:{}", user()),
+            ACL_USER => format!("user:{}", name(true)),
             ACL_GROUP_OBJ => "group:".to_owned(),
-            ACL_GROUP => format!("group:{}", group()),
+            ACL_GROUP => format!("group:{}", name(false)),
             ACL_MASK => "mask:".to_owned(),
             _ => "other:".to_owned(),
         };
@@ -871,7 +879,8 @@ fn acl_text(entries: &[AclEntry]) -> String {
 /// acl_from_text: entries separated by commas or newlines, `#' comments,
 /// long or one-letter tags, a user or group by name or number. None is
 /// EINVAL. The entries come back in the order the kernel requires.
-fn acl_parse(text: &str) -> Option<Vec<AclEntry>> {
+/// IDS gives a user's (`true`) or group's id by its name.
+fn acl_parse(text: &str, ids: impl Fn(bool, &str) -> Option<u32>) -> Option<Vec<AclEntry>> {
     let mut entries = vec![];
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("");
@@ -892,12 +901,8 @@ fn acl_parse(text: &str) -> Option<Vec<AclEntry>> {
             let qualifier = qualifier.trim();
             let (tag, id) = match (tag, qualifier.is_empty()) {
                 (_, true) => (tag, ACL_UNDEFINED_ID),
-                (ACL_USER_OBJ, false) => (ACL_USER, qualifier.parse().ok().or_else(|| {
-                    host::user_by_name(&std::ffi::CString::new(qualifier).ok()?, 1 << 16).ok().map(|p| p.uid)
-                })?),
-                (ACL_GROUP_OBJ, false) => (ACL_GROUP, qualifier.parse().ok().or_else(|| {
-                    host::group_by_name(&std::ffi::CString::new(qualifier).ok()?, 1 << 16).ok()
-                })?),
+                (ACL_USER_OBJ, false) => (ACL_USER, qualifier.parse().ok().or_else(|| ids(true, qualifier))?),
+                (ACL_GROUP_OBJ, false) => (ACL_GROUP, qualifier.parse().ok().or_else(|| ids(false, qualifier))?),
                 _ => return None,
             };
             entries.push((tag, perm, id));
@@ -926,7 +931,12 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
         Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
     };
     let Some(entries) = entries else { return Ok(Step::Done(Value::NIL)) };
-    Ok(Step::Done(cx.string(&acl_text(&entries))))
+    // The names come from NSS, which can wait on sssd or LDAP.
+    let text = cx.wait("file-acl", || acl_text(&entries, |user, id| {
+        let name = if user { host::user_by_uid(id, 1 << 16).ok().and_then(|p| p.name) } else { host::group_by_gid(id, 1 << 16).ok() };
+        name.map(|n| String::from_utf8_lossy(&n).into_owned())
+    }));
+    Ok(Step::Done(cx.string(&text)))
 }
 
 /// An ACL call's error: nil when the file is missing or acl_errno_valid
@@ -948,11 +958,17 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
     if !matches!(cx.kind(acl_string), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) { return Ok(Step::Done(Value::NIL)); }
     native_encoding(cx)?;
     // acl_from_text's EINVAL is not a valid ACL errno: nil.
-    let Some(entries) = acl_parse(&cx.string_text(acl_string)?) else { return Ok(Step::Done(Value::NIL)) };
+    let text = cx.string_text(acl_string)?;
+    // A name is looked up in NSS, which can wait on sssd or LDAP.
+    let parsed = cx.wait("set-file-acl", || acl_parse(&text, |user, name| {
+        let name = std::ffi::CString::new(name).ok()?;
+        if user { host::user_by_name(&name, 1 << 16).ok().map(|p| p.uid) } else { host::group_by_name(&name, 1 << 16).ok() }
+    }));
+    let Some(entries) = parsed else { return Ok(Step::Done(Value::NIL)) };
     let mut value = 2u32.to_le_bytes().to_vec();
     for (tag, perm, id) in entries { value.extend(tag.to_le_bytes().into_iter().chain(perm.to_le_bytes()).chain(id.to_le_bytes())); }
     let path = super::fileio::file_name_path(cx, absname)?;
-    match host::set_posix_acl(&path, &value) {
+    match cx.issue(host::Class::Escape, || host::set_posix_acl(&path, &value)) {
         Ok(()) => Ok(Step::Done(Value::TRUE)),
         Err(e) if matches!(e.raw_os_error(), Some(libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
         Err(e) => Err(errno(cx, "Setting ACL", &[absname], e)),

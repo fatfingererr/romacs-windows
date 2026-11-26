@@ -236,6 +236,8 @@ pub(super) fn decode(bytes: Vec<u8>) -> crate::Result<Artifact> {
 
 /// A store directory, made private when missing.
 fn subdir(dir: &Path) -> std::io::Result<()> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via publish): the store's entry runs it in host::kept(Cache)
     match host::create_dir(dir, 0o700) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         made => made,
@@ -244,14 +246,23 @@ fn subdir(dir: &Path) -> std::io::Result<()> {
 
 fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let mut bytes = vec![];
+    // HOST(via lookup): the store's entry runs it in host::kept(Cache)
+    // TODO(#436): a store file read by path, which can block (a FIFO, a slow NSS), inside kept(Cache), unpaired
     host::open_store_file(path, host::StoreOpen::Read)?.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
 /// The first artifact for KEY whose inputs VALID accepts. A damaged one
 /// is deleted: its generation fixes its format, so it can never load.
-pub(super) fn lookup(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifact) -> bool) -> Option<(PathBuf, Artifact)> {
+pub(super) fn lookup(store: &Path, key: &[u8; 32], valid: impl FnMut(&Artifact) -> bool) -> Option<(PathBuf, Artifact)> {
+    host::kept(host::Class::Cache, || lookup_derived(store, key, valid))
+}
+
+/// `lookup`'s work, inside the store's `cache` scope.
+fn lookup_derived(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifact) -> bool) -> Option<(PathBuf, Artifact)> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let dir = generation(store).join(hex(key));
     let mut candidates: Vec<PathBuf> = host::read_dir(&dir).ok()?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -260,6 +271,7 @@ pub(super) fn lookup(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifa
     candidates.sort();
     candidates.into_iter().find_map(|path| {
         let Ok(artifact) = decode(read(&path).ok()?) else {
+            // HOST(via lookup): the store's entry runs it in host::kept(Cache)
             let _ = host::remove_file(&path);
             return None;
         };
@@ -269,6 +281,13 @@ pub(super) fn lookup(store: &Path, key: &[u8; 32], mut valid: impl FnMut(&Artifa
 
 /// Whether KEY has any artifact, whatever its inputs.
 pub(super) fn has_artifact(store: &Path, key: &[u8; 32]) -> bool {
+    host::kept(host::Class::Cache, || has_artifact_derived(store, key))
+}
+
+/// `has_artifact`'s work, inside the store's `cache` scope.
+fn has_artifact_derived(store: &Path, key: &[u8; 32]) -> bool {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via has_artifact): the store's entry runs it in host::kept(Cache)
     host::read_dir(generation(store).join(hex(key))).is_ok_and(|mut entries| {
         entries.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "rlc")))
     })
@@ -276,13 +295,25 @@ pub(super) fn has_artifact(store: &Path, key: &[u8; 32]) -> bool {
 
 /// The artifact at PATH, as a compile process published it.
 pub(super) fn open(path: &Path) -> crate::Result<Artifact> {
+    host::kept(host::Class::Cache, || open_derived(path))
+}
+
+/// `open`'s work, inside the store's `cache` scope.
+fn open_derived(path: &Path) -> crate::Result<Artifact> {
     decode(read(path).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
 /// Whether the store's filesystem has room for writing: at least the
 /// smaller of 5% of it and 2 GB free.
 pub(super) fn room(store: &Path) -> bool {
+    host::kept(host::Class::Cache, || room_derived(store))
+}
+
+/// `room`'s work, inside the store's `cache` scope.
+fn room_derived(store: &Path) -> bool {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let Ok(path) = std::ffi::CString::new(store.as_os_str().as_encoded_bytes()) else { return false };
+    // HOST(via room): the store's entry runs it in host::kept(Cache)
     let Ok(stat) = host::statvfs(&path) else { return false };
     let free = stat.available * stat.fragment;
     let size = stat.blocks * stat.fragment;
@@ -292,7 +323,15 @@ pub(super) fn room(store: &Path) -> bool {
 /// STORE's lock, taken as HOW, held until the file is dropped; a `Try`
 /// lock held elsewhere is an error (`WouldBlock`).
 pub(super) fn lock(store: &Path, how: host::Flock) -> std::io::Result<std::fs::File> {
+    host::kept(host::Class::Cache, || lock_derived(store, how))
+}
+
+/// `lock`'s work, inside the store's `cache` scope.
+fn lock_derived(store: &Path, how: host::Flock) -> std::io::Result<std::fs::File> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via lock): the store's entry runs it in host::kept(Cache)
     let file = host::open_store_file(store.join("lock"), host::StoreOpen::Write { create: true, truncate: false })?;
+    // HOST(via lock): the store's entry runs it in host::kept(Cache)
     if !host::lock(&file, how)? {
         return Err(std::io::ErrorKind::WouldBlock.into());
     }
@@ -302,6 +341,12 @@ pub(super) fn lock(store: &Path, how: host::Flock) -> std::io::Result<std::fs::F
 /// Publish BYTES as KEY's artifact named by INPUTS: its path, or an error
 /// when the store has no room or cannot be written.
 pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[u8]) -> std::io::Result<PathBuf> {
+    host::kept(host::Class::Cache, || publish_derived(store, key, inputs, bytes))
+}
+
+/// `publish`'s work, inside the store's `cache` scope.
+fn publish_derived(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[u8]) -> std::io::Result<PathBuf> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     if !room(store) {
         return Err(std::io::Error::other("no room on the store's filesystem"));
     }
@@ -313,7 +358,9 @@ pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[
     subdir(&dir)?;
     let path = dir.join(format!("{}.rlc", hex(inputs)));
     let temporary = dir.join(format!(".{}.{}", hex(inputs), host::pid()));
+    // HOST(via publish): the store's entry runs it in host::kept(Cache)
     host::write_store_file(&temporary, bytes)?;
+    // HOST(via publish): the store's entry runs it in host::kept(Cache)
     host::rename(&temporary, &path)?;
     Ok(path)
 }
@@ -324,11 +371,19 @@ pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[
 /// appended in one write. Not recorded while maintenance holds the store,
 /// which no load waits for.
 pub(super) fn note_use(store: &Path, path: &Path, source: &Path) {
+    host::kept(host::Class::Cache, || note_use_derived(store, path, source));
+}
+
+/// `note_use`'s work, inside the store's `cache` scope.
+fn note_use_derived(store: &Path, path: &Path, source: &Path) {
     use std::io::Write;
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let Ok(_lock) = lock(store, host::Flock::TryShared) else { return };
     let log = generation(store).join("use.log");
+    // HOST(via note_use): the store's entry runs it in host::kept(Cache)
     if let Ok(mut file) = host::open_store_file(&log, host::StoreOpen::Append) {
         let line = format!("{}\t{}\n", path.strip_prefix(generation(store)).unwrap_or(path).display(), source.display());
+        // HOST(via note_use): the store's entry runs it in host::kept(Cache)
         // HOST(escape): appends a line to the compiled-Lisp store's log
         let _ = file.write_all(line.as_bytes());
     }
@@ -340,34 +395,18 @@ pub(super) fn note_use(store: &Path, path: &Path, source: &Path) {
 /// budget. Runs after a compile publishes, never inside a load, holding
 /// the store's lock alone.
 pub(super) fn prune(store: &Path, budget: u64, keep: &std::collections::HashSet<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
+    host::kept(host::Class::Cache, || prune_derived(store, budget, keep))
+}
+
+/// `prune`'s work, inside the store's `cache` scope.
+fn prune_derived(store: &Path, budget: u64, keep: &std::collections::HashSet<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let _lock = lock(store, host::Flock::Exclusive)?;
     let current = generation(store);
     let mut removed = vec![];
     // Every older generation: at most two are kept, the current and the one
     // before it, until the current one has a runtime tree's worth.
-    let mut generations: Vec<(std::time::SystemTime, PathBuf)> = host::read_dir(store)?
-        .filter_map(|e| {
-            let path = e.ok()?.path();
-            let name = path.file_name()?.to_str()?.to_owned();
-            (name.len() == 16 && path != current && host::probe(host::Probe::IsDir, &path))
-                .then(|| (host::metadata(&path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), path))
-        })
-        .collect();
-    generations.sort();
-    let artifacts = |dir: &Path| -> Vec<(PathBuf, u64)> {
-        let mut out = vec![];
-        for key in host::read_dir(dir).into_iter().flatten().flatten() {
-            for file in host::read_dir(key.path()).into_iter().flatten().flatten() {
-                let path = file.path();
-                if path.extension().is_some_and(|e| e == "rlc")
-                    && let Ok(meta) = host::symlink_metadata(&path)
-                {
-                    out.push((path, meta.len()));
-                }
-            }
-        }
-        out
-    };
+    let generations = older_generations(store, &current)?;
     let mut total: u64 = artifacts(&current).iter().map(|(_, n)| n).sum();
     let older: u64 = generations.iter().flat_map(|(_, g)| artifacts(g)).map(|(_, n)| n).sum();
     let keep_previous = generations.len() <= 1 && total + older <= budget;
@@ -376,16 +415,7 @@ pub(super) fn prune(store: &Path, budget: u64, keep: &std::collections::HashSet<
             total += older;
             break;
         }
-        for (path, _) in artifacts(dir) {
-            if host::remove_file(&path).is_ok() {
-                removed.push(path);
-            }
-        }
-        for key in host::read_dir(dir).into_iter().flatten().flatten() {
-            let _ = host::remove_dir(key.path());
-        }
-        let _ = host::remove_file(dir.join("use.log"));
-        let _ = host::remove_dir(dir);
+        remove_generation(dir, &mut removed);
     }
     if total <= budget {
         return Ok(removed);
@@ -403,6 +433,7 @@ pub(super) fn prune(store: &Path, budget: u64, keep: &std::collections::HashSet<
         if total <= budget * 9 / 10 {
             break;
         }
+        // HOST(via prune): the store's entry runs it in host::kept(Cache)
         if host::remove_file(&path).is_ok() {
             total -= size;
             last_use.remove(&path);
@@ -411,17 +442,81 @@ pub(super) fn prune(store: &Path, budget: u64, keep: &std::collections::HashSet<
     }
     let mut kept: Vec<(usize, String)> = last_use.into_values().collect();
     kept.sort();
+    rewrite_use_log(&current, &kept)?;
+    Ok(removed)
+}
+
+/// STORE's generations other than CURRENT, oldest first, by modification time.
+fn older_generations(store: &Path, current: &Path) -> std::io::Result<Vec<(std::time::SystemTime, PathBuf)>> {
+    let mut generations: Vec<(std::time::SystemTime, PathBuf)> = host::read_dir(store)?
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let name = path.file_name()?.to_str()?.to_owned();
+            (name.len() == 16 && path != current && host::probe(host::Probe::IsDir, &path))
+                .then(|| (host::metadata(&path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), path))
+        })
+        .collect();
+    generations.sort();
+    Ok(generations)
+}
+
+/// The artifacts of the generation DIR, each with its size.
+fn artifacts(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut out = vec![];
+    for key in host::read_dir(dir).into_iter().flatten().flatten() {
+        for file in host::read_dir(key.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|e| e == "rlc")
+                && let Ok(meta) = host::symlink_metadata(&path)
+            {
+                out.push((path, meta.len()));
+            }
+        }
+    }
+    out
+}
+
+/// The generation DIR removed, its artifacts first, each one removed put on REMOVED.
+fn remove_generation(dir: &Path, removed: &mut Vec<PathBuf>) {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    for (path, _) in artifacts(dir) {
+        // HOST(via prune): the store's entry runs it in host::kept(Cache)
+        if host::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    for key in host::read_dir(dir).into_iter().flatten().flatten() {
+        // HOST(via prune): the store's entry runs it in host::kept(Cache)
+        let _ = host::remove_dir(key.path());
+    }
+    // HOST(via prune): the store's entry runs it in host::kept(Cache)
+    let _ = host::remove_file(dir.join("use.log"));
+    // HOST(via prune): the store's entry runs it in host::kept(Cache)
+    let _ = host::remove_dir(dir);
+}
+
+/// The CURRENT generation's use log rewritten to KEPT's lines, in order.
+fn rewrite_use_log(current: &Path, kept: &[(usize, String)]) -> std::io::Result<()> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
     let text: String = kept.iter().map(|(_, line)| format!("{line}\n")).collect();
     let temporary = current.join(format!(".use.log.{}", host::pid()));
+    // HOST(via prune): the store's entry runs it in host::kept(Cache)
     host::write_store_file(&temporary, text)?;
-    host::rename(&temporary, current.join("use.log"))?;
-    Ok(removed)
+    // HOST(via prune): the store's entry runs it in host::kept(Cache)
+    host::rename(&temporary, current.join("use.log"))
 }
 
 /// The source files compiled loads used, most recent first, from the use
 /// logs of every generation in the store: a new compiler's generation
 /// starts from what the one before it served.
 pub(super) fn history(store: &Path) -> Vec<PathBuf> {
+    host::kept(host::Class::Cache, || history_derived(store))
+}
+
+/// `history`'s work, inside the store's `cache` scope.
+fn history_derived(store: &Path) -> Vec<PathBuf> {
+    crate::host::assert_wrapped(crate::host::Class::Escape);
+    // HOST(via history): the store's entry runs it in host::kept(Cache)
     let mut logs: Vec<(std::time::SystemTime, PathBuf)> = host::read_dir(store).into_iter().flatten().flatten()
         .map(|e| e.path().join("use.log"))
         .filter_map(|log| Some((host::metadata(&log).ok()?.modified().ok()?, log)))
@@ -448,6 +543,7 @@ pub(super) fn history(store: &Path) -> Vec<PathBuf> {
 pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8; 32]> {
     use std::os::unix::fs::MetadataExt;
     static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, [u8; 32])>>> = std::sync::Mutex::new(None);
+    // TODO(#436): a source opened by path for its digest, unpaired, until the shared-read slice
     let file = host::open_world_file(source)?;
     let meta = host::file_metadata(&file)?;
     let identity = format!("{}-{}-{}-{}.{}-{}.{}", meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(),
@@ -459,18 +555,19 @@ pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8;
     }
     let ids = store.join("ids");
     let cached = ids.join(&identity);
-    let digest = match host::read_store_file(&cached).ok().and_then(|text| {
+    let cached_digest = host::kept(host::Class::Cache, || host::read_store_file(&cached)).ok().and_then(|text| {
         (0..32).map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()
-    }) {
+    });
+    let digest = match cached_digest {
         Some(digest) => digest.try_into().expect("32 bytes"),
         None => {
             use std::io::Read;
             let mut bytes = vec![];
             (&file).read_to_end(&mut bytes)?;
             let digest: [u8; 32] = Sha256::digest(&bytes).into();
-            if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
+            host::kept(host::Class::Cache, || if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
                 let _ = host::write_store_file(&cached, hex(&digest));
-            }
+            });
             digest
         }
     };

@@ -712,12 +712,11 @@ fn start(locked: &mut Locked) -> u8 {
 /// a C string, so the open allocates nothing.
 fn backing_file(reserve: usize) -> Option<OwnedFd> {
     let flags = rustix::fs::OFlags::TMPFILE | rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC;
-    // HOST(rustix::file, acquisition): a builder backs its arena with an unlinked memory file at its first
-    // allocation, before host.rs can run; no Lisp value depends on it
+    // HOST(rustix::file, pure): in-process memory: a builder backs its arena with an unlinked memory file
+    // at its first allocation, before host.rs can run, which no other process sees; no Lisp value depends on it
     let fd = rustix::fs::open(c"/dev/shm", flags, rustix::fs::Mode::from_raw_mode(0o600)).ok()?;
-    // HOST(rustix::file, escape): a builder backs its arena with an unlinked memory file at its first
-    // allocation, before host.rs can run; no Lisp value depends on it; sizing it has no inverse,
-    // though no other party sees the unlinked file
+    // HOST(rustix::file, pure): in-process memory: sizing the arena's unlinked memory file, which no
+    // other process sees; no Lisp value depends on it
     rustix::fs::ftruncate(&fd, reserve as u64).ok()?;
     Some(fd)
 }
@@ -730,7 +729,7 @@ fn release(heap: &Heap<'_>, at: usize, len: usize) {
     if let Some(backing) = BACKING.get().filter(|_| in_backing(at)) {
         let offset = (at - heap.base) as u64;
         let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-        // HOST(escape): punches holes in the arena's backing file: no inverse, though no other party sees it
+        // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
         let _ = rustix::fs::fallocate(backing, punch, offset, len as u64);
     } else {
         // UNSAFE(madvise on memory this module maps has no safe wrapper: rustix's is unsafe)
@@ -1208,6 +1207,7 @@ fn scrub(heap: &mut Heap<'_>) {
 /// Copy the data extents of FROM's first LEN bytes to the same offsets
 /// of TO, and make TO LEN bytes long: its holes stay holes.
 fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io::Result<()> {
+    crate::host::assert_off_mutator();
     let len = len as u64;
     let mut at = 0u64;
     while at < len {
@@ -1223,7 +1223,7 @@ fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io
         copy_range(from, to, data, end)?;
         at = end;
     }
-    // HOST(rustix::file, escape): copies the builder arena's backing file into the image file the builder
+    // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
     // opened through host
     Ok(rustix::fs::ftruncate(to, len)?)
 }
@@ -1233,12 +1233,13 @@ fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io
 /// The caller holds the allocator's lock, so nothing here may allocate.
 fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) -> std::io::Result<()> {
     static BUFFER: std::sync::Mutex<[u8; 1 << 20]> = std::sync::Mutex::new([0; 1 << 20]);
+    crate::host::assert_off_mutator();
     let ended = || std::io::Error::other("the backing file ended early");
     let mut at = start;
     while at < end {
         let (mut input, mut output) = (at, at);
         let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, escape): copies the builder arena's backing file into the image file the builder
+        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
         // opened through host
         match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
             Ok(0) => return Err(ended()),
@@ -1258,7 +1259,7 @@ fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) ->
         }
         let mut done = 0;
         while done < read {
-            // HOST(escape): writes the image file
+            // HOST(thread, escape): writes the image file, in a world capture, which consumes its VM: no turn follows
             done += rustix::io::pwrite(to, &buffer[done..read], at + done as u64)?;
         }
         at += read as u64;

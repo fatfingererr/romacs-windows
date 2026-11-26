@@ -32,8 +32,14 @@ impl Leaf<'_> {
         Ok(if self.vm.isolate_wait(timeout, &extra).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
     }
 
+    /// Worker ID's next frame, or nil. A frame is a take (L1b §3.3), which
+    /// its record point settles (`romacs--settle-take`).
     pub(crate) fn isolate_take(&mut self, id: u64) -> Out {
-        self.vm.isolate_take(id).map_err(Fault::Error)
+        let frame = self.vm.isolate_take(id).map_err(Fault::Error)?;
+        if frame != Value::NIL {
+            self.vm.note_take();
+        }
+        Ok(frame)
     }
 
     pub(crate) fn isolate_signal(&mut self, id: u64, signal: i64) -> Out {
@@ -167,7 +173,7 @@ impl Leaf<'_> {
 
     pub(crate) fn isolate_name_process(&mut self, name: Value) -> Out {
         let name = String::from_utf8_lossy(self.string_view(name)?.bytes()).into_owned();
-        crate::host::set_process_name(&name).map_err(|e| Fault::Error(e.to_string()))?;
+        self.issue(crate::host::Class::Escape, || crate::host::set_process_name(&name)).map_err(|e| Fault::Error(e.to_string()))?;
         Ok(Value::NIL)
     }
 

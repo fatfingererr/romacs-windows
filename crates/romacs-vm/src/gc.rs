@@ -513,6 +513,7 @@ pub fn assert_no_retention_growth(
         report.objects.push(s.live_objects);
         report.bytes.push(s.live_bytes);
         // HOST(escape): stdout and stderr are sends another process reads
+        // TODO(#436): a test helper's stderr line, outside an issuance
         eprintln!(
             "retention size={n} collections={} objects={} bytes={} capacity={}",
             s.collections, s.live_objects, s.live_bytes, s.capacity_bytes

@@ -1354,7 +1354,7 @@ impl Vm {
                 self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
             }
             Init::SystemName => prim::prims::sysname::initial_value(self),
-            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
+            Init::SourceDirectory => match self.wait("source-directory", crate::host::source_directory).and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
                 Some(text) => self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii()),
                 None => Value::NIL,
             },

@@ -46,7 +46,8 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
                 return Err(Fault::Error("VM2 sleep-for with pending timers is unsupported (timers do not run while it waits)".into()));
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs_f64(duration.min(1e9)));
+        let duration = std::time::Duration::from_secs_f64(duration.min(1e9));
+        cx.wait("sleep-for", || std::thread::sleep(duration));
     }
     Ok(Step::Done(Value::NIL))
 }}

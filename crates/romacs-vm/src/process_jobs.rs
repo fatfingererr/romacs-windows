@@ -58,6 +58,7 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
+        crate::host::assert_wrapped(crate::host::Class::Escape);
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
         }
@@ -79,6 +80,7 @@ impl Jobs {
         let id = self.next_id.checked_add(1).ok_or("CLI job IDs exhausted")?;
         // Made on the submitting thread, whose host mode refuses it in a
         // world build: the worker's is its own.
+        // HOST(via process_start): `romacs--process-start` issues the job's start (Vm::issue)
         let command = crate::host::command(&request.argv[0]).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
@@ -209,6 +211,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         }
     }
 
+    crate::host::assert_off_mutator();
     let mut output = Output {
         status: None,
         stdout: Vec::new(),
@@ -228,6 +231,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         .stderr(std::process::Stdio::piped())
         .process_group(0)
         // HOST(acquisition): starts the job's child
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .spawn();
     let mut child = match child {
         Ok(child) => child,
@@ -241,8 +245,11 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let setup = crate::host::set_nonblocking(stdout.as_fd())
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .and_then(|()| crate::host::set_nonblocking(stderr.as_fd()))
+        // HOST(thread): the job's watcher thread, which holds no Vm
         .and_then(|()| crate::host::set_nonblocking(stdin.as_ref().unwrap().as_fd()));
     let mut written = 0;
     if let Err(error) = &setup {
@@ -311,10 +318,13 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         }
     }
     // Keep the leader unreaped until its group is killed, pinning the numeric PID.
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let _ = crate::host::kill(-pid, libc::SIGKILL);
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let _ = crate::host::kill(pid, libc::SIGKILL);
     stdin.take();
     // HOST(block): waits for the child to end
+    // HOST(thread): the job's watcher thread, which holds no Vm
     let waited = child.wait();
     crate::isolate::child_reaped(pid);
     match waited {

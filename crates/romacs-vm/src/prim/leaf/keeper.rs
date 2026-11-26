@@ -114,7 +114,8 @@ impl Leaf<'_> {
                 if let Some(link) = &self.vm.keeper {
                     return Err(failed(format!("This session is attached to the keeper with pid {}; detach first", link.client.keeper.pid)));
                 }
-                let client = crate::host::keeper_attach(&path(&self.string_bytes(arg(0))?)).map_err(failed)?;
+                let socket = path(&self.string_bytes(arg(0))?);
+                let client = self.vm.issue(crate::host::Class::Acquisition, || crate::host::keeper_attach(&socket)).map_err(failed)?;
                 let (pid, epoch) = (client.keeper.pid, client.keeper.epoch);
                 self.vm.keeper = Some(crate::keeper::Link::new(client));
                 let items = [(":pid", integer(pid)), (":incarnation", self.string(&format!("{epoch:016x}")))];
@@ -143,6 +144,7 @@ impl Leaf<'_> {
             }
             "configure" => { let idle = natural(arg(0))?; done(self.link()?.client.configure(idle)) }
             "close-orphans" => Ok(integer(self.link()?.client.close_orphans().map_err(failed)?)),
+            // TODO(#436): the keeper's exec, unissued while the link stays in the VM, until the keeper slice
             "exec" => { let program = path(&self.string_bytes(arg(0))?); done(crate::host::keeper_exec(&mut self.link()?.client, &program)) }
             "shutdown" => { let result = self.link()?.client.shutdown(); self.vm.keeper = None; done(result) }
             "info" => {
@@ -153,6 +155,7 @@ impl Leaf<'_> {
             }
             "executable-hash" => {
                 let program = path(&self.string_bytes(arg(0))?);
+                // TODO(#436): an executable read by path, unpaired, until the shared-read slice
                 let hash = crate::host::read_file(&program).map_or(0, |bytes| romacs_keeper::server::bytes_hash(&bytes));
                 Ok(self.string(&format!("{hash:016x}")))
             }
@@ -186,6 +189,7 @@ impl Leaf<'_> {
                 let (kind, metadata) = (String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned(), self.string_bytes(arg(2))?);
                 let spec = self.keeper_spec(args.get(4..).unwrap_or(&[]))?;
                 // HOST(acquisition): the keeper starts a child for this session
+                // TODO(#436): the keeper's spawn, unissued while the link stays in the VM, until the keeper slice
                 let handed = self.link()?.client.spawn(&kind, small(arg(1))?, &metadata, arg(3) != Value::NIL, &spec);
                 self.keeper_handed(handed)
             }

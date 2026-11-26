@@ -356,6 +356,7 @@ mod leaf {
             if let Some((cached, at, file)) = &self.vm.doc_file && cached == path && *at == modified {
                 return Some(file.clone());
             }
+            // TODO(#436): the DOC file read by path, unpaired, until the shared-read slice
             let file = std::sync::Arc::new(crate::prim::prims::doc::DocFile::new(crate::host::read_file(path).ok()?));
             self.vm.doc_file = Some((path.to_path_buf(), modified, file.clone()));
             Some(file)
@@ -909,16 +910,20 @@ mod leaf {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
             let bytes=self.string_view(value)?.bytes.len();
             // The old text is wiped where it lies, not only replaced, and
-            // past L1's hooks, which would keep a copy of it (P0A-8).
-            let i = self.writable_object(value)?;
-            let entry = self.vm.objects.unlogged_entry_mut(i);
-            match entry {
-                data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
-                data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
-                _ => {}
-            }
-            *entry = data::Object::Bytes(vec![0;bytes]);
-            Ok(Value::NIL)
+            // past L1's hooks, which would keep a copy of it (P0A-8): an
+            // in-process escape no abort may undo, so it is issued and its
+            // segment commits at the step's exit (L1b §3.2).
+            self.issue_with(crate::host::Class::Escape, |cx| {
+                let i = cx.writable_object(value)?;
+                let entry = cx.vm.objects.unlogged_entry_mut(i);
+                match entry {
+                    data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
+                    data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
+                    _ => {}
+                }
+                *entry = data::Object::Bytes(vec![0;bytes]);
+                Ok(Value::NIL)
+            })
         }
         pub fn sxhash(&self, value: Value) -> Value {
             let hash = self.vm.public_sxhash::<false>(value).unwrap_or_else(|| unreachable!());
@@ -1561,6 +1566,7 @@ mod leaf {
         /// GNU calls `display-warning`, which writes to stderr in batch.
         pub fn batch_warning(&self, kind: &str, text: &str) {
             // HOST(escape): stdout and stderr are sends another process reads
+            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             eprintln!("Warning ({kind}): {text}");
         }
         /// The slot whose function cell symbol V names: `nil` and `t`, which
@@ -2127,6 +2133,7 @@ mod leaf {
     mod fileio;
     mod filelock;
     mod file_attributes;
+    mod accounts;
     mod terminal;
     mod process_jobs;
     mod animate;
@@ -2812,7 +2819,8 @@ impl Vm {
     pub(crate) fn install_lisp_prelude_raw(&mut self) -> Result<Value> {
         let mut value = Value::NIL;
         for path in prims::PRELUDES {
-            let file = crate::host::runtime_lisp(path)?;
+            let file = self.wait("prelude", || crate::host::runtime_lisp(path))?;
+            // TODO(#436): a prelude read by path, unpaired, until the shared-read slice
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;
         }

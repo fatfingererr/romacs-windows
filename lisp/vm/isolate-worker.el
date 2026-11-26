@@ -140,7 +140,10 @@ onto the queue."
                ;; For a job not yet run; one running took it at a safepoint.
                (push (nth 1 frame) romacs--isolate-cancelled))
               ((eq kind 'bye)
-               (setq romacs--isolate-serving nil)))))))
+               (setq romacs--isolate-serving nil))))
+      ;; The frame is recorded in the worker's queues: its take settles
+      ;; here, the worker's dispatch point (L1b §3.3).
+      (romacs--settle-take))))
 
 (defun romacs--isolate-run-queued ()
   "Run the jobs queued now in order, reading what arrived before each: a

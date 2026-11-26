@@ -43,7 +43,8 @@ pub(crate) const PRELUDES: [&str; 11] = [
 /// which its primitive evaluates on first use: the file as the tree holds
 /// it now, never a copy compiled into the executable.
 pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Value, Fault> {
-    let file = crate::host::runtime_lisp(path).map_err(Fault::Error)?;
+    let file = cx.wait("runtime lisp", || crate::host::runtime_lisp(path)).map_err(Fault::Error)?;
+    // TODO(#436): a runtime Lisp half read by path, unpaired, until the shared-read slice
     let text = crate::host::read_to_string(&file).map_err(|e| Fault::Error(format!("{}: {e}", file.display())))?;
     let source = cx.string(&text);
     let form = cx.read_from_string(source, Value::NIL, Value::NIL)?;

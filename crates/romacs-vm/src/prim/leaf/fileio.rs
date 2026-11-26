@@ -73,23 +73,32 @@ impl Leaf<'_> {
         self.vm.visit_with_truename(truename)
     }
 
-    pub fn fileio_sync_output(&self, file: &std::fs::File) -> std::io::Result<()> {
+    /// FILE's writes forced to disk, an issued escape.
+    pub fn fileio_sync_output(&mut self, file: &std::fs::File) -> std::io::Result<()> {
         // HOST(escape): forces a file's writes to disk: no inverse
-        file.sync_all()
+        self.vm.issue(crate::host::Class::Escape, || file.sync_all())
     }
 
-    pub fn fileio_close_output(&self, file: std::fs::File) -> std::io::Result<()> {
-        crate::host::close_file(file)
+    /// FILE closed, an issued escape.
+    pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
+        self.vm.issue(crate::host::Class::Escape, || crate::host::close_file(file))
     }
 
-    pub fn fileio_write_output(&self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
+    /// BYTES written to FILE, each write an issued escape whose progress is
+    /// the bytes it wrote; a full descriptor waited on in a wait.
+    pub fn fileio_write_output(&mut self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write as _;
         let deadline = crate::host::monotonic() + std::time::Duration::from_secs(1);
         while !bytes.is_empty() {
             if crate::host::monotonic() >= deadline {
                 return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
             }
-            match file.write(bytes) {
+            let written = self.vm.issue_marked(crate::host::Class::Escape, || {
+                let written = file.write(bytes);
+                if written.as_ref().is_ok_and(|&n| n > 0) { crate::host::crossing(crate::host::Class::Escape); }
+                written
+            });
+            match written {
                 Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
                 Ok(n) => bytes = &bytes[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -99,7 +108,7 @@ impl Leaf<'_> {
                     let mut fds = [rustix::event::PollFd::new(&*file, rustix::event::PollFlags::OUT)];
                     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout) * 1_000_000 };
                     // HOST(block): waits on a descriptor
-                    match rustix::event::poll(&mut fds, Some(&timeout)) {
+                    match self.vm.wait("write-region", || rustix::event::poll(&mut fds, Some(&timeout))) {
                         Ok(_) | Err(rustix::io::Errno::INTR) => {}
                         Err(error) => return Err(error.into()),
                     }

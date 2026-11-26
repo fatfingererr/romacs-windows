@@ -3814,6 +3814,7 @@ impl Vm {
             }
             line.push(b'\n');
             // HOST(escape): stdout and stderr are sends another process reads
+            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }

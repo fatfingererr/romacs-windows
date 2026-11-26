@@ -368,6 +368,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
 /// that are read.
 fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
     let flags = libc::O_NONBLOCK;
+    // TODO(#436): insert-file-contents' file opened by path (nonblocking, but its directories by path), unpaired, until the shared-read slice
     crate::host::open_input(path, flags)
 }
 
@@ -736,7 +737,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value], encoded: Value) -> Out {
         // fileio.c:5645: an auto-save file is created with its mode bits.
         if let Some(bits) = auto_save_bits { options.mode(bits); }
     }
-    let mut file = crate::host::open_output(&path, &options).map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
+    let mut file = cx.issue(crate::host::Class::Acquisition, || crate::host::open_output(&path, &options)).map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
     {
         use std::io::{Seek, SeekFrom};
         if let Some(offset) = offset {

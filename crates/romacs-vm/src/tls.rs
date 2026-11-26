@@ -136,6 +136,7 @@ fn system_trust() -> &'static [CertificateDer<'static>] {
         ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
             .iter()
             .find_map(|path| {
+                // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
                 let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(|c| c.ok()).collect();
                 (!certs.is_empty()).then_some(certs)
             })
@@ -168,6 +169,7 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(system_trust().iter().cloned());
     for file in &params.trustfiles {
+        // TODO(#436): a trust file read by path through the PEM library, unpaired, until the TLS slice
         let certs: Vec<_> = CertificateDer::pem_file_iter(file).map_err(|_| BootError::Code(code::FILE_ERROR))?
             .collect::<Result<_, _>>().map_err(|_| BootError::Code(code::FILE_ERROR))?;
         roots.add_parsable_certificates(certs);
@@ -177,8 +179,10 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
 
 fn client_identity(params: &Params) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>, BootError> {
     let Some((key, cert)) = params.keylist.first() else { return Ok(None) };
+    // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
     let certs = CertificateDer::pem_file_iter(cert).and_then(|i| i.collect::<Result<Vec<_>, _>>())
         .map_err(|_| BootError::Code(code::FILE_ERROR))?;
+    // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
     let key = PrivateKeyDer::from_pem_file(key).map_err(|_| BootError::Code(code::FILE_ERROR))?;
     Ok(Some((certs, key)))
 }
@@ -259,6 +263,7 @@ impl Session {
     /// INTERRUPTS (the caller is its process's own mutator).
     pub(crate) fn handshake(&mut self, fd: BorrowedFd<'_>, interrupts: bool) -> Result<(), i32> {
         loop {
+            // TODO(#436): the handshake's rounds and waits, unissued and unpaired, until the TLS slice
             if self.handshake_step(fd)? {
                 return Ok(());
             }
