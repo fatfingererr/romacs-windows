@@ -85,16 +85,29 @@ impl Image {
 }
 
 impl Image {
-    /// Zero, where it lies, any text this image holds: a wiped string's
-    /// first-store image must keep no copy of the secret (`clear-string`).
+    /// Zero, where it lies, any text this image holds, spare capacity
+    /// included: a wiped string's first-store image must keep no copy of the
+    /// secret (`clear-string`), and no text image leaves one in freed memory
+    /// (`Drop`).
     pub(crate) fn wipe(&mut self) {
         if let Image::Whole(object) = self {
             match &mut **object {
                 Object::String(s) | Object::RawString(s) => s.wipe(),
                 Object::Bytes(bytes) => zeroize::Zeroize::zeroize(bytes),
-                _ => {}
+                _ => return,
             }
+            #[cfg(test)]
+            tests::WIPED.set(tests::WIPED.get() + 1);
         }
+    }
+}
+
+/// A text image is zeroed as it is dropped, whichever path discards it: a
+/// boundary, switching L1 off, a part cleared (P0A-8). Only an image's drop
+/// runs this, never a store.
+impl Drop for Image {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 

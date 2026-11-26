@@ -5,6 +5,11 @@
 use super::*;
 use crate::Vm;
 
+thread_local! {
+    /// Text images zeroed on this thread (`Image::wipe`), for tests.
+    pub(super) static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn cons(vm: &mut Vm, car: Value) -> usize {
     vm.alloc_cons(car, Value::NIL).index_if(3).expect("a cons")
 }
@@ -361,4 +366,22 @@ fn clear_string_leaves_no_copy_of_the_secret() {
     vm.eval_source_raw("(clear-string hp-p2) (clear-string hp-y2)").expect("runs");
     assert!(no_image_holds(&mut vm, secret.as_bytes()), "the string's earlier image is zeroed");
     assert!(no_image_holds(&mut vm, &[201, 202, 203, 204, 205]), "and the byte array's");
+}
+
+#[test]
+fn a_text_image_is_zeroed_whichever_path_drops_it() {
+    // P0A-8 across boundaries: an old string's image, dropped by a boundary,
+    // then by switching L1 off, is zeroed as it goes.
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(setq hp-k (copy-sequence (make-string 70 ?k)))").expect("runs");
+    vm.set_l1(true);
+    let wiped = || WIPED.get();
+    vm.eval_source_raw("(aset hp-k 0 ?x)").expect("runs");
+    let before = wiped();
+    vm.segment_boundary();
+    assert!(wiped() > before, "the boundary zeroed the image it dropped");
+    vm.eval_source_raw("(aset hp-k 1 ?x)").expect("runs");
+    let before = wiped();
+    vm.set_l1(false);
+    assert!(wiped() > before, "switching L1 off zeroed it too");
 }
