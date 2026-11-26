@@ -301,19 +301,11 @@ mod leaf {
         pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
             self.vm.streams_mut().store(crate::command_loop::MAIN, store);
         }
-        /// A command step begins (`Vm::typing_begin').
-        pub(crate) fn typing_begin(&mut self) {
-            self.vm.typing_begin();
-        }
         pub(crate) fn current_message(&mut self) -> super::Out {
             self.vm.current_message().map_err(Fault::Error)
         }
         pub(crate) fn echo_current(&mut self) -> bool {
             self.vm.echo_current()
-        }
-        /// The step that began last ends, LOCAL unless thrown out of (`Vm::typing_end').
-        pub(crate) fn typing_end(&mut self, local: bool) {
-            self.vm.typing_end(local);
         }
         /// The automatic collection's trigger (`Vm::collection_budget').
         pub(crate) fn collection_budget(&self) -> (f64, f64) {
@@ -2362,6 +2354,25 @@ macro_rules! defsubr {
                 name: $name,
                 min: [stringify!($cx), $(stringify!($arg)),*].len() - 1,
                 max: Some([stringify!($cx), $(stringify!($arg),)* $($(stringify!($opt)),+)?].len() - 1),
+                effect: $crate::prim::Effect::$eff,
+                gnu: $gnu,
+                file: file!(),
+                line: line!(),
+                body: $crate::prim::Body::Reader(super::$id),
+            };
+        }
+    };
+    // A reading primitive with a &rest tail, which it reads from the
+    // registers past its named arguments.
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     fn $id:ident ($cx:ident $(, $arg:ident : $ty:ty)* ; rest $rest:ident) -> Reader $body:block) => {
+        pub(crate) fn $id($cx: $crate::prim::ReadCall<'_, '_, '_, '_>) -> bool $body
+        #[allow(non_snake_case)]
+        pub(crate) mod $id {
+            pub(crate) const DESC: $crate::prim::PrimDesc = $crate::prim::PrimDesc {
+                name: $name,
+                min: [stringify!($cx), $(stringify!($arg)),*].len() - 1,
+                max: None,
                 effect: $crate::prim::Effect::$eff,
                 gnu: $gnu,
                 file: file!(),

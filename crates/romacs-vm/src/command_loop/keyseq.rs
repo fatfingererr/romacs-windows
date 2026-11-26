@@ -208,7 +208,7 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
 /// hooks once if its sequence started (the escape kept across them unless
 /// they make their own, which replaces it), then its frame dropped. The keys
 /// (or nil) land in OUT.
-fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: (bool, bool, bool), out: &RootFrame) -> Done<()> {
+pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: (bool, bool, bool), out: &RootFrame) -> Done<()> {
     m.leaf((at, flags), |vm, (at, flags)| vm.reads.act(at).keyseq = Some(KeyseqFrame::new(flags)));
     let outcome = body(m, gc.by_ref(), at, out);
     // A walk an escape left at its filter, and a write it left, are dropped.
@@ -723,7 +723,8 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
             f.keybuf[at] = event;
             f.shift_translated = false;
         }
-        if f.shift_translated { store(vm, depth, "this-command-keys-shift-translated", Value::TRUE)?; }
+        // GNU's C sets it, telling no watcher (`command-loop-tests-step-watcher-shift-translated`).
+        if f.shift_translated { super::assign(vm, "this-command-keys-shift-translated", Value::TRUE)?; }
         Ok(())
     })?;
     let command = step(m, gc.by_ref(), depth, depth, |vm, depth| {

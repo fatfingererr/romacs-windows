@@ -1,8 +1,9 @@
-//! GNU keyboard.c's key reader in Rust: `read_key_sequence` (`keyseq.rs`),
+//! GNU keyboard.c's command loop in Rust: `read_key_sequence` (`keyseq.rs`),
 //! `read_char` (`read_char.rs`) with the keyremap scans (`keyremap.rs`),
-//! over the input stream (`stream.rs`). The command loop's step, its hooks,
-//! input methods, filters and translation functions stay Lisp: the reader
-//! calls them.
+//! over the input stream (`stream.rs`); one pass of `command_loop_1`
+//! (`step.rs`) and the turn every command runs in (`turn.rs`). The hooks,
+//! `command-execute`, input methods, filters, translation functions and the
+//! error shells stay Lisp: the step and the reader call them.
 //!
 //! The reader is orchestration in the `crate::brand` style, as the host
 //! wait is (`host_input.rs`): it holds the permission and never a `Value`
@@ -23,11 +24,15 @@ pub(crate) mod stream;
 mod keyremap;
 mod keyseq;
 mod read_char;
+mod step;
+mod turn;
 #[cfg(test)]
 mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use read_char::read_filtered_event;
+pub(crate) use step::{command_loop_step, command_loop_top};
+pub(crate) use turn::{command_loop_prologue, lisp_turn};
 pub(crate) use stream::{MAIN, Reads, Store, Streams};
 use stream::Act;
 
@@ -69,6 +74,12 @@ fn var(vm: &mut Vm, name: &str) -> Value {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
+}
+/// Set the variable NAME as GNU's C assigns it, telling no watcher: the
+/// command loop's own writes (DESIGN §2.3, the interim writer until C1b).
+fn assign(vm: &mut Vm, name: &str, value: Value) -> Done<()> {
+    let slot = vm.slot(name);
+    vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
 }
 /// Set the variable NAME as GNU's C assigns it. A watched variable is set
 /// by a request right after the leaf (`step`, `flush`), before anything else
@@ -138,6 +149,40 @@ fn called<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, frame: RootFrame) ->
     });
     outcome
 }
+/// The function rooted first in ARGS called on the rest, ARGS released: its
+/// value at SLOT of OUT, when OUT is given.
+fn call_to<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, args: RootFrame, out: Option<(&RootFrame, usize)>) -> Done<()> {
+    let outcome = threaded::call_frame(m, gc, &args, out, |vm, out, value| match value {
+        Ok(value) => {
+            if let Some((out, slot)) = out { vm.set_rooted(out, slot, value); }
+            Ok(())
+        }
+        Err(error) => {
+            escape(vm, error);
+            Err(())
+        }
+    });
+    m.leaf(args, |vm, args| {
+        vm.drop_frame(args);
+        vm.reads.callouts += 1;
+    });
+    outcome
+}
+/// The function NAME called on the values ARGS gives, its value dropped.
+fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: &'static str, a: A,
+    args: impl FnOnce(&mut Vm, A) -> Vec<Value> + Copy + 'static) -> Done<()> {
+    let frame = m.leaf((name, a), move |vm, (name, a)| {
+        let mut values = vec![vm.intern(name)];
+        values.extend(args(vm, a));
+        vm.root_frame(&values)
+    });
+    call_to(m, gc, frame, None)
+}
+/// Whether NAME is a function, as `fboundp` answers.
+fn fboundp(vm: &mut Vm, name: &str) -> bool {
+    let symbol = vm.intern(name);
+    crate::prim::Leaf::new(vm).symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
+}
 /// `call` with the variables NAMES bound to the values BIND gives, as `let`
 /// binds them, around the call.
 fn call_bound<'b, A: crate::brand::Plain + Copy>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, names: &'static [&'static str], a: A,
@@ -193,14 +238,21 @@ fn ensure_lisp_half<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize) -> Done<()
 fn byte_char(c: i64) -> i64 {
     if (0x3f_ff80..=0x3f_ffff).contains(&c) { c - 0x3f_ff00 } else { c }
 }
+/// A reading activation around BODY: pushed, then popped on every exit;
+/// BODY's outcome, its value wherever BODY put it.
+fn activation_value<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>,
+    body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>, usize) -> Done<()>) -> Done<()> {
+    let at = m.leaf((), |vm, ()| vm.reads.push(Act::new(None)));
+    let outcome = body(m, gc, at);
+    m.leaf(at, |vm, at| vm.reads.pop(at));
+    outcome
+}
 /// A reading primitive's activation around BODY: pushed, then popped on
 /// every exit, BODY's value (or escape) landed in OUT.
 fn activation<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>, usize) -> Done<()>) -> bool {
-    let at = m.leaf((), |vm, ()| vm.reads.push(Act::new(None)));
-    let outcome = body(m, gc, at);
-    m.leaf((at, out, outcome), |vm, (at, out, outcome)| {
-        vm.reads.pop(at);
+    let outcome = activation_value(m, gc, body);
+    m.leaf((out, outcome), |vm, (out, outcome)| {
         let value = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| value))
     })

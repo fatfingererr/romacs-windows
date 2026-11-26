@@ -3,8 +3,9 @@
 //!
 //! A key's latency ends at the first frame it caused; time waiting for the
 //! user is never latency. Every native key Lisp reads (`host_input::finish`)
-//! is held by the innermost command step (`romacs--typing-step`,
-//! lisp/vm/keyboard.el), or settled at once when no step is running. When
+//! is held by the innermost command step (`command_loop/step.rs`, which
+//! begins one per pass and ends it on every exit), or settled at once when
+//! no step is running. When
 //! the next native key is read, every key a running step still holds
 //! settles: `opened` against the first frame submitted since it was read (a
 //! prompt, a prefix's echo), else `awaited-input`. A redisplay that leaves
@@ -131,8 +132,13 @@ struct Held {
     opened: Option<SubmittedFrame>,
 }
 
+/// A command step's identity: what `Vm::typing_begin` gave it, which its
+/// `Vm::typing_end` names.
+pub(crate) type StepId = u64;
+
 /// A running command step.
 struct Active {
+    id: StepId,
     began: Option<(View, u64)>,
     bounds: Bounds,
     keys: Vec<Held>,
@@ -218,6 +224,8 @@ pub struct KeyOutcome {
 #[derive(Default)]
 pub(crate) struct Typing {
     active: Vec<Active>,
+    /// The id the next step to begin takes.
+    next: StepId,
     pending: Option<Candidate>,
     settled: Vec<KeyOutcome>,
 }
@@ -248,12 +256,15 @@ impl Typing {
         }
     }
 
-    fn begin(&mut self, selected: Option<Selected>) {
+    fn begin(&mut self, selected: Option<Selected>) -> StepId {
         let began = selected.map(|s| {
             self.taken(s.origin, s.bounds);
             (s.view, s.origin)
         });
-        self.active.push(Active { began, bounds: Bounds::CLEAN, keys: Vec::new() });
+        let id = self.next;
+        self.next += 1;
+        self.active.push(Active { id, began, bounds: Bounds::CLEAN, keys: Vec::new() });
+        id
     }
 
     /// The step that began last ends; LOCAL unless it was thrown out of. A
@@ -423,14 +434,16 @@ impl Vm {
         Some(Selected { view, origin, bounds, revision, point, len })
     }
 
-    /// `romacs--typing-begin': a command step begins.
-    pub(crate) fn typing_begin(&mut self) {
+    /// A command step begins: its id.
+    pub(crate) fn typing_begin(&mut self) -> StepId {
         let selected = self.typing_selected();
-        self.typing.begin(selected);
+        self.typing.begin(selected)
     }
 
-    /// `romacs--typing-end': the step that began last ends, LOCAL unless thrown out of.
-    pub(crate) fn typing_end(&mut self, local: bool) {
+    /// The step ID ends, LOCAL unless thrown out of. Steps end innermost
+    /// first: ID is the innermost running one.
+    pub(crate) fn typing_end(&mut self, id: StepId, local: bool) {
+        assert_eq!(self.typing.active.last().map(|step| step.id), Some(id), "command steps end innermost first");
         if let Some(step) = self.typing.ending(local) {
             let selected = self.typing_selected();
             self.typing.end(step, selected);
