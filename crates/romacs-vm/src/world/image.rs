@@ -41,10 +41,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 48] = [
-            // L1's first-store images, which a world must never publish:
-            // a builder ends the segment first (`World::publish_world`).
-            ("l1_parts", self.heap_parts_empty()),
+        let checks: [(&str, bool); 47] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -146,6 +143,11 @@ impl Vm {
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
+    // L1's first-store images, which a world must never publish: a builder
+    // ends the segment first (`World::publish_world`).
+    if !vm.heap_parts_empty() {
+        return Err("no world captured: l1_parts hold first-store images (end the segment first)".into());
+    }
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
