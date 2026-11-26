@@ -114,7 +114,7 @@ fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
         vm.issue(Class::Escape, || host::kept(Class::Cache, || -> Result<(), ()> { panic!("caught") }))
     })));
     assert!(caught.is_err());
-    assert!(!tally.entered() && !tally.kept(), "the entry and kept flags went back");
+    assert!(!crate::host::in_scope() && !tally.kept(), "the entry and kept flags went back");
     assert_eq!(tally.span(), Span::Idle, "the armed span went back");
     // The same VM's next issued write commits, and its crossing counts.
     let escapes = "(cdr (assq 'escape (plist-get (romacs-turn-log-summary) :boundaries)))";

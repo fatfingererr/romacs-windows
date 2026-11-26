@@ -71,10 +71,7 @@ pub(crate) struct Boundaries {
 /// when an outer entry put it there (one test), else entered for F's
 /// extent, the scope put back on every exit (`host::enter`).
 pub(crate) fn in_scope_of<C, R>(carrier: &mut C, vm: fn(&mut C) -> &mut Vm, f: impl FnOnce(&mut C) -> R) -> R {
-    if vm(carrier).mutator.boundaries.tally.entered() {
-        return f(carrier);
-    }
-    let _entered = host::enter(Rc::clone(&vm(carrier).mutator.boundaries.tally));
+    let _entered = host::enter(&vm(carrier).mutator.boundaries.tally);
     f(carrier)
 }
 
