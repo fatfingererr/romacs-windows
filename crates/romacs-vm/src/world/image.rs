@@ -37,11 +37,12 @@ impl Vm {
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
+        self.slots.clear_written_since_restore();
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 47] = [
+        let checks: [(&str, bool); 46] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -53,12 +54,12 @@ impl Vm {
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
             ("host_input", self.host_input.is_none()),
             ("host_wait", self.host_wait.is_none()),
-            ("layout_host", self.layout_host.is_none()),
+            ("reads", self.reads.idle()), // no key read in progress (command_loop)
+            ("ui_key", self.ui_key.is_none()),
             ("display", self.display.is_none()),
             // Restored as the renderer's default, which the options in the
             // image must then also hold (lisp/ui/romacs-effects.el).
             ("visual", *self.visual == romacs_display_protocol::VisualConfig::default()),
-            ("session_host", self.session_host.is_none()),
             ("terminal_host", self.terminal_host.is_none()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
@@ -84,7 +85,6 @@ impl Vm {
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
             ("treesit_early", crate::treesit::early_idle() && !self.objects.iter().any(|o| matches!(o, crate::data::Object::Buffer(b) if b.treesit.early.is_some()))),
-            ("suspended", self.mutator_rest.suspended.is_empty()),
             // The collector's reentry state: no engine running or suspended,
             // no frame holding Values out of its sight.
             ("suspended_stacks", self.mutator.stack.depth() == 0),

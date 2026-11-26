@@ -133,13 +133,13 @@ impl Vm {
 
     /// The Values Rust state holds for the reference walk: the escape in
     /// flight, signal handlers, the backtrace and the profiler, the
-    /// forwarded slots, the case tables, the command point and the charsets.
+    /// runtime tables, the case tables, the command point and the charsets.
     fn reference_rust_roots(&mut self, values: &mut Vec<Value>) {
         if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
         for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
         self.mutator.backtrace.visit_values(&mut |v| values.push(*v));
         self.profiler.visit_values(&mut |v| values.push(*v));
-        self.forwarded.visit_values(&mut |v| values.push(*v));
+        self.visit_runtime_tables(&mut |v| values.push(*v));
         values.extend_from_slice(&self.standard_case_tables);
         values.push(self.command_point.1);
         self.charsets.trace(values);
@@ -277,7 +277,7 @@ impl Vm {
                     Marker(m) => m.visit_values(&mut push),
                     Overlay(o) => o.visit_values(&mut push),
                     Obarray(t) => t.visit_values(&mut push),
-                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | SyntaxTable(_) | Sqlite(_) | Thread | Free => {}
+                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | SyntaxTable(_) | Sqlite(_) | Thread | Backing(_) | Free => {}
                 }
             }
             _ => {}

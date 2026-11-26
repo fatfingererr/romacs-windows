@@ -1,8 +1,8 @@
 {
  "plain-idle": {
-  "step_instructions": 378000,
-  "cycles": 1,
-  "display_instructions": 348000,
+  "step_instructions": 51400,
+  "cycles": 0,
+  "display_instructions": 0,
   "display_conses": 0,
   "windows_rebuilt": 0,
   "band_expansions": 0,
@@ -10,12 +10,14 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 352000
+  "display_instructions_p90": 0,
+  "trigger_instructions_note": "the trigger's bar (K2): its whole check of a frame it finds current, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "image-idle": {
-  "step_instructions": 379000,
-  "cycles": 1,
-  "display_instructions": 349000,
+  "step_instructions": 51400,
+  "cycles": 0,
+  "display_instructions": 0,
   "display_conses": 0,
   "windows_rebuilt": 0,
   "band_expansions": 0,
@@ -23,7 +25,9 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 352000
+  "display_instructions_p90": 0,
+  "trigger_instructions_note": "the trigger's bar (K2): its whole check of a frame it finds current, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "chat-idle": {
   "step_instructions": 516000,
@@ -36,10 +40,12 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 514000
+  "display_instructions_p90": 514000,
+  "trigger_instructions_note": "the trigger's bar (K2): its whole check, 50,000 instructions; the chat window's header line makes it stale with no band expanded, and the cycle runs, as on beta",
+  "trigger_instructions": 50000
  },
  "chat-tick": {
-  "step_instructions": 578000,
+  "step_instructions": 628000,
   "cycles": 1,
   "display_instructions": 511000,
   "display_conses": 0,
@@ -49,20 +55,26 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 514000
+  "display_instructions_p90": 514000,
+  "trigger_instructions_note": "the trigger's bar (K2): its whole check, 50,000 instructions; the chat window's header line makes it stale with no band expanded, and the cycle runs, as on beta",
+  "trigger_instructions": 50000,
+  "step_instructions_note": "beta's bar, 578,000, and the trigger's 50,000: the tick's step now includes the check that finds the chat's header and leaves it to the cycle"
  },
  "chat-tick-second": {
   "step_instructions": 5520000,
   "cycles": 1,
   "display_instructions": 4750000,
   "display_conses": 0,
-  "windows_rebuilt": 2,
+  "windows_rebuilt": 1,
   "band_expansions": 2,
   "layouts": 1,
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 4850000
+  "display_instructions_p90": 4850000,
+  "windows_rebuilt_note": "a chat opens in the selected window (romacs-agent-display-function, pop-to-buffer-same-window), not a second one: one window rebuilt and laid out where two were",
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "chat-cursor": {
   "step_instructions": 2170000,
@@ -75,7 +87,9 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 2180000
+  "display_instructions_p90": 2180000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "plain-collected": {
   "step_instructions": "report",
@@ -89,7 +103,9 @@
   "lines_laid": 0,
   "rows_wrapped": 0,
   "display_instructions_p90": 2240000,
-  "step_instructions_note": "reported, not held: the world's whole collection, which moves with what the session ran before (romacs#403); its display bars hold"
+  "step_instructions_note": "reported, not held: the world's whole collection, which moves with what the session ran before (romacs#403); its display bars hold",
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "agents-collected": {
   "step_instructions": "report",
@@ -105,23 +121,28 @@
   "above_instructions": "report",
   "display_instructions_p90": 2230000,
   "step_instructions_note": "reported, not held: the whole collection (romacs#403); above_instructions holds what loading the agents adds to it",
-  "above_instructions_note": "reported, not held: two modes, 10.74-10.79M (five forge runs, 11-22) and 14.51-14.57M with about 170-250 more symbols (62,585 and 62,669 against the low mode), the high one now about every other run (romacs#411); held again once one mode remains"
+  "above_instructions_note": "reported, not held: two modes, 10.74-10.79M (five forge runs, 11-22) and 14.51-14.57M with about 170-250 more symbols (62,585 and 62,669 against the low mode), the high one now about every other run (romacs#411); held again once one mode remains",
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "chat-collected": {
   "step_instructions": "report",
   "cycles": 1,
   "display_instructions": 4160000,
   "display_conses": 154,
-  "windows_rebuilt": 2,
+  "windows_rebuilt": 1,
   "band_expansions": 2,
-  "layouts": 2,
+  "layouts": 1,
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
   "display_instructions_p90": 4180000,
   "step_instructions_note": "reported, not held: a full collection marks the whole session, world and libraries, and what the session ran before moves it (romacs#403); above_instructions holds what the chat adds",
-  "above_instructions": 3250000,
-  "above_instructions_note": "the highest of six forge runs (2.90-2.95M above the agents loaded, its baseline measured once settled, as a step is) and a tenth"
+  "above_instructions": 3650000,
+  "above_instructions_note": "the highest merge-queue run seen (3.31M) and a tenth: the figure is bimodal across runs of one tree (2.1-3.3M), so a tight bar bounces at random until it is made deterministic (romacs#425)",
+  "windows_rebuilt_note": "a chat opens in the selected window (romacs-agent-display-function, pop-to-buffer-same-window), not a second one: one window rebuilt and laid out where two were",
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "cursor-move": {
   "step_instructions": 1860000,
@@ -135,7 +156,9 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 1800000
+  "display_instructions_p90": 1800000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "typed": {
   "step_instructions": 3390000,
@@ -148,7 +171,9 @@
   "frames_submitted": 1,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 3210000
+  "display_instructions_p90": 3210000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "append-unseen": {
   "step_instructions": 1760000,
@@ -161,7 +186,9 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "display_instructions_p90": 1710000
+  "display_instructions_p90": 1710000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "typed-elements": {
   "step_instructions": 14500000,
@@ -174,7 +201,9 @@
   "frames_submitted": 1,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 17200000
+  "display_instructions_p90": 17200000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "chat-stream-1k": {
   "step_instructions": 5080000,
@@ -187,7 +216,9 @@
   "frames_submitted": 1,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 7300000
+  "display_instructions_p90": 7300000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "chat-stream-10k": {
   "step_instructions": 7020000,
@@ -200,21 +231,26 @@
   "frames_submitted": 1,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 17600000
+  "display_instructions_p90": 17600000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "fontify-open-org-folded": {
   "step_instructions": 890000000,
-  "cycles": 2,
+  "cycles": "report",
   "display_instructions": 1010000000,
   "display_conses": 33600,
-  "windows_rebuilt": 2,
-  "band_expansions": 2,
-  "layouts": 3,
+  "windows_rebuilt": "report",
+  "band_expansions": "report",
+  "layouts": "report",
   "frames_submitted": 1,
   "chars_fontified": 22500,
-  "lines_laid": 2,
-  "rows_wrapped": 2,
-  "display_instructions_p90": 1470000000
+  "lines_laid": "report",
+  "rows_wrapped": "report",
+  "display_instructions_p90": 1470000000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "cycles_note": "reported, not held: jit-lock's forced redisplay runs only when its chunk reached back, which depends on what was fontified before; its property change makes the frame stale (the redisplay trigger), so a step runs one redisplay or two",
+  "trigger_instructions": 50000
  },
  "fontify-typed-org-folded": {
   "step_instructions": 106000000,
@@ -228,21 +264,26 @@
   "chars_fontified": 43,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 85700000
+  "display_instructions_p90": 85700000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
  },
  "fontify-unfold-org": {
   "step_instructions": 719000000,
-  "cycles": 2,
+  "cycles": "report",
   "display_instructions": 708000000,
   "display_conses": 8920,
-  "windows_rebuilt": 2,
-  "band_expansions": 2,
-  "layouts": 2,
+  "windows_rebuilt": "report",
+  "band_expansions": "report",
+  "layouts": "report",
   "frames_submitted": 1,
   "chars_fontified": 6004,
-  "lines_laid": 6,
-  "rows_wrapped": 6,
-  "display_instructions_p90": 993000000
+  "lines_laid": "report",
+  "rows_wrapped": "report",
+  "display_instructions_p90": 993000000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "cycles_note": "reported, not held: jit-lock's forced redisplay runs only when its chunk reached back, which depends on what was fontified before; its property change makes the frame stale (the redisplay trigger), so a step runs one redisplay or two",
+  "trigger_instructions": 50000
  },
  "fontify-typed-elisp": {
   "step_instructions": 12100000,
@@ -256,6 +297,188 @@
   "chars_fontified": 133,
   "lines_laid": 1,
   "rows_wrapped": 1,
-  "display_instructions_p90": 12000000
+  "display_instructions_p90": 12000000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 50000
+ },
+ "show-paren-plain": {
+  "step_instructions": 170000,
+  "cycles": 0,
+  "display_instructions": 0,
+  "display_conses": 0,
+  "windows_rebuilt": 0,
+  "band_expansions": 0,
+  "layouts": 0,
+  "frames_submitted": 0,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 0,
+  "trigger_instructions_note": "the trigger's bar (K2): its whole check of a frame it finds current, 50,000 instructions"
+ },
+ "filter-quiet": {
+  "step_instructions": "report",
+  "cycles": 0,
+  "display_instructions": 0,
+  "display_conses": 0,
+  "windows_rebuilt": 0,
+  "band_expansions": 0,
+  "layouts": 0,
+  "frames_submitted": 0,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": "report",
+  "display_instructions_p90": 0,
+  "step_instructions_note": "reported, not held: the redisplay trigger checks once per output read, four or five a step by the host's timing"
+ },
+ "overlay-toggle": {
+  "step_instructions": 2480000,
+  "cycles": 1,
+  "display_instructions": 2440000,
+  "display_conses": 0,
+  "windows_rebuilt": 1,
+  "band_expansions": 0,
+  "layouts": 1,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 2440000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
+ },
+ "property-toggle": {
+  "step_instructions": 3060000,
+  "cycles": 1,
+  "display_instructions": 2980000,
+  "display_conses": 0,
+  "windows_rebuilt": 1,
+  "band_expansions": 1,
+  "layouts": 1,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 2990000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
+ },
+ "indirect-property-toggle": {
+  "step_instructions": 3060000,
+  "cycles": 1,
+  "display_instructions": 2980000,
+  "display_conses": 0,
+  "windows_rebuilt": 1,
+  "band_expansions": 1,
+  "layouts": 1,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 2990000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
+ },
+ "face-toggle": {
+  "step_instructions": 4380000,
+  "cycles": 1,
+  "display_instructions": 4340000,
+  "display_conses": 137,
+  "windows_rebuilt": 1,
+  "band_expansions": 1,
+  "layouts": 1,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 4350000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
+ },
+ "header-eval": {
+  "step_instructions": 1820000,
+  "cycles": 1,
+  "display_instructions": 1710000,
+  "display_conses": 0,
+  "windows_rebuilt": 0,
+  "band_expansions": 1,
+  "layouts": 0,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 94600,
+  "display_instructions_p90": 1720000,
+  "band_expansions_note": "the trigger expands no band: the window's band makes it stale, and its cycle expands the band once a step, as on beta"
+ },
+ "mode-line-eval": {
+  "step_instructions": 1640000,
+  "cycles": 1,
+  "display_instructions": 1530000,
+  "display_conses": 0,
+  "windows_rebuilt": 0,
+  "band_expansions": 1,
+  "layouts": 0,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 98600,
+  "display_instructions_p90": 1540000,
+  "band_expansions_note": "the trigger expands no band: the window's band makes it stale, and its cycle expands the band once a step, as on beta"
+ },
+ "mode-line-hidden": {
+  "step_instructions": 2230000,
+  "cycles": 1,
+  "display_instructions": 2100000,
+  "display_conses": 138,
+  "windows_rebuilt": 0,
+  "band_expansions": 1,
+  "layouts": 0,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 133000,
+  "display_instructions_p90": 2120000,
+  "trigger_instructions_note": "written by the journey on 0fc837c1a (counts as counted, instructions and conses a tenth higher); its trigger figures include the alist copy 4e25f3262 removed, so they are loose"
+ },
+ "header-pulse": {
+  "step_instructions": 1920000,
+  "cycles": 1,
+  "display_instructions": 1700000,
+  "display_conses": 0,
+  "windows_rebuilt": 0,
+  "band_expansions": 1,
+  "layouts": 0,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 212000,
+  "display_instructions_p90": 1710000,
+  "trigger_instructions_note": "written by the journey on 0fc837c1a (counts as counted, instructions and conses a tenth higher); its trigger figures include the alist copy 4e25f3262 removed, so they are loose"
+ },
+ "image-frame": {
+  "step_instructions": 856000,
+  "cycles": 1,
+  "display_instructions": 835000,
+  "display_conses": 0,
+  "windows_rebuilt": 1,
+  "band_expansions": 0,
+  "layouts": 0,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 848000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
+ },
+ "window-resize": {
+  "step_instructions": 4420000,
+  "cycles": 1,
+  "display_instructions": 3950000,
+  "display_conses": 157,
+  "windows_rebuilt": 2,
+  "band_expansions": 1,
+  "layouts": 2,
+  "frames_submitted": 1,
+  "lines_laid": 0,
+  "rows_wrapped": 0,
+  "trigger_instructions": 50000,
+  "display_instructions_p90": 3970000,
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  }
 }

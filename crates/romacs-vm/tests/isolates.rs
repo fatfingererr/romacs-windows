@@ -57,7 +57,32 @@ fn a_workers_error_is_resignalled_with_its_ancestry() {
     // Unfreezable error data travels printed.
     assert_eq!(eval(&mut vm, "(condition-case e (isolate-await (isolate-spawn '(lambda () (signal 'error (list \"data\" (current-buffer)))))) (error (list (nth 1 e) (car (nth 2 e)))))"), "(\"data\" isolate-unfreezable)");
     assert_eq!(eval(&mut vm, "(isolate-await (isolate-spawn '+ 2 2))"), "4");
+    // The worker's backtrace comes with its error, from where it was signalled.
+    let backtrace = eval(&mut vm, "(let (seen) (condition-case nil
+                                     (handler-bind-1 (lambda () (isolate-await (isolate-spawn '(lambda () (defun failing-step (x) (car x)) (failing-step 1)))))
+                                                     '(error) (lambda (_) (setq seen isolate-error-backtrace)))
+                                   (error nil))
+                                 seen)");
+    assert!(backtrace.contains("(car 1)") && backtrace.contains("(failing-step 1)"), "{backtrace}");
     eval(&mut vm, "(isolate-kill-all)");
+}
+
+/// A retired zygote lingers while its owners live: it is not on its way out,
+/// so admission at the process limit waits for no end of it.
+#[test]
+fn a_retired_zygote_with_owners_is_not_ending() {
+    let mut vm = vm();
+    let out = eval(&mut vm, "(let* ((zygote (romacs--isolate-make 901 nil nil nil))
+                                    (record (record 'isolate-zygote zygote nil 'ready nil nil nil nil nil nil 0 nil nil 0 nil))
+                                    (owner (romacs--isolate-make 902 nil nil nil))
+                                    (romacs--isolates (list owner zygote)))
+                               (aset zygote 10 'zygote)
+                               (aset zygote 3 'retired)
+                               (aset owner 10 'owner)
+                               (aset owner 11 record)
+                               (list (romacs--isolate-owners zygote) (romacs--isolate-ending-p)
+                                     (progn (setq romacs--isolates (list zygote)) (romacs--isolate-ending-p))))");
+    assert_eq!(out, "(1 nil t)");
 }
 
 #[test]
@@ -156,10 +181,14 @@ fn protocol_one_is_refused_at_hello_with_the_version_mismatch() {
     let out = eval(&mut vm, &format!(r"
         (let ((isolate-worker-program {script:?}))
           (condition-case e (isolate-await (isolate-spawn '+ 1 2) 5)
-            (isolate-refused (list (car e) (car (nth 2 e)) (isolate-list)))))"));
+            (isolate-refused
+             (let ((end (+ (float-time) 2.0)))
+               (while (and (isolate-list) (< (float-time) end))
+                 (romacs--isolate-pump (min 0.02 (max 0 (- end (float-time))))))
+               (list (car e) (car (nth 2 e)) (isolate-list))))))"));
     eval(&mut vm, "(isolate-kill-all)");
     std::fs::remove_file(&script).unwrap();
-    assert_eq!(out, r#"(isolate-refused "Isolate protocol mismatch: expected 2, got 1" nil)"#);
+    assert_eq!(out, r#"(isolate-refused "Isolate protocol mismatch: expected 5, got 1" nil)"#);
 }
 
 #[test]
@@ -772,25 +801,35 @@ fn a_retired_worker_ends_without_a_wait_or_a_death_report() {
     assert!(settles(|| !process_exists(pid)), "retired worker {pid} survived");
 }
 
-/// Every condition the isolates' Lisp (isolate.el, isolate-worker.el)
+/// Every condition the isolate, worker and lifecycle Lisp
 /// settles a dead worker's jobs with, or signals itself, is an
 /// `isolate-error`, so an awaiter's handler for it catches each: one used
 /// and never defined reaches the awaiter as a peculiar error.
 #[test]
 fn every_condition_isolate_el_raises_is_an_isolate_error() {
-    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el");
+    let lifecycle = tree_lisp::text("vm/isolate-lifecycle.el");
+    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el") + &lifecycle;
     // `(romacs--isolate-dead ISOLATE 'NAME ...)` and `(signal 'NAME ...)`.
     let quoted = |text: &str| text.strip_prefix('\'').map(|text| {
         text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()
     });
+    let lifecycle_source = lifecycle.as_str();
+    let lifecycle_names = ["(death ", "'death ", "(settle "].into_iter().flat_map(|form| {
+        lifecycle_source.match_indices(form).map(move |(at, _)| {
+            let rest = &lifecycle_source[at + form.len()..];
+            rest.trim_start_matches('\'').split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                .next().unwrap_or_default().to_owned()
+        })
+    });
     let mut names: Vec<String> = source.match_indices("romacs--isolate-dead ")
         .filter_map(|(at, marker)| source[at + marker.len()..].split_once(' ').and_then(|(_, rest)| quoted(rest)))
         .chain(source.match_indices("(signal ").filter_map(|(at, marker)| quoted(&source[at + marker.len()..])))
+        .chain(lifecycle_names)
         .filter(|name| name.starts_with("isolate-"))
         .collect();
     names.sort_unstable();
     names.dedup();
-    assert!(names.iter().any(|n| n == "isolate-world-unavailable") && names.iter().any(|n| n == "isolate-died"), "{names:?}");
+    assert!(names.iter().any(|n| n == "isolate-world-unavailable") && names.iter().any(|n| n == "isolate-died") && names.iter().any(|n| n == "isolate-killed"), "{names:?}");
     let mut vm = vm();
     for name in names {
         assert_eq!(eval(&mut vm, &format!("(and (memq 'isolate-error (get '{name} 'error-conditions)) t)")), "t",

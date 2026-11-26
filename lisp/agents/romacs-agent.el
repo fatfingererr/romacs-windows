@@ -93,22 +93,10 @@ the first of `romacs-agent-providers'."
 \(HARNESS ROW...), a ROW being (ID :label LABEL :efforts EFFORTS
 :default-effort EFFORT).  A row of an id the harness reports fills in what
 the report leaves out: a label, a default effort.  Each harness reports its
-own models (`romacs-agent-refresh-models'), and an instance's own :models go
+own models (`romacs-agent-refresh'), and an instance's own :models go
 before both (`romacs-agent--models').  Starting one names its ID to the
 harness; no model named leaves the choice to the harness's configuration."
   :type '(alist :key-type symbol :value-type (repeat sexp)) :group 'romacs-agent)
-
-(defcustom romacs-agent-models-refresh-interval 30
-  "Minutes between asks of each harness for its models: every enabled
-instance is asked again that often, in the background once Romacs is
-idle, and a picker asks one whose answer is older.  Nil asks each once a
-run, when a picker first wants its models."
-  :type '(choice (const :tag "Once a run" nil) number)
-  :initialize #'custom-initialize-default
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (when (fboundp 'romacs-agent--models-schedule) (romacs-agent--models-schedule)))
-  :group 'romacs-agent)
 
 (defcustom romacs-agent-select-timeout 10
   "Seconds a harness has to confirm a new model or effort before the
@@ -908,8 +896,10 @@ instances) is derived again when it changes.")
                            next message carries them; else `restart':
                            resumed with the new option words
   :models-probe (INSTANCE) optional: how INSTANCE's program is asked for
-                           its models with no session, or nil when it is
-                           not to be, a plist: :argv its
+                           its models with no session, nil when it is
+                           not to be, or a string saying why not now
+                           (it must never renew the account's sign-in
+                           under its sessions), else a plist: :argv its
                            words, :input what it reads, and :read a
                            function of each object it writes, nil until
                            (:models ROWS) or (:error TEXT) answers
@@ -969,8 +959,11 @@ instances) is derived again when it changes.")
       the account configured at HOME (its configuration directory,
       absolute), without a turn: CALLBACK is called once with a
       `rate-limit' event naming every window that binds the account,
-      or nil when that is not known now.  An account at its limit is
-      asked again and again (`romacs-agent-room-check-interval');
+      or with nil and a string saying why it is not known now.  It
+      reads the sign-in its harness keeps and never renews it: only the
+      harness's own sessions do, or a renewal rotates the tokens under
+      them.  An account at its limit is asked again and again
+      (`romacs-agent-room-check-interval'), any by `romacs-agent-refresh';
   :credentials-stamp (HOME)   optional: the stamp of the account's
       sign-in configured at HOME, its credentials file's
       (`romacs-agent--file-stamp'), which changes as it signs in again:
@@ -1246,8 +1239,8 @@ whatever the editor's own environment and the user manager's say."
 (defun romacs-agent--models-stamp (instance)
   "What models kept for INSTANCE hold for: its program, resolved; nil when
 it is not found.  Not the file's time: a version manager's shim keeps its
-own while the harness behind it changes, and every program is asked again
-on the run's first look and each `romacs-agent-models-refresh-interval'."
+own while the harness behind it changes: an updated harness is asked
+again, as nothing is kept for it."
   (when-let* ((found (executable-find (plist-get instance :program))))
     (file-truename found)))
 
@@ -1328,15 +1321,18 @@ and what follows the last."
   "Ask INSTANCE's program for its models in the background, keeping what
 it reports (`romacs-agent--keep-models'), then call DONE, when given, with
 \(:models ROWS) or (:error TEXT).  Nothing when its driver cannot be
-asked, or a probe of it runs; the process otherwise."
+asked, or a probe of it runs; the process otherwise.  One its driver
+will not ask now is not asked, DONE told why, and stays due."
   (let* ((name (plist-get instance :name))
          (program (plist-get instance :program))
          (probe (plist-get (romacs-agent--driver-of (plist-get instance :harness)) :models-probe)))
     (when (and probe (stringp program) (executable-find program)
                (not (process-live-p (gethash name romacs-agent--models-probes))))
       (condition-case err
-          (when-let* ((asked (funcall probe instance)))
-            (puthash name (romacs-agent--probe-process instance asked done) romacs-agent--models-probes))
+          (pcase (funcall probe instance)
+            ((and (pred stringp) why) (when done (funcall done (list :error why))) nil)
+            ((and (pred consp) asked)
+             (puthash name (romacs-agent--probe-process instance asked done) romacs-agent--models-probes)))
         (error (puthash name (float-time) romacs-agent--models-probes)
                (when done (funcall done (list :error (error-message-string err))))
                nil)))))
@@ -1402,13 +1398,15 @@ buffer should it not start."
 (defun romacs-agent--enabled-instances ()
   (cl-remove-if-not (lambda (i) (plist-get i :enabled)) (romacs-agent-instances)))
 
-(defun romacs-agent--models-due (instances asked now minutes)
-  "Those of INSTANCES to ask for their models at NOW: by ASKED
-\(`romacs-agent--models-probes'), never asked in this run, or last
-answered MINUTES or more before (nil: never again)."
+(defun romacs-agent--models-due (instances asked)
+  "Those of INSTANCES to ask for their models: by ASKED
+\(`romacs-agent--models-probes'), not asked in this run, and with nothing
+kept for their present program (`romacs-agent--models-kept').  Sessions
+report their models as they start; a harness is otherwise asked only
+when asked to (`romacs-agent-refresh')."
   (cl-remove-if (lambda (instance)
-                  (let ((last (gethash (plist-get instance :name) asked)))
-                    (and last (not (and (numberp last) minutes (>= (- now last) (* 60 minutes)))))))
+                  (or (gethash (plist-get instance :name) asked)
+                      (romacs-agent--models-kept instance)))
                 instances))
 
 (defun romacs-agent--want-models (&optional instances)
@@ -1416,57 +1414,7 @@ answered MINUTES or more before (nil: never again)."
 the background when it is due (`romacs-agent--models-due'): what is kept
 is shown meanwhile, and a picker open shows what it reports."
   (mapc #'romacs-agent--probe-models
-        (romacs-agent--models-due (or instances (romacs-agent--enabled-instances)) romacs-agent--models-probes
-                                  (float-time) romacs-agent-models-refresh-interval)))
-
-(defun romacs-agent--ask-models-again (&optional say)
-  "Ask every enabled instance's harness for its models again, in the
-background; SAY what each reports."
-  (dolist (instance (romacs-agent--enabled-instances))
-    (let* ((name (plist-get instance :name))
-           (report (lambda (outcome)
-                     (pcase outcome
-                       (`(:models ,rows) (message "Models of %s: %d reported" name (length rows)))
-                       (`(:error ,why) (message "Models of %s: %s" name why))))))
-      (cond ((process-live-p (gethash name romacs-agent--models-probes))
-             (when say (message "Models of %s: being asked" name)))
-            ((romacs-agent--probe-models instance (and say report)))
-            (say (message "Models of %s: not asked (no program found, or its harness reports none)" name))))))
-
-(defun romacs-agent-refresh-models ()
-  "Ask every enabled agent instance's harness for its models again, in
-the background, and say what each reports."
-  (interactive)
-  (romacs-agent--ask-models-again t))
-
-(defvar romacs-agent--models-timer nil
-  "The timer asking harnesses for their models every
-`romacs-agent-models-refresh-interval' minutes, or nil.")
-
-(defvar romacs-agent--models-idle nil
-  "The idle timer a tick left to ask, until it runs, or nil.")
-
-(defun romacs-agent--models-ask-idle ()
-  (setq romacs-agent--models-idle nil)
-  (romacs-agent--ask-models-again))
-
-(defun romacs-agent--models-tick ()
-  "Ask every harness for its models again, once Romacs is idle: one ask
-for the ticks before it is."
-  (unless (memq romacs-agent--models-idle timer-idle-list)
-    (setq romacs-agent--models-idle (run-with-idle-timer 2 nil #'romacs-agent--models-ask-idle))))
-
-(defun romacs-agent--models-schedule ()
-  "Run `romacs-agent--models-tick' every `romacs-agent-models-refresh-interval'
-minutes, or not at all when it is nil."
-  (dolist (timer (list romacs-agent--models-timer romacs-agent--models-idle))
-    (when (timerp timer) (cancel-timer timer)))
-  (setq romacs-agent--models-idle nil)
-  (setq romacs-agent--models-timer
-        (when-let* ((minutes romacs-agent-models-refresh-interval) (seconds (* 60 minutes)))
-          (run-at-time seconds seconds #'romacs-agent--models-tick))))
-
-(unless (timerp romacs-agent--models-timer) (romacs-agent--models-schedule))
+        (romacs-agent--models-due (or instances (romacs-agent--enabled-instances)) romacs-agent--models-probes)))
 
 (defun romacs-agent--models (instance)
   "The models INSTANCE offers, each (ID . PLIST): its own :models, what
@@ -2294,7 +2242,9 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
                 ;; the new one has no such turn to finish or steer.
                 (setf (romacs-agent-input-seq session) nil (romacs-agent-interrupted session) nil))
               (setf (romacs-agent-harness-session session) (plist-get event :to)
-                    (romacs-agent-brief session) (plist-get event :brief)
+                    ;; A cleared conversation has no brief to carry.
+                    (romacs-agent-brief session) (let ((brief (plist-get event :brief)))
+                                                   (and (stringp brief) (not (string-empty-p brief)) brief))
                     (romacs-agent-renewing session) (or (plist-get event :seq) t)))
     ('forked (setf (romacs-agent-options session)
                    (plist-put (copy-sequence (romacs-agent-options session))
@@ -3004,21 +2954,25 @@ passed over, unparsed; SQLite's records are all read."
                 (when (hash-table-p record) (funcall function record))))
             (goto-char (min (1+ end) (point-max))))))))))
 
-(defun romacs-agent--filter (process chunk)
-  "Handle the records PROCESS's supervisor sent, CHUNK the latest output.
-Chunks wait as a list, newest first, and are joined once a line's end is
-among them: a long line costs its length, not its length times its
-chunks.  Output that comes while records are handled (a handler waiting
-on a process) waits for them, so records are handled once each, in the
-order they were sent; `romacs-agent--drain' handles them, a turn's
-slice at a time: with one taken, the next is its timer's."
-  (let ((ends (romacs-agent--ends process)))
-    (process-put process 'pending (cons chunk (process-get process 'pending)))
-    ;; A chunk with no line's end completes no record: the drain, or its
-    ;; timer, already has every whole line there was.
-    (when (string-search "\n" chunk)
-      (process-put process 'ends (1+ ends))
-      (unless (process-get process 'drain-timer) (romacs-agent--drain process)))))
+(defun romacs-agent--filter (process frames)
+  "Handle the records PROCESS's supervisor sent, FRAMES the lines read last
+\(PROCESS is framed in lines, `romacs-agent--frame').  Lines wait in a
+queue, oldest first; lines that come while records are handled (a
+handler waiting on a process) wait behind them, so records are handled
+once each, in the order they were sent; `romacs-agent--drain' handles
+them, a turn's slice at a time: with one taken, the next is its timer's."
+  (when frames
+    (if (process-get process 'frames)
+        (setcdr (process-get process 'frames-tail) frames)
+      (process-put process 'frames frames))
+    (process-put process 'frames-tail (last frames))
+    (unless (process-get process 'drain-timer) (romacs-agent--drain process))))
+
+(defun romacs-agent--frame (process)
+  "Frame PROCESS, an attachment, in lines (`set-process-framing'), so its
+filter is called with whole records: a long one costs its length."
+  (set-process-framing process 'lines)
+  process)
 
 (defconst romacs-agent--drain-turn 0.025
   "Seconds of a supervisor's records the editor handles at a time: the
@@ -3033,16 +2987,13 @@ inside itself.  Its end, once seen, waits for them
 \(`romacs-agent--sentinel')."
   (when (romacs-agent--let-go-p process)
     ;; What replaced it is replayed them, from the last record seen.
-    (process-put process 'text nil)
-    (process-put process 'queue nil)
-    (process-put process 'pending nil)
-    (process-put process 'ends 0))
+    (process-put process 'frames nil)
+    (process-put process 'frames-tail nil))
   (unless (process-get process 'draining)
     (process-put process 'draining t)
     (let ((until (+ (float-time) romacs-agent--drain-turn)))
       (unwind-protect
-          (while (and (< (float-time) until) (romacs-agent--line-waits-p process))
-            (romacs-agent--filter-lines process until))
+          (romacs-agent--filter-lines process until)
         (process-put process 'draining nil)
         ;; What is left goes on, however the slice ended (a quit in a handler).
         (when (or (romacs-agent--output-waits-p process) (process-get process 'ended))
@@ -3051,60 +3002,9 @@ inside itself.  Its end, once seen, waits for them
       (process-put process 'ended nil)
       (romacs-agent--sentinel process nil))))
 
-(defun romacs-agent--line-waits-p (process)
-  "Whether a whole line of PROCESS's output waits to be handled: in the
-text its lines are read from (its `text', from `start'), or else in the
-chunks come since, which then become that text (`romacs-agent--join'):
-a join with a line's end waiting always ends with one."
-  (or (let ((text (process-get process 'text)))
-        (and text (string-search "\n" text (process-get process 'start)) t))
-      (and (romacs-agent--ends-wait-p process)
-           (progn (romacs-agent--join process) t))))
-
-(defun romacs-agent--ends (process)
-  "How many chunks of PROCESS's output waiting to be joined hold a line's
-end, counted as chunks come and as they are joined.  An attachment from
-before the count (code loaded into a running editor) is counted once."
-  (or (process-get process 'ends)
-      (let ((ends (cl-count-if (lambda (chunk) (string-search "\n" chunk))
-                               (append (process-get process 'queue) (process-get process 'pending)))))
-        (process-put process 'ends ends)
-        ends)))
-
-(defun romacs-agent--ends-wait-p (process)
-  "Whether a chunk of PROCESS's output waiting to be joined holds a line's
-end (`romacs-agent--ends')."
-  (> (romacs-agent--ends process) 0))
-
 (defun romacs-agent--output-waits-p (process)
-  "Whether a line of PROCESS's output may wait to be handled: one in its
-text, or chunks come since with a line's end.  Nothing is joined."
-  (or (romacs-agent--ends-wait-p process)
-      (let ((text (process-get process 'text)))
-        (and text (string-search "\n" text (process-get process 'start)) t))))
-
-(defun romacs-agent--join (process)
-  "PROCESS's text from now: the rest of its text, then its chunks waiting,
-oldest first, up to the first that holds a line's end.  Each byte is
-copied once whatever the line's length: a line in many chunks is joined
-when its end has come, never a part at a time, and a replay read faster
-than it is handled is joined a line's chunks at a time.  The chunks come
-from its `queue', made of its `pending' ones (newest first) when it is
-empty, so each is turned once."
-  (let ((queue (process-get process 'queue)) (taken nil) (end nil))
-    (while (and (not end) (or queue (process-get process 'pending)))
-      (unless queue
-        (setq queue (nreverse (process-get process 'pending)))
-        (process-put process 'pending nil))
-      (let ((chunk (pop queue)))
-        (push chunk taken)
-        (setq end (string-search "\n" chunk))))
-    (let ((text (process-get process 'text)))
-      (process-put process 'text (apply #'concat (if text (substring text (process-get process 'start)) "")
-                                        (nreverse taken))))
-    (process-put process 'start 0)
-    (process-put process 'queue queue)
-    (when end (process-put process 'ends (1- (romacs-agent--ends process))))))
+  "Whether a line of PROCESS's output waits to be handled."
+  (and (process-get process 'frames) t))
 
 (defun romacs-agent--let-go-p (process)
   "Whether PROCESS is an attachment this editor let go: ended, and another
@@ -3195,25 +3095,27 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
       ('attached (romacs-agent--supervisor-attached session process)))))
 
 (defun romacs-agent--filter-lines (process until)
-  "Handle the whole lines of PROCESS's output text from its `start' until
-time UNTIL, one at least, each on its own: one whose handling signals
-is reported and the next handled, so no error loses the records after
-it.  A line is passed over as it is taken: a handler that exits
-nonlocally (a quit) leaves the lines after it waiting."
+  "Handle the lines waiting from PROCESS until time UNTIL, one at least,
+each on its own: one whose handling signals is reported and the next
+handled, so no error loses the records after it.  A line is taken off
+before it is handled: a handler that exits nonlocally (a quit) leaves
+the lines after it waiting."
   (let ((session (process-get process 'romacs-agent))
-        (text (process-get process 'text))
-        ;; One line at least, whatever finding it cost: a line whose search
-        ;; outlasts the turn's budget is still handled, never put off.
+        ;; One line at least, whatever the turn's budget.
         (first t))
-    (while (and (or first (< (float-time) until)) (string-match "\n" text (process-get process 'start)))
+    (while (and (process-get process 'frames) (or first (< (float-time) until)))
       (setq first nil)
-      (let ((line (substring text (process-get process 'start) (match-beginning 0))))
-        (process-put process 'start (match-end 0))
-        (let ((record (ignore-errors
-                        ;; JSON false and null are kept, so a tool's input
-                        ;; written back (an approval) is the one the harness sent.
-                        (json-parse-string (decode-coding-string line 'utf-8)
-                                           :object-type 'hash-table :null-object :null :false-object :false))))
+      (let* ((frames (process-get process 'frames))
+             (line (car frames)))
+        (process-put process 'frames (cdr frames))
+        ;; Nothing waits: no record is kept by the queue's tail.
+        (unless (cdr frames) (process-put process 'frames-tail nil))
+        (let ((record (and (stringp line)
+                           (ignore-errors
+                             ;; JSON false and null are kept, so a tool's input
+                             ;; written back (an approval) is the one the harness sent.
+                             (json-parse-string (decode-coding-string line 'utf-8)
+                                                :object-type 'hash-table :null-object :null :false-object :false)))))
           (condition-case err
               (romacs-agent--apply-attachment-record session process record)
             (error (romacs-agent--record-failed session err))))))))
@@ -3315,11 +3217,11 @@ state, which may be most of its history."
 while it does not yet listen; the connection it replaces is let go."
   (condition-case nil
       (let ((old (romacs-agent-connection session))
-            (process (make-network-process
+            (process (romacs-agent--frame (make-network-process
                       :name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))
                       :family 'local :service (romacs-agent-host-socket session)
                       :coding 'no-conversion :noquery t
-                      :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)))
+                      :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel))))
         (process-put process 'romacs-agent session)
         (setf (romacs-agent-connection session) process (romacs-agent-caught-up session) nil)
         ;; From the last record seen, not the one after: a kept attachment
@@ -3997,12 +3899,96 @@ again draws new work, and what waited for its reset goes on."
         (condition-case err
             (funcall (plist-get (romacs-agent--driver-of harness) :usage)
                      (romacs-agent--home harness (plist-get instance :config-dir))
-                     (lambda (report)
+                     (lambda (report &optional _why)
                        (remhash name romacs-agent--room-asking)
                        (when report (romacs-agent-note-room name report))))
           (error (remhash name romacs-agent--room-asking)
                  (message "Asking %s's usage: %s" name (error-message-string err)))))))
   (romacs-agent--room-watch))
+
+;;; Asking every account again
+
+(defun romacs-agent--refresh-usage (instance answer)
+  "Ask INSTANCE's usage by its harness's :usage, kept as its limit report
+\(`romacs-agent-note-room'); ANSWER with (:report EVENT), (:error TEXT),
+or nil when its harness cannot say."
+  (let ((name (plist-get instance :name)) (harness (plist-get instance :harness)))
+    (if-let* ((usage (plist-get (romacs-agent--driver-of harness) :usage)))
+        (condition-case err
+            (funcall usage (romacs-agent--home harness (plist-get instance :config-dir))
+                     (lambda (report &optional why)
+                       (when report
+                         (with-demoted-errors "romacs-agent: keeping usage: %S"
+                           (romacs-agent-note-room name report)))
+                       (funcall answer (if report (list :report report) (list :error (or why "not known"))))))
+          (error (funcall answer (list :error (error-message-string err)))))
+      (funcall answer nil))))
+
+(defun romacs-agent--refresh-models (instance answer)
+  "Ask INSTANCE's harness for its models (`romacs-agent--probe-models');
+ANSWER with its outcome, or nil when it cannot be asked now."
+  (let ((answered nil))
+    (cond ((process-live-p (gethash (plist-get instance :name) romacs-agent--models-probes))
+           (funcall answer (list :error "being asked already")))
+          ((or (romacs-agent--probe-models instance (lambda (outcome) (setq answered t) (funcall answer outcome)))
+               answered))
+          (t (funcall answer nil)))))
+
+(defun romacs-agent--refresh-line (result)
+  "RESULT, one account's of `romacs-agent-refresh', as a line."
+  (let ((name (car result)) (usage (plist-get (cdr result) :usage)) (models (plist-get (cdr result) :models)))
+    (format "%s: %s; %s" (propertize name 'face 'bold)
+            (pcase usage
+              (`(:report ,report)
+               (format "usage %d%% (%s)" (round (* 100 (or (plist-get report :used) 0)))
+                       (or (plist-get report :window) "limit")))
+              (`(:error ,why) (format "usage not known: %s" why))
+              (_ "no usage to ask"))
+            (pcase models
+              (`(:models ,rows) (format "%d models" (length rows)))
+              (`(:error ,why) (format "models not asked: %s" why))
+              (_ "models not asked")))))
+
+(defun romacs-agent--refresh-say (results)
+  (message "%s" (if results (mapconcat #'romacs-agent--refresh-line results "\n") "No agent account is enabled")))
+
+(define-obsolete-function-alias 'romacs-agent-refresh-models #'romacs-agent-refresh "0.0.22")
+
+;;;###autoload
+(defun romacs-agent-refresh (&optional done)
+  "Ask every enabled account, now, what Romacs otherwise learns only from
+its sessions: its usage, kept as its limit report, and its models, kept
+for the pickers.  For a change Romacs is not told of: a usage limit
+reset or lifted, a new model.  Neither is asked on a timer.
+
+Each harness asks without renewing the account's sign-in (its :usage and
+:models-probe): one whose sign-in is due to renew says so, and its next
+session renews it.  DONE, when given, is called once every answer is
+in, with a list of (NAME :usage OUTCOME :models OUTCOME), an outcome
+being (:report EVENT), (:models ROWS), (:error TEXT), or nil when the
+harness cannot be asked; interactively, each account's is said."
+  (interactive (list #'romacs-agent--refresh-say))
+  (let* ((instances (romacs-agent--enabled-instances))
+         (results (mapcar (lambda (i) (list (plist-get i :name) :usage nil :models nil)) instances))
+         ;; One for the asking itself: an answer that comes at once ends nothing.
+         (pending 1)
+         (settle (lambda () (when (and (zerop (cl-decf pending)) done) (funcall done results))))
+         (answer (lambda (name key)
+                   (cl-incf pending)
+                   (let ((once nil))
+                     (lambda (outcome)
+                       (unless once
+                         (setq once t)
+                         (setf (plist-get (cdr (assoc name results)) key) outcome)
+                         (funcall settle)))))))
+    (when (called-interactively-p 'interactive)
+      (message "Asking %d agent accounts..." (length instances)))
+    (dolist (instance instances)
+      (let ((name (plist-get instance :name)))
+        (romacs-agent--refresh-usage instance (funcall answer name :usage))
+        (romacs-agent--refresh-models instance (funcall answer name :models))))
+    (funcall settle)
+    results))
 
 (defun romacs-agent--room-window-name (name)
   "NAME, a window's as reports of before named it, as windows are now."
@@ -4455,11 +4441,12 @@ while it does not yet listen; given up, its notes stay held."
   (let ((id (romacs-agent-id session)))
     (when (eq (gethash id romacs-agent--note-hosts) t)
       (condition-case nil
-          (let ((host (make-network-process
-                       :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
-                       :family 'local :service (romacs-agent-host-socket session)
-                       :coding 'no-conversion :noquery t
-                       :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel)))
+          (let ((host (romacs-agent--frame
+                       (make-network-process
+                        :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
+                        :family 'local :service (romacs-agent-host-socket session)
+                        :coding 'no-conversion :noquery t
+                        :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel))))
             (process-put host 'romacs-agent session)
             (process-put host 'notes-only t)
             (puthash id host romacs-agent--note-hosts)
@@ -5754,7 +5741,9 @@ for a kind no reason has, as for a send that may not have been taken."
 (defvar romacs-agent--submit-drafts (make-hash-table :test #'equal)
   "Every draft `romacs-agent--submit-draft' took in this run of the
 editor, by the id of the queue item it is (`romacs-agent--submit-item-id'):
-\(STATE SESSION-ID DIGEST . WAITING).  STATE is `pending' while it is
+\(STATE SESSION-ID DIGEST . WAITING).  STATE is `command' for a slash
+command that ran (`romacs-agent-slash-command'), WAITING its answer;
+`pending' while it is
 admitted, WAITING the callbacks of its repeats; `queued' while its
 message waits (`romacs-agent--draft-gone' lets it go should it leave the
 queue unwritten); `written' once it is (`romacs-agent--draft-written').
@@ -5922,6 +5911,8 @@ unconfirmed again; else accepted again, nothing sent."
          (cons 'answer (romacs-agent--submit-conflict intent)))
         ((eq (car draft) 'pending) (cons 'wait draft))
         ((eq (car draft) 'unconfirmed) (cons 'answer (romacs-agent-submit-unconfirmed intent)))
+        ;; A slash command ran: its answer again, nothing run twice.
+        ((eq (car draft) 'command) (cons 'answer (nth 3 draft)))
         (t (cons 'answer (romacs-agent--submit-placed (romacs-agent-loaded session-id) id
                                                       (plist-get intent :draft-id))))))
 
@@ -5934,6 +5925,38 @@ found.  A quit goes on."
           (cons 'session session)
         (cons 'answer (romacs-agent-submit-refused intent 'no-session (format "No session %s" session-id))))
     (error (cons 'answer (romacs-agent-submit-refused intent 'owner-unavailable (error-message-string err))))))
+
+(defvar romacs-agent-slash-commands nil
+  "The slash commands a user's draft can be, whatever the session's
+harness: an alist of NAME (a string, without its slash) to (HANDLER
+DOC).  HANDLER is called with the session and the text after the name,
+trimmed, and returns what to tell the user, or signals a `user-error'
+the draft is refused with.  Defined by `romacs-agent-define-slash-command'.")
+
+(defun romacs-agent-define-slash-command (name doc handler)
+  "Make /NAME a slash command of every session (`romacs-agent-slash-commands'):
+DOC says what it does, HANDLER runs it."
+  (setf (alist-get name romacs-agent-slash-commands nil nil #'equal) (list handler doc)))
+
+(defun romacs-agent-slash-command (text)
+  "The slash command TEXT, a draft, is, as (NAME HANDLER . ARGS), or nil:
+a defined name after its slash, then nothing or a space.  Any other text
+starting with a slash (a path, a harness's own command) is a message."
+  (when (string-match "\\`/\\([[:alnum:]-]+\\)\\(?:[[:space:]]+\\(\\(?:.\\|\n\\)*\\)\\)?\\'" text)
+    (when-let* ((name (match-string 1 text))
+                (entry (alist-get name romacs-agent-slash-commands nil nil #'equal)))
+      (cons name (cons (car entry) (string-trim (or (match-string 2 text) "")))))))
+
+(defun romacs-agent--submit-slash (session intent command)
+  "Run COMMAND (`romacs-agent-slash-command') of INTENT's draft for
+SESSION, in place of sending it: the answer accepts the draft, saying
+what was done, or refuses it with the command's error."
+  (pcase-let ((`(,name ,handler . ,args) command))
+    (condition-case err
+        (let ((said (funcall handler session args)))
+          (append (list :draft-id (plist-get intent :draft-id) :status 'accepted :command name)
+                  (and (stringp said) (list :message said))))
+      (user-error (romacs-agent-submit-refused intent 'invalid (error-message-string err))))))
 
 (defun romacs-agent--submit-step (scope session-id intent)
   "What to do with INTENT, from SCOPE, to the session SESSION-ID names:
@@ -5951,6 +5974,16 @@ its id meanwhile; or (admit SESSION DIGEST), admit it
                (`(answer . ,refused) (cons 'answer refused))
                (`(session . ,session)
                 (cond ((gethash id romacs-agent--submit-drafts) 'again)
+                      ;; A slash command runs, whatever the harness's state;
+                      ;; accepted, its draft is known as any other's is.
+                      ((when-let* ((command (romacs-agent-slash-command (string-trim (plist-get intent :text)))))
+                         (let ((answer (if (plist-get intent :attachments)
+                                           (romacs-agent-submit-refused intent 'invalid
+                                                                        (format "/%s takes no attachments" (car command)))
+                                         (romacs-agent--submit-slash session intent command))))
+                           (when (eq (plist-get answer :status) 'accepted)
+                             (puthash id (list 'command (romacs-agent-id session) digest answer) romacs-agent--submit-drafts))
+                           (cons 'answer answer))))
                       ((romacs-agent--ended-p session)
                        (cons 'answer (romacs-agent-submit-refused intent 'closed (romacs-agent--ended-text session))))
                       (t (list 'admit session digest)))))))))
