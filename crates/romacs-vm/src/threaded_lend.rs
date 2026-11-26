@@ -291,6 +291,11 @@ pub(crate) fn unwind_to<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark: usize)
     // REENTRY(unwind, clean): the binding stack is traced; the requester holds no Value
     m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unwind(vm.mutator.dynamic.len() - mark)), (), |_, (), ()| ());
 }
+/// `unwind_to`, an escape a restore makes replacing the one in flight, as a
+/// `let`'s restore does when an engine unwinds it (`Vm::unwind_with`).
+pub(crate) fn unwind_replacing_to<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark: usize) {
+    m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| vm.unwind_with(vm.mutator.dynamic.len() - mark, true)), (), |_, (), ()| ());
+}
 
 /// Lisp a suspended engine runs nested.
 pub(super) enum Nested<'f> {
