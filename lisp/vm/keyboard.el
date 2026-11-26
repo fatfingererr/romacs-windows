@@ -6,13 +6,15 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM, on first use, by prims/keyboard.rs. GNU's
-;; command loop (keyboard.c command_loop_1) and keyboard macros (macros.c
-;; Fexecute_kbd_macro) call Lisp at every step, so they are Lisp here; the
-;; GNU primitives are Rust entry points into these functions. The key
-;; reader (read_key_sequence, read_char) is Rust
-;; (crates/romacs-vm/src/command_loop/), as are this command's keys (the
-;; input stream's); it calls the waits, echo and reader hooks below.
+;; Evaluated once per VM, on first use, by prims/keyboard.rs. The command
+;; loop's step (keyboard.c command_loop_1), its prologue and the turn each
+;; command runs in, and the key reader (read_key_sequence, read_char), are
+;; Rust (crates/romacs-vm/src/command_loop/), as are this command's keys
+;; (the input stream's); they call the hooks, waits, echo and reader hooks
+;; below.  The shells that catch errors and throws around the step (the
+;; host's command, command_loop_2, the recursive edit) and keyboard macros
+;; (macros.c Fexecute_kbd_macro) are Lisp; the GNU primitives are Rust
+;; entry points into these functions.
 ;;
 ;; Events come from `unread-command-events', then the executing keyboard
 ;; macro, then the host keyboard (host_input.rs) when one is attached.
@@ -419,103 +421,7 @@ it changes nothing else (`romacs--read-key-sequence').")
 ends, normally or not: a choice made at its start is undone here, so a
 read nested in another's restores the outer one's.")
 
-;;;; command_loop_1
-
-(defun romacs--after-command-mark (previous-buffer previous-tick)
-  "command_loop_1 after a command: deactivate the mark if the command asked
-for it, else run `activate-mark-hook' after a change of buffer or text."
-  (when mark-active
-    (cond ((eq transient-mark-mode 'identity) (setq transient-mark-mode nil))
-          ((eq transient-mark-mode 'only) (setq transient-mark-mode 'identity)))
-    (if deactivate-mark
-        (when (fboundp 'deactivate-mark) (deactivate-mark))
-      (when (or (not (eq (current-buffer) previous-buffer))
-                (/= (buffer-modified-tick) previous-tick))
-        (run-hooks 'activate-mark-hook)))))
-
-(defun romacs--command-loop-resume ()
-  "The start of keyboard.c command_loop_1, which also resumes the loop after
-a command signalled out of it: `post-command-hook' runs for that command."
-  (setq prefix-arg nil last-prefix-arg nil deactivate-mark nil)
-  (romacs--set-command-keys [] 0)
-  (romacs--safe-run-hooks 'post-command-hook)
-  (setq last-command this-command real-last-command real-this-command)
-  (unless (consp last-command-event)
-    (setq last-repeatable-command real-this-command)))
-
-(defun romacs--command-loop-top ()
-  "The top of keyboard.c command_loop_1's loop, before it waits for keys:
-the selected window's buffer is current and no command is running, so
-idle timers and redisplay see `this-command' nil."
-  (set-buffer (window-buffer (selected-window)))
-  (setq deactivate-mark nil this-command nil real-this-command nil
-        this-original-command nil this-command-keys-shift-translated nil))
-
-(defun romacs--command-loop-step ()
-  "One pass of keyboard.c command_loop_1's loop: read a key sequence and
-run its command between `pre-command-hook' and `post-command-hook'.
-Return the keys read, nil at the end of an executing keyboard macro."
-  (romacs--command-loop-top)
-  ;; command_loop_1 reads a key sequence that may be a `switch-frame'.
-  (let ((keys (let ((romacs--reading-command-keys t)) (romacs--read-key-sequence nil t t)))
-        cmd previous-buffer previous-tick)
-    (set-buffer (window-buffer (selected-window)))
-    (setq num-input-keys (1+ num-input-keys))
-    (when keys
-      (setq last-command-event (aref keys (1- (length keys)))
-            cmd romacs--key-sequence-command
-            previous-buffer (current-buffer)
-            previous-tick (buffer-modified-tick)
-            deactivate-mark nil
-            this-original-command cmd)
-      (when romacs--key-sequence-remapped
-        (setq cmd romacs--key-sequence-remapped))
-      (romacs--record-input cmd t)
-      (setq this-command cmd real-this-command cmd)
-      (romacs--safe-run-hooks 'pre-command-hook)
-      (if (null this-command)
-          (undefined)
-        (when (fboundp 'undo-auto--add-boundary) (undo-auto--add-boundary))
-        ;; point_before_last_command_or_undo, before the command's edits.
-        (romacs--note-command-point)
-        ;; The display's delete-selection policy (romacs-editing.el). A
-        ;; command the deletion supersedes runs as `ignore', as delsel.el's
-        ;; pre-command-hook makes it, so it still consumes the prefix argument.
-        (when (and (fboundp 'romacs-delete-selection-before-command)
-                   (romacs-delete-selection-before-command this-command))
-          (setq this-command 'ignore))
-        (command-execute this-command))
-      (setq last-prefix-arg current-prefix-arg)
-      (romacs--safe-run-hooks 'post-command-hook)
-      (setq last-command this-command real-last-command real-this-command)
-      (unless (consp last-command-event)
-        (setq last-repeatable-command real-this-command))
-      (romacs--set-command-keys [] 0)
-      (romacs--after-command-mark previous-buffer previous-tick)
-      ;; A step of a session's flight recording (crate::flight).
-      (romacs--flight-step this-command)
-      ;; The keys of a command that ran, unless it set a prefix argument
-      ;; for the next one, belong to the macro being defined.
-      (when (and defining-kbd-macro (null prefix-arg))
-        (romacs--finalize-kbd-macro-chars)))
-    keys))
-
-(defun romacs--typing-step ()
-  "`romacs--command-loop-step' as one command step of the native keys it
-reads: `romacs--typing-begin' before it, and `romacs--typing-end' after,
-told whether it returned or was thrown out of (crates/romacs-vm/src/typing.rs).
-Return its value."
-  (let ((returned nil))
-    (romacs--typing-begin)
-    (unwind-protect (prog1 (romacs--command-loop-step) (setq returned t))
-      (romacs--typing-end returned))))
-
-(defun romacs--command-loop-1 ()
-  "keyboard.c command_loop_1: read and execute commands.
-Return nil at the end of an executing keyboard macro."
-  (romacs--command-loop-resume)
-  (while (romacs--typing-step))
-  nil)
+;;;; command_loop_1 (the step, its prologue and its turn are Rust)
 
 (defun romacs--special-event (event)
   "keyboard.c read_char for a special EVENT such as (focus-in FRAME): run
@@ -532,30 +438,47 @@ GNU's preloaded Lisp has the bindings but not frame.el's handlers."
   "keyboard.c command_loop_2 one command at a time, for a host whose own
 loop calls this whenever input waits (the GUI): read one key sequence,
 from the unread queues, a keyboard macro, then the host, and run its
-command as command_loop_1 does.  A signal goes to cmd_error, a throw to
-`top-level' ends the command, and the loop then resumes, so
-`post-command-hook' runs for that command too.  Value: (COMMAND . ERROR),
-COMMAND `this-command' and ERROR nil or the (CONDITION . DATA) signalled.
-The host waits for the next input at the top of the loop."
+command as command_loop_1 does (`romacs--command-loop-step').  A signal
+ends the command and is reported by the loop's prologue turn
+(`romacs--command-loop-prologue'), outside the handler and inside the
+catch of `top-level', as GNU's depth-0 catch covers cmd_error; a throw to
+`top-level', from the command or from that report, re-enters by a
+prologue turn that evaluates `top-level'.  Either way `post-command-hook'
+runs for that command too.  Value: (COMMAND . ERROR), COMMAND
+`this-command' and ERROR nil or the (CONDITION . DATA) signalled.  The
+host waits for the next input at the top of the loop
+(`romacs--command-loop-top')."
   (let ((error nil) (thrown t))
     (catch 'top-level
       (condition-case data
-          (romacs--note-signals #'romacs--typing-step)
-        ((debug t) (setq error data) (romacs--cmd-error data)))
+          (romacs--note-signals #'romacs--command-loop-step)
+        ((debug t) (setq error data)))
+      (when error (romacs--command-loop-prologue (list 'error error)))
       (setq thrown nil))
-    (when (or error thrown)
-      (when thrown (catch 'top-level (romacs--top-level-1)))
-      (romacs--command-loop-resume))
+    (when thrown (romacs--command-loop-prologue 'top-level))
     (prog1 (cons this-command error)
       (romacs--command-loop-top))))
 
+(defun romacs--command-execute ()
+  "keyboard.c command_loop_1's dispatch of `this-command', one request
+from the Rust step: the display's delete-selection policy
+(romacs-editing.el), a command it supersedes running as `ignore', as
+delsel.el's `pre-command-hook' makes it, so it still consumes the prefix
+argument; then `command-execute'."
+  (when (and (fboundp 'romacs-delete-selection-before-command)
+             (romacs-delete-selection-before-command this-command))
+    (setq this-command 'ignore))
+  (command-execute this-command))
+
 (defun romacs--top-level-1 ()
-  "keyboard.c top_level_1, which the command loop runs on reaching its outer
-level: evaluate `top-level', reporting an error as cmd_error does.  After a
-throw to `top-level', startup.el's `normal-top-level' says so."
-  (when top-level
-    (condition-case data (eval top-level t)
-      ((debug t) (romacs--cmd-error data)))))
+  "keyboard.c top_level_1 under its catch, which the command loop runs on
+reaching its outer level: evaluate `top-level', reporting an error as
+cmd_error does.  After a throw to `top-level', startup.el's
+`normal-top-level' says so."
+  (catch 'top-level
+    (when top-level
+      (condition-case data (eval top-level t)
+        ((debug t) (romacs--cmd-error data))))))
 
 (defvar romacs--signaling-function nil
   "eval.c Vsignaling_function: the function whose call signalled the error
@@ -638,17 +561,30 @@ that signalled, as print_error_message logs its caller."
              (message "%s" text))))
   nil)
 
+(defun romacs--command-loop-steps ()
+  "keyboard.c command_loop_1 past its start: steps until an executing
+keyboard macro ends.  Value: nil."
+  (while (romacs--command-loop-step))
+  nil)
+
 (defun romacs--command-loop-2 (errors)
   "keyboard.c command_loop_2: run the command loop until it returns.
-With ERRORS, any signal is reported and the loop resumes (a recursive
-edit, whose handler is GNU's C `error', which also lets the debugger in);
-else only `minibuffer-quit' is (a keyboard macro), so any other signal
-leaves through the caller."
-  (while (if errors
-             (condition-case data (romacs--note-signals #'romacs--command-loop-1)
-               ((debug t) (romacs--cmd-error data)))
-           (condition-case data (romacs--command-loop-1)
-             (minibuffer-quit (romacs--cmd-error data)))))
+Each round enters it by its prologue turn, outside the handler; with
+ERRORS, any signal is reported by the next round's prologue and the loop
+goes on (a recursive edit, whose handler is GNU's C `error', which also
+lets the debugger in); else only `minibuffer-quit' is (a keyboard macro),
+so any other signal leaves through the caller.  As GNU's cmd_error is the
+handler itself, a signal out of the report leaves the loop."
+  (let ((entry nil) (again t))
+    (while again
+      (romacs--command-loop-prologue entry)
+      (setq entry (if errors
+                      (condition-case data
+                          (progn (romacs--note-signals #'romacs--command-loop-steps) nil)
+                        ((debug t) (list 'error data)))
+                    (condition-case data (progn (romacs--command-loop-steps) nil)
+                      (minibuffer-quit (list 'error data))))
+            again entry)))
   nil)
 
 ;;;; Recursive edits

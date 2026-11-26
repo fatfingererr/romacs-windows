@@ -297,23 +297,20 @@ mod leaf {
         pub(crate) fn raw_command_keys(&self) -> &[Value] {
             self.vm.streams().raw_keys(crate::command_loop::MAIN)
         }
+        /// keyboard.c `command_loop_1`'s top, after a host's command
+        /// (`command_loop::reset`).
+        pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
+            crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
         /// Write the stream's command keys (`Streams::store`).
         pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
             self.vm.streams_mut().store(crate::command_loop::MAIN, store);
-        }
-        /// A command step begins (`Vm::typing_begin').
-        pub(crate) fn typing_begin(&mut self) {
-            self.vm.typing_begin();
         }
         pub(crate) fn current_message(&mut self) -> super::Out {
             self.vm.current_message().map_err(Fault::Error)
         }
         pub(crate) fn echo_current(&mut self) -> bool {
             self.vm.echo_current()
-        }
-        /// The step that began last ends, LOCAL unless thrown out of (`Vm::typing_end').
-        pub(crate) fn typing_end(&mut self, local: bool) {
-            self.vm.typing_end(local);
         }
         /// The automatic collection's trigger (`Vm::collection_budget').
         pub(crate) fn collection_budget(&self) -> (f64, f64) {
