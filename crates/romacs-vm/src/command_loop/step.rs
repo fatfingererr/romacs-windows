@@ -92,9 +92,10 @@ fn read<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> {
 
 /// BODY with `romacs--reading-command-keys` bound to t: in a leaf when no
 /// watcher sees the variable, else as `let` binds it, by request. The
-/// restore is chosen when it happens, as a watcher added during the read
-/// (by a filter, an input method, a sequence-end hook) must run where it
-/// may collect, and its escape replace the read's.
+/// restore is chosen when it happens, from the binding made (`watched_since`),
+/// as a watcher added during the read (by a filter, an input method, a
+/// sequence-end hook) must run where it may collect, and its escape replace
+/// the read's.
 fn reading<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
     let mark = m.leaf((), |vm, ()| vm.mutator.dynamic.len());
     let bound = if let Some(bound) = m.leaf((), |vm, ()| bind_unwatched(vm)) {
@@ -109,12 +110,12 @@ fn reading<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'
         })
     };
     let outcome = bound.and_then(|()| body(m, gc.by_ref()));
-    if m.leaf((), |vm, ()| watched(vm)) { return super::restore(m, gc, mark, outcome, true); }
+    if m.leaf(mark, |vm, mark| watched_since(vm, mark)) { return super::restore(m, gc, mark, outcome, true); }
     let unbound = m.leaf((mark, outcome.is_ok()), |vm, (mark, normal)| {
         let n = vm.mutator.dynamic.len() - mark;
-        // REENTRY(unbind, clean): unbinds that binding in a leaf only when no watcher sees the variable at the restore (checked then, `restore` by request otherwise): no Lisp; nothing heap is used after
+        // REENTRY(unbind, clean): unbinds that binding in a leaf only when, at the restore, no watcher sees the variable each binding made since the mark restores (its backtrace record, as unbind_one notifies it, not the reading name's alias now; `restore` by request otherwise): no Lisp; nothing heap is used after
         if normal { return vm.unbind(n).map_err(|error| escape(vm, error)); }
-        // REENTRY(unwind, clean): unwinds that binding under an escape in a leaf only when no watcher sees the variable at the restore (`restore` by request otherwise, keeping or replacing the escape): no Lisp; nothing heap is used after
+        // REENTRY(unwind, clean): unwinds that binding under an escape in a leaf only when, at the restore, no watcher sees the variable each binding made since the mark restores (`restore` by request otherwise, keeping or replacing the escape): no Lisp; nothing heap is used after
         vm.unwind(n);
         Ok(())
     });
@@ -125,6 +126,15 @@ fn reading<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'
 fn watched(vm: &mut Vm) -> bool {
     let slot = slot_of(vm, Name::RomacsReadingCommandKeys);
     vm.variable_trapped(vm.indirect_variable(slot))
+}
+
+/// Whether a watcher sees a binding made since MARK: the variable each one
+/// is restored to, as `unbind_one` notifies it, not where the reading name
+/// points now (the read may have deleted the alias it was bound through).
+/// A bind that failed before recording one left nothing to restore.
+fn watched_since(vm: &Vm, mark: usize) -> bool {
+    vm.mutator.backtrace.bindings.iter().rev().take_while(|&&(at, _)| at >= mark)
+        .any(|&(_, symbol)| symbol.index_if(7).is_some_and(|index| vm.variable_trapped(index - 1)))
 }
 
 /// `romacs--reading-command-keys` bound to t in this leaf, when no watcher

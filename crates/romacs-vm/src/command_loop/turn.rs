@@ -26,11 +26,25 @@ const ENTRY: usize = 3;
 /// no-op (`ignore`, owner.el), which need not be called; `Some(true)` for
 /// any other definition, advice included, which is called.
 fn hook(vm: &mut Vm, name: Name) -> Option<bool> {
+    let ignore = symbol(vm, Name::Ignore);
+    definition(vm, name).map(|f| f != ignore)
+}
+
+/// The owner hook NAME's definition, `None` when void.
+fn definition(vm: &mut Vm, name: Name) -> Option<Value> {
     let hook = symbol(vm, name);
     match crate::prim::Leaf::new(vm).symbol_function(hook) {
         Ok(Value::NIL) | Err(_) => None,
-        Ok(f) => Some(f != symbol(vm, Name::Ignore)),
+        Ok(f) => Some(f),
     }
+}
+
+/// The definition of `romacs-turn-end` that closes a turn opening now,
+/// rooted: `None` when void or the shipped no-op, which is not called.
+fn end_callable(vm: &mut Vm) -> Option<RootFrame> {
+    let ignore = symbol(vm, Name::Ignore);
+    let end = definition(vm, Name::RomacsTurnEnd).filter(|&f| f != ignore)?;
+    Some(vm.root_frame(&[end]))
 }
 
 /// The KIND the owner hooks receive for a turn labelled LABEL: the
@@ -42,19 +56,21 @@ fn owner_kind(vm: &mut Vm, label: Value) -> Value {
 /// The turn SPEC (`LABEL`, `OBJECT`, `VALUE`) around BODY, its value in
 /// SPEC's `VALUE`. DISPATCH runs `boundary()` at both ends. STEP, a command
 /// step's typing, ends at the close whether or not the turn dispatches.
-/// Both owner hooks are read as the turn opens, so a definition made
-/// during it (a reload of owner.el) cannot end a turn it did not start.
+/// Both owner hooks are read as the turn opens, and the end's definition
+/// kept for its close: a definition made during the turn (a reload of
+/// owner.el) neither ends a turn it did not start nor leaves one unended.
 /// Returns how the turn ended, after its close ran on every exit.
 pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, dispatch: bool, step: Option<StepId>,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
     if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
-    let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), hook(vm, Name::RomacsTurnEnd)));
+    let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), end_callable(vm)));
     let started = start(m, gc.by_ref(), spec, start_hook);
     let mut outcome = match started {
         Ok(_) => body(m, gc.by_ref()),
         Err(()) => Err(()),
     };
-    if started == Ok(true) && end_hook == Some(true) { outcome = end(m, gc, spec, outcome); }
+    if started == Ok(true) && let Some(callable) = &end_hook { outcome = end(m, gc, spec, callable, outcome); }
+    if let Some(callable) = end_hook { m.leaf(callable, Vm::drop_frame); }
     if let Some(id) = step { m.leaf((id, outcome.is_ok()), |vm, (id, local)| vm.typing_end(id, local)); }
     if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
     outcome
@@ -77,14 +93,15 @@ fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, hook: Option<b
     Ok(true)
 }
 
-/// `(romacs-turn-end KIND OUTCOME)` for a turn that ended with OUTCOME (an
-/// escape pending when `Err`). An escape it makes replaces the pending one,
-/// as an `unwind-protect` cleanup's does.
-fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, outcome: Done<()>) -> Done<()> {
-    let frame = m.leaf((spec, outcome.is_ok()), |vm, (spec, normal)| {
+/// `(romacs-turn-end KIND OUTCOME)`, through the definition CALLABLE the
+/// turn opened with, for a turn that ended with OUTCOME (an escape pending
+/// when `Err`). An escape it makes replaces the pending one, as an
+/// `unwind-protect` cleanup's does.
+fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, callable: &RootFrame, outcome: Done<()>) -> Done<()> {
+    let frame = m.leaf((spec, callable, outcome.is_ok()), |vm, (spec, callable, normal)| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
         let ended = outcome_value(vm, normal.then(|| vm.rooted(spec, VALUE)));
-        let end = symbol(vm, Name::RomacsTurnEnd);
+        let end = vm.rooted(callable, 0);
         vm.root_frame(&[end, kind, ended])
     });
     if outcome.is_ok() { return call_to(m, gc, frame, None); }
