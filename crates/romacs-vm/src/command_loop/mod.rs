@@ -119,6 +119,7 @@ names! {
     RunHooks = "run-hooks",
     ActivateMarkHook = "activate-mark-hook",
     Ignore = "ignore",
+    Autoload = "autoload",
     OwnerTurnStart = "owner--turn-start",
     RomacsTurnEnd = "romacs-turn-end",
     Command = "command",

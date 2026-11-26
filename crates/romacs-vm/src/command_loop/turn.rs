@@ -39,13 +39,29 @@ fn definition(vm: &mut Vm, name: Name) -> Option<Value> {
     }
 }
 
-/// The definition of `romacs-turn-end` that closes a turn opening now,
-/// rooted: `None` when void or the shipped no-op, which is not called.
+/// What closes a turn opening now, rooted: `romacs-turn-end` followed
+/// through its aliases as `indirect-function` does, to the function it
+/// reaches, or to the last name when that is an autoload (called by name,
+/// so the evaluator loads it). `None` when void or `ignore`, not called.
 fn end_callable(vm: &mut Vm) -> Option<RootFrame> {
-    let ignore = symbol(vm, Name::Ignore);
-    let end = definition(vm, Name::RomacsTurnEnd).filter(|&f| f != ignore)?;
-    Some(vm.root_frame(&[end]))
+    let (ignore, autoload) = (symbol(vm, Name::Ignore), symbol(vm, Name::Autoload));
+    let mut name = symbol(vm, Name::RomacsTurnEnd);
+    // A cycle of aliases ends at a name, whose call signals as GNU's does.
+    for _ in 0..ALIAS_LIMIT {
+        if name == ignore { return None; }
+        let f = match crate::prim::Leaf::new(vm).symbol_function(name) {
+            Ok(Value::NIL) | Err(_) => return None,
+            Ok(f) => f,
+        };
+        if f.index_if(7).is_some() { name = f; continue; }
+        let named = vm.cons_pair(f).is_ok_and(|(head, _)| head == autoload);
+        return Some(vm.root_frame(&[if named { name } else { f }]));
+    }
+    Some(vm.root_frame(&[name]))
 }
+
+/// The aliases `end_callable` follows before calling the name it reached.
+const ALIAS_LIMIT: usize = 64;
 
 /// The KIND the owner hooks receive for a turn labelled LABEL: the
 /// prologue's is `command` (ownership's agreed set, Sol R3-S-B).
