@@ -97,17 +97,16 @@ fn read<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> {
 /// may collect, and its escape replace the read's.
 fn reading<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
     let mark = m.leaf((), |vm, ()| vm.mutator.dynamic.len());
-    let bound = match m.leaf((), |vm, ()| bind_unwatched(vm)) {
-        Some(bound) => bound,
-        None => {
-            let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-            let slot = m.leaf((), |vm, ()| slot_of(vm, Name::RomacsReadingCommandKeys));
-            let bound = crate::threaded::bind_from(m, gc.by_ref(), slot, &values, 0);
-            m.leaf((values, bound), |vm, (values, bound)| {
-                vm.drop_frame(values);
-                bound.map_err(|error| escape(vm, error))
-            })
-        }
+    let bound = if let Some(bound) = m.leaf((), |vm, ()| bind_unwatched(vm)) {
+        bound
+    } else {
+        let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
+        let slot = m.leaf((), |vm, ()| slot_of(vm, Name::RomacsReadingCommandKeys));
+        let bound = crate::threaded::bind_from(m, gc.by_ref(), slot, &values, 0);
+        m.leaf((values, bound), |vm, (values, bound)| {
+            vm.drop_frame(values);
+            bound.map_err(|error| escape(vm, error))
+        })
     };
     let outcome = bound.and_then(|()| body(m, gc.by_ref()));
     if m.leaf((), |vm, ()| watched(vm)) { return super::restore(m, gc, mark, outcome, true); }
