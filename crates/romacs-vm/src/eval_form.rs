@@ -145,6 +145,7 @@ impl Vm {
         let (function, names) = compiled?;
         let captures: Vec<_> = names.iter().map(|name| cells[name]).collect();
         self.mutator.propagate_next = true;
+        // REENTRY(execute_args, clean): the captures are the call's arguments, cells made before it; only its result is used after
         let result = threaded::execute_args(self, function, &captures);
         self.mutator.propagate_next = false;
         self.release_request_entry(function);

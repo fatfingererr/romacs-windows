@@ -229,6 +229,7 @@ impl Vm {
     pub fn settle_l1_for_export(&mut self) -> Result<(), String> {
         if !self.heap_parts_empty() {
             self.segment_boundary();
+            // REENTRY(collect_garbage, collector): an exporter's entry: no engine runs, and the exporter keeps no heap Value across it
             self.collect_garbage();
         }
         self.require_no_l1_images()

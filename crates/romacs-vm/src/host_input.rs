@@ -188,6 +188,7 @@ impl Vm {
         let run = "(lambda () (and (fboundp 'romacs--run-window-change-functions)
                      (condition-case err (romacs--run-window-change-functions)
                        (error (message \"Error in window change functions: %S\" err)))))";
+        // REENTRY(call_prepared_source_propagating, clean): no arguments; its value is discarded
         self.call_prepared_source_propagating(run, &[])?;
         self.window_change_seen = self.window_change_signature()?;
         Ok(())
@@ -198,6 +199,7 @@ impl Vm {
     /// buffer has work on `pre-redisplay-functions'. Whether Lisp ran.
     pub(crate) fn run_pre_redisplay(&mut self) -> Result<bool> {
         let Some(windows) = self.pre_redisplay_call()? else { return Ok(false) };
+        // REENTRY(call_prepared_source_propagating, clean): WINDOWS is only the call's argument; its value is discarded, and frame_snapshot holds no Value across it
         self.call_prepared_source_propagating("(lambda (windows) (and (fboundp 'romacs--pre-redisplay) (romacs--pre-redisplay windows)))", &[windows])?;
         Ok(true)
     }

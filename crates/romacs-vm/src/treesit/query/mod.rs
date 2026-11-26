@@ -35,6 +35,7 @@ impl Query {
             return Err((0, "Unknown error"));
         }
         let grammar = CGrammar::new(language.binding());
+        // REENTRY(compile, clean): the tree-sitter compiler uses only query bytes and grammar tables
         compile::compile(source, &grammar)
             .map(Self)
             .map_err(|error| {
