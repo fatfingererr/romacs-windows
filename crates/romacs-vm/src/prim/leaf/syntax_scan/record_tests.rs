@@ -157,8 +157,9 @@ fn a_leaf_read_across_stops_for_lisp_is_recorded() {
 }
 
 /// Callbacks that change what a pending leaf read means: a touch over the
-/// text already read, a `modify-syntax-entry' on the same table, and a
-/// quit. The scans, cold and warm, give what the plain scanner gives; the
+/// text the second leaf's read has read (the first is read before the scan
+/// hands over to the index), a `modify-syntax-entry' on the same table,
+/// and a quit. The scans, cold and warm, give what the plain scanner gives; the
 /// touch and the write refuse joins that a callback changing nothing
 /// makes.
 #[test]
@@ -166,7 +167,7 @@ fn a_callback_that_changes_a_pending_read_is_seen() {
     if !own_process("record_tests::a_callback_that_changes_a_pending_read_is_seen") {
         return;
     }
-    let touch_prefix = "(when (< pos 1500) (put-text-property 10 11 'syntax-table (string-to-syntax \"(\")))";
+    let touch_prefix = "(when (< 1100 pos 2048) (put-text-property 1050 1051 'syntax-table (string-to-syntax \"(\")))";
     let write_table = "(when (< pos 1500) (modify-syntax-entry ?a \"(\"))";
     let quit = "(when (and (< pos 1500) (not (boundp 'quitted))) (setq quitted t) (throw 'out nil))";
     let caught = |callback: &str| sub_leaf(300, callback)
@@ -186,9 +187,9 @@ fn a_callback_that_changes_a_pending_read_is_seen() {
 /// the cut after 3072, given first-half comment-start syntax before the
 /// second-half star at the next leaf's start, by the first callback inside
 /// that leaf (the stop at 2101, which the read has not reached past). The
-/// leaf's read is joined across none of its four stops and not recorded,
-/// where a callback that changes nothing joins it across all four; the
-/// scans give what the plain scanner gives.
+/// leaf's read is joined across none of its four stops and the cold scan
+/// does not record it, where with a callback that changes nothing it is
+/// joined across all four; the scans give what the plain scanner gives.
 #[test]
 fn a_suffix_touch_at_a_pending_reads_cut_refuses_it() {
     if !own_process("record_tests::a_suffix_touch_at_a_pending_reads_cut_refuses_it") {
@@ -203,9 +204,11 @@ fn a_suffix_touch_at_a_pending_reads_cut_refuses_it() {
       (fset 'internal--syntax-propertize
             (lambda (pos) (when (and {touch} (< 2049 pos 3072)) (put-text-property 3072 3073 'syntax-table (string-to-syntax ". 1")))
               (setq syntax-propertize--done (min (point-max) (+ pos 300)))))
-      (let ((values (mapcar (lambda (f) (condition-case err (funcall f) (error err)))
-                            (list (lambda () (scan-sexps 1 1)) (lambda () (scan-sexps 1 1)) (lambda () (scan-lists 3073 1 1)) (lambda () (scan-sexps 1 1))))))
-        (list values (plist-get (romacs-syntax-summaries-stats) :joins) (plist-get (romacs-syntax-summaries-stats) :leaf-scans))))"#);
+      (let* ((cold (condition-case err (scan-sexps 1 1) (error err)))
+             (stats (romacs-syntax-summaries-stats))
+             (warm (mapcar (lambda (f) (condition-case err (funcall f) (error err)))
+                           (list (lambda () (scan-sexps 1 1)) (lambda () (scan-lists 3073 1 1)) (lambda () (scan-sexps 1 1))))))
+        (list (cons cold warm) (plist-get stats :joins) (plist-get stats :leaf-scans))))"#);
     let counts = |shown: &str| -> (String, i64, i64) {
         let mut fields = shown.strip_suffix(')').unwrap().rsplitn(3, ' ');
         let scans = fields.next().unwrap().parse().unwrap_or(-1);

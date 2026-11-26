@@ -882,17 +882,18 @@ impl Leaf<'_> {
         self.finish_syntax_scan(index, result)
     }
 
-    /// What a list scan's run settles once it ends or stops: a check's
-    /// mismatch is the error, and a leaf read it stored for the rerun
-    /// takes its id from the VM's counter.
+    /// What a list scan's run settles once it ends or stops: a leaf read
+    /// it stored for the rerun takes its id from the VM's counter, even
+    /// where the run then fails, so no later stop is given that id; and a
+    /// check's mismatch is the error.
     fn settle_listing(&mut self, listing: &mut Listing) -> std::result::Result<(), Fault> {
-        if let Some(mismatch) = listing.mismatch.take() {
-            return Err(Fault::Error(mismatch));
-        }
         if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
             self.vm.suspension_ids = id;
         }
-        Ok(())
+        match listing.mismatch.take() {
+            Some(mismatch) => Err(Fault::Error(mismatch)),
+            None => Ok(()),
+        }
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
@@ -1147,7 +1148,7 @@ impl Leaf<'_> {
             ("folds", folds), ("skipped", int(stats.skipped)), ("reused", int(stats.skipped)),
             ("evictions", evictions),
             ("leaf-scans", int(stats.leaf_scans)), ("plain-leaves", int(stats.plain_leaves)),
-            ("composed", int(stats.composed)), ("context-switches", int(stats.switches)),
+            ("composed", int(stats.composed)), ("joins", int(stats.joins)), ("context-switches", int(stats.switches)),
             ("context-evictions", int(stats.context_evictions)), ("context-invalidations", int(stats.context_invalidations)),
             ("unsafe-cuts", unsafe_cuts),
             ("log-overflows", int(stats.log_overflows)),

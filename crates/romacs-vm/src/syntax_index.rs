@@ -181,6 +181,9 @@ pub(crate) struct Stats {
     pub leaf_scans: u64,
     pub plain_leaves: u64,
     pub composed: u64,
+    /// Leaf reads a forward list scan's rerun went on with across a stop
+    /// for Lisp.
+    pub joins: u64,
     /// Spans a forward list scan folded instead of reading them, by kind
     /// (positive excursion, exact entry), and the characters they held.
     pub folds: [u64; 2],

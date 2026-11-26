@@ -94,17 +94,18 @@ struct Look {
 }
 
 impl SyntaxIndex {
-    /// `scan_lists` from RESUME, where a stop for Lisp or a quit poll left
-    /// it, else from FROM0 with COUNT and DEPTH, in a text of CHARS
-    /// characters under CONTEXT: forward, folded over the index; backward,
-    /// the scanner's. Its value and stops are the scanner's.
+    /// `scan_lists_carried` with no leaf read carried across a stop.
+    #[cfg(test)]
     pub(crate) fn scan_lists<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
                                       resume: Option<Scan>, args: (i64, i64, i64), sexpflag: bool) -> Run {
         self.scan_lists_carried(scanner, (chars, context), resume, args, sexpflag, &mut Suspension::default())
     }
 
-    /// `scan_lists`, carrying a leaf read across a stop for Lisp as
-    /// SUSPENSION says: the rerun of the stop whose id it resumes goes on
+    /// `scan_lists` from RESUME, where a stop for Lisp or a quit poll left
+    /// it, else from FROM0 with COUNT and DEPTH, in a text of CHARS
+    /// characters under CONTEXT: forward, folded over the index; backward,
+    /// the scanner's. Its value and stops are the scanner's. It carries a
+    /// leaf read across a stop for Lisp as SUSPENSION says: the rerun of the stop whose id it resumes goes on
     /// with that stop's read, where nothing has changed what it read, and a
     /// read the frontier stops inside its leaf takes its fresh id.
     pub(crate) fn scan_lists_carried<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, (chars, context): (usize, Context),
@@ -128,6 +129,7 @@ impl SyntaxIndex {
             && let Some(joining) = self.joining.take().filter(|joining| joining.id == id)
         {
             segment.carried = self.join(scanner, joining, (chars, &context), &mut scan);
+            self.stats.joins += u64::from(segment.carried.is_some());
         }
         let run = self.drive(scanner, (chars, context), scan, sexpflag, &mut segment);
         suspension.stored = segment.stored;
@@ -259,7 +261,7 @@ impl SyntaxIndex {
         if joining.context != *context || joining.slot != slot || !(joining.start < at && at < end) {
             return None;
         }
-        while self.ready(scanner, slot, (joining.start, end)) {}
+        self.ready(scanner, slot, (joining.start, end));
         if self.leaf_at(joining.start) != (joining.start, joining.chars, false) || !self.leaf_ready(slot, joining.start) {
             return None;
         }
