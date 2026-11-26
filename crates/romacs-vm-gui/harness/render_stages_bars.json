@@ -26,7 +26,7 @@
   "glyphs_walked": 157,
   "font_identities": 149,
   "bytes_uploaded": 51300,
-  "own_instructions": 3370000,
+  "own_instructions": 3360000,
   "extra_frames": 0
  },
  "typed": {
@@ -36,7 +36,7 @@
   "glyphs_walked": 256,
   "font_identities": 245,
   "bytes_uploaded": 90500,
-  "own_instructions": 4400000,
+  "own_instructions": 4380000,
   "extra_frames": 0
  },
  "typed-elements": {
@@ -56,7 +56,7 @@
   "glyphs_walked": 142,
   "font_identities": 135,
   "bytes_uploaded": 65700,
-  "own_instructions": 3680000,
+  "own_instructions": 3670000,
   "extra_frames": 0
  },
  "chat-stream-10k": {
@@ -216,7 +216,7 @@
   "glyphs_walked": 201,
   "font_identities": 185,
   "bytes_uploaded": 108000,
-  "own_instructions": 4870000,
+  "own_instructions": 4840000,
   "extra_frames": 0
  },
  "scroll-line": {

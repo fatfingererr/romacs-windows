@@ -38,33 +38,32 @@ const PRELUDE: &str = r#"(progn
 /// A case: its name, the body of a `with-temp-buffer', and what its
 /// measured call must do in Romacs: the least number of spans of each kind
 /// (excursion, exact) it folds, the least number of characters it folds on
-/// summaries made before it, and whether it is warm: it summarizes at most
-/// the leaf it starts in, which a scan's first 1,024 steps read without
-/// the index, so that a scan stopped for Lisp there makes it after.
-type Case = (&'static str, &'static str, ([u64; 2], u64, bool));
+/// summaries made before it. How many leaves it records is not bounded: a
+/// record is made by the read of a leaf the call does anyway.
+type Case = (&'static str, &'static str, ([u64; 2], u64));
 
 const CASES: &[Case] = &[
     // (a): up one level from depth -1, the opener the first character of a leaf.
     ("open at depth -1", r#"(fill-to 4097 "x") (insert "(a)") (fill-to 9000 "x")
-       (twice (lambda () (scan-lists 1 1 -1)))"#, ([0, 1], 3000, true)),
+       (twice (lambda () (scan-lists 1 1 -1)))"#, ([0, 1], 3000)),
     // (a): out of a list from depth 1, the closer the first character of a leaf.
     ("close at depth 1", r#"(insert "(") (fill-to 4097 "x") (insert ")") (fill-to 9000 "x")
-       (twice (lambda () (scan-lists 2 1 1)))"#, ([1, 0], 3000, true)),
+       (twice (lambda () (scan-lists 2 1 1)))"#, ([1, 0], 3000)),
     // ((: depth -2 rises to 0 at the second opener, a cut between the two.
     ("two openers from depth -2", r#"(fill-to 4096 "x") (insert "((") (fill-to 9000 "x")
-       (twice (lambda () (scan-lists 1 1 -2)))"#, ([0, 1], 3000, true)),
+       (twice (lambda () (scan-lists 1 1 -2)))"#, ([0, 1], 3000)),
     // ($x): math is nothing to a list scan and a level to a sexp scan; a cut between ( and $.
     ("math after a cut", r#"(set-syntax-table (table)) (modify-syntax-entry ?$ "$")
        (fill-to 4096 " ") (insert "($") (fill-to 9000 "x") (insert ")") (fill-to 12000 " ")
        (list (twice (lambda () (scan-lists 1 1 0))) (twice (lambda () (scan-sexps 1 1)))
-             (twice (lambda () (scan-sexps 4096 1))))"#, ([1, 0], 4000, true)),
+             (twice (lambda () (scan-sexps 4096 1))))"#, ([1, 0], 4000)),
     // A stop at every position, GNU's 2 to 14.
     ("a stop per position", r#"(insert "(abcdefghij) following")
        (set (make-local-variable 'parse-sexp-lookup-properties) t)
        (let ((log nil))
          (fset 'internal--syntax-propertize (lambda (pos) (setq log (cons pos log)) (setq syntax-propertize--done pos)))
          (setq syntax-propertize--done 1)
-         (list (scan-sexps 1 1) (nreverse log)))"#, ([0, 0], 0, false)),
+         (list (scan-sexps 1 1) (nreverse log)))"#, ([0, 0], 0)),
     // Warm summaries, then the frontier lowered with no edit: the stops are
     // GNU's, and the text below each new frontier folds.
     ("stops below a lowered frontier", r#"(insert "(") (dotimes (i 400) (insert (format "(g%d \"s(\" 'x [y]) " i))) (insert ") following")
@@ -75,7 +74,7 @@ const CASES: &[Case] = &[
                (lambda (pos) (setq log (cons pos log)) (setq syntax-propertize--done (min (point-max) (+ pos 2500)))))
          (setq syntax-propertize--done 1)
          (list warm (measured (lambda () (scan-sexps 1 1))) (nreverse log)
-               (progn (setq log nil syntax-propertize--done 300) (list (scan-lists 1 1 0) (nreverse log)))))"#, ([1, 0], 2000, true)),
+               (progn (setq log nil syntax-propertize--done 300) (list (scan-lists 1 1 0) (nreverse log)))))"#, ([1, 0], 2000)),
     // The closer the first character of a leaf, frontiers 2,000 apart.
     ("a closer at a cut under stops", r#"(insert "(") (fill-to 6145 "x") (insert ")") (fill-to 9000 " ")
        (set (make-local-variable 'parse-sexp-lookup-properties) t)
@@ -84,7 +83,7 @@ const CASES: &[Case] = &[
          (fset 'internal--syntax-propertize
                (lambda (pos) (setq log (cons pos log)) (setq syntax-propertize--done (min (point-max) (+ pos 2000)))))
          (setq syntax-propertize--done 1)
-         (list warm (measured (lambda () (scan-sexps 1 1))) (nreverse log)))"#, ([1, 0], 2000, true)),
+         (list warm (measured (lambda () (scan-sexps 1 1))) (nreverse log)))"#, ([1, 0], 2000)),
     // The second callback makes an opener the scan already entered
     // punctuation: that scan keeps what it read, the next reads it anew.
     ("a callback rewrites an opener read", r#"(insert "(") (dotimes (i 400) (insert (format "(g%d \"s(\" 'x [y]) " i))) (insert ") following")
@@ -97,7 +96,7 @@ const CASES: &[Case] = &[
                  (setq syntax-propertize--done (min (point-max) (+ pos 2500)))))
          (setq syntax-propertize--done 1)
          (list warm (measured (lambda () (scan-sexps 1 1))) (nreverse log)
-               (progn (setq syntax-propertize--done most-positive-fixnum) (list (scan-sexps 1 1) (scan-sexps 1 1)))))"#, ([1, 0], 2000, true)),
+               (progn (setq syntax-propertize--done most-positive-fixnum) (list (scan-sexps 1 1) (scan-sexps 1 1)))))"#, ([1, 0], 2000)),
     // A table held in a property, written after the summaries were made,
     // the opener inside a leaf.
     ("a table in a property", r#"(fill-to 4500 " ") (insert "()") (fill-to 9000 " ")
@@ -106,7 +105,7 @@ const CASES: &[Case] = &[
        (let ((copy (copy-syntax-table)))
          (put-text-property 4500 4502 'syntax-table copy)
          (list (twice (lambda () (scan-sexps 1 (point-max))))
-               (progn (modify-syntax-entry ?\( "." copy) (twice (lambda () (scan-sexps 1 (point-max)))))))"#, ([0, 1], 3000, true)),
+               (progn (modify-syntax-entry ?\( "." copy) (twice (lambda () (scan-sexps 1 (point-max)))))))"#, ([0, 1], 3000)),
     // So too through the parent of the table the property holds.
     ("a table in a property, its parent written", r#"(fill-to 4500 " ") (insert "()") (fill-to 9000 " ")
        (set (make-local-variable 'parse-sexp-lookup-properties) t)
@@ -114,7 +113,7 @@ const CASES: &[Case] = &[
        (let* ((parent (copy-syntax-table)) (child (table parent)))
          (put-text-property 4500 4502 'syntax-table child)
          (list (twice (lambda () (scan-sexps 1 (point-max))))
-               (progn (modify-syntax-entry ?\( "." parent) (twice (lambda () (scan-sexps 1 (point-max)))))))"#, ([0, 1], 3000, true)),
+               (progn (modify-syntax-entry ?\( "." parent) (twice (lambda () (scan-sexps 1 (point-max)))))))"#, ([0, 1], 3000)),
     // Counts over forty lists of about 3,000 characters, then edits.
     ("counts over long lists", r#"(dotimes (i 40) (insert (format "(defun f%d (a)\n  \"Doc (%d).\"\n" i i))
          (dotimes (j 110) (insert (format "  (list a 'b%d \"c)\" [d])\n" j))) (insert "  a)\n"))
@@ -124,7 +123,7 @@ const CASES: &[Case] = &[
          (list (funcall scans) (measured scans)
                (progn (goto-char 50000) (insert "x") (funcall scans))
                (progn (goto-char 70000) (insert "(") (funcall scans))
-               (progn (goto-char 70000) (delete-char 1) (goto-char 9000) (insert ")") (funcall scans))))"#, ([1, 1], 50000, true)),
+               (progn (goto-char 70000) (delete-char 1) (goto-char 9000) (insert ")") (funcall scans))))"#, ([1, 1], 50000)),
     // A COUNT 1 match many leaves on, as electric-pair and cc-mode ask:
     // from the outer opener, from an inner one, as sexp and as list.
     ("a far match", r#"(insert "(") (dotimes (i 3000) (insert (format "(f%d a \"b)\" 'c) ; d (\n" i))) (insert ")\n")
@@ -133,13 +132,13 @@ const CASES: &[Case] = &[
          (list (funcall scans) (measured scans)
                (progn (goto-char 40000) (insert "x") (funcall scans))
                (progn (goto-char 40000) (insert "(") (funcall scans))
-               (progn (goto-char 40000) (delete-char 1) (funcall scans))))"#, ([1, 0], 50000, true)),
+               (progn (goto-char 40000) (delete-char 1) (funcall scans))))"#, ([1, 0], 50000)),
     // Two tables by turns over one text.
     ("two tables by turns", r#"(insert "{\n") (dotimes (i 2000) (insert (format "  if (a_%d) { b('x', \"y\"); } /* c */\n" i))) (insert "}\n")
        (let ((a (table)) (b (table)))
          (modify-syntax-entry ?' "\"" a) (modify-syntax-entry ?_ "w" b) (modify-syntax-entry ?/ ". 14" a) (modify-syntax-entry ?* ". 23" a)
          (set-syntax-table a)
-         (let ((r nil)) (dotimes (_ 3) (setq r (cons (list (scan-lists 1 1 0) (under b (lambda () (measured (lambda () (scan-lists 1 1 0)))))) r))) r))"#, ([1, 0], 50000, true)),
+         (let ((r nil)) (dotimes (_ 3) (setq r (cons (list (scan-lists 1 1 0) (under b (lambda () (measured (lambda () (scan-lists 1 1 0)))))) r))) r))"#, ([1, 0], 50000)),
 ];
 
 fn gnu(source: &str) -> String {
@@ -164,7 +163,7 @@ fn forward_list_scans_match_pinned_gnu_and_fold() {
         return;
     }
     let mut failures = Vec::new();
-    for (name, body, (least, reused, warm)) in CASES {
+    for (name, body, (least, reused)) in CASES {
         let source = PRELUDE.replace("EXPR", body);
         let expected = gnu(&source);
         let (actual, folded) = romacs(&source);
@@ -172,9 +171,8 @@ fn forward_list_scans_match_pinned_gnu_and_fold() {
             failures.push(format!("{name}: values differ\n  GNU    {expected}\n  Romacs {actual:?}"));
         }
         let counts: Vec<u64> = folded.trim_matches(['(', ')']).split(' ').filter_map(|n| n.parse().ok()).collect();
-        if counts.len() != 4 || counts[0] < least[0] || counts[1] < least[1] || counts[2] < *reused || (*warm && counts[3] > 1) {
-            failures.push(format!("{name}: the measured call did (excursion exact reused leaf-scans) {folded}, wanted at least {least:?}, {reused} reused{}",
-                                  if *warm { ", at most one leaf scan" } else { "" }));
+        if counts.len() != 4 || counts[0] < least[0] || counts[1] < least[1] || counts[2] < *reused {
+            failures.push(format!("{name}: the measured call did (excursion exact reused leaf-scans) {folded}, wanted at least {least:?}, {reused} reused"));
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
