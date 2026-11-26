@@ -264,12 +264,15 @@ pub(crate) struct SyntaxIndex {
     current: Option<u8>,
     /// Whether a served parse has cut the whole tree since it was made.
     cut_whole: bool,
+    /// A forward list scan's leaf read a stop for Lisp cut, kept for the
+    /// scan's rerun (`forward`).
+    joining: Option<forward::Joining>,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, stats: Stats::default() }
+               cut_whole: false, joining: None, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -277,7 +280,7 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
@@ -334,6 +337,7 @@ impl SyntaxIndex {
     /// Context slot SLOT keeps nothing: its entries go, and every leaf end
     /// is unchecked for it.
     fn reset_context(&mut self, slot: u8) {
+        self.joining = None;
         fn reset(node: &mut Node, slot: u8) {
             node.drop_entries(slot);
             if node.is_leaf() {
@@ -369,6 +373,7 @@ impl SyntaxIndex {
     /// The text's characters START..END (offsets) became INSERTED
     /// characters.
     pub(crate) fn edit(&mut self, start: usize, end: usize, inserted: usize) {
+        self.joining = None;
         let Some(root) = &mut self.root else { return };
         if end > root.chars || start > end {
             // A text the index does not describe: the next parse cuts it anew.
@@ -394,6 +399,9 @@ impl SyntaxIndex {
     /// The `syntax-table' property of the characters START..END changed:
     /// the leaves holding them lose their summaries.
     pub(crate) fn touch(&mut self, start: usize, end: usize) {
+        if self.joining.as_ref().is_some_and(|joining| joining.touched_by((start, end))) {
+            self.joining = None;
+        }
         let Some(root) = &mut self.root else { return };
         if start < end && end <= root.chars {
             touch_node(root, 0, start, end);
@@ -410,7 +418,14 @@ impl SyntaxIndex {
     }
 
     /// Every summary goes and every leaf end is checked again.
+    /// Drop the leaf read kept for a list scan's rerun, if any: whether
+    /// there was one.
+    pub(crate) fn forget_kept_read(&mut self) -> bool {
+        self.joining.take().is_some()
+    }
+
     pub(crate) fn forget(&mut self) {
+        self.joining = None;
         if let Some(root) = &mut self.root {
             forget(root);
         }
@@ -768,6 +783,7 @@ fn forget(node: &mut Node) {
 }
 
 mod forward;
+pub(crate) use forward::Suspension;
 mod partition;
 
 #[cfg(test)]

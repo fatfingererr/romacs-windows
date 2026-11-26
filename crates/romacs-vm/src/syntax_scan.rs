@@ -68,7 +68,7 @@ pub(crate) fn comment_plain(s: i32) -> bool {
 }
 
 /// A character position (1-based, like GNU's charpos) and its byte offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Pos {
     pub char: i64,
     pub byte: usize,
@@ -161,7 +161,7 @@ impl ForwAt {
 }
 
 /// `forw_comment`'s whole state between two steps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Forw { pub at: ForwAt, pub from: Pos, pub nesting: i64, pub syntax: i32, pub code: i32, pub prev_syntax: i32 }
 
 /// `forw_comment` stopped for Lisp, at FORW.
@@ -342,7 +342,7 @@ impl ScanAt {
 /// depths only `scan_lists`'s. A scan stopped for Lisp goes on from them:
 /// GNU's scan calls Lisp and goes on, so what it read before is not read
 /// again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Scan {
     pub at: ScanAt,
     pub from: Pos,

@@ -4,7 +4,7 @@
 //! immutably, so nothing allocates or collects while the engine runs.
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
-use crate::syntax_index::{Context, Decline, SyntaxIndex};
+use crate::syntax_index::{Context, Decline, Suspension, SyntaxIndex};
 use crate::syntax_scan::{self as scan, Halt, ParseState, Pos, Scanner};
 use std::collections::BTreeMap;
 
@@ -345,6 +345,9 @@ struct Served {
 /// rerun goes on counting them (`MEMORY_HANDOVER`). Under
 /// `romacs-syntax-summaries-check', MISMATCH says how a run's two scans
 /// ended apart.
+/// SUSPENSION carries a leaf read across a stop for Lisp: the id of the
+/// stop the run resumes from, and the id a new one may take
+/// (`MEMORY_SUSPENSION`).
 #[derive(Default)]
 struct Listing {
     served: Option<Served>,
@@ -352,11 +355,20 @@ struct Listing {
     left: u32,
     fired: bool,
     mismatch: Option<String>,
+    suspension: Suspension,
 }
 impl Listing {
     /// What a stopped scan's memory keeps of it (`MEMORY_HANDOVER`).
     fn memory(&self) -> i64 {
         if self.handover { i64::from(self.left) } else { -1 }
+    }
+    /// The id a stopped scan's memory keeps of the leaf read it carries
+    /// (`MEMORY_SUSPENSION`): -1 for none.
+    fn suspension_memory(&self) -> i64 {
+        match self.suspension.fresh.filter(|_| self.suspension.stored) {
+            Some(id) => i64::try_from(id).unwrap_or(-1),
+            None => -1,
+        }
     }
 }
 
@@ -384,9 +396,9 @@ impl ListCall {
     /// counts it): every list scan asks, short ones too, so the probe is
     /// `Vm::entry_stop_due`'s few loads before the full one.
     fn run(&self, view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, listing: &mut Listing) -> ListRun {
-        let Listing { served, handover, left, fired, mismatch } = listing;
+        let Listing { served, handover, left, fired, mismatch, suspension } = listing;
         match served {
-            Some(served) => indexed_lists(view, scanner, served, self, mismatch),
+            Some(served) => indexed_lists(view, scanner, served, self, (mismatch, suspension)),
             None if self.resume.is_none() && view.stop && view.vm.entry_stop_due() => Err(Halt::Poll.into()),
             None => {
                 if *handover {
@@ -413,9 +425,10 @@ impl ListCall {
 /// Under `romacs-syntax-summaries-check' the scanner runs it too, and
 /// where the two end apart MISMATCH says how.
 fn indexed_lists(view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, served: &Served, call: &ListCall,
-                 mismatch: &mut Option<String>) -> ListRun {
+                 (mismatch, suspension): (&mut Option<String>, &mut Suspension)) -> ListRun {
     let Body::Multibyte(text, _) = &view.body else { unreachable!("served only in a multibyte buffer") };
-    let run = text.syntax.borrow_mut().scan_lists(scanner, text.len_chars(), served.context.clone(), call.resume, call.args, call.sexpflag);
+    let run = text.syntax.borrow_mut().scan_lists_carried(scanner, (text.len_chars(), served.context.clone()), call.resume, call.args,
+                                                          call.sexpflag, suspension);
     if served.check {
         let plain = call.plain(scanner);
         let (index, scanner) = (run.as_ref().map_err(|stopped| &stopped.halt), plain.as_ref().map_err(|stopped| &stopped.halt));
@@ -436,8 +449,11 @@ fn syntax_count(n: u64) -> Value {
 /// hands over to the summaries (-1 once it has, `Listing`), its initial
 /// parse state (`state_memory`), then where it stopped (`suspended_memory`
 /// for a parse, `scan_memory` for another scan); nothing when it stopped
-/// before reading.
-const MEMORY_STATE: usize = 7;
+/// before reading. After the handover slot, the id of the leaf read the
+/// stop carries for the rerun (`MEMORY_SUSPENSION`).
+const MEMORY_STATE: usize = 8;
+/// Where a scan's memory keeps the id of the leaf read it carries.
+const MEMORY_SUSPENSION: usize = 7;
 /// Where a scan's memory keeps its steps left before handing over.
 const MEMORY_HANDOVER: usize = 6;
 
@@ -763,6 +779,11 @@ impl Leaf<'_> {
             return Ok(Outcome::Done(value));
         }
         let mut listing = self.listing(op, args, (index, table), options, memory.as_ref().map(|memory| int(memory[MEMORY_HANDOVER])))?;
+        listing.suspension = Suspension {
+            resumed: memory.as_ref().and_then(|memory| u64::try_from(int(memory[MEMORY_SUSPENSION])).ok()),
+            fresh: self.vm.suspension_ids.checked_add(1).filter(|&id| i64::try_from(id).is_ok_and(|id| Value::integer(id).is_ok())),
+            stored: false,
+        };
         let (begv, zv, point) = self.syntax_bounds(index)?;
         let epoch = self.vm.defun_start_epoch;
         let (cached, modiff) = {
@@ -832,8 +853,11 @@ impl Leaf<'_> {
             self.vm.native_poll()?;
             self.take_over(&mut listing, op, args, (index, table), options)?;
         };
-        if let Some(mismatch) = listing.mismatch {
+        if let Some(mismatch) = listing.mismatch.take() {
             return Err(Fault::Error(mismatch));
+        }
+        if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
+            self.vm.suspension_ids = id;
         }
         let written = defun_start.filter(|&cache| Some(cache) != cached);
         let memory = |leaf: &mut Self, kept: Option<Kept>| {
@@ -843,7 +867,7 @@ impl Leaf<'_> {
                 None => (Value::NIL, Value::NIL, ParseState::default()),
             };
             let mut values: Vec<Value> = vec![fixnum(begv.char), fixnum(zv.char), fixnum(point.char), from, to, fixnum(flags),
-                                              fixnum(listing.memory())];
+                                              fixnum(listing.memory()), fixnum(listing.suspension_memory())];
             values.extend(state_memory(&state));
             match kept {
                 Some(Kept::Parse(suspended)) => values.extend(suspended_memory(&suspended)),
@@ -1155,6 +1179,21 @@ impl Leaf<'_> {
     fn syntax_character(&self, v: Value) -> std::result::Result<u32, Fault> {
         v.integer_value().filter(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(c))
             .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v))
+    }
+}
+
+impl Vm {
+    /// Drop every buffer's leaf read kept for a list scan's rerun
+    /// (`syntax_index::forward`): one belongs to a live stop for Lisp, and
+    /// an image holds none. How many there were.
+    pub(crate) fn forget_kept_reads(&self) -> usize {
+        self.objects.iter().filter(|object| match object {
+            data::Object::Buffer(buffer) => {
+                let text: &crate::text::Text = buffer;
+                text.syntax.borrow_mut().forget_kept_read()
+            }
+            _ => false,
+        }).count()
     }
 }
 

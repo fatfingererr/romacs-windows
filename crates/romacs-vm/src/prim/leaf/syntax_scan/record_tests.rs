@@ -112,8 +112,9 @@ fn sub_leaf(step: usize, callback: &str) -> String {
       (set (make-local-variable 'syntax-propertize--done) 1)
       (set (make-local-variable 'syntax-propertize-function) nil)
       (fset 'internal--syntax-propertize
-            (lambda (pos) {callback} (setq syntax-propertize--done (min (point-max) (+ pos {step})))))
-      (let* ((cold (scan-sexps 1 1)) (stats (romacs-syntax-summaries-stats)) (warm (scan-sexps 1 1)))
+            (lambda (pos) {callback} (setq syntax-propertize--done (min (1+ (buffer-size)) (+ pos {step})))))
+      (let* ((cold (condition-case err (scan-sexps 1 1) (error err))) (stats (romacs-syntax-summaries-stats))
+             (warm (condition-case err (scan-sexps 1 1) (error err))))
         (widen)
         (list cold warm (plist-get stats :leaf-scans) (plist-get (romacs-syntax-summaries-stats) :skipped))))"#)
 }
@@ -121,8 +122,10 @@ fn sub_leaf(step: usize, callback: &str) -> String {
 /// The values, leaves recorded by the cold scan and characters the warm
 /// one folded, of SHOWN.
 fn sub_leaf_counts(shown: &str) -> (String, i64, i64) {
-    let fields: Vec<&str> = shown.trim_matches(['(', ')']).split(' ').collect();
-    (format!("{} {}", fields[0], fields[1]), fields[2].parse().unwrap(), fields[3].parse().unwrap())
+    let mut fields = shown.strip_suffix(')').unwrap_or(shown).rsplitn(3, ' ');
+    let folded = fields.next().unwrap().parse().unwrap_or(-1);
+    let recorded = fields.next().unwrap().parse().unwrap_or(-1);
+    (fields.next().unwrap_or("").to_owned(), recorded, folded)
 }
 
 /// A propertizer moving the frontier 300 characters at a time stops every
@@ -135,7 +138,7 @@ fn a_leaf_read_across_stops_for_lisp_is_recorded() {
     if !own_process("record_tests::a_leaf_read_across_stops_for_lisp_is_recorded") {
         return;
     }
-    for callback in ["", "(narrow-to-region 1 (- (point-max) 50))"] {
+    for callback in ["", "(unless (get 'sub-leaf 'narrowed) (put 'sub-leaf 'narrowed t) (narrow-to-region 1 (- (point-max) 50)))"] {
         let (plain, served) = parity(&sub_leaf(300, callback));
         let (plain_values, ..) = sub_leaf_counts(&plain);
         let (values, recorded, folded) = sub_leaf_counts(&served);
@@ -157,11 +160,11 @@ fn a_callback_that_changes_a_pending_read_is_seen() {
     }
     let touch_prefix = "(when (< pos 1500) (put-text-property 10 11 'syntax-table (string-to-syntax \"(\")))";
     let write_table = "(when (< pos 1500) (modify-syntax-entry ?a \"(\"))";
-    let quit = "(when (and (< pos 1500) (not (boundp 'quitted))) (setq quitted t) (signal 'quit nil))";
+    let quit = "(when (and (< pos 1500) (not (boundp 'quitted))) (setq quitted t) (throw 'out nil))";
     for callback in [touch_prefix, write_table, quit] {
-        let scenario = sub_leaf(300, callback).replace("(scan-sexps 1 1)", "(condition-case err (scan-sexps 1 1) (error err) (quit 'quit))");
+        let scenario = sub_leaf(300, callback).replace("(condition-case err (scan-sexps 1 1) (error err))", "(catch 'out (condition-case err (scan-sexps 1 1) (error err)))");
         let (plain, served) = parity(&scenario);
-        assert_eq!(served, plain, "callback {callback}");
+        assert_eq!(sub_leaf_counts(&served).0, sub_leaf_counts(&plain).0, "callback {callback}");
     }
     let suffix = r#"(with-temp-buffer
       (let ((st (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st))) (modify-syntax-entry ?* ". 23" st) (modify-syntax-entry ?/ "." st) (set-syntax-table st))
@@ -252,4 +255,60 @@ fn a_touch_is_inside_a_pending_read_only_below_where_it_read_to() {
     // one at 2200, not across the one at 2400. The leaves around it fare
     // alike in both.
     assert_eq!(recorded[0], recorded[1] + 1, "leaves recorded with the stop at 2200 and at 2400: {recorded:?}");
+}
+
+/// A read kept for a rerun that never comes (the callback quit) is dropped
+/// when the VM is brought to rest for an image (`Vm::forget_kept_reads`):
+/// no image holds one.
+#[test]
+fn a_kept_read_is_dropped_at_rest() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "kept"))
+      (insert "(") (dotimes (_ 3000) (insert "(a b) ")) (insert ")")
+      (set (make-local-variable 'parse-sexp-lookup-properties) t)
+      (set (make-local-variable 'syntax-propertize--done) 3500)
+      (fset 'internal--syntax-propertize (lambda (_) (throw 'out nil)))
+      (catch 'out (scan-sexps 1 1)))"#).unwrap();
+    assert_eq!(vm.forget_kept_reads(), 1, "the quit left a kept read");
+    assert_eq!(vm.forget_kept_reads(), 0, "dropped");
+}
+
+/// What `syntax_lists.rs`'s fixed cases once bounded by "at most one leaf
+/// summarized": a warm call reads no more than the plain scanner does. A
+/// cold scan under sub-leaf frontier steps, with a callback that leaves
+/// the text alone, touches the text already read, or writes the table;
+/// then the same scan warm. The warm scan's syntax reads, indexed, are at
+/// most the inhibited scan's, but for a few cut checks, whatever leaves it
+/// records on the way.
+#[test]
+fn a_warm_call_reads_no_more_than_the_plain_scanner() {
+    if !own_process("record_tests::a_warm_call_reads_no_more_than_the_plain_scanner") {
+        return;
+    }
+    let touch = "(when (< pos 1500) (put-text-property 10 11 'syntax-table (string-to-syntax \"(\")))";
+    let write = "(when (< pos 1500) (modify-syntax-entry ?b \"_\"))";
+    for callback in ["", touch, write] {
+        let warm_reads = |inhibited: &str| {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude().unwrap();
+            vm.eval_source_raw(&format!(r#"(progn (set-buffer (get-buffer-create "warm reads"))
+              (set-default 'romacs-inhibit-syntax-summaries {inhibited})
+              (set-syntax-table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st))
+              (insert "(") (dotimes (_ 3000) (insert "(a b) ")) (insert ")")
+              (set (make-local-variable 'parse-sexp-lookup-properties) t)
+              (set (make-local-variable 'syntax-propertize--done) 1)
+              (fset 'internal--syntax-propertize
+                    (lambda (pos) {callback} (setq syntax-propertize--done (min (1+ (buffer-size)) (+ pos 300)))))
+              (condition-case err (scan-sexps 1 1) (error err)))"#)).unwrap();
+            let before = super::READS.with(std::cell::Cell::get);
+            let value = vm.eval_source_raw("(condition-case err (scan-sexps 1 1) (error err))").unwrap();
+            let reads = super::READS.with(std::cell::Cell::get) - before;
+            (vm.display(value).unwrap(), reads)
+        };
+        let (plain, plain_reads) = warm_reads("t");
+        let (served, served_reads) = warm_reads("nil");
+        assert_eq!(served, plain, "callback {callback:?}");
+        assert!(served_reads <= plain_reads + 80, "callback {callback:?}: the warm call made {served_reads} syntax reads indexed, {plain_reads} plain");
+    }
 }
