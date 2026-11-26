@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
@@ -98,16 +99,17 @@ class Compare(unittest.TestCase):
         self.assertEqual(status, pr.EXIT_LOWER, out)
         self.assertIn('LOST 1', out)
 
-    def test_a_gain_is_fail_with_instruction(self):
+    def test_a_gain_passes_and_is_reported(self):
         status, out = run_report(ratchet(), 'gnu-files:x',
                                  gnu_measurement({'src/fns-tests.el': ['f1', 'f2', 'f3']}))
-        self.assertEqual(status, pr.EXIT_HIGHER, out)
-        self.assertIn('FAIL-WITH-INSTRUCTION', out)
-        self.assertIn('python3 tools/lib/parity_ratchet.py record', out)
+        self.assertEqual(status, pr.EXIT_PASS, out)
+        self.assertIn('gained: f3', out)
+        self.assertIn('recorded floors are unchanged', out)
 
     def test_a_file_with_no_floor_that_gains_is_higher(self):
         status, out = run_report(ratchet(), 'gnu-files:x', gnu_measurement({'lisp/other-tests.el': ['o1']}))
-        self.assertEqual(status, pr.EXIT_HIGHER, out)
+        self.assertEqual(status, pr.EXIT_PASS, out)
+        self.assertIn('gained: o1', out)
 
     def test_a_moved_denominator_is_not_measured(self):
         status, out = run_report(ratchet(), 'gnu-files:x', gnu_measurement({'src/fns-tests.el': ['f1', 'f2']}, tests=9))
@@ -122,11 +124,11 @@ class Compare(unittest.TestCase):
         self.assertEqual(status, pr.EXIT_LOWER, out)
         self.assertIn('- lisp/b.el', out)
 
-    def test_census_equal_passes_and_gain_instructs(self):
+    def test_census_equal_and_gain_both_pass(self):
         self.assertEqual(run_report(ratchet(), 'census-cold', census_measurement('cold', ['lisp/a.el']))[0],
                          pr.EXIT_PASS)
         self.assertEqual(run_report(ratchet(), 'census-cold',
-                                    census_measurement('cold', ['lisp/a.el', 'lisp/c.el']))[0], pr.EXIT_HIGHER)
+                                    census_measurement('cold', ['lisp/a.el', 'lisp/c.el']))[0], pr.EXIT_PASS)
 
     def test_nothing_reported_is_never_pass(self):
         m = gnu_measurement({'src/fns-tests.el': ['f1', 'f2']})
@@ -162,6 +164,41 @@ class Compare(unittest.TestCase):
 
 class Record(unittest.TestCase):
     """record's lowering decision (apply_lowerings) and its argument guards."""
+
+    def test_topic_cannot_record_the_tracked_floor_even_with_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            floor = root / pr.RATCHET_NAME
+            result = io.StringIO()
+            with (patch.dict(os.environ, FORGE_TRUNK_JOB='0'),
+                  patch.object(pr, 'git', return_value='topic\n'),
+                  patch.object(pr, 'contamination', return_value=[]),
+                  patch.object(pr, 'binaries', side_effect=AssertionError('trunk guard did not run')),
+                  contextlib.redirect_stderr(result)):
+                status = pr.main(['record', '--root', str(root), '--out', str(floor)])
+            self.assertEqual(status, pr.EXIT_INVALID)
+            self.assertIn('requires beta or FORGE_TRUNK_JOB=1', result.getvalue())
+
+    def test_same_floors_do_not_replace_the_published_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            floor = pathlib.Path(tmp) / 'floor.json'
+            old = dict(ratchet(), provenance={'commit': 'old'})
+            old['gnu_suite']['real_ert'] = {'passing': {'test.el': ['first']}, 'adapter_sha256': 'old-binary',
+                                           'ert_adapter': {'name': 'romacs-batch', 'sha256': 'old-script'}}
+            measured = copy.deepcopy(old)
+            measured['provenance']['commit'] = 'new'
+            measured['gnu_suite']['real_ert']['adapter_sha256'] = 'new-binary'
+            measured['gnu_suite']['real_ert']['ert_adapter']['sha256'] = 'new-script'
+            original = json.dumps(old) + '\n'
+            floor.write_text(original)
+            self.assertFalse(pr.publish_record(floor, old, measured, proposal=False))
+            self.assertEqual(floor.read_text(), original)
+            proposal = floor.with_name('proposal.json')
+            self.assertTrue(pr.publish_record(proposal, old, measured, proposal=True))
+            self.assertEqual(json.loads(proposal.read_text()), measured)
+            measured['gnu_suite']['real_ert']['passing']['test.el'].append('second')
+            self.assertTrue(pr.publish_record(floor, old, measured, proposal=False))
+            self.assertEqual(json.loads(floor.read_text()), measured)
 
     def test_losing_a_whole_file_floor_needs_lower(self):
         old = ratchet()
