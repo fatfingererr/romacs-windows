@@ -4205,13 +4205,17 @@ fn symbol_entry(target: Value) -> bool {
 /// as no function cell is written: every write advances `world_version`
 /// (`Vm::define_function`), and the site's entry then misses. Only where the
 /// site already enters CLOSURE's function, and SYMBOL's own cell holds
-/// CLOSURE: an alias, a macro and an autoload are resolved on every call. The
-/// call still names SYMBOL in the backtrace, read from its register
-/// (`trace_call`).
+/// CLOSURE: an alias, a macro and an autoload are resolved on every call. A
+/// symbol of a private obarray is not remembered: the entry is traced, and
+/// would keep a symbol alive that the collector may reclaim. The call still
+/// names SYMBOL in the backtrace, read from its register (`trace_call`).
 #[inline(never)]
 fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
     let slot = symbol.payload() as usize - 1;
-    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure) || e.vm.macros.contains(&slot) {
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
+        || e.vm.macros.contains(&slot)
+        || e.vm.obarray_symbol_names.contains_key(&slot)
+    {
         return;
     }
     let Some(function) = e.vm.closures.get(closure.payload() as usize).map(|closure| closure.function) else { return };

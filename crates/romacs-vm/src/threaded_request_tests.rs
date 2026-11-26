@@ -72,7 +72,7 @@ fn a_funcall_of_a_symbol_follows_its_function_cell() {
         "(defun rq-a () 'a) (defun rq-b () 'b) (defun rq-call (f) (funcall f))
          (defun rq-run ()
            (let ((out nil))
-             (fset 'rq-x #'rq-a) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out)
+             (fset 'rq-x #'rq-a) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out)
              (fset 'rq-x #'rq-b) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out)
              (fset 'rq-x 'rq-a) (push (rq-call 'rq-x) out)
              (fset 'rq-x (let ((k 'captured)) (lambda () k))) (push (rq-call 'rq-x) out)
@@ -88,7 +88,7 @@ fn a_funcall_of_a_symbol_follows_its_function_cell() {
     let value = vm.execute_raw(function).unwrap();
     assert_eq!(
         vm.display(value).unwrap(),
-        "(a a b b a captured (rest) 1 b void-function invalid-function a)"
+        "(a a a b b a captured (rest) 1 b void-function invalid-function a)"
     );
 }
 
@@ -101,9 +101,11 @@ fn a_call_through_a_symbol_is_named_in_the_backtrace() {
          (defun rq-call (f) (funcall f))",
     );
     let f = vm.intern("rq-bt");
-    let from_rust = vm.reader_call(f, &[]).unwrap();
-    let names = vm.display(from_rust).unwrap();
-    assert!(names.contains("rq-bt"), "a call from Rust is named in the backtrace: {names}");
+    for _ in 0..3 {
+        let from_rust = vm.reader_call(f, &[]).unwrap();
+        let names = vm.display(from_rust).unwrap();
+        assert!(names.contains("rq-bt"), "a call from Rust is named in the backtrace: {names}");
+    }
     for _ in 0..3 {
         let function = vm.compile_source("(rq-call 'rq-bt)").unwrap();
         let from_lisp = vm.execute_raw(function).unwrap();
@@ -112,3 +114,19 @@ fn a_call_through_a_symbol_is_named_in_the_backtrace() {
     }
 }
 
+/// A call site that called a symbol of a private obarray does not keep it
+/// alive: the collector reclaims it once nothing else holds it.
+#[test]
+fn a_call_site_does_not_keep_a_private_symbol_alive() {
+    let mut vm = vm_with("(defun rq-call (f) (funcall f))");
+    let function = vm.compile_source(
+        "(let ((s (intern \"rq-private\" (obarray-make))))
+           (fset s (lambda () 'private))
+           (list (rq-call s) (rq-call s) (rq-call s)))",
+    )
+    .unwrap();
+    let value = vm.execute_raw(function).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(private private private)");
+    vm.collect(&mut []);
+    assert!(vm.obarray_symbol_names.is_empty(), "a call site keeps a dead private symbol alive");
+}
