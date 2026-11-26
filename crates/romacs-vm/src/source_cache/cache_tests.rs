@@ -127,3 +127,25 @@ fn a_live_entry_is_traced_once_per_collection() {
         .unwrap();
     assert!(vm.lambda_lists.contains_key(&late.0), "the last round's list was traced, so kept");
 }
+
+#[path = "../../tests/support/l1_sentinel.rs"]
+mod l1_sentinel;
+
+/// P0A-10: source IR saved by a VM with L1 on publishes no text only L1's
+/// images hold (`l1_sentinel`), and leaves no image open.
+#[test]
+fn source_ir_saved_with_l1_on_holds_no_before_image() {
+    let dir = std::env::temp_dir().join(format!("romacs-l1-source-ir-{}", std::process::id()));
+    let mut vm = Vm::new();
+    for form in l1_sentinel::SETUP {
+        vm.eval_source(form).unwrap();
+    }
+    assert!(!vm.heap_parts_empty(), "the setup leaves images open");
+    vm.set_source_cache_store(dir.clone()).unwrap();
+    let function = vm.compile_source("(list l1-sentinel-held l1-sentinel-text)").unwrap();
+    vm.save_source_ir("l1", 0, 0, &Entry { function, macros: vec![], specials: vec![], calls: vec![] }).unwrap();
+    assert!(vm.heap_parts_empty(), "the save settled the heap");
+    let held = std::fs::read_dir(&dir).unwrap().any(|e| l1_sentinel::holds(&std::fs::read(e.unwrap().path()).unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!held, "no file holds the sentinel");
+}

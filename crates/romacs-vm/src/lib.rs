@@ -147,6 +147,8 @@ mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
+mod stamps;
+mod heap_part;
 mod gc_mark;
 mod table;
 mod handle;
@@ -1162,7 +1164,7 @@ struct PendingBody {
 /// Everything else is compiler-owned Rust data and needs no tracing. The
 /// captured lexical environment is NOT here: it is the closure's ordinary
 /// capture vector, one register per visible lexical binding in `names` order.
-#[derive(Debug, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct LazyBody {
     body: Value,
     args: Vec<Form>,
@@ -1359,7 +1361,7 @@ pub(crate) enum Let {
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
 }
-#[derive(romacs_snapshot::Snapshot)]
+#[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
     function: usize,
     captures: Vec<Value>,
@@ -1436,6 +1438,14 @@ pub struct Vm {
     buffer_resolutions: usize,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
+    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
+    /// only by `Vm::segment_boundary`, never repeating.
+    segment: u64,
+    /// Whether the write log's barrier is on (`Vm::set_l1`), whatever a
+    /// replay leaves of the heaps' `L1` bits.
+    l1: bool,
+    /// Where the heaps' stamps count from (`stamps.rs`): `B = 2(S - base)`.
+    stamp_base: u64,
     /// The rest of that context, which no world image holds: the engines'
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
@@ -1764,6 +1774,7 @@ impl Vm {
             self.specials.insert(name.into());
         }
     }
+    // SMELL(long-function): the VM's one constructor, a field a line
     pub fn new() -> Self {
         // emacs_wd is taken when Emacs starts, not when first used.
         let _ = environment::startup_directory();
@@ -1791,6 +1802,9 @@ impl Vm {
             #[cfg(test)]
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
+            segment: 1,
+            l1: false,
+            stamp_base: 0,
             mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
@@ -2110,6 +2124,7 @@ impl Vm {
         self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::new());
+        self.l1_born_symbol(i);
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);

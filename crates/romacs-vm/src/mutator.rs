@@ -12,6 +12,12 @@ use crate::{Form, GeneratedName, Let, NameSet, Value, backtrace, gap_probe, quit
 /// field leaves the rest of `Vm` free.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Mutator {
+    /// This mutator replays Lisp (L1's abort): no L1 recording, by the heaps'
+    /// hooks or the ordered funnels (`Vm::set_replaying`).
+    pub(crate) replaying: bool,
+    /// The ordered receiver's calls (`stamps.rs`): counts until L1b's turn
+    /// log takes them.
+    pub(crate) l1_ordered: crate::stamps::OrderedCalls,
     /// search.c's match data (`m_search_regs`): the last successful match.
     pub(crate) regexp: regexp::MatchState,
     /// The current buffer as `buffer_index` last resolved it: the slot's
@@ -160,8 +166,11 @@ impl Mutator {
     /// A fresh context: its own `C-g' word, as a hosted VM's
     /// (`gap_probe::as_hosted`), its process's OS signals its own, an empty
     /// register file (`Registers::new`), and every other field empty.
+    // SMELL(long-function): the context's one constructor, a field a line
     pub(crate) fn new() -> Self {
         Mutator {
+            replaying: false,
+            l1_ordered: Default::default(),
             regexp: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),

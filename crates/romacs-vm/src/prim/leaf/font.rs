@@ -16,7 +16,7 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("recordp", record));
         }
         let object = self.writable_object(record)?;
-        self.vm.objects.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index as i64).unwrap()))
+        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index as i64).unwrap()))
     }
     /// F on the open display's host, its fontsets brought up to date first;
     /// None while the frame is on the initial terminal.

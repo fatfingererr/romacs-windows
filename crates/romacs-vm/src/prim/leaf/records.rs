@@ -73,6 +73,14 @@ impl Leaf<'_> {
         }
         let reshaped = staged.len();
         for (i, slots) in staged {
+            // The ordered receiver first: the record's old shape, in order
+            // with its slot writes (S15).
+            if self.vm.l1()
+                && let Some(data::Object::Record(old)) = self.vm.objects.get(i)
+            {
+                let old = old.clone();
+                self.vm.l1_record_reshape(i, &old);
+            }
             let entry = self.vm.objects.entry_mut(i);
             let grown = slots.len().saturating_sub(match entry { data::Object::Record(old) => old.len(), _ => 0 });
             *entry = data::Object::Record(slots);

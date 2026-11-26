@@ -115,6 +115,7 @@ source_cache/prepared.rs prepare_source prepared_function 1 clean  # no caller V
 source_cache/prepared.rs prepared_function cached_source_form 1 held  # an open compiler builder holds collection
 source_cache/prepared.rs prepared_function execute_raw 1 clean  # FORM's objects are rooted
 source_cache/prepared.rs prepared_function read_source_raw 2 clean  # the source text only; the form is made before the second read
+stamps.rs settle_l1_for_export collect_garbage 1 collector  # an exporter's entry: no engine runs, and the exporter keeps no heap Value across it
 tab_bar.rs tab_bar_snapshot call_prepared_source_raw 1 clean  # no arguments; only the returned row is read after it, by reads that do not allocate
 terminal_host.rs declare_terminal_errors eval_source_raw 1 boundary  # a world build or host setup declaring a constant error: no caller Values
 threaded.rs bind_special_now bind_variable 1 clean  # only a variable no watcher hears gets here: it runs no Lisp
