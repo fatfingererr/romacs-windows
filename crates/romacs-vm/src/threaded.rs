@@ -1740,23 +1740,31 @@ pub(super) fn execute(vm: &mut Vm, function: usize) -> Result<Value> {
 }
 pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
     // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
-    // receives another native stack segment before Rust can exhaust it.
-    stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-        let saved = vm.mutator.eval_depth;
-        vm.mutator.eval_depth = saved.saturating_add(1);
-        let result = if vm.check_eval_depth().is_err() {
-            let condition = vm.intern("excessive-lisp-nesting");
-            let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
-            vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
-            vm.mutator.propagated_escape_hooked = false;
-            vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
-            Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
-        } else {
-            vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args))
-        };
-        vm.mutator.eval_depth = saved;
-        result
-    })
+    // receives another native stack segment before Rust can exhaust it: as
+    // `stacker::maybe_grow`, with the room read once, the engine's native
+    // floor taken from it. On a new segment the engine reads its own.
+    match stacker::remaining_stack() {
+        Some(room) if room >= 256 * 1024 => execute_args_on(vm, function, args, eval_depth::native_stack_floor_from(room)),
+        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, function, args, eval_depth::native_stack_floor())),
+    }
+}
+/// `execute_args` on a native stack segment with room: an engine there
+/// refuses to run below FLOOR (`Engine::native_floor`).
+fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize) -> Result<Value> {
+    let saved = vm.mutator.eval_depth;
+    vm.mutator.eval_depth = saved.saturating_add(1);
+    let result = if vm.check_eval_depth().is_err() {
+        let condition = vm.intern("excessive-lisp-nesting");
+        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
+        vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
+        vm.mutator.propagated_escape_hooked = false;
+        vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
+        Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
+    } else {
+        vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor))
+    };
+    vm.mutator.eval_depth = saved;
+    result
 }
 /// Obtain the register file and lowered code for this entry. A failed
 /// lowering returns the program to the VM for its next entry.
@@ -1781,7 +1789,7 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
     Ok(program)
 }
 
-fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
+fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize) -> Result<Value> {
     // SAFETY: an unconverted caller's entry: its file's census rows say what
     // it keeps across the run.
     let mut gc: crate::brand::Gc<'_, '_> = unsafe { crate::brand::Gc::unchecked() };
@@ -1831,7 +1839,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         escape_hooked: false,
         failed_eval_depth: None,
             leaf_fault: None,
-        native_floor: eval_depth::native_stack_floor(),
+        native_floor,
         propagate: vm_propagate,
         controls: Vec::new(),
         controls_base: 0,
