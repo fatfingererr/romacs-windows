@@ -849,12 +849,7 @@ impl Leaf<'_> {
             self.vm.native_poll()?;
             self.take_over(&mut listing, op, args, (index, table), options)?;
         };
-        if let Some(mismatch) = listing.mismatch.take() {
-            return Err(Fault::Error(mismatch));
-        }
-        if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
-            self.vm.suspension_ids = id;
-        }
+        self.settle_listing(&mut listing)?;
         let written = defun_start.filter(|&cache| Some(cache) != cached);
         let memory = |leaf: &mut Self, kept: Option<Kept>| {
             let fixnum = |n: i64| Value::integer(n).expect("fixnum");
@@ -885,6 +880,19 @@ impl Leaf<'_> {
             self.buffer_state_mut(index).defun_start = Some((epoch, cache));
         }
         self.finish_syntax_scan(index, result)
+    }
+
+    /// What a list scan's run settles once it ends or stops: a check's
+    /// mismatch is the error, and a leaf read it stored for the rerun
+    /// takes its id from the VM's counter.
+    fn settle_listing(&mut self, listing: &mut Listing) -> std::result::Result<(), Fault> {
+        if let Some(mismatch) = listing.mismatch.take() {
+            return Err(Fault::Error(mismatch));
+        }
+        if let Some(id) = listing.suspension.fresh.filter(|_| listing.suspension.stored) {
+            self.vm.suspension_ids = id;
+        }
+        Ok(())
     }
 
     fn finish_syntax_scan(&mut self, index: usize, result: Result_) -> std::result::Result<Outcome, Fault> {
