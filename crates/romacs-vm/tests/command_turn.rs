@@ -203,6 +203,52 @@ fn a_watcher_installed_during_the_read_is_run_where_it_may_collect() {
     assert_eq!(replaced, "replaced");
 }
 
+/// The reading binding is restored by the path its own variable's watchers
+/// need, not the reading name's: a sequence-end hook that deletes the alias
+/// `romacs--reading-command-keys` was made (as feature unloading does)
+/// leaves the binding on the aliased variable, whose watcher runs where it
+/// may collect, and its throw replaces the escape the read left by.
+#[test]
+fn a_binding_whose_alias_the_read_deletes_is_restored_by_its_variable() {
+    let mut vm = session();
+    eval(&mut vm, "(progn (defvar ct-plain nil) (defvar ct-mode nil)
+        (defun ct-unlet (_symbol _new operation _where)
+          (when (eq operation 'unlet)
+            (let ((before gcs-done)) (garbage-collect) (push (list 'collected (> gcs-done before)) ct-log))
+            (when (eq ct-mode 'replace) (throw 'replacement 'replaced))))
+        (add-variable-watcher 'ct-plain #'ct-unlet)
+        (defun ct-unalias () (remove-hook 'romacs--sequence-end-functions #'ct-unalias)
+          (internal-delete-indirect-variable 'romacs--reading-command-keys)
+          (when ct-mode (throw 'body 'original)))
+        (defun ct-alias (mode) (setq ct-log nil ct-mode mode unread-command-events '(f5))
+          (with-no-warnings (defvaralias 'romacs--reading-command-keys 'ct-plain))
+          (add-hook 'romacs--sequence-end-functions #'ct-unalias)))");
+    let normal = eval(&mut vm, "(progn (ct-alias nil) (romacs--command-loop-step) (reverse ct-log))");
+    assert_eq!(normal, "((collected t) ok)");
+    let escaped = eval(&mut vm, "(progn (ct-alias 'escape) (list (catch 'body (romacs--command-loop-step)) (reverse ct-log)))");
+    assert_eq!(escaped, "(original ((collected t)))");
+    let replaced = eval(&mut vm, "(progn (ct-alias 'replace)
+        (list (catch 'replacement (catch 'body (romacs--command-loop-step))) (reverse ct-log)))");
+    assert_eq!(replaced, "(replaced ((collected t)))");
+}
+
+/// A turn closes with the end hook it opened with: a command that reloads
+/// the shipped hooks (`romacs-turn-end` back to `ignore`) or removes the
+/// end, collecting around it, still has its turn ended by the real end,
+/// and later turns see the change.
+#[test]
+fn a_turn_closes_with_the_end_hook_it_opened_with() {
+    for (undo, name) in [("(fset 'romacs-turn-end #'ignore)", "ignore"), ("(fmakunbound 'romacs-turn-end)", "void")] {
+        let mut vm = logged();
+        vm.set_gc_moving(true);
+        eval(&mut vm, &format!("(progn (defun ct-reload () (interactive) (garbage-collect)
+              (fset 'owner--turn-start #'ignore) {undo} (garbage-collect) (push 'reload ct-log))
+            (global-set-key [f3] 'ct-reload))"));
+        assert_eq!(edit(&mut vm, "f3 f5 f12"), "((start command nil) (end command (normal nil)) \
+            (start command [f3]) reload (end command (normal nil)) ok)", "end hook made {name} mid-turn");
+    }
+}
+
 /// Collections that move (moving mode: every collection compacts) inside a
 /// command and the hooks around it, with the mark active: what the step
 /// holds across them (the command, the buffer it began in, the turn's
