@@ -1605,6 +1605,10 @@ pub struct Vm {
     obarray_slot: usize,
     /// Owner of syntax.c's defun-start cache (`BufferState::defun_start`).
     defun_start_epoch: u64,
+    /// The last id given a forward list scan's leaf read carried across a
+    /// stop for Lisp (`syntax_index::forward`): one counter for every
+    /// buffer's index, so a rerun in another buffer never joins a read.
+    pub(crate) suspension_ids: u64,
     variable_redirects: Vec<Option<VariableRedirect>>,
     /// Storage of GNU's built-in (C) variables; collector roots (`gc.rs`).
     forwarded: forwarded::Forwarded,
@@ -1862,7 +1866,7 @@ impl Vm {
             permanent_local_hook_slot: usize::MAX,
             change_major_mode_hook_slot: usize::MAX,
             obarray_slot: usize::MAX,
-            defun_start_epoch: 0,
+            defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
