@@ -1233,6 +1233,7 @@ use crate::{
 use std::ops::{Deref, DerefMut, Range};
 #[repr(C)]
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: buffer accessors
 pub(crate) struct AnnotatedBuffer {
     text: Text,
     /// The markers and overlay ends of the text, shared with the buffer's
@@ -1447,6 +1448,7 @@ impl AnnotatedBuffer {
     }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: marker accessors
 pub(crate) struct Marker {
     pub buffer: Value,
     pub anchor: Option<Anchor>,
@@ -1456,6 +1458,7 @@ pub(crate) struct Marker {
     pub last_position: i64,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: overlay accessors
 pub(crate) struct Overlay {
     pub buffer: Value,
     pub start: Option<Anchor>,

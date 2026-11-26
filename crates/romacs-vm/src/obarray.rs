@@ -15,6 +15,7 @@ pub(super) struct Entry {
     present: bool,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: obarray accessors
 pub(super) struct Obarray {
     pub(super) initial: bool,
     buckets: Vec<Option<u64>>,

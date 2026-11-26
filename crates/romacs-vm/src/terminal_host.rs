@@ -183,6 +183,7 @@ impl Vm {
     /// which attaching the terminal service declares. A world builder, which
     /// attaches none, declares it where a live launch attaches one.
     pub fn declare_terminal_errors(&mut self) -> Result<(), String> {
+        // REENTRY(eval_source_raw, boundary): a world build or host setup declaring a constant error: no caller Values
         self.eval_source_raw("(put 'romacs-terminal-not-running 'error-conditions '(romacs-terminal-not-running error)) (put 'romacs-terminal-not-running 'error-message \"Terminal is not running\")")?;
         Ok(())
     }

@@ -68,7 +68,7 @@ pub(crate) fn comment_plain(s: i32) -> bool {
 }
 
 /// A character position (1-based, like GNU's charpos) and its byte offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Pos {
     pub char: i64,
     pub byte: usize,
@@ -105,12 +105,6 @@ pub(crate) trait Text {
     fn stop_uncounted(&self) -> bool {
         false
     }
-    /// Ask the quit probe no more until `release_polls`: for a bounded piece
-    /// of work whose caller polls around it. What `release_polls` takes back.
-    fn hold_polls(&self) -> u32 {
-        0
-    }
-    fn release_polls(&self, _held: u32) {}
 }
 
 /// What `Text::pass` passed: where it ended, and the syntax of the last
@@ -167,7 +161,7 @@ impl ForwAt {
 }
 
 /// `forw_comment`'s whole state between two steps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Forw { pub at: ForwAt, pub from: Pos, pub nesting: i64, pub syntax: i32, pub code: i32, pub prev_syntax: i32 }
 
 /// `forw_comment` stopped for Lisp, at FORW.
@@ -348,7 +342,7 @@ impl ScanAt {
 /// depths only `scan_lists`'s. A scan stopped for Lisp goes on from them:
 /// GNU's scan calls Lisp and goes on, so what it read before is not read
 /// again.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Scan {
     pub at: ScanAt,
     pub from: Pos,
@@ -372,6 +366,11 @@ pub(crate) struct Scan {
     /// summary of how far a span falls (`crate::syntax_summary::lists`).
     /// A stop for Lisp does not keep it.
     pub low: i64,
+    /// Where a forward list scan last set `last_good' at its floor since it
+    /// was cleared, the value it stored notwithstanding: a leaf's summary
+    /// records this, not a change of `last_good' (`crate::syntax_index`).
+    /// A stop for Lisp does not keep it.
+    pub assigned: Option<i64>,
 }
 impl Scan {
     /// The position a forward scan has read to: a comment scan's own,

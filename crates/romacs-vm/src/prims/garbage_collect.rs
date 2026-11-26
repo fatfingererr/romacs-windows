@@ -75,13 +75,14 @@ fn gc_phases(cx) {
     Ok(cx.gc_phases())
 }}
 
-// Every suspended engine's activations, oldest first: ((ENGINE KIND FUNCTION
-// FILE START)...), KIND `function`, `continuation` (a primitive's) or `running`
-// (the one each engine was in), FUNCTION its code's number (nil in a
-// continuation, which runs no function's code), FILE and START where
-// its registers are. The engine that calls this is not suspended, so it sees
-// those beneath it.
-defsubr! { name = "romacs--suspended-activations", gnu = "eval.c:4079", effect = Global,
+// Every suspended engine's running activation, oldest first: ((ENGINE running
+// FUNCTION FILE START)...), FUNCTION its code's number (nil in a continuation,
+// which runs no function's code), FILE and START where its registers are. The
+// engine that calls this is not suspended, so it sees those beneath it. The
+// frames each engine saved below its running activation are not listed: they
+// stay with the engine, out of the Vm's reach (`backtrace-frames` names their
+// calls).
+defsubr! { name = "romacs--suspended-activations", gnu = "romacs:gc", effect = Global,
 fn suspended_activations(cx) {
     Ok(cx.suspended_activations())
 }}

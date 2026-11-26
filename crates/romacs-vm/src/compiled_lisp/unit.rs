@@ -101,6 +101,7 @@ impl<'a> Encoder<'a> {
         }
         // A body the world holds lazily, or mapped from a code image, is
         // compiled or decoded first, as its first call would.
+        // REENTRY(force_lazy, held): an open compiler builder holds collection
         self.vm.force_lazy(id)?;
         self.vm.materialize_image_function(id)?;
         if self.vm.functions[id].lazy.is_some() {

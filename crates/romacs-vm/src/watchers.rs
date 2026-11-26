@@ -74,6 +74,7 @@ impl Vm {
         if !heard && write.kind == WriteKind::Set {
             return self.assign_variable(write.slot, write.value).map_err(Fault::Error);
         }
+        // REENTRY(perform_write, held): at once: nothing hears it, or no engine will complete it and its watchers hold collection (rooted_write unset)
         self.perform_write(write)
     }
     /// The queue, for a drain whose watchers may collect: a frame holding each
@@ -115,14 +116,17 @@ impl Vm {
         let buffer = self.rooted(frame, 4 * i + 2);
         if !self.live_buffer_value(buffer) {
             let kind = if matches!(kind, WriteKind::ClearLocal | WriteKind::StoreLocal) { WriteKind::Report } else { kind };
+            // REENTRY(perform_write, rooted): the write is in the queue's frame, the buffer current before it in its own, read back
             return self.perform_write(NativeWrite { kind, ..write });
         }
         let current = self.slots[self.buffer_slot].value;
         if buffer == current {
+            // REENTRY(perform_write, rooted): the write is in the queue's frame, the buffer current before it in its own, read back
             return self.perform_write(write);
         }
         let saved = self.root_frame(&[current]);
         self.slots[self.buffer_slot].value = buffer;
+        // REENTRY(perform_write, rooted): the write is in the queue's frame, the buffer current before it in its own, read back
         let outcome = self.perform_write(write);
         let [current] = self.release_frame(saved);
         if self.live_buffer_value(current) { self.slots[self.buffer_slot].value = current; }
@@ -133,21 +137,25 @@ impl Vm {
     fn perform_write(&mut self, write: NativeWrite) -> std::result::Result<(), Fault> {
         let NativeWrite { kind, slot, value } = write;
         if kind == WriteKind::Set {
+            // REENTRY(set_variable_value, clean): a tail call, which roots VALUE itself
             return self.set_variable_value(slot, value).map_err(Fault::Error);
         }
         // The value and the buffer are rooted across the watchers, read back.
         let frame = self.root_frame(&[value, self.slots[self.buffer_slot].value]);
+        // REENTRY(perform_rooted, rooted): VALUE and the buffer are in FRAME, read back
         let outcome = self.perform_rooted(kind, slot, &frame);
         self.drop_frame(frame);
         outcome
     }
     fn perform_rooted(&mut self, kind: WriteKind, slot: usize, frame: &RootFrame) -> std::result::Result<(), Fault> {
         let reported = |vm: &mut Vm, value: Value, operation: &str, place: Value| {
+            // REENTRY(notify_watchers_at, rooted): VALUE and the buffer are in FRAME, read back
             vm.notify_watchers_at(slot, value, operation, Some(place)).map_err(Fault::Error)
         };
         match kind {
             WriteKind::Set => unreachable!("`perform_write' makes it"),
             WriteKind::Bound => {
+                // REENTRY(notify_watchers, rooted): VALUE is in FRAME, read back
                 self.notify_watchers(slot, self.rooted(frame, 0), "let").map_err(Fault::Error)?;
                 self.assign_variable(slot, self.rooted(frame, 0)).map_err(Fault::Error)
             }
@@ -178,6 +186,7 @@ impl Vm {
                 let symbol = Value::reference(slot + 1, 7);
                 let (hook, rest) = self.cons_pair(self.rooted(frame, 0)).map_err(Fault::Error)?;
                 let (definition, _) = self.cons_pair(rest).map_err(Fault::Error)?;
+                // REENTRY(call_lisp_at_write, rooted): the hook, definition and docstring are FRAME's list, read back after the hook
                 self.call_lisp_at_write(hook, &[symbol, definition]).map_err(Fault::Error)?;
                 // Read back: the hook may have collected.
                 let property = self.intern("function-documentation");
@@ -203,6 +212,7 @@ impl Vm {
     /// PLACE overrides WHERE (set-default and makunbound report nil,
     /// kill-local-variable the current buffer).
     pub(crate) fn notify_watchers(&mut self, slot: usize, newval: Value, operation: &str) -> Result<()> {
+        // REENTRY(notify_watchers_at, clean): a tail call
         self.notify_watchers_at(slot, newval, operation, None)
     }
     pub(crate) fn notify_watchers_at(&mut self, slot: usize, newval: Value, operation: &str, place: Option<Value>) -> Result<()> {
@@ -241,6 +251,7 @@ impl Vm {
             result = if prim::native_watcher(self, watcher).is_some() {
                 prim::call_native_watcher(self, watcher, &args)
             } else {
+                // REENTRY(call_lisp_at_write, rooted): the list, value and place are a frame, read back after each watcher
                 self.call_lisp_at_write(watcher, &args)
             };
             if result.is_err() { break; }
@@ -273,6 +284,7 @@ impl Vm {
         let mut held = vec![];
         if let Some(escape) = &mut pending { escape.visit_values(&mut |v| held.push(*v)); }
         let frame = self.root_frame(&held);
+        // REENTRY(reader_call, rooted): a pending escape is a frame, read back
         let result = self.reader_call(watcher, args);
         let mut i = 0;
         if let Some(escape) = &mut pending { escape.visit_values(&mut |v| { *v = self.rooted(&frame, i); i += 1; }); }
@@ -290,6 +302,7 @@ impl Vm {
     /// leaves, whose unsuspended engine holds collection.
     pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
         let pending = (self.mutator.propagated_escape.take(), std::mem::take(&mut self.mutator.propagated_escape_hooked), self.mutator.propagated_eval_depth.take());
+        // REENTRY(reader_call, held): called from leaves, whose engine is not suspended
         let result = self.reader_call(function, args);
         (self.mutator.propagated_escape, self.mutator.propagated_escape_hooked, self.mutator.propagated_eval_depth) = pending;
         result.unwrap_or(Value::NIL)

@@ -38,6 +38,33 @@ impl SyntaxIndex {
         worked
     }
 
+    /// Cut a tree that is still one raw leaf into leaves, every end
+    /// checked for context slot SLOT, in one pass: the leaves `ready' makes
+    /// leaf by leaf, each end moved past a possible split token by at most
+    /// a leaf, the characters taken from the leaves after it, or marked
+    /// unsafe for SLOT where no safe cut is in range.
+    pub(super) fn cut_fresh<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8) {
+        let leaf = self.leaf;
+        let Some(root) = &self.root else { return };
+        if !(root.is_leaf() && root.raw) {
+            return;
+        }
+        let total = root.chars;
+        let safe = safe_cut(scanner, total);
+        let bit = 1 << slot;
+        let (mut leaves, mut at) = (Vec::new(), 0);
+        while at < total {
+            let nominal = ((at / leaf + 1) * leaf).min(total);
+            let moved = (nominal..=(nominal + leaf).min(total)).find(|&end| safe(end));
+            let end = moved.unwrap_or(nominal);
+            let mut node = Node::leaf(end - at);
+            (node.unchecked, node.unsafe_ends) = (EVERY & !bit, if moved.is_none() { bit } else { 0 });
+            leaves.push(node);
+            at = end;
+        }
+        self.root = Some(Self::build(leaves));
+    }
+
     /// The first leaf whose end context slot SLOT has not checked, ending
     /// after offset FROM.
     pub(super) fn pending(&self, slot: u8, from: usize) -> Option<Pending> {
@@ -52,18 +79,8 @@ impl SyntaxIndex {
     fn check_end<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8, pending: &Pending) {
         let leaf_chars = self.leaf;
         let Some(root) = &mut self.root else { return };
-        let text = scanner.text;
-        let syntax = |at: usize| text.syntax(text.pos(position(at)));
-        // Whether a scan can stop at offset AT and resume exactly.
         let total = root.chars;
-        let safe = |at: usize| {
-            if at == 0 || at >= total {
-                return true;
-            }
-            let before = syntax(at - 1);
-            !matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
-                && !(scan::comstart_first(before) && scan::comstart_second(syntax(at)))
-        };
+        let safe = safe_cut(scanner, total);
         let (bit, start, end) = (1 << slot, pending.start, pending.start + pending.chars);
         if pending.unchecked != EVERY {
             // Unsafe after an edit beside it: what the path keeps, made
@@ -171,6 +188,22 @@ fn materialize_node(node: &mut Node, start: usize, (at, to): (usize, usize), lea
         }
     }
     node.sum();
+}
+
+/// Whether a scan can stop at offset AT of SCANNER's text of TOTAL
+/// characters and resume exactly: not after an escape, a char quote or a
+/// math character, nor between the two characters of a comment starter.
+fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(usize) -> bool + 'a {
+    let text = scanner.text;
+    let syntax = move |at: usize| text.syntax(text.pos(position(at)));
+    move |at: usize| {
+        if at == 0 || at >= total {
+            return true;
+        }
+        let before = syntax(at - 1);
+        !matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
+            && !(scan::comstart_first(before) && scan::comstart_second(syntax(at)))
+    }
 }
 
 /// The first leaf under NODE (at START) ending after offset FROM whose end
