@@ -1,5 +1,5 @@
 //! Typing receipts (src/typing.rs) through real commands: every native key
-//! the command loop reads (`romacs--typing-step', lisp/vm/keyboard.el) is
+//! the command loop reads (`romacs--command-loop-step', command_loop/step.rs) is
 //! settled exactly once, and charged a frame only when the frame shows the
 //! very state its step left, the bytes the step edited among those painted.
 use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
@@ -492,4 +492,156 @@ fn a_window_deleted_before_the_frame_is_not_shown() {
     s.eval("(delete-window)");
     s.redisplay();
     s.expect(&[(0, "not-shown")]);
+}
+
+/// The step is Rust's (`romacs--command-loop-step`, command_loop/step.rs):
+/// no Lisp wrapper or bracket primitive is left to call, once a command has
+/// installed the command loop's Lisp half.
+#[test]
+fn the_command_step_is_the_engines() {
+    let mut s = Session::new();
+    s.press(character('a'));
+    s.command();
+    assert_eq!(s.eval("(mapcar #'fboundp '(romacs--typing-step romacs--typing-begin romacs--typing-end))"), "(nil nil nil)");
+    assert_eq!(s.eval("(subrp (symbol-function 'romacs--command-loop-step))"), "t");
+}
+
+/// Keys thrown out of a step belong to the step around it, as the escape
+/// passes it, and each settles once: an error a recursive edit's loop
+/// catches, a user `catch' around a recursive edit, a signal out of a
+/// keyboard macro's step. Each step ends once: the key after each case is
+/// charged its own frame.
+#[test]
+fn escapes_hand_keys_to_the_enclosing_step() {
+    let mut s = Session::new();
+    s.eval(r#"(progn
+  (setq typed-errors nil command-error-function (lambda (data _ _) (push (car data) typed-errors)))
+  (global-set-key [f9] (lambda () (interactive) (error "Boom")))
+  (global-set-key [f2] (lambda () (interactive) (throw 'typed-out nil)))
+  (global-set-key [f12] (lambda () (interactive) (catch 'typed-out (recursive-edit)) (insert "c")))
+  (global-set-key [f3] (lambda () (interactive) (execute-kbd-macro [f9]))))"#);
+    // An error inside a recursive edit, caught by its loop.
+    s.press(named("f8"));
+    s.press(named("f9"));
+    s.press(character('a'));
+    s.press(CommandEvent::Character((1 << 27) | 3));
+    s.command();
+    s.redisplay();
+    s.expect(&[(0, "opened"), (1, "awaited-input"), (2, "rendered"), (3, "rendered")]);
+    s.press(character('b'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(4, "rendered")]);
+    // A throw out of a recursive edit to a catch in the command around it.
+    s.press(named("f12"));
+    s.press(character('d'));
+    s.press(named("f2"));
+    s.command();
+    s.redisplay();
+    s.expect(&[(5, "opened"), (6, "rendered"), (7, "rendered")]);
+    s.press(character('e'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(8, "rendered")]);
+    // A signal out of a keyboard macro's step, out of `execute-kbd-macro'.
+    s.press(named("f3"));
+    s.command();
+    s.redisplay();
+    s.expect(&[(9, "unchanged")]);
+    s.press(character('f'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(10, "rendered")]);
+    assert_eq!(s.eval("typed-errors"), "(error error)");
+}
+
+/// A command that signals to the top level forms its candidate as the
+/// signal passes, before `cmd-error' and the resume: the first redisplay
+/// settles it. A quit `post-command-hook' signals, which the hook's runner
+/// catches inside the step, leaves it to end once.
+#[test]
+fn top_level_escapes_settle_at_the_first_redisplay() {
+    let mut s = Session::new();
+    s.eval(r#"(progn
+  (setq typed-errors nil command-error-function (lambda (data _ _) (push (car data) typed-errors)))
+  (global-set-key [f9] (lambda () (interactive) (insert "e") (error "Boom")))
+  (defun typed-quit () (remove-hook 'post-command-hook #'typed-quit) (signal 'quit nil)))"#);
+    s.press(named("f9"));
+    s.command();
+    s.redisplay();
+    s.expect(&[(0, "rendered")]);
+    s.eval("(add-hook 'post-command-hook #'typed-quit)");
+    s.press(character('q'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(1, "rendered")]);
+    s.press(character('b'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(2, "rendered")]);
+    assert_eq!(s.eval("typed-errors"), "(error)");
+}
+
+/// A command's `unwind-protect' cleanup runs before its step ends, so the
+/// step is charged the cleanup's edit (here past the painted head).
+#[test]
+fn a_cleanup_runs_inside_its_step() {
+    let mut s = Session::new();
+    s.eval(r#"(progn
+  (setq typed-errors nil command-error-function (lambda (data _ _) (push (car data) typed-errors)))
+  (global-set-key [f4] (lambda () (interactive) (unwind-protect (error "Boom") (typed-tail)))))"#);
+    s.paint.set(Paint::Head(2));
+    s.press(named("f4"));
+    s.command();
+    s.redisplay();
+    s.expect(&[(0, "offscreen")]);
+}
+
+/// A collection while a step runs, at the top level and in a recursive
+/// edit's step, moves nothing the step holds.
+#[test]
+fn a_collection_inside_a_step() {
+    let mut s = Session::new();
+    s.eval(r#"(global-set-key [f2] (lambda () (interactive) (garbage-collect) (insert "g") (garbage-collect)))"#);
+    s.press(named("f2"));
+    s.command();
+    s.redisplay();
+    s.expect(&[(0, "rendered")]);
+    s.press(named("f8"));
+    s.press(named("f2"));
+    s.press(CommandEvent::Character((1 << 27) | 3));
+    s.command();
+    s.redisplay();
+    s.expect(&[(1, "opened"), (2, "rendered"), (3, "rendered")]);
+    s.press(character('b'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(4, "rendered")]);
+}
+
+/// A step inside a read: an input method that opens a minibuffer while the
+/// outer step reads its key. The minibuffer's steps begin and end inside
+/// the outer one, each key settles once, and the outer step ends after
+/// them: the key after it is charged its own frame.
+#[test]
+fn a_step_inside_a_read_ends_inside_it() {
+    let mut s = Session::new();
+    s.eval(r#"(progn
+  (defun typed-im (key) (if (eq key ?a) (append (read-string "im: ") nil) (list key)))
+  (setq input-method-function #'typed-im))"#);
+    s.press(character('a'));
+    s.press(character('x'));
+    s.press(character('\n'));
+    s.command();
+    s.eval("(setq input-method-function nil)");
+    s.redisplay();
+    assert_eq!(s.eval("(buffer-substring (line-beginning-position) (line-end-position))"), "\"hexllo\"");
+    let settled = s.outcomes();
+    let mut keys: Vec<usize> = settled.iter().map(|(i, _, _)| *i).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec![0, 1, 2], "each key once: {settled:?}");
+    s.press(character('b'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(3, "rendered")]);
 }
