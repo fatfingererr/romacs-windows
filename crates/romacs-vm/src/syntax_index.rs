@@ -175,8 +175,9 @@ pub(crate) struct Stats {
     /// it goes on) that folded a span, and those that did not, by reason.
     pub list_served: u64,
     pub list_declined: [u64; Decline::COUNT],
-    /// Leaf summaries scanned, leaves scanned into a state with no summary
-    /// applied, summaries composed.
+    /// Leaf summaries made (a parse's leaf scans, and the leaves a forward
+    /// list scan's read recorded), leaves scanned into a state with no
+    /// summary applied, summaries composed.
     pub leaf_scans: u64,
     pub plain_leaves: u64,
     pub composed: u64,
@@ -184,9 +185,6 @@ pub(crate) struct Stats {
     /// (positive excursion, exact entry), and the characters they held.
     pub folds: [u64; 2],
     pub skipped: u64,
-    /// Of those characters, the ones whose leaf summaries the same fold
-    /// made: the rest were folded on summaries kept from before.
-    pub built: u64,
     /// Entries given up for a slot, by kind: parse, exact, excursion.
     pub evictions: [u64; 3],
     /// Scans in another context than the last; contexts given up for a new

@@ -1,7 +1,7 @@
 //! Forward list-scan spans, using the scanner's existing suspension states.
 //!
-//! A span has two kinds of summary, both made by one run of the list
-//! scanner across it from a continuation, with an unbounded count:
+//! A span has two kinds of summary, both recorded from a forward list
+//! scan's own read of it, whole, from its start to its end (`recorded`):
 //! - an [`Exact`] summary is keyed by the exact entry ([`Key`]: mode, depth
 //!   and floor): it holds the count events the span makes and where it last
 //!   read at its floor, for any scan whose count is larger;
@@ -12,9 +12,9 @@
 //!   moves no `last_good'. One that fits an exact entry's depth is that
 //!   entry's summary too (`Excursion::at`).
 //!
-//! A span with neither (it ends where no key resumes, reaches the end of
-//! the text, or, exact, goes below its floor) is read by the scanner.
-use crate::syntax_scan::{Forw, ForwAt, Halt, Pos, Scan, ScanAt, Scanner, Stopped, Text};
+//! A span with neither (it ends where no key resumes, or a scan ends in it)
+//! is read by the scanner.
+use crate::syntax_scan::{Forw, ForwAt, Pos, Scan, ScanAt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 struct Comment {
@@ -150,47 +150,23 @@ pub(crate) struct Exact {
     last_good: Option<u32>,
 }
 
-/// The scan SCAN from START to END (a character position, short of the
-/// accessible end) where it stops there, the text past END unread: Some
-/// of it, or Some(None) where it ends or overshoots first. The scan holds
-/// the text's polls, its caller polling around it: a summary's scan, at
-/// most a leaf or two, made again after a poll would never finish under
-/// polls more frequent than it. None where a quit came due all the same.
-fn across<T: Text>(scanner: &mut Scanner<'_, T>, scan: Scan, end: i64, sexpflag: bool) -> Option<Option<Scan>> {
-    // The caller has the text propertized past END: a stop for
-    // propertization at END marks where the span ends, with no Lisp call.
-    let done = std::mem::replace(&mut scanner.options.propertize_done, Some(end));
-    let held = scanner.text.hold_polls();
-    let result = scanner.lists(scan, sexpflag);
-    scanner.text.release_polls(held);
-    scanner.options.propertize_done = done;
-    match result {
-        Err(Stopped { halt: Halt::Propertize(_, position), suspended }) if position == end => Some(suspended.map(|scan| *scan)),
-        Err(Stopped { halt: Halt::Poll, .. }) => None,
-        _ => Some(None),
-    }
-}
-
-/// The summaries of START..END entered at KEY, made by one scan: the exact
-/// one, and where KEY's depth is 1 or more and the span never takes it
-/// below 1, the excursion of KEY's mode, which that scan is. Some(None)
-/// where the span has neither; None where a quit came due first.
-pub(crate) fn summarize<T: Text>(scanner: &mut Scanner<'_, T>, start: Pos, end: i64, key: Key) -> Option<Option<(Exact, Option<Excursion>)>> {
-    let Some(scan) = across(scanner, key.mode.scan(start, (key.depth, key.floor, -1, i64::MAX)), end, key.mode.sexpflag)? else { return Some(None) };
-    Some(made(&scan, start, key))
-}
-
-/// The summaries SCAN, made from START at KEY and stopped at the span's
-/// end, gives.
-fn made(scan: &Scan, start: Pos, key: Key) -> Option<(Exact, Option<Excursion>)> {
-    let flags = (key.mode.sexpflag, key.mode.ignore_comments, key.mode.multibyte_symbol);
-    let mode = Mode::of(&scan, flags)?;
-    let last_good = if scan.last_good == -1 { None } else { Some(u32::try_from(scan.last_good - start.char).ok()?) };
-    // At depth 1 or more throughout the scan made no count event, met no
-    // floor and moved no `last_good': what it did holds at any such depth.
-    let excursion = (key.depth >= 1 && scan.low >= 1)
-        .then(|| Excursion { exit: mode, rise: scan.depth - key.depth, fall: key.depth - scan.low });
-    Some((Exact { exit: Key::of(&scan, mode), events: i64::MAX - scan.count, last_good }, excursion))
+/// The summaries of a span a forward list scan read whole, under FLAGS:
+/// ENTRY the scan at the span's start, its `low' and `assigned' cleared
+/// there, EXIT the scan suspended at the span's end. The exact one, keyed
+/// by ENTRY: the count events between them, and where in the span the scan
+/// last set `last_good' at its floor, as an offset from the span's start
+/// (a set that kept the value counts). And where ENTRY's depth is 1 or more
+/// and the span never took it below 1, the excursion of ENTRY's mode,
+/// which then made no count event, met no floor and set no `last_good':
+/// what it did holds at any such depth. None where either end is a state
+/// no key resumes.
+pub(crate) fn recorded(entry: &Scan, exit: &Scan, flags: Flags) -> Option<(Key, Exact, Option<Excursion>)> {
+    let key = Key::of(entry, Mode::of(entry, flags)?);
+    let mode = Mode::of(exit, flags)?;
+    let last_good = exit.assigned.map(|at| u32::try_from(at - entry.reached().char).ok()).map_or(Some(None), |offset| offset.map(Some))?;
+    let excursion = (key.depth >= 1 && exit.low >= 1)
+        .then(|| Excursion { exit: mode, rise: exit.depth - key.depth, fall: key.depth - exit.low });
+    Some((key, Exact { exit: Key::of(exit, mode), events: entry.count - exit.count, last_good }, excursion))
 }
 
 impl Excursion {

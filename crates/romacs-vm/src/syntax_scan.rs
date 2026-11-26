@@ -105,12 +105,6 @@ pub(crate) trait Text {
     fn stop_uncounted(&self) -> bool {
         false
     }
-    /// Ask the quit probe no more until `release_polls`: for a bounded piece
-    /// of work whose caller polls around it. What `release_polls` takes back.
-    fn hold_polls(&self) -> u32 {
-        0
-    }
-    fn release_polls(&self, _held: u32) {}
 }
 
 /// What `Text::pass` passed: where it ended, and the syntax of the last
@@ -372,6 +366,11 @@ pub(crate) struct Scan {
     /// summary of how far a span falls (`crate::syntax_summary::lists`).
     /// A stop for Lisp does not keep it.
     pub low: i64,
+    /// Where a forward list scan last set `last_good' at its floor since it
+    /// was cleared, the value it stored notwithstanding: a leaf's summary
+    /// records this, not a change of `last_good' (`crate::syntax_index`).
+    /// A stop for Lisp does not keep it.
+    pub assigned: Option<i64>,
 }
 impl Scan {
     /// The position a forward scan has read to: a comment scan's own,

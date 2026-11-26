@@ -21,13 +21,11 @@ struct Live<'a> {
     polls: Option<u64>,
     // CELL(Plain): a test text's step count, no Value.
     steps: Cell<u64>,
-    // CELL(Plain): whether its polls are held.
-    held: Cell<bool>,
 }
 thread_local! {
-    /// Where a test makes the quit probe due: once the scan has read the
-    /// character at this offset, every probe asks to stop. With how many
-    /// probes it answered so, and the furthest offset read.
+    /// Where a test makes the quit probe due: once the scan has stepped
+    /// over the character at this offset, every probe asks to stop. With how
+    /// many probes it answered so, and the furthest offset stepped over.
     static DUE_FROM: Cell<Option<usize>> = const { Cell::new(None) };
     static DUE_ANSWERS: Cell<u64> = const { Cell::new(0) };
     static SEEN: Cell<usize> = const { Cell::new(0) };
@@ -43,11 +41,12 @@ fn due_now() -> bool {
 }
 
 impl Text for Live<'_> {
-    fn char_at(&self, at: Pos) -> u32 {
+    fn char_at(&self, at: Pos) -> u32 { self.text.get(at.byte).copied().map_or(0, u32::from) }
+    fn inc(&self, at: Pos) -> Pos {
+        // The scanner steps over AT: the cut checks read without stepping.
         SEEN.with(|seen| seen.set(seen.get().max(at.byte)));
-        self.text.get(at.byte).copied().map_or(0, u32::from)
+        Pos { char: at.char + 1, byte: at.byte + 1 }
     }
-    fn inc(&self, at: Pos) -> Pos { Pos { char: at.char + 1, byte: at.byte + 1 } }
     fn dec(&self, at: Pos) -> Pos { Pos { char: at.char - 1, byte: at.byte - 1 } }
     fn pos(&self, charpos: i64) -> Pos {
         let c = charpos.clamp(1, i64::try_from(self.text.len()).expect("a test text") + 1);
@@ -58,9 +57,6 @@ impl Text for Live<'_> {
     }
     fn table_syntax(&self, c: u32) -> i32 { self.table.get(c as usize).copied().unwrap_or(SWORD) }
     fn stop_due(&self) -> bool {
-        if self.held.get() {
-            return false;
-        }
         if due_now() {
             return true;
         }
@@ -68,8 +64,6 @@ impl Text for Live<'_> {
         self.polls.is_some_and(|every| self.steps.get().is_multiple_of(every))
     }
     fn stop_uncounted(&self) -> bool { due_now() || self.stop_due() }
-    fn hold_polls(&self) -> u32 { u32::from(self.held.replace(true)) }
-    fn release_polls(&self, held: u32) { self.held.set(held != 0); }
 }
 
 /// What a callback did: the frontier it left, and the ranges whose
@@ -107,7 +101,7 @@ fn run(mut index: Option<&mut SyntaxIndex>, text: &[u8], table: &[i32; 128], pro
     let ppss = BTreeMap::new();
     let steps = Cell::new(0);
     for _ in 0..100_000 {
-        let live = Live { text, table, properties, polls, steps: Cell::new(steps.get()), held: Cell::new(false) };
+        let live = Live { text, table, properties, polls, steps: Cell::new(steps.get()) };
         let options = Options { propertize_done: done, ..options };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
         let args = (call.from, call.count, call.depth);
@@ -286,7 +280,7 @@ fn a_quit_on_entry_publishes_nothing() {
     let mut properties = vec![None; text.len()];
     let warm = run(Some(&mut index), text, &table, &mut properties, (Options::default(), None, None), call, &mut no_callback);
     let ppss = BTreeMap::new();
-    let live = Live { text, table: &table, properties: &properties, polls: Some(1), steps: Cell::new(0), held: Cell::new(false) };
+    let live = Live { text, table: &table, properties: &properties, polls: Some(1), steps: Cell::new(0) };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
     let (scans, folds) = (index.stats.leaf_scans, index.stats.folds);
     let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
@@ -303,42 +297,35 @@ fn indexed(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (polls, don
            resume: Option<Scan>, call: Call) -> Result<Option<i64>, Stopped<Box<Scan>>> {
     let properties = vec![None; text.len()];
     let ppss = BTreeMap::new();
-    let live = Live { text, table, properties: &properties, polls, steps: Cell::new(0), held: Cell::new(false) };
+    let live = Live { text, table, properties: &properties, polls, steps: Cell::new(0) };
     let options = Options { propertize_done: done, ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
     let context = Context { table: 1, writes: 0, escaped_ends: false, properties: done.is_some() };
     index.scan_lists(&mut scanner, text.len(), context, resume, (call.from, call.count, call.depth), call.sexpflag)
 }
 
-/// A cold scan whose quit probe comes due right after its first fold:
-/// every probe is a commit point, so what the run built before the stop
-/// stays, and the index then equals an uninterrupted run's. The stopped
-/// run keeps its fold and its summaries, goes on from where it stopped to
-/// the scanner's value, and ends with the leaves, summaries and folds a
-/// scan that never stopped makes; a warm scan after either reuses as much.
+/// A cold scan a poll stops inside its second leaf: every probe is a
+/// commit point, so what the run recorded before the stop stays, as an
+/// uninterrupted run has it up to there: the first leaf, read whole, and
+/// nothing of the second. It goes on from where it stopped to the
+/// scanner's value, and the next scan folds the first leaf.
 #[test]
 fn a_stopped_run_keeps_what_it_built() {
-    let text = format!("({})", "x".repeat(200));
+    let text = format!("({})", "x ".repeat(100));
     let (text, table) = (text.as_bytes(), lists_table());
     let call = Call { from: 1, count: 1, depth: 0, sexpflag: true };
     let mut control = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let expected = indexed(&mut control, text, &table, (None, None), None, call).ok();
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
-    // The probe's first call is on entry, its second after the first fold.
-    let stopped = indexed(&mut index, text, &table, (Some(2), None), None, call);
-    let Err(Stopped { halt: Halt::Poll, suspended: Some(scan) }) = stopped else { panic!("a poll after the first fold") };
-    assert!(scan.from.char > 16, "the scan stopped after its first fold, at {}", scan.from.char);
-    assert_eq!((index.stats.folds.iter().sum::<u64>(), index.stats.leaf_scans), (1, 1), "the fold and its summary stay");
+    let (stopped, _) = due_run(&mut index, text, &table, (Some(20), None), None, call);
+    let Err(Stopped { halt: Halt::Poll, suspended: Some(scan) }) = stopped else { panic!("a poll inside the second leaf") };
+    assert!((18..=32).contains(&scan.reached().char), "stopped inside the second leaf, at {}", scan.reached().char);
+    assert_eq!((index.stats.leaf_scans, index.stats.folds), (1, [0, 0]), "the first leaf is recorded, as it is by then without the stop");
     assert_eq!(index.stats.list_declined[Decline::Quit as usize], 1);
     assert_eq!(indexed(&mut index, text, &table, (None, None), Some(*scan), call).ok(), expected, "it goes on where it stopped");
-    let state = |index: &SyntaxIndex| (index.leaves(), index.stats.leaf_scans, index.stats.folds, index.stats.skipped, index.unsafe_cuts());
-    assert_eq!(state(&index), state(&control), "leaves, summaries, folds and cuts as if it never stopped");
-    let warm = |index: &mut SyntaxIndex| {
-        let (scans, skipped) = (index.stats.leaf_scans, index.stats.skipped);
-        indexed(index, text, &table, (None, None), None, call).ok();
-        (index.stats.leaf_scans - scans, index.stats.skipped - skipped)
-    };
-    assert_eq!(warm(&mut index), warm(&mut control), "a warm scan reuses as much after either");
+    let skipped = index.stats.skipped;
+    assert_eq!(indexed(&mut index, text, &table, (None, None), None, call).ok(), expected);
+    assert!(index.stats.skipped - skipped >= 16, "the next scan folds the first leaf: {:?}", index.stats);
 }
 
 /// The fields of a forward scan's continuation the scanner reads next.
@@ -361,7 +348,7 @@ fn a_frontier_on_a_cut_comes_before_a_poll_due_there() {
     let plain = {
         let properties = vec![None; text.len()];
         let ppss = BTreeMap::new();
-        let live = Live { text, table: &table, properties: &properties, polls: None, steps: Cell::new(0), held: Cell::new(false) };
+        let live = Live { text, table: &table, properties: &properties, polls: None, steps: Cell::new(0) };
         let options = Options { propertize_done: Some(17), ..Options::default() };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
         let Err(Stopped { halt, suspended: Some(scan) }) = scanner.scan_lists(1, 1, 0, true) else { panic!("a stop at the frontier") };
@@ -395,7 +382,7 @@ fn a_fold_onto_the_frontier_does_not_ask_the_probe() {
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     indexed(&mut index, text, &table, (None, Some(i64::MAX)), None, call).ok();
     let (properties, ppss) = (vec![None; text.len()], BTreeMap::new());
-    let live = Live { text, table: &table, properties: &properties, polls: Some(1000), steps: Cell::new(0), held: Cell::new(false) };
+    let live = Live { text, table: &table, properties: &properties, polls: Some(1000), steps: Cell::new(0) };
     let options = Options { propertize_done: Some(17), ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
     let context = Context { table: 1, writes: 0, escaped_ends: false, properties: true };
@@ -425,7 +412,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
     let ppss = BTreeMap::new();
     let mut scan = |index: &mut SyntaxIndex, text: &[u8], k: usize, writes: u64| {
         let properties = vec![None; text.len()];
-        let live = Live { text, table: &tables[k], properties: &properties, polls: None, steps: Cell::new(0), held: Cell::new(false) };
+        let live = Live { text, table: &tables[k], properties: &properties, polls: None, steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
         let expected = scanner.scan_lists(call.from, call.count, call.depth, true).map_err(|stopped| stopped.halt);
         let context = Context { table: u64::try_from(k).unwrap() + 1, writes, escaped_ends: false, properties: false };
@@ -442,7 +429,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
     let (mut stopped, mut completed) = (index.clone_for_test(), index.clone_for_test());
     {
         let properties = vec![None; text.len()];
-        let live = Live { text: &text, table: &tables[4], properties: &properties, polls: Some(2), steps: Cell::new(0), held: Cell::new(false) };
+        let live = Live { text: &text, table: &tables[4], properties: &properties, polls: Some(2), steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
         let context = Context { table: 5, writes: 0, escaped_ends: false, properties: false };
         let run = stopped.scan_lists(&mut scanner, text.len(), context, None, (call.from, call.count, call.depth), true);
@@ -572,21 +559,25 @@ fn randomized_forward(seed: u64, cases: u64) {
                 _ => Some(call.from.max(1) + i64::try_from(rng.below(4 * leaf + 1)).unwrap()),
             };
             let polls = rng.chance(25).then(|| 3 + rng.next() % 60);
-            let callback_seed = rng.next();
-            let (plain_calls, served_calls) = (Cell::new(0), Cell::new(0));
-            let mut plain_properties = properties.clone();
-            let plain = run(None, &text, &table, &mut plain_properties, (options, done, polls), call,
-                            &mut random_callback(callback_seed, leaf, &table, &plain_calls));
-            let before = (index.stats.folds, index.stats.skipped);
-            let served = run(Some(&mut index), &text, &table, &mut properties, (options, done, polls), call,
-                             &mut random_callback(callback_seed, leaf, &table, &served_calls));
-            assert_eq!(served, plain, "seed {seed:#x} case {case} round {round}: {call:?}, leaf {leaf}, frontier {done:?}, polls {polls:?}, text {:?}",
-                       String::from_utf8_lossy(&text));
-            assert_eq!(properties, plain_properties);
-            calls += 1;
-            stopped += u64::from(!served.stops.is_empty());
-            skipped += index.stats.skipped - before.1;
-            folds = [folds[0] + index.stats.folds[0] - before.0[0], folds[1] + index.stats.folds[1] - before.0[1]];
+            // The call, then the same call again, warm on what the first
+            // recorded: a leaf's summaries come from a scan's read of it.
+            for pass in 0..2 {
+                let callback_seed = rng.next();
+                let (plain_calls, served_calls) = (Cell::new(0), Cell::new(0));
+                let mut plain_properties = properties.clone();
+                let plain = run(None, &text, &table, &mut plain_properties, (options, done, polls), call,
+                                &mut random_callback(callback_seed, leaf, &table, &plain_calls));
+                let before = (index.stats.folds, index.stats.skipped);
+                let served = run(Some(&mut index), &text, &table, &mut properties, (options, done, polls), call,
+                                 &mut random_callback(callback_seed, leaf, &table, &served_calls));
+                assert_eq!(served, plain, "seed {seed:#x} case {case} round {round} pass {pass}: {call:?}, leaf {leaf}, frontier {done:?}, polls {polls:?}, text {:?}",
+                           String::from_utf8_lossy(&text));
+                assert_eq!(properties, plain_properties);
+                calls += 1;
+                stopped += u64::from(!served.stops.is_empty());
+                skipped += index.stats.skipped - before.1;
+                folds = [folds[0] + index.stats.folds[0] - before.0[0], folds[1] + index.stats.folds[1] - before.0[1]];
+            }
         }
     }
     println!("forward scans: {calls} calls, {stopped} stopped for Lisp, folds {folds:?}, {skipped} characters skipped");

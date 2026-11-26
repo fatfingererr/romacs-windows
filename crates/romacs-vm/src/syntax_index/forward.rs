@@ -9,22 +9,26 @@
 //! Otherwise the scanner reads the leaf with its live count, floor and
 //! `last_good', and the loop consults the index again at the leaf's end.
 //!
-//! A leaf's summaries are made when the scan reaches it, by one scan that
-//! is its read; an inner node's are composed only from what its children
-//! keep. Only text wholly before the accessible end and, where
+//! A leaf's summaries are recorded by the scanner's own read of it, from
+//! its start to its end, whole (`record_leaf`): nothing is read to make a
+//! summary, and a leaf a scan ends in, or stops in, records nothing. An
+//! inner node's are composed only from what its children keep. Only text
+//! wholly before the accessible end and, where
 //! `syntax-table' properties are honoured, wholly below
 //! `syntax-propertize--done' folds: the scanner stops for
 //! `internal--syntax-propertize' where GNU's does, and after the call the
 //! scan folds again up to the new frontier.
 //!
-//! The loop asks the quit probe on entry and after every fold; the scanner
-//! reading a leaf polls as it always does, and a summary's scan, at most a
-//! leaf or two, does not. Every probe is a commit point: no mutation of
-//! the index is under way when one is asked, so what a run built before a
-//! stop for a poll stays, a derived cache made from the real text, and the
-//! scan goes on, if nothing quits, where its last fold or read left it.
+//! The loop asks the quit probe on entry, after every fold, and at every
+//! leaf end its read stops at, which stands in for the scanner's own poll
+//! there: after the leaf is recorded, and after the stop for Lisp where the
+//! frontier is that end. The scanner reading a leaf polls as it always
+//! does. Every probe is a commit point: no mutation of the index is under
+//! way when one is asked, so what a run recorded before a stop for a poll
+//! stays, a derived cache made from the real text, and the scan goes on, if
+//! nothing quits, where its last fold or read left it.
 use super::*;
-use crate::syntax_scan::{Halt, Pos, Scan, Stopped};
+use crate::syntax_scan::{Halt, Scan, Stopped};
 use crate::syntax_summary::lists::{Flags, Key as ExactKey};
 
 /// A forward list scan's end: its value, or its stop.
@@ -97,6 +101,8 @@ impl SyntaxIndex {
             // No tree yet is one raw leaf: `prepare' makes it.
             let (leaf_start, leaf_chars, raw) = if self.root.is_some() { self.leaf_at(at) } else { (at, chars.saturating_sub(at), true) };
             let next = leaf_start + leaf_chars;
+            // The leaf is recorded where it is read whole and could fold.
+            let mut recordable = None;
             if position(leaf_start) < zv && (raw || (leaf_start == at && at < limit)) {
                 let Some(context) = slot else {
                     slot = Some(self.prepare(chars, context.clone()));
@@ -110,6 +116,9 @@ impl SyntaxIndex {
                     continue;
                 }
                 let to = self.fold_end(context, at, limit);
+                if !raw && next <= to {
+                    recordable = Some(context);
+                }
                 if !raw && at < to {
                     let (reached, polled) = self.fold_from(scanner, context, &mut scan, (at, to), flags, segment);
                     // As the scanner's update where the last span ended: the
@@ -132,15 +141,50 @@ impl SyntaxIndex {
                 return scanner.lists(scan, sexpflag);
             }
             // Read to the leaf's end, stopping there as for propertization.
+            let entry = recordable.map(|_| {
+                (scan.low, scan.assigned) = (scan.depth, None);
+                scan
+            });
             scanner.options.propertize_done = Some(done.map_or(position(next), |done| done.min(position(next))));
             let run = scanner.lists(scan, sexpflag);
             scanner.options.propertize_done = done;
-            match run {
-                Err(Stopped { halt: Halt::Propertize(_, charpos), suspended: Some(suspended) })
-                    if scanner.update_forward(charpos).is_ok() => scan = *suspended,
-                run => return run,
+            let Err(Stopped { halt: Halt::Propertize(_, charpos), suspended: Some(suspended) }) = run else { return run };
+            if let (Some(context), Some(entry)) = (recordable, entry)
+                && charpos == position(next)
+                && suspended.reached().char == position(next)
+            {
+                self.record_leaf(context, leaf_start, (&entry, &suspended), flags);
             }
+            // The real frontier first, then the poll this stop stood in for.
+            if let Err(halt) = scanner.update_forward(charpos) {
+                return Err(Stopped { halt, suspended: Some(suspended) });
+            }
+            if scanner.text.stop_uncounted() {
+                return Err(Stopped { halt: Halt::Poll, suspended: Some(suspended) });
+            }
+            scan = *suspended;
         }
+    }
+
+    /// Record in the leaf at offset START, for context slot CONTEXT, the
+    /// summaries of the read of it from ENTRY to EXIT under FLAGS, unless
+    /// its end is unsafe for CONTEXT: its exact entry, and its excursion
+    /// where it is one and the leaf keeps none for that mode.
+    fn record_leaf(&mut self, context: u8, start: usize, (entry, exit): (&Scan, &Scan), flags: Flags) {
+        let Some((key, exact, excursion)) = list_summary::recorded(entry, exit, flags) else { return };
+        let Self { root: Some(root), stats, .. } = self else { return };
+        let leaf = leaf_mut(root, start);
+        if leaf.raw || leaf.unsafe_ends & (1 << context) != 0 {
+            return;
+        }
+        let look = Look { context };
+        stats.leaf_scans += 1;
+        if let Some(excursion) = excursion
+            && Self::excursion(stats, look, &mut *leaf, key.mode()).is_none()
+        {
+            Self::remember(stats, leaf, Entry::Excursion(context, key.mode(), Some(excursion)));
+        }
+        Self::remember(stats, leaf, Entry::Exact(context, key, Some(exact)));
     }
 
     /// The leaf holding offset AT: its start, characters, and whether it
@@ -195,62 +239,28 @@ impl SyntaxIndex {
     }
 
     /// Carry SCAN across NODE, at offset START, on its excursion or its
-    /// exact summary, where one qualifies, a leaf's made now where it has
-    /// none: whether it did.
+    /// exact summary, where one qualifies: whether it did.
     fn fold_node<T: Text>(stats: &mut Stats, look: Look, scanner: &mut Scanner<'_, T>, (node, start): (&mut Node, usize),
                           scan: &mut Scan, flags: Flags) -> bool {
         let Some(mode) = Mode::of(scan, flags) else { return false };
         let key = ExactKey::of(scan, mode);
         let chars = node.chars;
         let (from, end) = (scan.reached(), scanner.text.pos(position(start + chars)));
-        let mut built = false;
-        loop {
-            if scan.depth >= 1
-                && let Some(Some(span)) = Self::excursion(stats, look, &mut *node, mode)
-                && span.fits(scan.depth)
-            {
-                span.apply(scan, end);
-                stats.folds[0] += 1;
-                break;
-            }
-            match Self::exact(stats, look, (&mut *node, start), key) {
-                Some(Some(span)) if span.fits(scan.count) => {
-                    span.apply(scan, from, end);
-                    stats.folds[1] += 1;
-                    break;
-                }
-                None if !built && node.is_leaf() => {
-                    if !Self::build_leaf(stats, look, scanner, (&mut *node, from, end), key) {
-                        return false;
-                    }
-                    built = true;
-                }
-                _ => return false,
-            }
-        }
-        let chars = u64::try_from(chars).unwrap_or(u64::MAX);
-        stats.skipped += chars;
-        if built {
-            stats.built += chars;
-        }
-        true
-    }
-
-    /// Make the summaries at KEY of a leaf from FROM to END by one scan: its
-    /// exact one, and the excursion of KEY's mode where the scan is one and
-    /// the leaf keeps none for that mode. False, nothing kept, where a quit
-    /// came due during the scan.
-    fn build_leaf<T: Text>(stats: &mut Stats, look: Look, scanner: &mut Scanner<'_, T>, (node, from, end): (&mut Node, Pos, Pos),
-                           key: ExactKey) -> bool {
-        let Some(made) = list_summary::summarize(scanner, from, end.char, key) else { return false };
-        stats.leaf_scans += 1;
-        let (exact, excursion) = made.map_or((None, None), |(exact, excursion)| (Some(exact), excursion));
-        if let Some(excursion) = excursion
-            && Self::excursion(stats, look, &mut *node, key.mode()).is_none()
+        if scan.depth >= 1
+            && let Some(Some(span)) = Self::excursion(stats, look, &mut *node, mode)
+            && span.fits(scan.depth)
         {
-            Self::remember(stats, node, Entry::Excursion(look.context, key.mode(), Some(excursion)));
+            span.apply(scan, end);
+            stats.folds[0] += 1;
+        } else if let Some(Some(span)) = Self::exact(stats, look, (&mut *node, start), key)
+            && span.fits(scan.count)
+        {
+            span.apply(scan, from, end);
+            stats.folds[1] += 1;
+        } else {
+            return false;
         }
-        Self::remember(stats, node, Entry::Exact(look.context, key, exact));
+        stats.skipped += u64::try_from(chars).unwrap_or(u64::MAX);
         true
     }
 
@@ -338,4 +348,18 @@ impl SyntaxIndex {
             _ => None,
         })
     }
+}
+
+/// The leaf holding offset AT under NODE.
+fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
+    while !node.is_leaf() {
+        let last = node.children.len() - 1;
+        let mut i = 0;
+        while i < last && at >= node.children[i].chars {
+            at -= node.children[i].chars;
+            i += 1;
+        }
+        node = &mut node.children[i];
+    }
+    node
 }

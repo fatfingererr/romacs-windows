@@ -218,7 +218,7 @@ impl<T: Text> Scanner<'_, T> {
     pub(crate) fn lists(&mut self, scan: Scan, sexpflag: bool) -> Result<Option<i64>, Stopped<Box<Scan>>> {
         let Scan {
             mut at, mut from, mut count, mut depth, min_depth, mut mathexit, mut last_good, mut c, mut syntax, mut code,
-            mut comstyle, mut comnested, mut mark, mut forw, mut low,
+            mut comstyle, mut comnested, mut mark, mut forw, mut low, mut assigned,
         } = scan;
         let stop = if count > 0 { self.zv.char } else { self.begv.char };
         let symbol = sexpflag && self.options.multibyte_syntax_as_symbol;
@@ -230,7 +230,7 @@ impl<T: Text> Scanner<'_, T> {
                     halt: $halt,
                     suspended: Some(Box::new(Scan {
                         at: $next, from, count, depth, min_depth, mathexit, last_good, c, syntax, code, comstyle,
-                        comnested, mark, forw: $forw, low,
+                        comnested, mark, forw: $forw, low, assigned,
                     })),
                 }
             };
@@ -271,7 +271,7 @@ impl<T: Text> Scanner<'_, T> {
                     code = self.class(from, symbol);
                     comnested = nested(syntax);
                     comstyle = comment_style(syntax, 0);
-                    if depth == min_depth { last_good = from.char; }
+                    if depth == min_depth { (last_good, assigned) = (from.char, Some(from.char)); }
                     from = self.text.inc(from);
                     update!(ScanAt::Stepped);
                     ScanAt::Stepped

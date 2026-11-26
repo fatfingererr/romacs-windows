@@ -48,11 +48,9 @@ struct View<'a> {
     // CELL(Plain)
     window: std::cell::Cell<(usize, &'a [u8])>,
     /// Whether a step asks the quit probe (`Text::stop_due`,
-    /// `Vm::native_stop_due`), off while a summary's scan holds the polls
-    /// (`hold_polls`), and the steps left before it asks: 1 once a pass
-    /// stopped for it.
-    // CELL(Plain)
-    stop: std::cell::Cell<bool>,
+    /// `Vm::native_stop_due`), and the steps left before it asks: 1 once a
+    /// pass stopped for it.
+    stop: bool,
     // CELL(Plain)
     countdown: std::cell::Cell<u32>,
     /// A forward list scan's first run hands over to the summaries at the
@@ -101,7 +99,7 @@ impl<'a> View<'a> {
             self.handover.set(2);
             return true;
         }
-        self.stop.get() && self.vm.native_stop_due()
+        self.stop && self.vm.native_stop_due()
     }
     #[inline]
     fn new(vm: &'a Vm, index: usize, table: Value, properties: bool, stop: bool) -> Self {
@@ -121,7 +119,7 @@ impl<'a> View<'a> {
             ascii: [const { std::cell::Cell::new(UNREAD) }; 128],
             last: std::cell::Cell::new((usize::MAX, 0)),
             window: std::cell::Cell::new((0, &[])),
-            stop: std::cell::Cell::new(stop),
+            stop,
             countdown: std::cell::Cell::new(if stop { super::quit_poll::POLL_STEPS } else { u32::MAX }),
             handover: std::cell::Cell::new(0),
         }
@@ -168,21 +166,7 @@ impl<'a> View<'a> {
 
 impl scan::Text for View<'_> {
     fn stop_uncounted(&self) -> bool {
-        self.stop.get() && self.vm.native_stop_due()
-    }
-    /// Every probe of the view, the bulk pass's and the self-counting
-    /// loops' included, is off until `release_polls`: no check is added to
-    /// the plain loop. What it gives back: the countdown, or `u32::MAX`
-    /// where the view was not polling (a hold inside a hold).
-    fn hold_polls(&self) -> u32 {
-        let countdown = self.countdown.replace(u32::MAX);
-        if self.stop.replace(false) { countdown } else { u32::MAX }
-    }
-    fn release_polls(&self, held: u32) {
-        if held != u32::MAX {
-            self.stop.set(true);
-            self.countdown.set(held);
-        }
+        self.stop && self.vm.native_stop_due()
     }
     #[inline]
     fn stop_due(&self) -> bool {
@@ -302,9 +286,8 @@ impl scan::Text for View<'_> {
                 break;
             }
             // A run over many chunks stops for the quit probe, which the
-            // scan's next step then answers (`stop_due`), unless a summary's
-            // scan holds the polls (`hold_polls`).
-            if self.stop.get() && self.vm.native_stop_due() {
+            // scan's next step then answers (`stop_due`).
+            if self.stop && self.vm.native_stop_due() {
                 self.countdown.set(1);
                 break;
             }
@@ -404,7 +387,7 @@ impl ListCall {
         let Listing { served, handover, left, fired, mismatch } = listing;
         match served {
             Some(served) => indexed_lists(view, scanner, served, self, mismatch),
-            None if self.resume.is_none() && view.stop.get() && view.vm.entry_stop_due() => Err(Halt::Poll.into()),
+            None if self.resume.is_none() && view.stop && view.vm.entry_stop_due() => Err(Halt::Poll.into()),
             None => {
                 if *handover {
                     view.handover.set(1);
@@ -518,7 +501,7 @@ fn memory_scan(values: &[Value], pos: impl Fn(i64) -> Pos) -> scan::Scan {
         at: scan::ScanAt::ALL[usize::try_from(int(0)).expect("saved label")],
         from: pos(int(1)), count: int(2), depth: int(3), min_depth: int(4), mathexit: int(5) != 0, last_good: int(6),
         c: u32::try_from(int(7)).expect("saved character"), syntax: syntax(8), code: syntax(9), comstyle: syntax(10),
-        comnested: int(11) != 0, mark: pos(int(12)), forw: memory_forw(&values[13..], pos), low: 0,
+        comnested: int(11) != 0, mark: pos(int(12)), forw: memory_forw(&values[13..], pos), low: 0, assigned: None,
     }
 }
 
@@ -1122,7 +1105,7 @@ impl Leaf<'_> {
         let items = [
             ("served", int(stats.served)), ("declined", declined), ("leaves", int(leaves as u64)),
             ("list-served", int(stats.list_served)), ("list-declined", list_declined),
-            ("folds", folds), ("skipped", int(stats.skipped)), ("reused", int(stats.skipped.saturating_sub(stats.built))),
+            ("folds", folds), ("skipped", int(stats.skipped)), ("reused", int(stats.skipped)),
             ("evictions", evictions),
             ("leaf-scans", int(stats.leaf_scans)), ("plain-leaves", int(stats.plain_leaves)),
             ("composed", int(stats.composed)), ("context-switches", int(stats.switches)),
@@ -1184,12 +1167,16 @@ mod tests {
 
     #[test]
     fn list_summary_stats_report_service_by_run() {
+        if !super::record_tests::own_process("tests::list_summary_stats_report_service_by_run") {
+            return;
+        }
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         let result = vm.eval_source_raw(r#"(with-temp-buffer
           (insert (make-string 20000 ?a))
           (goto-char 7)
           (setq indexed (list (scan-sexps 1 (point-max)) (point)))
+          (scan-sexps 1 (point-max))
           (scan-sexps (- (point-max) 5) (point-max))
           (let ((saved (syntax-table)))
             (set-syntax-table (copy-syntax-table saved))
@@ -1217,15 +1204,17 @@ mod tests {
                         (cdr (assq 'properties declined)) (cdr (assq 'quit declined))
                         (> (cdr (assq 'exact (plist-get stats :folds))) 0)
                         (plist-get stats :context-switches)))))"#).unwrap();
-        // Served: the scan, the scan in another table, and the scan whose
-        // first run stopped for Lisp before it read anything, each with a
-        // count no text can use up, so from the start, as on beta. The one
-        // an error ends at once is served from the start too and folds
-        // nothing (short), back in the first table (a third switch). The
-        // one from five characters before the end, too short to pay, ends
-        // within its first 1,024 steps and consults nothing.
+        // Every scan with a count no text can use up goes to the index from
+        // the start, as on beta. The first in each context folds nothing
+        // (short): it records the leaves it reads. That is the scan, the one
+        // in another table, the one whose first run stopped for Lisp before
+        // it read anything, and the one an error ends at once (back in the
+        // first table, a third switch). The scan repeated after the first is
+        // served, folding exact entries. The one from five characters
+        // before the end, too short to pay, ends within its first 1,024
+        // steps and consults nothing.
         assert_eq!(vm.display(result).unwrap(),
-                   "((nil 7) (nil 7) (scan-error \"Containing expression ends prematurely\" 1 2) 7 (0 3 1 1 0 0 t 3))");
+                   "((nil 7) (nil 7) (scan-error \"Containing expression ends prematurely\" 1 2) 7 (0 1 4 1 0 0 t 3))");
     }
 
     /// A short scan whose first run stops for `internal--syntax-propertize'
@@ -1268,40 +1257,6 @@ mod tests {
           (list (plist-get (romacs-syntax-summaries-stats) :served)
                 (>= (* 1024 (+ 2 (plist-get (romacs-syntax-summaries-stats) :leaves))) (buffer-size))))"#).unwrap();
         assert_eq!(vm.display(result).unwrap(), "(1 t)");
-    }
-
-    /// A leaf summary's scan holds its polls, the comment fast path's bulk
-    /// pass included: with a quit pending, the production view's scan of
-    /// a leaf whose comment ends a pass early (a word-syntax property at
-    /// 400) still makes the summary rather than stopping for the probe
-    /// inside it (Sol's r3 witness).
-    #[test]
-    fn a_leaf_summary_holds_the_bulk_pass_poll() {
-        use crate::syntax_scan::{self as scan, Scanner};
-        use crate::syntax_summary::lists::{Key, Mode};
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "held pass"))
-          (insert "(;" (make-string 10000 ?x) "\n)")
-          (set-syntax-table (copy-syntax-table))
-          (modify-syntax-entry ?\; "<") (modify-syntax-entry ?\n ">")
-          (put-text-property 400 401 'syntax-table '(2)))"#).unwrap();
-        let signal = std::sync::Arc::new(crate::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        assert!(signal.interrupt());
-        vm.mutator.native_quit = true;
-        let index = vm.buffer_index().unwrap();
-        let table = vm.buffer_syntax_table(index);
-        vm.flatten_table(table);
-        let view = super::View::new(&vm, index, table, true, true);
-        let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
-        let options = scan::Options { ignore_comments: true, propertize_done: Some(zv.char), ..scan::Options::default() };
-        let mut scanner = Scanner { text: &view, begv, zv, options, ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };
-        let start = scanner.start_lists(1, i64::MAX, 0).ok().expect("a start");
-        let mode = Mode::of(&start, (false, true, false)).expect("a mode");
-        let summary = crate::syntax_summary::lists::summarize(&mut scanner, start.from, 1025, Key::of(&start, mode));
-        assert!(summary.is_some(), "the summary's scan held its polls");
     }
 
     /// A quit pending when the list scan primitive starts stops it before
@@ -1443,6 +1398,9 @@ mod tests {
     /// setup).
     #[test]
     fn a_pending_quit_stops_an_indexed_scan_on_entry() {
+        if !super::record_tests::own_process("tests::a_pending_quit_stops_an_indexed_scan_on_entry") {
+            return;
+        }
         use crate::syntax_scan::{self as scan, Halt, Scanner};
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();

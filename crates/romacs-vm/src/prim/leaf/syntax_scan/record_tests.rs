@@ -3,6 +3,23 @@
 //! a summary, and nothing twice.
 use crate::Vm;
 
+/// Whether this process is the one the test NAME (its path under
+/// `prim::leaf::syntax_scan`) runs its body in, running it alone in a
+/// child otherwise: a test of what a later call reuses reads a context the
+/// char-table writes of any other test in the process would invalidate.
+pub(super) fn own_process(name: &str) -> bool {
+    const CHILD: &str = "ROMACS_SYNTAX_RECORD_CHILD";
+    let own = format!("prim::leaf::syntax_scan::{name}");
+    if std::env::var(CHILD).is_ok_and(|child| child == own) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own, "--nocapture"]).env(CHILD, &own).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    false
+}
+
 /// The syntax reads and the value of SCAN in a fresh buffer TEXT inserts,
 /// with the summaries inhibited or not, and the leaves the indexed one
 /// summarized.
@@ -23,8 +40,9 @@ fn reads(text: &str, scan: &str, inhibited: bool) -> (usize, String, i64) {
 /// whose match lies past the first leaf boundary after the scan's handover
 /// to the index, 827 characters into its leaf, and a variant with the
 /// match on the leaf's last byte. The indexed scan reads what the plain one
-/// reads, but for the checks of a few cuts, and summarizes no leaf: the one
-/// the match ends in is read once and recorded by no one.
+/// reads, but for the checks of a few cuts: the leaf the match ends in is
+/// read once and recorded by no one, so the leaves recorded are at most the
+/// whole ones before it.
 #[test]
 fn a_match_inside_a_leaf_is_read_once() {
     for closer in [5 * 1024 + 827, 6 * 1024 - 1] {
@@ -38,7 +56,8 @@ fn a_match_inside_a_leaf_is_read_once() {
         assert_eq!(served, value, "the closer at offset {closer}");
         assert_eq!(value, (closer + 2).to_string(), "the match");
         assert!(indexed <= plain + 80, "the closer at offset {closer}: {indexed} syntax reads indexed, {plain} plain");
-        assert_eq!(scans, 0, "the closer at offset {closer}: no leaf summarized");
+        let before = i64::try_from(closer / crate::syntax_index::LEAF).unwrap();
+        assert!(scans <= before, "the closer at offset {closer}: {scans} leaves recorded, of {before} whole ones before its leaf");
     }
 }
 
@@ -50,6 +69,9 @@ fn a_match_inside_a_leaf_is_read_once() {
 /// first leaf on what the first recorded (Sol's S1c B1).
 #[test]
 fn a_floor_assignment_is_recorded_even_where_it_keeps_the_value() {
+    if !own_process("record_tests::a_floor_assignment_is_recorded_even_where_it_keeps_the_value") {
+        return;
+    }
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let shown = |vm: &mut Vm, source: &str| {
