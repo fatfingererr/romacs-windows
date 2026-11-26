@@ -1489,11 +1489,10 @@ pub struct Vm {
     /// entry traced while its list lives and moved with it (`Vm::weak_round`).
     #[snapshot(at_rest)]
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's last fitted line (a `display::mode_line::Band'),
-    /// kept for a click to read (`Vm::status_bar_target'); its object
-    /// constants are traced handles.
+    /// The status bar's last fitted line, kept for a click to read
+    /// (`Vm::status_bar_target'); its object constants are traced handles.
     #[snapshot(at_rest)]
-    status_bar_line: Option<Box<dyn std::any::Any>>,
+    status_bar_line: Option<display::BarLine>,
     loader: loader::Loader,
     source_cache: source_cache::SourceCache,
     macros: HashSet<usize>,
@@ -1515,13 +1514,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     typing: typing::Typing,
     /// This VM's key to the UI its host attached on the host's thread
-    /// (ui.rs): the layout and session hosts live there, not in the VM.
+    /// (ui.rs): the layout, session, display and terminal hosts live
+    /// there, not in the VM.
     /// Detach every host before moving a VM to another thread.
     #[snapshot(at_rest)]
     ui_key: Option<ui::UiKey>,
-    /// The embedder's window system while one is attached (display_host.rs).
-    #[snapshot(at_rest)]
-    display: Option<display_host::Display>,
     /// The visual configuration Lisp asked for (`romacs--effect-set'),
     /// which the open display shows.
     #[snapshot(at_rest)]
@@ -1569,8 +1566,6 @@ pub struct Vm {
     trapped: HashSet<usize>,
     /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
-    #[snapshot(at_rest)]
-    terminal_host: Option<Box<dyn terminal_host::TerminalHost>>,
     terminal_bindings: Vec<terminal_host::TerminalBinding>,
     /// The buffer list's order (buffer_order.rs): roots for collection.
     buffer_order: buffer_order::BufferOrder,
@@ -1840,7 +1835,6 @@ impl Vm {
             deferred_event: None,
             typing: typing::Typing::default(),
             ui_key: None,
-            display: None,
             visual: Box::default(),
             idle_since: None,
             redisplay_since_mark: None,
@@ -1859,7 +1853,6 @@ impl Vm {
             environment_snapshot: Some(environment::snapshot()),
             trapped: HashSet::default(),
             doc_file: None,
-            terminal_host: None,
             terminal_bindings: Vec::new(),
             buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
