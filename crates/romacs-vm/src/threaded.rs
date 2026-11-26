@@ -792,6 +792,8 @@ impl Program {
 /// pointer into the engine's frame and no copy. The instruction and entry
 /// buffers themselves do not move, so the addresses a suspended handler holds
 /// stay good; its registers stay where they are in `Mutator::stack` (`Registers`).
+/// It holds no address: the engine keeps its frames, and its registers are a
+/// slot, so the record is `Send`.
 pub(super) struct Suspended {
     code: Vec<Code>,
     entries: Vec<EntryCache>,
@@ -799,26 +801,27 @@ pub(super) struct Suspended {
     apply_function: Option<Value>,
     controls: Vec<Control>,
     escape: Option<Escape>,
-    frames: Vec<Frame>,
     /// Where its registers are: file FILE of `Mutator::stack` (`Registers::file`),
     /// the current one until something sets them aside.
     file: usize,
     /// The running activation's function, or `K_FUNCTION` in a continuation.
     function: usize,
-    regs: *mut Value,
+    /// The running activation's first register, a slot of file FILE.
+    regs: usize,
     /// The highest slot of its file written since the last collection: what
     /// `Vm::clear_dead_tails` clears down to the top.
     stack_used: usize,
     spread_end: usize,
 }
+// The record holds no address (a step toward a `Send` Vm).
+const _: fn() = || { fn send<T: Send>() {} send::<Suspended>(); };
 impl Suspended {
     /// The end of the registers this engine still uses in FILE: its running
     /// activation's window, and a pending spread's. A continuation's width is
     /// its layout's, from its header; anything unreadable is the whole file,
     /// so a fault costs retention, never a root.
     fn top(&self, file: &[Value], functions: &[Arc<Function>]) -> usize {
-        let slot = std::mem::size_of::<Value>();
-        let start = (self.regs as usize).wrapping_sub(file.as_ptr() as usize) / slot;
+        let start = self.regs;
         let width = if self.function == K_FUNCTION {
             let count = |at: usize| file.get(start + at).and_then(|v| v.integer_value()).and_then(|n| usize::try_from(n).ok());
             count(K_SAVED_N).zip(count(K_ARGS_N)).map(|(saved, args)| K_SAVED + saved + args)
@@ -929,26 +932,19 @@ impl Vm {
         #[cfg(test)]
         CLEARED.with(|log| log.borrow_mut().push(cleared));
     }
-    /// Every suspended engine's activations, oldest engine first, as Lisp data:
-    /// ((ENGINE KIND FUNCTION FILE START)...). KIND is `function` or
-    /// `continuation` (`K_CODE`) for those its frames saved, and `running` for
-    /// the one it was in. FUNCTION is nil in a continuation, which runs no
-    /// function's code. FILE and START say where its registers are.
+    /// Every suspended engine's running activation, oldest engine first, as
+    /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
+    /// a continuation (`K_CODE`), which runs no function's code. FILE and START
+    /// say where its registers are. The frames an engine saved stay with the
+    /// engine while it is suspended, out of the Vm's reach: the backtrace
+    /// names their calls.
     pub(crate) fn suspended_activations(&mut self) -> Value {
         let number = |n: usize| Value::integer(i64::try_from(n).expect("an index fits i64")).expect("an index fits a fixnum");
-        let [function, continuation, running] = ["function", "continuation", "running"].map(|kind| self.intern(kind));
-        let mut rows = Vec::new();
-        for (engine, record) in self.mutator_rest.suspended.iter().enumerate() {
-            let base = self.mutator.stack.file(record.file).as_ptr() as usize;
-            let start = |regs: *mut Value| (regs as usize).wrapping_sub(base) / std::mem::size_of::<Value>();
-            let code_of = |code: usize| if code == K_FUNCTION { Value::NIL } else { number(code) };
-            let row = |kind, code: usize, regs| [number(engine), kind, code_of(code), number(record.file), number(start(regs))];
-            for frame in &record.frames {
-                let kind = if K_CODE.as_ptr_range().contains(&frame.pc) { continuation } else { function };
-                rows.push(row(kind, frame.function as usize, frame.regs));
-            }
-            rows.push(row(running, record.function, record.regs));
-        }
+        let running = self.intern("running");
+        let rows: Vec<[Value; 5]> = self.mutator_rest.suspended.iter().enumerate().map(|(engine, record)| {
+            let function = if record.function == K_FUNCTION { Value::NIL } else { number(record.function) };
+            [number(engine), running, function, number(record.file), number(record.regs)]
+        }).collect();
         let rows: Vec<Value> = rows.iter().map(|row| self.list_value(row)).collect();
         self.list_value(&rows)
     }
@@ -5695,7 +5691,27 @@ unsafe fn nconc2(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
 unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        // A flagged heap stamps what it allocates: out of line, by tail call.
+        if e.vm.conses.flags() != 0 {
+            return cons_flagged(e, r, pc);
+        }
+        let i = &*pc;
+        *r.add(i.a) = e.vm.alloc_cons_unflagged(*r.add(i.d), *r.add(i.d + 1));
+        advance(e, r, pc)
+    }
+}
+/// `cons` in a flagged heap (`table::L1`).
+/// # Safety
+/// As `cons`.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn cons_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let i = &*pc;
@@ -5730,7 +5746,28 @@ unsafe fn cold(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
 unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        // A flagged heap stamps what it allocates: out of line, by tail call.
+        if e.vm.cells.flags() != 0 {
+            return cell_flagged(e, r, pc);
+        }
+        let reg = (*pc).a;
+        let index = e.vm.alloc_cell_unflagged(*r.add(reg));
+        *r.add(reg) = Value::reference(index, 5);
+        advance(e, r, pc)
+    }
+}
+/// `cell` in a flagged heap (`table::L1`).
+/// # Safety
+/// As `cell`.
+#[inline(never)]
+// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
+unsafe fn cell_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let reg = (*pc).a;

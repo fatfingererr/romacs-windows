@@ -141,7 +141,9 @@ impl Vm {
             if first.integer_value() == Some(0) {
                 let table = self.allocate_object(Object::Obarray(Box::new(Obarray::new(0, false))));
                 if Self::image_value(value) { return Err(self.read_only_fault(value)); }
-                if let Object::Vector(v) = self.object_mut(value).map_err(prim::Fault::Error)? { v[0] = table; }
+                let i = self.writable_object(value).map_err(prim::Fault::Error)?;
+                // Through the slot-write seam (a big vector's slot 0).
+                self.update_element(i, 0, table).map_err(|_| prim::Fault::Wrong("obarrayp", value))?;
                 return Ok(table);
             }
         }
@@ -175,10 +177,17 @@ impl Vm {
         let text = &*text;
         let symbol = {
             let id = expand::generated_id();
-            let slot = if let Some(slot) = self.obarray_free_slots.pop() { self.allocation.consed.reused_symbols += 1; slot } else {
+            let slot = if let Some(slot) = self.obarray_free_slots.pop() {
+                self.allocation.consed.reused_symbols += 1;
+                // Born, as a pushed slot is, before anything writes it: no
+                // image of the dead symbol it was (P22).
+                self.slots.reborn(slot);
+                slot
+            } else {
                 let slot = self.slots.len();
                 self.slots.push(Slot::new()); self.symbol_names.push(String::new()); slot
             };
+            self.l1_born_symbol(slot);
             self.generated_slots.insert(slot, id);
             self.generated_symbols.insert(id, slot);
             let symbol = Value::reference(slot + 1, 7);

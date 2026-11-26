@@ -1512,6 +1512,18 @@ impl Vm {
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, value); }
     }
+    /// As `set_undo_list_of`, for the collector (`apply_undo_edits`): past
+    /// L1's hooks, the buffer's card and `DIRTY` alone.
+    pub(crate) fn collector_set_undo_list_of(&mut self, buffer: usize, value: Value) {
+        let i = self.undo_list_index();
+        let buffer = self.per_buffer_owner(buffer, i);
+        if buffer >= self.objects.len() { return; }
+        match self.objects.collector_entry_mut(buffer) {
+            data::Object::Buffer(b) => b.per_buffer.set(i, value),
+            data::Object::ByteBuffer(b) => b.per_buffer.set(i, value),
+            _ => {}
+        }
+    }
     /// BUFFER's own undo slot, for a collection, which neither fills a slot
     /// nor follows an indirect buffer's to its base (`Vm::undo_round`).
     pub(crate) fn own_undo_list(&self, buffer: usize) -> Value {
