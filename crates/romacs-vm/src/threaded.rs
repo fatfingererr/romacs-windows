@@ -6025,6 +6025,9 @@ thread_local! {
 #[cfg(test)]
 #[path = "threaded_reader_gc_tests.rs"]
 mod reader_gc_tests;
+#[cfg(test)]
+#[path = "threaded_request_tests.rs"]
+mod request_tests;
 
 #[cfg(test)]
 mod register_tests {
