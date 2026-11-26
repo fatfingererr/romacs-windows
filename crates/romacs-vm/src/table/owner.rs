@@ -79,7 +79,7 @@ pub(crate) struct Heaps {
     cursors: Vec<(usize, usize)>,
     /// Each heap's cards, and where the search for one with a free entry
     /// starts again.
-    cards: Vec<(Vec<u32>, usize)>,
+    cards: Vec<(Vec<usize>, usize)>,
     /// The end of the highest card not the world's.
     pub(super) owned_end: usize,
     pub(super) stats: Stats,
@@ -242,7 +242,7 @@ impl<T: Fill> Table<T> {
         }
         let (cards, from) = &mut self.heaps.cards[h];
         for (n, &card) in cards.iter().enumerate().skip(*from) {
-            let start = card as usize * CARD;
+            let start = card * CARD;
             if let Some(k) = (start..start + CARD).find(|&k| self.colors[k] == FREE) {
                 *from = n;
                 self.heaps.cursors[h] = (k, start + CARD);
@@ -268,7 +268,7 @@ impl<T: Fill> Table<T> {
         let card = start / CARD;
         self.heaps.card[card] = heap;
         let h = usize::from(heap);
-        self.heaps.cards[h].0.push(u32::try_from(card).expect("cards fit u32"));
+        self.heaps.cards[h].0.push(card);
         self.heaps.cards[h].1 = self.heaps.cards[h].0.len() - 1;
         self.heaps.cursors[h] = (start, start + CARD);
         self.heaps.owned_end = start + CARD;
