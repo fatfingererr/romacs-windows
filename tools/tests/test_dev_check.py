@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 loader = importlib.machinery.SourceFileLoader('dev_check', str(ROOT / 'tools/dev-check'))
@@ -405,6 +406,54 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class Nonincremental(unittest.TestCase):
+    BINARY = 'romacs-vm::primitive_call_cost'
+    NAME = 'a_cold_list_scan_costs_what_the_plain_scan_does'
+    EXACT = f'(binary_id(={BINARY}) & test(={NAME}))'
+
+    def test_manifest_parses_as_binary_and_exact_name_pairs(self):
+        entries = check.impact.nonincremental_tests(ROOT)
+        self.assertIn((self.BINARY, self.NAME), entries)
+        self.assertIn(('romacs-vm', 'threaded::dispatch_tests::every_dispatch_is_a_jump'), entries)
+
+    def test_the_selected_test_runs_once_in_the_sibling_target(self):
+        status, calls = self.run_stage(answer(files=[self.BINARY]))
+        self.assertEqual(status, 'ok')
+        vm, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target'
+               and 'romacs-vm' in call[0]]
+        cost, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target-nonincremental']
+        self.assertIn(self.EXACT, vm[0][-1].rsplit('& not (', 1)[1])
+        self.assertEqual(vm[1]['CARGO_INCREMENTAL'], '1')
+        self.assertEqual(cost[1]['CARGO_INCREMENTAL'], '0')
+        self.assertIn(self.EXACT, cost[0][-1])
+        self.assertNotIn('every_dispatch_is_a_jump', cost[0][-1])
+        self.assertEqual(cost[0][cost[0].index('--test-threads'):-2], vm[0][vm[0].index('--test-threads'):-2])
+
+    def test_a_change_reaching_no_cost_tests_keeps_its_normal_runs(self):
+        status, calls = self.run_stage(answer(packages=['romacs-face']))
+        self.assertEqual(status, 'ok')
+        self.assertTrue(calls)
+        for cmd, env in calls:
+            self.assertEqual(env['CARGO_TARGET_DIR'], '/lane/target')
+            self.assertNotIn(self.NAME, cmd[-1])
+
+    def run_stage(self, selection):
+        calls = []
+
+        def run(cmd, *, env, **kwargs):
+            calls.append((cmd, env))
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
+             patch.object(check.impact, 'metadata_of', return_value={'target_directory': '/lane/target'}), \
+             patch.object(check.impact, 'select', return_value=selection), \
+             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL='1'), \
+             patch.object(check.subprocess, 'run', side_effect=run):
+            status, _, _ = check.run_tests(ROOT, [], 1)
+        return status, calls
+
+
 class Everything(unittest.TestCase):
     """A change that reaches everything leaves the tests to the queue but still runs the structural
     rules: Q's Cargo.lock change skipped every test here and bounced on four of them."""
@@ -415,8 +464,11 @@ class Everything(unittest.TestCase):
                       'filter': None, 'harnesses': {}, 'packages_to_build': [], 'leave': []}
         saved = (check.impact.select, check.impact.metadata_of, check.execute)
         check.impact.select = lambda names, root, meta: everything
-        check.impact.metadata_of = lambda root: {}
-        check.execute = lambda root, runs, threads: seen.append(runs) or (status, Path('/dev/null'), '1 s, log x')
+        check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
+        def execute(root, runs, threads, separate, target):
+            seen.extend((runs, separate))
+            return status, Path('/dev/null'), '1 s, log x'
+        check.execute = execute
         try:
             return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
         finally:
@@ -425,11 +477,13 @@ class Everything(unittest.TestCase):
     def test_the_structural_rules_run_and_the_rest_is_left(self):
         (status, summary, _), seen = self.run_with(0)
         self.assertEqual(status, 'SKIP')
-        self.assertIn('structural rules hold', summary)
-        filters = ' '.join(rule for runs in seen for _, _, rule in runs)
+        self.assertIn('structural rules and non-incremental tests hold', summary)
+        normal, separate = seen
+        filters = ' '.join(rule for _, _, rule in normal)
         for rule in ('quit_polls', 'reentry_sites', 'no_remote_references'):
             self.assertIn(rule, filters)
         self.assertNotIn('package(', filters)
+        self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
 
     def test_a_broken_structural_rule_fails_the_stage(self):
         (status, _, _), _ = self.run_with(4)

@@ -227,6 +227,9 @@ fn a_cold_list_scan_costs_what_the_plain_scan_does() {
         };
         let plain = cost(&mut vm, "t");
         let indexed = cost(&mut vm, "nil");
-        assert!(indexed <= plain * 1.066, "{scan}: {indexed:.0} instructions indexed, {plain:.0} plain ({:.2}%)", 100.0 * (indexed / plain - 1.0));
+        let overhead = 100.0 * (indexed / plain - 1.0);
+        let measured = format!("{scan}: {indexed:.0} instructions indexed, {plain:.0} plain ({overhead:.2}%)");
+        assert!(indexed <= plain * 1.066, "{measured}");
+        eprintln!("{measured}");
     }
 }
