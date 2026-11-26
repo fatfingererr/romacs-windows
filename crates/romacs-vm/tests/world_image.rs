@@ -14,6 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/l1_sentinel.rs"]
+mod l1_sentinel;
+
 #[global_allocator]
 static ALLOCATOR: Arena = Arena;
 
@@ -1107,9 +1110,9 @@ fn a_restored_images_frees_link_nothing_and_dirty_no_image_page() {
 
 const L1_IMAGE: &str = "a_world_built_with_l1_on_publishes_no_before_image";
 
-/// P0A-9: a builder with L1 on overwrites an old string, so its original
-/// text survives only in L1's first-store image. Restored, the world's file
-/// holds no copy of that text, and the string is the overwritten one.
+/// P0A-9: a builder with L1 on leaves text only L1's images hold
+/// (`l1_sentinel`). Restored, the world's file holds no copy of it, and the
+/// variables hold what was stored last.
 fn l1_image(store: &Path) {
     let world = World::new(store.to_owned(), vec!["consumer world-image-l1".into()]).unwrap();
     match world.launch::<u64>(|| std::env::args_os().skip(1).collect(), true, |_| {}) {
@@ -1118,11 +1121,9 @@ fn l1_image(store: &Path) {
             let built = world.build(|| {
                 let mut vm = Vm::new();
                 vm.world_begin();
-                // The sentinel is made, never written in a literal a compile
-                // could keep.
-                vm.eval_source("(setq world-image-l1 (make-string 40 ?Q))").unwrap();
-                vm.eval_source("(romacs--l1 t t)").unwrap();
-                vm.eval_source("(dotimes (i 40) (aset world-image-l1 i ?x))").unwrap();
+                for form in l1_sentinel::SETUP {
+                    vm.eval_source(form).unwrap();
+                }
                 Ok((vm, 42u64, json!({})))
             });
             std::process::exit(i32::from(built.is_err()));
@@ -1130,9 +1131,8 @@ fn l1_image(store: &Path) {
         Launch::Restored { mut vm, .. } => {
             vm.world_reinit();
             let bytes = std::fs::read(image(store)).unwrap();
-            let sentinel = [b'Q'; 40];
-            let value = vm.eval_source("world-image-l1").and_then(|v| v.display()).unwrap();
-            println!("WORLD-IMAGE {}", json!({"sentinel": bytes.windows(40).any(|w| w == sentinel), "value": value}));
+            let value = vm.eval_source("(list l1-sentinel-held l1-sentinel-text)").and_then(|v| v.display()).unwrap();
+            println!("WORLD-IMAGE {}", json!({"sentinel": l1_sentinel::holds(&bytes), "value": value}));
         }
         Launch::Chain { reason } => println!("WORLD-IMAGE {}", json!({"mode": "source", "reason": reason})),
     }
@@ -1145,7 +1145,7 @@ fn a_world_built_with_l1_on_publishes_no_before_image() {
     }
     let scratch = scratch(L1_IMAGE);
     let store = scratch.join("store");
-    let overwritten = format!("\"{}\"", "x".repeat(40));
+    let overwritten = format!("(nil \"{}\")", "x".repeat(40));
     assert_eq!(outcome(&mut child_of(L1_IMAGE, "l1-image", &store)), json!({"sentinel": false, "value": overwritten}).to_string());
     let _ = std::fs::remove_dir_all(&scratch);
 }

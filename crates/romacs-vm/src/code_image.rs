@@ -71,11 +71,14 @@ impl Vm {
     /// cells are deliberately unsupported rather than silently flattened.
     /// `config_digest` is a digest of ordered configuration inputs, not a path.
     pub fn publish_code_image(
-        &self,
+        &mut self,
         store: &Path,
         entry: usize,
         config_digest: [u8; 32],
     ) -> Result<String> {
+        // Every string in the table is published, so none kept alive by an
+        // L1 image may remain.
+        self.settle_l1_for_export()?;
         self.require_live_function(entry)?;
         if self.image.is_some()
             || !self.regions_empty()

@@ -214,11 +214,32 @@ impl Vm {
     pub(crate) fn l1(&self) -> bool {
         self.l1
     }
-    /// Whether every heap's part is empty: what a world capture requires, so
-    /// no before-image is published (`world_quiescent`).
+    /// Whether every heap's part is empty.
     pub(crate) fn heap_parts_empty(&self) -> bool {
         self.conses.part_is_empty() && self.cells.part_is_empty() && self.closures.part_is_empty()
             && self.objects.part_is_empty() && self.slots.part_is_empty() && self.functions.part_is_empty()
+    }
+    /// Ready the heap for an exporter, which writes it for another process
+    /// to load: no L1 image may reach the artifact (P0A-9, P0A-10). With a
+    /// part open, the segment ends (its images dropped, text zeroed:
+    /// `heap_part.rs`) and a full collection frees what only they kept
+    /// alive, which an exporter walking a table by position would publish.
+    /// With none open it does nothing. Every exporter enters through here;
+    /// one that cannot settle the heap itself refuses (`require_no_l1_images`).
+    pub fn settle_l1_for_export(&mut self) -> Result<(), String> {
+        if !self.heap_parts_empty() {
+            self.segment_boundary();
+            self.collect_garbage();
+        }
+        self.require_no_l1_images()
+    }
+    /// Refuse an export while a heap part holds an image.
+    pub(crate) fn require_no_l1_images(&self) -> Result<(), String> {
+        if self.heap_parts_empty() {
+            Ok(())
+        } else {
+            Err("no export: l1_parts hold first-store images (end the segment first: Vm::settle_l1_for_export)".into())
+        }
     }
     /// Every heap part's targets and images' Values: collector roots,
     /// rewritten by a compaction (`heap_part.rs`).

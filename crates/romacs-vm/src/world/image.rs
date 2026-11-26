@@ -144,10 +144,9 @@ impl Vm {
 /// key.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
     // L1's first-store images, which a world must never publish: a builder
-    // ends the segment first (`World::publish_world`).
-    if !vm.heap_parts_empty() {
-        return Err("no world captured: l1_parts hold first-store images (end the segment first)".into());
-    }
+    // settles the heap first (`World::publish_world`). A capture cannot
+    // itself, as it needs the tables dense.
+    vm.require_no_l1_images()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
