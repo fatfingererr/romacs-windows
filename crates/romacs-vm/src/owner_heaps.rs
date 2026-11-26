@@ -14,19 +14,37 @@
 use crate::data::Object;
 use crate::table::{H_BUF, WORLD_HEAP};
 use crate::{Result, Vm};
-use std::collections::HashMap;
 
 /// A VM's owner turns.
 #[derive(Default)]
 pub(crate) struct Turns {
     /// Each owner buffer's heap, by its object index.
-    by_buffer: HashMap<usize, u8>,
+    by_buffer: rustc_hash::FxHashMap<usize, u8>,
+    /// The last turn's owner buffer and its heap: a buffer's turns come in
+    /// runs (a key's, a job's).
+    last: Option<(usize, u8)>,
     /// The heap the next new owner takes.
     next: u8,
     /// The open turn's owner, or None.
     open: Option<u8>,
     /// Turns closed.
     turns: u64,
+}
+
+impl Turns {
+    /// BUFFER's heap, made at its first turn: past `H_BUF - 1` owners, none
+    /// is made and the turn allocates in the world.
+    fn heap_of(&mut self, buffer: usize) -> u8 {
+        if let Some(&heap) = self.by_buffer.get(&buffer) {
+            return heap;
+        }
+        if self.next >= H_BUF - 1 {
+            return WORLD_HEAP;
+        }
+        self.next += 1;
+        self.by_buffer.insert(buffer, self.next);
+        self.next
+    }
 }
 
 impl Vm {
@@ -38,15 +56,11 @@ impl Vm {
         }
         let buffer = self.buffer_index()?;
         let turns = &mut self.owner_turns;
-        let heap = match turns.by_buffer.get(&buffer) {
-            Some(&heap) => heap,
-            None if turns.next < H_BUF - 1 => {
-                turns.next += 1;
-                turns.by_buffer.insert(buffer, turns.next);
-                turns.next
-            }
-            None => WORLD_HEAP,
+        let heap = match turns.last {
+            Some((last, heap)) if last == buffer => heap,
+            _ => turns.heap_of(buffer),
         };
+        turns.last = Some((buffer, heap));
         turns.open = Some(heap);
         #[cfg(feature = "owner-heaps-count")]
         crate::owner_census::turn(true);

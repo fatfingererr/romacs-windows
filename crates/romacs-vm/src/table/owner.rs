@@ -136,13 +136,14 @@ impl<T> Table<T> {
         debug_assert!(owner != WORLD_HEAP && owner != H_BUF, "an owner's heap");
         self.heaps.owner = owner;
         self.flags |= OWNER;
-        self.sync_heap_flags();
+        // Only the world's byte changes (`sync_heap_flags` says what each holds).
+        self.heaps.flags[usize::from(WORLD_HEAP)] |= WORLD;
     }
     /// Close the open owner's turn.
     pub(crate) fn close_owner(&mut self) {
         self.flags &= !OWNER;
         self.heaps.owner = WORLD_HEAP;
-        self.sync_heap_flags();
+        self.heaps.flags[usize::from(WORLD_HEAP)] &= !WORLD;
     }
     /// Whether any card is an owner's or `H_BUF`'s: entries may not move.
     pub(crate) fn has_owned_cards(&self) -> bool {
