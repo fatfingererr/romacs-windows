@@ -150,6 +150,8 @@ mod slots;
 mod stamps;
 #[cfg(feature = "owner-heaps")]
 mod owner_heaps;
+#[cfg(feature = "owner-heaps-count")]
+mod owner_census;
 mod heap_part;
 mod gc_mark;
 mod table;

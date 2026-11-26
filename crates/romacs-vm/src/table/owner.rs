@@ -183,6 +183,8 @@ impl<T: Fill> Table<T> {
     pub(super) fn owner_slow_store(&mut self, i: usize) {
         let flags = self.holder_flags(i);
         if flags & WORLD != 0 {
+            #[cfg(feature = "owner-heaps-count")]
+            crate::owner_census::world(std::any::type_name::<T>(), i);
             self.heaps.stats.world_stores += 1;
             if self.entries[i].buffer() {
                 self.heaps.stats.world_buffers += 1;

@@ -48,6 +48,8 @@ impl Vm {
             None => WORLD_HEAP,
         };
         turns.open = Some(heap);
+        #[cfg(feature = "owner-heaps-count")]
+        crate::owner_census::turn(true);
         if heap != WORLD_HEAP {
             self.conses.open_owner(heap);
             self.cells.open_owner(heap);
@@ -62,6 +64,8 @@ impl Vm {
             return Err("no owner's turn is open".into());
         }
         self.owner_turns.turns += 1;
+        #[cfg(feature = "owner-heaps-count")]
+        crate::owner_census::turn(false);
         self.conses.close_owner();
         self.cells.close_owner();
         self.closures.close_owner();
