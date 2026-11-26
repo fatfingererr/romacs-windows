@@ -1624,6 +1624,8 @@ pub struct Vm {
     /// textget reads for every property a character does not have.
     textget_slots: [usize; 2],
     gc_stats: HeapStats,
+    /// The flight recorder's text digests for this VM's steps (flight.rs).
+    flight_texts: flight::TextDigests,
     /// Where the last collection's time went (`romacs--gc-phases').
     gc_times: gc::GcTimes,
     /// What the last mark counted (`garbage-collect's statistics).
@@ -1874,6 +1876,7 @@ impl Vm {
             fixnum_slots: [usize::MAX; 2],
             textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
+            flight_texts: Default::default(),
             gc_times: Default::default(),
             gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),
