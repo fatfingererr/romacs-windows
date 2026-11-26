@@ -5,15 +5,14 @@ use crate::Value;
 type Out = std::result::Result<Value, Fault>;
 
 impl Leaf<'_> {
-    /// `Vm::owner_turn_open`: the turn's heap.
-    pub(crate) fn owner_turn_open(&mut self) -> Out {
-        let heap = self.vm.owner_turn_open().map_err(Fault::Error)?;
-        Value::integer(i64::from(heap)).map_err(Fault::Error)
-    }
-    /// `Vm::owner_turn_close`.
-    pub(crate) fn owner_turn_close(&mut self) -> Out {
-        self.vm.owner_turn_close().map_err(Fault::Error)?;
-        Ok(Value::NIL)
+    /// The command loop's boundary at EDGE (`command_loop::boundary`), for
+    /// a unit no command step brackets: the open turn's heap after it, or nil.
+    pub(crate) fn owner_boundary(&mut self, edge: crate::command_loop::Edge) -> Out {
+        crate::command_loop::boundary(self.vm, edge);
+        match self.vm.owner_open_heap() {
+            Some(heap) => Value::integer(i64::from(heap)).map_err(Fault::Error),
+            None => Ok(Value::NIL),
+        }
     }
     /// `Vm::owner_heaps_totals`, as a list.
     pub(crate) fn owner_heaps_totals(&mut self) -> Out {

@@ -2,9 +2,9 @@
 //! turn of an owner, a buffer, allocates into the owner's heap, and its
 //! stores into the world's holders take the slow path (`table::owner`).
 //!
-//! `Vm::owner_turn_open` and `Vm::owner_turn_close` are the Rust turn begin
-//! and commit, and the single call point the command loop's turn boundary
-//! absorbs when it lands: nothing else opens or closes an owner's turn.
+//! An owner's turn begins and commits at the command loop's boundary
+//! (`command_loop::boundary`, its P2 commit and freeze point): nothing else
+//! opens or closes one.
 //!
 //! Who owns a turn: the buffer current at its begin. Its heap is made at its
 //! first turn and kept for life; past `H_BUF - 1` owners, a turn allocates in
@@ -56,18 +56,25 @@ impl Turns {
 }
 
 impl Vm {
-    /// Begin a turn of the owner current now, the current buffer: every
-    /// allocation goes to its heap until `owner_turn_close`. Its heap.
-    pub(crate) fn owner_turn_open(&mut self) -> Result<u8> {
+    /// The command loop's boundary (`command_loop::boundary`), P2's commit
+    /// and freeze point: the open turn, if any, commits; at an `Open` a turn
+    /// of the current buffer's owner begins. Nothing here allocates or runs
+    /// Lisp: with no current buffer yet the segment is the world's.
+    pub(crate) fn owner_boundary(&mut self, edge: crate::command_loop::Edge) {
         if self.owner_turns.open.is_some() {
-            return Err("an owner's turn is open".into());
+            self.owner_commit();
         }
-        // Resolved, never made: a turn's begin allocates nothing (the command
-        // loop's boundary runs it where nothing may).
+        if edge == crate::command_loop::Edge::Open {
+            self.owner_begin();
+        }
+    }
+    /// Begin a turn of the current buffer: every allocation goes to its
+    /// heap until the turn commits. The buffer is resolved, never made.
+    fn owner_begin(&mut self) {
         if self.slots[self.buffer_slot].value == crate::Value::NIL {
-            return Err("an owner's turn needs a current buffer".into());
+            return;
         }
-        let buffer = self.buffer_index()?;
+        let Ok(buffer) = self.buffer_index() else { return };
         let turns = &mut self.owner_turns;
         let heap = match turns.last {
             Some((last, heap)) if last == buffer => heap,
@@ -83,13 +90,10 @@ impl Vm {
             self.closures.open_owner(heap);
             self.objects.open_owner(heap);
         }
-        Ok(heap)
     }
     /// Commit the open turn: allocation goes to the world again.
-    pub(crate) fn owner_turn_close(&mut self) -> Result<()> {
-        if self.owner_turns.open.take().is_none() {
-            return Err("no owner's turn is open".into());
-        }
+    fn owner_commit(&mut self) {
+        self.owner_turns.open = None;
         self.owner_turns.turns += 1;
         #[cfg(feature = "owner-heaps-count")]
         crate::owner_census::turn(false);
@@ -97,7 +101,10 @@ impl Vm {
         self.cells.close_owner();
         self.closures.close_owner();
         self.objects.close_owner();
-        Ok(())
+    }
+    /// The open turn's heap, if a turn is open.
+    pub(crate) fn owner_open_heap(&self) -> Option<u8> {
+        self.owner_turns.open
     }
     /// Every table's heap flags again from its flag byte (after `Vm::set_l1`
     /// and `Vm::set_replaying` write it).
