@@ -54,6 +54,11 @@ impl Vm {
         if self.owner_turns.open.is_some() {
             return Err("an owner's turn is open".into());
         }
+        // Resolved, never made: a turn's begin allocates nothing (the command
+        // loop's boundary runs it where nothing may).
+        if self.slots[self.buffer_slot].value == crate::Value::NIL {
+            return Err("an owner's turn needs a current buffer".into());
+        }
         let buffer = self.buffer_index()?;
         let turns = &mut self.owner_turns;
         let heap = match turns.last {

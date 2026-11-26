@@ -497,7 +497,11 @@ impl Table<Object> {
     /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
-        if i < self.entries.len() && self.store_flags(i) != 0 {
+        #[cfg(feature = "owner-heaps")]
+        let flagged = i < self.entries.len() && self.store_flags(i) != 0;
+        #[cfg(not(feature = "owner-heaps"))]
+        let flagged = self.flags != 0;
+        if flagged {
             if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
             self.flagged_store(i);
         }

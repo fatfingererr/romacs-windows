@@ -8,11 +8,23 @@ fn cons(v: Value) -> usize {
     v.index_if(3).expect("a cons")
 }
 
+/// A VM with a current buffer NAME: a turn's begin resolves it, never makes it.
+fn vm_in(name: &str) -> Vm {
+    let mut vm = Vm::new();
+    vm.eval_source_raw(&format!("(set-buffer (get-buffer-create \"{name}\"))")).expect("a buffer");
+    vm
+}
+
+/// Printed V.
+fn printed(vm: &Vm, v: Value) -> String {
+    crate::handle::Local::new(vm, v).display().expect("printed")
+}
+
 /// A turn's allocations are its owner's, and its stores into a world cons
 /// take the slow path; after it, allocation is the world's again.
 #[test]
 fn a_turn_allocates_in_its_owner_and_stores_into_the_world_slowly() {
-    let mut vm = Vm::new();
+    let mut vm = vm_in("owner-heaps-a");
     let world = vm.alloc_cons(Value::NIL, Value::NIL);
     let heap = vm.owner_turn_open().expect("a turn");
     assert!(heap != WORLD_HEAP && heap != H_BUF, "an owner's heap: {heap}");
@@ -35,7 +47,7 @@ fn a_turn_allocates_in_its_owner_and_stores_into_the_world_slowly() {
 /// buffer's turns share one heap.
 #[test]
 fn buffers_are_handles_and_a_buffer_keeps_its_heap() {
-    let mut vm = Vm::new();
+    let mut vm = vm_in("owner-heaps-b");
     let first = vm.owner_turn_open().expect("a turn");
     vm.eval_source("(get-buffer-create \"owner-heaps-other\")").expect("a buffer");
     vm.owner_turn_close().expect("closed");
@@ -50,7 +62,7 @@ fn buffers_are_handles_and_a_buffer_keeps_its_heap() {
 /// compaction runs once an owner's card exists.
 #[test]
 fn owner_entries_never_move() {
-    let mut vm = Vm::new();
+    let mut vm = vm_in("owner-heaps-c");
     vm.owner_turn_open().expect("a turn");
     vm.eval_source("(setq owner-heaps-kept (make-list 300 'x))").expect("a list");
     vm.owner_turn_close().expect("closed");
@@ -60,4 +72,13 @@ fn owner_entries_never_move() {
     let after = vm.eval_source_raw("owner-heaps-kept").expect("kept");
     assert_eq!(before, after, "not moved");
     assert_eq!(vm.eval_source("(length owner-heaps-kept)").expect("a length").display().unwrap(), "300");
+}
+
+/// A turn's begin makes no buffer: with none current it is refused.
+#[test]
+fn a_turn_needs_a_current_buffer_and_makes_none() {
+    let mut vm = Vm::new();
+    let objects = vm.objects.len();
+    assert!(vm.owner_turn_open().unwrap_err().contains("current buffer"));
+    assert_eq!(vm.objects.len(), objects, "nothing made");
 }
