@@ -541,17 +541,7 @@ impl SyntaxIndex {
                                  from: i64, to: i64, state: &mut ParseState) -> R<bool> {
         let context = self.prepare(chars, context);
         let bit = 1 << context;
-        // A served parse is long (`pays'), and parses come back over the
-        // whole text (`syntax-ppss', font-lock): a fresh tree is cut and
-        // checked whole, as the first one's cost, not leaf by leaf as later
-        // ones reach them. A cut tree checks a context's leaf ends over the
-        // parse's own range: a second context must not check every leaf.
-        if !self.cut_whole {
-            self.cut_fresh(scanner, context);
-        }
-        let range = if self.cut_whole { (offset(from), offset(to.max(from))) } else { (0, chars) };
-        self.ready(scanner, context, range);
-        self.cut_whole = true;
+        self.ready_parse(scanner, context, (chars, from, to));
         let Self { root: Some(root), stats, .. } = self else { unreachable!("built above") };
         let (first_end, _) = safe_end(root, offset(from), bit);
         let (last_start, ..) = locate(root, offset((to - 1).max(from)), bit);
@@ -601,6 +591,22 @@ impl SyntaxIndex {
         *state = carried;
         stats.served += 1;
         Ok(true)
+    }
+
+    /// Make the leaves a served parse of FROM..TO in a text of CHARS reads
+    /// ready for context slot CONTEXT. A served parse is long (`pays'),
+    /// and parses come back over the whole text (`syntax-ppss', font-lock):
+    /// a fresh tree is cut and checked whole, as the first one's cost, not
+    /// leaf by leaf as later ones reach them. A cut tree checks a context's
+    /// leaf ends over the parse's own range: a second context must not
+    /// check every leaf.
+    fn ready_parse<T: Text>(&mut self, scanner: &Scanner<'_, T>, context: u8, (chars, from, to): (usize, i64, i64)) {
+        if !self.cut_whole {
+            self.cut_fresh(scanner, context);
+        }
+        let range = if self.cut_whole { (offset(from), offset(to.max(from))) } else { (0, chars) };
+        self.ready(scanner, context, range);
+        self.cut_whole = true;
     }
 
     /// Bytes the index holds, for memory accounting.

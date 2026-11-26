@@ -109,6 +109,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("buffer_slot", Free), ("multibyte_slot", Free), ("truncate_lines_slot", Free), ("obarray_slot", Free),
     ("permanent_local_slot", Free), ("permanent_local_hook_slot", Free), ("change_major_mode_hook_slot", Free),
     ("defun_start_epoch", Free),
+    ("suspension_ids", Free),
     // An alias names a symbol slot, a Value in all but type.
     ("variable_redirects", Owed),
     ("forwarded", Root),

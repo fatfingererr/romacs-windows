@@ -171,9 +171,7 @@ impl SyntaxIndex {
                     continue;
                 }
                 let to = self.fold_end(context, at, limit);
-                if !raw && self.leaf_ready(context, leaf_start) {
-                    recordable = Some(context);
-                }
+                recordable = (!raw && self.leaf_ready(context, leaf_start)).then_some(context);
                 if !raw && at < to {
                     let (reached, polled) = self.fold_from(scanner, context, &mut scan, (at, to), flags, segment);
                     // As the scanner's update where the last span ended: the
@@ -195,13 +193,7 @@ impl SyntaxIndex {
             if position(next) >= zv {
                 return scanner.lists(scan, sexpflag);
             }
-            let entry = match recordable {
-                Some(context) => {
-                    (scan.low, scan.assigned) = (scan.depth, None);
-                    Some((context, scan))
-                }
-                None => segment.carried.take(),
-            };
+            let entry = leaf_entry(&mut scan, recordable, segment);
             scan = match self.read_leaf(scanner, scan, (leaf_start, next), (entry, &context), (flags, sexpflag), segment) {
                 Ok(scan) => scan,
                 Err(run) => return run,
@@ -504,4 +496,18 @@ fn fold_limit<T: Text>(scanner: &Scanner<'_, T>) -> (usize, usize) {
     let before_zv = offset(scanner.zv.char).saturating_sub(1);
     let limit = scanner.options.propertize_done.map_or(before_zv, |done| before_zv.min(usize::try_from(done - 1).unwrap_or(0)));
     (before_zv, limit)
+}
+
+/// The leaf entry a read from SCAN records from: SCAN itself, its `low'
+/// and `assigned' cleared, where it stands at the start of a leaf it may
+/// record for context slot RECORDABLE; else the entry SEGMENT carries
+/// across a stop for Lisp, if any.
+fn leaf_entry(scan: &mut Scan, recordable: Option<u8>, segment: &mut Segment) -> Option<(u8, Scan)> {
+    match recordable {
+        Some(context) => {
+            (scan.low, scan.assigned) = (scan.depth, None);
+            Some((context, *scan))
+        }
+        None => segment.carried.take(),
+    }
 }

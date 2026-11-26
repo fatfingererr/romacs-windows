@@ -779,11 +779,7 @@ impl Leaf<'_> {
             return Ok(Outcome::Done(value));
         }
         let mut listing = self.listing(op, args, (index, table), options, memory.as_ref().map(|memory| int(memory[MEMORY_HANDOVER])))?;
-        listing.suspension = Suspension {
-            resumed: memory.as_ref().and_then(|memory| u64::try_from(int(memory[MEMORY_SUSPENSION])).ok()),
-            fresh: self.vm.suspension_ids.checked_add(1).filter(|&id| i64::try_from(id).is_ok_and(|id| Value::integer(id).is_ok())),
-            stored: false,
-        };
+        listing.suspension = self.suspension(memory.as_ref().map(|memory| int(memory[MEMORY_SUSPENSION])));
         let (begv, zv, point) = self.syntax_bounds(index)?;
         let epoch = self.vm.defun_start_epoch;
         let (cached, modiff) = {
@@ -997,6 +993,17 @@ impl Leaf<'_> {
         let (begv, zv, _) = self.syntax_bounds(index)?;
         let span = zv.char - from.clamp(begv.char, zv.char);
         Ok(count > span && SyntaxIndex::pays(span))
+    }
+
+    /// A run's part in carrying a leaf read across a stop for Lisp: the id
+    /// SAVED in its memory, if any (-1 for none), and the next id of the
+    /// VM's counter while it stays a fixnum.
+    fn suspension(&self, saved: Option<i64>) -> Suspension {
+        Suspension {
+            resumed: saved.and_then(|id| u64::try_from(id).ok()),
+            fresh: self.vm.suspension_ids.checked_add(1).filter(|&id| i64::try_from(id).is_ok_and(|id| Value::integer(id).is_ok())),
+            stored: false,
+        }
     }
 
     /// After a run's poll: a first run that handed over is served from
