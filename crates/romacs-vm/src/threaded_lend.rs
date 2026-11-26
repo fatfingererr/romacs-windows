@@ -86,6 +86,8 @@ impl Engine<'_> {
     /// collect. Its registers stay where they are. The caller must reach the
     /// Vm through `self.vm` alone until `resume_code`.
     fn suspend_code(&mut self) {
+        // Its first register as a slot of its file: the record holds no address.
+        let regs = (self.regs as usize).wrapping_sub(self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
         let record = Suspended {
             code: std::mem::take(&mut self.code),
             entries: std::mem::take(&mut self.entries),
@@ -93,10 +95,9 @@ impl Engine<'_> {
             apply_function: self.apply_function.take(),
             controls: std::mem::take(&mut self.controls),
             escape: self.escape.take(),
-            frames: std::mem::take(&mut self.frames),
             file: self.vm.mutator.stack.depth(),
             function: self.function,
-            regs: self.regs,
+            regs,
             stack_used: std::mem::take(&mut self.stack_used),
             spread_end: std::mem::take(&mut self.spread_end),
         };
@@ -111,7 +112,6 @@ impl Engine<'_> {
         self.apply_function = record.apply_function;
         self.controls = record.controls;
         self.escape = record.escape;
-        self.frames = record.frames;
         // Down to its top, if a collection cleared above it meanwhile.
         self.stack_used = record.stack_used;
         self.spread_end = record.spread_end;
