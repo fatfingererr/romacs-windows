@@ -211,7 +211,7 @@ mod tests {
         let shown = |vm: &mut Vm, v: Value| vm.display(v).unwrap();
         let normal = outcome_value(&mut vm, Some(value));
         assert_eq!(shown(&mut vm, normal), "(normal v)");
-        let (tag, quit, error) = (vm.intern("done"), symbol(&vm, Name::Quit), symbol(&vm, Name::Error));
+        let (tag, quit, error) = (vm.intern("done"), symbol(&mut vm, Name::Quit), symbol(&mut vm, Name::Error));
         vm.mutator.propagated_escape = Some(Escape::Throw(tag, value));
         let thrown = outcome_value(&mut vm, None);
         assert_eq!(shown(&mut vm, thrown), "(throw done v)");

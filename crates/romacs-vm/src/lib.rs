@@ -1612,9 +1612,6 @@ pub struct Vm {
     /// Lisp read since startup calls (`Vm::echo_current').
     // GC_CLASS(Free)
     echo_function_slots: [usize; 2],
-    /// The symbol slots of the names the command step, its turn and its
-    /// prologue use (`command_loop::Name`).
-    command_loop_slots: [usize; command_loop::NAME_COUNT],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -2018,7 +2015,6 @@ impl Vm {
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
             echo_function_slots: [0; 2],
-            command_loop_slots: [0; command_loop::NAME_COUNT],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2245,7 +2241,6 @@ impl Vm {
         let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
         self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
         self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
-        self.command_loop_slots = command_loop::NAMES.map(|name| self.slot(name));
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch

@@ -76,8 +76,8 @@ fn var(vm: &mut Vm, name: &str) -> Value {
     }
 }
 /// The names the command step, its turn and its prologue read, write or
-/// call, as `Name`s: their slots are captured once per VM
-/// (`Vm::capture_symbol_slots`), so a key looks no name up.
+/// call, as `Name`s: their slots are captured once per VM, on the loop's
+/// first use (`Reads::slots`), so a key looks no name up.
 macro_rules! names {
     ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -139,17 +139,22 @@ names! {
     RomacsTopLevel1 = "romacs--top-level-1",
 }
 
-/// NAME's symbol slot.
-fn slot_of(vm: &Vm, name: Name) -> usize {
-    vm.command_loop_slots[name as usize]
+/// NAME's symbol slot, every name's captured on first use.
+fn slot_of(vm: &mut Vm, name: Name) -> usize {
+    if vm.reads.slots.is_none() {
+        let slots = NAMES.map(|text| vm.slot(text));
+        vm.reads.slots = Some(slots);
+    }
+    vm.reads.slots.as_ref().map_or(0, |slots| slots[name as usize])
 }
 /// NAME's symbol, as `intern` makes it from its slot (reader/build.rs).
-fn symbol(vm: &Vm, name: Name) -> Value {
+fn symbol(vm: &mut Vm, name: Name) -> Value {
     Value::reference(slot_of(vm, name) + 1, 7)
 }
 /// The current value of the variable NAME, nil when void.
 fn get(vm: &mut Vm, name: Name) -> Value {
-    match vm.variable_value(slot_of(vm, name)) {
+    let slot = slot_of(vm, name);
+    match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
@@ -157,7 +162,8 @@ fn get(vm: &mut Vm, name: Name) -> Value {
 /// Set the variable NAME as GNU's C assigns it, telling no watcher: the
 /// command loop's own writes (DESIGN §2.3, the interim writer until C1b).
 fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
-    vm.assign_variable(slot_of(vm, name), value).map_err(|error| escape(vm, error))
+    let slot = slot_of(vm, name);
+    vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
 }
 /// Whether NAME is a function, as `fboundp` answers.
 fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
