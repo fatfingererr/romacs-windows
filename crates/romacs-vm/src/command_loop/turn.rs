@@ -5,7 +5,7 @@
 //! exit, normal or not: `(romacs-turn-end KIND OUTCOME)` iff the start
 //! returned, then the step's typing end, then `boundary()`. On beta nothing
 //! keeps a label stack (§2.7): KIND goes to the owner hooks and no further.
-use super::{Done, M, arg, call_named, call_to, escape, landed, place};
+use super::{Done, M, Name, arg, call_named, call_to, escape, landed, place, put, symbol};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::ReadCall;
@@ -22,18 +22,18 @@ pub(super) const VALUE: usize = 2;
 /// which is not called and starts nothing; `Some(false)` for the shipped
 /// no-op (`ignore`, owner.el), which need not be called; `Some(true)` for
 /// any other definition, advice included, which is called.
-fn hook(vm: &mut Vm, name: &str) -> Option<bool> {
-    let symbol = vm.intern(name);
-    match crate::prim::Leaf::new(vm).symbol_function(symbol) {
+fn hook(vm: &mut Vm, name: Name) -> Option<bool> {
+    let hook = symbol(vm, name);
+    match crate::prim::Leaf::new(vm).symbol_function(hook) {
         Ok(Value::NIL) | Err(_) => None,
-        Ok(f) => Some(f != vm.intern("ignore")),
+        Ok(f) => Some(f != symbol(vm, Name::Ignore)),
     }
 }
 
 /// The KIND the owner hooks receive for a turn labelled LABEL: the
 /// prologue's is `command` (ownership's agreed set, Sol R3-S-B).
 fn owner_kind(vm: &mut Vm, label: Value) -> Value {
-    if label == vm.intern("command-prologue") { vm.intern("command") } else { label }
+    if label == symbol(vm, Name::CommandPrologue) { symbol(vm, Name::Command) } else { label }
 }
 
 /// The turn SPEC (`LABEL`, `OBJECT`, `VALUE`) around BODY, its value in
@@ -58,12 +58,12 @@ pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, 
 /// the turn started (the shipped no-op starts it uncalled; a void start,
 /// in a VM with no prelude, starts nothing), or the escape it signalled.
 fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<bool> {
-    match m.leaf((), |vm, ()| hook(vm, "owner--turn-start")) {
+    match m.leaf((), |vm, ()| hook(vm, Name::OwnerTurnStart)) {
         None => return Ok(false),
         Some(false) => return Ok(true),
         Some(true) => {}
     }
-    call_named(m, gc, "owner--turn-start", spec, |vm, spec| {
+    call_named(m, gc, Name::OwnerTurnStart, spec, |vm, spec| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
         vec![kind, vm.rooted(spec, OBJECT)]
     })?;
@@ -74,11 +74,11 @@ fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<bool> 
 /// escape pending when `Err`), unless it is the shipped no-op. An escape it
 /// makes replaces the pending one, as an `unwind-protect` cleanup's does.
 fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, outcome: Done<()>) -> Done<()> {
-    if m.leaf((), |vm, ()| hook(vm, "romacs-turn-end")) != Some(true) { return outcome; }
+    if m.leaf((), |vm, ()| hook(vm, Name::RomacsTurnEnd)) != Some(true) { return outcome; }
     let frame = m.leaf((spec, outcome.is_ok()), |vm, (spec, normal)| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
         let ended = outcome_value(vm, normal.then(|| vm.rooted(spec, VALUE)));
-        let end = vm.intern("romacs-turn-end");
+        let end = symbol(vm, Name::RomacsTurnEnd);
         vm.root_frame(&[end, kind, ended])
     });
     if outcome.is_ok() { return call_to(m, gc, frame, None); }
@@ -93,13 +93,13 @@ fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, outcome: Done<()
 /// its `no-catch` error.
 fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
     if let Some(value) = normal {
-        let head = vm.intern("normal");
+        let head = symbol(vm, Name::Normal);
         return vm.list_value(&[head, value]);
     }
-    let quit = vm.intern("quit");
+    let quit = symbol(vm, Name::Quit);
     let error = match vm.mutator.propagated_escape {
         Some(Escape::Throw(tag, value)) => {
-            let head = vm.intern("throw");
+            let head = symbol(vm, Name::Throw);
             return vm.list_value(&[head, tag, value]);
         }
         Some(Escape::Signal(condition, _) | Escape::Error { condition, .. }) if condition == quit => return vm.list_value(&[quit]),
@@ -107,7 +107,7 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
         Some(Escape::Error { object, .. }) => object,
         Some(Escape::Normal(_)) | None => Value::NIL,
     };
-    let head = vm.intern("error");
+    let head = symbol(vm, Name::Error);
     vm.list_value(&[head, error])
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn command_loop_prologue(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let place = place(&call);
     let ReadCall { m, gc, out, .. } = call;
     let spec = m.leaf(place, |vm, place| {
-        let label = vm.intern("command-prologue");
+        let label = symbol(vm, Name::CommandPrologue);
         vm.root_frame(&[label, Value::NIL, Value::NIL, arg(vm, place, 0)])
     });
     let outcome = turn(m, gc, &spec, true, None, |m, gc| recover(m, gc, &spec));
@@ -167,26 +167,27 @@ pub(crate) fn command_loop_prologue(call: ReadCall<'_, '_, '_, '_>) -> bool {
 /// GNU's order (keyboard.c:1323-1356), with the entry's report first.
 fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<()> {
     if let Some(report) = m.leaf(spec, |vm, spec| report(vm, vm.rooted(spec, VALUE + 1))) {
-        call_named(m, gc.by_ref(), report, spec, |vm, spec| {
+        call_named(m, gc.by_ref(), Name::ALL[report], spec, |vm, spec| {
             let data = vm.cons_pair(vm.rooted(spec, VALUE + 1)).ok().and_then(|(_, rest)| vm.cons_pair(rest).ok());
             data.map(|(data, _)| vec![data]).unwrap_or_default()
         })?;
     }
     m.leaf((), |vm, ()| {
-        for name in ["prefix-arg", "last-prefix-arg", "deactivate-mark"] { super::assign(vm, name, Value::NIL)?; }
+        for name in [Name::PrefixArg, Name::LastPrefixArg, Name::DeactivateMark] { put(vm, name, Value::NIL)?; }
         vm.streams_mut().store(super::MAIN, super::Store::Keys(&[], 0));
         Ok(())
     })?;
-    super::step::run_hook(m, gc, "post-command-hook")?;
+    super::step::run_hook(m, gc, Name::PostCommandHook)?;
     m.leaf((), |vm, ()| super::step::rotate(vm))
 }
 
-/// What a shell's ENTRY asks the prologue to run first: the report of
-/// `(error DATA)` (called on DATA), `top-level`'s form, or nothing.
-fn report(vm: &mut Vm, entry: Value) -> Option<&'static str> {
-    if entry == vm.intern("top-level") { return Some("romacs--top-level-1"); }
-    let error = vm.intern("error");
-    vm.cons_pair(entry).is_ok_and(|(head, _)| head == error).then_some("romacs--cmd-error")
+/// What a shell's ENTRY asks the prologue to run first, as the index of its
+/// `Name`: the report of `(error DATA)` (called on DATA), `top-level`'s
+/// form, or nothing.
+fn report(vm: &mut Vm, entry: Value) -> Option<usize> {
+    if entry == symbol(vm, Name::TopLevel) { return Some(Name::RomacsTopLevel1 as usize); }
+    let error = symbol(vm, Name::Error);
+    vm.cons_pair(entry).is_ok_and(|(head, _)| head == error).then_some(Name::RomacsCmdError as usize)
 }
 
 #[cfg(test)]
@@ -196,11 +197,11 @@ mod tests {
     #[test]
     fn owner_hooks_are_called_unless_shipped_or_void() {
         let mut vm = Vm::new();
-        assert_eq!(hook(&mut vm, "owner--turn-start"), None);
+        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), None);
         vm.eval_source("(defalias 'owner--turn-start #'ignore)").unwrap();
-        assert_eq!(hook(&mut vm, "owner--turn-start"), Some(false));
+        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(false));
         vm.eval_source("(defun owner--turn-start (_kind _object) nil)").unwrap();
-        assert_eq!(hook(&mut vm, "owner--turn-start"), Some(true));
+        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(true));
     }
 
     #[test]
@@ -210,7 +211,7 @@ mod tests {
         let shown = |vm: &mut Vm, v: Value| vm.display(v).unwrap();
         let normal = outcome_value(&mut vm, Some(value));
         assert_eq!(shown(&mut vm, normal), "(normal v)");
-        let (tag, quit, error) = (vm.intern("done"), vm.intern("quit"), vm.intern("error"));
+        let (tag, quit, error) = (vm.intern("done"), symbol(&vm, Name::Quit), symbol(&vm, Name::Error));
         vm.mutator.propagated_escape = Some(Escape::Throw(tag, value));
         let thrown = outcome_value(&mut vm, None);
         assert_eq!(shown(&mut vm, thrown), "(throw done v)");

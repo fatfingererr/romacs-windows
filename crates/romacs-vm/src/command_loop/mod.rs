@@ -75,11 +75,94 @@ fn var(vm: &mut Vm, name: &str) -> Value {
         _ => Value::NIL,
     }
 }
+/// The names the command step, its turn and its prologue read, write or
+/// call, as `Name`s: their slots are captured once per VM
+/// (`Vm::capture_symbol_slots`), so a key looks no name up.
+macro_rules! names {
+    ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Name { $($id,)* }
+        impl Name {
+            /// Every name, in `NAMES`'s order.
+            pub(crate) const ALL: [Name; NAME_COUNT] = [$(Name::$id,)*];
+        }
+        /// How many names the loop captures.
+        pub(crate) const NAME_COUNT: usize = [$($name,)*].len();
+        /// Their text, in `Name`'s order.
+        pub(crate) const NAMES: [&str; NAME_COUNT] = [$($name,)*];
+    };
+}
+names! {
+    ThisCommand = "this-command",
+    RealThisCommand = "real-this-command",
+    ThisOriginalCommand = "this-original-command",
+    ThisCommandKeysShiftTranslated = "this-command-keys-shift-translated",
+    DeactivateMark = "deactivate-mark",
+    NumInputKeys = "num-input-keys",
+    LastCommandEvent = "last-command-event",
+    RomacsKeySequenceCommand = "romacs--key-sequence-command",
+    RomacsKeySequenceRemapped = "romacs--key-sequence-remapped",
+    CurrentPrefixArg = "current-prefix-arg",
+    LastPrefixArg = "last-prefix-arg",
+    PrefixArg = "prefix-arg",
+    LastCommand = "last-command",
+    RealLastCommand = "real-last-command",
+    LastRepeatableCommand = "last-repeatable-command",
+    DefiningKbdMacro = "defining-kbd-macro",
+    MarkActive = "mark-active",
+    // HOST(delayed-variable): read and written through variable_value and assign_variable, which check the fence
+    TransientMarkMode = "transient-mark-mode",
+    PreCommandHook = "pre-command-hook",
+    PostCommandHook = "post-command-hook",
+    RomacsReadingCommandKeys = "romacs--reading-command-keys",
+    RomacsSafeRunHooks = "romacs--safe-run-hooks",
+    Undefined = "undefined",
+    UndoAutoAddBoundary = "undo-auto--add-boundary",
+    RomacsDeleteSelectionBeforeCommand = "romacs-delete-selection-before-command",
+    CommandExecute = "command-execute",
+    RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
+    RunHooks = "run-hooks",
+    ActivateMarkHook = "activate-mark-hook",
+    Ignore = "ignore",
+    OwnerTurnStart = "owner--turn-start",
+    RomacsTurnEnd = "romacs-turn-end",
+    Command = "command",
+    CommandPrologue = "command-prologue",
+    Identity = "identity",
+    Only = "only",
+    Normal = "normal",
+    Throw = "throw",
+    Quit = "quit",
+    Error = "error",
+    TopLevel = "top-level",
+    RomacsCmdError = "romacs--cmd-error",
+    RomacsTopLevel1 = "romacs--top-level-1",
+}
+
+/// NAME's symbol slot.
+fn slot_of(vm: &Vm, name: Name) -> usize {
+    vm.command_loop_slots[name as usize]
+}
+/// NAME's symbol, as `intern` makes it from its slot (reader/build.rs).
+fn symbol(vm: &Vm, name: Name) -> Value {
+    Value::reference(slot_of(vm, name) + 1, 7)
+}
+/// The current value of the variable NAME, nil when void.
+fn get(vm: &mut Vm, name: Name) -> Value {
+    match vm.variable_value(slot_of(vm, name)) {
+        Ok(value) if value != Value::UNBOUND => value,
+        _ => Value::NIL,
+    }
+}
 /// Set the variable NAME as GNU's C assigns it, telling no watcher: the
 /// command loop's own writes (DESIGN §2.3, the interim writer until C1b).
-fn assign(vm: &mut Vm, name: &str, value: Value) -> Done<()> {
-    let slot = vm.slot(name);
-    vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
+fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
+    vm.assign_variable(slot_of(vm, name), value).map_err(|error| escape(vm, error))
+}
+/// Whether NAME is a function, as `fboundp` answers.
+fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
+    let symbol = symbol(vm, name);
+    crate::prim::Leaf::new(vm).symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
 }
 /// Set the variable NAME as GNU's C assigns it. A watched variable is set
 /// by a request right after the leaf (`step`, `flush`), before anything else
@@ -169,19 +252,14 @@ fn call_to<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, args: RootFrame, out: Option<(
     outcome
 }
 /// The function NAME called on the values ARGS gives, its value dropped.
-fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: &'static str, a: A,
+fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Name, a: A,
     args: impl FnOnce(&mut Vm, A) -> Vec<Value> + Copy + 'static) -> Done<()> {
-    let frame = m.leaf((name, a), move |vm, (name, a)| {
-        let mut values = vec![vm.intern(name)];
+    let frame = m.leaf(a, move |vm, a| {
+        let mut values = vec![symbol(vm, name)];
         values.extend(args(vm, a));
         vm.root_frame(&values)
     });
     call_to(m, gc, frame, None)
-}
-/// Whether NAME is a function, as `fboundp` answers.
-fn fboundp(vm: &mut Vm, name: &str) -> bool {
-    let symbol = vm.intern(name);
-    crate::prim::Leaf::new(vm).symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
 }
 /// `call` with the variables NAMES bound to the values BIND gives, as `let`
 /// binds them, around the call.

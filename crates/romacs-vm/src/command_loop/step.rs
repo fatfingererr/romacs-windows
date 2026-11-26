@@ -5,7 +5,7 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here.
-use super::{Done, M, MAIN, Store, assign, call_named, call_to, escape, fboundp, landed, var};
+use super::{Done, M, MAIN, Name, Store, call_named, call_to, escape, fboundp_at, get, landed, put, slot_of, symbol};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::{Leaf, ReadCall};
@@ -51,7 +51,7 @@ fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut
     read(m, gc.by_ref(), out)?;
     let Some((state, tick)) = m.leaf(out, resolve)? else { return Ok(()) };
     let spec = m.leaf(out, |vm, out| {
-        let label = vm.intern("command");
+        let label = symbol(vm, Name::Command);
         vm.root_frame(&[label, vm.rooted(out, 0), Value::NIL])
     });
     let outcome = super::turn::turn(m, gc, &spec, true, typing.take(), |m, gc| run(m, gc, &state, tick));
@@ -80,8 +80,8 @@ fn window_buffer_current(vm: &mut Vm) -> Done<()> {
 /// command running.
 fn top(vm: &mut Vm) -> Done<()> {
     window_buffer_current(vm)?;
-    for name in ["deactivate-mark", "this-command", "real-this-command", "this-original-command", "this-command-keys-shift-translated"] {
-        assign(vm, name, Value::NIL)?;
+    for name in [Name::DeactivateMark, Name::ThisCommand, Name::RealThisCommand, Name::ThisOriginalCommand, Name::ThisCommandKeysShiftTranslated] {
+        put(vm, name, Value::NIL)?;
     }
     Ok(())
 }
@@ -99,9 +99,8 @@ fn read<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> {
 /// BODY with `romacs--reading-command-keys` bound to t: in a leaf when no
 /// watcher sees the variable, else as `let` binds it, by request.
 fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
-    const NAME: &str = "romacs--reading-command-keys";
     let direct = m.leaf((), |vm, ()| {
-        let slot = vm.slot(NAME);
+        let slot = slot_of(vm, Name::RomacsReadingCommandKeys);
         if vm.variable_trapped(vm.indirect_variable(slot)) { return None; }
         let mark = vm.mutator.dynamic.len();
         // REENTRY(bind_variable, clean): binds an unwatched variable to t, an immediate, in a leaf: no watcher, no Lisp; nothing heap is used after
@@ -110,7 +109,7 @@ fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, '
     let mark = match direct {
         None => {
             let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-            return super::bound(m, gc, &[NAME], values, body);
+            return super::bound(m, gc, &[super::NAMES[Name::RomacsReadingCommandKeys as usize]], values, body);
         }
         Some(mark) => mark?,
     };
@@ -134,17 +133,17 @@ fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, '
 /// modification count as the command begins.
 fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
     window_buffer_current(vm)?;
-    let count = var(vm, "num-input-keys").integer_value().unwrap_or(0) + 1;
+    let count = get(vm, Name::NumInputKeys).integer_value().unwrap_or(0) + 1;
     let count = Value::integer(count).map_err(|error| escape(vm, error))?;
-    assign(vm, "num-input-keys", count)?;
+    put(vm, Name::NumInputKeys, count)?;
     let keys = vm.rooted(out, 0);
     if keys == Value::NIL { return Ok(None); }
     let events = Leaf::new(vm).vector_values(keys).map_err(|fault| super::signal(vm, fault))?;
-    assign(vm, "last-command-event", events.last().copied().unwrap_or(Value::NIL))?;
-    assign(vm, "deactivate-mark", Value::NIL)?;
-    let binding = var(vm, "romacs--key-sequence-command");
-    assign(vm, "this-original-command", binding)?;
-    let remapped = var(vm, "romacs--key-sequence-remapped");
+    put(vm, Name::LastCommandEvent, events.last().copied().unwrap_or(Value::NIL))?;
+    put(vm, Name::DeactivateMark, Value::NIL)?;
+    let binding = get(vm, Name::RomacsKeySequenceCommand);
+    put(vm, Name::ThisOriginalCommand, binding)?;
+    let remapped = get(vm, Name::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
     let tick = modified_tick(vm)?;
@@ -163,26 +162,26 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
     m.leaf(state, |vm, state| {
         let command = vm.rooted(state, COMMAND);
         vm.record_recent_value(command, true);
-        assign(vm, "this-command", command)?;
-        assign(vm, "real-this-command", command)
+        put(vm, Name::ThisCommand, command)?;
+        put(vm, Name::RealThisCommand, command)
     })?;
-    run_hook(m, gc.by_ref(), "pre-command-hook")?;
-    if m.leaf((), |vm, ()| var(vm, "this-command") == Value::NIL) {
-        call_named(m, gc.by_ref(), "undefined", (), |_, ()| vec![])?;
+    run_hook(m, gc.by_ref(), Name::PreCommandHook)?;
+    if m.leaf((), |vm, ()| get(vm, Name::ThisCommand) == Value::NIL) {
+        call_named(m, gc.by_ref(), Name::Undefined, (), |_, ()| vec![])?;
     } else {
         command(m, gc.by_ref(), state)?;
     }
-    m.leaf((), |vm, ()| { let arg = var(vm, "current-prefix-arg"); assign(vm, "last-prefix-arg", arg) })?;
-    run_hook(m, gc.by_ref(), "post-command-hook")?;
+    m.leaf((), |vm, ()| { let arg = get(vm, Name::CurrentPrefixArg); put(vm, Name::LastPrefixArg, arg) })?;
+    run_hook(m, gc.by_ref(), Name::PostCommandHook)?;
     m.leaf((), |vm, ()| {
         rotate(vm)?;
         vm.streams_mut().store(MAIN, Store::Keys(&[], 0));
         Ok(())
     })?;
     mark_tail(m, gc.by_ref(), state, tick)?;
-    m.leaf((), |vm, ()| { let command = var(vm, "this-command"); Leaf::new(vm).flight_step(command).map_err(|fault| super::signal(vm, fault)) })?;
-    if m.leaf((), |vm, ()| var(vm, "defining-kbd-macro") != Value::NIL && var(vm, "prefix-arg") == Value::NIL) {
-        call_named(m, gc, "romacs--finalize-kbd-macro-chars", (), |_, ()| vec![])?;
+    m.leaf((), |vm, ()| { let command = get(vm, Name::ThisCommand); Leaf::new(vm).flight_step(command).map_err(|fault| super::signal(vm, fault)) })?;
+    if m.leaf((), |vm, ()| get(vm, Name::DefiningKbdMacro) != Value::NIL && get(vm, Name::PrefixArg) == Value::NIL) {
+        call_named(m, gc, Name::RomacsFinalizeKbdMacroChars, (), |_, ()| vec![])?;
     }
     Ok(())
 }
@@ -191,41 +190,41 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
 /// delete-selection policy (a command it supersedes runs as `ignore`, so it
 /// still consumes the prefix argument), then `command-execute`.
 fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame) -> Done<()> {
-    if m.leaf((), |vm, ()| fboundp(vm, "undo-auto--add-boundary")) {
-        call_named(m, gc.by_ref(), "undo-auto--add-boundary", (), |_, ()| vec![])?;
+    if m.leaf((), |vm, ()| fboundp_at(vm, Name::UndoAutoAddBoundary)) {
+        call_named(m, gc.by_ref(), Name::UndoAutoAddBoundary, (), |_, ()| vec![])?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
-    if m.leaf((), |vm, ()| fboundp(vm, "romacs-delete-selection-before-command")) {
+    if m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsDeleteSelectionBeforeCommand)) {
         let args = m.leaf((), |vm, ()| {
-            let policy = vm.intern("romacs-delete-selection-before-command");
-            let command = var(vm, "this-command");
+            let policy = symbol(vm, Name::RomacsDeleteSelectionBeforeCommand);
+            let command = get(vm, Name::ThisCommand);
             vm.root_frame(&[policy, command])
         });
         call_to(m, gc.by_ref(), args, Some((state, COMMAND)))?;
         m.leaf(state, |vm, state| {
             if vm.rooted(state, COMMAND) == Value::NIL { return Ok(()); }
-            let ignore = vm.intern("ignore");
-            assign(vm, "this-command", ignore)
+            let ignore = symbol(vm, Name::Ignore);
+            put(vm, Name::ThisCommand, ignore)
         })?;
     }
-    call_named(m, gc, "command-execute", (), |vm, ()| vec![var(vm, "this-command")])
+    call_named(m, gc, Name::CommandExecute, (), |vm, ()| vec![get(vm, Name::ThisCommand)])
 }
 
 /// keyboard.c `safe_run_hooks` of the hook NAME through
 /// `romacs--safe-run-hooks`, not asked for when the hook's value is nil.
-pub(super) fn run_hook<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: &'static str) -> Done<()> {
-    if m.leaf(name, |vm, name| var(vm, name) == Value::NIL) { return Ok(()); }
-    call_named(m, gc, "romacs--safe-run-hooks", name, |vm, name| vec![vm.intern(name)])
+pub(super) fn run_hook<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, hook: Name) -> Done<()> {
+    if m.leaf((), move |vm, ()| get(vm, hook) == Value::NIL) { return Ok(()); }
+    call_named(m, gc, Name::RomacsSafeRunHooks, (), move |vm, ()| vec![symbol(vm, hook)])
 }
 
 /// The command that ran becomes the last one; a repeatable one unless its
 /// key was a mouse event (a cons).
 pub(super) fn rotate(vm: &mut Vm) -> Done<()> {
-    let (this, real) = (var(vm, "this-command"), var(vm, "real-this-command"));
-    assign(vm, "last-command", this)?;
-    assign(vm, "real-last-command", real)?;
-    let event = var(vm, "last-command-event");
-    if vm.cons_pair(event).is_err() { assign(vm, "last-repeatable-command", real)?; }
+    let (this, real) = (get(vm, Name::ThisCommand), get(vm, Name::RealThisCommand));
+    put(vm, Name::LastCommand, this)?;
+    put(vm, Name::RealLastCommand, real)?;
+    let event = get(vm, Name::LastCommandEvent);
+    if vm.cons_pair(event).is_err() { put(vm, Name::LastRepeatableCommand, real)?; }
     Ok(())
 }
 
@@ -236,27 +235,23 @@ pub(super) fn rotate(vm: &mut Vm) -> Done<()> {
 fn mark_tail<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
     match m.leaf((state, tick), |vm, (state, tick)| mark_asks(vm, state, tick))? {
         None => Ok(()),
-        Some(DEACTIVATE) => call_named(m, gc, DEACTIVATE, (), |_, ()| vec![]),
-        Some(hook) => call_named(m, gc, "run-hooks", hook, |vm, hook| vec![vm.intern(hook)]),
+        Some(true) => call_named(m, gc, Name::DeactivateMark, (), |_, ()| vec![]),
+        Some(false) => call_named(m, gc, Name::RunHooks, (), |vm, ()| vec![symbol(vm, Name::ActivateMarkHook)]),
     }
 }
 
-const DEACTIVATE: &str = "deactivate-mark";
-// HOST(delayed-variable): read and written through variable_value and assign_variable, which check the fence
-const TRANSIENT: &str = "transient-mark-mode";
-
 /// What the mark asks after a command, the one-command transient mark mode
-/// stepped down on the way: nothing, `deactivate-mark` (`DEACTIVATE`), or
-/// the hook to run.
-fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<&'static str>> {
-    if var(vm, "mark-active") == Value::NIL { return Ok(None); }
-    let mode = var(vm, TRANSIENT);
-    let (identity, only) = (vm.intern("identity"), vm.intern("only"));
-    if mode == identity { assign(vm, TRANSIENT, Value::NIL)?; } else if mode == only { assign(vm, TRANSIENT, identity)?; }
-    if var(vm, "deactivate-mark") != Value::NIL {
-        return Ok(fboundp(vm, DEACTIVATE).then_some(DEACTIVATE));
+/// stepped down on the way: nothing, `deactivate-mark` (`Some(true)`), or
+/// `activate-mark-hook` (`Some(false)`).
+fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<bool>> {
+    if get(vm, Name::MarkActive) == Value::NIL { return Ok(None); }
+    let mode = get(vm, Name::TransientMarkMode);
+    let (identity, only) = (symbol(vm, Name::Identity), symbol(vm, Name::Only));
+    if mode == identity { put(vm, Name::TransientMarkMode, Value::NIL)?; } else if mode == only { put(vm, Name::TransientMarkMode, identity)?; }
+    if get(vm, Name::DeactivateMark) != Value::NIL {
+        return Ok(fboundp_at(vm, Name::DeactivateMark).then_some(true));
     }
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
     let changed = buffer != vm.rooted(state, BUFFER) || modified_tick(vm)? != tick;
-    Ok(changed.then_some("activate-mark-hook"))
+    Ok(changed.then_some(false))
 }

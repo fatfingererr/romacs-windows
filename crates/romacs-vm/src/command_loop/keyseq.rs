@@ -724,7 +724,7 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
             f.shift_translated = false;
         }
         // GNU's C sets it, telling no watcher (`command-loop-tests-step-watcher-shift-translated`).
-        if f.shift_translated { super::assign(vm, "this-command-keys-shift-translated", Value::TRUE)?; }
+        if f.shift_translated { super::put(vm, super::Name::ThisCommandKeysShiftTranslated, Value::TRUE)?; }
         Ok(())
     })?;
     let command = step(m, gc.by_ref(), depth, depth, |vm, depth| {
