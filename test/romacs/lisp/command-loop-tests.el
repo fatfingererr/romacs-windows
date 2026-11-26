@@ -395,7 +395,12 @@ Beta's set_default and restore_binding emit one each."
   (command-loop-tests--with-input (list 'f5 'f12)
     (local-set-key [f5] (lambda () (interactive) (push 'boom command-loop-tests--log) (error "boom")))
     (let ((post-command-hook (list (lambda () (push (list 'post this-command) command-loop-tests--log))))
-          (command-error-function (lambda (&rest _) (push 'report command-loop-tests--log) (error "in report"))))
+          ;; Signals only the first time: a handler that also covered the
+          ;; report would report again and run on, not loop forever.
+          (command-error-function (lambda (&rest _)
+                                    (let ((first (not (memq 'report command-loop-tests--log))))
+                                      (push 'report command-loop-tests--log)
+                                      (when first (error "in report"))))))
       (condition-case err (recursive-edit)
         (error (push (list 'outer err) command-loop-tests--log))))
     (should (equal (reverse command-loop-tests--log) '((post nil) boom report (outer (error "in report")))))
