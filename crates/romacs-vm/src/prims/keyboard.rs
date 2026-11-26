@@ -1,15 +1,17 @@
 //! GNU src/keyboard.c and src/macros.c: the command loop, its key reader,
 //! the `read-event' family and keyboard macros.
 //!
-//! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. GNU's
-//! `command_loop_1', `read_key_sequence' and `read_char' call Lisp at every
-//! step (hooks, keymap lookup, the command itself), so they are Lisp here:
-//! lisp/vm/keyboard.el, the "Lisp half". Each entry point below enters it
-//! with one `Step::Call', installing it on first use so a bare `Vm::new()'
-//! stays bare. The key reader is Rust (`crate::command_loop`): its
-//! primitives are reading ones (`Body::Reader`), and this command's keys
-//! (`this-command-keys' and its siblings) are the input stream's. The Rust
-//! half also keeps `recent-keys' recording and `ding'.
+//! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. The
+//! command loop's step (`command_loop_1`), its prologue and the key reader
+//! (`read_key_sequence`, `read_char`) are Rust (`crate::command_loop`):
+//! reading primitives (`Body::Reader`) that call the Lisp they keep (the
+//! hooks, `command-execute`, input methods, filters). The shells around
+//! them (the host's command, `command_loop_2`, the recursive edit) and
+//! keyboard macros are lisp/vm/keyboard.el, the "Lisp half": each of those
+//! entry points below enters it with one `Step::Call`, installing it on
+//! first use so a bare `Vm::new()` stays bare. This command's keys
+//! (`this-command-keys` and its siblings) are the input stream's. The Rust
+//! half also keeps `recent-keys` recording and `ding`.
 use super::*;
 
 /// The Lisp half, evaluated once per VM on first use from the runtime
@@ -153,19 +155,15 @@ fn command_loop_step(call) -> Reader { crate::command_loop::command_loop_step(ca
 // command_loop_1's top, which a host runs after each command: no command
 // running, the selected window's buffer current. Value: nil.
 defsubr! { name = "romacs--command-loop-top", gnu = "keyboard.c:1363", effect = Global,
-fn command_loop_top(call) -> Reader { crate::command_loop::command_loop_top(call) }}
+fn command_loop_top(cx) {
+    cx.command_loop_top()?;
+    Ok(Value::NIL)
+}}
 
 // command_loop_1's start as one turn, with a shell's ENTRY: nil, (error
 // DATA) or `top-level' (crate::command_loop, turn.rs). Value: nil.
 defsubr! { name = "romacs--command-loop-prologue", gnu = "keyboard.c:1323", effect = Global,
 fn command_loop_prologue(call, entry: Value) -> Reader { crate::command_loop::command_loop_prologue(call) }}
-
-// FUNCTION called on ARGS as a turn of KIND on OBJECT, dispatched when
-// DISPATCH (command-loop DESIGN §2.3.1, turn.rs). Value: FUNCTION's.
-defsubr! { name = "romacs--turn", gnu = "romacs:keyboard", effect = Global,
-fn romacs_turn(call, kind: Value, object: Value, dispatch: Value, function: Value; rest args) -> Reader {
-    crate::command_loop::lisp_turn(call)
-}}
 
 // keyboard.c command_loop at depth 0, which batch startup enters after a
 // throw to `top-level' (src/batch.rs): command_loop_2 reporting errors.

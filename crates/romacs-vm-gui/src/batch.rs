@@ -74,7 +74,8 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
 /// whose batch default prints it and ends the session with status 255;
 /// top_level_1's handler is GNU's C `error', so the debugger may run first.
 /// A throw to `top-level' abandons the rest and enters the command loop at
-/// depth 0 (keyboard.c `command_loop`), as GNU's batch does. The VM up to
+/// depth 0 (keyboard.c `command_loop`) under its own catch, as GNU's batch
+/// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
 fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
     let (quick, args) = command_line_options(args, quick);
@@ -101,7 +102,7 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
                       (condition-case err (command-line-1 (cdr command-line-args))
                         ((debug t) (funcall command-error-function err \"\" nil) (kill-emacs -1)))
                       (kill-emacs t))
-                    (romacs--run-command-loop)
+                    (catch 'top-level (romacs--run-command-loop))
                     (kill-emacs t))",
             args.join(" ")))?;
         Err("kill-emacs returned".into())

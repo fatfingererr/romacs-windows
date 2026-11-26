@@ -297,6 +297,11 @@ mod leaf {
         pub(crate) fn raw_command_keys(&self) -> &[Value] {
             self.vm.streams().raw_keys(crate::command_loop::MAIN)
         }
+        /// keyboard.c `command_loop_1`'s top, after a host's command
+        /// (`command_loop::reset`).
+        pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
+            crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
         /// Write the stream's command keys (`Streams::store`).
         pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
             self.vm.streams_mut().store(crate::command_loop::MAIN, store);
@@ -2354,25 +2359,6 @@ macro_rules! defsubr {
                 name: $name,
                 min: [stringify!($cx), $(stringify!($arg)),*].len() - 1,
                 max: Some([stringify!($cx), $(stringify!($arg),)* $($(stringify!($opt)),+)?].len() - 1),
-                effect: $crate::prim::Effect::$eff,
-                gnu: $gnu,
-                file: file!(),
-                line: line!(),
-                body: $crate::prim::Body::Reader(super::$id),
-            };
-        }
-    };
-    // A reading primitive with a &rest tail, which it reads from the
-    // registers past its named arguments.
-    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     fn $id:ident ($cx:ident $(, $arg:ident : $ty:ty)* ; rest $rest:ident) -> Reader $body:block) => {
-        pub(crate) fn $id($cx: $crate::prim::ReadCall<'_, '_, '_, '_>) -> bool $body
-        #[allow(non_snake_case)]
-        pub(crate) mod $id {
-            pub(crate) const DESC: $crate::prim::PrimDesc = $crate::prim::PrimDesc {
-                name: $name,
-                min: [stringify!($cx), $(stringify!($arg)),*].len() - 1,
-                max: None,
                 effect: $crate::prim::Effect::$eff,
                 gnu: $gnu,
                 file: file!(),

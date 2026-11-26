@@ -5,15 +5,15 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here.
-use super::{Done, M, MAIN, Name, Store, call_named, call_to, escape, fboundp_at, get, landed, put, slot_of, symbol};
+use super::{Args, Done, M, MAIN, Name, Store, call_named, escape, fboundp_at, get, landed, put, slot_of, symbol};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::{Leaf, ReadCall};
 use crate::typing::StepId;
 use crate::{Value, Vm};
 
-/// The step's frame across its command: the command read, then the
-/// delete-selection policy's answer; and the buffer current when it began.
+/// The step's frame across its command: the command read, and the buffer
+/// current when it began.
 const COMMAND: usize = 0;
 const BUFFER: usize = 1;
 
@@ -28,14 +28,6 @@ pub(crate) fn command_loop_step(call: ReadCall<'_, '_, '_, '_>) -> bool {
     })
 }
 
-/// `romacs--command-loop-top`: the loop's top, which a host also runs after
-/// each command so idle timers and redisplay see no command running and the
-/// selected window's buffer current. Value: nil.
-pub(crate) fn command_loop_top(call: ReadCall<'_, '_, '_, '_>) -> bool {
-    let ReadCall { m, out, .. } = call;
-    let outcome = m.leaf((), |vm, ()| top(vm));
-    m.leaf((out, outcome), |vm, (out, outcome)| landed(vm, out, outcome.map(|()| Value::NIL)))
-}
 
 /// The step, its keys in OUT's first slot: typing begun before anything,
 /// ended on every exit unless the command's turn ended it.
@@ -63,27 +55,29 @@ fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut
 }
 
 /// The selected window's buffer made current.
-fn window_buffer_current(vm: &mut Vm) -> Done<()> {
-    let window = vm.selected_window_value();
-    let buffer = match window.and_then(|window| Ok(vm.window(window)?.buffer)) {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            escape(vm, error);
-            return Err(());
-        }
-    };
+fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
+    let window = vm.selected_window_value()?;
+    let buffer = vm.window(window)?.buffer;
     Leaf::new(vm).make_current(buffer);
     Ok(())
 }
 
-/// keyboard.c `command_loop_1`'s top: the window's buffer current, no
-/// command running.
-fn top(vm: &mut Vm) -> Done<()> {
+/// keyboard.c `command_loop_1`'s top, which a host also runs after each
+/// command (`romacs--command-loop-top`, a leaf) so idle timers and
+/// redisplay see no command running: the window's buffer current, and the
+/// running command's variables nil, telling no watcher.
+pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
     for name in [Name::DeactivateMark, Name::ThisCommand, Name::RealThisCommand, Name::ThisOriginalCommand, Name::ThisCommandKeysShiftTranslated] {
-        put(vm, name, Value::NIL)?;
+        let slot = slot_of(vm, name);
+        vm.assign_variable(slot, Value::NIL)?;
     }
     Ok(())
+}
+
+/// The step's top: `reset`, its failure the escape a caller sees.
+fn top(vm: &mut Vm) -> Done<()> {
+    reset(vm).map_err(|error| escape(vm, error))
 }
 
 /// The command loop's read (`read_key_sequence` with CMD-LOOP and
@@ -97,32 +91,50 @@ fn read<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> {
 }
 
 /// BODY with `romacs--reading-command-keys` bound to t: in a leaf when no
-/// watcher sees the variable, else as `let` binds it, by request.
-fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
-    let direct = m.leaf((), |vm, ()| {
-        let slot = slot_of(vm, Name::RomacsReadingCommandKeys);
-        if vm.variable_trapped(vm.indirect_variable(slot)) { return None; }
-        let mark = vm.mutator.dynamic.len();
-        // REENTRY(bind_variable, clean): binds an unwatched variable to t, an immediate, in a leaf: no watcher, no Lisp; nothing heap is used after
-        Some(vm.bind_variable(slot, Value::TRUE).map(|()| mark).map_err(|error| escape(vm, error)))
-    });
-    let mark = match direct {
+/// watcher sees the variable, else as `let` binds it, by request. The
+/// restore is chosen when it happens, as a watcher added during the read
+/// (by a filter, an input method, a sequence-end hook) must run where it
+/// may collect, and its escape replace the read's.
+fn reading<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
+    let mark = m.leaf((), |vm, ()| vm.mutator.dynamic.len());
+    let bound = match m.leaf((), |vm, ()| bind_unwatched(vm)) {
+        Some(bound) => bound,
         None => {
             let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
-            return super::bound(m, gc, &[super::NAMES[Name::RomacsReadingCommandKeys as usize]], values, body);
+            let slot = m.leaf((), |vm, ()| slot_of(vm, Name::RomacsReadingCommandKeys));
+            let bound = crate::threaded::bind_from(m, gc.by_ref(), slot, &values, 0);
+            m.leaf((values, bound), |vm, (values, bound)| {
+                vm.drop_frame(values);
+                bound.map_err(|error| escape(vm, error))
+            })
         }
-        Some(mark) => mark?,
     };
-    let outcome = body(m, gc);
+    let outcome = bound.and_then(|()| body(m, gc.by_ref()));
+    if m.leaf((), |vm, ()| watched(vm)) { return super::restore(m, gc, mark, outcome, true); }
     let unbound = m.leaf((mark, outcome.is_ok()), |vm, (mark, normal)| {
         let n = vm.mutator.dynamic.len() - mark;
-        // REENTRY(unbind, clean): unbinds that unwatched binding in a leaf: no watcher, no Lisp; nothing heap is used after
+        // REENTRY(unbind, clean): unbinds that binding in a leaf only when no watcher sees the variable at the restore (checked then, `restore` by request otherwise): no Lisp; nothing heap is used after
         if normal { return vm.unbind(n).map_err(|error| escape(vm, error)); }
-        // REENTRY(unwind, clean): unwinds that unwatched binding under an escape: no watcher, no Lisp; nothing heap is used after
+        // REENTRY(unwind, clean): unwinds that binding under an escape in a leaf only when no watcher sees the variable at the restore (`restore` by request otherwise, keeping or replacing the escape): no Lisp; nothing heap is used after
         vm.unwind(n);
         Ok(())
     });
     outcome.and(unbound)
+}
+
+/// Whether a watcher sees `romacs--reading-command-keys`.
+fn watched(vm: &mut Vm) -> bool {
+    let slot = slot_of(vm, Name::RomacsReadingCommandKeys);
+    vm.variable_trapped(vm.indirect_variable(slot))
+}
+
+/// `romacs--reading-command-keys` bound to t in this leaf, when no watcher
+/// sees it (none can run); `None` when one does.
+fn bind_unwatched(vm: &mut Vm) -> Option<Done<()>> {
+    if watched(vm) { return None; }
+    let slot = slot_of(vm, Name::RomacsReadingCommandKeys);
+    // REENTRY(bind_variable, clean): binds romacs--reading-command-keys to t, an immediate, in a leaf only when no watcher sees it: no Lisp; nothing heap is used after
+    Some(vm.bind_variable(slot, Value::TRUE).map_err(|error| escape(vm, error)))
 }
 
 /// After the read: the window's buffer current and `num-input-keys`
@@ -132,14 +144,14 @@ fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, '
 /// keyboard.c:1488), and the step's frame with the buffer and its
 /// modification count as the command begins.
 fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
-    window_buffer_current(vm)?;
+    window_buffer_current(vm).map_err(|error| escape(vm, error))?;
     let count = get(vm, Name::NumInputKeys).integer_value().unwrap_or(0) + 1;
     let count = Value::integer(count).map_err(|error| escape(vm, error))?;
     put(vm, Name::NumInputKeys, count)?;
     let keys = vm.rooted(out, 0);
     if keys == Value::NIL { return Ok(None); }
-    let events = Leaf::new(vm).vector_values(keys).map_err(|fault| super::signal(vm, fault))?;
-    put(vm, Name::LastCommandEvent, events.last().copied().unwrap_or(Value::NIL))?;
+    let last = last_event(vm, keys).map_err(|fault| super::signal(vm, fault))?;
+    put(vm, Name::LastCommandEvent, last)?;
     put(vm, Name::DeactivateMark, Value::NIL)?;
     let binding = get(vm, Name::RomacsKeySequenceCommand);
     put(vm, Name::ThisOriginalCommand, binding)?;
@@ -148,6 +160,15 @@ fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
     let tick = modified_tick(vm)?;
     Ok(Some((vm.root_frame(&[command, buffer]), tick)))
+}
+
+/// The last event of the key vector KEYS, nil when empty.
+fn last_event(vm: &mut Vm, keys: Value) -> std::result::Result<Value, crate::prim::Fault> {
+    let cx = Leaf::new(vm);
+    match cx.vector_len(keys)?.checked_sub(1) {
+        Some(last) => cx.vector_get(keys, Value::integer(i64::try_from(last).unwrap_or(i64::MAX)).map_err(crate::prim::Fault::Error)?),
+        None => Ok(Value::NIL),
+    }
 }
 
 fn modified_tick(vm: &mut Vm) -> Done<i64> {
@@ -167,9 +188,9 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
     })?;
     run_hook(m, gc.by_ref(), Name::PreCommandHook)?;
     if m.leaf((), |vm, ()| get(vm, Name::ThisCommand) == Value::NIL) {
-        call_named(m, gc.by_ref(), Name::Undefined, (), |_, ()| vec![])?;
+        call_named(m, gc.by_ref(), Name::Undefined, (), |_, ()| Args::none())?;
     } else {
-        command(m, gc.by_ref(), state)?;
+        command(m, gc.by_ref())?;
     }
     m.leaf((), |vm, ()| { let arg = get(vm, Name::CurrentPrefixArg); put(vm, Name::LastPrefixArg, arg) })?;
     run_hook(m, gc.by_ref(), Name::PostCommandHook)?;
@@ -181,40 +202,27 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
     mark_tail(m, gc.by_ref(), state, tick)?;
     m.leaf((), |vm, ()| { let command = get(vm, Name::ThisCommand); Leaf::new(vm).flight_step(command).map_err(|fault| super::signal(vm, fault)) })?;
     if m.leaf((), |vm, ()| get(vm, Name::DefiningKbdMacro) != Value::NIL && get(vm, Name::PrefixArg) == Value::NIL) {
-        call_named(m, gc, Name::RomacsFinalizeKbdMacroChars, (), |_, ()| vec![])?;
+        call_named(m, gc, Name::RomacsFinalizeKbdMacroChars, (), |_, ()| Args::none())?;
     }
     Ok(())
 }
 
-/// The command itself: the undo boundary, point noted, the display's
-/// delete-selection policy (a command it supersedes runs as `ignore`, so it
-/// still consumes the prefix argument), then `command-execute`.
-fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame) -> Done<()> {
+/// The command itself: the undo boundary, point noted, then
+/// `romacs--command-execute` (keyboard.el), one request for the display's
+/// delete-selection policy and `command-execute`.
+fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
     if m.leaf((), |vm, ()| fboundp_at(vm, Name::UndoAutoAddBoundary)) {
-        call_named(m, gc.by_ref(), Name::UndoAutoAddBoundary, (), |_, ()| vec![])?;
+        call_named(m, gc.by_ref(), Name::UndoAutoAddBoundary, (), |_, ()| Args::none())?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
-    if m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsDeleteSelectionBeforeCommand)) {
-        let args = m.leaf((), |vm, ()| {
-            let policy = symbol(vm, Name::RomacsDeleteSelectionBeforeCommand);
-            let command = get(vm, Name::ThisCommand);
-            vm.root_frame(&[policy, command])
-        });
-        call_to(m, gc.by_ref(), args, Some((state, COMMAND)))?;
-        m.leaf(state, |vm, state| {
-            if vm.rooted(state, COMMAND) == Value::NIL { return Ok(()); }
-            let ignore = symbol(vm, Name::Ignore);
-            put(vm, Name::ThisCommand, ignore)
-        })?;
-    }
-    call_named(m, gc, Name::CommandExecute, (), |vm, ()| vec![get(vm, Name::ThisCommand)])
+    call_named(m, gc, Name::RomacsCommandExecute, (), |_, ()| Args::none())
 }
 
 /// keyboard.c `safe_run_hooks` of the hook NAME through
 /// `romacs--safe-run-hooks`, not asked for when the hook's value is nil.
 pub(super) fn run_hook<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, hook: Name) -> Done<()> {
     if m.leaf((), move |vm, ()| get(vm, hook) == Value::NIL) { return Ok(()); }
-    call_named(m, gc, Name::RomacsSafeRunHooks, (), move |vm, ()| vec![symbol(vm, hook)])
+    call_named(m, gc, Name::RomacsSafeRunHooks, (), move |vm, ()| Args::one(symbol(vm, hook)))
 }
 
 /// The command that ran becomes the last one; a repeatable one unless its
@@ -235,14 +243,14 @@ pub(super) fn rotate(vm: &mut Vm) -> Done<()> {
 fn mark_tail<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
     match m.leaf((state, tick), |vm, (state, tick)| mark_asks(vm, state, tick))? {
         None => Ok(()),
-        Some(true) => call_named(m, gc, Name::DeactivateMark, (), |_, ()| vec![]),
-        Some(false) => call_named(m, gc, Name::RunHooks, (), |vm, ()| vec![symbol(vm, Name::ActivateMarkHook)]),
+        Some(true) => call_named(m, gc, Name::DeactivateMark, (), |_, ()| Args::none()),
+        Some(false) => call_named(m, gc, Name::RunHooks, (), |vm, ()| Args::one(symbol(vm, Name::ActivateMarkHook))),
     }
 }
 
 /// What the mark asks after a command, the one-command transient mark mode
 /// stepped down on the way: nothing, `deactivate-mark` (`Some(true)`), or
-/// `activate-mark-hook` (`Some(false)`).
+/// `activate-mark-hook` (`Some(false)`), not asked for while it is nil.
 fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<bool>> {
     if get(vm, Name::MarkActive) == Value::NIL { return Ok(None); }
     let mode = get(vm, Name::TransientMarkMode);
@@ -253,5 +261,5 @@ fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<bool>> {
     }
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
     let changed = buffer != vm.rooted(state, BUFFER) || modified_tick(vm)? != tick;
-    Ok(changed.then_some(false))
+    Ok((changed && get(vm, Name::ActivateMarkHook) != Value::NIL).then_some(false))
 }

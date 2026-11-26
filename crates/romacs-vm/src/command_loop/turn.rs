@@ -1,11 +1,12 @@
 //! The turn pair (command-loop DESIGN §2.3.1): a turn brackets one run of
-//! Lisp the loop dispatches (a command, the loop's prologue, a Lisp caller's
-//! `romacs--turn`). `turn` opens it with `boundary()` when it dispatches and
-//! `(owner--turn-start KIND OBJECT)`, runs its body, and closes it on every
-//! exit, normal or not: `(romacs-turn-end KIND OUTCOME)` iff the start
-//! returned, then the step's typing end, then `boundary()`. On beta nothing
-//! keeps a label stack (§2.7): KIND goes to the owner hooks and no further.
-use super::{Done, M, Name, arg, call_named, call_to, escape, landed, place, put, symbol};
+//! Lisp the loop dispatches (a command, the loop's prologue). `turn` opens
+//! it with `boundary()` when it dispatches and `(owner--turn-start KIND
+//! OBJECT)`, runs its body, and closes it on every exit, normal or not:
+//! `(romacs-turn-end KIND OUTCOME)` iff the start returned, then the step's
+//! typing end, then `boundary()`. On beta nothing keeps a label stack
+//! (§2.7): KIND goes to the owner hooks and no further. The Lisp entry
+//! `romacs--turn` lands with its first caller (L1b-0).
+use super::{Args, Done, M, Name, arg, call_named, call_to, escape, landed, place, put, symbol};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::ReadCall;
@@ -17,6 +18,8 @@ use crate::{Value, Vm, threaded};
 pub(super) const LABEL: usize = 0;
 pub(super) const OBJECT: usize = 1;
 pub(super) const VALUE: usize = 2;
+/// The prologue's frame holds its shell's entry after them.
+const ENTRY: usize = 3;
 
 /// What the owner hook NAME is: `None` when void (a VM with no prelude),
 /// which is not called and starts nothing; `Some(false)` for the shipped
@@ -37,44 +40,47 @@ fn owner_kind(vm: &mut Vm, label: Value) -> Value {
 }
 
 /// The turn SPEC (`LABEL`, `OBJECT`, `VALUE`) around BODY, its value in
-/// SPEC's `VALUE`. DISPATCH runs `boundary()` at both ends; STEP, a command
-/// step's typing, ends at the close when the turn dispatches. Returns how
-/// the turn ended, after its close ran on every exit.
+/// SPEC's `VALUE`. DISPATCH runs `boundary()` at both ends. STEP, a command
+/// step's typing, ends at the close whether or not the turn dispatches.
+/// Both owner hooks are read as the turn opens, so a definition made
+/// during it (a reload of owner.el) cannot end a turn it did not start.
+/// Returns how the turn ended, after its close ran on every exit.
 pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, dispatch: bool, step: Option<StepId>,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
     if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
-    let started = start(m, gc.by_ref(), spec);
+    let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), hook(vm, Name::RomacsTurnEnd)));
+    let started = start(m, gc.by_ref(), spec, start_hook);
     let mut outcome = match started {
         Ok(_) => body(m, gc.by_ref()),
         Err(()) => Err(()),
     };
-    if started == Ok(true) { outcome = end(m, gc, spec, outcome); }
-    if let (Some(id), true) = (step, dispatch) { m.leaf((id, outcome.is_ok()), |vm, (id, local)| vm.typing_end(id, local)); }
+    if started == Ok(true) && end_hook == Some(true) { outcome = end(m, gc, spec, outcome); }
+    if let Some(id) = step { m.leaf((id, outcome.is_ok()), |vm, (id, local)| vm.typing_end(id, local)); }
     if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
     outcome
 }
 
-/// `(owner--turn-start KIND OBJECT)` unless it is the shipped no-op: whether
-/// the turn started (the shipped no-op starts it uncalled; a void start,
-/// in a VM with no prelude, starts nothing), or the escape it signalled.
-fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<bool> {
-    match m.leaf((), |vm, ()| hook(vm, Name::OwnerTurnStart)) {
+/// `(owner--turn-start KIND OBJECT)` unless HOOK, what the start was as the
+/// turn opened, is the shipped no-op: whether the turn started (the shipped
+/// no-op starts it uncalled; a void start, in a VM with no prelude, starts
+/// nothing), or the escape it signalled.
+fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, hook: Option<bool>) -> Done<bool> {
+    match hook {
         None => return Ok(false),
         Some(false) => return Ok(true),
         Some(true) => {}
     }
     call_named(m, gc, Name::OwnerTurnStart, spec, |vm, spec| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
-        vec![kind, vm.rooted(spec, OBJECT)]
+        Args::two(kind, vm.rooted(spec, OBJECT))
     })?;
     Ok(true)
 }
 
 /// `(romacs-turn-end KIND OUTCOME)` for a turn that ended with OUTCOME (an
-/// escape pending when `Err`), unless it is the shipped no-op. An escape it
-/// makes replaces the pending one, as an `unwind-protect` cleanup's does.
+/// escape pending when `Err`). An escape it makes replaces the pending one,
+/// as an `unwind-protect` cleanup's does.
 fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, outcome: Done<()>) -> Done<()> {
-    if m.leaf((), |vm, ()| hook(vm, Name::RomacsTurnEnd)) != Some(true) { return outcome; }
     let frame = m.leaf((spec, outcome.is_ok()), |vm, (spec, normal)| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
         let ended = outcome_value(vm, normal.then(|| vm.rooted(spec, VALUE)));
@@ -116,31 +122,11 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
 /// order, once their slices land: L1's settle (read-only), P2's commit and
 /// freeze, O7's version and pin publication, then `Vm::segment_boundary`
 /// (P0a, not on beta). Each point is empty on beta.
+///
+/// Contract for those slices: it runs inside a leaf (`Mx::leaf`), so it may
+/// not collect, wait or call Lisp. A point that must do any of those makes
+/// its call site a request first.
 fn boundary(_vm: &mut Vm) {}
-
-/// `romacs--turn KIND OBJECT DISPATCH FUNCTION &rest ARGS`: FUNCTION called
-/// on ARGS as a turn of KIND on OBJECT, dispatched when DISPATCH; its value.
-pub(crate) fn lisp_turn(call: ReadCall<'_, '_, '_, '_>) -> bool {
-    let place = place(&call);
-    let ReadCall { m, gc, out, .. } = call;
-    let (spec, dispatch) = m.leaf(place, |vm, place| {
-        let mut values = vec![arg(vm, place, 0), arg(vm, place, 1), Value::NIL];
-        values.extend((3..place.1).map(|i| arg(vm, place, i)));
-        (vm.root_frame(&values), arg(vm, place, 2) != Value::NIL)
-    });
-    let outcome = turn(m, gc, &spec, dispatch, None, |m, gc| {
-        let args = m.leaf(&spec, |vm, spec| {
-            let values = vm.rooted_values(spec)[VALUE + 1..].to_vec();
-            vm.root_frame(&values)
-        });
-        call_to(m, gc, args, Some((&spec, VALUE)))
-    });
-    m.leaf((spec, out, outcome), |vm, (spec, out, outcome)| {
-        let value = vm.rooted(&spec, VALUE);
-        vm.drop_frame(spec);
-        landed(vm, out, outcome.map(|()| value))
-    })
-}
 
 /// `romacs--command-loop-prologue ENTRY`: keyboard.c `command_loop_1`'s
 /// start as one turn (`command-prologue`, owner KIND `command`), run when a
@@ -166,11 +152,8 @@ pub(crate) fn command_loop_prologue(call: ReadCall<'_, '_, '_, '_>) -> bool {
 /// The prologue's body: `romacs--command-loop-resume` as it was, whole, in
 /// GNU's order (keyboard.c:1323-1356), with the entry's report first.
 fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<()> {
-    if let Some(report) = m.leaf(spec, |vm, spec| report(vm, vm.rooted(spec, VALUE + 1))) {
-        call_named(m, gc.by_ref(), Name::ALL[report], spec, |vm, spec| {
-            let data = vm.cons_pair(vm.rooted(spec, VALUE + 1)).ok().and_then(|(_, rest)| vm.cons_pair(rest).ok());
-            data.map(|(data, _)| vec![data]).unwrap_or_default()
-        })?;
+    if let Some(report) = m.leaf(spec, |vm, spec| report(vm, vm.rooted(spec, ENTRY))) {
+        call_to(m, gc.by_ref(), report, None)?;
     }
     m.leaf((), |vm, ()| {
         for name in [Name::PrefixArg, Name::LastPrefixArg, Name::DeactivateMark] { put(vm, name, Value::NIL)?; }
@@ -181,13 +164,19 @@ fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<
     m.leaf((), |vm, ()| super::step::rotate(vm))
 }
 
-/// What a shell's ENTRY asks the prologue to run first, as the index of its
-/// `Name`: the report of `(error DATA)` (called on DATA), `top-level`'s
-/// form, or nothing.
-fn report(vm: &mut Vm, entry: Value) -> Option<usize> {
-    if entry == symbol(vm, Name::TopLevel) { return Some(Name::RomacsTopLevel1 as usize); }
+/// The call a shell's ENTRY asks the prologue to run first, rooted: the
+/// report of `(error DATA)` (`romacs--cmd-error` on DATA), `top-level`'s
+/// form (`romacs--top-level-1`), or none.
+fn report(vm: &mut Vm, entry: Value) -> Option<RootFrame> {
+    if entry == symbol(vm, Name::TopLevel) {
+        let top = symbol(vm, Name::RomacsTopLevel1);
+        return Some(vm.root_frame(&[top]));
+    }
     let error = symbol(vm, Name::Error);
-    vm.cons_pair(entry).is_ok_and(|(head, _)| head == error).then_some(Name::RomacsCmdError as usize)
+    let (head, rest) = vm.cons_pair(entry).ok()?;
+    let data = (head == error).then(|| vm.cons_pair(rest).ok()).flatten()?.0;
+    let report = symbol(vm, Name::RomacsCmdError);
+    Some(vm.root_frame(&[report, data]))
 }
 
 #[cfg(test)]
@@ -202,6 +191,22 @@ mod tests {
         assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(false));
         vm.eval_source("(defun owner--turn-start (_kind _object) nil)").unwrap();
         assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(true));
+    }
+
+    /// A turn that does not dispatch still ends its step's typing (a
+    /// label-only command once L1b-0's depth rule lands).
+    #[test]
+    fn a_label_only_turn_ends_its_steps_typing() {
+        fn label_only<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, id: StepId) -> bool {
+            let spec = m.leaf((), |vm, ()| { let label = symbol(vm, Name::Command); vm.root_frame(&[label, Value::NIL, Value::NIL]) });
+            let outcome = turn(m, gc, &spec, false, Some(id), |_, _| Ok(()));
+            m.leaf(spec, Vm::drop_frame);
+            outcome.is_ok()
+        }
+        let mut vm = Vm::new();
+        let id = vm.typing_begin();
+        assert!(crate::threaded::toplevel(&mut vm, id, |mut m, gc, id| label_only(&mut m, gc, id)));
+        assert_eq!(vm.typing_steps(), 0, "the step's typing ended in its turn");
     }
 
     #[test]

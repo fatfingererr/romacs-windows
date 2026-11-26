@@ -30,7 +30,7 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
   nothing), then the step's typing end, then `boundary()`. Typing begins
   once per step and ends once, in the command's turn or else in the step.
 - The step's and the prologue's own variable writes tell no watcher
-  (`assign`), as GNU's C assigns them.
+  (`put`), as GNU's C assigns them.
 - `Streams::store` is the only writer of a stream's fields (Rust privacy is
   the census of DESIGN §2.1).
 - Follow maps are taken at GNU's three points only. `test_undefined` and the

@@ -439,21 +439,36 @@ GNU's preloaded Lisp has the bindings but not frame.el's handlers."
 loop calls this whenever input waits (the GUI): read one key sequence,
 from the unread queues, a keyboard macro, then the host, and run its
 command as command_loop_1 does (`romacs--command-loop-step').  A signal
-or a throw to `top-level' ends the command, and the loop is then
-re-entered by its prologue turn (`romacs--command-loop-prologue'), which
-reports the error or evaluates `top-level', so `post-command-hook' runs
-for that command too.  Value: (COMMAND . ERROR), COMMAND `this-command'
-and ERROR nil or the (CONDITION . DATA) signalled.  The host waits for
-the next input at the top of the loop (`romacs--command-loop-top')."
-  (let ((entry 'top-level) (error nil))
+ends the command and is reported by the loop's prologue turn
+(`romacs--command-loop-prologue'), outside the handler and inside the
+catch of `top-level', as GNU's depth-0 catch covers cmd_error; a throw to
+`top-level', from the command or from that report, re-enters by a
+prologue turn that evaluates `top-level'.  Either way `post-command-hook'
+runs for that command too.  Value: (COMMAND . ERROR), COMMAND
+`this-command' and ERROR nil or the (CONDITION . DATA) signalled.  The
+host waits for the next input at the top of the loop
+(`romacs--command-loop-top')."
+  (let ((error nil) (thrown t))
     (catch 'top-level
       (condition-case data
           (romacs--note-signals #'romacs--command-loop-step)
         ((debug t) (setq error data)))
-      (setq entry (and error (list 'error error))))
-    (when entry (romacs--command-loop-prologue entry))
+      (when error (romacs--command-loop-prologue (list 'error error)))
+      (setq thrown nil))
+    (when thrown (romacs--command-loop-prologue 'top-level))
     (prog1 (cons this-command error)
       (romacs--command-loop-top))))
+
+(defun romacs--command-execute ()
+  "keyboard.c command_loop_1's dispatch of `this-command', one request
+from the Rust step: the display's delete-selection policy
+(romacs-editing.el), a command it supersedes running as `ignore', as
+delsel.el's `pre-command-hook' makes it, so it still consumes the prefix
+argument; then `command-execute'."
+  (when (and (fboundp 'romacs-delete-selection-before-command)
+             (romacs-delete-selection-before-command this-command))
+    (setq this-command 'ignore))
+  (command-execute this-command))
 
 (defun romacs--top-level-1 ()
   "keyboard.c top_level_1 under its catch, which the command loop runs on

@@ -31,8 +31,8 @@ mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use read_char::read_filtered_event;
-pub(crate) use step::{command_loop_step, command_loop_top};
-pub(crate) use turn::{command_loop_prologue, lisp_turn};
+pub(crate) use step::{command_loop_step, reset};
+pub(crate) use turn::command_loop_prologue;
 pub(crate) use stream::{MAIN, Reads, Store, Streams};
 use stream::Act;
 
@@ -82,10 +82,6 @@ macro_rules! names {
     ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub(crate) enum Name { $($id,)* }
-        impl Name {
-            /// Every name, in `NAMES`'s order.
-            pub(crate) const ALL: [Name; NAME_COUNT] = [$(Name::$id,)*];
-        }
         /// How many names the loop captures.
         pub(crate) const NAME_COUNT: usize = [$($name,)*].len();
         /// Their text, in `Name`'s order.
@@ -118,8 +114,7 @@ names! {
     RomacsSafeRunHooks = "romacs--safe-run-hooks",
     Undefined = "undefined",
     UndoAutoAddBoundary = "undo-auto--add-boundary",
-    RomacsDeleteSelectionBeforeCommand = "romacs-delete-selection-before-command",
-    CommandExecute = "command-execute",
+    RomacsCommandExecute = "romacs--command-execute",
     RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
     RunHooks = "run-hooks",
     ActivateMarkHook = "activate-mark-hook",
@@ -257,13 +252,32 @@ fn call_to<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, args: RootFrame, out: Option<(
     });
     outcome
 }
-/// The function NAME called on the values ARGS gives, its value dropped.
+/// The arguments of a call the loop makes by `Name`: at most two, rooted
+/// with the function in one frame, with no list built for them.
+pub(super) struct Args {
+    values: [Value; 2],
+    count: usize,
+}
+
+impl Args {
+    pub(super) fn none() -> Self {
+        Self { values: [Value::NIL; 2], count: 0 }
+    }
+    pub(super) fn one(a: Value) -> Self {
+        Self { values: [a, Value::NIL], count: 1 }
+    }
+    pub(super) fn two(a: Value, b: Value) -> Self {
+        Self { values: [a, b], count: 2 }
+    }
+}
+
+/// The function NAME called on the arguments ARGS gives, its value dropped.
 fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Name, a: A,
-    args: impl FnOnce(&mut Vm, A) -> Vec<Value> + Copy + 'static) -> Done<()> {
+    args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
     let frame = m.leaf(a, move |vm, a| {
-        let mut values = vec![symbol(vm, name)];
-        values.extend(args(vm, a));
-        vm.root_frame(&values)
+        let Args { values: [first, second], count } = args(vm, a);
+        let call = [symbol(vm, name), first, second];
+        vm.root_frame(&call[..=count])
     });
     call_to(m, gc, frame, None)
 }
@@ -293,14 +307,25 @@ fn bound<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, names: &[&'static str], valu
             Err(())
         }
     };
+    let restored = restore(m, gc, mark, outcome, false);
+    m.leaf(values, Vm::drop_frame);
+    restored
+}
+/// The bindings above MARK restored after a body that ended with OUTCOME,
+/// by request, so their watchers may run Lisp and collect: unbound after a
+/// normal end, unwound under an escape, which an escape a watcher makes
+/// replaces when REPLACE, as an engine's unwinding of a `let` does.
+fn restore<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, mark: usize, outcome: Done<()>, replace: bool) -> Done<()> {
     let unbound = if outcome.is_ok() {
-        threaded::unbind_to(m, gc.by_ref(), mark)
+        threaded::unbind_to(m, gc, mark)
+    } else if replace {
+        threaded::unwind_replacing_to(m, gc, mark);
+        Ok(())
     } else {
         threaded::unwind_to(m, gc, mark);
         Ok(())
     };
-    m.leaf((values, outcome, unbound), |vm, (values, outcome, unbound)| {
-        vm.drop_frame(values);
+    m.leaf((outcome, unbound), |vm, (outcome, unbound)| {
         outcome?;
         unbound.map_err(|error| escape(vm, error))
     })

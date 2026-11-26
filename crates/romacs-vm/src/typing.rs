@@ -450,6 +450,12 @@ impl Vm {
         }
     }
 
+    /// How many command steps are running.
+    #[cfg(test)]
+    pub(crate) fn typing_steps(&self) -> usize {
+        self.typing.active.len()
+    }
+
     /// A native key Lisp read, delivered by the platform at INGRESS.
     pub(crate) fn typing_read(&mut self, ingress: EventTime) {
         self.typing.read(ingress);
