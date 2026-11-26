@@ -122,6 +122,11 @@ const FIELDS: &[(&str, Class)] = &[
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
     ("world_image", Root),
     ("names", Free), ("initial_obarray", Free), ("symbol_names", Free),
+    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
+    ("segment", Free), ("stamp_base", Free),
+    // Whether L1 is on, whether this mutator replays, and the ordered
+    // receiver's count (stamps.rs): flags and a number.
+    ("l1", Free), ("replaying", Free), ("l1_ordered", Free),
     // Read for the symbols marked, which own-obarray ones are only if reached.
     ("obarray_symbol_names", Rescanned),
     ("permanent_symbol_names", Root),
@@ -323,13 +328,22 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_entries_mut", collector), ("collector_compact", collector), ("collector_prepend", collector),
     ("hash_mut", |file| ["table.rs", "table_tests.rs", "hash.rs"].contains(&file)),
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
+    // L1's hooks' bypasses (`heap_part.rs`): the collector's writes, each
+    // from where it is made.
+    ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
+    ("collector_set_cdr", |file| collector(file) || ["undo.rs", "heap_part_tests.rs"].contains(&file)),
+    ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
+    ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
+    ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
+    // A secret's wipe (`clear-string`), which L1 must not copy.
+    ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
 ];
 
 /// Whether a file under `src` may call a method.
 type MayCall = fn(&str) -> bool;
 
 fn collector(file: &str) -> bool {
-    ["table.rs", "table_tests.rs", "table_image_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
+    ["table.rs", "table_tests.rs", "table_image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
 }
 
 /// The collector, and the char table and keymap cursor files that give it

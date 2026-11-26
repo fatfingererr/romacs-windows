@@ -522,7 +522,7 @@ impl Vm {
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
         let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
-        self.private_object_quiet(array).is_some_and(|i| self.objects.update_element(i, at, value).is_ok())
+        self.private_object_quiet(array).is_some_and(|i| self.update_element(i, at, value).is_ok())
     }
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
@@ -539,11 +539,26 @@ impl Vm {
         self.allocation.consed.conses += 1;
         Value::reference(self.conses.alloc((car, cdr)), 3)
     }
+    /// As `alloc_cons`, for a caller that found the conses' flag byte 0. Out
+    /// of line, as the `cons` handler calls `alloc_cons` on beta: inlined it
+    /// would grow the handler eightfold.
+    #[inline(never)]
+    pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
+        self.allocation.allocated += size_of::<(Value, Value)>() as u64;
+        self.allocation.consed.conses += 1;
+        Value::reference(self.conses.alloc_unflagged((car, cdr)), 3)
+    }
     /// A new cell holding VALUE: its index (a cell Value is tag 5).
     #[inline]
     pub(super) fn alloc_cell(&mut self, value: Value) -> usize {
         self.allocation.allocated += size_of::<Value>() as u64;
         self.cells.alloc(value)
+    }
+    /// As `alloc_cell`, for a caller that found the cells' flag byte 0.
+    #[inline]
+    pub(super) fn alloc_cell_unflagged(&mut self, value: Value) -> usize {
+        self.allocation.allocated += size_of::<Value>() as u64;
+        self.cells.alloc_unflagged(value)
     }
     /// A new closure.
     #[inline]
@@ -1035,7 +1050,7 @@ impl Vm {
                 let value = self.mutator.stack[start + 2];
                 let table_slot = self.literal_table_slot(value);
                 let object = self.writable_object(x)?;
-                match self.objects.update_element(object, index, value) {
+                match self.update_element(object, index, value) {
                     Ok(()) => return Ok(value),
                     Err(crate::table::SlotFault::OutOfRange) => return Err("index out of range".into()),
                     Err(crate::table::SlotFault::NotSlots) => {}

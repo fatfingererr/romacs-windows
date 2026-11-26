@@ -908,13 +908,16 @@ mod leaf {
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
             let bytes=self.string_view(value)?.bytes.len();
-            // The old text is wiped where it lies, not only replaced.
-            match self.object_mut(value)? {
+            // The old text is wiped where it lies, not only replaced, and
+            // past L1's hooks, which would keep a copy of it (P0A-8).
+            let i = self.writable_object(value)?;
+            let entry = self.vm.objects.unlogged_entry_mut(i);
+            match entry {
                 data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
                 data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
                 _ => {}
             }
-            *self.object_mut(value)? = data::Object::Bytes(vec![0;bytes]);
+            *entry = data::Object::Bytes(vec![0;bytes]);
             Ok(Value::NIL)
         }
         pub fn sxhash(&self, value: Value) -> Value {
@@ -1100,7 +1103,7 @@ mod leaf {
             }
             let object = self.writable_object(v)?;
             let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
-            self.vm.objects.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+            self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
             Ok(value)
         }
         pub fn setcar(&mut self, v: Value, value: Value) -> std::result::Result<Value, Fault> {
@@ -2152,6 +2155,7 @@ mod leaf {
     mod flight;
     mod host_calls;
     mod display_stats;
+    mod l1_barrier;
     mod fontify_stops;
     mod markdown;
     mod compiled_lisp;

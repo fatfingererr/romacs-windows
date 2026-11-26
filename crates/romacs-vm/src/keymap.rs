@@ -322,8 +322,11 @@ impl Vm {
     }
     /// A dense keymap's VECTOR binds FROM through TO to VALUE, as given.
     fn keymap_vector_fill(&mut self, vector: Value, from: usize, to: usize, value: Value) -> Result<()> {
-        let Object::Vector(slots) = self.object_mut(vector)? else { return Err("vector required".into()) };
-        slots[from..=to].fill(value);
+        let i = self.writable_object(vector)?;
+        if !matches!(self.objects.get(i), Some(Object::Vector(_))) { return Err("vector required".into()); }
+        // Through the slot-write seam: a big vector's old slots go to the
+        // write log first.
+        self.update_elements(i, from..to + 1).map_err(|_| "args out of range")?.fill(value);
         Ok(())
     }
     fn set_keymap_table_range(&mut self, table: Value, from: usize, to: usize, value: Value) -> Result<()> {

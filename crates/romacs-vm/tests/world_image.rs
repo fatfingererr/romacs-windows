@@ -14,6 +14,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/l1_sentinel.rs"]
+mod l1_sentinel;
+
 #[global_allocator]
 static ALLOCATOR: Arena = Arena;
 
@@ -108,6 +111,7 @@ fn act_in_role() -> bool {
         Ok("heap") => heap(&store.unwrap()),
         Ok("image-frees") => image_frees(&store.unwrap()),
         Ok("image-blocks") => image_blocks(&store.unwrap()),
+        Ok("l1-image") => l1_image(&store.unwrap()),
         Ok("heap-file") => heap_file(&store.unwrap()),
         Ok("trim") => trim(),
         Ok("alone") => alone(),
@@ -1101,6 +1105,48 @@ fn a_restored_images_frees_link_nothing_and_dirty_no_image_page() {
     assert_eq!(outcome(&mut child_of(IMAGE_FREES, "image-frees", &store)), json!({"linked": false}).to_string());
     assert_eq!(outcome(&mut child_of(IMAGE_FREES, "image-blocks", &store)),
                json!({"written": true, "freed_released": true, "tail_released": true, "kept": true, "linked": false}).to_string());
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+const L1_IMAGE: &str = "a_world_built_with_l1_on_publishes_no_before_image";
+
+/// P0A-9: a builder with L1 on leaves text only L1's images hold
+/// (`l1_sentinel`). Restored, the world's file holds no copy of it, and the
+/// variables hold what was stored last.
+fn l1_image(store: &Path) {
+    let world = World::new(store.to_owned(), vec!["consumer world-image-l1".into()]).unwrap();
+    match world.launch::<u64>(|| std::env::args_os().skip(1).collect(), true, |_| {}) {
+        Launch::Build => {
+            world.begin_build().unwrap();
+            let built = world.build(|| {
+                let mut vm = Vm::new();
+                vm.world_begin();
+                for form in l1_sentinel::SETUP {
+                    vm.eval_source(form).unwrap();
+                }
+                Ok((vm, 42u64, json!({})))
+            });
+            std::process::exit(i32::from(built.is_err()));
+        }
+        Launch::Restored { mut vm, .. } => {
+            vm.world_reinit();
+            let bytes = std::fs::read(image(store)).unwrap();
+            let value = vm.eval_source("(list l1-sentinel-held l1-sentinel-text)").and_then(|v| v.display()).unwrap();
+            println!("WORLD-IMAGE {}", json!({"sentinel": l1_sentinel::holds(&bytes), "value": value}));
+        }
+        Launch::Chain { reason } => println!("WORLD-IMAGE {}", json!({"mode": "source", "reason": reason})),
+    }
+}
+
+#[test]
+fn a_world_built_with_l1_on_publishes_no_before_image() {
+    if act_in_role() {
+        return;
+    }
+    let scratch = scratch(L1_IMAGE);
+    let store = scratch.join("store");
+    let overwritten = format!("(nil \"{}\")", "x".repeat(40));
+    assert_eq!(outcome(&mut child_of(L1_IMAGE, "l1-image", &store)), json!({"sentinel": false, "value": overwritten}).to_string());
     let _ = std::fs::remove_dir_all(&scratch);
 }
 

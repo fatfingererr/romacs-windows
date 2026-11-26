@@ -131,6 +131,19 @@ impl Vm {
         young.unwrap_or_else(|| "held by no entry: a root, code or a symbol names it".to_string())
     }
 
+    /// The Values Rust state holds for the reference walk: the escape in
+    /// flight, signal handlers, the backtrace and the profiler, the
+    /// runtime tables, the case tables, the command point and the charsets.
+    fn reference_rust_roots(&mut self, values: &mut Vec<Value>) {
+        if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
+        for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
+        self.mutator.backtrace.visit_values(&mut |v| values.push(*v));
+        self.profiler.visit_values(&mut |v| values.push(*v));
+        self.visit_runtime_tables(&mut |v| values.push(*v));
+        values.extend_from_slice(&self.standard_case_tables);
+        values.push(self.command_point.1);
+        self.charsets.trace(values);
+    }
     /// The reference walk, from ROOTS and the VM's own roots.
     fn reference_walk(&mut self, roots: &[Value]) -> Reached {
         let mut r = Reached {
@@ -142,17 +155,11 @@ impl Vm {
         let (mut values, mut code) = (roots.to_vec(), Vec::new());
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
+        self.visit_heap_parts(&mut |v| values.push(*v));
         values.extend(self.doomed_finalizers.iter().copied());
         values.extend(self.permanent_symbol_names.values().copied());
         self.reference_buffer_roots(&mut values);
-        if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
-        for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
-        self.mutator.backtrace.visit_values(&mut |v| values.push(*v));
-        self.profiler.visit_values(&mut |v| values.push(*v));
-        self.visit_runtime_tables(&mut |v| values.push(*v));
-        values.extend_from_slice(&self.standard_case_tables);
-        values.push(self.command_point.1);
-        self.charsets.trace(&mut values);
+        self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.slots[slot].value, buffer, Value::reference(slot + 1, 7)]);
@@ -169,6 +176,11 @@ impl Vm {
         for (id, entry) in &self.conditions.entries {
             let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.obarray_symbol_names.contains_key(&slot));
             if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
+        }
+        // L1's function images, as a table function (`heap_part.rs`).
+        for (id, function) in self.functions.images() {
+            code.push(id);
+            reference_body(function, &mut values, &mut code);
         }
         let active = !self.mutator.stack.at_rest();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
@@ -275,20 +287,26 @@ impl Vm {
     /// Function ID's values and the functions it makes, the first time.
     fn reference_function(&self, id: usize, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>) {
         if id >= r.functions.len() || std::mem::replace(&mut r.functions[id], true) { return; }
-        let function = &self.functions[id];
-        for op in &function.code {
-            let mut op = *op;
-            op.visit_values(&mut |v| values.push(*v));
-            if let Op::Closure(_, child, _) = op { code.push(child); }
-        }
-        if let Some(lazy) = &function.lazy { values.push(lazy.body); }
-        if let Some(body) = &function.pending {
-            values.extend_from_slice(&body.values);
-            code.extend_from_slice(&body.children);
-        }
+        reference_body(&self.functions[id], values, code);
         for program in std::iter::once(&self.mutator_rest.execution).chain(&self.mutator_rest.spare_programs) {
             program.lowered_values(id, &mut |v| values.push(v), &mut |f| code.push(f));
         }
+    }
+}
+
+/// FUNCTION's own values and the functions its code names, for the
+/// reference walk: a table function's (`reference_function`) and a heap
+/// part's image.
+fn reference_body(function: &Function, values: &mut Vec<Value>, code: &mut Vec<usize>) {
+    for op in &function.code {
+        let mut op = *op;
+        op.visit_values(&mut |v| values.push(*v));
+        if let Op::Closure(_, child, _) = op { code.push(child); }
+    }
+    if let Some(lazy) = &function.lazy { values.push(lazy.body); }
+    if let Some(body) = &function.pending {
+        values.extend_from_slice(&body.values);
+        code.extend_from_slice(&body.children);
     }
 }
 
