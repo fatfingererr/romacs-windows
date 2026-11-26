@@ -190,6 +190,13 @@ impl Stamps {
     pub(crate) fn prepend(&mut self, n: usize) {
         self.of.splice(0..0, std::iter::repeat_n(0, n));
     }
+    /// The heap grew to LEN entries, the new ones free fillers: old, as
+    /// `prepend`'s are (`owner-heaps`' new cards). The caller tested the
+    /// heap's `L1` bit.
+    #[cfg(feature = "owner-heaps")]
+    pub(crate) fn extend_to(&mut self, len: usize) {
+        self.of.resize(len, 0);
+    }
     /// Give back what is held beyond KEEP stamps.
     pub(crate) fn shrink_to(&mut self, keep: usize) {
         self.of.shrink_to(keep);
@@ -260,6 +267,8 @@ impl Vm {
             let flag = heap.l1_parts().0;
             *flag = if set { *flag | REPLAYING } else { *flag & !REPLAYING };
         }
+        #[cfg(feature = "owner-heaps")]
+        self.sync_owner_heap_flags();
     }
     /// Whether the ordered receiver records now: L1 is on and nothing is
     /// replayed.
@@ -391,6 +400,8 @@ impl Vm {
             *flag = flags;
             stamps.enable(on, len);
         }
+        #[cfg(feature = "owner-heaps")]
+        self.sync_owner_heap_flags();
         if on {
             self.open_heaps();
         }

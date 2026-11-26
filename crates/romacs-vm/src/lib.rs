@@ -148,6 +148,8 @@ mod functions;
 mod epoch;
 mod slots;
 mod stamps;
+#[cfg(feature = "owner-heaps")]
+mod owner_heaps;
 mod heap_part;
 mod gc_mark;
 mod table;
@@ -1461,6 +1463,10 @@ pub struct Vm {
     /// what a minor frees.
     #[snapshot(at_rest)]
     caches_filled: Vec<u32>,
+    /// The owner turns on this mutator (`owner_heaps.rs`).
+    #[cfg(feature = "owner-heaps")]
+    #[snapshot(at_rest)]
+    owner_turns: owner_heaps::Turns,
     /// The objects whose storage records its own writes (`gc::shares_storage`),
     /// as the last minor found them all, or None where no minor since a full,
     /// a promotion or a restore knows them: the minor that needs them then
@@ -1815,6 +1821,8 @@ impl Vm {
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
             caches_filled: Vec::new(),
+            #[cfg(feature = "owner-heaps")]
+            owner_turns: owner_heaps::Turns::default(),
             names_added: Vec::new(),
             payload_settled: 0,
             mode_line_forms: Default::default(),

@@ -1,0 +1,63 @@
+//! Owner turns on one mutator (`owner_heaps.rs`).
+use super::*;
+use crate::Value;
+use crate::table::{H_BUF, WORLD_HEAP};
+
+/// The cons index V names.
+fn cons(v: Value) -> usize {
+    v.index_if(3).expect("a cons")
+}
+
+/// A turn's allocations are its owner's, and its stores into a world cons
+/// take the slow path; after it, allocation is the world's again.
+#[test]
+fn a_turn_allocates_in_its_owner_and_stores_into_the_world_slowly() {
+    let mut vm = Vm::new();
+    let world = vm.alloc_cons(Value::NIL, Value::NIL);
+    let heap = vm.owner_turn_open().expect("a turn");
+    assert!(heap != WORLD_HEAP && heap != H_BUF, "an owner's heap: {heap}");
+    let owned: Vec<Value> = (0..200).map(|n| vm.alloc_cons(Value::integer(n).unwrap(), Value::NIL)).collect();
+    assert!(owned.iter().all(|&v| vm.conses.heap_of(cons(v)) == heap), "every cons in the owner's cards");
+    vm.conses.set_car(cons(owned[3]), Value::TRUE);
+    vm.conses.set_car(cons(world), Value::TRUE);
+    vm.owner_turn_close().expect("closed");
+    let after = vm.alloc_cons(Value::NIL, Value::NIL);
+    assert_eq!(vm.conses.heap_of(cons(after)), WORLD_HEAP, "the world's again");
+    let [turns, owners, allocs, cards, world_stores, frozen, _, _] = vm.owner_heaps_totals();
+    assert_eq!((turns, owners, allocs, frozen), (1, 1, 200, 0));
+    assert!(cards >= 4, "200 conses take four cards: {cards}");
+    assert_eq!(world_stores, 1, "the world cons alone took the slow path");
+    assert_eq!(vm.conses[cons(owned[3])].0, Value::TRUE);
+    assert_eq!(vm.conses[cons(world)].0, Value::TRUE);
+}
+
+/// A buffer is an `H_BUF` handle, made in a turn or not, and the same
+/// buffer's turns share one heap.
+#[test]
+fn buffers_are_handles_and_a_buffer_keeps_its_heap() {
+    let mut vm = Vm::new();
+    let first = vm.owner_turn_open().expect("a turn");
+    vm.eval_source("(get-buffer-create \"owner-heaps-other\")").expect("a buffer");
+    vm.owner_turn_close().expect("closed");
+    let buffer = vm.eval_source_raw("(get-buffer \"owner-heaps-other\")").expect("found");
+    let index = buffer.index_if(0).expect("an object") - 1;
+    assert_eq!(vm.objects.heap_of(index), H_BUF);
+    assert_eq!(vm.owner_turn_open().expect("again"), first, "one buffer, one heap");
+    vm.owner_turn_close().expect("closed");
+}
+
+/// Live owner entries survive a full, stay where they are, and no
+/// compaction runs once an owner's card exists.
+#[test]
+fn owner_entries_never_move() {
+    let mut vm = Vm::new();
+    vm.owner_turn_open().expect("a turn");
+    vm.eval_source("(setq owner-heaps-kept (make-list 300 'x))").expect("a list");
+    vm.owner_turn_close().expect("closed");
+    let before = vm.eval_source_raw("owner-heaps-kept").expect("kept");
+    assert!(!vm.will_compact() || !vm.has_owned_cards(), "no compaction past an owner's cards");
+    vm.collect_compacting();
+    let after = vm.eval_source_raw("owner-heaps-kept").expect("kept");
+    assert_eq!(before, after, "not moved");
+    assert_eq!(vm.eval_source("(length owner-heaps-kept)").expect("a length").display().unwrap(), "300");
+}

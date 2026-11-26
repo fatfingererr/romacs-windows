@@ -1,0 +1,124 @@
+//! Owner heaps on one mutator (`owner-heaps`, P2-BUILD-PLAN §3 P0b): a
+//! turn of an owner, a buffer, allocates into the owner's heap, and its
+//! stores into the world's holders take the slow path (`table::owner`).
+//!
+//! `Vm::owner_turn_open` and `Vm::owner_turn_close` are the Rust turn begin
+//! and commit, and the single call point the command loop's turn boundary
+//! absorbs when it lands: nothing else opens or closes an owner's turn.
+//!
+//! Who owns a turn: the buffer current at its begin. Its heap is made at its
+//! first turn and kept for life; past `H_BUF - 1` owners, a turn allocates in
+//! the world. Buffer handles live in `H_BUF` cards (§7), so a handout of a
+//! buffer passes the holder test; windows, frames, terminals and window
+//! configurations stay the world's.
+use crate::data::Object;
+use crate::table::{H_BUF, WORLD_HEAP};
+use crate::{Result, Vm};
+use std::collections::HashMap;
+
+/// A VM's owner turns.
+#[derive(Default)]
+pub(crate) struct Turns {
+    /// Each owner buffer's heap, by its object index.
+    by_buffer: HashMap<usize, u8>,
+    /// The heap the next new owner takes.
+    next: u8,
+    /// The open turn's owner, or None.
+    open: Option<u8>,
+    /// Turns closed.
+    turns: u64,
+}
+
+impl Vm {
+    /// Begin a turn of the owner current now, the current buffer: every
+    /// allocation goes to its heap until `owner_turn_close`. Its heap.
+    pub(crate) fn owner_turn_open(&mut self) -> Result<u8> {
+        if self.owner_turns.open.is_some() {
+            return Err("an owner's turn is open".into());
+        }
+        let buffer = self.buffer_index()?;
+        let turns = &mut self.owner_turns;
+        let heap = match turns.by_buffer.get(&buffer) {
+            Some(&heap) => heap,
+            None if turns.next < H_BUF - 1 => {
+                turns.next += 1;
+                turns.by_buffer.insert(buffer, turns.next);
+                turns.next
+            }
+            None => WORLD_HEAP,
+        };
+        turns.open = Some(heap);
+        if heap != WORLD_HEAP {
+            self.conses.open_owner(heap);
+            self.cells.open_owner(heap);
+            self.closures.open_owner(heap);
+            self.objects.open_owner(heap);
+        }
+        Ok(heap)
+    }
+    /// Commit the open turn: allocation goes to the world again.
+    pub(crate) fn owner_turn_close(&mut self) -> Result<()> {
+        if self.owner_turns.open.take().is_none() {
+            return Err("no owner's turn is open".into());
+        }
+        self.owner_turns.turns += 1;
+        self.conses.close_owner();
+        self.cells.close_owner();
+        self.closures.close_owner();
+        self.objects.close_owner();
+        Ok(())
+    }
+    /// Every table's heap flags again from its flag byte (after `Vm::set_l1`
+    /// and `Vm::set_replaying` write it).
+    pub(crate) fn sync_owner_heap_flags(&mut self) {
+        self.conses.sync_heap_flags();
+        self.cells.sync_heap_flags();
+        self.closures.sync_heap_flags();
+        self.objects.sync_heap_flags();
+    }
+    /// Whether any entry lives in an owner's or `H_BUF`'s card: no
+    /// compaction may move it.
+    pub(crate) fn has_owned_cards(&self) -> bool {
+        self.conses.has_owned_cards() || self.cells.has_owned_cards() || self.closures.has_owned_cards()
+            || self.objects.has_owned_cards()
+    }
+    /// OBJECT in a new entry: a buffer in an `H_BUF` card, another handle in
+    /// the world's, or None for the ordinary path (`allocate_object`). Only
+    /// once an owner's turn has opened: until then the VM is beta's, and a
+    /// world build compacts (the image's buffers stay in the world's cards).
+    pub(crate) fn allocate_handle(&mut self, object: Object) -> std::result::Result<usize, Object> {
+        if self.owner_turns.next == 0 {
+            return Err(object);
+        }
+        let stamp = self.objects.flags() & crate::table::L1 != 0;
+        match object {
+            Object::Buffer(_) | Object::ByteBuffer(_) => Ok(self.objects.alloc_handle(H_BUF, object, stamp)),
+            Object::Window(_) | Object::Frame(_) | Object::Terminal(_) | Object::WindowConfiguration(_)
+                if self.owner_turns.open.is_some() =>
+            {
+                Ok(self.objects.alloc_handle(WORLD_HEAP, object, stamp))
+            }
+            object => Err(object),
+        }
+    }
+    /// The owner paths' totals, for the rig's Z line: turns, owners, entries
+    /// owners allocated, cards claimed, world and frozen holders' slow
+    /// stores, handles allocated in a turn, and of the world's slow stores
+    /// those into a buffer the world's cards hold (the image's).
+    pub(crate) fn owner_heaps_totals(&self) -> [u64; 8] {
+        let mut out = [self.owner_turns.turns, u64::from(self.owner_turns.next), 0, 0, 0, 0, 0, 0];
+        for s in [self.conses.owner_stats(), self.cells.owner_stats(), self.closures.owner_stats(), self.objects.owner_stats()] {
+            out[2] += s.owner_allocs;
+            out[3] += s.cards;
+            out[4] += s.world_stores;
+            out[5] += s.frozen_stores;
+            out[6] += s.handles;
+            out[7] += s.world_buffers;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+#[path = "owner_heaps_tests.rs"]
+mod tests;

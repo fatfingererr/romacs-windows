@@ -1175,6 +1175,11 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
+        // An owner's entries never move (`owner_heaps.rs`).
+        #[cfg(feature = "owner-heaps")]
+        if self.has_owned_cards() {
+            return false;
+        }
         self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
     }
     /// A collection stopped: the tables hold no marks.

@@ -513,6 +513,10 @@ impl Vm {
         self.charge_payload(payload_bytes(&object));
         self.allocation.allocated += profiled_bytes(&object) as u64;
         self.allocation.consed.count(&object);
+        // A handle's card is its kind's (`owner_heaps.rs`).
+        #[cfg(feature = "owner-heaps")]
+        let index = match self.allocate_handle(object) { Ok(index) => index, Err(object) => self.objects.alloc(object) };
+        #[cfg(not(feature = "owner-heaps"))]
         let index = self.objects.alloc(object);
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }
         Value::reference(index + 1, 0)
