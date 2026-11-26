@@ -682,7 +682,7 @@ fn give_frames(mut frames: Vec<Frame>) {
 /// Free this thread's pooled buffers: a world's capture holds no
 /// allocation that nothing in the restored world owns (`Vm::world_normalize`).
 pub(crate) fn forget_spare_frames() {
-    SPARE_FRAMES.with_borrow_mut(Vec::clear);
+    SPARE_FRAMES.with_borrow_mut(|spare| drop(std::mem::take(spare)));
 }
 impl Program {
     #[cfg(test)]
