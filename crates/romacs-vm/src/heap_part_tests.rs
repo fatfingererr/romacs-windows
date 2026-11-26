@@ -369,6 +369,23 @@ fn clear_string_leaves_no_copy_of_the_secret() {
 }
 
 #[test]
+fn clear_string_wipes_an_imaged_secret_before_its_escape_drains() {
+    // L1b-0a: the wipe of a string an ordinary write imaged is an issued
+    // escape; no copy of the secret remains once it returns, before the step
+    // path drains the escape and commits its segment.
+    let mut vm = Vm::new();
+    let secret = "s3cret-".repeat(10);
+    vm.eval_source_raw(&format!("(setq hp-w (copy-sequence \"{secret}\"))")).expect("runs");
+    vm.set_l1(true);
+    vm.eval_source_raw("(aset hp-w 0 ?x)").expect("runs");
+    let string = vm.eval_source_raw("hp-w").expect("runs");
+    assert!(vm.objects.stamps().part().iter().any(|(at, _)| *at == object(string)), "an image is present");
+    crate::prim::Leaf::new(&mut vm).clear_string(string).unwrap_or_else(|_| panic!("clears"));
+    assert_eq!(vm.mutator.boundaries.tally.span(), crate::host::Span::Out, "the escape waits for its drain");
+    assert!(no_image_holds(&mut vm, &secret.as_bytes()[1..]), "no copy remains before it drains");
+}
+
+#[test]
 fn a_text_image_is_zeroed_whichever_path_drops_it() {
     // P0A-8 across boundaries: an old string's image, dropped by a boundary,
     // then by switching L1 off, is zeroed as it goes.
