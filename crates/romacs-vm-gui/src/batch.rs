@@ -69,12 +69,12 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
 /// (`romacs--after-init'), then `command-line-1' over the rest (`-L',
 /// `-l', `-f', `--eval' and the others), then `(kill-emacs t)'
 /// (startup.el:1748-1751), all of it under `top-level''s catch, as GNU's
-/// top_level_1 evaluates `normal-top-level'. An error that reaches top
+/// `top_level_1` evaluates `normal-top-level'. An error that reaches top
 /// level goes to `command-error-function' as keyboard.c cmd_error sends it,
 /// whose batch default prints it and ends the session with status 255;
 /// top_level_1's handler is GNU's C `error', so the debugger may run first.
 /// A throw to `top-level' abandons the rest and enters the command loop at
-/// depth 0 (keyboard.c command_loop), as GNU's batch does. The VM up to
+/// depth 0 (keyboard.c `command_loop`), as GNU's batch does. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
 fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
     let (quick, args) = command_line_options(args, quick);

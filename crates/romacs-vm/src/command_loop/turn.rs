@@ -92,15 +92,14 @@ fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, outcome: Done<()
 /// `(quit)`, or `(error (CONDITION . DATA))`, a throw with no catch being
 /// its `no-catch` error.
 fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
-    let word = |vm: &mut Vm, name| vm.intern(name);
     if let Some(value) = normal {
-        let head = word(vm, "normal");
+        let head = vm.intern("normal");
         return vm.list_value(&[head, value]);
     }
-    let quit = word(vm, "quit");
+    let quit = vm.intern("quit");
     let error = match vm.mutator.propagated_escape {
         Some(Escape::Throw(tag, value)) => {
-            let head = word(vm, "throw");
+            let head = vm.intern("throw");
             return vm.list_value(&[head, tag, value]);
         }
         Some(Escape::Signal(condition, _) | Escape::Error { condition, .. }) if condition == quit => return vm.list_value(&[quit]),
@@ -108,7 +107,7 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
         Some(Escape::Error { object, .. }) => object,
         Some(Escape::Normal(_)) | None => Value::NIL,
     };
-    let head = word(vm, "error");
+    let head = vm.intern("error");
     vm.list_value(&[head, error])
 }
 

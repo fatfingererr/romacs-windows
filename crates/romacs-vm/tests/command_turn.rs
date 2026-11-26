@@ -1,4 +1,4 @@
-//! The turn pair (command_loop/turn.rs, command-loop DESIGN §2.3.1): every
+//! The turn pair (`command_loop/turn.rs`, command-loop DESIGN §2.3.1): every
 //! command a step runs, and every loop entry's prologue, is a turn opened
 //! by `owner--turn-start` and closed by `romacs-turn-end` on every exit,
 //! with the outcome it left by.
@@ -40,7 +40,7 @@ fn logged() -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 /// The log after a recursive edit reads KEYS.

@@ -49,7 +49,7 @@ fn step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> 
 fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut Option<StepId>) -> Done<()> {
     m.leaf((), |vm, ()| top(vm))?;
     read(m, gc.by_ref(), out)?;
-    let Some((state, tick)) = m.leaf(out, |vm, out| resolve(vm, out))? else { return Ok(()) };
+    let Some((state, tick)) = m.leaf(out, resolve)? else { return Ok(()) };
     let spec = m.leaf(out, |vm, out| {
         let label = vm.intern("command");
         vm.root_frame(&[label, vm.rooted(out, 0), Value::NIL])
@@ -67,7 +67,10 @@ fn window_buffer_current(vm: &mut Vm) -> Done<()> {
     let window = vm.selected_window_value();
     let buffer = match window.and_then(|window| Ok(vm.window(window)?.buffer)) {
         Ok(buffer) => buffer,
-        Err(error) => return Err(escape(vm, error)),
+        Err(error) => {
+            escape(vm, error);
+            return Err(());
+        }
     };
     Leaf::new(vm).make_current(buffer);
     Ok(())
@@ -101,6 +104,7 @@ fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, '
         let slot = vm.slot(NAME);
         if vm.variable_trapped(vm.indirect_variable(slot)) { return None; }
         let mark = vm.mutator.dynamic.len();
+        // REENTRY(bind_variable, clean): binds an unwatched variable to t, an immediate, in a leaf: no watcher, no Lisp; nothing heap is used after
         Some(vm.bind_variable(slot, Value::TRUE).map(|()| mark).map_err(|error| escape(vm, error)))
     });
     let mark = match direct {
@@ -113,7 +117,9 @@ fn reading<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, body: impl FnOnce(&mut M<'_, '
     let outcome = body(m, gc);
     let unbound = m.leaf((mark, outcome.is_ok()), |vm, (mark, normal)| {
         let n = vm.mutator.dynamic.len() - mark;
+        // REENTRY(unbind, clean): unbinds that unwatched binding in a leaf: no watcher, no Lisp; nothing heap is used after
         if normal { return vm.unbind(n).map_err(|error| escape(vm, error)); }
+        // REENTRY(unwind, clean): unwinds that unwatched binding under an escape: no watcher, no Lisp; nothing heap is used after
         vm.unwind(n);
         Ok(())
     });
@@ -164,7 +170,7 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
     if m.leaf((), |vm, ()| var(vm, "this-command") == Value::NIL) {
         call_named(m, gc.by_ref(), "undefined", (), |_, ()| vec![])?;
     } else {
-        execute(m, gc.by_ref(), state)?;
+        command(m, gc.by_ref(), state)?;
     }
     m.leaf((), |vm, ()| { let arg = var(vm, "current-prefix-arg"); assign(vm, "last-prefix-arg", arg) })?;
     run_hook(m, gc.by_ref(), "post-command-hook")?;
@@ -184,7 +190,7 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
 /// The command itself: the undo boundary, point noted, the display's
 /// delete-selection policy (a command it supersedes runs as `ignore`, so it
 /// still consumes the prefix argument), then `command-execute`.
-fn execute<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame) -> Done<()> {
+fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame) -> Done<()> {
     if m.leaf((), |vm, ()| fboundp(vm, "undo-auto--add-boundary")) {
         call_named(m, gc.by_ref(), "undo-auto--add-boundary", (), |_, ()| vec![])?;
     }
@@ -230,22 +236,27 @@ pub(super) fn rotate(vm: &mut Vm) -> Done<()> {
 fn mark_tail<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) -> Done<()> {
     match m.leaf((state, tick), |vm, (state, tick)| mark_asks(vm, state, tick))? {
         None => Ok(()),
-        Some(hook) => call_named(m, gc, hook.map_or("deactivate-mark", |_| "run-hooks"), hook, |vm, hook| hook.map(|hook| vec![vm.intern(hook)]).unwrap_or_default()),
+        Some(DEACTIVATE) => call_named(m, gc, DEACTIVATE, (), |_, ()| vec![]),
+        Some(hook) => call_named(m, gc, "run-hooks", hook, |vm, hook| vec![vm.intern(hook)]),
     }
 }
 
+const DEACTIVATE: &str = "deactivate-mark";
+// HOST(delayed-variable): read and written through variable_value and assign_variable, which check the fence
+const TRANSIENT: &str = "transient-mark-mode";
+
 /// What the mark asks after a command, the one-command transient mark mode
-/// stepped down on the way: nothing, `deactivate-mark` (`Some(None)`), or
-/// the hook to run (`Some(Some(HOOK))`).
-fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<Option<&'static str>>> {
+/// stepped down on the way: nothing, `deactivate-mark` (`DEACTIVATE`), or
+/// the hook to run.
+fn mark_asks(vm: &mut Vm, state: &RootFrame, tick: i64) -> Done<Option<&'static str>> {
     if var(vm, "mark-active") == Value::NIL { return Ok(None); }
-    let mode = var(vm, "transient-mark-mode");
+    let mode = var(vm, TRANSIENT);
     let (identity, only) = (vm.intern("identity"), vm.intern("only"));
-    if mode == identity { assign(vm, "transient-mark-mode", Value::NIL)?; } else if mode == only { assign(vm, "transient-mark-mode", identity)?; }
+    if mode == identity { assign(vm, TRANSIENT, Value::NIL)?; } else if mode == only { assign(vm, TRANSIENT, identity)?; }
     if var(vm, "deactivate-mark") != Value::NIL {
-        return Ok(fboundp(vm, "deactivate-mark").then_some(None));
+        return Ok(fboundp(vm, DEACTIVATE).then_some(DEACTIVATE));
     }
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
     let changed = buffer != vm.rooted(state, BUFFER) || modified_tick(vm)? != tick;
-    Ok(changed.then_some(Some("activate-mark-hook")))
+    Ok(changed.then_some("activate-mark-hook"))
 }

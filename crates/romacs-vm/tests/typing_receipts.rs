@@ -494,7 +494,7 @@ fn a_window_deleted_before_the_frame_is_not_shown() {
     s.expect(&[(0, "not-shown")]);
 }
 
-/// The step is Rust's (`romacs--command-loop-step`, command_loop/step.rs):
+/// The step is Rust's (`romacs--command-loop-step`, `command_loop/step.rs`):
 /// no Lisp wrapper or bracket primitive is left to call, once a command has
 /// installed the command loop's Lisp half.
 #[test]
