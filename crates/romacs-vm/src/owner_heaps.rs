@@ -45,6 +45,14 @@ impl Turns {
         self.by_buffer.insert(buffer, self.next);
         self.next
     }
+    /// A compaction moved the objects by MAP (`Table::compaction_map`): each
+    /// owner buffer's index follows its buffer, a dead one's goes. It runs
+    /// only while no owner has a card (`Vm::will_compact`).
+    pub(crate) fn compacted(&mut self, map: &[usize]) {
+        let moved = |i: usize| map.get(i).copied().filter(|&to| to != usize::MAX);
+        self.by_buffer = std::mem::take(&mut self.by_buffer).into_iter().filter_map(|(i, heap)| Some((moved(i)?, heap))).collect();
+        self.last = self.last.and_then(|(i, heap)| Some((moved(i)?, heap)));
+    }
 }
 
 impl Vm {
@@ -98,6 +106,14 @@ impl Vm {
         self.cells.sync_heap_flags();
         self.closures.sync_heap_flags();
         self.objects.sync_heap_flags();
+    }
+    /// Refuse an image of owner state no restore remakes: an open turn, or
+    /// entries in an owner's or `H_BUF`'s cards (`world::image::capture`).
+    pub(crate) fn require_no_owner_heaps(&self) -> Result<()> {
+        if self.owner_turns.open.is_some() || self.has_owned_cards() {
+            return Err("no image captured: owner heaps hold state (an open turn, or owners' cards)".into());
+        }
+        Ok(())
     }
     /// Whether any entry lives in an owner's or `H_BUF`'s card: no
     /// compaction may move it.

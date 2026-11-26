@@ -145,6 +145,8 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut c
     // settles the heap first (`World::publish_world`). A capture cannot
     // itself, as it needs the tables dense.
     vm.require_no_l1_images()?;
+    #[cfg(feature = "owner-heaps")]
+    vm.require_no_owner_heaps()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among

@@ -122,3 +122,50 @@ fn l1_switches_in_a_turn_keep_the_turn() {
     }
     vm.owner_turn_close().expect("closed");
 }
+
+/// P0B-3: a compaction before the owner has a card moves its buffer, and
+/// the buffer keeps its heap; another buffer does not take it.
+#[test]
+fn an_owner_buffer_keeps_its_heap_through_a_compaction() {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(setq owner-heaps-junk nil) (let ((i 0)) (while (< i 2000) (setq owner-heaps-junk (cons (copy-sequence \"x\") owner-heaps-junk)) (setq i (1+ i))))")
+        .expect("junk objects");
+    vm.eval_source_raw("(set-buffer (get-buffer-create \"owner-heaps-moved\"))").expect("a buffer");
+    vm.eval_source_raw("(get-buffer-create \"owner-heaps-other\")").expect("another");
+    let index = |vm: &mut Vm, name: &str| {
+        let b = vm.eval_source_raw(&format!("(get-buffer \"{name}\")")).expect("found");
+        b.index_if(0).expect("an object") - 1
+    };
+    let before = index(&mut vm, "owner-heaps-moved");
+    let heap = vm.owner_turn_open().expect("an empty turn");
+    vm.owner_turn_close().expect("closed");
+    assert!(!vm.has_owned_cards(), "the empty turn claimed no card");
+    vm.eval_source_raw("(setq owner-heaps-junk nil)").expect("dropped");
+    vm.collect_compacting();
+    assert!(index(&mut vm, "owner-heaps-moved") < before, "the compaction moved the buffer");
+    assert_eq!(vm.owner_turn_open().expect("again"), heap, "its heap followed it");
+    vm.owner_turn_close().expect("closed");
+    vm.eval_source_raw("(set-buffer \"owner-heaps-other\")").expect("the other");
+    assert_ne!(vm.owner_turn_open().expect("the other's"), heap, "another buffer's own heap");
+    vm.owner_turn_close().expect("closed");
+}
+
+/// P0B-3: no image is captured of an open turn, or of owners' cards.
+#[test]
+fn a_capture_refuses_owner_state() {
+    for open in [true, false] {
+        let mut vm = vm_in("owner-heaps-capture");
+        vm.owner_turn_open().expect("a turn");
+        vm.alloc_cons(Value::NIL, Value::NIL);
+        if !open {
+            vm.owner_turn_close().expect("closed");
+        }
+        let path = std::env::temp_dir().join(format!("romacs-owner-capture-{}-{open}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let refused = crate::world::image::capture(vm, (), &file, [0; 32]).unwrap_err();
+        let written = file.metadata().unwrap().len();
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.contains("owner heaps"), "{refused}");
+        assert_eq!(written, 0, "nothing written");
+    }
+}

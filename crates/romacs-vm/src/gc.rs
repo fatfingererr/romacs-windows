@@ -1482,6 +1482,8 @@ impl Vm {
         ];
         let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
         let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
+        #[cfg(feature = "owner-heaps")]
+        self.owner_turns.compacted(&maps[3]);
         let mut rewrite = |v: &mut Value| {
             let tag = v.tag();
             let arena = match tag {
