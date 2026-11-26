@@ -82,3 +82,21 @@ fn a_turn_needs_a_current_buffer_and_makes_none() {
     assert!(vm.owner_turn_open().unwrap_err().contains("current buffer"));
     assert_eq!(vm.objects.len(), objects, "nothing made");
 }
+
+/// P0B-1: a thaw in a turn, with the owner's card partly filled, places the
+/// graph where it predicted: `push` and `extend` append.
+#[test]
+fn a_thaw_in_a_turn_lands_where_it_predicts() {
+    let mut vm = vm_in("owner-heaps-thaw");
+    let original = vm.eval_source_raw("(list 1 (vector 2 \"three\") (cons 4 5) \"six\")").expect("a graph");
+    let Ok(frozen) = vm.freeze(original) else { panic!("frozen") };
+    vm.owner_turn_open().expect("a turn");
+    // Part of the owner's first card, with free entries left after.
+    for n in 0..5 {
+        vm.alloc_cons(Value::integer(n).unwrap(), Value::NIL);
+    }
+    let Ok(thawed) = vm.thaw(frozen) else { panic!("thawed") };
+    vm.owner_turn_close().expect("closed");
+    assert_eq!(printed(&vm, thawed), printed(&vm, original));
+    assert_eq!(printed(&vm, thawed), "(1 [2 \"three\"] (4 . 5) \"six\")");
+}

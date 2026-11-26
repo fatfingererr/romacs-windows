@@ -750,11 +750,9 @@ impl<T: Fill> Table<T> {
     /// `push` in a flagged heap, out of line (`alloc_flagged`).
     #[inline(never)]
     fn push_flagged(&mut self, value: T) -> usize {
+        // At the end even in an owner's turn: a caller of `push` and `extend`
+        // may know the index before it asks (`Vm::thaw`).
         let stamp = self.flags & L1 != 0;
-        #[cfg(feature = "owner-heaps")]
-        if self.flags & OWNER != 0 {
-            return self.owner_alloc(value, stamp);
-        }
         self.push_stamped(value, stamp)
     }
     /// `push`, writing `B` to the entry's stamp when STAMP.
