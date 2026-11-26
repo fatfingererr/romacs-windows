@@ -124,6 +124,10 @@ impl Stamps {
             image.wipe();
         }
     }
+    /// Whether the heap's part holds no image.
+    pub(crate) fn part_is_empty(&self) -> bool {
+        self.part.is_empty()
+    }
     /// The part's function images: each id and the function it held.
     pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &crate::Function)> {
         self.part.iter().filter_map(|(i, image)| match image {
@@ -209,6 +213,12 @@ impl Vm {
     /// Whether the write log's barrier is on.
     pub(crate) fn l1(&self) -> bool {
         self.l1
+    }
+    /// Whether every heap's part is empty: what a world capture requires, so
+    /// no before-image is published (`world_quiescent`).
+    pub(crate) fn heap_parts_empty(&self) -> bool {
+        self.conses.part_is_empty() && self.cells.part_is_empty() && self.closures.part_is_empty()
+            && self.objects.part_is_empty() && self.slots.part_is_empty() && self.functions.part_is_empty()
     }
     /// Every heap part's targets and images' Values: collector roots,
     /// rewritten by a compaction (`heap_part.rs`).

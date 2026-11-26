@@ -144,6 +144,10 @@ impl Functions {
     pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &Function)> {
         self.stamps.images()
     }
+    /// Whether this heap's part holds no first-store image.
+    pub(crate) fn part_is_empty(&self) -> bool {
+        self.stamps.part_is_empty()
+    }
     /// L1's stamps and part (`stamps.rs`), for tests.
     #[cfg(test)]
     pub(crate) fn stamps(&self) -> &Stamps {

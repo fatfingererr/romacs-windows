@@ -103,6 +103,10 @@ impl Slots {
             self.stamps.born_at(i);
         }
     }
+    /// Whether this heap's part holds no first-store image.
+    pub(crate) fn part_is_empty(&self) -> bool {
+        self.stamps.part_is_empty()
+    }
     /// L1's stamps (`stamps.rs`), for tests.
     #[cfg(test)]
     pub(crate) fn stamps(&self) -> &Stamps {

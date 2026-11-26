@@ -41,7 +41,10 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 47] = [
+        let checks: [(&str, bool); 48] = [
+            // L1's first-store images, which a world must never publish:
+            // a builder ends the segment first (`World::publish_world`).
+            ("l1_parts", self.heap_parts_empty()),
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -360,6 +363,23 @@ mod tests {
             vm = vm.at_rest_for_image().expect("a VM at rest").0;
             assert!(vm.generations_settled());
         }
+    }
+
+    /// P0A-9: a capture refuses a VM whose heap parts hold an image, before
+    /// it writes anything: a world must not publish a before-image.
+    #[test]
+    fn a_capture_refuses_an_open_heap_part() {
+        let mut vm = Vm::new();
+        let held = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.set_l1(true);
+        vm.conses.set_car(held.index_if(3).expect("a cons"), Value::NIL);
+        let path = std::env::temp_dir().join(format!("romacs-l1-part-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let refused = super::capture(vm, (), &file, [0; 32]).unwrap_err();
+        let written = file.metadata().unwrap().len();
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.contains("l1_parts"), "{refused}");
+        assert_eq!(written, 0, "nothing written");
     }
 
     /// An image's entries are the indices below each table's length, so a

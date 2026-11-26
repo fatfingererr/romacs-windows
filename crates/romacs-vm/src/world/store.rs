@@ -1184,6 +1184,9 @@ impl World {
         let mut manifest = self.manifest(trace, trace["uncaptured"].clone(), events);
         vm.world_lift();
         vm.world_normalize();
+        // L1's open segment ends: its parts' images go (zeroed), as a
+        // capture requires (`world_quiescent`, P0A-9).
+        vm.segment_boundary();
         // Dense, as `image::capture` requires.
         vm.collect_compacting();
         let (temporary, file) = self.temporary(".rwi").map_err(|e| e.to_string())?;
