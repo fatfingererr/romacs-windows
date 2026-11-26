@@ -67,17 +67,10 @@ fn image_function_header(id: usize, meta: &Json) -> Result<Function> {
 }
 
 impl Vm {
-    /// Save a quiescent compiled world. Mutable buffers, vectors, and captured
-    /// cells are deliberately unsupported rather than silently flattened.
-    /// `config_digest` is a digest of ordered configuration inputs, not a path.
-    pub fn publish_code_image(
-        &mut self,
-        store: &Path,
-        entry: usize,
-        config_digest: [u8; 32],
-    ) -> Result<String> {
-        // Every string in the table is published, so none kept alive by an
-        // L1 image may remain.
+    /// Refuse a code image of anything but a private quiescent world whose
+    /// ENTRY is live. Every string in the table is published, so none kept
+    /// alive by an L1 image may remain: the heap is settled first.
+    fn ready_for_code_image(&mut self, entry: usize) -> Result<()> {
         self.settle_l1_for_export()?;
         self.require_live_function(entry)?;
         if self.image.is_some()
@@ -92,6 +85,18 @@ impl Vm {
         if !self.trapped.is_empty() {
             return Err("VM2 code image of a world with variable watchers is unsupported".into());
         }
+        Ok(())
+    }
+    /// Save a quiescent compiled world. Mutable buffers, vectors, and captured
+    /// cells are deliberately unsupported rather than silently flattened.
+    /// `config_digest` is a digest of ordered configuration inputs, not a path.
+    pub fn publish_code_image(
+        &mut self,
+        store: &Path,
+        entry: usize,
+        config_digest: [u8; 32],
+    ) -> Result<String> {
+        self.ready_for_code_image(entry)?;
         let mut builder = ImageBuilder::default();
         builder.string_raw(""); // directory is always string zero
         for _ in &self.functions {
