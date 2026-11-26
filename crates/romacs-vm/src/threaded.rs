@@ -1740,10 +1740,12 @@ impl Vm {
     /// own: keep it, registers all NIL again and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
     pub(super) fn end_nested_execution(&mut self) {
-        let program = std::mem::take(&mut self.mutator_rest.execution);
-        if !program.registers.is_empty() {
-            self.mutator_rest.spare_programs.push(program);
+        // A run on a spare gave it back itself (`lower_entry_program`).
+        if self.mutator_rest.execution.registers.is_empty() {
+            return;
         }
+        let program = std::mem::take(&mut self.mutator_rest.execution);
+        self.mutator_rest.spare_programs.push(program);
     }
     /// Every retained program: the current one and the nested spares.
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
@@ -1790,13 +1792,22 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize) -
     vm.mutator.eval_depth = saved;
     result
 }
-/// Obtain the register file and lowered code for this entry. A failed
-/// lowering returns the program to the VM for its next entry.
-fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
-    let mut program = std::mem::take(&mut vm.mutator_rest.execution);
-    if program.registers.is_empty() && let Some(spare) = vm.mutator_rest.spare_programs.pop() {
-        program = spare;
-    }
+/// Obtain the register file and lowered code for this entry: the VM's
+/// current program, or, in a run nested in one (whose registers are set
+/// aside), a spare, which the run gives straight back to the spares (true).
+/// A failed lowering returns the program to the VM for its next entry.
+fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<(Program, bool)> {
+    let rest = &mut vm.mutator_rest;
+    let (mut program, spare) = if rest.execution.registers.is_empty() && let Some(spare) = rest.spare_programs.pop() {
+        // An idle program left here (a failed lowering's) goes, as one
+        // taken over it did.
+        if !rest.execution.holds_nothing() {
+            rest.execution = Program::default();
+        }
+        (spare, true)
+    } else {
+        (std::mem::take(&mut rest.execution), false)
+    };
     program.code.resize_with(vm.functions.len(), Code::none);
     if let Err(error) = lower_function(
         vm,
@@ -1810,7 +1821,7 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
         vm.mutator_rest.execution = program;
         return Err(error);
     }
-    Ok(program)
+    Ok((program, spare))
 }
 
 // Out of line in every profile: the engine's driver, named in the dispatch
@@ -1834,7 +1845,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
-    let mut program = lower_entry_program(vm, function)?;
+    let (mut program, spare) = lower_entry_program(vm, function)?;
     let width = vm.functions[function].regs;
     debug_assert!(args.len() <= width.max(1), "an entry passes at most its function's registers");
     let size = width.max(args.len()).checked_add(WINDOW).ok_or("register storage overflow")?.next_power_of_two();
@@ -1954,7 +1965,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     engine.rest.values.clear();
     engine.rest.activations.clear();
     give_frames(std::mem::take(&mut engine.frames));
-    engine.vm.mutator_rest.execution = Program {
+    let program = Program {
         rest: std::mem::take(&mut engine.rest),
         code: std::mem::take(&mut engine.code),
         entries: std::mem::take(&mut engine.entries),
@@ -1962,6 +1973,11 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         free_entries: std::mem::take(&mut engine.free_entries),
         registers,
     };
+    if spare {
+        engine.vm.mutator_rest.spare_programs.push(program);
+    } else {
+        engine.vm.mutator_rest.execution = program;
+    }
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
