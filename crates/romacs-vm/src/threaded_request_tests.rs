@@ -40,6 +40,7 @@ fn vm_with(source: &str) -> Vm {
 /// incremental build runs more instructions: the bar is for a
 /// non-incremental one.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
 fn a_call_from_rust_costs_at_most_4_4_direct_calls() {
     let mut vm = vm_with("(defun rq-f0 () nil)");
     let direct = per_iteration(&mut vm, "", "(rq-f0)") - per_iteration(&mut vm, "", "nil");
@@ -53,12 +54,14 @@ fn a_call_from_rust_costs_at_most_4_4_direct_calls() {
         }
     }) as f64
         / N as f64;
+    eprintln!("a call from Rust: {request:.0} instructions, {:.2} direct calls ({direct:.0})", request / direct);
     assert!(request <= 4.4 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
 }
 
 /// A `funcall' of a symbol resolves it once per definition, not per call: it
 /// costs about what a `funcall' of the function itself does.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized build")]
 fn a_funcall_of_a_symbol_costs_what_one_of_its_function_does() {
     let mut vm = vm_with("(defun rq-f0 () nil)");
     let symbol = per_iteration(&mut vm, "(f 'rq-f0)", "(funcall f)");
@@ -131,4 +134,17 @@ fn a_call_site_does_not_keep_a_private_symbol_alive() {
     assert_eq!(vm.display(value).unwrap(), "(private private private)");
     vm.collect(&mut []);
     assert!(vm.obarray_symbol_names.is_empty(), "a call site keeps a dead private symbol alive");
+}
+
+/// A call from Rust at top level ends its nesting at once and leaves no
+/// current program; a top-level run after it takes a spare and keeps it as
+/// the current program, as before, where a collection keeps its code.
+#[test]
+fn a_top_level_run_after_a_call_from_rust_keeps_its_program() {
+    let mut vm = vm_with("(defun rq-f0 () nil)");
+    let f = vm.intern("rq-f0");
+    vm.reader_call(f, &[]).unwrap();
+    let function = vm.compile_source("(rq-f0)").unwrap();
+    vm.execute_raw(function).unwrap();
+    assert!(!vm.mutator_rest.execution.holds_nothing(), "a top-level run left its program among the spares");
 }

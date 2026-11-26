@@ -151,6 +151,7 @@ impl Vm {
     pub fn world_normalize(&mut self) {
         self.mutator_rest.execution = crate::threaded::Program::default();
         self.mutator_rest.spare_programs.clear();
+        crate::threaded::forget_spare_frames();
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
         self.mutator_rest.regexp_cache = Default::default();

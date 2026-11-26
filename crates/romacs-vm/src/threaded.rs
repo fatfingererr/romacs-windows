@@ -671,11 +671,18 @@ thread_local! {
 fn take_frames() -> Vec<Frame> {
     SPARE_FRAMES.with_borrow_mut(Vec::pop).unwrap_or_else(|| Vec::with_capacity(FRAMES))
 }
+/// The nesting levels whose buffers the pool keeps; a deeper one's are freed.
+const SPARE_FRAME_LEVELS: usize = 64;
 /// Give FRAMES back for the next entry, emptied, a deep run's room cut back.
 fn give_frames(mut frames: Vec<Frame>) {
     frames.clear();
     frames.shrink_to(FRAMES);
-    SPARE_FRAMES.with_borrow_mut(|spare| spare.push(frames));
+    SPARE_FRAMES.with_borrow_mut(|spare| if spare.len() < SPARE_FRAME_LEVELS { spare.push(frames) });
+}
+/// Free this thread's pooled buffers: a world's capture holds no
+/// allocation that nothing in the restored world owns (`Vm::world_normalize`).
+pub(crate) fn forget_spare_frames() {
+    SPARE_FRAMES.with_borrow_mut(Vec::clear);
 }
 impl Program {
     #[cfg(test)]
@@ -1647,7 +1654,7 @@ impl Vm {
         // watchers: it sees the leaf's frame, whichever way it came.
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
-            let result = execute_args(vm, trampoline, registers);
+            let result = execute_args_once(vm, trampoline, registers);
             vm.mutator.propagate_next = false;
             result
         })
@@ -1740,12 +1747,15 @@ impl Vm {
     /// own: keep it, registers all NIL again and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
     pub(super) fn end_nested_execution(&mut self) {
-        // A run on a spare gave it back itself (`lower_entry_program`).
-        if self.mutator_rest.execution.registers.is_empty() {
+        // A run that ends its nesting at once gave its spare back itself
+        // (`execute_args_once`): nothing is here.
+        if self.mutator_rest.execution.registers.is_empty() && self.mutator_rest.execution.holds_nothing() {
             return;
         }
         let program = std::mem::take(&mut self.mutator_rest.execution);
-        self.mutator_rest.spare_programs.push(program);
+        if !program.registers.is_empty() {
+            self.mutator_rest.spare_programs.push(program);
+        }
     }
     /// Every retained program: the current one and the nested spares.
     pub(super) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
@@ -1765,18 +1775,29 @@ pub(super) fn execute(vm: &mut Vm, function: usize) -> Result<Value> {
     execute_args(vm, function, &[])
 }
 pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
+    execute_args_as(vm, function, args, false)
+}
+/// `execute_args` for a run its caller ends the nesting of at once
+/// (`Vm::reader_call`, whose `end_nested_execution` follows): a spare it runs
+/// on goes straight back to the spares. Any other run on a spare leaves it
+/// the current program, as the next run of a nesting (a load's next form)
+/// takes it, and a collection keeps its code.
+pub(super) fn execute_args_once(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
+    execute_args_as(vm, function, args, true)
+}
+fn execute_args_as(vm: &mut Vm, function: usize, args: &[Value], once: bool) -> Result<Value> {
     // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
     // receives another native stack segment before Rust can exhaust it: as
     // `stacker::maybe_grow`, with the room read once, the engine's native
     // floor taken from it. On a new segment the engine reads its own.
     match stacker::remaining_stack() {
-        Some(room) if room >= 256 * 1024 => execute_args_on(vm, function, args, eval_depth::native_stack_floor_from(room)),
-        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, function, args, eval_depth::native_stack_floor())),
+        Some(room) if room >= 256 * 1024 => execute_args_on(vm, function, args, eval_depth::native_stack_floor_from(room), once),
+        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, function, args, eval_depth::native_stack_floor(), once)),
     }
 }
 /// `execute_args` on a native stack segment with room: an engine there
 /// refuses to run below FLOOR (`Engine::native_floor`).
-fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize) -> Result<Value> {
+fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, once: bool) -> Result<Value> {
     let saved = vm.mutator.eval_depth;
     vm.mutator.eval_depth = saved.saturating_add(1);
     let result = if vm.check_eval_depth().is_err() {
@@ -1787,14 +1808,15 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize) -
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
-        vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor))
+        vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once))
     };
     vm.mutator.eval_depth = saved;
     result
 }
 /// Obtain the register file and lowered code for this entry: the VM's
 /// current program, or, in a run nested in one (whose registers are set
-/// aside), a spare, which the run gives straight back to the spares (true).
+/// aside), a spare (true), which a single-entry run gives straight back
+/// (`execute_args_once`).
 /// A failed lowering returns the program to the VM for its next entry.
 fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<(Program, bool)> {
     let rest = &mut vm.mutator_rest;
@@ -1827,7 +1849,7 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<(Program, bool)> 
 // Out of line in every profile: the engine's driver, named in the dispatch
 // lint (`dispatch_tests::DRIVER`), and called from both stack paths.
 #[inline(never)]
-fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize) -> Result<Value> {
+fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize, once: bool) -> Result<Value> {
     // SAFETY: an unconverted caller's entry: its file's census rows say what
     // it keeps across the run.
     let mut gc: crate::brand::Gc<'_, '_> = unsafe { crate::brand::Gc::unchecked() };
@@ -1973,7 +1995,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         free_entries: std::mem::take(&mut engine.free_entries),
         registers,
     };
-    if spare {
+    if spare && once {
         engine.vm.mutator_rest.spare_programs.push(program);
     } else {
         engine.vm.mutator_rest.execution = program;
