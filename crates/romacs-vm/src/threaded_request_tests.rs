@@ -64,31 +64,31 @@ fn a_funcall_of_a_symbol_costs_what_one_of_its_function_does() {
     assert!(symbol <= 1.1 * function, "a funcall of a symbol costs {symbol:.0}, of its function {function:.0}");
 }
 
-/// One call site, reached again after each change of the symbol's function
-/// cell, runs the definition the cell holds then.
+/// One call site, warmed on a closure the symbol's cell holds (three calls:
+/// its function cached, the symbol remembered, the remembered entry taken),
+/// then reached after each change of the cell, runs what the cell holds then.
+/// (`#'f` is the symbol: each closure is taken with `symbol-function`.)
 #[test]
 fn a_funcall_of_a_symbol_follows_its_function_cell() {
     let mut vm = vm_with(
         "(defun rq-a () 'a) (defun rq-b () 'b) (defun rq-call (f) (funcall f))
+         (defun rq-safe () (condition-case err (rq-call 'rq-x) (error (car err))))
+         (defun rq-warm () (fset 'rq-x (symbol-function 'rq-a)) (list (rq-safe) (rq-safe) (rq-safe)))
          (defun rq-run ()
-           (let ((out nil))
-             (fset 'rq-x #'rq-a) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out)
-             (fset 'rq-x #'rq-b) (push (rq-call 'rq-x) out) (push (rq-call 'rq-x) out)
-             (fset 'rq-x 'rq-a) (push (rq-call 'rq-x) out)
-             (fset 'rq-x (let ((k 'captured)) (lambda () k))) (push (rq-call 'rq-x) out)
-             (fset 'rq-x (lambda (&rest r) (cons 'rest r))) (push (rq-call 'rq-x) out)
-             (fset 'rq-x #'point-min) (push (rq-call 'rq-x) out)
-             (defalias 'rq-x #'rq-b) (push (rq-call 'rq-x) out)
-             (fmakunbound 'rq-x) (push (condition-case err (rq-call 'rq-x) (error (car err))) out)
-             (defmacro rq-x () ''macro) (push (condition-case err (rq-call 'rq-x) (error (car err))) out)
-             (fset 'rq-x #'rq-a) (push (rq-call 'rq-x) out)
-             (nreverse out)))",
+           (list (rq-warm)
+                 (progn (fset 'rq-x (symbol-function 'rq-b)) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-x 'rq-b) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-x (let ((k 'captured)) (lambda () k))) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-x (lambda (&rest r) (cons 'rest r))) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-x (symbol-function 'point-min)) (rq-safe)) (rq-warm)
+                 (progn (fmakunbound 'rq-x) (rq-safe)) (rq-warm)
+                 (progn (fset 'rq-x (cons 'macro (symbol-function 'rq-b))) (rq-safe)) (rq-warm)))",
     );
     let function = vm.compile_source("(rq-run)").unwrap();
     let value = vm.execute_raw(function).unwrap();
     assert_eq!(
         vm.display(value).unwrap(),
-        "(a a a b b a captured (rest) 1 b void-function invalid-function a)"
+        "((a a a) b (a a a) b (a a a) captured (a a a) (rest) (a a a) 1 (a a a) void-function (a a a) invalid-function (a a a))"
     );
 }
 

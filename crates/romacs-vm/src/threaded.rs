@@ -849,7 +849,8 @@ impl Suspended {
     /// functions CHANGED since the last collection, the rest naming only
     /// what a collection promoted. An entry cache names no heap entry: a
     /// call fills one with a primitive, or with nothing for a closure
-    /// (`resolve_entry`), so a minor reads none. Verify's reference walk
+    /// (`resolve_entry`), or with a symbol no collection reclaims
+    /// (`remember_symbol`), so a minor reads none. Verify's reference walk
     /// reads them all, and reports one that names what a minor freed.
     pub(super) fn minor_values(&self, changed: &[usize], value: &mut impl FnMut(Value)) {
         for inst in changed.iter().filter_map(|&id| self.code.get(id)).flat_map(|code| code.iter()) {
@@ -3074,10 +3075,11 @@ unsafe fn invoke(
             }
             // A closure called through its symbol, no function cell written
             // since (`remember_symbol`): the symbol's cell holds it still.
-            if entry.target != target || entry.world_version != en.vm.world_version || !symbol_entry(target) {
-                return resolve_entry(e, r, pc, target, start, argc);
+            let cell = en.vm.slots.get((target.payload() as usize).wrapping_sub(1));
+            match cell {
+                Some(cell) if entry.target == target && entry.world_version == en.vm.world_version && symbol_entry(target) => target = cell.function,
+                _ => return resolve_entry(e, r, pc, target, start, argc),
             }
-            target = en.vm.slots.get_unchecked(target.payload() as usize - 1).function;
         }
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -4211,6 +4213,11 @@ fn symbol_entry(target: Value) -> bool {
 /// names SYMBOL in the backtrace, read from its register (`trace_call`).
 #[inline(never)]
 fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
+    let Some(function) = e.vm.closures.get(closure.payload() as usize).map(|closure| closure.function) else { return };
+    let Some(&entry) = e.entries.get(site) else { return };
+    if !entry.lowered || entry.function != function || entry.primitive.is_some() {
+        return;
+    }
     let slot = symbol.payload() as usize - 1;
     if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
         || e.vm.macros.contains(&slot)
@@ -4218,16 +4225,8 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     {
         return;
     }
-    let Some(function) = e.vm.closures.get(closure.payload() as usize).map(|closure| closure.function) else { return };
-    let world = e.vm.world_version;
-    if let Some(entry) = e.entries.get_mut(site)
-        && entry.lowered
-        && entry.function == function
-        && entry.primitive.is_none()
-    {
-        entry.target = symbol;
-        entry.world_version = world;
-    }
+    e.entries[site].target = symbol;
+    e.entries[site].world_version = e.vm.world_version;
 }
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
