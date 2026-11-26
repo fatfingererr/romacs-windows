@@ -100,3 +100,25 @@ fn a_thaw_in_a_turn_lands_where_it_predicts() {
     assert_eq!(printed(&vm, thawed), printed(&vm, original));
     assert_eq!(printed(&vm, thawed), "(1 [2 \"three\"] (4 . 5) \"six\")");
 }
+
+/// P0B-2: switching L1, and replaying, inside an open turn keep the turn's
+/// bits: allocation stays the owner's and a world store stays slow.
+#[test]
+fn l1_switches_in_a_turn_keep_the_turn() {
+    let mut vm = vm_in("owner-heaps-l1");
+    let world = vm.alloc_cons(Value::NIL, Value::NIL);
+    let heap = vm.owner_turn_open().expect("a turn");
+    for (step, switch) in [(1, 0), (2, 1), (3, 2), (4, 3)] {
+        match switch {
+            0 => vm.set_l1(true),
+            1 => vm.set_replaying(true),
+            2 => vm.set_replaying(false),
+            _ => vm.set_l1(false),
+        }
+        let owned = vm.alloc_cons(Value::NIL, Value::NIL);
+        assert_eq!(vm.conses.heap_of(cons(owned)), heap, "step {step}: the owner's");
+        vm.conses.set_car(cons(world), Value::integer(step).unwrap());
+        assert_eq!(vm.owner_heaps_totals()[4], step as u64, "step {step}: the world store is slow");
+    }
+    vm.owner_turn_close().expect("closed");
+}

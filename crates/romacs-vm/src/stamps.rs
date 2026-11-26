@@ -397,7 +397,8 @@ impl Vm {
         };
         for heap in self.heaps() {
             let (flag, stamps, len) = heap.l1_parts();
-            *flag = flags;
+            // Only L1's own bits: an owner's turn keeps its (`owner-heaps`).
+            *flag = (*flag & !(L1 | REPLAYING)) | flags;
             stamps.enable(on, len);
         }
         #[cfg(feature = "owner-heaps")]
