@@ -44,7 +44,7 @@ fn definition(vm: &mut Vm, name: Name) -> Option<Value> {
 /// reaches, or to the last name when that is an autoload (called by name,
 /// so the evaluator loads it). `None` when void or `ignore`, not called.
 fn end_callable(vm: &mut Vm) -> Option<RootFrame> {
-    let (ignore, autoload) = (symbol(vm, Name::Ignore), symbol(vm, Name::Autoload));
+    let ignore = symbol(vm, Name::Ignore);
     let mut name = symbol(vm, Name::RomacsTurnEnd);
     // A cycle of aliases ends at a name, whose call signals as GNU's does.
     for _ in 0..ALIAS_LIMIT {
@@ -54,8 +54,7 @@ fn end_callable(vm: &mut Vm) -> Option<RootFrame> {
             Ok(f) => f,
         };
         if f.index_if(7).is_some() { name = f; continue; }
-        let named = vm.cons_pair(f).is_ok_and(|(head, _)| head == autoload);
-        return Some(vm.root_frame(&[if named { name } else { f }]));
+        return Some(vm.root_frame(&[if vm.autoload_object(f) { name } else { f }]));
     }
     Some(vm.root_frame(&[name]))
 }
@@ -153,8 +152,9 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
 /// The boundary a dispatched turn makes at both ends, shared with L1b's
 /// waits (DESIGN §2.3.1). It runs no Lisp and writes nothing logged. In
 /// order, once their slices land: L1's settle (read-only), P2's commit and
-/// freeze, O7's version and pin publication, then `Vm::segment_boundary`
-/// (P0a, not on beta). Each point is empty on beta.
+/// freeze, O7's version and pin publication, then `Vm::segment_boundary`,
+/// last (owner-log's: L1b-0a calls it here, with its own row). Each point
+/// is empty until its slice fills it.
 ///
 /// Contract for those slices: it runs inside a leaf (`Mx::leaf`), so it may
 /// not collect, wait or call Lisp. A point that must do any of those makes
