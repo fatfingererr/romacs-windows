@@ -1790,6 +1790,9 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
     Ok(program)
 }
 
+// Out of line in every profile: the engine's driver, named in the dispatch
+// lint (`dispatch_tests::DRIVER`), and called from both stack paths.
+#[inline(never)]
 fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize) -> Result<Value> {
     // SAFETY: an unconverted caller's entry: its file's census rows say what
     // it keeps across the run.
