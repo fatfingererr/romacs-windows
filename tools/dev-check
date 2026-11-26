@@ -37,7 +37,8 @@ fails, 2 when one could not run.
 
 A run on a worktree with no uncommitted change leaves a receipt for HEAD's
 tree, ~/.cache/romacs/dev-check/receipts/TREE.json: the exit, each
-stage's status, whether the tests ran. The merge queue's submit reads it to
+stage's status, whether tests were requested, and the exact identities of
+any failing tests when the tests stage ran. The merge queue's submit reads it to
 know this exact tree was checked, and never reruns the check. ~ is the
 account's home from the password database, so a run under a private HOME
 or XDG_CACHE_HOME still leaves it there; ROMACS_DEV_CHECK_RECEIPTS names
@@ -328,12 +329,12 @@ def toolchain_path(env):
 
 
 def failures(log):
-    """The failing tests of a nextest LOG, each (TEST, WHY): WHY the lines its panic printed."""
+    """The failing tests of a nextest LOG as ((BINARY_ID, TEST), panic lines) pairs."""
     found, lines = {}, log.splitlines()
     for index, line in enumerate(lines):
-        failed = re.match(r'\s+(?:FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL)\b.*?\]\s+(?:\(.*?\)\s+)?(\S+ \S+)\s*$', line)
+        failed = re.match(r'\s+(?:FAIL|TIMEOUT|SIG[A-Z0-9]+|ABORT|EXEC FAIL)\b.*?\]\s+(?:\(.*?\)\s+)?(\S+)\s+(\S+)\s*$', line)
         if failed:
-            found.setdefault(failed[1], [])
+            found.setdefault(failed.groups(), [])
         panic = re.match(r"\s+thread '([^']+)' \(\d+\) panicked at ", line)
         if panic:
             why = []
@@ -342,7 +343,7 @@ def failures(log):
                     break
                 why.append(after.strip())
             for test in found:
-                if test.endswith(panic[1]) and not found[test]:
+                if test[1] == panic[1] and not found[test]:
                     found[test] = why
     return sorted(found.items())
 
@@ -366,11 +367,12 @@ def log_path(root):
 
 
 def tests(root, names, threads):
-    """(STATUS, SUMMARY, FINDINGS) of the tests a change to the paths NAMES can reach, on ROOT's tree."""
+    """(STATUS, SUMMARY, FINDINGS, FAILED_TESTS) of the tests the change can reach.
+    FAILED_TESTS is None when the stage never ran its commands."""
     path = toolchain_path(os.environ)
     if path is None:
         return 'SKIP', 'incomplete: no cargo (neither PATH nor ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN has cargo and cargo-nextest)', [
-            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH']
+            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH'], None
     # What the stage runs finds the toolchain on PATH; its caller's PATH is put back.
     before = os.environ.get('PATH')
     os.environ['PATH'] = path
@@ -415,6 +417,7 @@ def commands(runs, threads):
     return ([build] if build else []) + [
         ['cargo', 'nextest', 'run', '--cargo-profile', 'gate', '--locked', '--offline', '-p', package, *flags,
          '--test-threads', str(threads), '--no-fail-fast', '--retries', '0', '--no-tests=fail',
+         '--message-format', 'human', '--color', 'never',
          '--status-level', 'fail', '--final-status-level', 'fail', '-E', rule]
         for package, flags, rule in runs]
 
@@ -442,7 +445,7 @@ def run_tests(root, names, threads):
     try:
         entries = impact.selected_nonincremental(impact.nonincremental_tests(root), answer)
     except (OSError, ValueError) as exc:
-        return 'FAIL', 'could not read the non-incremental test list', [f'{exc}; fix: check the listed test identities']
+        return 'FAIL', 'could not read the non-incremental test list', [f'{exc}; fix: check the listed test identities'], None
     runs = plan(answer, root)
     if runs is None:
         runs = plan({**answer, 'everything': False, 'packages': {}, 'files': {}, 'leave': []}, root)
@@ -453,9 +456,9 @@ def run_tests(root, names, threads):
     if answer['everything']:
         why = ', '.join(answer['reasons'][:3]) + (' ...' if len(answer['reasons']) > 3 else '')
         return 'SKIP', f'the change reaches everything ({why}): the structural rules and non-incremental tests hold ({spent}); the queue runs the full check', [
-            'fix: none needed; submit, or run `python3 tools/gate full` for the whole suite here']
+            'fix: none needed; submit, or run `python3 tools/gate full` for the whole suite here'], []
     reached = f'{len(answer["packages"])} package(s) and {len(answer["files"])} test file(s) reached'
-    return 'ok', f'{reached} hold ({spent}); {queue_runs(answer)}', []
+    return 'ok', f'{reached} hold ({spent}); {queue_runs(answer)}', [], []
 
 
 def execute(root, runs, threads, separate, target):
@@ -484,15 +487,14 @@ def run_commands(root, commands, env, sink):
 
 
 def failed_runs(log, spent):
-    """(STATUS, SUMMARY, FINDINGS) of runs that failed, from their nextest LOG: the
-    tests that failed and the compiler's errors, either or both."""
+    """(STATUS, SUMMARY, FINDINGS, FAILED_TESTS) from the combined nextest LOG."""
     failed, errors = failures(log), build_errors(log)
-    findings = [f'{test}: {" ".join(why)[:400] or "see the log"}' for test, why in failed] + \
+    findings = [f'{binary} {test}: {" ".join(why)[:400] or "see the log"}' for (binary, test), why in failed] + \
                [f'{error}; fix: make it compile' for error in errors]
     if not failed:
-        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log']
+        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log'], []
     built = '; and a package did not build' if errors else ''
-    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings
+    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings, [test for test, _ in failed]
 
 
 def report(stages):
@@ -514,14 +516,17 @@ def receipt_path(tree):
     return receipts / f'{tree}.json'
 
 
-def receipt(tree, head, trunk, stages, status, tests_ran):
+def receipt(tree, head, trunk, stages, status, tests_ran, failed_tests):
     """The receipt of a run over STAGES (NAME, STATUS, ...) that ended with STATUS, for TREE."""
-    return {'schema': 1, 'tree': tree, 'head': head, 'trunk': trunk, 'exit': status, 'tests': tests_ran,
-            'stages': [{'name': name, 'status': stage_status} for name, stage_status, *_ in stages],
-            'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+    record = {'schema': 1, 'tree': tree, 'head': head, 'trunk': trunk, 'exit': status, 'tests': tests_ran,
+              'stages': [{'name': name, 'status': stage_status} for name, stage_status, *_ in stages],
+              'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+    if failed_tests is not None:
+        record['failed_tests'] = [{'binary_id': binary, 'test': test} for binary, test in failed_tests]
+    return record
 
 
-def write_receipt(root, trunk, stages, status, tests_ran):
+def write_receipt(root, trunk, stages, status, tests_ran, failed_tests):
     """Leave this run's receipt for HEAD's tree, when the worktree holds no uncommitted change
     (then what was checked is that tree): its path, or None."""
     if git(root, 'status', '--porcelain', '--untracked-files=no', check=False).stdout.strip():
@@ -531,7 +536,8 @@ def write_receipt(root, trunk, stages, status, tests_ran):
     path = receipt_path(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
     draft = path.with_name(f'.{path.name}.{os.getpid()}')
-    draft.write_text(json.dumps(receipt(tree, head, trunk, stages, status, tests_ran), indent=1) + '\n')
+    record = receipt(tree, head, trunk, stages, status, tests_ran, failed_tests)
+    draft.write_text(json.dumps(record, indent=1) + '\n')
     draft.replace(path)
     return path
 
@@ -549,12 +555,14 @@ def main():
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
+    failed_tests = None
     if not args.no_tests:
-        stages.append(('tests', *tests(ROOT, names, args.threads)))
+        *test_stage, failed_tests = tests(ROOT, names, args.threads)
+        stages.append(('tests', *test_stage))
     lines, status = report(stages)
     print('\n'.join(lines))
     try:
-        if write_receipt(ROOT, trunk, stages, status, not args.no_tests) is None:
+        if write_receipt(ROOT, trunk, stages, status, not args.no_tests, failed_tests) is None:
             print('dev-check: no receipt: the worktree has uncommitted changes, so no commit\'s tree was checked')
     except (OSError, RuntimeError) as exc:
         print(f'dev-check: no receipt: {exc}')
