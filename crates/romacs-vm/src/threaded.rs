@@ -657,6 +657,26 @@ pub(super) struct Program {
     // Empty between executions; reuse argument-stack capacity like registers.
     rest: RestStack,
 }
+/// The activation records an engine starts with room for, and keeps for the
+/// next run at most (`SPARE_FRAMES`); a deep run's are given back.
+const FRAMES: usize = 512;
+thread_local! {
+    /// Engines' activation-record buffers, empty, their capacity kept for the
+    /// next entry on this thread: one per nesting level in use, so an entry
+    /// allocates none. Outside the Vm, whose state holds no address: a
+    /// record points into a register file.
+    static SPARE_FRAMES: std::cell::RefCell<Vec<Vec<Frame>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// An empty activation-record buffer with room for `FRAMES`.
+fn take_frames() -> Vec<Frame> {
+    SPARE_FRAMES.with_borrow_mut(Vec::pop).unwrap_or_else(|| Vec::with_capacity(FRAMES))
+}
+/// Give FRAMES back for the next entry, emptied, a deep run's room cut back.
+fn give_frames(mut frames: Vec<Frame>) {
+    frames.clear();
+    frames.shrink_to(FRAMES);
+    SPARE_FRAMES.with_borrow_mut(|spare| spare.push(frames));
+}
 impl Program {
     #[cfg(test)]
     pub(super) fn rest_stack_capacity(&self) -> (usize, usize) {
@@ -1611,16 +1631,23 @@ impl Vm {
     pub(crate) fn reader_call(&mut self, function: Value, args: &[Value]) -> Result<Value> {
         // Compiling a trampoline allocates nothing that can collect.
         let trampoline = self.reader_trampoline(args.len())?;
-        let registers: Vec<Value> = if args.len() <= TRAMPOLINE_ARITY {
-            std::iter::once(function).chain(args.iter().copied()).collect()
+        // On the stack: the entry copies them into its registers before
+        // anything can collect, as it would a heap copy.
+        let mut array = [Value::NIL; TRAMPOLINE_ARITY + 1];
+        let spread;
+        let registers: &[Value] = if args.len() <= TRAMPOLINE_ARITY {
+            array[0] = function;
+            array[1..=args.len()].copy_from_slice(args);
+            &array[..=args.len()]
         } else {
-            vec![function, self.list_value(args)]
+            spread = [function, self.list_value(args)];
+            &spread
         };
         // A leaf's Lisp comes here, by pending variables, `safe_call' and
         // watchers: it sees the leaf's frame, whichever way it came.
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
-            let result = execute_args(vm, trampoline, &registers);
+            let result = execute_args(vm, trampoline, registers);
             vm.mutator.propagate_next = false;
             result
         })
@@ -1826,7 +1853,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         vm,
         code: program.code,
         rest: program.rest,
-        frames: Vec::with_capacity(512),
+        frames: take_frames(),
         native_mark: None,
         apply_function: None,
         apply_mark: None,
@@ -1926,6 +1953,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     let registers = engine.vm.mutator.stack.leave(engine.stack_used);
     engine.rest.values.clear();
     engine.rest.activations.clear();
+    give_frames(std::mem::take(&mut engine.frames));
     engine.vm.mutator_rest.execution = Program {
         rest: std::mem::take(&mut engine.rest),
         code: std::mem::take(&mut engine.code),

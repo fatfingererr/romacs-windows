@@ -194,20 +194,29 @@ pub(crate) fn expand_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &For
 /// value at once.
 pub(crate) fn call_frame<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
-    m.request(&EngineKey, gc, |vm| {
-        let values = vm.rooted_values(frame).to_vec();
-        vm.reader_call(values[0], &values[1..])
-    }, b, then)
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, Vm::reader_call), b, then)
+}
+/// RUN on the function rooted first in FRAME and the arguments after it,
+/// copied out for a call that roots them again (`Vm::reader_call`): on the
+/// stack, as far as the call's registers go.
+fn with_frame_values<T>(vm: &mut Vm, frame: &RootFrame, run: impl FnOnce(&mut Vm, Value, &[Value]) -> T) -> T {
+    let values = vm.rooted_values(frame);
+    let n = values.len();
+    if n <= TRAMPOLINE_ARITY + 1 {
+        let mut copy = [Value::NIL; TRAMPOLINE_ARITY + 1];
+        copy[..n].copy_from_slice(values);
+        run(vm, copy[0], &copy[1..n])
+    } else {
+        let copy = values.to_vec();
+        run(vm, copy[0], &copy[1..])
+    }
 }
 /// `call_frame` while an escape is pending, as an exit's cleanup runs: the
 /// escape is kept across the call, rooted, and pending after it unless the
 /// call made its own, which replaces it (`Vm::call_lisp_at_write`).
 pub(crate) fn call_frame_keeping_escape<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
-    m.request(&EngineKey, gc, |vm| {
-        let values = vm.rooted_values(frame).to_vec();
-        vm.call_lisp_at_write(values[0], &values[1..]).map(|()| Value::NIL)
-    }, b, then)
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, |vm, f, args| vm.call_lisp_at_write(f, args).map(|()| Value::NIL)), b, then)
 }
 /// The prepared Lisp SOURCE (`Vm::call_prepared_source_propagating`) on the
 /// arguments rooted in FRAME, as a request, THEN consuming its value at once.
