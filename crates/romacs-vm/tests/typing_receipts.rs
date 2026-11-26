@@ -598,10 +598,12 @@ fn a_cleanup_runs_inside_its_step() {
 }
 
 /// A collection while a step runs, at the top level and in a recursive
-/// edit's step, moves nothing the step holds.
+/// edit's step, moves nothing the step holds (moving mode: every
+/// collection compacts).
 #[test]
 fn a_collection_inside_a_step() {
     let mut s = Session::new();
+    s.vm.set_gc_moving(true);
     s.eval(r#"(global-set-key [f2] (lambda () (interactive) (garbage-collect) (insert "g") (garbage-collect)))"#);
     s.press(named("f2"));
     s.command();
@@ -641,6 +643,34 @@ fn a_step_inside_a_read_ends_inside_it() {
     keys.sort_unstable();
     assert_eq!(keys, vec![0, 1, 2], "each key once: {settled:?}");
     s.press(character('b'));
+    s.command();
+    s.redisplay();
+    s.expect(&[(3, "rendered")]);
+}
+
+/// A command that returns normally inside a recursive edit, whose turn's
+/// end hook alone throws out to a catch in the command around the edit:
+/// its key belongs to the step around it, once, and the key after is
+/// charged its own frame.
+#[test]
+fn an_end_hooks_escape_hands_keys_to_the_enclosing_step() {
+    let mut s = Session::new();
+    s.eval(r#"(progn
+  (defvar typed-thrown nil)
+  (defun typed-quiet () (interactive))
+  (defun typed-end (_kind outcome)
+    (when (and (eq this-command 'typed-quiet) (not typed-thrown)) (setq typed-thrown t) (throw 'typed-out outcome)))
+  (global-set-key [f2] 'typed-quiet)
+  (global-set-key [f12] (lambda () (interactive) (catch 'typed-out (recursive-edit)) (insert "c"))))"#);
+    s.press(named("f12"));
+    s.press(character('d'));
+    s.press(named("f2"));
+    s.eval("(fset 'romacs-turn-end #'typed-end)");
+    s.command();
+    s.eval("(fset 'romacs-turn-end #'ignore)");
+    s.redisplay();
+    s.expect(&[(0, "opened"), (1, "rendered"), (2, "rendered")]);
+    s.press(character('e'));
     s.command();
     s.redisplay();
     s.expect(&[(3, "rendered")]);

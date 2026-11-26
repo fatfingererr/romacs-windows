@@ -951,6 +951,48 @@ Beta's romacs--read-key-sequence fails to dispatch the help command in this batc
                        '("No recursive edit is in progress"
                          "KILL ((post nil 1) my-top (post my-top 0))")))))))
 
+;; Romacs's turn outcomes a batch row prints, beside GNU's observations.
+(defvar command-loop-tests--turns nil)
+
+(defun command-loop-tests--batch-two-top-level ()
+  "Throw to `top-level' from batch startup, then again from the depth-0 loop."
+  (defalias 'my-top2 (lambda () (interactive)
+                       (push 'my-top2 command-loop-tests--log)
+                       (top-level)))
+  (global-set-key [f5] 'my-top2)
+  (when (fboundp 'romacs--command-loop-prologue)
+    (fset 'romacs-turn-end (lambda (kind outcome)
+                             (when (eq (car-safe outcome) 'throw)
+                               (push (list kind outcome) command-loop-tests--turns)))))
+  (setq command-loop-tests--log nil
+        unread-command-events (list 'f5)
+        post-command-hook
+        (list (lambda ()
+                (push (list 'post this-command (recursion-depth)) command-loop-tests--log)))
+        kill-emacs-hook
+        (list (lambda ()
+                (princ (format "KILL %S\n" (reverse command-loop-tests--log)))
+                (when command-loop-tests--turns
+                  (princ (format "TURNS %S\n" (reverse command-loop-tests--turns)))))))
+  (top-level)
+  (princ "LOAD RESUMED\n"))
+
+(ert-deftest command-loop-tests-batch-two-top-level ()
+  "GNU's depth-0 loop runs under its own top-level catch; a throw out of it
+ends a batch session normally (keyboard.c command_loop)."
+  (let ((executable (expand-file-name invocation-name invocation-directory))
+        (args (and (fboundp 'romacs--take-user-signal) '("--loadup"))))
+    (with-temp-buffer
+      (let* ((status (apply #'call-process executable nil '(t t) nil
+                            (append args (list "-Q" "--batch" "-l" command-loop-tests--file
+                                               "-f" "command-loop-tests--batch-two-top-level"))))
+             (lines (split-string (buffer-string) "\n" t)))
+        (should (= status 0))
+        (should (equal (seq-remove (lambda (line) (string-prefix-p "TURNS " line)) lines)
+                       '("KILL ((post nil 0) my-top2)")))
+        (when (fboundp 'romacs--command-loop-prologue)
+          (should (member "TURNS ((command (throw top-level nil)))" lines)))))))
+
 (defvar command-loop-tests--minor-active nil)
 
 (ert-deftest command-loop-tests-prefix-wait-keeps-follow-map ()

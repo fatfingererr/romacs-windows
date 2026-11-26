@@ -115,41 +115,125 @@ fn shipped_hooks_are_skipped_until_replaced() {
     assert_eq!(edit(&mut vm, "f5 f12"), "((end command (normal nil)) ok (end command (normal nil)) (end command (throw exit nil)))");
 }
 
-/// `romacs--turn` from Lisp: FUNCTION's value, the kind and object given,
-/// a throw closing it, and an end hook's own throw replacing the one it
-/// closed on, as an `unwind-protect` cleanup's does.
+/// A `command-error-function` that throws to `top-level` from a host
+/// command's error report: the report's prologue turn closes with the
+/// throw, a second prologue turn evaluates `top-level` once, and the host
+/// still resets to idle (GNU's depth-0 catch covers `cmd_error`,
+/// keyboard.c:1143).
 #[test]
-fn romacs_turn_from_lisp() {
+fn a_report_that_throws_to_top_level_reenters_by_the_top_level_turn() {
     let mut vm = logged();
-    let ran = eval(&mut vm, "(progn (setq ct-log nil)
-        (list (romacs--turn 'timer 'obj nil #'list 1 2)
-              (catch 'x (romacs--turn 'filter nil t (lambda () (throw 'x 5))))
-              (reverse ct-log)))");
-    assert_eq!(ran, "((1 2) 5 ((start timer obj) (end timer (normal (1 2))) (start filter nil) (end filter (throw x 5))))");
-    eval(&mut vm, "(defun ct-end (kind outcome) (push (list 'end kind outcome) ct-log) (when (eq kind 'replacing) (throw 'replaced 'r)))");
-    let replaced = eval(&mut vm, "(catch 'replaced (catch 'outer (romacs--turn 'replacing nil t (lambda () (throw 'outer 'body)))))");
+    let ran = eval(&mut vm, "(progn (setq ct-log nil top-level '(push 'top-level-form ct-log) unread-command-events '(f6)
+          command-error-function (lambda (data _context _signal) (push (list 'report (car data)) ct-log) (top-level)))
+        (list (romacs--run-host-command) this-command (reverse ct-log)))");
+    assert_eq!(ran, "((ct-bad error \"boom\") nil ((start command [f6]) bad (end command (error (error \"boom\"))) \
+        (start command nil) (report error) (end command (throw top-level nil)) \
+        (start command nil) top-level-form (end command (normal nil))))");
+}
+
+/// An end hook's own throw replaces the one its turn closed on, as an
+/// `unwind-protect` cleanup's does; a heap-valued throw, and the outcome
+/// the end hook sees, survive collections that move inside the hook.
+#[test]
+fn an_end_hook_replaces_the_escape_and_heap_values_survive_it() {
+    let mut vm = logged();
+    vm.set_gc_moving(true);
+    eval(&mut vm, "(progn (defvar ct-replace nil) (defun ct-heap () (interactive) (throw 'ct-out (list 1 (make-string 3 ?x) (vector 2))))
+        (global-set-key [f4] 'ct-heap)
+        (defun ct-end (kind outcome) (garbage-collect) (push (list 'end kind (copy-tree outcome t)) ct-log) (garbage-collect)
+          (when (eq ct-replace 'yes) (throw 'replaced 'r))))");
+    let thrown = eval(&mut vm, "(progn (setq ct-log nil unread-command-events '(f4))
+        (list (catch 'ct-out (recursive-edit)) (reverse ct-log)))");
+    assert_eq!(thrown, "((1 \"xxx\" [2]) ((start command nil) (end command (normal nil)) \
+        (start command [f4]) (end command (throw ct-out (1 \"xxx\" [2])))))");
+    let replaced = eval(&mut vm, "(progn (setq ct-replace 'yes unread-command-events '(f4))
+        (prog1 (catch 'replaced (catch 'ct-out (romacs--run-host-command))) (setq ct-replace nil)))");
     assert_eq!(replaced, "r");
 }
 
-/// Collections inside a command and inside the prologue's hook move
-/// nothing the step holds: the rotation sees the command, and the keys
-/// are cleared after it.
+/// An end hook that signals on a normal outcome: the error replaces the
+/// normal end and is reported by the prologue turn.
 #[test]
-fn a_collection_inside_the_command_and_the_prologue() {
-    let mut vm = session();
-    let ran = eval(&mut vm, "(progn (setq ct-log nil unread-command-events '(f10 f5 f12)
-          post-command-hook (list (lambda () (garbage-collect) (push (list 'post this-command (this-command-keys-vector)) ct-log))))
-        (recursive-edit)
-        (list (reverse ct-log) last-command real-last-command))");
-    assert_eq!(ran, "(((post nil []) (x x x) (post ct-gc [f10]) ok (post ct-ok [f5])) ct-ok ct-ok)");
+fn an_end_hook_that_signals_on_a_normal_outcome() {
+    let mut vm = logged();
+    eval(&mut vm, "(defun ct-end (kind outcome) (push (list 'end kind outcome) ct-log)
+        (when (and (eq kind 'command) (equal outcome '(normal nil)) (memq 'ok ct-log) (not (memq 'failed ct-log)))
+          (push 'failed ct-log) (error \"end\")))");
+    assert_eq!(edit(&mut vm, "f5 f12"), "((start command nil) (end command (normal nil)) \
+        (start command [f5]) ok (end command (normal nil)) failed \
+        (start command nil) (report error) (end command (normal nil)) \
+        (start command [f12]) (end command (throw exit nil)))");
 }
 
-/// A keyboard macro that runs itself ends in an error, not a native stack
-/// overflow, each level a step inside a request.
+/// Both owner hooks are sampled as a turn opens: a command that defines
+/// them mid-turn makes no end without a start, and the next turns pair.
+#[test]
+fn owner_hooks_defined_mid_turn_stay_paired() {
+    let mut vm = session();
+    eval(&mut vm, "(progn (defun ct-define () (interactive) (push 'define ct-log)
+          (fset 'owner--turn-start #'ct-start) (fset 'romacs-turn-end #'ct-end))
+        (global-set-key [f3] 'ct-define))");
+    assert_eq!(edit(&mut vm, "f3 f5 f12"), "(define (start command [f5]) ok (end command (normal nil)) \
+        (start command [f12]) (end command (throw exit nil)))");
+}
+
+/// The reading binding of `romacs--reading-command-keys` is restored by
+/// the path its watchers need when it is restored, not when it was made: a
+/// watcher a sequence-end hook installs runs where it may collect, and its
+/// throw replaces the escape the read left by.
+#[test]
+fn a_watcher_installed_during_the_read_is_run_where_it_may_collect() {
+    let mut vm = session();
+    eval(&mut vm, "(progn (defvar ct-mode nil)
+        (defun ct-unlet (_symbol _new operation _where)
+          (when (eq operation 'unlet)
+            (let ((before gcs-done)) (garbage-collect) (push (list 'collected (> gcs-done before)) ct-log))
+            (remove-variable-watcher 'romacs--reading-command-keys #'ct-unlet)
+            (when (eq ct-mode 'replace) (throw 'replacement 'replaced))))
+        (defun ct-install () (remove-hook 'romacs--sequence-end-functions #'ct-install)
+          (add-variable-watcher 'romacs--reading-command-keys #'ct-unlet)
+          (when (eq ct-mode 'replace) (throw 'body 'original))))");
+    let normal = eval(&mut vm, "(progn (setq ct-log nil ct-mode nil unread-command-events '(f5))
+        (add-hook 'romacs--sequence-end-functions #'ct-install)
+        (romacs--command-loop-step) (reverse ct-log))");
+    assert_eq!(normal, "((collected t) ok)");
+    let replaced = eval(&mut vm, "(progn (setq ct-log nil ct-mode 'replace unread-command-events '(f5))
+        (add-hook 'romacs--sequence-end-functions #'ct-install)
+        (catch 'replacement (catch 'body (romacs--command-loop-step))))");
+    assert_eq!(replaced, "replaced");
+}
+
+/// Collections that move (moving mode: every collection compacts) inside a
+/// command and the hooks around it, with the mark active: what the step
+/// holds across them (the command, the buffer it began in, the turn's
+/// keys) is read back from its frames, and the mark tail sees the edit.
+#[test]
+fn a_collection_inside_the_command_and_the_prologue() {
+    let mut vm = logged();
+    vm.set_gc_moving(true);
+    eval(&mut vm, "(progn (defun ct-edit () (interactive) (garbage-collect) (let (deactivate-mark) (insert \"d\")) (garbage-collect))
+        (global-set-key [f2] 'ct-edit))");
+    let ran = eval(&mut vm, "(progn (setq ct-log nil unread-command-events '(f2 f5 f12)
+          post-command-hook (list (lambda () (garbage-collect) (push (list 'post this-command (this-command-keys-vector)) ct-log))))
+        (with-temp-buffer
+          (set-window-buffer (selected-window) (current-buffer))
+          (insert \"abc\") (set-mark 1) (setq mark-active t)
+          (let ((activate-mark-hook (list (lambda () (push 'mark-hook ct-log))))) (recursive-edit)))
+        (list (reverse ct-log) last-command real-last-command))");
+    assert_eq!(ran, "(((start command nil) (post nil []) (end command (normal nil)) \
+        (start command [f2]) (post ct-edit [f2]) mark-hook (end command (normal nil)) \
+        (start command [f5]) ok (post ct-ok [f5]) (end command (normal nil)) \
+        (start command [f12]) (end command (throw exit nil))) ct-ok ct-ok)");
+}
+
+/// A keyboard macro that runs itself ends in Lisp's nesting error, not a
+/// native stack overflow, after starting many times: each level is a step
+/// inside a request.
 #[test]
 fn a_self_running_macro_ends_in_an_error() {
-    let mut vm = session();
-    let ran = eval(&mut vm, "(progn (fset 'ct-self [f11]) (global-set-key [f11] 'ct-self)
-        (condition-case err (progn (execute-kbd-macro [f11]) 'returned) (error (car err))))");
-    assert!(!ran.starts_with("VM-ERROR") && ran != "returned", "a self-running macro: {ran}");
+    let mut vm = logged();
+    let ran = eval(&mut vm, "(progn (setq ct-log nil) (fset 'ct-self [f11]) (global-set-key [f11] 'ct-self)
+        (list (condition-case err (progn (execute-kbd-macro [f11]) 'returned) (error (car err)))
+              (let ((starts 0)) (dolist (entry ct-log) (when (equal entry '(start command [f11])) (setq starts (1+ starts)))) (> starts 10))))");
+    assert_eq!(ran, "(excessive-lisp-nesting t)");
 }
