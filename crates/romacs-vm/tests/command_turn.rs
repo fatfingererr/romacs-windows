@@ -249,6 +249,49 @@ fn a_turn_closes_with_the_end_hook_it_opened_with() {
     }
 }
 
+/// An end hook registered by `autoload` is called by its name, as the
+/// evaluator loads a named autoload, not as its `(autoload ...)` list.
+#[test]
+fn an_autoloaded_end_hook_is_loaded_by_name() {
+    let mut vm = logged();
+    eval(&mut vm, "(let ((file (make-temp-file \"ct-end\" nil \".el\"
+          \"(defun romacs-turn-end (kind outcome) (push (list 'loaded-end kind outcome) ct-log))\")))
+        (fmakunbound 'romacs-turn-end) (autoload 'romacs-turn-end file))");
+    assert_eq!(edit(&mut vm, "f5 f12"), "((start command nil) (loaded-end command (normal nil)) \
+        (start command [f5]) ok (loaded-end command (normal nil)) \
+        (start command [f12]) (loaded-end command (throw exit nil)))");
+}
+
+/// An end hook reached through an alias is resolved as the turn opens: a
+/// command that redefines the alias's target (collecting around it) still
+/// has its turn ended by the target's definition it opened with.
+#[test]
+fn an_aliased_end_hooks_target_redefined_mid_turn_still_ends_it() {
+    let mut vm = logged();
+    vm.set_gc_moving(true);
+    eval(&mut vm, "(progn (defun ct-retarget () (interactive) (garbage-collect)
+          (fset 'ct-end #'ignore) (garbage-collect) (push 'retarget ct-log))
+        (global-set-key [f3] 'ct-retarget))");
+    assert_eq!(edit(&mut vm, "f3 f5 f12"), "((start command nil) (end command (normal nil)) \
+        (start command [f3]) retarget (end command (normal nil)) (start command [f5]) ok (start command [f12]))");
+}
+
+/// A closure end hook whose only reference across its command is the
+/// turn's frame (the command removes it, collecting with moving mode) is
+/// still the one that ends the turn.
+#[test]
+fn a_closure_end_hook_held_only_by_its_turn() {
+    let mut vm = logged();
+    vm.set_gc_moving(true);
+    eval(&mut vm, "(progn (fset 'romacs-turn-end (let ((tag (list 'closure-end)))
+          (lambda (kind outcome) (push (list (car tag) kind outcome) ct-log))))
+        (defun ct-drop () (interactive) (garbage-collect)
+          (fmakunbound 'romacs-turn-end) (garbage-collect) (push 'drop ct-log))
+        (global-set-key [f3] 'ct-drop))");
+    assert_eq!(edit(&mut vm, "f3 f5 f12"), "((start command nil) (closure-end command (normal nil)) \
+        (start command [f3]) drop (closure-end command (normal nil)) (start command [f5]) ok (start command [f12]))");
+}
+
 /// Collections that move (moving mode: every collection compacts) inside a
 /// command and the hooks around it, with the mark active: what the step
 /// holds across them (the command, the buffer it began in, the turn's
