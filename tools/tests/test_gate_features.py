@@ -102,6 +102,33 @@ class FeatureTests(unittest.TestCase):
                          [('romacs-vm-gui/example', '(all()) & (binary_id(=romacs-vm-gui::sample))'),
                           ('romacs-vm/owner-heaps', '(all()) & (binary_id(=romacs-vm::l1_layout))')])
 
+    def test_feature_tmpdirs_fit_within_the_default_suite_path_budget(self):
+        long_name = 'x' * 40
+        self.metadata['packages'][0]['features'][long_name] = []
+        plan = self.plan('romacs-vm/owner-heaps romacs-vm # short feature name',
+                         f'romacs-vm/{long_name} romacs-vm # long feature name')
+        suites = GATE['workspace_suites'](self.metadata)
+        threads = dict.fromkeys(suites, 1)
+        run_dir, scratch = self.root / 'run', self.root / 'scratch'
+        run_dir.mkdir()
+        (self.root / 'Cargo.toml').touch()
+        listing = mock.Mock(return_value={'romacs-vm': {'testcases': {}}})
+        with mock.patch.dict(GATE['inner'].__globals__, {
+            'list_suite': listing, 'start_suite': mock.Mock(),
+            'suite_results': mock.Mock(return_value=[]),
+        }):
+            GATE['run_default_suites'](self.root, run_dir, scratch, suites, [], 'all()', threads, 1, 0)
+            GATE['run_feature_suites'](self.root, run_dir, scratch, plan, 'all()', self.root / 'target',
+                                      threads, suites, 1, 0)
+        paths = {suite: env['TMPDIR'] for _, _, suite, _, env in (call.args for call in listing.call_args_list)}
+
+        short_suite, long_suite = 'feature-romacs-vm+owner-heaps', f'feature-romacs-vm+{long_name}'
+        self.assertEqual(set(paths), set(suites) | {short_suite, long_suite})
+        lengths = {suite: len(os.fsencode(path)) for suite, path in paths.items()}
+        self.assertLessEqual(max(lengths.values()), max(lengths[suite] for suite in suites))
+        self.assertEqual(lengths[short_suite], lengths[long_suite])
+        self.assertEqual(len(set(paths.values())), len(paths))
+
 
 class FeatureGate(unittest.TestCase):
     def setUp(self):
