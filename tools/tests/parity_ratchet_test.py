@@ -200,6 +200,74 @@ class Record(unittest.TestCase):
             self.assertTrue(pr.publish_record(floor, old, measured, proposal=False))
             self.assertEqual(json.loads(floor.read_text()), measured)
 
+    def test_record_uses_passes_from_every_run(self):
+        first = self.gnu_run(['stable', 'first'])
+        second = self.gnu_run(['stable', 'second'])
+
+        gnu, flaky = pr.stable_gnu_passes([first, second])
+
+        self.assertEqual(gnu['members'], {'test.el': ['stable']})
+        self.assertEqual(gnu['classes'], {'test.el::stable': {'class': 'UNPROBEABLE'}})
+        self.assertEqual(flaky, {'test.el::first': ['passed', 'failed'],
+                                 'test.el::second': ['failed', 'passed']})
+
+    def test_record_never_removes_an_unstable_budget_member(self):
+        first = self.gnu_run(['stable', 'first'])
+        second = self.gnu_run(['stable'])
+        cold = census_measurement('cold', ['lisp/a.el'])
+        warm = census_measurement('warm', ['lisp/a.el'])
+        floor = ratchet()
+        floor['gnu_suite']['vacuous_budget'] = {'test.el': ['first']}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            write_ratchet(root, floor)
+            target = root / 'proposal.json'
+            with (patch.object(pr, 'git', return_value='base'),
+                  patch.object(pr, 'contamination', return_value=[]),
+                  patch.object(pr, 'binaries', return_value=('/bin/true', '/bin/true')),
+                  patch.object(pr, 'suite_files', return_value=['test.el']),
+                  patch.object(pr, 'measure_gnu', side_effect=[first, second]),
+                  patch.object(pr, 'measure_census', side_effect=[warm, cold, warm, cold]),
+                  patch.object(pr, 'measure_real_ert', side_effect=AssertionError('measuring an invalid proposal')),
+                  contextlib.redirect_stdout(io.StringIO()),
+                  contextlib.redirect_stderr(io.StringIO()) as stderr):
+                status = pr.main(['record', '--root', str(root), '--out', str(target)])
+            self.assertEqual(status, pr.EXIT_NOT_MEASURED)
+            self.assertIn('unstable GNU passes in the vacuous budget: test.el::first', stderr.getvalue())
+            self.assertFalse(target.exists())
+
+    def test_record_refuses_more_than_five_unstable_passes(self):
+        first = self.gnu_run(['stable', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth'])
+        second = self.gnu_run(['stable'])
+        with self.assertRaisesRegex(pr.Refusal, '6 unstable passes') as error:
+            pr.stable_gnu_passes([first, second])
+        self.assertEqual(error.exception.status, pr.EXIT_NOT_MEASURED)
+        self.assertIn('test.el::sixth', str(error.exception))
+
+    def test_record_refuses_incomparable_gnu_runs(self):
+        first = self.gnu_run(['stable'])
+        second = self.gnu_run(['stable'])
+        for key, value in (
+            ('facts_reported', False),
+            ('binary_sha256', 'different'),
+            ('verdicts', {'test.el::different': 'passed'}),
+            ('classes', {'test.el::stable': {'class': 'GENUINE'}}),
+        ):
+            with self.subTest(key=key), self.assertRaises(pr.Refusal) as error:
+                pr.stable_gnu_passes([first, {**second, key: value}])
+            self.assertEqual(error.exception.status, pr.EXIT_NOT_MEASURED)
+
+    @staticmethod
+    def gnu_run(passing):
+        tests = ['stable', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+        return {
+            'files': ['test.el'], 'tests_per_file': {'test.el': len(tests)},
+            'facts_reported': True, 'binary_sha256': 'frozen',
+            'members': {'test.el': passing},
+            'classes': {f'test.el::{test}': {'class': 'UNPROBEABLE'} for test in passing},
+            'verdicts': {f'test.el::{test}': 'passed' if test in passing else 'failed' for test in tests},
+        }
+
     def test_losing_a_whole_file_floor_needs_lower(self):
         old = ratchet()
         new = ratchet(passing={'src/fns-tests.el': ['f1', 'f2'], 'lisp/subr-tests.el': ['s1']})
