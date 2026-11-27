@@ -806,6 +806,67 @@ a state root of its own, and a service of its own on `socket'."
     (should (member "BatchMode=yes" romacs-agent-remote--ssh-options))
     (should (member "-T" romacs-agent-remote--ssh-options))))
 
+;; Shadows `system-name' in the dynamic scope of these tests.
+(defun romacs-agent-machines-tests--here (name)
+  (lambda () name))
+
+(ert-deftest romacs-agent-machines-one-init-for-every-machine ()
+  ;; The same catalog on two machines: each finds itself by its system
+  ;; name (or :system), runs its own providers and pools, and reaches the
+  ;; other over ssh to the service its Romacs serves.
+  (require 'romacs-agent-remote)
+  (let ((romacs-agent-machines
+         '(("desk" :providers (("claude" . "~/.claude") ("codex" . "~/.codex")) :default-provider "codex"
+            :pools ((claude "claude")))
+           ("lap" :ssh "me@laptop" :system "laptop.lan" :providers (("claude" . "~/.claude")))))
+        (romacs-agent-providers '(("fallback" . "~/.fallback")))
+        (romacs-agent-default-provider "fallback")
+        (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+        (romacs-agent-remote-relay-command "romacs-relay"))
+    (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "desk")))
+      (should (equal (car (romacs-agent-machine-here)) "desk"))
+      (should (equal (mapcar #'car (romacs-agent--providers)) '("claude" "codex")))
+      (should (equal (romacs-agent--default-provider-name) "codex"))
+      (should (equal (romacs-agent-remote--hosts)
+                     '(("lap" :ssh "me@laptop" :relay "romacs-relay" :owner t)))))
+    (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "laptop.lan")))
+      (should (equal (car (romacs-agent-machine-here)) "lap"))
+      (should (equal (mapcar #'car (romacs-agent--providers)) '("claude")))
+      ;; Left out of its entry: the variable's value.
+      (should (equal (romacs-agent--default-provider-name) "fallback"))
+      (should (equal (romacs-agent-remote--hosts)
+                     '(("desk" :ssh "desk" :relay "romacs-relay" :owner t)))))
+    ;; A machine not in the catalog: the variables, every entry another.
+    (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "elsewhere")))
+      (should-not (romacs-agent-machine-here))
+      (should (equal (romacs-agent--providers) romacs-agent-providers))
+      (should (equal (mapcar #'car (romacs-agent-remote--hosts)) '("desk" "lap"))))))
+
+(ert-deftest romacs-agent-machines-reach-the-owning-romacs-only ()
+  ;; A catalog machine's relay connects to the service its Romacs serves,
+  ;; named for the far shell to expand, and starts none of its own.
+  (require 'romacs-agent-remote)
+  (let ((command (romacs-agent-remote--ssh-command '(:ssh "box" :relay "romacs-relay" :owner t) nil)))
+    (should (equal (last command 4)
+                   (list "romacs-relay" "stdio" "--service" romacs-agent-remote--owner-socket)))
+    (should (string-prefix-p "\"$XDG_RUNTIME_DIR\"/" romacs-agent-remote--owner-socket)))
+  ;; One named the old way still may start a service there.
+  (should (equal (last (romacs-agent-remote--ssh-command '(:ssh "box") nil) 2) '("romacs-relay" "stdio"))))
+
+(ert-deftest romacs-agent-machines-new-asks-the-machine-only-with-others ()
+  ;; One machine: c starts here without asking; others: asked, this one
+  ;; first and offered by default.
+  (require 'romacs-agent-remote)
+  (let ((romacs-agent-machines nil) (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+        (romacs-agent-board-source romacs-agent-log-local) (asked nil))
+    (should (eq (romacs-agent-board--read-machine) romacs-agent-log-local))
+    (let ((romacs-agent-machines '(("desk") ("lap"))))
+      (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "desk"))
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt names &rest args) (setq asked (cons names (nth 4 args))) "desk")))
+        (should (eq (romacs-agent-board--read-machine) romacs-agent-log-local))
+        (should (equal asked '(("desk" "lap") . "desk")))))))
+
 (ert-deftest romacs-agent-remote-a-machine-not-reached-is-tried-again ()
   ;; No ssh to run, or a service that never answers hello: each is a
   ;; connection that ended, tried again later, nothing left running.

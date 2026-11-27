@@ -754,21 +754,44 @@ going on."
         (romacs-agent-settle-recorded id))
       (romacs-agent-board--redraw t))))
 
-(defun romacs-agent-board-new ()
-  "Start a new thread, in this row's project, where the board's sessions
-run (`romacs-agent-board-source')."
-  (interactive nil romacs-agent-board-mode)
-  ;; Its row's directory is the drawn rows' source's: started there only.
-  (unless (eq (or romacs-agent-board--drawn-source romacs-agent-board-source) romacs-agent-board-source)
-    (user-error "The board shows another source's sessions: draw it again (g)"))
-  (let* ((row (romacs-list-row))
-         (cwd (cond ((plist-get row :summary) (romacs-agent-summary-cwd (plist-get row :summary)))
-                    ((plist-get row :cwd))
-                    ((plist-get row :item) (plist-get (plist-get row :item) :cwd)))))
-    (romacs-agent-board-source-new romacs-agent-board-source cwd)))
+(defun romacs-agent-board-new (&optional source)
+  "Start a new thread on SOURCE, the machine it runs on (the board's by
+default): read among `romacs-agent-machines' when there are others, the
+board's own offered first; in this row's project when the board shows
+that machine."
+  (interactive (list (romacs-agent-board--read-machine)) romacs-agent-board-mode)
+  (let* ((source (or source romacs-agent-board-source))
+         (row (romacs-list-row))
+         (shown (or romacs-agent-board--drawn-source romacs-agent-board-source))
+         ;; A row's directory is its own machine's: offered there only.
+         (cwd (and (eq source shown)
+                   (cond ((plist-get row :summary) (romacs-agent-summary-cwd (plist-get row :summary)))
+                         ((plist-get row :cwd))
+                         ((plist-get row :item) (plist-get (plist-get row :item) :cwd))))))
+    (romacs-agent-board-source-new source cwd)))
+
+(declare-function romacs-agent-remote--hosts "romacs-agent-remote" ())
+(declare-function romacs-agent-remote-source "romacs-agent-remote" (name))
+
+(defun romacs-agent-board--read-machine ()
+  "The source of the machine a new thread runs on: this editor's when no
+other machine is named, else read, the board's own first."
+  (if (not (or (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)
+               (bound-and-true-p romacs-agent-remote-host)))
+      romacs-agent-log-local
+    (require 'romacs-agent-remote)
+    (let* ((here (or (car (romacs-agent-machine-here)) (system-name)))
+           (others (mapcar #'car (romacs-agent-remote--hosts)))
+           (shown (romacs-agent-board-source-machine (or romacs-agent-board--drawn-source romacs-agent-board-source)))
+           (name (completing-read "Run on machine: " (cons here others) nil t nil nil (or shown here))))
+      (if (equal name here) romacs-agent-log-local (romacs-agent-remote-source name)))))
 
 (cl-defgeneric romacs-agent-board-source-new (source cwd)
   "Start a session where SOURCE's sessions run, in directory CWD offered.")
+
+(cl-defgeneric romacs-agent-board-source-machine (_source)
+  "The name of the machine SOURCE's sessions run on, nil for this one's."
+  nil)
 
 (cl-defmethod romacs-agent-board-source-new ((_source romacs-agent-log-local-source) cwd)
   (apply #'funcall-interactively #'romacs-agent-start
