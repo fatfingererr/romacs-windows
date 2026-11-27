@@ -39,9 +39,10 @@ that load. A count is the length of its member list.
         The ONLY writer of ledger/parity-ratchet.json. Measures every unit twice on a
         clean tree. Every census file must be measured, and the censuses must agree.
         GNU and real-ERT gains must pass every run. A recorded pass survives if any
-        run confirms it, and the proof names any disagreements. More than five
-        unstable reduced-harness passes prevent publication. The proof is logged
-        on success and refusal; --proof also saves it outside the source tree.
+        run confirms it or its file aborts, and the proof names any disagreements.
+        More than five unstable reduced-harness passes prevent publication. Proof
+        is saved on success and refusal under ~/.cache/romacs/parity-proofs/;
+        --proof selects a separate path outside the source tree.
         Use tools/record-parity-floors
         to build the subject-bound evidence. Publishing requires beta or
         FORGE_TRUNK_JOB=1. Floors that did not change keep their original
@@ -149,6 +150,20 @@ def shard(files: list[str], spec: str) -> list[str]:
     return sorted(files)[k - 1::n]
 
 
+def file_abort_details(out: pathlib.Path, summary: dict) -> dict:
+    details = {}
+    for file, error in sorted((summary.get('infrastructure_errors') or {}).items()):
+        log = out / 'log' / (file.replace('/', '__') + '.log')
+        tail = []
+        if log.is_file():
+            with log.open(errors='replace') as stream:
+                lines = (line.rstrip()[:512] for line in stream
+                         if line.strip() and not line.startswith('ERT-SCOREBOARD '))
+                tail = list(collections.deque(lines, maxlen=6))
+        details[file] = {'error': error, 'tail': tail}
+    return details
+
+
 def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) -> dict:
     """Run run.py on FILES; return members (passing deftests) per file.
 
@@ -180,6 +195,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) ->
             raise Refusal(EXIT_NOT_MEASURED, f'test/gnu/run.py did not measure (exit {p.returncode}):\n'
                           + (p.stderr or p.stdout)[-3000:])
         rows = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines() if line.strip()]
+        abort_details = file_abort_details(out, json.loads((out / 'summary.json').read_text()))
     if sha256_file(binary) != digest:
         raise Refusal(EXIT_NOT_MEASURED, 'romacs-gnu-ert changed during measurement')
     seen = {r['file'] for r in rows}
@@ -207,7 +223,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) ->
             'tests_per_file': dict(sorted(per_file_tests.items())), 'members': members,
             'classes': classes, 'facts_reported': all('file_loaded_clean' in r for r in rows),
             'verdicts': {f'{f}::{t}': v for (f, t), v in verdicts.items()}, 'binary_sha256': digest,
-            'seconds': round(seconds, 1)}
+            'seconds': round(seconds, 1), 'abort_details': abort_details}
 
 
 def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: str, jobs: int) -> dict:
@@ -235,16 +251,7 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
                           + (p.stderr or p.stdout)[-2000:])
         summary = json.loads((out / 'summary.json').read_text())
         rows = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines() if line.strip()]
-        abort_details = {}
-        for file, error in sorted((summary.get('infrastructure_errors') or {}).items()):
-            log = out / 'log' / (file.replace('/', '__') + '.log')
-            tail = []
-            if log.is_file():
-                with log.open(errors='replace') as stream:
-                    tail = list(collections.deque((line.rstrip()[:512] for line in stream
-                                                   if line.strip() and not line.startswith('ERT-SCOREBOARD ')),
-                                                  maxlen=6))
-            abort_details[file] = {'error': error, 'tail': tail}
+        abort_details = file_abort_details(out, summary)
     adapter = summary.get('ert_adapter') or {}
     if (summary.get('is_gnu_ert') is not True or summary.get('engine') != 'romacs'
             or summary.get('bootstrap_regime') != 'gnu-ert'
@@ -1292,7 +1299,8 @@ def preserve_identical_provenance(old, data):
     and print their own results; this does not reuse measurement outcomes.
     """
     keys = ('commit', 'tree', 'gnu_ert_sha256', 'census_sha256')
-    proof = ('repeat_runs_identical', 'repeat_runs', 'unstable_gnu_passes', 'real_ert_runs', 'unstable_real_ert_passes')
+    proof = ('repeat_runs_identical', 'repeat_runs', 'unstable_gnu_passes', 'gnu_runs',
+             'real_ert_runs', 'unstable_real_ert_passes')
     before, after = (old or {}).get('provenance', {}), data.get('provenance', {})
     if (old is not None
             and {k: v for k, v in old.items() if k != 'provenance'} ==
@@ -1335,19 +1343,28 @@ def write_json(path: pathlib.Path, data: dict) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def repeated_passes(runs: list[dict], previous: dict) -> tuple[dict, list[tuple[str, str]]]:
-    """Require every run for gains and any run for previously recorded passes."""
-    passing = [{(file, name) for file, names in run.items() for name in names} for run in runs]
+def repeated_passes(runs: list[dict], previous: dict,
+                    aborts: list[set[str]]) -> tuple[dict, list[tuple[str, str]]]:
+    """Credit gains from complete runs only. A file abort protects old passes."""
+    passing = [{(file, name) for file, names in run.items() if file not in aborted for name in names}
+               for run, aborted in zip(runs, aborts)]
     stable, seen = set.intersection(*passing), set.union(*passing)
-    recorded = {(file, name) for file, names in previous.items() for name in names}
+    aborted_files = set.union(*aborts)
+    known = {(file, name) for file, names in previous.items() for name in names
+             if file in aborted_files or (file, name) in seen}
     members = collections.defaultdict(list)
-    for file, name in sorted(stable | (seen & recorded)):
+    for file, name in sorted(stable | known):
         members[file].append(name)
-    return dict(members), sorted(seen - stable)
+    # Count disagreements only between actual verdicts. Abort evidence is per file.
+    unstable = [(file, name) for file, name in sorted(seen - stable)
+                if any(file not in aborted and (file, name) not in passed
+                       for passed, aborted in zip(passing, aborts))]
+    return dict(members), unstable
 
 
-def stable_gnu_passes(runs: list[dict], previous: dict | None = None) -> tuple[dict, dict[str, list[str]]]:
-    """Combine comparable runs and preserve measured classes for retained passes."""
+def stable_gnu_passes(runs: list[dict], previous: dict | None = None,
+                      previous_classes: dict | None = None) -> tuple[dict, dict[str, list[str]]]:
+    """Combine comparable runs and preserve classes for carried floors."""
     first = runs[0]
     for run in runs:
         if not run.get('facts_reported'):
@@ -1357,8 +1374,10 @@ def stable_gnu_passes(runs: list[dict], previous: dict | None = None) -> tuple[d
                 or run['binary_sha256'] != first['binary_sha256']):
             raise Refusal(EXIT_NOT_MEASURED, 'GNU measurements used different binaries or test populations')
 
-    members, unstable_members = repeated_passes([run['members'] for run in runs], previous or {})
-    unstable = {f'{file}::{name}': [run['verdicts'][f'{file}::{name}'] for run in runs]
+    aborts = [set(run.get('abort_details', {})) for run in runs]
+    members, unstable_members = repeated_passes([run['members'] for run in runs], previous or {}, aborts)
+    unstable = {f'{file}::{name}': ['file aborted' if file in aborted else run['verdicts'][f'{file}::{name}']
+                                   for run, aborted in zip(runs, aborts)]
                 for file, name in unstable_members}
     if len(unstable) > MAX_UNSTABLE_GNU_PASSES:
         raise Refusal(EXIT_NOT_MEASURED, f'{len(unstable)} unstable passes exceed the limit of '
@@ -1367,10 +1386,14 @@ def stable_gnu_passes(runs: list[dict], previous: dict | None = None) -> tuple[d
     for file, names in members.items():
         for name in names:
             member = f'{file}::{name}'
-            observed = [run['classes'][member] for run in runs if member in run['classes']]
+            observed = [run['classes'][member] for run, aborted in zip(runs, aborts)
+                        if file not in aborted and member in run['classes']]
             if any(classification != observed[0] for classification in observed[1:]):
                 raise Refusal(EXIT_NOT_MEASURED, f'{member}: passing runs disagree on GNU member classification')
-            classes[member] = observed[0]
+            recorded = (previous_classes or {}).get(member)
+            if not observed and recorded is None:
+                raise Refusal(EXIT_NOT_MEASURED, f'{member}: no recorded class for an aborted GNU file')
+            classes[member] = observed[0] if observed else recorded
     return dict(first, members={file: members.get(file, []) for file in first['files']},
                 classes=classes), unstable
 
@@ -1380,12 +1403,13 @@ def stable_real_passes(runs: list[dict], previous: dict) -> tuple[dict, dict[str
     binding = ('harness', 'files', 'of', 'adapter_sha256', 'oracle_sha256', 'ert_adapter')
     if any(run.get(key) != first.get(key) for run in runs[1:] for key in binding):
         raise Refusal(EXIT_NOT_MEASURED, 'real-ERT measurements used different binaries or test populations')
-    passing, unstable = repeated_passes([run['passing'] for run in runs], previous)
+    passing, unstable = repeated_passes([run['passing'] for run in runs], previous,
+                                         [set(run['abort_details']) for run in runs])
     aborts = {file: abort for run in runs for file, abort in run['abort_details'].items()}
     verdicts = {
         f'{file}::{name}': [
-            'passed' if name in run['passing'].get(file, [])
-            else 'file aborted' if file in run['abort_details']
+            'file aborted' if file in run['abort_details']
+            else 'passed' if name in run['passing'].get(file, [])
             else 'did not pass'
             for run in runs]
         for file, name in unstable
@@ -1410,9 +1434,26 @@ def cmd_record(args) -> int:
         proof['status'] = status
         return status
     finally:
-        print(f'{PREFIX} proof {json.dumps(proof, sort_keys=True)}', flush=True)
-        if proof_path:
-            write_json(proof_path, proof)
+        save_record_proof(proof_path, proof)
+
+
+def save_record_proof(path: pathlib.Path | None, proof: dict) -> None:
+    try:
+        if path is None:
+            directory = pathlib.Path.home() / '.cache' / 'romacs' / 'parity-proofs'
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile('w', dir=directory, prefix='record-', suffix='.json', delete=False) as stream:
+                json.dump(proof, stream, indent=1, sort_keys=True)
+                stream.write('\n')
+                path = pathlib.Path(stream.name)
+        else:
+            write_json(path, proof)
+    except OSError as error:
+        # Forge's run log is also durable. Do not obscure the recorder's verdict.
+        print(f'{PREFIX} could not save the proof: {error}', file=sys.stderr)
+        print(f'{PREFIX} proof {json.dumps(proof, indent=1, sort_keys=True)}', flush=True)
+    else:
+        print(f'{PREFIX} proof saved to {path}', flush=True)
 
 
 def record(args, proof: dict, frozen: pathlib.Path) -> int:
@@ -1447,22 +1488,25 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
     started = time.monotonic()
     for attempt in range(args.repeat):
         gnu = measure_gnu(root, files, gnu_ert, args.jobs)
+        gnu_count = sum(map(len, gnu['members'].values()))
+        gnu_proof = {'passed': gnu_count, 'abort_details': gnu.get('abort_details', {})}
+        proof['gnu_runs'].append(gnu_proof)
         cen = {mode: measure_census(root, mode, census, args.jobs) for mode in CENSUS_MODES}
         for mode, c in cen.items():
             if c['unreported']:
                 raise Refusal(EXIT_NOT_MEASURED, f'census-{mode}: {len(c["unreported"])} GNU files produced no report '
                               f'(timeouts?) e.g. {c["unreported"][:5]}; a partial census is not a floor')
         runs.append((gnu, cen))
-        gnu_count = sum(map(len, gnu['members'].values()))
         warm, cold = (len(cen[mode]['members'][f'census-{mode}']) for mode in CENSUS_MODES)
-        proof['gnu_runs'].append({'passed': gnu_count, 'warm': warm, 'cold': cold})
+        gnu_proof.update(warm=warm, cold=cold)
         print(f'{PREFIX} record run {attempt + 1}/{args.repeat}: GNU passed {gnu_count}, warm {warm}, cold {cold}',
               flush=True)
     cen = runs[0][1]
     if any(censuses[mode]['members'] != cen[mode]['members']
            for _, censuses in runs[1:] for mode in CENSUS_MODES):
         raise Refusal(EXIT_NOT_MEASURED, 'Lisp census measurements of the same tree disagree')
-    gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs], previous.get('passing'))
+    gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs], previous.get('passing'),
+                                      previous.get('classes'))
     proof['unstable_gnu_passes'] = unstable
     for member, verdicts in unstable.items():
         action = 'retaining' if member in gnu['classes'] else 'excluding'
@@ -1506,7 +1550,8 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
             'commit': git(root, 'rev-parse', 'HEAD').strip(), 'tree': git(root, 'rev-parse', 'HEAD^{tree}').strip(),
             'gnu_ert_sha256': frozen_sha[gnu_ert], 'census_sha256': frozen_sha[census],
             'repeat_runs': args.repeat, 'unstable_gnu_passes': unstable, 'host': platform.node(),
-            'real_ert_runs': proof['real_ert_runs'], 'unstable_real_ert_passes': unstable_real,
+            'gnu_runs': proof['gnu_runs'], 'real_ert_runs': proof['real_ert_runs'],
+            'unstable_real_ert_passes': unstable_real,
             'loadavg_before': load_before, 'loadavg_after': loadavg(),
             'seconds_total': round(time.monotonic() - started, 1),
             'seconds_per_run': [{'gnu_suite': g['seconds'], 'census_warm': c['warm']['seconds'],
