@@ -19,6 +19,45 @@ use crate::table::{L1, RECORDS};
 /// Slots to a card.
 const CARD: usize = 64;
 
+impl crate::Vm {
+    /// SLOT's value cell: the stored value, no buffer-local, forwarding or
+    /// watcher (`Vm::variable_value` reads those on top of it). Every read of
+    /// a value cell enters here.
+    #[inline(always)]
+    pub(crate) fn var(&self, slot: usize) -> Value {
+        self.slots[slot].value
+    }
+    /// Store VALUE in SLOT's value cell, through the slot's write handout
+    /// (its card, its written bit, L1's image). Every write enters here.
+    #[inline(always)]
+    pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
+        self.slots[slot].value = value;
+    }
+    /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
+    #[inline(always)]
+    pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
+        std::mem::replace(&mut self.slots[slot].value, value)
+    }
+    /// The current buffer's cell: the buffer its slot holds, nil before the
+    /// first one (D5: the cell R3b makes per mutator).
+    #[inline(always)]
+    pub(crate) fn buffer_cell(&self) -> Value {
+        self.slots[self.buffer_slot].value
+    }
+    /// Make VALUE the current buffer's cell's value.
+    #[inline(always)]
+    pub(crate) fn set_buffer_cell(&mut self, value: Value) {
+        let slot = self.buffer_slot;
+        self.slots[slot].value = value;
+    }
+    /// As `set_buffer_cell`; the value it held.
+    #[inline(always)]
+    pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
+        let slot = self.buffer_slot;
+        std::mem::replace(&mut self.slots[slot].value, value)
+    }
+}
+
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
