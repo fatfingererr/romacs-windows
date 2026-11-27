@@ -449,7 +449,7 @@ impl Vm {
             CommandFault::Internal(s) => {
                 if s == "buffer mutation refused: read-only" {
                     let condition = self.intern("buffer-read-only");
-                    let data = self.list_value(&[self.slots[self.buffer_slot].value]);
+                    let data = self.list_value(&[self.buffer_cell()]);
                     *signal = Some((condition, data));
                 }
                 s

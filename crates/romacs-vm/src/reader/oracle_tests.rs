@@ -954,7 +954,7 @@ fn reader_table_fixture(literal: &str) {
     let literal = literal.trim();
     let input = vm.make_lisp_string(literal.as_bytes().to_vec(), false);
     let slot = vm.slot("reader-fixture");
-    vm.slots[slot].value = input;
+    vm.set_var(slot, input);
     let value=vm.eval_source_raw("(let ((print-circle t) (print-escape-nonascii t) (print-escape-multibyte t)) (prin1-to-string (read reader-fixture)))").unwrap();
     let actual = vm.str_view(value).unwrap().bytes();
     assert!(

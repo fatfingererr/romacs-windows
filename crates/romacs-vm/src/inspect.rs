@@ -202,7 +202,7 @@ impl Vm {
             shown += 1;
         }
         out.push_str(&format!(r#"],"depth":{total},"shown":{shown}"#));
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         if let Some(name) = self.buffer_state(buffer).ok().and_then(|state| state.name.as_deref()) {
             out.push_str(r#","buffer":"#);
             string(&mut out, name.as_bytes());
@@ -361,7 +361,7 @@ mod tests {
         vm.enter_busy();
         vm.eval_source("(progn (insert (make-string 8000 ?x)) (put-text-property 1 8000 'display \"d\")
           (let ((i 1)) (while (< i 8000) (put-text-property i (1+ i) 'face (if (= 0 (% i 2)) 'bold 'italic)) (setq i (1+ i)))))").unwrap();
-        let (display, buffer) = (vm.intern("display"), vm.slots[vm.buffer_slot].value);
+        let (display, buffer) = (vm.intern("display"), vm.buffer_cell());
         let start = Value::integer(1).unwrap();
         crate::host::inspect_request();
         assert!(vm.next_single_char_property_change_values(start, display, buffer, Value::NIL).is_ok());

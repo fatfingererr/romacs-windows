@@ -613,7 +613,7 @@ impl Vm {
         let cell = |name: &str| self.names.get(name).map(|&slot| self.slots[slot].function);
         let symbol = |name: &str| self.names.get(name).map(|&slot| Value::reference(slot + 1, 7));
         let marks = |variable: &str, mark: &str| {
-            self.names.get(variable).map(|&slot| self.slots[slot].value) == symbol(mark)
+            self.names.get(variable).map(|&slot| self.var(slot)) == symbol(mark)
         };
         let (Some(process), Some(native)) = (cell("backquote-process"), cell("romacs--backquote-process")) else { return false };
         let (Some(backquote), Some(property)) = (symbol("backquote"), symbol("romacs--standard-macro")) else { return false };

@@ -2522,7 +2522,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         if e.vm.variable_redirects.get(i.b) != Some(&Some(VariableRedirect::Plain)) {
             return cold(e, r, pc);
         }
-        let value = e.vm.slots[i.b].value;
+        let value = e.vm.var(i.b);
         if value == Value::UNBOUND {
             return cold(e, r, pc);
         }
@@ -5446,7 +5446,7 @@ unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
 /// `buffer_read_value' is, so the handler's dispatch stays a tail call.
 #[inline(never)]
 fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
-    let t = vm.slots[vm.buffer_slot].value;
+    let t = vm.buffer_cell();
     if s == Value::NIL || !s.tag_is(0) || t == Value::NIL || !t.tag_is(0) || s == t {
         return None;
     }
@@ -5558,7 +5558,7 @@ unsafe fn buffer_read(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Val
 /// cannot be a tail call, and every loop iteration keeps a native frame.
 #[inline(never)]
 fn buffer_read_value(vm: &mut Vm, target: Value, x: Value) -> Option<Value> {
-    let v = vm.slots[vm.buffer_slot].value;
+    let v = vm.buffer_cell();
     if v == Value::NIL || !v.tag_is(0) {
         return None;
     }
@@ -6234,7 +6234,7 @@ mod register_tests {
     fn entry_cache_accepts_optional_and_captured_functions_by_function_id() {
         let mut vm = Vm::new();
         vm.eval_source_raw("(defun mk (x) (lambda (a b c &optional d) (+ x a))) (defvar f (mk 7)) (funcall f 1 2 3)").unwrap();
-        let target = vm.slots[vm.names["f"]].value;
+        let target = vm.var(vm.names["f"]);
         let function = vm.closures[target.payload() as usize].function;
         assert!(
             vm.mutator_rest.execution

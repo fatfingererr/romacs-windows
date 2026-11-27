@@ -38,10 +38,10 @@ impl Leaf<'_> {
     }
     /// Run F with BUFFER current, restoring the current buffer after.
     fn in_buffer<T>(&mut self, buffer: Value, f: impl FnOnce(&mut Self) -> std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
-        let current = self.vm.slots[self.vm.buffer_slot].value;
-        self.vm.slots[self.vm.buffer_slot].value = buffer;
+        let current = self.vm.buffer_cell();
+        self.vm.set_buffer_cell(buffer);
         let result = f(self);
-        self.vm.slots[self.vm.buffer_slot].value = current;
+        self.vm.set_buffer_cell(current);
         result
     }
     /// modify_text_properties up to its hooks: plan EDIT; finish it here

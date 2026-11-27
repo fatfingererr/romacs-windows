@@ -36,7 +36,7 @@ impl Vm {
     }
     /// The active keymaps of BUFFER, which is current.
     fn active_maps(&mut self, olp: bool, buffer: Value, position: Value) -> Faulty<Value> {
-        let global = self.slots[self.names["#:vm2-global-keymap"]].value;
+        let global = self.var(self.names["#:vm2-global-keymap"]);
         let terminal = self.keymap_variable("overriding-terminal-local-map")?;
         if olp && terminal == Value::NIL {
             let overriding = self.keymap_variable("overriding-local-map")?;
@@ -70,16 +70,16 @@ impl Vm {
         let shown = shown.filter(|&buffer| matches!(self.object_if(buffer), Some(Object::Buffer(_) | Object::ByteBuffer(_))));
         if let Some(buffer) = shown { return Ok(buffer); }
         self.buffer_index().map_err(Fault::Error)?;
-        Ok(self.slots[self.buffer_slot].value)
+        Ok(self.buffer_cell())
     }
     /// READ's value with BUFFER current meanwhile, as GNU makes a clicked
     /// window's buffer current: every variable READ consults is that
     /// buffer's.  READ returns its errors as values, so the buffer that
     /// was current is current again on every path.
     fn in_buffer<T>(&mut self, buffer: Value, read: impl FnOnce(&mut Self) -> T) -> T {
-        let current = std::mem::replace(&mut self.slots[self.buffer_slot].value, buffer);
+        let current = self.replace_buffer_cell(buffer);
         let value = read(self);
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         value
     }
 

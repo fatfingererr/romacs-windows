@@ -601,7 +601,7 @@ impl crate::Vm {
                 self.conses.len(), self.conses.live(), self.objects.len(), self.objects.live(),
                 self.closures.len(), self.closures.live(), self.cells.len(), self.cells.live(), self.slots.len(),
                 gc.collections, gc.allocations, gc.reclaimed, gc.live_objects, gc.live_bytes,
-                self.slots[self.buffer_slot].value.0))
+                self.buffer_cell().0))
     }
 
     /// The fingerprint a flight step logs: an error's text in its place.

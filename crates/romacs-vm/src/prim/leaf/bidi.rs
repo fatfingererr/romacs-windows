@@ -14,10 +14,10 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("bufferp", buffer));
         }
         let slot = self.vm.buffer_slot;
-        let saved = self.vm.slots[slot].value;
-        self.vm.slots[slot].value = buffer;
+        let saved = self.vm.var(slot);
+        self.vm.set_var(slot, buffer);
         let answer = self.paragraph_direction_here(buffer);
-        self.vm.slots[slot].value = saved;
+        self.vm.set_var(slot, saved);
         answer
     }
 

@@ -162,13 +162,13 @@ impl Vm {
         self.reference_rust_roots(&mut values);
         // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
-            values.extend([old, self.slots[slot].value, buffer, Value::reference(slot + 1, 7)]);
+            values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
             if self.obarray_symbol_names.contains_key(&slot) { continue; }
-            values.extend([s.function, s.plist, s.value]);
+            values.extend([s.function, s.plist, s.raw_value()]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
@@ -242,7 +242,7 @@ impl Vm {
                 let slot = v.payload() as usize - 1;
                 if let Some(&name) = self.obarray_symbol_names.get(&slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([name, s.value, s.function, s.plist]);
+                    values.extend([name, s.raw_value(), s.function, s.plist]);
                     if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
                         for &(key, value) in &entry.properties { values.extend([key, value]); }
                     }

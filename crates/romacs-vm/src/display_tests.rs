@@ -78,7 +78,7 @@ fn a_band_shows_control_characters_as_gnu_display_does() {
 /// The value of `romacs-mode-line-format`.
 fn segment(vm: &mut Vm) -> Value {
     let slot = vm.slot("romacs-mode-line-format");
-    vm.slots[slot].value
+    vm.var(slot)
 }
 
 /// The form's propertized string for `romacs-mode-line-format` as it is

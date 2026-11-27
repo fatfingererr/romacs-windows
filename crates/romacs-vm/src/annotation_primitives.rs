@@ -256,7 +256,7 @@ impl Vm {
     }
     fn current_annotation_buffer(&mut self) -> Result<Value> {
         self.buffer_index()?;
-        let v = self.slots[self.buffer_slot].value;
+        let v = self.buffer_cell();
         self.mirror_shown(v)?;
         self.annotated(v)?;
         Ok(v)
@@ -264,7 +264,7 @@ impl Vm {
     /// The current buffer, where a marker given no buffer goes.
     fn current_marker_buffer(&mut self) -> Result<Value> {
         self.buffer_index()?;
-        Ok(self.slots[self.buffer_slot].value)
+        Ok(self.buffer_cell())
     }
     /// MARKER's insertion type: Right advances it on insertion at its position.
     pub(super) fn set_marker_bias(&mut self, x: Value, b: Bias) -> Result<()> {
@@ -619,7 +619,7 @@ impl Vm {
         let (object, window) = match self.object_if(object) {
             _ if object == Value::NIL => {
                 self.buffer_index()?;
-                (self.slots[self.buffer_slot].value, None)
+                (self.buffer_cell(), None)
             }
             Some(Object::Window(w)) => (w.buffer, Some(object)),
             _ => (object, None),
@@ -1399,10 +1399,10 @@ impl Vm {
             return self.property_single_change(position, property, object, limit, true);
         }
         self.require_live_buffer(object).map_err(Fault::Error)?;
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = object;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(object);
         let result = self.property_single_change(position, property, object, limit, false);
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result
     }
 
@@ -1432,17 +1432,17 @@ impl Vm {
             return Err(Fault::Wrong("bufferp", object));
         }
         self.require_live_buffer(object).map_err(Fault::Error)?;
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = object;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(object);
         let result = self.previous_single_char_property_change_here(position, property, limit);
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result
     }
 
     fn previous_single_char_property_change_here(&mut self, position: Value, property: Value, limit: Value) -> crate::prim::Out {
         use crate::prim::Fault;
         let integer = |n: i64| Value::integer(n).map_err(Fault::Error);
-        let object = self.slots[self.buffer_slot].value;
+        let object = self.buffer_cell();
         let position = self.text_property_position(position)?;
         let begv = self.property_text_start(object)?.1;
         let limit = if limit == Value::NIL { begv } else { self.text_property_position(limit)? };
@@ -1507,7 +1507,7 @@ impl Vm {
     /// overlays and text properties, args-out-of-range outside BEGV..ZV.
     pub(crate) fn char_property_accessible(&mut self, position: i64, property: Value) -> crate::prim::Out {
         use crate::prim::Fault;
-        let object = self.slots[self.buffer_slot].value;
+        let object = self.buffer_cell();
         let at = Value::integer(position).map_err(Fault::Error)?;
         match self.object(object).map_err(Fault::Error)? {
             // Bounded in bytes, so neither edge of the restriction is converted.
@@ -1730,7 +1730,7 @@ impl Vm {
             return Ok(object);
         }
         self.buffer_index().map_err(crate::prim::Fault::Error)?;
-        Ok(self.slots[self.buffer_slot].value)
+        Ok(self.buffer_cell())
     }
 
     fn property_query_cursor(

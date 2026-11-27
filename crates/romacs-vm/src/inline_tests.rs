@@ -205,7 +205,7 @@ fn inline_survives_forced_moving_collection() {
     }
     let old = vm.list_value(&[Value::integer(42).unwrap()]);
     let slot = vm.slot("in-root");
-    vm.slots[slot].value = old;
+    vm.set_var(slot, old);
     let before = vm.heap_stats().collections;
     assert_eq!(
         text(
@@ -221,7 +221,7 @@ fn inline_survives_forced_moving_collection() {
         vm.heap_stats().collections > before,
         "collector did not run"
     );
-    assert_ne!(vm.slots[slot].value, old, "live argument did not move");
+    assert_ne!(vm.var(slot), old, "live argument did not move");
     assert!(
         vm.inline_hits > 10000,
         "inlining was not active across collection"

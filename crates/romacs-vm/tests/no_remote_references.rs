@@ -215,6 +215,11 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
     // A secret's wipe (`clear-string`), which L1 must not copy.
     ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
+    // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
+    // collector's reads and rewrites, the code image's export and restore.
+    ("raw_value", |file| collector(file) || ["slots.rs", "code_image.rs"].contains(&file)),
+    ("raw_value_mut", |file| collector(file) || file == "slots.rs"),
+    ("image_slot", |file| ["slots.rs", "code_image.rs"].contains(&file)),
 ];
 
 /// Whether a file under `src` may call a method.
@@ -267,6 +272,7 @@ fn a_name_past_the_barrier_is_refused() {
         file("gcov.rs", "fn f(vm: &mut Vm) { vm.cells.collector_entries_mut(); }"),
         file("prim/leaf/casetab.rs", "fn f(t: &mut CharTable) { t.collector_visit_values(&mut seen, &mut |v| *v = NIL); char_table::collector_visit_node(t.root(), &mut seen, &mut |_| {}); }"),
         file("map_keymap.rs", "fn f(n: &CharTableNodeHandle) { collector_visit_node(n, &mut seen, &mut |_| {}); }"),
+        file("display.rs", "fn f(slot: &Slot) { slot.raw_value(); let rewrite = Slot::raw_value_mut; through!(Slot, image_slot); }"),
     ];
     assert_eq!(names_past_the_barrier(&sources), [
         "window.rs: collector_compact", "window.rs: hash_mut",
@@ -275,6 +281,7 @@ fn a_name_past_the_barrier_is_refused() {
         "frame.rs: hash_mut",
         "gcov.rs: collector_entries_mut",
         "prim/leaf/casetab.rs: collector_visit_node", "prim/leaf/casetab.rs: collector_visit_values",
+        "display.rs: raw_value", "display.rs: raw_value_mut", "display.rs: image_slot",
     ]);
 }
 

@@ -103,7 +103,7 @@ impl Vm {
         // The current buffer resolved as everywhere else: nil makes
         // `*scratch*` current, so no index is taken from nil.
         let ia = self.buffer_index().map_err(Fault::Error)?;
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if !matches!(self.object_if(other), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             return Err(Fault::Wrong("bufferp", other));
         }
