@@ -514,7 +514,7 @@ fn key_hint_cards() {
         let host = |vm: &mut Vm, codes: &[i64]| {
             vm.set_host_input(Some(Box::new(HostKeys(codes.iter().map(|&c| CommandEvent::Character(c)).collect()))));
             paint(vm, &engine);
-            command::run(vm).unwrap();
+            vm.host_command().unwrap();
             paint(vm, &engine);
         };
         vm.eval_source("(progn (defvar card-help-keys nil) (defvar card-took nil) (which-key-mode -1)
@@ -535,7 +535,7 @@ fn key_hint_cards() {
         let named = |vm: &mut Vm, events: Vec<CommandEvent>| {
             vm.set_host_input(Some(Box::new(HostKeys(events.into()))));
             paint(vm, &engine);
-            command::run(vm).unwrap();
+            vm.host_command().unwrap();
             paint(vm, &engine);
         };
         vm.eval_source("(progn (setq card-took nil card-help-keys nil)
@@ -546,7 +546,7 @@ fn key_hint_cards() {
         vm.eval_source("(progn (define-key key-translation-map [8 ?x] [?h]) (erase-buffer))").unwrap();
         // Two commands from one keyboard: C-x C-h, then the x it left unread.
         vm.set_host_input(Some(Box::new(HostKeys(vec![CommandEvent::Character(24), CommandEvent::Character(8), CommandEvent::Character('x' as i64)].into()))));
-        for _ in 0..2 { paint(&mut vm, &engine); command::run(&mut vm).unwrap(); }
+        for _ in 0..2 { paint(&mut vm, &engine); vm.host_command().unwrap(); }
         report.push(printed(&mut vm, "(prog1 (list card-help-keys card-took (buffer-string)) (define-key key-translation-map [8 ?x] nil) (setq card-took nil card-help-keys nil))"));
         // No card fits: the help key is not taken, GNU's fallback runs.
         vm.eval_source("(progn (advice-add 'romacs-popup--card-layout :override #'ignore '((name . card-no-fit)))

@@ -85,9 +85,13 @@ fn owned_events_keymaps_unbound_signal_and_recovery() {
     let out = vm
         .command_event(CommandEvent::Named("unbound-test".into()))
         .unwrap();
+    // `undefined` runs for it, as in pinned GNU: no signal, its echo
+    // `<unbound-test> is undefined`.
+    assert_eq!(out.command, None);
     assert!(out.signal.is_none());
-    assert!(out.bell);
-    assert!(out.message.unwrap().contains("undefined"));
+    assert!(!out.bell);
+    assert_eq!(out.message, None);
+    assert_eq!(text(&mut vm, "(current-message)"), "\"<unbound-test> is undefined\"");
     assert!(out.redisplay);
     vm.eval_source("(global-set-key [left] 'beginning-of-line)")
         .unwrap();
@@ -96,12 +100,14 @@ fn owned_events_keymaps_unbound_signal_and_recovery() {
     vm.command_event(CommandEvent::Character('Ω' as i64))
         .unwrap();
     assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "Ωλ");
+    // Between commands, at the loop's top: no command running and no keys,
+    // as pinned GNU's `(this-command-keys)` reads "" there.
     assert_eq!(
         text(
             &mut vm,
             "(list last-command-event this-command last-command (this-command-keys))"
         ),
-        "(937 self-insert-command self-insert-command [937])"
+        "(937 nil self-insert-command \"\")"
     );
 }
 #[test]
@@ -113,7 +119,9 @@ fn explicit_nil_unbinds_default_character_range() {
         out.command.is_none(),
         "explicit nil must beat default range"
     );
-    assert!(out.bell);
+    // `undefined` runs, as in pinned GNU: its echo `λ is undefined`.
+    assert!(!out.bell);
+    assert_eq!(text(&mut vm, "(current-message)"), "\"λ is undefined\"");
     assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "");
 }
 #[test]
@@ -209,13 +217,6 @@ fn recent_keys_record_events_and_their_commands() {
         vm.command_event(CommandEvent::Character('b' as i64)).unwrap();
     }
     assert_eq!(text(&mut vm, "(list (length (recent-keys)) (length (recent-keys t)) (aref (recent-keys t) 0))"), "(150 300 98)");
-    // A host that resolves a prefix sequence records its keys; the transport
-    // event that runs the sequence's command is not an input key.
-    vm.record_recent_event(&CommandEvent::Character(24));
-    vm.record_recent_event(&CommandEvent::Character(6));
-    vm.eval_source("(define-key (current-global-map) [romacs-gui-sequence] 'ignore)").unwrap();
-    vm.command_event(CommandEvent::Named("romacs-gui-sequence".into())).unwrap();
-    assert_eq!(text(&mut vm, "(let ((k (recent-keys t))) (list (aref k (- (length k) 3)) (aref k (- (length k) 2)) (aref k (- (length k) 1))))"), "(24 6 (nil . ignore))");
 }
 
 /// keyboard.c Flossage_size against pinned GNU (`emacs -Q --batch`): the
@@ -264,7 +265,7 @@ fn a_command_event_is_its_own_key() {
     assert_eq!(text(&mut vm, "probe"), "[f7]");
 }
 
-/// keyboard.c command_loop_1 runs `pre-command-hook` before each command
+/// keyboard.c `command_loop_1` runs `pre-command-hook` before each command
 /// and `post-command-hook` after it, an undefined key's too. Pinned GNU,
 /// the same events unread as (t . E) into `recursive-edit`:
 /// `(pre self-insert-command) (post self-insert-command nil [97]) (pre nil)
@@ -282,7 +283,7 @@ fn a_command_event_runs_the_command_hooks() {
         "((pre self-insert-command) (post self-insert-command nil [97]) (pre nil) (post nil self-insert-command [unbound-test]))");
 }
 
-/// keyboard.c command_loop_1 calls `undefined` for a key bound to nothing,
+/// keyboard.c `command_loop_1` calls `undefined` for a key bound to nothing,
 /// an explicit nil included. Pinned GNU: `([955] [unbound-test])`.
 #[test]
 fn an_unbound_command_event_runs_undefined() {

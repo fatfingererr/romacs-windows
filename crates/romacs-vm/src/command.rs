@@ -1,6 +1,7 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
 use super::*;
 use crate::brand::{Gc, Mx};
+use crate::gc::RootFrame;
 use data::Object;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandEvent {
@@ -36,134 +37,33 @@ fn quote(f: Form) -> Form {
 }
 /// A signal as text: its condition and its data.
 type SignalText = (String, String);
-/// The command the event's binding names and a signal it ended in, or None for
-/// an undefined key. It holds the permission and no Value (`crate::brand`): each
-/// request's value goes straight to a leaf.
-fn run_command_event<'b>(mut m: Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, event: Form) -> Result<Option<(String, Option<SignalText>)>> {
-    let m = &mut m;
-    // The event, which `setq` returns, is also this command's keys.
-    let set_event = call("setq", vec![sym("last-command-event"), quote(event.clone())]);
-    threaded::eval_form(m, gc.by_ref(), &set_event, (), |vm, (), event| -> Result<()> {
-        let event = event?;
-        vm.store_stream(crate::command_loop::Store::Keys(&[event], 0));
-        Ok(())
-    })?;
-    // The GUI records the keys of a sequence it resolved itself.
-    m.leaf(&event, |vm, event| {
-        if !matches!(event, Form::Sym(name) if name == "romacs-gui-sequence") {
-            vm.record_recent_key(match event { Form::Int(c) => RecentKey::Char(*c), Form::Sym(name) => RecentKey::Event(name.clone()), _ => unreachable!("an event's form") });
-        }
-    });
-    let binding = call("key-binding", vec![Form::Vector(vec![event])]);
-    let Some(command) = threaded::eval_form(m, gc.by_ref(), &binding, (), bound_command)? else {
-        threaded::eval_form(m, gc.by_ref(), &call("setq", vec![sym("prefix-arg"), sym("nil")]), (), ignored)?;
-        return Ok(None);
-    };
-    // command_loop_1: the previous command's undo boundaries, then the
-    // point record_point compares against.
-    let boundary = call("if", vec![
-        call("fboundp", vec![quote(sym("undo-auto--add-boundary"))]),
-        call("undo-auto--add-boundary", vec![]),
-    ]);
-    threaded::eval_form(m, gc.by_ref(), &boundary, (), ignored)?;
-    m.leaf((), |vm, ()| vm.note_command_point())?;
-    let signal = threaded::eval_form(m, gc.by_ref(), &command_form(), (), command_signal)?;
-    let finished = call("setq", vec![
-        sym("last-command"), sym("this-command"),
-        sym("real-last-command"), sym("real-this-command"),
-    ]);
-    threaded::eval_form(m, gc.by_ref(), &finished, (), ignored)?;
-    Ok(Some((command, signal)))
-}
-fn ignored(_: &mut Vm, (): (), value: Result<Value>) -> Result<()> {
-    value.map(|_| ())
-}
-/// The key's binding, installed as the command to run and named; None when it
-/// runs no command, which GNU records as the pseudo-event (nil . nil).
-fn bound_command(vm: &mut Vm, (): (), binding: Result<Value>) -> Result<Option<String>> {
-    let binding = binding?;
-    if binding == Value::NIL || vm.resolve_keymap(binding).is_some() {
-        if binding == Value::NIL { vm.record_recent_key(RecentKey::Command("nil".into())); }
-        return Ok(None);
+/// keyboard.c `command_loop_2` for one command (`romacs--run-host-command`),
+/// QUEUED first when given: a `set` of `unread-command-events` rooted as a
+/// call, so a watcher sees the queue change as Lisp's would. The command it
+/// ran and the signal it ended in. It holds the permission and no Value
+/// (`crate::brand`): the value goes straight to a leaf.
+fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, queued: Option<&RootFrame>) -> Result<(Option<String>, Option<SignalText>)> {
+    if let Some(set) = queued {
+        threaded::call_frame(&mut m, gc.by_ref(), set, (), |_, (), value| value.map(|_| ()))?;
     }
-    // GNU's Vthis_command is the binding itself: a symbol, or a closure such
-    // as a keymap's lambda (keyboard.c command_loop_1).  The variable roots it.
-    let symbol = binding.index(7).ok().and_then(|i| vm.symbol_names.get(i.saturating_sub(1)).cloned());
-    let this_command = vm.slot("this-command");
-    vm.assign_variable(this_command, binding)?;
-    let command = match &symbol {
-        Some(name) => name.clone(),
-        None => vm.display(binding)?,
+    let frame = m.leaf((), |vm, ()| {
+        let f = vm.intern("romacs--run-host-command");
+        vm.root_frame(&[f])
+    });
+    let ran = threaded::call_frame(&mut m, gc, &frame, (), host_outcome);
+    m.leaf(frame, Vm::drop_frame);
+    ran
+}
+/// `romacs--host-command`'s (COMMAND . ERROR) as text: COMMAND nil for a
+/// key that ran no command, ERROR nil or (CONDITION . DATA).
+fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<(Option<String>, Option<SignalText>)> {
+    let (command, error) = vm.cons_pair(ran?)?;
+    let command = if command == Value::NIL { None } else { Some(vm.display(command)?) };
+    let signal = if error == Value::NIL { None } else {
+        let (condition, data) = vm.cons_pair(error)?;
+        Some((vm.display(condition)?, vm.display(data)?))
     };
-    if let Some(name) = symbol { vm.record_recent_key(RecentKey::Command(name)); }
-    Ok(Some(command))
-}
-/// The signal the command form's value reports, as text.
-fn command_signal(vm: &mut Vm, (): (), outcome: Result<Value>) -> Result<Option<SignalText>> {
-    let outcome = outcome?;
-    if outcome == Value::NIL { return Ok(None); }
-    let (condition, data) = vm.cons_pair(outcome)?;
-    Ok(Some((vm.display(condition)?, vm.display(data)?)))
-}
-/// Run `this-command' as GNU's command loop does: the value is nil, or the
-/// signal `condition-case' caught.
-fn command_form() -> Form {
-    let form = call(
-        "progn",
-        vec![
-            call("setq", vec![
-                sym("real-this-command"), sym("this-command"),
-                sym("current-prefix-arg"), sym("prefix-arg"),
-                sym("prefix-arg"), sym("nil"),
-            ]),
-            call(
-                "condition-case",
-                vec![
-                    sym("#:command-error"),
-                    call(
-                        "progn",
-                        vec![
-                            call(
-                                "unless",
-                                vec![
-                                    call(
-                                        "and",
-                                        vec![
-                                            call("fboundp", vec![quote(sym("romacs-delete-selection-before-command"))]),
-                                            call("romacs-delete-selection-before-command", vec![sym("this-command")]),
-                                        ],
-                                    ),
-                                    call("call-interactively", vec![sym("real-this-command")]),
-                                ],
-                            ),
-                            sym("nil"),
-                        ],
-                    ),
-                    Form::List(vec![
-                        Form::List(vec![sym("error"), sym("quit")]),
-                        call("setq", vec![sym("prefix-arg"), sym("nil")]),
-                        sym("#:command-error"),
-                    ]),
-                ],
-            ),
-        ],
-    );
-    call("let", vec![
-        Form::List(vec![
-            Form::List(vec![sym("#:command-buffer"), call("current-buffer", vec![])]),
-            Form::List(vec![sym("#:command-tick"), call("buffer-chars-modified-tick", vec![])]),
-        ]),
-        call("prog1", vec![form,
-            call("when", vec![
-                call("and", vec![
-                    call("eq", vec![sym("#:command-buffer"), call("current-buffer", vec![])]),
-                    call("/=", vec![sym("#:command-tick"), call("buffer-chars-modified-tick", vec![])]),
-                    call("fboundp", vec![quote(sym("deactivate-mark"))]),
-                ]),
-                call("deactivate-mark", vec![sym("t")]),
-            ]),
-        ]),
-    ])
+    Ok((command, signal))
 }
 enum CommandFault {
     Internal(String),
@@ -373,47 +273,62 @@ impl Vm {
             self.keymap_store(global, event, command, false).unwrap();
         }
     }
-    /// Execute one complete, owned event. Recoverable Lisp signals are returned
-    /// structurally, not inferred from error text; every outcome requests redraw.
-    pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
-        self.ensure_keymaps();
-        let event_form = match event {
-            CommandEvent::Character(c) => {
-                if c < 0 {
-                    return Err("invalid event".into());
-                }
-                Value::integer(c)?;
-                Form::Int(c)
-            }
-            CommandEvent::Named(name) => {
-                if name.is_empty() {
-                    return Err("empty event symbol".into());
-                }
-                sym(&name)
-            }
-        };
-        let ran = threaded::toplevel(self, event_form, run_command_event)?;
-        let Some((command, signal)) = ran else {
-            return Ok(CommandOutcome {
-                command: None,
-                signal: None,
-                bell: true,
-                message: Some("Key is undefined".to_owned()),
-                redisplay: true,
-            });
-        };
+    /// One command whose keys the command loop reads
+    /// (`romacs--run-host-command`): from the unread queues, a keyboard
+    /// macro, then the host keyboard. What ran, and the signal it ended in,
+    /// reported by the loop's error report as any command's; every outcome
+    /// requests redraw. The host GUI calls it whenever input waits.
+    ///
+    /// # Errors
+    /// When the command loop cannot run, or reports in a shape it never gives.
+    pub fn host_command(&mut self) -> Result<CommandOutcome> {
+        self.run_command(None)
+    }
+    fn run_command(&mut self, queued: Option<&RootFrame>) -> Result<CommandOutcome> {
+        let (command, signal) = threaded::toplevel(self, queued, run_host_command)?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
-        let message = signal
-            .as_ref()
-            .map(|s| format!("{}: {}", s.condition, s.data));
-
-        Ok(CommandOutcome {
-            command: Some(command),
-            bell: signal.is_some(),
-            signal,
-            message,
-            redisplay: true,
-        })
+        let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
+        Ok(CommandOutcome { command, bell: signal.is_some(), signal, message, redisplay: true })
+    }
+    /// One complete key sequence, EVENTS, run as a command (`host_command`):
+    /// queued as host keys, (t . EVENT), ahead of `unread-command-events`.
+    /// The loop reads one sequence: a lone prefix reads on past them, and
+    /// with no host keyboard ends at the end of input, as a batch read does.
+    ///
+    /// # Errors
+    /// For an event no key can be (a negative character, an empty name), and
+    /// as `host_command`.
+    pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
+        let set = self.intern("set");
+        let unread = self.slot("unread-command-events");
+        let mut queue = match self.variable_value(unread) {
+            Ok(value) if value != Value::UNBOUND => value,
+            _ => Value::NIL,
+        };
+        // Nothing is queued until the `set` below, so a bad event leaves no trace.
+        for event in events.iter().rev() {
+            let event = match event {
+                CommandEvent::Character(c) if *c < 0 => return Err("invalid event".into()),
+                CommandEvent::Character(c) => Value::integer(*c)?,
+                CommandEvent::Named(name) if name.is_empty() => return Err("empty event symbol".into()),
+                CommandEvent::Named(name) => self.intern(name),
+            };
+            let key = self.alloc_cons(Value::TRUE, event);
+            queue = self.alloc_cons(key, queue);
+        }
+        let name = self.intern("unread-command-events");
+        let set = self.root_frame(&[set, name, queue]);
+        let outcome = self.run_command(Some(&set));
+        self.drop_frame(set);
+        outcome
+    }
+    /// EVENT as one complete key sequence (`command_keys`): a prefix key
+    /// alone is not one.
+    ///
+    /// # Errors
+    /// As `command_keys`.
+    pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
+        self.command_keys(std::slice::from_ref(&event))
     }
     pub(super) fn command_primitive(
         &mut self,
@@ -524,13 +439,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// record_char for a host that reads a key sequence's prefix keys itself.
-    pub fn record_recent_event(&mut self, event: &CommandEvent) {
-        self.record_recent_key(match event {
-            CommandEvent::Character(c) => RecentKey::Char(*c),
-            CommandEvent::Named(name) => RecentKey::Event(name.clone()),
-        });
-    }
     /// record_char for an event, or with COMMAND the command loop's
     /// (nil . COMMAND), as the Lisp half reads them. Only the shapes
     /// `RecentKey' holds are recorded: characters, symbol events and symbol

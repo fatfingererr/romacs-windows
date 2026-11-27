@@ -2,7 +2,7 @@
 //! (lisp/vm/keyboard.el `romacs--host-command'): its reader takes the
 //! unread queues, a keyboard macro, then the host keyboard, and applies
 //! the translation maps, as GNU's read_key_sequence does.
-use romacs_vm::{CommandEvent, CommandOutcome, CommandSignal, Vm};
+use romacs_vm::{CommandEvent, CommandOutcome, Vm};
 #[cfg(test)]
 use romacs_vm::Fixed;
 use romacs_display_runtime::thread_comm::InputEvent;
@@ -21,42 +21,26 @@ pub fn unread_pending(vm: &mut Vm) -> Result<bool, String> {
     Ok(!vm.eval_source("(or unread-post-input-method-events unread-command-events unread-input-method-events)")?.is_nil())
 }
 
-/// Run one command through the Lisp command loop, which reads its whole
-/// key sequence: what ran and what it signalled.
-pub fn run(vm: &mut Vm) -> Result<CommandOutcome, String> {
-    let (command, error) = vm.eval_source("(romacs--run-host-command)")?.cons_pair()?;
-    let command = if command.is_nil() { None } else { Some(command.display()?) };
-    let signal = if error.is_nil() { None } else {
-        let (condition, data) = error.cons_pair()?;
-        Some(CommandSignal { condition: condition.display()?, data: data.display()? })
-    };
-    let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
-    Ok(CommandOutcome { command, bell: signal.is_some(), signal, message, redisplay: true })
-}
-
-/// Keys one at a time, for tests without a host keyboard: a prefix waits
-/// for the rest of its sequence, which then reaches `run' as the unread
-/// events (t . EVENT) that host keys would be.
+/// Keys one at a time, for tests and the GUI's non-live loop, which have no
+/// host keyboard: a prefix waits for the rest of its sequence, which then
+/// runs as one command (`Vm::command_keys`).
 #[derive(Default)]
-pub struct Commands { pending: Vec<String> }
+pub struct Commands { pending: Vec<CommandEvent> }
 impl Commands {
     /// True between the keys of a prefix sequence such as C-x.
     pub fn in_prefix(&self) -> bool { !self.pending.is_empty() }
     pub fn dispatch(&mut self, vm: &mut Vm, event: CommandEvent) -> Result<Option<CommandOutcome>, String> {
         if event == CommandEvent::Character(7) { self.pending.clear(); }
-        let form = match &event {
+        if let CommandEvent::Named(name) = &event
+            && !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) { return Err("invalid native event name".into()); }
+        self.pending.push(event);
+        let sequence: Vec<String> = self.pending.iter().map(|event| match event {
             CommandEvent::Character(code) => code.to_string(),
-            CommandEvent::Named(name) => {
-                if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) { return Err("invalid native event name".into()); }
-                name.clone()
-            }
-        };
-        self.pending.push(form);
-        let sequence = format!("[{}]", self.pending.join(" "));
-        if !vm.eval_source(&format!("(keymapp (key-binding {sequence}))"))?.is_nil() { return Ok(None); }
-        let events: String = std::mem::take(&mut self.pending).iter().map(|e| format!(" (t . {e})")).collect();
-        vm.eval_source(&format!("(setq unread-command-events (append '({events}) unread-command-events))"))?;
-        run(vm).map(Some)
+            CommandEvent::Named(name) => name.clone(),
+        }).collect();
+        if !vm.eval_source(&format!("(keymapp (key-binding [{}]))", sequence.join(" ")))?.is_nil() { return Ok(None); }
+        let events = std::mem::take(&mut self.pending);
+        vm.command_keys(&events).map(Some)
     }
 }
 
@@ -113,7 +97,7 @@ mod tests {
         let mut vm = logged();
         vm.eval_source("(define-key key-translation-map [13] [10]) (define-key key-translation-map [f9 97] [98])").unwrap();
         vm.set_host_input(Some(Box::new(Keys([CommandEvent::Named("return".into()), CommandEvent::Named("f9".into()), CommandEvent::Character(97)].into()))));
-        for _ in 0..2 { assert!(run(&mut vm).unwrap().signal.is_none()); }
+        for _ in 0..2 { assert!(vm.host_command().unwrap().signal.is_none()); }
         assert_eq!(printed(&mut vm, "(list (delq nil (mapcar (lambda (e) (and (eq (car e) 'post) (nthcdr 2 e))) (reverse log))) (buffer-string))"),
                    "(((10 [10]) (98 [98])) \"\\nb\")");
         // The adapter feeds the same reader: physical Return reads as C-j.
@@ -130,7 +114,7 @@ mod tests {
         let mut vm = logged();
         vm.eval_source("(setq transient-mark-mode t delete-selection-mode t) (insert \"hello\") (set-mark 2) (goto-char 4)").unwrap();
         vm.set_host_input(Some(Box::new(Keys([CommandEvent::Character(21), CommandEvent::Character(4), CommandEvent::Character(97)].into()))));
-        for _ in 0..3 { assert!(run(&mut vm).unwrap().signal.is_none()); }
+        for _ in 0..3 { assert!(vm.host_command().unwrap().signal.is_none()); }
         assert_eq!(printed(&mut vm, "(list (buffer-string) prefix-arg mark-active)"), "(\"halo\" nil nil)");
     }
 
@@ -143,7 +127,7 @@ mod tests {
         vm.eval_source("(buffer-enable-undo) (insert \"abcdefgh\") (undo-boundary) (goto-char 5)
             (global-set-key [f9] (lambda () (interactive) (save-excursion (goto-char 1) (insert \"X\"))))").unwrap();
         vm.set_host_input(Some(Box::new(Keys([CommandEvent::Named("f9".into())].into()))));
-        assert!(run(&mut vm).unwrap().signal.is_none());
+        assert!(vm.host_command().unwrap().signal.is_none());
         assert_eq!(printed(&mut vm, "(let ((l (delq nil (copy-sequence buffer-undo-list)))) (list (point) (car l) (car (cdr l))))"), "(6 (1 . 2) 5)");
     }
 
@@ -157,13 +141,13 @@ mod tests {
             (lambda (result) (setq log (cons (list 'callback (car result)) log)) nil))";
         vm.eval_source(start).unwrap();
         vm.set_host_input(Some(Box::new(Scripted([Some(CommandEvent::Character(24)), None, Some(CommandEvent::Character(104))].into()))));
-        let out = run(&mut vm).unwrap();
+        let out = vm.host_command().unwrap();
         assert_eq!(out.command.as_deref(), Some("mark-whole-buffer"), "{out:?}");
         assert_eq!(printed(&mut vm, "(mapcar #'car (reverse log))"), "(callback pre post)");
         // Started by the command, the job can finish only during its read.
         vm.eval_source(&format!("(setq log nil) (global-set-key [f9] (lambda () (interactive) {start} (setq got (read-string \"x: \"))))")).unwrap();
         vm.set_host_input(Some(Box::new(Scripted([Some(CommandEvent::Named("f9".into())), None, Some(CommandEvent::Character(97)), Some(CommandEvent::Character(13))].into()))));
-        assert!(run(&mut vm).unwrap().signal.is_none());
+        assert!(vm.host_command().unwrap().signal.is_none());
         assert_eq!(printed(&mut vm, "(list got (mapcar #'car (reverse log)) (romacs--process-pending-p))"), "(\"a\" (pre post pre post pre post) t)", "the minibuffer's own commands run too, no callback");
     }
 
@@ -180,10 +164,10 @@ mod tests {
             (setq got (read-string \"x: \"))))").unwrap();
         vm.set_host_input(Some(Box::new(Scripted([Some(CommandEvent::Named("f9".into())), None, Some(CommandEvent::Character(97)),
             Some(CommandEvent::Character(13)), Some(CommandEvent::Character(24)), Some(CommandEvent::Character(104))].into()))));
-        assert!(run(&mut vm).unwrap().signal.is_none());
+        assert!(vm.host_command().unwrap().signal.is_none());
         assert_eq!(printed(&mut vm, "(list got (assq 'callback log))"), "(\"a\" nil)", "held during the read");
         vm.eval_source("(setq log nil)").unwrap();
-        assert_eq!(run(&mut vm).unwrap().command.as_deref(), Some("mark-whole-buffer"));
+        assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("mark-whole-buffer"));
         assert_eq!(printed(&mut vm, "(list (mapcar #'car (reverse log)) (romacs--process-pending-p))"), "((callback pre post) nil)");
     }
 
@@ -214,13 +198,13 @@ mod tests {
         let before = recent(&mut vm);
         vm.eval_source("(setq unread-command-events (list '(no-record . 120)))").unwrap();
         assert!(unread_pending(&mut vm).unwrap());
-        assert_eq!(run(&mut vm).unwrap().command.as_deref(), Some("self-insert-command"));
+        assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("self-insert-command"));
         assert_eq!((printed(&mut vm, "(nthcdr 2 (car log))"), recent(&mut vm)), ("(120 [120])".into(), before.clone()));
         vm.eval_source("(setq unread-command-events (list '(t . 120)))").unwrap();
-        run(&mut vm).unwrap();
+        vm.host_command().unwrap();
         assert_ne!(recent(&mut vm), before, "(t . EVENT) is recorded");
         vm.eval_source("(erase-buffer) (setq unread-input-method-events (list ?c) unread-command-events (list ?b) unread-post-input-method-events (list ?a))").unwrap();
-        while unread_pending(&mut vm).unwrap() { run(&mut vm).unwrap(); }
+        while unread_pending(&mut vm).unwrap() { vm.host_command().unwrap(); }
         assert_eq!(printed(&mut vm, "(buffer-string)"), "\"abc\"");
     }
     /// The host's `return' is RET through `local-function-key-map' unless
