@@ -608,7 +608,7 @@ impl Vm {
         self.mutator_rest.site_leaf = (0, 0);
         // A panic in a host wait drops its host, as it did when the wait
         // kept it on the native stack.
-        self.host_wait = None;
+        self.ui_set(None, |ui| &mut ui.host_wait);
         // So does a panic inside a key read its activations (command_loop).
         self.reads = crate::command_loop::Reads::default();
         // A collection the panic stopped may have left the generations
@@ -1270,7 +1270,7 @@ impl Vm {
             return;
         }
         let command = if self.idle_since.is_none() && !idle { self.command_name() } else { None };
-        let redisplay = command.is_none() && self.idle_since.is_some() && self.host_input.is_none();
+        let redisplay = command.is_none() && self.idle_since.is_some() && !self.has_host_input();
         let key = command.is_none() && self.host_key_pending();
         let us = (elapsed_ns.unwrap_or(0) / 1_000).min(u32::MAX as u64) as u32;
         let at = elapsed_ns
@@ -1342,7 +1342,7 @@ impl Vm {
     }
     /// Whether the host has a key press queued (`HostInput::key_pending').
     fn host_key_pending(&mut self) -> bool {
-        self.host_input.as_mut().is_some_and(|host| host.key_pending())
+        self.with_host_input(|host| host.key_pending()).unwrap_or(false)
     }
     /// Forward the caller's roots and the evaluator and buffer roots at
     /// the collection boundary. A terminal binding retains its saved maps.
@@ -2035,7 +2035,7 @@ impl Vm {
         let marking = unsafe { gc_mark::Marking::new(self, n, minor_changed.is_some()) };
         let mut own = gc_mark::Worker::default();
         // All a mark wants of the VM but to read it, while nothing else asks.
-        let mut host = if until_key { self.host_input.take() } else { None };
+        let mut host = if until_key { self.ui(|ui| ui.host_input.take()).flatten() } else { None };
         // Lent to the mark, which visits an entry through `&mut`, and back
         // however it ends.
         let mut lists = std::mem::take(&mut self.lambda_lists);
@@ -2075,7 +2075,7 @@ impl Vm {
         })));
         // The host goes back however the mark ended: a session that lost it
         // would see no key at any later idle collection.
-        if until_key { self.host_input = host; }
+        if until_key { self.ui(|ui| ui.host_input = host); }
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if !finished { return None; }

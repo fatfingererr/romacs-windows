@@ -6,7 +6,7 @@ impl Leaf<'_> {
     /// not chosen its adapter or none is attached (a read's wait lends it
     /// out, and redisplay there runs Lisp).
     pub(crate) fn display_animates(&mut self) -> Out {
-        let animates = self.vm.host_input.as_mut().and_then(|host| host.display_animates());
+        let animates = self.vm.with_host_input(|host| host.display_animates()).flatten();
         Ok(match animates {
             Some(true) => Value::TRUE,
             Some(false) => Value::NIL,
@@ -71,7 +71,7 @@ impl Leaf<'_> {
     /// does not or the host has no native windows.
     /// (X . Y) of the pointer over the host frame, else nil.
     pub(crate) fn pointer(&mut self) -> Out {
-        let Some((x, y)) = self.vm.host_input.as_mut().and_then(|host| host.pointer()) else { return Ok(Value::NIL) };
+        let Some((x, y)) = self.vm.with_host_input(|host| host.pointer()).flatten() else { return Ok(Value::NIL) };
         let [x, y] = [x, y].map(|n| Value::integer(i64::from(n)).expect("a pixel is a fixnum"));
         Ok(self.cons(x, y))
     }
@@ -82,7 +82,7 @@ impl Leaf<'_> {
             Some("hide") => crate::NativeWindow::Hide,
             _ => return Err(crate::prim::Fault::Error("romacs--native-window: ACTION is query, show or hide".into())),
         };
-        let shown = self.vm.host_input.as_mut().and_then(|host| host.native_window(action));
+        let shown = self.vm.with_host_input(|host| host.native_window(action)).flatten();
         Ok(if shown == Some(true) { Value::TRUE } else { Value::NIL })
     }
 }

@@ -174,7 +174,7 @@ impl Vm {
     /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {
         let attached = if host.is_some() { Value::TRUE } else { Value::NIL };
-        self.host_input = host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>);
+        self.ui_set(host.map(|host| Box::new(crate::host_calls::Counted(host)) as Box<dyn HostInput>), |ui| &mut ui.host_input);
         self.declare_special_raw(HOST_INPUT_VARIABLE, attached);
     }
 
@@ -404,9 +404,9 @@ pub(crate) struct HostWait {
     event: Option<(HostEvent, Option<u64>)>,
 }
 
-/// The waiting host (`HostWait`).
-fn host(vm: &mut Vm) -> &mut dyn HostInput {
-    vm.host_wait.as_mut().expect("a host wait in progress").host.as_mut()
+/// F on the waiting host (`HostWait`).
+fn with_waiting<R>(vm: &mut Vm, f: impl FnOnce(&mut HostWait) -> R) -> R {
+    vm.ui(|ui| ui.host_wait.as_mut().map(f)).flatten().expect("a host wait in progress")
 }
 
 /// What a host wait's deadline depends on besides the clock, as
@@ -452,9 +452,12 @@ fn take_host(vm: &mut Vm, args: &RootFrame) -> Result<Option<bool>> {
             Some(crate::host::monotonic() + wait)
         }
     };
-    let Some(host) = vm.host_input.take() else { return Ok(None) };
-    vm.host_wait = Some(HostWait { host, deadline, event: None });
-    Ok(Some(display))
+    let waiting = vm.ui(|ui| {
+        let host = ui.host_input.take()?;
+        ui.host_wait = Some(HostWait { host, deadline, event: None });
+        Some(())
+    }).flatten();
+    Ok(waiting.map(|()| display))
 }
 
 /// The wait (GNU `read_char`'s redisplay, then `wait_reading_process_output`),
@@ -482,7 +485,7 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
         // current there is nothing to show, so the block is skipped, as
         // read_char skips redisplay (`Vm::echo_current').
         if redraw && m.leaf((), |vm, ()| {
-            Ok::<_, String>(!vm.redisplay_inhibited()? && !(vm.echo_current() && host(vm).input_pending()))
+            Ok::<_, String>(!vm.redisplay_inhibited()? && !(vm.echo_current() && with_waiting(vm, |wait| wait.host.input_pending())))
         })? {
             match show_before_read(m, gc.by_ref())? {
                 BeforeRead::Painted => redraw = false,
@@ -493,7 +496,7 @@ fn wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, display: bool) -> Result
         // The paint sent a bounded share of new images: paint the rest
         // before waiting, while no input waits and redisplay may run.
         if m.leaf((), |vm, ()| {
-            let behind = { let host = host(vm); host.images_behind() && !host.input_pending() };
+            let behind = with_waiting(vm, |wait| wait.host.images_behind() && !wait.host.input_pending());
             Ok::<_, String>(behind && !vm.redisplay_inhibited()?)
         })? {
             redraw = true;
@@ -521,7 +524,7 @@ fn show_before_read<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<Be
     // deadline depends on. Let Lisp compute the deadline again when they do.
     let before = wait_state(m, gc.by_ref())?;
     let echoed = threaded::call_source(m, gc.by_ref(), ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|v| v != Value::NIL))?;
-    let paint_needed = echoed || !m.leaf((), |vm, ()| host(vm).input_pending());
+    let paint_needed = echoed || !m.leaf((), |vm, ()| with_waiting(vm, |wait| wait.host.input_pending()));
     if paint_needed {
         threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint(vm, started, frame))?;
     }
@@ -565,7 +568,8 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
     let text_animations = vm.text_animations()?;
     let typing = vm.typing_picture(&frame);
     let mut submission = None;
-    let ends = host(vm).redisplay(HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, submission: &mut submission })?;
+    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, submission: &mut submission };
+    let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
     match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
     hand_typing(vm);
     vm.display_apply_layout(&ends)?;
@@ -575,14 +579,18 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
 
 /// The keys settled so far, to the host (`HostInput::typing_settled`).
 fn hand_typing(vm: &mut Vm) {
-    let outcomes = vm.take_typing_outcomes();
+    let mut outcomes = vm.take_typing_outcomes();
     if outcomes.is_empty() {
         return;
     }
     // In the wait, or given back by `finish'.
-    let host = match vm.host_wait.as_mut() { Some(wait) => Some(wait.host.as_mut()), None => vm.host_input.as_deref_mut() };
-    let kept = match host { Some(host) => host.typing_settled(outcomes), None => outcomes };
-    vm.keep_typing_outcomes(kept);
+    vm.ui(|ui| {
+        let host = match ui.host_wait.as_mut() { Some(wait) => Some(wait.host.as_mut()), None => ui.host_input.as_deref_mut() };
+        if let Some(host) = host {
+            outcomes = host.typing_settled(std::mem::take(&mut outcomes));
+        }
+    });
+    vm.keep_typing_outcomes(outcomes);
 }
 
 /// The host's next event, waited for with the evaluator idle: a C-g typed now
@@ -590,10 +598,10 @@ fn hand_typing(vm: &mut Vm) {
 /// (the redisplay's) stays quittable, as GNU's is. A resize to apply, and
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
-    let deadline = vm.host_wait.as_ref().expect("a host wait in progress").deadline;
+    let deadline = with_waiting(vm, |wait| wait.deadline);
     let timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
     let fds = vm.process_wait_fds();
-    host(vm).watch_processes(&fds);
+    with_waiting(vm, |wait| wait.host.watch_processes(&fds));
     let busy = vm.mutator.quit.busy();
     for _ in 0..vm.mutator.quit.set_busy(false) {
         vm.handle_interrupt();
@@ -602,7 +610,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
     let (event, frame) = match (vm.read_quit_event(), vm.deferred_event.take()) {
         (Some(event), deferred) => { vm.deferred_event = deferred; (Ok(event), None) }
         (None, Some((event, frame))) => (Ok(event), frame),
-        (None, None) => { let event = host(vm).next_event(timeout); (event, host(vm).event_frame()) }
+        (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
     vm.mutator.quit.set_busy(busy);
     Ok(match event? {
@@ -638,15 +646,18 @@ fn ended(vm: &mut Vm, event: HostEvent) -> bool {
 
 /// EVENT, from the top-level frame whose id is FRAME, ends the wait.
 fn ended_from(vm: &mut Vm, event: HostEvent, frame: Option<u64>) -> bool {
-    vm.host_wait.as_mut().expect("a host wait in progress").event = Some((event, frame));
+    with_waiting(vm, |wait| wait.event = Some((event, frame)));
     true
 }
 
 /// The wait's end, whatever ended it: the host back in `host_input`, then
 /// the event as the read's value in OUT.
 fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
-    let HostWait { host, event, .. } = vm.host_wait.take().expect("a host wait in progress");
-    vm.host_input = Some(host);
+    let event = vm.ui(|ui| {
+        let HostWait { host, event, .. } = ui.host_wait.take()?;
+        ui.host_input = Some(host);
+        Some(event)
+    }).flatten().expect("a host wait in progress");
     waited?;
     let (event, frame) = event.expect("a wait ends with its event");
     // kbd_buffer_get_event: a key from a frame neither the last event's
@@ -873,7 +884,7 @@ mod tests {
         let before = vm.heap_stats().collections;
         assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) (make-string 2 ?k))"), "(120 \"kk\")");
         assert!(vm.heap_stats().collections > before, "the wait's Lisp collected");
-        assert!(vm.host_input.is_some(), "the host is back after the read");
+        assert!(vm.has_host_input(), "the host is back after the read");
     }
 
     /// A resize while waiting resizes the root window (Lisp, a request) and
@@ -893,7 +904,7 @@ mod tests {
     fn a_closed_frame_quits_the_wait() {
         let mut vm = waiting(vec![HostEvent::Closed]);
         assert_eq!(shown(&mut vm, "(condition-case e (romacs--read-host-event) (quit e))"), "(quit . frame-closed)");
-        assert!(vm.host_input.is_some(), "the host is back after the quit");
+        assert!(vm.has_host_input(), "the host is back after the quit");
     }
 
     /// A read from a redisplay's Lisp, inside a wait, sees no host and reads
@@ -903,6 +914,23 @@ mod tests {
         let mut vm = waiting(vec![HostEvent::Key(CommandEvent::Character(120))]);
         shown(&mut vm, "(setq nested 'unread mode-line-format '(:eval (progn (setq nested (list (romacs--read-host-event))) \"m\")))");
         assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) nested)"), "(120 (nil))");
-        assert!(vm.host_input.is_some(), "the host is back after the read");
+        assert!(vm.has_host_input(), "the host is back after the read");
+    }
+
+    /// A wait holds the UI's last host: a detach of the keyboard then keeps
+    /// the key, and dropping the wait (as a panic in it does) is the detach
+    /// that removes it.
+    #[test]
+    fn a_wait_keeps_the_ui_through_a_detach() {
+        let mut vm = Vm::new();
+        vm.set_host_input(Some(Box::new(Keys(vec![]))));
+        vm.ui(|ui| {
+            let host = ui.host_input.take().expect("attached");
+            ui.host_wait = Some(HostWait { host, deadline: None, event: None });
+        });
+        vm.set_host_input(None);
+        assert!(vm.ui_key.is_some() && !vm.has_host_input(), "the waiting host keeps the UI");
+        vm.ui_set(None, |ui| &mut ui.host_wait);
+        assert!(vm.ui_key.is_none(), "the wait held the last host");
     }
 }
