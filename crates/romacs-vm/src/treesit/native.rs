@@ -478,6 +478,7 @@ impl Node {
 
 /// A tree cursor, deleted when dropped. Like a node, it reads a tree its
 /// owner keeps alive.
+#[derive(Clone)]
 pub(crate) struct Cursor(tree_sitter::TreeCursor<'static>);
 impl Cursor {
     pub(crate) fn new(node: Node) -> Self {

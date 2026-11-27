@@ -577,11 +577,16 @@ impl Compiled {
 // GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Task {
     pub values: Vec<Value>,
+    /// The task's own, behind a cell so that a step of the walk or capture
+    /// writes it without the arena's write barrier: it holds no Lisp value,
+    /// and `values` keeps the barrier for those. A copy of the task (the
+    /// compiled-Lisp encoder's, which then refuses it) copies it.
     // CELL(Plain)
-    pub state: Rc<RefCell<TaskState>>,
+    pub state: Box<RefCell<TaskState>>,
 }
 
 /// The native part of a suspended primitive (`prim/leaf/treesit.rs`).
+#[derive(Clone)]
 pub(crate) enum TaskState {
     /// treesit-query-capture between `#pred?` calls.
     Capture(crate::treesit::Capture),
@@ -592,6 +597,7 @@ pub(crate) enum TaskState {
 /// treesit-query-capture's matches and progress. `values` of the task
 /// holds, from index 0: the parser, then per match its capture names and
 /// nodes in pairs, as MATCHES's ranges index them.
+#[derive(Clone)]
 pub(crate) struct Capture {
     pub compiled: std::sync::Arc<Compiled>,
     /// (pattern, start in `values`, capture count) per match.
@@ -608,6 +614,7 @@ pub(crate) struct Capture {
 }
 
 /// The faces part of a capture task (`romacs--treesit-fontify`).
+#[derive(Clone)]
 pub(crate) struct Fontify {
     pub start: i64,
     pub end: i64,
@@ -633,6 +640,7 @@ impl Fontify {
 /// A walk of a tree (search, sparse tree, match) between predicate calls:
 /// the cursor, the predicate results of the current node so far, and the
 /// walk's own state.
+#[derive(Clone)]
 pub(crate) struct Walk {
     pub cursor: native::Cursor,
     pub tree: std::sync::Arc<native::Generation>,
@@ -646,6 +654,7 @@ pub(crate) struct Walk {
     pub kind: WalkKind,
 }
 
+#[derive(Clone)]
 pub(crate) enum WalkKind {
     /// treesit-node-match-p.
     Match,

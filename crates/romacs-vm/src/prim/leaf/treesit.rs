@@ -1482,7 +1482,7 @@ impl Leaf<'_> {
             matches.sort_by_key(|&(pattern, _, _)| f.setting(pattern));
         }
         let state = ts::Capture { compiled, matches, at: 0, predicate: 0, passed: Vec::new(), timestamp, fontify };
-        let task = self.ts_allocate(ts::Object::Task(ts::Task { values, state: Rc::new(RefCell::new(ts::TaskState::Capture(state))) }));
+        let task = self.ts_allocate(ts::Object::Task(ts::Task { values, state: Box::new(RefCell::new(ts::TaskState::Capture(state))) }));
         self.ts_capture_run(task)
     }
 
@@ -1894,7 +1894,7 @@ impl Leaf<'_> {
         let (parser, timestamp) = (n.parser, n.timestamp);
         let values = vec![parser, predicate, process, Value::NIL];
         let walk = ts::Walk { cursor, tree, timestamp, results: Vec::new(), pending: None, kind };
-        self.ts_allocate(ts::Object::Task(ts::Task { values, state: Rc::new(RefCell::new(ts::TaskState::Walk(walk))) }))
+        self.ts_allocate(ts::Object::Task(ts::Task { values, state: Box::new(RefCell::new(ts::TaskState::Walk(walk))) }))
     }
 
     pub(crate) fn ts_node_match_p(&mut self, node: Value, predicate: Value, ignore_missing: Value) -> R<Next> {
