@@ -14,7 +14,7 @@ fn entry_barrier_initialized_case_mapping_stays_clean() {
     )
     .unwrap();
     vm.check_buffer_entry_store(false, |vm, _| {
-        let expected = vm.slots[vm.names["entry-case"]].value;
+        let expected = vm.var(vm.names["entry-case"]);
         assert_eq!(ok(Leaf::new(vm).current_case_mapping(true)), expected);
     });
 }
@@ -245,7 +245,7 @@ fn a_unibyte_buffers_mirror_follows_every_edit() {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "mirror")) (set-buffer-multibyte nil)
                         (insert (unibyte-string 65 195 169 10 66 255 67)))"#).unwrap();
-    let buffer = vm.slots[vm.buffer_slot].value;
+    let buffer = vm.buffer_cell();
     vm.mirror_shown(buffer).unwrap();
     for edit in [
         "(insert (unibyte-string 200 97))",
@@ -278,7 +278,7 @@ fn a_unibyte_buffers_boundaries_are_the_mirrors() {
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(r#"(progn (set-buffer (get-buffer-create "bounds")) (set-buffer-multibyte nil)
                         (insert (unibyte-string 255 65 66 254 67)) (put-text-property 2 3 'x 1))"#).unwrap();
-    let buffer = vm.slots[vm.buffer_slot].value;
+    let buffer = vm.buffer_cell();
     vm.mirror_shown(buffer).unwrap();
     let end = ByteOffset(7);
     let next = |vm: &Vm, at: usize| -> usize { vm.next_property_boundary(buffer, ByteOffset(at), end).unwrap().0 };

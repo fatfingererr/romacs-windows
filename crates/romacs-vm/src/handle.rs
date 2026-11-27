@@ -257,7 +257,7 @@ impl Vm {
     /// How many times `where-is-internal` walked keymaps for their
     /// bindings, which its cache saves: what a test of that cache counts.
     pub fn where_is_walks(&self) -> usize {
-        let walks = self.names.get(crate::where_is::WALKS).and_then(|&slot| self.slots[slot].value.integer_value());
+        let walks = self.names.get(crate::where_is::WALKS).and_then(|&slot| self.var(slot).integer_value());
         walks.and_then(|walks| usize::try_from(walks).ok()).unwrap_or(0)
     }
     /// Evaluate a UTF-8 source file sequentially in this persistent strand.

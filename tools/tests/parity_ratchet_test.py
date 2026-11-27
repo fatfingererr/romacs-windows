@@ -188,6 +188,8 @@ class Record(unittest.TestCase):
             measured = copy.deepcopy(old)
             measured['provenance']['commit'] = 'new'
             measured['gnu_suite']['real_ert']['adapter_sha256'] = 'new-binary'
+            measured['gnu_suite']['real_ert']['abort_details'] = {'other.el': {'error': 'aborted', 'tail': []}}
+            measured['gnu_suite']['real_ert']['files_aborted'] = 1
             measured['gnu_suite']['real_ert']['ert_adapter']['sha256'] = 'new-script'
             original = json.dumps(old) + '\n'
             floor.write_text(original)
@@ -199,6 +201,107 @@ class Record(unittest.TestCase):
             measured['gnu_suite']['real_ert']['passing']['test.el'].append('second')
             self.assertTrue(pr.publish_record(floor, old, measured, proposal=False))
             self.assertEqual(json.loads(floor.read_text()), measured)
+
+    def test_record_uses_passes_from_every_run(self):
+        first = self.gnu_run(['stable', 'first'])
+        second = self.gnu_run(['stable', 'second'])
+        first['classes']['test.el::first']['class'] = 'VACUOUS'
+
+        gnu, flaky = pr.stable_gnu_passes([first, second], {'test.el': ['first', 'sixth']})
+
+        self.assertEqual(gnu['members'], {'test.el': ['first', 'stable']})
+        self.assertEqual(set(gnu['classes']), {'test.el::first', 'test.el::stable'})
+        self.assertEqual(gnu['classes']['test.el::first']['class'], 'VACUOUS')
+        self.assertEqual(flaky, {'test.el::first': ['passed', 'failed'],
+                                 'test.el::second': ['failed', 'passed']})
+
+    def test_real_ert_repeats_keep_seen_floors_and_agree_on_gains(self):
+        first = self.real_run(['stable', 'first', 'third'])
+        second = self.real_run(['stable', 'second'], {'other.el': {'error': 'abort', 'tail': ['last error']}})
+        first['passing']['other.el'] = ['held']
+        first['passed'] += 1
+        previous = {'test.el': ['second', 'sixth'], 'other.el': ['held']}
+        combined, flaky = pr.stable_real_passes([first, second], previous)
+        self.assertEqual(combined['passing'], {'test.el': ['second', 'stable'], 'other.el': ['held']})
+        self.assertEqual(combined['passed'], 3)
+        self.assertEqual(combined['files_aborted'], 1)
+        self.assertEqual(flaky, {'other.el::held': ['passed', 'file aborted'],
+                                 'test.el::first': ['passed', 'did not pass'],
+                                 'test.el::second': ['did not pass', 'passed'],
+                                 'test.el::third': ['passed', 'did not pass']})
+
+    def test_record_writes_abort_proof_when_a_floor_is_lost(self):
+        first = self.gnu_run(['first', 'stable'])
+        second = self.gnu_run(['stable'])
+        cold = census_measurement('cold', ['lisp/a.el'])
+        warm = census_measurement('warm', ['lisp/a.el'])
+        for census in (cold, warm):
+            census['binary_sha256'] = pr.sha256_file('/bin/true')
+        abort = {'test.el': {'error': 'native ERT timed out', 'tail': ['shell did not exit']}}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            root = directory / 'source'
+            root.mkdir()
+            write_ratchet(root, ratchet(passing={'test.el': ['first', 'stable', 'sixth']},
+                                        warm=('lisp/a.el',)))
+            target, proof = directory / 'proposal.json', directory / 'proof.json'
+            with (patch.object(pr, 'git', return_value='base'),
+                  patch.object(pr, 'contamination', return_value=[]),
+                  patch.object(pr, 'binaries', return_value=('/bin/true', '/bin/true')),
+                  patch.object(pr, 'suite_files', return_value=['test.el']),
+                  patch.object(pr, 'measure_gnu', side_effect=[first, second]),
+                  patch.object(pr, 'measure_census', side_effect=[warm, cold, warm, cold]),
+                  patch.object(pr, 'measure_real_ert', side_effect=[self.real_run([], abort), self.real_run(['stable'])]),
+                  contextlib.redirect_stdout(io.StringIO()) as stdout,
+                  contextlib.redirect_stderr(io.StringIO())):
+                status = pr.main(['record', '--root', str(root), '--out', str(target), '--proof', str(proof)])
+            self.assertEqual(status, pr.EXIT_LOWER)
+            self.assertFalse(target.exists())
+            self.assertIn('shell did not exit', stdout.getvalue())
+            report = json.loads(proof.read_text())
+            self.assertEqual(report['status'], pr.EXIT_LOWER)
+            self.assertIn('sixth', report['refusal'])
+            self.assertEqual(report['unstable_gnu_passes'], {'test.el::first': ['passed', 'failed']})
+            self.assertEqual(report['real_ert_runs'][0]['abort_details'], abort)
+
+    @staticmethod
+    def real_run(passing, abort_details=None):
+        return {'harness': pr.BATCH_REAL_LABEL, 'passing': {'test.el': passing} if passing else {},
+                'passed': len(passing), 'files': 2, 'files_aborted': len(abort_details or {}),
+                'abort_details': abort_details or {}, 'of': 7}
+
+    def test_record_refuses_more_than_five_unstable_passes(self):
+        first = self.gnu_run(['stable', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth'])
+        second = self.gnu_run(['stable'])
+        with self.assertRaisesRegex(pr.Refusal, '6 unstable passes') as error:
+            pr.stable_gnu_passes([first, second])
+        self.assertEqual(error.exception.status, pr.EXIT_NOT_MEASURED)
+        self.assertIn('test.el::sixth', str(error.exception))
+
+    def test_record_refuses_incomparable_gnu_runs(self):
+        first = self.gnu_run(['stable'])
+        second = self.gnu_run(['stable'])
+        for key, value in (
+            ('facts_reported', False),
+            ('binary_sha256', 'different'),
+            ('verdicts', {'test.el::different': 'passed'}),
+            ('classes', {'test.el::stable': {'class': 'GENUINE'}}),
+        ):
+            with self.subTest(key=key), self.assertRaises(pr.Refusal) as error:
+                pr.stable_gnu_passes([first, {**second, key: value}])
+            self.assertEqual(error.exception.status, pr.EXIT_NOT_MEASURED)
+
+    @staticmethod
+    def gnu_run(passing):
+        tests = ['stable', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+        return {
+            'files': ['test.el'], 'tests_per_file': {'test.el': len(tests)},
+            'facts_reported': True, 'binary_sha256': 'frozen', 'seconds': 0.1,
+            'members': {'test.el': passing},
+            'classes': {f'test.el::{test}': {'class': 'UNPROBEABLE', 'counted': False,
+                                            'file_loaded': True} for test in passing},
+            'verdicts': {f'test.el::{test}': 'passed' if test in passing else 'failed' for test in tests},
+        }
 
     def test_losing_a_whole_file_floor_needs_lower(self):
         old = ratchet()

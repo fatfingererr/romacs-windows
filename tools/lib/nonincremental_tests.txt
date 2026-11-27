@@ -37,3 +37,6 @@ romacs-vm::primitive_call_cost an_edit_pays_little_for_a_warm_syntax_index  # in
 romacs-vm::primitive_call_cost bitwise_on_fixnums_stays_in_machine_words  # instruction budget for fixnum bitwise calls
 romacs-vm::primitive_call_cost proper_list_p_reads_each_cons_once  # instructions per cons
 romacs-vm::primitive_call_cost the_syntax_memo_follows_every_change_to_a_table  # instruction budget for cached skip-syntax
+romacs-vm threaded::request_tests::a_call_from_rust_costs_at_most_4_5_direct_calls  # instruction ratio of a call from Rust to a direct Lisp call
+romacs-vm threaded::request_tests::a_funcall_of_a_symbol_costs_what_one_of_its_function_does  # instruction ratio of funcall through a symbol to funcall of its function
+romacs-vm threaded::request_tests::a_deep_call_from_rust_costs_no_more_over_lisp_than_a_shallow_one  # instruction difference of a deep and a shallow call from Rust, each over Lisp

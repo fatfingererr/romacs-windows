@@ -6,7 +6,7 @@ fn keymap_query_preserves_the_threaded_register_allocation() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(b"").unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let tag = Value::reference(vm.slot("keymap") + 1, 7);
     let map = vm.list_value(&[tag]);
     vm.annotated_mut(buffer).unwrap().local_keymap = map;
@@ -186,7 +186,7 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(&vec![b'x'; 886 * 1024]).unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let mut overlays = vec![Value::NIL; 6673];
     for j in 0..6673 {
         let i = (j * 197) % 6673;
@@ -323,7 +323,7 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
         text::Text::new(b"abc").unwrap().into(),
     )));
-    vm.slots[vm.buffer_slot].value = buffer;
+    vm.set_buffer_cell(buffer);
     let key = Value::reference(vm.slot("face") + 1, 7);
     for i in 1..=32 {
         vm.allocate_object(Object::String(Box::new(data::LispString::new(
@@ -338,7 +338,7 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
             properties: vec![(key, Value::integer(i).unwrap())],
             inserted: 0,
         })));
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         vm.move_overlay_object(
             overlay,
             Value::integer(1).unwrap(),
@@ -357,7 +357,7 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
             "newest overlay must win at population {i}"
         );
         vm.collect(&mut []);
-        let b = vm.annotated(vm.slots[vm.buffer_slot].value).unwrap();
+        let b = vm.annotated(vm.buffer_cell()).unwrap();
         let newest = b
             .intervals
             .query(1, 1, true, &b.anchors)
@@ -395,7 +395,7 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                 let buffer = vm.allocate_object(Object::Buffer(Box::new(
                     text::Text::new(&vec![b'x'; population * 2]).unwrap().into(),
                 )));
-                vm.slots[vm.buffer_slot].value = buffer;
+                vm.set_buffer_cell(buffer);
                 for i in 0..population {
                     let overlay = vm.allocate_object(Object::Overlay(Box::new(Overlay {
                         buffer: Value::NIL,
@@ -422,7 +422,7 @@ fn bulk_overlay_removal_scaling_and_evaporation_roots() {
                     }
                 }
                 vm.collect(&mut []);
-                let buffer = vm.slots[vm.buffer_slot].value;
+                let buffer = vm.buffer_cell();
                 assert_eq!(vm.annotated(buffer).unwrap().intervals.len(), population);
                 for (&anchor, &overlay) in &vm.annotated(buffer).unwrap().evaporating {
                     assert_eq!(vm.overlay(overlay).unwrap().start, Some(anchor));

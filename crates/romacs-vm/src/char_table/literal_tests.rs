@@ -171,7 +171,7 @@ fn literal_image_publication_explicitly_refuses_native_graph() {
 
 fn bind(vm: &mut Vm, name: &str, value: Value) {
     let slot = vm.slot(name);
-    vm.slots[slot].value = value;
+    vm.set_var(slot, value);
 }
 
 #[test]

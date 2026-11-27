@@ -291,8 +291,9 @@ pub(crate) struct MutatorRest {
     // Lowered code, which adds nothing to its function's ops, and registers.
     // GC_CLASS(Root)
     pub(crate) execution: threaded::Program,
-    /// Programs of finished nested engine runs (registers all NIL again,
-    /// lowered code kept), reused by the next nested run
+    /// Programs of finished nested engine runs (registers NIL above what
+    /// their runs left, all NIL after a collection; lowered code kept),
+    /// reused by the next nested run
     /// (`threaded::Vm::end_nested_execution`). Code invalidation and the
     /// collector reach them as they reach `execution`.
     // GC_CLASS(Root)

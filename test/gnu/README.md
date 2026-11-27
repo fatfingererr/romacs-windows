@@ -132,10 +132,15 @@ The suite's passes are floors (`ledger/parity-ratchet.json` at the repo root,
 `tools/lib/parity_ratchet.py`): per file, the exact deftests that pass. The gate
 runs the whole suite in shards (`crates/romacs-gnu-tests/tests/parity_ratchet.rs`), and
 the WARM and COLD Lisp census beside it (`crates/romacs-vm/tests/
-parity_ratchet.rs`). A lost pass fails and names the test; a new pass fails
-until recorded with `python3 tools/lib/parity_ratchet.py record` in the same
-commit; a run that measured nothing is red. `tools/check-derived` refuses a
-ratchet file that lowers a floor without a `--lower UNIT --because` record.
+parity_ratchet.rs`). A lost floor member fails and names the test. Gains pass
+on lanes. The trunk recorder requires gains to pass every run in their
+harness and keeps recorded passes if any run confirms them. More than five
+unstable reduced-harness passes, incomparable runs or disagreeing censuses
+prevent publication. The recorder logs a proof with unstable tests and aborted
+real-ERT files even when it refuses. Use `--proof PATH` to save the proof
+outside the checkout. A run that measured nothing is red. The recorder refuses
+losses from a protected floor unless given `--lower UNIT --because`.
+`tools/check-derived` checks the recorded floors for losses.
 Quick local check: `python3 tools/lib/parity_ratchet.py check --tier fast`.
 
 ## The honest ratchet (schema 2)

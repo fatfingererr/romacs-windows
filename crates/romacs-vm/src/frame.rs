@@ -140,7 +140,7 @@ impl Terminal {
 }
 impl Vm {
     pub(super) fn frame_value_peek(&self) -> Value {
-        self.names.get(SELECTED_FRAME).map_or(Value::UNBOUND, |&i| self.slots[i].value)
+        self.names.get(SELECTED_FRAME).map_or(Value::UNBOUND, |&i| self.var(i))
     }
     /// The top-level frame FRAME is, or is a descendant of.
     pub(super) fn top_frame(&self, frame: Value) -> Value {
@@ -188,7 +188,7 @@ impl Vm {
     /// Live frames, newest first.
     pub(super) fn frames(&self) -> Vec<Value> {
         let mut out = vec![];
-        let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.slots[i].value);
+        let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.var(i));
         while let Ok((frame, rest)) = self.cons_pair(tail) {
             out.push(frame);
             tail = rest;
@@ -198,7 +198,7 @@ impl Vm {
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);
         let slot = self.slot(FRAME_LIST);
-        self.slots[slot].value = list;
+        self.set_var(slot, list);
     }
     /// FRAME's parent chain, nearest first.
     pub(super) fn frame_ancestors(&self, mut frame: Value) -> Vec<Value> {
@@ -228,7 +228,7 @@ impl Vm {
         t.frame = frame;
         for name in [SELECTED_FRAME, "#:vm2-last-nonminibuffer-frame"] {
             let slot = self.slot(name);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
         }
         self.set_frames(&[frame]);
         self.window_mut(root)?.frame = frame;
@@ -301,19 +301,19 @@ impl Vm {
     /// keyboard.c internal_last_event_frame: the frame the last input
     /// event came from, nil before any.
     pub(crate) fn last_event_frame(&self) -> Value {
-        self.names.get(LAST_EVENT_FRAME).map(|&i| self.slots[i].value).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL)
+        self.names.get(LAST_EVENT_FRAME).map(|&i| self.var(i)).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL)
     }
     /// Forget the last event's frame (internal_last_event_frame nil), so the
     /// next event names its frame anew; `last-event-frame' keeps it.
     fn forget_last_event_frame(&mut self) {
         let slot = self.slot(LAST_EVENT_FRAME);
-        self.slots[slot].value = Value::NIL;
+        self.set_var(slot, Value::NIL);
     }
     /// Note FRAME as the last event's, and `last-event-frame' with it.
     fn set_last_event_frame(&mut self, frame: Value) {
         for name in [LAST_EVENT_FRAME, "last-event-frame"] {
             let slot = self.slot(name);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
         }
     }
     /// keyboard.c make_lispy_switch_frame: `(switch-frame FRAME)'.
@@ -341,28 +341,28 @@ impl Vm {
         let switching = frame != self.last_event_frame() && frame != self.frame_value_peek();
         self.set_last_event_frame(frame);
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        if switching || !matches!(self.slots[slot].value, Value::NIL | Value::UNBOUND) {
+        if switching || !matches!(self.var(slot), Value::NIL | Value::UNBOUND) {
             let event = self.switch_frame_event(frame);
             let slot = self.slot(UNREAD_SWITCH_FRAME);
-            self.slots[slot].value = event;
+            self.set_var(slot, event);
         }
     }
     /// read_char's `unread_switch_frame', taken: the `switch-frame' event a
     /// focus change or a delayed key sequence left, else nil.
     pub(crate) fn take_unread_switch_frame(&mut self) -> Value {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        match std::mem::replace(&mut self.slots[slot].value, Value::NIL) { Value::UNBOUND => Value::NIL, event => event }
+        match self.replace_var(slot, Value::NIL) { Value::UNBOUND => Value::NIL, event => event }
     }
     /// Whether a `switch-frame' waits in `unread_switch_frame'.
     pub(crate) fn unread_switch_frame_waits(&mut self) -> bool {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        !matches!(self.slots[slot].value, Value::NIL | Value::UNBOUND)
+        !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// read_key_sequence's `delayed_switch_frame' at its end: EVENT is
     /// read next.
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
-        self.slots[slot].value = event;
+        self.set_var(slot, event);
     }
     /// Whether the host shows more top-level frames than the first.
     pub(crate) fn host_top_level_frames(&mut self) -> bool {
@@ -560,7 +560,7 @@ impl Vm {
         }
         // do_switch_frame: no frame here is minibuffer-only.
         let slot = self.slot("#:vm2-last-nonminibuffer-frame");
-        self.slots[slot].value = frame;
+        self.set_var(slot, frame);
         Ok(())
     }
     /// Whether FRAME shows: it and its ancestors are live and visible.
@@ -644,7 +644,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn take_unread_switch_frame(&mut self) -> Value { self.vm.take_unread_switch_frame() }
     pub(crate) fn unread_switch_frame_pending(&mut self) -> bool {
         let slot = self.vm.slot(UNREAD_SWITCH_FRAME);
-        !matches!(self.vm.slots[slot].value, Value::NIL | Value::UNBOUND)
+        !matches!(self.vm.var(slot), Value::NIL | Value::UNBOUND)
     }
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) { self.vm.set_unread_switch_frame(event) }
     /// Whether the host shows top-level frames beyond the first.
@@ -687,7 +687,7 @@ impl crate::window::Windows<'_> {
     /// PARAMETERS stored, laid out at the selected frame's size until the
     /// caller sizes it.
     pub(crate) fn create_top_frame(&mut self, mini: Option<Value>, parameters: Vec<(Value, Value)>) -> Out {
-        let current = self.vm.slots[self.vm.buffer_slot].value;
+        let current = self.vm.buffer_cell();
         let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
             self.vm.named_buffer("*scratch*").unwrap_or(current)
         } else { current };
@@ -754,8 +754,8 @@ impl crate::window::Windows<'_> {
     pub(crate) fn delete_top_frame(&mut self, frame: Value) -> std::result::Result<(), Fault> {
         self.vm.delete_top_frame(frame).map_err(internal)?;
         let slot = self.vm.slot("#:vm2-last-nonminibuffer-frame");
-        if self.vm.frame(self.vm.slots[slot].value).map_or(true, |f| !f.live) {
-            self.vm.slots[slot].value = self.vm.frame_value_peek();
+        if self.vm.frame(self.vm.var(slot)).map_or(true, |f| !f.live) {
+            self.vm.set_var(slot, self.vm.frame_value_peek());
         }
         Ok(())
     }
@@ -776,7 +776,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn create_child_frame(&mut self, parent: Value, geometry: ChildGeometry, parameters: Vec<(Value, Value)>) -> Out {
         let parent = self.decode_live_frame(parent)?;
         // make_frame: the current buffer, unless it is a minibuffer.
-        let current = self.vm.slots[self.vm.buffer_slot].value;
+        let current = self.vm.buffer_cell();
         let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
             self.vm.named_buffer("*scratch*").unwrap_or(current)
         } else { current };

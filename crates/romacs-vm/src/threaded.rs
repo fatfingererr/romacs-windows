@@ -473,7 +473,9 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure.
+    // Nonzero only for a direct, capture-free, exact-arity closure, or a
+    // closure a generic call reaches through its symbol, TARGET
+    // (`remember_symbol`).
     world_version: u64,
     target: Value,
     function: usize,
@@ -650,11 +652,22 @@ pub(super) struct Program {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    // Idle storage contains only NIL and is not part of the GC root set.
+    // Idle storage is not part of the GC root set: NIL above `dirty`, and
+    // all NIL after a collection (`clear_registers`).
     registers: Vec<Value>,
     // Empty between executions; reuse argument-stack capacity like registers.
     rest: RestStack,
+    /// How many of `registers`' first slots may still hold what the last run
+    /// wrote; NIL above. Untraced, so cleared before every collection
+    /// (`clear_registers`): what they hold is valid until then.
+    dirty: usize,
 }
+/// The activation records an engine starts with room for: few, so the
+/// buffer comes from the allocator's small-size cache, as most runs (a call
+/// from Rust, a form) stay shallow; a deep run's grows as a `Vec` does. The
+/// 512 it reserved before were a large allocation and its free at every
+/// entry and exit.
+const FRAMES: usize = 16;
 impl Program {
     #[cfg(test)]
     pub(super) fn rest_stack_capacity(&self) -> (usize, usize) {
@@ -673,6 +686,30 @@ impl Program {
     #[cfg(test)]
     pub(super) fn code_is_empty(&self) -> bool {
         self.code.iter().all(Code::is_none) && self.entries.len() == self.free_entries.len()
+    }
+    /// NIL above `dirty`, as idle registers always are; below it, what the
+    /// last run left, until the next collection.
+    #[cfg(test)]
+    pub(super) fn at_rest(&self) -> bool {
+        self.registers[self.dirty.min(self.registers.len())..].iter().all(|&v| v == Value::NIL)
+    }
+    /// All NIL, as a collection leaves idle registers (`clear_registers`).
+    #[cfg(test)]
+    pub(super) fn cleared(&self) -> bool {
+        self.dirty == 0 && self.registers.iter().all(|&v| v == Value::NIL)
+    }
+    /// NIL over the slots the last run left (`dirty`): before a collection,
+    /// which does not trace an idle program's registers and may move what
+    /// they hold. WHOLE checks all of the file above `dirty`, not a window.
+    pub(super) fn clear_registers(&mut self, whole: bool) {
+        let end = self.dirty.min(self.registers.len());
+        // Above `dirty` the file holds NIL: a write its run did not count
+        // would survive the collection here, stale. Checked over a window
+        // in every build (collections are cold), the whole file under verify.
+        let to = if whole { self.registers.len() } else { (end + WINDOW).min(self.registers.len()) };
+        assert!(self.registers[end..to].iter().all(|&v| v == Value::NIL), "an idle register file holds a value above its run's extent");
+        self.registers[..end].fill(Value::NIL);
+        self.dirty = 0;
     }
     /// Drop the lowered code an idle program caches; it is lowered again on
     /// first use. The per-site tables keep room for SPARE_SITES at most, so a
@@ -850,7 +887,8 @@ impl Suspended {
     /// functions CHANGED since the last collection, the rest naming only
     /// what a collection promoted. An entry cache names no heap entry: a
     /// call fills one with a primitive, or with nothing for a closure
-    /// (`resolve_entry`), so a minor reads none. Verify's reference walk
+    /// (`resolve_entry`), or with a symbol no collection reclaims
+    /// (`remember_symbol`), so a minor reads none. Verify's reference walk
     /// reads them all, and reports one that names what a minor freed.
     pub(super) fn minor_values(&self, changed: &[usize], value: &mut impl FnMut(Value)) {
         for inst in changed.iter().filter_map(|&id| self.code.get(id)).flat_map(|code| code.iter()) {
@@ -908,7 +946,8 @@ impl Vm {
         self.mutator.stack.files().zip(tops).map(|(f, t)| &f[..t]).collect()
     }
     /// Before marking: NIL over every slot an engine wrote above its top since
-    /// the last collection, and its `stack_used` down to the top, so no stale
+    /// the last collection, and its `stack_used` down to the top, and over
+    /// what idle programs' last runs left in their registers, so no stale
     /// register keeps an object alive and none is traced later as a root.
     pub(crate) fn clear_dead_tails(&mut self) {
         #[cfg(test)]
@@ -921,13 +960,25 @@ impl Vm {
             #[cfg(test)]
             { cleared += end - top; }
             record.stack_used = top;
-            // Above `stack_used` a file holds NIL already: a missed raise of it fails here.
+            // Above `stack_used` a file holds NIL already: a missed raise of
+            // it fails here, over a window in every build (a stale slot there
+            // would outlive this collection's moves), the whole file under verify.
+            let above = &file[end..(end + WINDOW).min(file.len())];
+            assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
             if self.gc_stress.verify || cfg!(debug_assertions) {
                 assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
             }
         }
         #[cfg(test)]
         CLEARED.with(|log| log.borrow_mut().push(cleared));
+        // Idle programs' registers are not traced: what their last runs left
+        // goes before anything moves (`Program::dirty`). Every idle program
+        // must be reached here (`programs_mut`): one held anywhere else
+        // across a collection would keep stale references.
+        let whole = self.gc_stress.verify || cfg!(debug_assertions);
+        for program in self.programs_mut() {
+            program.clear_registers(whole);
+        }
     }
     /// Every suspended engine's running activation, oldest engine first, as
     /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
@@ -1610,17 +1661,24 @@ impl Vm {
     pub(crate) fn reader_call(&mut self, function: Value, args: &[Value]) -> Result<Value> {
         // Compiling a trampoline allocates nothing that can collect.
         let trampoline = self.reader_trampoline(args.len())?;
-        let registers: Vec<Value> = if args.len() <= TRAMPOLINE_ARITY {
-            std::iter::once(function).chain(args.iter().copied()).collect()
+        // On the stack: the entry copies them into its registers before
+        // anything can collect, as it would a heap copy.
+        let mut array = [Value::NIL; TRAMPOLINE_ARITY + 1];
+        let spread;
+        let registers: &[Value] = if args.len() <= TRAMPOLINE_ARITY {
+            array[0] = function;
+            array[1..=args.len()].copy_from_slice(args);
+            &array[..=args.len()]
         } else {
-            vec![function, self.list_value(args)]
+            spread = [function, self.list_value(args)];
+            &spread
         };
         // A leaf's Lisp comes here, by pending variables, `safe_call' and
         // watchers: it sees the leaf's frame, whichever way it came.
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
-            // REENTRY(execute_args, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
-            let result = execute_args(vm, trampoline, &registers);
+            // REENTRY(execute_args_once, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
+            let result = execute_args_once(vm, trampoline, registers);
             vm.mutator.propagate_next = false;
             result
         })
@@ -1710,9 +1768,14 @@ impl Vm {
     }
 
     /// After a nested engine run, whose program the suspended engine does not
-    /// own: keep it, registers all NIL again and lowered code intact, for the
+    /// own: keep it, its registers as the run left them and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
     pub(super) fn end_nested_execution(&mut self) {
+        // A run that ends its nesting at once gave its spare back itself
+        // (`execute_args_once`): nothing is here.
+        if self.mutator_rest.execution.registers.is_empty() && self.mutator_rest.execution.holds_nothing() {
+            return;
+        }
         let program = std::mem::take(&mut self.mutator_rest.execution);
         if !program.registers.is_empty() {
             self.mutator_rest.spare_programs.push(program);
@@ -1737,32 +1800,61 @@ pub(super) fn execute(vm: &mut Vm, function: usize) -> Result<Value> {
     execute_args(vm, function, &[])
 }
 pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
-    // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
-    // receives another native stack segment before Rust can exhaust it.
-    stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-        let saved = vm.mutator.eval_depth;
-        vm.mutator.eval_depth = saved.saturating_add(1);
-        let result = if vm.check_eval_depth().is_err() {
-            let condition = vm.intern("excessive-lisp-nesting");
-            let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
-            vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
-            vm.mutator.propagated_escape_hooked = false;
-            vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
-            Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
-        } else {
-            vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args))
-        };
-        vm.mutator.eval_depth = saved;
-        result
-    })
+    execute_args_as(vm, function, args, false)
 }
-/// Obtain the register file and lowered code for this entry. A failed
-/// lowering returns the program to the VM for its next entry.
-fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
-    let mut program = std::mem::take(&mut vm.mutator_rest.execution);
-    if program.registers.is_empty() && let Some(spare) = vm.mutator_rest.spare_programs.pop() {
-        program = spare;
+/// `execute_args` for a run its caller ends the nesting of at once
+/// (`Vm::reader_call`, whose `end_nested_execution` follows): a spare it runs
+/// on goes straight back to the spares. Any other run on a spare leaves it
+/// the current program, as the next run of a nesting (a load's next form)
+/// takes it, and a collection keeps its code.
+pub(super) fn execute_args_once(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
+    execute_args_as(vm, function, args, true)
+}
+fn execute_args_as(vm: &mut Vm, function: usize, args: &[Value], once: bool) -> Result<Value> {
+    // Native reentry (eval/load/macro expansion) shares the Lisp budget, but
+    // receives another native stack segment before Rust can exhaust it: as
+    // `stacker::maybe_grow`, with the room read once, the engine's native
+    // floor taken from it. On a new segment the engine reads its own.
+    match stacker::remaining_stack() {
+        Some(room) if room >= 256 * 1024 => execute_args_on(vm, function, args, eval_depth::native_stack_floor_from(room), once),
+        _ => stacker::grow(2 * 1024 * 1024, || execute_args_on(vm, function, args, eval_depth::native_stack_floor(), once)),
     }
+}
+/// `execute_args` on a native stack segment with room: an engine there
+/// refuses to run below FLOOR (`Engine::native_floor`).
+fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, once: bool) -> Result<Value> {
+    let saved = vm.mutator.eval_depth;
+    vm.mutator.eval_depth = saved.saturating_add(1);
+    let result = if vm.check_eval_depth().is_err() {
+        let condition = vm.intern("excessive-lisp-nesting");
+        let data = vm.list_value(&[Value::integer(vm.mutator.eval_depth as i64).expect("representable eval depth")]);
+        vm.mutator.propagated_escape = Some(Escape::Signal(condition, data));
+        vm.mutator.propagated_escape_hooked = false;
+        vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
+        Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
+    } else {
+        vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once))
+    };
+    vm.mutator.eval_depth = saved;
+    result
+}
+/// Obtain the register file and lowered code for this entry: the VM's
+/// current program, or, in a run nested in one (whose registers are set
+/// aside), a spare (true), which a single-entry run gives straight back
+/// (`execute_args_once`).
+/// A failed lowering returns the program to the VM for its next entry.
+fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<(Program, bool)> {
+    let rest = &mut vm.mutator_rest;
+    let (mut program, spare) = if rest.execution.registers.is_empty() && let Some(spare) = rest.spare_programs.pop() {
+        // An idle program left here (a failed lowering's) goes, as one
+        // taken over it did.
+        if !rest.execution.holds_nothing() {
+            rest.execution = Program::default();
+        }
+        (spare, true)
+    } else {
+        (std::mem::take(&mut rest.execution), false)
+    };
     program.code.resize_with(vm.functions.len(), Code::none);
     if let Err(error) = lower_function(
         vm,
@@ -1776,10 +1868,13 @@ fn lower_entry_program(vm: &mut Vm, function: usize) -> Result<Program> {
         vm.mutator_rest.execution = program;
         return Err(error);
     }
-    Ok(program)
+    Ok((program, spare))
 }
 
-fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
+// Out of line in every profile: the engine's driver, named in the dispatch
+// lint (`dispatch_tests::DRIVER`), and called from both stack paths.
+#[inline(never)]
+fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor: usize, once: bool) -> Result<Value> {
     // SAFETY: an unconverted caller's entry: its file's census rows say what
     // it keeps across the run.
     let mut gc: crate::brand::Gc<'_, '_> = unsafe { crate::brand::Gc::unchecked() };
@@ -1798,11 +1893,11 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
-    let mut program = lower_entry_program(vm, function)?;
+    let (mut program, spare) = lower_entry_program(vm, function)?;
     let width = vm.functions[function].regs;
     debug_assert!(args.len() <= width.max(1), "an entry passes at most its function's registers");
     let size = width.max(args.len()).checked_add(WINDOW).ok_or("register storage overflow")?.next_power_of_two();
-    vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args);
+    vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args, width.max(args.len()).min(program.dirty));
     let regs = vm.mutator.stack.as_mut_ptr();
     let limit = file_limit(&vm.mutator.stack);
     let mark = vm.mutator.dynamic.len();
@@ -1810,14 +1905,14 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
     let backtrace_mark = vm.mutator.backtrace.frames.len();
     let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
     let mut engine = Engine {
-        stack_used: width.max(args.len()),
+        stack_used: width.max(args.len()).max(program.dirty),
         limit,
         spread_end: 0,
         depth_base: vm.mutator.eval_depth,
         vm,
         code: program.code,
         rest: program.rest,
-        frames: Vec::with_capacity(512),
+        frames: Vec::with_capacity(FRAMES),
         native_mark: None,
         apply_function: None,
         apply_mark: None,
@@ -1830,7 +1925,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         escape_hooked: false,
         failed_eval_depth: None,
             leaf_fault: None,
-        native_floor: eval_depth::native_stack_floor(),
+        native_floor,
         propagate: vm_propagate,
         controls: Vec::new(),
         controls_base: 0,
@@ -1913,19 +2008,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
     engine.vm.trace_leave(backtrace_mark);
-    // Only entered frames can have written values: clear that prefix, not
-    // the whole file (`Registers::leave`).
-    let registers = engine.vm.mutator.stack.leave(engine.stack_used);
-    engine.rest.values.clear();
-    engine.rest.activations.clear();
-    engine.vm.mutator_rest.execution = Program {
-        rest: std::mem::take(&mut engine.rest),
-        code: std::mem::take(&mut engine.code),
-        entries: std::mem::take(&mut engine.entries),
-        inline_bodies: std::mem::take(&mut engine.inline_bodies),
-        free_entries: std::mem::take(&mut engine.free_entries),
-        registers,
-    };
+    put_back_program(&mut engine, spare && once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
@@ -1934,6 +2017,31 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
     match engine.error {
         Some(error) => Err(error),
         None => Ok(value),
+    }
+}
+/// The program a finished engine ran, its file given back with how far its
+/// run wrote (`Program::dirty`, cleared by the next collection): back among
+/// the spares when it ends its nesting at once (`give_back`,
+/// `execute_args_once`), else the VM's current program.
+fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
+    // Every write raises `stack_used` (frames, continuation layouts, apply's
+    // spreads): the file goes back with that extent (`Registers::leave`).
+    let (registers, dirty) = engine.vm.mutator.stack.leave(engine.stack_used);
+    engine.rest.values.clear();
+    engine.rest.activations.clear();
+    let program = Program {
+        rest: std::mem::take(&mut engine.rest),
+        code: std::mem::take(&mut engine.code),
+        entries: std::mem::take(&mut engine.entries),
+        inline_bodies: std::mem::take(&mut engine.inline_bodies),
+        free_entries: std::mem::take(&mut engine.free_entries),
+        registers,
+        dirty,
+    };
+    if give_back {
+        engine.vm.mutator_rest.spare_programs.push(program);
+    } else {
+        engine.vm.mutator_rest.execution = program;
     }
 }
 /// A collection at an engine's entry: a stress one, or one allocation asked
@@ -2458,7 +2566,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         if e.vm.variable_redirects.get(i.b) != Some(&Some(VariableRedirect::Plain)) {
             return cold(e, r, pc);
         }
-        let value = e.vm.slots[i.b].value;
+        let value = e.vm.var(i.b);
         if value == Value::UNBOUND {
             return cold(e, r, pc);
         }
@@ -3054,7 +3162,7 @@ unsafe fn invoke(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        if !target.tag_is(4) {
+        let target = if target.tag_is(4) { target } else {
             let entry = *en.entries.get_unchecked((*pc).site);
             if entry.target == target {
                 if entry.primitive.is_some() {
@@ -3064,8 +3172,8 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            return resolve_entry(e, r, pc, target, start, argc);
-        }
+            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+        };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
         };
@@ -3311,6 +3419,9 @@ unsafe fn invoke_full(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
+        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            remember_symbol(&mut e, (*pc).site, function, target);
+        }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
         }
@@ -4180,6 +4291,47 @@ unsafe fn t2_dispatch(
 // a native frame. Without LTO, as under the gate profile, `HashSet::contains`
 // is not inlined and takes `&slot`. The helpers below keep that scratch, and
 // the prepare_apply Result with its error drop, out of the dispatching frame.
+/// Whether TARGET is a symbol a call site may remember (`remember_symbol`).
+#[inline]
+fn symbol_entry(target: Value) -> bool {
+    target.tag_is(7) && target != Value::UNBOUND
+}
+/// The closure a call site's ENTRY remembered for the symbol TARGET, no
+/// function cell written since (`remember_symbol`): the symbol's cell holds
+/// it still.
+#[inline]
+fn remembered_closure(vm: &Vm, entry: &EntryCache, target: Value) -> Option<Value> {
+    if entry.target != target || entry.world_version != vm.world_version || !symbol_entry(target) {
+        return None;
+    }
+    target.index_if(7).and_then(|i| vm.slots.get(i.wrapping_sub(1))).map(|cell| cell.function)
+}
+/// Remember at the generic call SITE (`Op::Call`) that SYMBOL's function is
+/// CLOSURE, so `invoke` enters it without resolving SYMBOL again for as long
+/// as no function cell is written: every write advances `world_version`
+/// (`Vm::define_function`), and the site's entry then misses. Only where the
+/// site already enters CLOSURE's function, and SYMBOL's own cell holds
+/// CLOSURE: an alias, a macro and an autoload are resolved on every call. A
+/// symbol of a private obarray is not remembered: the entry is traced, and
+/// would keep a symbol alive that the collector may reclaim. The call still
+/// names SYMBOL in the backtrace, read from its register (`trace_call`).
+#[inline(never)]
+fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
+    let Some(function) = closure.index_if(4).and_then(|i| e.vm.closures.get(i)).map(|closure| closure.function) else { return };
+    let Some(&entry) = e.entries.get(site) else { return };
+    if !entry.lowered || entry.function != function || entry.primitive.is_some() {
+        return;
+    }
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+    if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
+        || e.vm.macros.contains(&slot)
+        || e.vm.obarray_symbol_names.contains_key(&slot)
+    {
+        return;
+    }
+    e.entries[site].target = symbol;
+    e.entries[site].world_version = e.vm.world_version;
+}
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
 fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
@@ -5338,7 +5490,7 @@ unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
 /// `buffer_read_value' is, so the handler's dispatch stays a tail call.
 #[inline(never)]
 fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
-    let t = vm.slots[vm.buffer_slot].value;
+    let t = vm.buffer_cell();
     if s == Value::NIL || !s.tag_is(0) || t == Value::NIL || !t.tag_is(0) || s == t {
         return None;
     }
@@ -5450,7 +5602,7 @@ unsafe fn buffer_read(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Val
 /// cannot be a tail call, and every loop iteration keeps a native frame.
 #[inline(never)]
 fn buffer_read_value(vm: &mut Vm, target: Value, x: Value) -> Option<Value> {
-    let v = vm.slots[vm.buffer_slot].value;
+    let v = vm.buffer_cell();
     if v == Value::NIL || !v.tag_is(0) {
         return None;
     }
@@ -6074,6 +6226,9 @@ thread_local! {
 #[cfg(test)]
 #[path = "threaded_reader_gc_tests.rs"]
 mod reader_gc_tests;
+#[cfg(test)]
+#[path = "threaded_request_tests.rs"]
+mod request_tests;
 
 #[cfg(test)]
 mod register_tests {
@@ -6123,7 +6278,7 @@ mod register_tests {
     fn entry_cache_accepts_optional_and_captured_functions_by_function_id() {
         let mut vm = Vm::new();
         vm.eval_source_raw("(defun mk (x) (lambda (a b c &optional d) (+ x a))) (defvar f (mk 7)) (funcall f 1 2 3)").unwrap();
-        let target = vm.slots[vm.names["f"]].value;
+        let target = vm.var(vm.names["f"]);
         let function = vm.closures[target.payload() as usize].function;
         assert!(
             vm.mutator_rest.execution
@@ -6303,7 +6458,9 @@ mod register_tests {
         assert_eq!(value, "(1 2 3)");
         let grown = vm.mutator_rest.execution.registers.len();
         assert!(grown > FILE_START, "the predicate's frame grew the file: {grown}");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     /// What a returned call left in its registers is not a root: they lie
@@ -6377,7 +6534,9 @@ mod register_tests {
             .unwrap();
         assert_eq!(vm.eval_source("(cap-probe 300)").unwrap().as_integer().unwrap(), 599);
         assert_eq!(vm.mutator_rest.execution.registers.len(), FILE_START, "a 180,000-slot file was kept");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     #[test]
@@ -6389,10 +6548,14 @@ mod register_tests {
         vm.eval_source_raw("(register-probe 800)").unwrap();
         let widened = vm.mutator_rest.execution.registers.len();
         assert!(widened > FILE_START, "the recursion grew the file: {widened}");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
         vm.eval_source_raw("(register-probe 1)").unwrap();
         assert_eq!(vm.mutator_rest.execution.registers.len(), widened);
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     #[test]
@@ -6453,10 +6616,11 @@ mod register_tests {
             assert_eq!(result.is_err(), index == 2, "{source}: {result:?}");
             assert!(vm.mutator.stack.is_empty(), "idle storage must not be a root set");
             assert!(!vm.mutator_rest.execution.registers.is_empty());
-            assert!(
-                vm.mutator_rest.execution.registers.iter().all(|v| *v == Value::NIL),
-                "retained storage must not hold stale moving references: {source}"
-            );
+            // Stale references may stay below the extent the run reports,
+            // never past the next collection, which clears them first.
+            assert!(vm.mutator_rest.execution.at_rest(), "retained storage holds a value past its run's extent: {source}");
+            vm.collect(&mut []);
+            assert!(vm.mutator_rest.execution.cleared(), "retained storage must not hold stale moving references: {source}");
         }
         let f = vm.compile_source("42").unwrap();
         vm.execute_raw(f).unwrap();

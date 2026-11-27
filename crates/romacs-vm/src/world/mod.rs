@@ -167,7 +167,7 @@ impl Vm {
         // environment lists before a world capture; restore rebuilds them
         for name in ["process-environment", "initial-environment", "exec-path"] {
             let slot = self.slot(name);
-            self.slots[slot].value = Value::NIL;
+            self.set_var(slot, Value::NIL);
         }
         self.environment_snapshot = None;
         self.isolate_forget_claim();
@@ -405,7 +405,7 @@ impl Vm {
     /// An ACCESS to the tracked variable at SLOT, then F through its own
     /// redirect.
     pub(crate) fn tracked<T>(&mut self, slot: usize, access: Access, f: impl FnOnce(&mut Vm) -> T) -> T {
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         self.tracked_access(slot, access, buffer);
         self.untracked(slot, f)
     }

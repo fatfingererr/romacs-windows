@@ -92,9 +92,18 @@ colour, which no theme's syntax faces can make read as an error.")
 (defface romacs-agent-effort-ultra '((t :inherit (romacs-agent-effort error) :underline t)) "Effort ultra.")
 (defface romacs-agent-context '((t :inherit font-lock-number-face))
   "Context tokens in a chat's header.")
-(defface romacs-agent-mode '((t :inherit default))
-  "The harness's permission mode in a chat's header: the text's own
-colour, never a syntax face's, which a theme may draw as an error.")
+(defface romacs-agent-mode-bypass '((t :inherit error :weight normal))
+  "A chat's header: its harness asks nothing.")
+(defface romacs-agent-mode-auto '((t :inherit warning :weight normal))
+  "A chat's header: a reviewer answers what its harness asks.")
+(defface romacs-agent-mode-ask '((t :inherit success :weight normal))
+  "A chat's header: its harness asks the user.")
+(defface romacs-agent-mode-edits '((t :inherit font-lock-builtin-face))
+  "A chat's header: its harness edits files unasked, and asks the rest.")
+(defface romacs-agent-mode-plan '((t :inherit font-lock-keyword-face :weight bold))
+  "A chat's header: its harness plans and changes nothing.")
+(defface romacs-agent-mode-unknown '((t :inherit shadow))
+  "A chat's header: its harness's permission mode not known.")
 (defface romacs-agent-section '((t :inherit font-lock-function-name-face :weight bold))
   "A project heading on the home page.")
 (defface romacs-agent-delegate '((t :inherit romacs-working-running))
@@ -810,7 +819,7 @@ nothing more."
              (key (list selection (romacs-agent-model session) (romacs-agent-harness session)
                         (plist-get (romacs-agent-driver-state session) :reported-effort)
                         (gethash (romacs-agent-provider session) romacs-agent--models-probes)
-                        romacs-agent-models romacs-agent-providers)))
+                        romacs-agent-models (romacs-agent--providers))))
         (unless (equal key (car romacs-agent-ui--header-default-effort))
           (setq romacs-agent-ui--header-default-effort
                 (cons key (romacs-agent-ui--default-effort session selection))))
@@ -821,11 +830,10 @@ nothing more."
 are on: the header is made from it (`romacs-agent-ui--header-text'), and
 made again when it differs.  Its state is as every view of it says it,
 its SUMMARY's (`romacs-agent-summary'), when given."
-  (let* ((options (romacs-agent-options session))
-         (switch (romacs-agent-pending-selection session))
+  (let* ((switch (romacs-agent-pending-selection session))
          (key (if summary (romacs-agent-summary-state-key summary) (romacs-agent-ui--state-key session))))
     (list :harness (romacs-agent-harness session) :provider (romacs-agent-provider session)
-          :mode (if (plist-get options :plan) 'plan (romacs-agent-permission-mode session))
+          :mode (romacs-agent-mode-kind session) :mode-said (romacs-agent-permission-mode session)
           :model (romacs-agent-model session) :effort (romacs-agent-ui--current-effort session)
           :switch (and switch (romacs-agent-ui--selection-label switch))
           :workers (romacs-agent-children-summary session)
@@ -835,14 +843,26 @@ its SUMMARY's (`romacs-agent-summary'), when given."
           :state key :unit (and (eq key 'watching) (romacs-agent-watch-unit session))
           :glyphs romacs-agent-glyphs)))
 
+(defun romacs-agent-ui--mode (kind said)
+  "Permission mode KIND (`romacs-agent-mode-kind') as a chat's header
+shows it, each in its colour, \"?\" when not known; SAID, the harness's
+own name for it, on hover."
+  (propertize (if kind (symbol-name kind) "?")
+              'face (pcase kind
+                      ('bypass 'romacs-agent-mode-bypass) ('auto 'romacs-agent-mode-auto)
+                      ('ask 'romacs-agent-mode-ask) ('edits 'romacs-agent-mode-edits)
+                      ('plan 'romacs-agent-mode-plan) (_ 'romacs-agent-mode-unknown))
+              'help-echo (if said (format "Permission mode: %s" said) "Permission mode not known yet")))
+
 (defun romacs-agent-ui--header-text (inputs)
   "A chat's header for INPUTS (`romacs-agent-ui--header-inputs'), only what
 is worth a glance, what matters most first: harness, its state, model and
-effort, the instance when not the harness's own, a permission mode other
-than bypassing them, a selection waiting, its workers, and how full its
-context is.  The whole line: a window too narrow for it shows its start,
-display clipping the band where the window ends."
-  (cl-destructuring-bind (&key harness provider mode model effort switch workers share state unit resume &allow-other-keys)
+effort, the instance when not the harness's own, its permission mode, a
+selection waiting, its workers, and how full its context is.  The whole
+line: a window too narrow for it shows its start, display clipping the
+band where the window ends."
+  (cl-destructuring-bind (&key harness provider mode mode-said model effort switch workers share state unit resume
+                               &allow-other-keys)
       inputs
     (mapconcat
      #'identity
@@ -852,9 +872,7 @@ display clipping the band where the window ends."
                  (concat (propertize (or (romacs-agent-ui--instance nil harness model nil) "...")
                                      'face 'romacs-agent-model 'help-echo (and provider (format "account %s" provider)))
                          (if effort (concat " " (romacs-agent-ui--effort effort)) ""))
-                 (cond ((eq mode 'plan) (propertize "plan" 'face 'bold))
-                       ;; The usual modes go unsaid; another in the text's own colour.
-                       ((and mode (not (member mode '("default" "bypassPermissions")))) (propertize mode 'face 'romacs-agent-mode)))
+                 (romacs-agent-ui--mode mode mode-said)
                  (and switch (propertize (format "→ %s" switch) 'face 'warning))
                  (and resume (propertize (concat (romacs-agent-glyph 'resume) (format-time-string "%H:%M" resume)) 'face 'warning
                                          'help-echo "Resumes by itself when its limit resets; z in the actions menu cancels"))

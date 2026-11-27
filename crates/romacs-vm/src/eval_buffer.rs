@@ -74,7 +74,7 @@ impl Vm {
                 };
                 if p == SwitchToBuffer {
                     self.require_live_buffer(value)?;
-                    self.slots[self.buffer_slot].value = value;
+                    self.set_buffer_cell(value);
                 }
                 Ok(value)
             }

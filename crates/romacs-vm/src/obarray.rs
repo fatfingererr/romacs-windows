@@ -123,7 +123,7 @@ impl Vm {
     /// argument means.
     pub(super) fn initial_obarray(&mut self) -> Value {
         let slot = self.obarray_slot();
-        self.slots[slot].value
+        self.var(slot)
     }
     /// The slot of `obarray`, the variable: kept since the symbol was made
     /// (`Vm::slot`, which installs the initial obarray), else made now, so
