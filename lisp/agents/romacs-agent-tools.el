@@ -1170,14 +1170,17 @@ allow (with answers to its questions) or deny with a message."
 
 ;;; Reaping finished tasks
 ;;
-;; A delegated task whose turn has ended keeps no processes it does not
-;; use: after `romacs-agent-reap-after' idle its harness is stopped to
-;; sleep (`romacs-agent-stop' REAPED), and it reads idle; its next
-;; message, a romacs_task_send or what a watch tells it, resumes its
+;; A session whose turn has ended keeps no processes it does not use:
+;; after `romacs-agent-reap-after' idle (a delegated task) or
+;; `romacs-agent-sleep-after' (a user's own session) its harness is
+;; stopped to sleep (`romacs-agent-stop' REAPED), and it reads idle; its
+;; next message, a romacs_task_send or what a watch tells it, resumes its
 ;; conversation.  One its harness still works for (a shell it started
-;; runs on, a build in the background) is kept.  A user's own session,
-;; which no session delegated, is never reaped.  One timer looks at every
-;; task, and only while a task's harness runs: never a timer a task.
+;; runs on, a build in the background) is kept.  A harness idle for days
+;; also holds a sign-in that may be renewed under it, and its own failed
+;; renewal has been seen to sign its account out.  One timer looks at every
+;; session, and only while a harness the reaper watches runs: never a
+;; timer a session.
 
 (defcustom romacs-agent-reap-after 600
   "Seconds a delegated task may sit idle after a turn before its harness
@@ -1186,13 +1189,22 @@ conversation stays, and its next message resumes it."
   :type '(choice (const :tag "Never" nil) number)
   :group 'romacs-agent)
 
+(defcustom romacs-agent-sleep-after 3600
+  "Seconds a user's own session may sit idle after a turn before its
+harness is stopped to sleep, or nil to keep it running.  Its
+conversation stays, and its next message resumes it.  An hour is as long
+as a harness's prompt cache lasts: a harness kept longer saves nothing,
+and keeps a sign-in that may have been renewed under it."
+  :type '(choice (const :tag "Never" nil) number)
+  :group 'romacs-agent)
+
 (defconst romacs-agent-tools--shells '("bash" "sh" "zsh" "dash" "fish" "ksh")
   "What a harness runs its commands in: one running means work goes on.")
 
 (defun romacs-agent-tools--reap-delay (session)
-  "Seconds SESSION may sit idle, or nil to keep it: only a delegated task
-is reaped, never a user's own session."
-  (and (plist-get (romacs-agent-options session) :parent) romacs-agent-reap-after))
+  "Seconds SESSION may sit idle, or nil to keep it: a delegated task's
+`romacs-agent-reap-after', a user's own session's `romacs-agent-sleep-after'."
+  (if (plist-get (romacs-agent-options session) :parent) romacs-agent-reap-after romacs-agent-sleep-after))
 
 (defun romacs-agent-tools--idle-p (session)
   "Whether SESSION's harness runs and has nothing to do: no turn, nothing
@@ -1262,7 +1274,7 @@ shell of its at work."
   "Whether the quiet session ID (unloaded, its supervisor running:
 `romacs-agent--quiet') is a task idle its time by its row: loaded then,
 so the reaper sees it attached.  Nil for one to look at again later, and
-`never' for one no reaper stops (a user's own session)."
+`never' for one no reaper stops (`romacs-agent-tools--reap-delay')."
   (let* ((row (romacs-agent-store-row-session id))
          (delay (and row (romacs-agent-tools--reap-delay row))))
     (cond ((not delay) 'never)
@@ -1297,13 +1309,13 @@ loaded, attached, and stopped by a look after."
 
 (defun romacs-agent-tools--reap-period ()
   "Seconds between the reaper's looks: `romacs-agent-tools--reap-every',
-or a task's whole idle time when that is shorter."
-  (if (numberp romacs-agent-reap-after)
-      (max 1 (min romacs-agent-tools--reap-every romacs-agent-reap-after))
-    romacs-agent-tools--reap-every))
+or a session's whole idle time when that is shorter."
+  (apply #'min romacs-agent-tools--reap-every
+         (mapcar (lambda (after) (max 1 after))
+                 (seq-filter #'numberp (list romacs-agent-reap-after romacs-agent-sleep-after)))))
 
 (defun romacs-agent-tools--reap-on-event (session event)
-  "A task's turn ended: it may be done, so the reaper runs."
+  "A session's turn ended: it may be done, so the reaper runs."
   (when (and (eq (plist-get event :type) 'done) (romacs-agent-tools--reap-delay session))
     (romacs-agent-tools--reap-watch)))
 
