@@ -166,6 +166,19 @@ class BuildAndRun(unittest.TestCase):
         self.modules = b''
         self.enterContext(mock.patch.object(gate, 'out', side_effect=source))
 
+    def test_missing_feature_names_the_list_and_stops_before_building(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / gate.FEATURE_TESTS
+        path.parent.mkdir(parents=True)
+        path.write_text('romacs-vm/missing romacs-vm::substrate # substrate\n')
+        with mock.patch.multiple(gate, SHORT=root / 'ng', sh=metadata_command,
+                                 cargo_flags=lambda src: []), \
+             mock.patch.object(gate.subprocess, 'call') as command:
+            self.assertIsNone(gate.build_and_run(root, root, 'all()', {}, True, time.monotonic(), {}))
+        command.assert_not_called()
+        self.assertEqual((root / 'failure-reason.txt').read_text().strip(),
+                         'tools/lib/feature_tests.txt: workspace does not declare romacs-vm/missing')
+
     def test_native_stress_uses_zero_retries_and_retains_all_iterations(self):
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         calls = []
