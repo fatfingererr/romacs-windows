@@ -208,6 +208,12 @@ impl Vm {
         let slot = self.slot(name);
         self.set_var(slot, value);
     }
+    /// insert-for-yank-1's `(setq this-command COMMAND)`: an input-stream
+    /// cell, so through the variable's forward, not its symbol slot.
+    fn annotation_set_command(&mut self, command: Value) -> Result<()> {
+        let slot = self.slot("this-command");
+        self.assign_variable(slot, command)
+    }
     fn annotation_yank_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
         match p {
@@ -506,7 +512,7 @@ impl Vm {
                     );
                 }
                 if let Some(command) = fields.get(4).filter(|v| **v != Value::NIL) {
-                    self.annotation_set_variable("this-command", *command);
+                    self.annotation_set_command(*command)?;
                 }
                 Ok(Value::NIL)
             }

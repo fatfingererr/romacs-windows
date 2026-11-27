@@ -432,7 +432,8 @@ impl Vm {
         let saved = matches!(access, Access::SavedRead | Access::SavedWrite);
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         let shadowed = !saved && self.mutator.dynamic.iter().enumerate().any(|(at, &(bound, _, owner, kind))|
-            bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer));
+            bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer)
+                && self.binding_here(slot, owner));
         if !shadowed {
             let within = self.innermost_function();
             host::note_uncaptured("per-process", json!({"root": cell.root as u8, "access": access_name(access),

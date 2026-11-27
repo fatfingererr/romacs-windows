@@ -624,7 +624,7 @@ impl Vm {
     /// reads in progress (command_loop/stream.rs).
     pub(super) fn visit_runtime_tables(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.forwarded.visit_values(visit);
-        self.streams.visit_values(visit);
+        self.streams_mut().visit_values(visit);
         self.reads.visit_values(visit);
     }
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {

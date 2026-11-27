@@ -1343,6 +1343,7 @@ def cmd_run(args) -> int:
                     'semantic proof: every row also needs human review of the cited code before it lands. '
                     'Unverified rows are debt, never parity evidence.'},
         'romacs_only_tests': extras,
+        'infrastructure_errors': {rel: run['fatal'] for rel, run in runs.items() if run['fatal']},
         'per_file': {rel: {v: sum(1 for r in rows if r['file'] == rel and r['verdict'] == v) for v in VERDICTS}
                      for rel in files},
     })

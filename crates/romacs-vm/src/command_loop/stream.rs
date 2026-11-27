@@ -1,7 +1,8 @@
 //! GNU's KBOARD as a movable table of input streams (DESIGN §2.1): what an
 //! input stream keeps of the command being read, its keys
 //! (`this_command_keys`), where the last single command's keys start
-//! (`this_single_command_key_start`) and its raw keys (`raw_keybuf`), and
+//! (`this_single_command_key_start`) and its raw keys (`raw_keybuf`), its
+//! command context (set A's cells, Lisp-visible through `Fwd::Stream`), and
 //! the reads in progress on it.
 //!
 //! The census of §2.1 is Rust privacy: `InputStream`'s fields are private to
@@ -14,23 +15,45 @@ use super::keyseq::KeyseqFrame;
 use crate::Value;
 
 /// A stream's index in the table, stable while the stream lives.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct StreamId(usize);
 
-/// The stream every read uses until streams are selected per mutator (C1b).
+impl StreamId {
+    /// The stream's number, as Lisp and a host name it.
+    pub(crate) fn number(self) -> usize {
+        self.0
+    }
+}
+
+/// The first stream, every mutator's until it selects another.
 pub(crate) const MAIN: StreamId = StreamId(0);
 
+/// How many context cells a stream has: set A's variables, each forwarded
+/// to its cell as `Fwd::Stream(i)` (`forwarded::C_VARIABLES`' stream
+/// entries, in table order; `forwarded_tests` checks the count).
+pub(crate) const CELL_COUNT: usize = 11;
+
 /// One input stream's durable state.
-#[derive(romacs_snapshot::Snapshot, Default)]
+#[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct InputStream {
+    /// The context cells, nil in a new stream as `init_kboard` leaves them.
+    cells: [Value; CELL_COUNT],
     keys: Vec<Value>,
     single_key_start: usize,
     raw_keys: Vec<Value>,
 }
 
+impl Default for InputStream {
+    fn default() -> Self {
+        Self { cells: [Value::NIL; CELL_COUNT], keys: Vec::new(), single_key_start: 0, raw_keys: Vec::new() }
+    }
+}
+
 /// A write to a stream: the one door its fields have.
 #[derive(Clone, Copy)]
 pub(crate) enum Store<'a> {
+    /// Context cell I becomes the value.
+    Cell(u16, Value),
     /// `add_command_key`: EVENT after the keys.
     PushKey(Value),
     /// The keys become KEYS, the single command's start at START.
@@ -60,6 +83,11 @@ impl Streams {
     fn stream(&self, id: StreamId) -> &InputStream {
         &self.table[id.0]
     }
+    /// STREAM's context cell I.
+    #[inline]
+    pub(crate) fn cell(&self, id: StreamId, i: u16) -> Value {
+        self.stream(id).cells[usize::from(i)]
+    }
     /// STREAM's keys (`this_command_keys`).
     pub(crate) fn keys(&self, id: StreamId) -> &[Value] {
         &self.stream(id).keys
@@ -73,10 +101,20 @@ impl Streams {
     pub(crate) fn raw_keys(&self, id: StreamId) -> &[Value] {
         &self.stream(id).raw_keys
     }
+    /// A new stream, its fields empty: its id.
+    pub(crate) fn open(&mut self) -> StreamId {
+        self.table.push(InputStream::default());
+        StreamId(self.table.len() - 1)
+    }
+    /// The stream numbered N, if there is one.
+    pub(crate) fn id(&self, n: usize) -> Option<StreamId> {
+        (n < self.table.len()).then_some(StreamId(n))
+    }
     /// The one writer of a stream's fields.
     pub(crate) fn store(&mut self, id: StreamId, store: Store<'_>) {
         let stream = &mut self.table[id.0];
         match store {
+            Store::Cell(i, value) => stream.cells[usize::from(i)] = value,
             Store::PushKey(event) => stream.keys.push(event),
             Store::Keys(keys, start) => {
                 stream.keys = keys.to_vec();
@@ -90,7 +128,7 @@ impl Streams {
     /// Every Value the streams hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for stream in &mut self.table {
-            stream.keys.iter_mut().chain(stream.raw_keys.iter_mut()).for_each(&mut *visit);
+            stream.cells.iter_mut().chain(stream.keys.iter_mut()).chain(stream.raw_keys.iter_mut()).for_each(&mut *visit);
         }
     }
 }

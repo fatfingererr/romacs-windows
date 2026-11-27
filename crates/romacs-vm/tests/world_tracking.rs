@@ -593,3 +593,42 @@ fn a_tracked_built_in_automatic_local_is_made_local_at_its_first_set() {
     assert_eq!(off, "(t nil t nil)");
     assert_eq!(on, off);
 }
+
+/// A world build opens and switches no input streams (command-loop C1b):
+/// both primitives refuse while one is built, during startup or after it,
+/// and serve as ever without build mode.
+#[test]
+fn a_build_opens_and_switches_no_input_streams() {
+    let bootstrap = "\
+(defvar custom-delayed-init-variables nil)
+(defun sc-try () (list (condition-case err (romacs--input-stream-open) (error (car (cdr err))))
+                       (condition-case err (romacs--input-stream-select 0) (error (car (cdr err))))))
+(defvar sc-startup nil)
+(unwind-protect (progn (romacs--startup-phase t) (setq sc-startup (sc-try)))
+  (romacs--startup-phase nil))
+";
+    let refused = "\"Cannot open or switch input streams while a world is built\"";
+    let (mut on, _) = run_with("streams-on", bootstrap, "(defvar sc-after (sc-try))\n", true);
+    let (mut off, _) = run_with("streams-off", bootstrap, "(defvar sc-after (sc-try))\n", false);
+    let show = |vm: &mut Vm| vm.eval_source("(list sc-startup sc-after)").and_then(romacs_vm::Local::display).unwrap();
+    assert_eq!(show(&mut on), format!("(({refused} {refused}) ({refused} {refused}))"));
+    assert_eq!(show(&mut off), "((1 0) (2 0))");
+}
+
+/// A build still notes the command loop's accesses to its context cells
+/// through their tracking: `call-interactively`'s restore of the command
+/// variables, which startup read as inputs, is noted as a write after it.
+#[test]
+fn a_build_notes_writes_of_the_command_cells() {
+    let bootstrap = "\
+(defvar custom-delayed-init-variables nil)
+(defun sc-ci () (interactive) nil)
+(unwind-protect (progn (romacs--startup-phase t) (list this-command this-original-command real-this-command last-command))
+  (romacs--startup-phase nil))
+";
+    let (_, trace) = run_with("ci-notes", bootstrap, "(call-interactively 'sc-ci)\n", true);
+    let found = tracks(&trace.unwrap());
+    for symbol in ["this-command", "this-original-command", "real-this-command", "last-command"] {
+        assert!(found.contains(&(1, 6, "write".into(), symbol.into())), "{symbol}: {found:?}");
+    }
+}
