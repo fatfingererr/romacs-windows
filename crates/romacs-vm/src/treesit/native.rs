@@ -149,7 +149,7 @@ pub(crate) struct Tree {
 struct Editable {
     tree: tree_sitter::Tree,
     revision: Revision,
-    comparison: Option<Rc<Comparison>>,
+    comparison: Option<std::sync::Arc<Comparison>>,
 }
 
 /// Copies of a parse share an origin when the parsers belong to the same
@@ -168,7 +168,7 @@ struct Comparison {
 }
 
 /// `Send`, as a `Vm` moving to another thread needs its trees' revisions to be.
-const _: fn() = || { fn send<T: Send>() {} send::<Revision>(); };
+const _: fn() = || { fn send<T: Send>() {} send::<Revision>(); send::<Comparison>(); };
 
 impl Revision {
     fn new() -> Self {
@@ -263,7 +263,7 @@ impl Tree {
     }
 
     pub(crate) fn publish_comparison(&mut self, old: Revision, included: Vec<(u32, u32)>, changed: Vec<(u32, u32)>) {
-        self.inner.get_mut().comparison = Some(Rc::new(Comparison { old, included, changed }));
+        self.inner.get_mut().comparison = Some(std::sync::Arc::new(Comparison { old, included, changed }));
     }
 
     /// The published comparison belongs to this new tree. A handle with
