@@ -202,7 +202,7 @@ Reject malformed, oversized or ambiguous output instead of guessing a grade."
   "Ask PROMPT once, validating with PARSE before RESOLVE or REJECT."
   (require 'romacs-agent)
   (let* ((provider (or gnosis-agent-romacs-provider
-                       (romacs-agent--default-provider-name)
+                       romacs-agent-default-provider
                        (romacs-agent--read-provider)))
          settled
          (cancel
