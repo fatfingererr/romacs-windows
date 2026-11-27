@@ -132,6 +132,7 @@ impl Vm {
     /// What the binding signalled, or a quit.
     pub fn run_model_event(&mut self, id: u32, event: &ModelEvent) -> Result<()> {
         let value = self.model_event_value(id, event);
+        // REENTRY(call_prepared_source_raw, clean): the event list is only the call's argument; its value is discarded, and nothing heap from before it is used after
         self.call_prepared_source_raw(
             "(lambda (event) (romacs--run-special-event event))",
             &[value],

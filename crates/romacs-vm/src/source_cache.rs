@@ -201,6 +201,7 @@ impl Vm {
     fn compile_guarded(&mut self, form: &Form) -> Result<(usize, Vec<usize>, Entry)> {
         self.macro_record.expansions = 0;
         self.mutator.expanded_symbols.clear();
+        // REENTRY(compile_request, held): an open compiler builder holds collection
         let (function, compiled) = self.compile_request(form)?;
         self.source_cache.stats.compilations += 1;
         let mut names = NameSet::default();
@@ -274,6 +275,7 @@ impl Vm {
         // Compiling runs macro expanders, which may collect: LIST is the key
         // and the snapshot's source after it.
         let frame = self.root_frame(&[list]);
+        // REENTRY(eval_primitive, rooted): LIST is in a RootFrame across the compile and read back; the closure is its result
         let result = self.eval_primitive(&[list, Value::NIL]);
         let [list] = self.release_frame(frame);
         let closure = result?;
@@ -377,6 +379,7 @@ impl Vm {
         if let Some(f) = self.cached_submission(&source) {
             return Ok(Some(f));
         }
+        // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, _, e) = self.compile_guarded(form)?;
         self.trim_source_cache();
         self.source_cache.entries.insert(key(&source), e);
@@ -402,6 +405,7 @@ impl Vm {
         if let Some(f) = self.load_source_ir(&k, form)? {
             return Ok(f);
         }
+        // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (function, compiled, e) = self.compile_guarded(form)?;
         self.source_cache.last_guard = Some(e.clone());
         // Arbitrary macro code can read mutable state: only constant expansions
@@ -440,6 +444,7 @@ impl Vm {
                 }
                 portable.mutator.seed_file_specials = true;
                 portable.mutator.file_level_request = file_level;
+                // REENTRY(compile, held): an open compiler builder holds collection
                 let function = portable.compile(form)?;
                 portable.source_cache.store = self.source_cache.store.clone();
                 let disk_entry = Entry {
@@ -520,6 +525,7 @@ impl Vm {
             let fundef = self.slots[slot].function;
             let symbol = Value::reference(slot + 1, 7);
             let macro_only = self.intern("macro");
+            // REENTRY(autoload_do_load, clean): ITEMS are forms; the macro is looked up again after the load
             let loaded = self.autoload_do_load(fundef, symbol, macro_only);
             if let Err(error) = loaded {
                 // Compilation fails here with the load's condition as text;
@@ -574,6 +580,7 @@ impl Vm {
             // Eager expansion can also run inside `eval`: its Lisp condition
             // must cross back to the calling engine, not become plain text.
             self.mutator.propagate_next = true;
+            // REENTRY(call_macro_expander, clean): FUNCTION and the literal arguments are the call's own, rooted by it
             let value = self.call_macro_expander(function, &arguments);
             self.mutator.propagate_next = false;
             let value = match value {

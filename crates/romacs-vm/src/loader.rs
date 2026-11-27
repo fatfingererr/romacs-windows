@@ -346,7 +346,9 @@ impl Vm {
             Primitive::MakeInterpretedClosure => {
                 self.interpreted_closure_values(Primitive::MakeInterpretedClosure, args.to_vec())
             }
+            // REENTRY(eval_primitive, clean): ARGS are not used after the evaluation
             Primitive::Eval => self.eval_primitive(args),
+            // REENTRY(macroexpand_primitive, clean): ARGS are not used after the expansion
             Primitive::Macroexpand => self.macroexpand_primitive(args),
             Primitive::FormatModeLine => self.format_mode_line(args),
             _ => unreachable!(),

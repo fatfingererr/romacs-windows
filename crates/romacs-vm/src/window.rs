@@ -10,6 +10,7 @@ pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: window accessors
 pub(super) struct Window {
     pub id: u64,
     pub frame: Value,
@@ -1008,6 +1009,7 @@ impl Vm {
         width: u32,
         height: u32,
     ) -> Result<Vec<(u32, u32, romacs_layout_input::WindowSnapshot)>> {
+        // REENTRY(resize_root_window, clean): its size is plain; the root window is read again from the frame after it
         self.resize_root_window(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
         self.set_top_frame_geometry(root, width, height, self.window_state.line, self.window_state.column)?;
@@ -1436,6 +1438,7 @@ impl Vm {
         let axis = if horizontal { Value::TRUE } else { Value::NIL };
         for ignore in [Value::NIL, Value::TRUE] {
             let root = self.root_window_of_id(frame)?;
+            // REENTRY(call_prepared_source_raw, clean): its arguments are rooted by the call; the root window is read again from the host frame after it
             match self.call_prepared_source_raw(RESIZE, &[root, Value::integer(delta)?, axis, ignore]) {
                 Ok(called) if called != Value::NIL => {}
                 _ => return Ok(()),

@@ -72,6 +72,37 @@ SLOW_RULES = ('romacs-vm::compile_boundaries', 'romacs-vm::primitive_gc_boundary
 # ratchets. Only the gate runs them; a check of its own leaves them out.
 GATE_ONLY = 'test(/(^|::)parity_ratchet_/)'
 
+NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
+
+
+def nonincremental_tests(root):
+    """Read the exact Nextest (binary ID, test name) pairs shared with Forge."""
+    entries = {}
+    path = pathlib.Path(root) / NONINCREMENTAL_TESTS
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        names, _, reason = line.partition('#')
+        if not names.strip():
+            continue
+        match = re.fullmatch(r'([\w-]+(?:::[\w-]+)?)\s+(\w+(?:::\w+)*)', names.strip(), re.ASCII)
+        if not match or not reason.strip() or match.groups() in entries:
+            raise ValueError(f'{NONINCREMENTAL_TESTS}:{number}: expected a unique binary ID and test name followed by # reason')
+        entries[match.groups()] = None
+    return tuple(entries)
+
+
+def selected_nonincremental(entries, answer):
+    """The listed tests selected through a whole package or an integration test file."""
+    def reached(binary, name):
+        package, _, target = binary.partition('::')
+        if package in answer['packages']:
+            return True
+        if target in test_modules.FOLDED.get(package, ()):
+            target = name.partition('::')[0]
+        return bool(target) and f'{package}::{target}' in answer['files']
+
+    return tuple(entries) if answer['everything'] else tuple(entry for entry in entries if reached(*entry))
+
+
 # A rule that scans one crate's sources, kept as a unit test of that crate:
 # its package, and the nextest filter of the rule. It runs when the crate
 # changes, so a small gate does not build every such crate's tests.

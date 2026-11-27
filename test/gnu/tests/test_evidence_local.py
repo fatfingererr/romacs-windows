@@ -89,7 +89,7 @@ class EvidenceLocalTests(unittest.TestCase):
             mutant[key][field] = value
             self.assertTrue(parity_ratchet.regeneration_problems(recorded, mutant), field)
 
-    def test_accept_gains_retains_every_regression_check(self):
+    def test_gains_pass_and_regressions_fail(self):
         import contextlib
         import io
         file = 'src/fns-tests.el'
@@ -118,7 +118,7 @@ class EvidenceLocalTests(unittest.TestCase):
         cases.append(('vacuous budget grew', budget, parity_ratchet.EXIT_LOWER))
         for name, measured, expected in cases:
             with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(parity_ratchet.report('fixture', data, measured, accept_gains=True), expected)
+                self.assertEqual(parity_ratchet.report('fixture', data, measured), expected)
         counted_floor = copy.deepcopy(data)
         counted_floor['gnu_suite']['classes'] = {f'{file}::one': {'class': 'GENUINE', 'counted': True}}
         uncounted = copy.deepcopy(measurement)
@@ -126,7 +126,7 @@ class EvidenceLocalTests(unittest.TestCase):
                                                   'file_loaded': True, 'why': 'fixture'}
                                 for name in uncounted['members'][file]}
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(parity_ratchet.report('fixture', counted_floor, uncounted, accept_gains=True),
+            self.assertEqual(parity_ratchet.report('fixture', counted_floor, uncounted),
                              parity_ratchet.EXIT_LOWER)
         self.assertEqual(data, original, 'accepting gains must not rewrite floors')
 

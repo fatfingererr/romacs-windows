@@ -1,0 +1,41 @@
+# Exact Nextest binary ID and test name, then the reason. Use the folded
+# targets where the package's normal check does.
+romacs-vm compiled_lisp::compiled_lisp_tests::publication_into_a_growing_store_is_constant  # artifact publication instruction ratio
+romacs-vm display_stats::tests::an_empty_cycle_costs_two_counter_reads  # instruction budget for empty redisplay cycle
+romacs-vm image::tests::an_image_string_key_is_walked_once  # instruction scaling exponent for image keys
+romacs-vm prim::prims::t2_tests::t2_callback_kinds_do_not_grow_the_native_stack  # optimized T2 callback dispatch on a 512 KiB stack
+romacs-vm prim::prims::t2_tests::t2_normal_returns_do_not_grow_the_native_stack  # optimized T2 callback returns on a 512 KiB stack
+romacs-vm profiler::profiler_tests::romacs_instructions_counts_the_threads_work  # loop instruction ratios across sizes and repeats
+romacs-vm threaded::control_tests::hot_handlers_are_fetch_aligned  # checks actual handler addresses
+romacs-vm threaded::dispatch_tests::every_dispatch_is_a_jump  # disassembles this binary's threaded engine
+romacs-vm threaded::register_tests::funcall_and_apply_tail_dispatch_has_bounded_native_stack  # compares native stack bytes at polls
+romacs-vm threaded::register_tests::named_calls_dispatch_in_constant_native_stack  # compares native stack bytes at polls
+romacs-vm threaded::register_tests::poll_depth_sees_native_nesting  # compares native frame sizes against a byte threshold
+romacs-vm-gui::all scaling::batch_probes_scale_within_their_budgets  # batch editor instruction slopes and scaling exponents
+romacs-vm::all char_table_access::a_char_table_access_walks_only_its_path  # instruction budgets for char-table reads and writes
+romacs-vm::all eval_depth::a_file_of_20000_forms_loads_and_evaluates_as_a_buffer  # bounded stack across repeated readevalloop dispatch
+romacs-vm::all eval_depth::buffer_read_handlers_run_in_constant_native_stack  # buffer handlers must tail-dispatch
+romacs-vm::all eval_depth::eval_in_a_loop_runs_in_constant_native_stack  # eval must tail-dispatch back to its loop
+romacs-vm::all eval_depth::gnu_loadup_limits_are_sustained_and_then_signal  # must reach both Lisp limits on a 512 KiB stack
+romacs-vm::all eval_depth::long_loop_polls_never_abort_on_a_small_stack  # sibling calls at the poll affect native stack growth
+romacs-vm::all eval_depth::native_limit_is_a_lisp_signal_not_process_abort  # must reach the Lisp limit on a 512 KiB stack
+romacs-vm::all eval_depth::native_stack_probe  # tests the reachable Lisp depth on a fixed native stack
+romacs-vm::all eval_depth::t2_native_dispatch_is_bounded_without_lto  # optimized hook callback dispatch on a 512 KiB stack
+romacs-vm::all executor::long_hot_and_cold_handler_chains_have_bounded_native_stack  # long handler chains rely on sibling calls
+romacs-vm::all gc::long_generic_primitive_chains_keep_bounded_native_stack  # long generic primitive chains rely on sibling calls
+romacs-vm::all o7m_frozen_code::review_seed_closure_lookup_after_compaction_scales  # instruction ratio across command table sizes
+romacs-vm::all scaling_fixes::featurep_walks_features_without_copying_them  # instructions per feature
+romacs-vm::all scaling_fixes::kill_buffer_does_not_walk_every_buffer  # instruction ratio across buffer counts
+romacs-vm::all scanner::a_scan_costs_a_tenth_of_the_loop_in_gnus_native_code  # instruction budgets per character and position
+romacs-vm::all traversal::arithmetic_tail_dispatch_has_bounded_native_stack  # arithmetic handler loops on a 256 KiB stack
+romacs-vm::all traversal::predicate_kernels_tail_dispatch_has_bounded_native_stack  # predicate handler loops on a 256 KiB stack
+romacs-vm::all traversal::traversal_tail_dispatch_has_bounded_native_stack  # cons handler loops on a 256 KiB stack
+romacs-vm::primitive_call_cost a_cached_pattern_costs_no_copy_and_no_translation_table  # instruction budget for cached regexp calls
+romacs-vm::primitive_call_cost a_cold_list_scan_costs_what_the_plain_scan_does  # cold indexed scan versus plain scan instruction ratio
+romacs-vm::primitive_call_cost a_scan_pays_little_besides_its_text  # instruction budgets for syntax scans
+romacs-vm::primitive_call_cost an_edit_pays_little_for_a_warm_syntax_index  # instruction budget for edits with a warm syntax index
+romacs-vm::primitive_call_cost bitwise_on_fixnums_stays_in_machine_words  # instruction budget for fixnum bitwise calls
+romacs-vm::primitive_call_cost proper_list_p_reads_each_cons_once  # instructions per cons
+romacs-vm::primitive_call_cost the_syntax_memo_follows_every_change_to_a_table  # instruction budget for cached skip-syntax
+romacs-vm threaded::request_tests::a_call_from_rust_costs_at_most_4_5_direct_calls  # instruction ratio of a call from Rust to a direct Lisp call
+romacs-vm threaded::request_tests::a_funcall_of_a_symbol_costs_what_one_of_its_function_does  # instruction ratio of funcall through a symbol to funcall of its function

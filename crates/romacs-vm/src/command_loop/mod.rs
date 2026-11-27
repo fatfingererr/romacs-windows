@@ -1,8 +1,9 @@
-//! GNU keyboard.c's key reader in Rust: `read_key_sequence` (`keyseq.rs`),
+//! GNU keyboard.c's command loop in Rust: `read_key_sequence` (`keyseq.rs`),
 //! `read_char` (`read_char.rs`) with the keyremap scans (`keyremap.rs`),
-//! over the input stream (`stream.rs`). The command loop's step, its hooks,
-//! input methods, filters and translation functions stay Lisp: the reader
-//! calls them.
+//! over the input stream (`stream.rs`); one pass of `command_loop_1`
+//! (`step.rs`) and the turn every command runs in (`turn.rs`). The hooks,
+//! `command-execute`, input methods, filters, translation functions and the
+//! error shells stay Lisp: the step and the reader call them.
 //!
 //! The reader is orchestration in the `crate::brand` style, as the host
 //! wait is (`host_input.rs`): it holds the permission and never a `Value`
@@ -23,11 +24,15 @@ pub(crate) mod stream;
 mod keyremap;
 mod keyseq;
 mod read_char;
+mod step;
+mod turn;
 #[cfg(test)]
 mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use read_char::read_filtered_event;
+pub(crate) use step::{command_loop_step, reset};
+pub(crate) use turn::command_loop_prologue;
 pub(crate) use stream::{MAIN, Reads, Store, Streams};
 use stream::Act;
 
@@ -69,6 +74,96 @@ fn var(vm: &mut Vm, name: &str) -> Value {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
+}
+/// The names the command step, its turn and its prologue read, write or
+/// call, as `Name`s: their slots are captured once per VM, on the loop's
+/// first use (`Reads::slots`), so a key looks no name up.
+macro_rules! names {
+    ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Name { $($id,)* }
+        /// How many names the loop captures.
+        pub(crate) const NAME_COUNT: usize = [$($name,)*].len();
+        /// Their text, in `Name`'s order.
+        pub(crate) const NAMES: [&str; NAME_COUNT] = [$($name,)*];
+    };
+}
+names! {
+    ThisCommand = "this-command",
+    RealThisCommand = "real-this-command",
+    ThisOriginalCommand = "this-original-command",
+    ThisCommandKeysShiftTranslated = "this-command-keys-shift-translated",
+    DeactivateMark = "deactivate-mark",
+    NumInputKeys = "num-input-keys",
+    LastCommandEvent = "last-command-event",
+    RomacsKeySequenceCommand = "romacs--key-sequence-command",
+    RomacsKeySequenceRemapped = "romacs--key-sequence-remapped",
+    CurrentPrefixArg = "current-prefix-arg",
+    LastPrefixArg = "last-prefix-arg",
+    PrefixArg = "prefix-arg",
+    LastCommand = "last-command",
+    RealLastCommand = "real-last-command",
+    LastRepeatableCommand = "last-repeatable-command",
+    DefiningKbdMacro = "defining-kbd-macro",
+    MarkActive = "mark-active",
+    // HOST(delayed-variable): read and written through variable_value and assign_variable, which check the fence
+    TransientMarkMode = "transient-mark-mode",
+    PreCommandHook = "pre-command-hook",
+    PostCommandHook = "post-command-hook",
+    RomacsReadingCommandKeys = "romacs--reading-command-keys",
+    RomacsSafeRunHooks = "romacs--safe-run-hooks",
+    Undefined = "undefined",
+    UndoAutoAddBoundary = "undo-auto--add-boundary",
+    RomacsCommandExecute = "romacs--command-execute",
+    RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
+    RunHooks = "run-hooks",
+    ActivateMarkHook = "activate-mark-hook",
+    Ignore = "ignore",
+    OwnerTurnStart = "owner--turn-start",
+    RomacsTurnEnd = "romacs-turn-end",
+    Command = "command",
+    CommandPrologue = "command-prologue",
+    Identity = "identity",
+    Only = "only",
+    Normal = "normal",
+    Throw = "throw",
+    Quit = "quit",
+    Error = "error",
+    TopLevel = "top-level",
+    RomacsCmdError = "romacs--cmd-error",
+    RomacsTopLevel1 = "romacs--top-level-1",
+}
+
+/// NAME's symbol slot, every name's captured on first use.
+fn slot_of(vm: &mut Vm, name: Name) -> usize {
+    if vm.reads.slots.is_none() {
+        let slots = NAMES.map(|text| vm.slot(text));
+        vm.reads.slots = Some(slots);
+    }
+    vm.reads.slots.as_ref().map_or(0, |slots| slots[name as usize])
+}
+/// NAME's symbol, as `intern` makes it from its slot (reader/build.rs).
+fn symbol(vm: &mut Vm, name: Name) -> Value {
+    Value::reference(slot_of(vm, name) + 1, 7)
+}
+/// The current value of the variable NAME, nil when void.
+fn get(vm: &mut Vm, name: Name) -> Value {
+    let slot = slot_of(vm, name);
+    match vm.variable_value(slot) {
+        Ok(value) if value != Value::UNBOUND => value,
+        _ => Value::NIL,
+    }
+}
+/// Set the variable NAME as GNU's C assigns it, telling no watcher: the
+/// command loop's own writes (DESIGN §2.3, the interim writer until C1b).
+fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
+    let slot = slot_of(vm, name);
+    vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
+}
+/// Whether NAME is a function, as `fboundp` answers.
+fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
+    let symbol = symbol(vm, name);
+    crate::prim::Leaf::new(vm).symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
 }
 /// Set the variable NAME as GNU's C assigns it. A watched variable is set
 /// by a request right after the leaf (`step`, `flush`), before anything else
@@ -138,6 +233,54 @@ fn called<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, frame: RootFrame) ->
     });
     outcome
 }
+/// The function rooted first in ARGS called on the rest, ARGS released: its
+/// value at SLOT of OUT, when OUT is given.
+fn call_to<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, args: RootFrame, out: Option<(&RootFrame, usize)>) -> Done<()> {
+    let outcome = threaded::call_frame(m, gc, &args, out, |vm, out, value| match value {
+        Ok(value) => {
+            if let Some((out, slot)) = out { vm.set_rooted(out, slot, value); }
+            Ok(())
+        }
+        Err(error) => {
+            escape(vm, error);
+            Err(())
+        }
+    });
+    m.leaf(args, |vm, args| {
+        vm.drop_frame(args);
+        vm.reads.callouts += 1;
+    });
+    outcome
+}
+/// The arguments of a call the loop makes by `Name`: at most two, rooted
+/// with the function in one frame, with no list built for them.
+pub(super) struct Args {
+    values: [Value; 2],
+    count: usize,
+}
+
+impl Args {
+    pub(super) fn none() -> Self {
+        Self { values: [Value::NIL; 2], count: 0 }
+    }
+    pub(super) fn one(a: Value) -> Self {
+        Self { values: [a, Value::NIL], count: 1 }
+    }
+    pub(super) fn two(a: Value, b: Value) -> Self {
+        Self { values: [a, b], count: 2 }
+    }
+}
+
+/// The function NAME called on the arguments ARGS gives, its value dropped.
+fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Name, a: A,
+    args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
+    let frame = m.leaf(a, move |vm, a| {
+        let Args { values: [first, second], count } = args(vm, a);
+        let call = [symbol(vm, name), first, second];
+        vm.root_frame(&call[..=count])
+    });
+    call_to(m, gc, frame, None)
+}
 /// `call` with the variables NAMES bound to the values BIND gives, as `let`
 /// binds them, around the call.
 fn call_bound<'b, A: crate::brand::Plain + Copy>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, names: &'static [&'static str], a: A,
@@ -164,14 +307,25 @@ fn bound<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, names: &[&'static str], valu
             Err(())
         }
     };
+    let restored = restore(m, gc, mark, outcome, false);
+    m.leaf(values, Vm::drop_frame);
+    restored
+}
+/// The bindings above MARK restored after a body that ended with OUTCOME,
+/// by request, so their watchers may run Lisp and collect: unbound after a
+/// normal end, unwound under an escape, which an escape a watcher makes
+/// replaces when REPLACE, as an engine's unwinding of a `let` does.
+fn restore<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, mark: usize, outcome: Done<()>, replace: bool) -> Done<()> {
     let unbound = if outcome.is_ok() {
-        threaded::unbind_to(m, gc.by_ref(), mark)
+        threaded::unbind_to(m, gc, mark)
+    } else if replace {
+        threaded::unwind_replacing_to(m, gc, mark);
+        Ok(())
     } else {
         threaded::unwind_to(m, gc, mark);
         Ok(())
     };
-    m.leaf((values, outcome, unbound), |vm, (values, outcome, unbound)| {
-        vm.drop_frame(values);
+    m.leaf((outcome, unbound), |vm, (outcome, unbound)| {
         outcome?;
         unbound.map_err(|error| escape(vm, error))
     })
@@ -193,14 +347,21 @@ fn ensure_lisp_half<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize) -> Done<()
 fn byte_char(c: i64) -> i64 {
     if (0x3f_ff80..=0x3f_ffff).contains(&c) { c - 0x3f_ff00 } else { c }
 }
+/// A reading activation around BODY: pushed, then popped on every exit;
+/// BODY's outcome, its value wherever BODY put it.
+fn activation_value<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>,
+    body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>, usize) -> Done<()>) -> Done<()> {
+    let at = m.leaf((), |vm, ()| vm.reads.push(Act::new(None)));
+    let outcome = body(m, gc, at);
+    m.leaf(at, |vm, at| vm.reads.pop(at));
+    outcome
+}
 /// A reading primitive's activation around BODY: pushed, then popped on
 /// every exit, BODY's value (or escape) landed in OUT.
 fn activation<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, out: &RootFrame,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>, usize) -> Done<()>) -> bool {
-    let at = m.leaf((), |vm, ()| vm.reads.push(Act::new(None)));
-    let outcome = body(m, gc, at);
-    m.leaf((at, out, outcome), |vm, (at, out, outcome)| {
-        vm.reads.pop(at);
+    let outcome = activation_value(m, gc, body);
+    m.leaf((out, outcome), |vm, (out, outcome)| {
         let value = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| value))
     })

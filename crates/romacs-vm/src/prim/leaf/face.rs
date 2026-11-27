@@ -205,6 +205,7 @@ impl Leaf<'_> {
     /// calln (FUNCTION, ARGS...) from a face write: an exit from FUNCTION
     /// goes on through the caller, as GNU's call1 lets it.
     pub(crate) fn call_propagating(&mut self, function: Value, args: &[Value]) -> std::result::Result<(), Fault> {
+        // REENTRY(call_lisp_at_write, held): a leaf: its engine is not suspended; its callers hold only symbols, frames and lface vectors the leaf's held collection keeps in place
         let called = self.vm.call_lisp_at_write(function, args);
         if self.vm.mutator.propagated_escape.is_some() { return Err(Fault::Escape); }
         called.map_err(Fault::Error)

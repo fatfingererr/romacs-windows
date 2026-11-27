@@ -2415,19 +2415,20 @@ Settled, it no longer goes on from a usage limit: that message goes."
   ;; Its views follow, as they follow its events.
   (romacs-agent--raise session (list :type 'settled)))
 
-(defun romacs-agent-settle-recorded (id &optional toggle)
-  "Settle the thread ID without loading it, or bring it back with TOGGLE.
-Return nil when the thread is gone."
+(defun romacs-agent-settle-recorded (id &optional undo)
+  "Settle the thread ID without loading it, or bring it back with UNDO.
+What is asked is done, whatever the thread says now: a view passes what
+the user saw, never a toggle of state that may be a moment ahead of its
+draw.  Return nil when the thread is gone."
   (let* ((live (gethash id romacs-agent--sessions))
          (session (or live (romacs-agent-store-row-session id))))
     (when (and session (or live (file-readable-p (expand-file-name "manifest.json" (romacs-agent-dir session)))))
-      (let ((undo (and toggle (romacs-agent-settled-p session))))
-        (if live (romacs-agent-settle live undo)
-          (romacs-agent--keep-settlement session undo)
-          (unless undo (remhash id romacs-agent--quiet))
-          (romacs-agent-store-project-settlement
-           session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
-                                        (romacs-agent--unloaded-p (romacs-agent-dir session))))))))
+      (if live (romacs-agent-settle live undo)
+        (romacs-agent--keep-settlement session undo)
+        (unless undo (remhash id romacs-agent--quiet))
+        (romacs-agent-store-project-settlement
+         session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
+                                      (romacs-agent--unloaded-p (romacs-agent-dir session)))))))
       t)))
 
 (defun romacs-agent--note-end (session)

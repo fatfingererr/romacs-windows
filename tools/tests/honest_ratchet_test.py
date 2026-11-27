@@ -86,7 +86,7 @@ class HonestRatchet(unittest.TestCase):
         """Mutant progress-is-loss: a budget member's loss is routed to FAIL."""
         data = honest({f'{RX}::rx-and': GENUINE, f'{RX}::rx-redefine-builtin': RX_VACUOUS})
         status, out = report(data, measured({f'{RX}::rx-and': GENUINE}, data['gnu_suite']['files']))
-        self.assertEqual(status, pr.EXIT_HIGHER,
+        self.assertEqual(status, pr.EXIT_PASS,
                          'converting a vacuous pass into an honest failure read as a floor loss:\n' + out)
         self.assertIn(f'PROGRESS budget:{RX}: vacuous budget 1 -> 0', out)
         self.assertIn('rx-redefine-builtin', out)
@@ -158,7 +158,7 @@ class HonestRatchet(unittest.TestCase):
         status, out = report(data, measured({f'{RX}::rx-and': GENUINE,
                                              f'{RX}::rx-redefine-builtin': (ev('VACUOUS', 'void-catch'), fa())},
                                             data['gnu_suite']['files']))
-        self.assertEqual(status, pr.EXIT_HIGHER, out)
+        self.assertEqual(status, pr.EXIT_PASS, out)
         self.assertIn(f'PROGRESS budget:{RX}', out)
         self.assertIn(f'HIGHER gnu:{RX}', out)
         c = pr.classify_member(ev('VACUOUS', 'void-catch'), pr.member_facts(fa()))

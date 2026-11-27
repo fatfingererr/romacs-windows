@@ -1864,10 +1864,13 @@ impl Vm {
     /// before each.
     fn notify_unbind_forwarded(&mut self, slot: usize, fwd: Fwd, frame: &crate::gc::RootFrame, let_default: bool) -> Result<()> {
         if matches!(fwd, Fwd::Buffer(_)) && !let_default {
+            // REENTRY(notify_watchers_at, rooted): OLD and OWNER are read from the caller's frame before each call
             return self.notify_watchers_at(slot, self.rooted(frame, 0), "unlet", Some(self.rooted(frame, 1)));
         }
+        // REENTRY(notify_watchers_at, rooted): OLD and OWNER are read from the caller's frame before each call
         self.notify_watchers_at(slot, self.rooted(frame, 0), "set", Some(Value::NIL))?;
         if !matches!(fwd, Fwd::Buffer(_)) && self.localized_forwarded(slot).is_none() {
+            // REENTRY(notify_watchers, rooted): OLD and OWNER are read from the caller's frame before each call
             self.notify_watchers(slot, self.rooted(frame, 0), "unlet")?;
         }
         Ok(())

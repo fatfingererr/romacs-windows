@@ -346,9 +346,7 @@ Beta's set_default and restore_binding emit one each."
       (remove-variable-watcher 'this-command #'command-loop-tests--watch))))
 
 (ert-deftest command-loop-tests-step-watcher ()
-  "GNU reports only the Lisp write.
-Beta's romacs--command-loop-top and romacs--command-loop-step also call Lisp setters."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "GNU reports only the Lisp write: the loop's own writes are C's."
   (command-loop-tests--with-input (list 'f5 'f12)
     (local-set-key [f5] (lambda () (interactive) (setq this-command 'changed)))
     (add-variable-watcher 'this-command #'command-loop-tests--watch)
@@ -357,6 +355,56 @@ Beta's romacs--command-loop-top and romacs--command-loop-step also call Lisp set
           (recursive-edit)
           (should (equal command-loop-tests--log '((this-command changed set nil)))))
       (remove-variable-watcher 'this-command #'command-loop-tests--watch))))
+
+(defun command-loop-tests--watch-value (symbol value operation _locus)
+  "Record a watcher notification without its locus."
+  (push (list symbol value operation) command-loop-tests--log))
+
+(defmacro command-loop-tests--watching (variable &rest body)
+  "Run BODY with `command-loop-tests--watch-value' watching VARIABLE."
+  (declare (indent 1) (debug (form body)))
+  `(progn (add-variable-watcher ,variable #'command-loop-tests--watch-value)
+          (unwind-protect (progn ,@body)
+            (remove-variable-watcher ,variable #'command-loop-tests--watch-value))))
+
+(ert-deftest command-loop-tests-step-watcher-deactivate-mark ()
+  "The loop's resets of `deactivate-mark' are C writes: only the command's own `setq' reports."
+  (command-loop-tests--with-input (list 'f5 'f7 'f12)
+    (local-set-key [f5] (lambda () (interactive) (push 'f5 command-loop-tests--log)))
+    (local-set-key [f7] (lambda () (interactive) (setq deactivate-mark t) (push 'f7 command-loop-tests--log)))
+    (command-loop-tests--watching 'deactivate-mark (recursive-edit))
+    (should (equal (reverse command-loop-tests--log) '(f5 (deactivate-mark t set) f7)))))
+
+(ert-deftest command-loop-tests-step-watcher-num-input-keys ()
+  "The loop's count of key sequences read is a C write."
+  (command-loop-tests--with-input (list 'f5 'f12)
+    (local-set-key [f5] (lambda () (interactive) (push 'f5 command-loop-tests--log)))
+    (command-loop-tests--watching 'num-input-keys (recursive-edit))
+    (should (equal (reverse command-loop-tests--log) '(f5)))))
+
+(ert-deftest command-loop-tests-step-watcher-shift-translated ()
+  "Both the reader's and the loop's writes of `this-command-keys-shift-translated' are C writes."
+  (command-loop-tests--with-input (list 'S-f6 'f12)
+    (local-set-key [f6] (lambda () (interactive)
+                          (push (list 'f6 this-command-keys-shift-translated) command-loop-tests--log)))
+    (command-loop-tests--watching 'this-command-keys-shift-translated (recursive-edit))
+    (should (equal (reverse command-loop-tests--log) '((f6 t))))))
+
+(ert-deftest command-loop-tests-report-signal-escapes-edit ()
+  "keyboard.c cmd_error is command_loop_2's handler: a signal out of it leaves the edit."
+  (command-loop-tests--with-input (list 'f5 'f12)
+    (local-set-key [f5] (lambda () (interactive) (push 'boom command-loop-tests--log) (error "boom")))
+    (let ((post-command-hook (list (lambda () (push (list 'post this-command) command-loop-tests--log))))
+          ;; Signals only the first time: a handler that also covered the
+          ;; report would report again and run on, not loop forever.
+          (command-error-function (lambda (&rest _)
+                                    (let ((first (not (memq 'report command-loop-tests--log))))
+                                      (push 'report command-loop-tests--log)
+                                      (when first (error "in report"))))))
+      (condition-case err (recursive-edit)
+        (error (push (list 'outer err) command-loop-tests--log))))
+    (should (equal (reverse command-loop-tests--log) '((post nil) boom report (outer (error "in report")))))
+    (should (equal unread-command-events '(f12)))))
 
 (defun command-loop-tests--assert-key (keys residue)
   "Assert translated KEYS and the remaining unread RESIDUE."
@@ -891,9 +939,7 @@ Beta's romacs--read-key-sequence fails to dispatch the help command in this batc
 (defconst command-loop-tests--file (or load-file-name buffer-file-name))
 
 (ert-deftest command-loop-tests-batch-top-level ()
-  "GNU reenters depth zero after the startup throw.
-Beta's romacs--top-level reaches batch startup without a catch."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "GNU reenters depth zero after the startup throw."
   (let ((executable (expand-file-name invocation-name invocation-directory))
         (args (and (fboundp 'romacs--take-user-signal) '("--loadup"))))
     (with-temp-buffer
@@ -904,6 +950,48 @@ Beta's romacs--top-level reaches batch startup without a catch."
         (should (equal (split-string (buffer-string) "\n" t)
                        '("No recursive edit is in progress"
                          "KILL ((post nil 1) my-top (post my-top 0))")))))))
+
+;; Romacs's turn outcomes a batch row prints, beside GNU's observations.
+(defvar command-loop-tests--turns nil)
+
+(defun command-loop-tests--batch-two-top-level ()
+  "Throw to `top-level' from batch startup, then again from the depth-0 loop."
+  (defalias 'my-top2 (lambda () (interactive)
+                       (push 'my-top2 command-loop-tests--log)
+                       (top-level)))
+  (global-set-key [f5] 'my-top2)
+  (when (fboundp 'romacs--command-loop-prologue)
+    (fset 'romacs-turn-end (lambda (kind outcome)
+                             (when (eq (car-safe outcome) 'throw)
+                               (push (list kind outcome) command-loop-tests--turns)))))
+  (setq command-loop-tests--log nil
+        unread-command-events (list 'f5)
+        post-command-hook
+        (list (lambda ()
+                (push (list 'post this-command (recursion-depth)) command-loop-tests--log)))
+        kill-emacs-hook
+        (list (lambda ()
+                (princ (format "KILL %S\n" (reverse command-loop-tests--log)))
+                (when command-loop-tests--turns
+                  (princ (format "TURNS %S\n" (reverse command-loop-tests--turns)))))))
+  (top-level)
+  (princ "LOAD RESUMED\n"))
+
+(ert-deftest command-loop-tests-batch-two-top-level ()
+  "GNU's depth-0 loop runs under its own top-level catch; a throw out of it
+ends a batch session normally (keyboard.c command_loop)."
+  (let ((executable (expand-file-name invocation-name invocation-directory))
+        (args (and (fboundp 'romacs--take-user-signal) '("--loadup"))))
+    (with-temp-buffer
+      (let* ((status (apply #'call-process executable nil '(t t) nil
+                            (append args (list "-Q" "--batch" "-l" command-loop-tests--file
+                                               "-f" "command-loop-tests--batch-two-top-level"))))
+             (lines (split-string (buffer-string) "\n" t)))
+        (should (= status 0))
+        (should (equal (seq-remove (lambda (line) (string-prefix-p "TURNS " line)) lines)
+                       '("KILL ((post nil 0) my-top2)")))
+        (when (fboundp 'romacs--command-loop-prologue)
+          (should (member "TURNS ((command (throw top-level nil)))" lines)))))))
 
 (defvar command-loop-tests--minor-active nil)
 

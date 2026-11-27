@@ -28,6 +28,15 @@ outstanding or a ping unanswered; an owner answers from every wait it
 makes, so only a Lisp loop that never waits, or a native hang, leaves
 one unanswered.")
 
+;; The turn pair's hooks (command-loop DESIGN §2.3.1): no-ops until
+;; ownership's O1a-3b defines them.  A turn does not call a hook that is
+;; still `ignore' (crates/romacs-vm/src/command_loop/turn.rs); a definition
+;; or an advice replaces it, and the turn calls it.
+(defalias 'owner--turn-start #'ignore
+  "Called with KIND and OBJECT as a turn opens (command-loop DESIGN §2.3.1).")
+(defalias 'romacs-turn-end #'ignore
+  "Called with KIND and OUTCOME as a turn closes (command-loop DESIGN §2.3.1).")
+
 (defvar owner-output-batch 16
   "Process output dispatches an owner runs between two looks for calls.
 A call queued behind a stream of output waits at most this many.")

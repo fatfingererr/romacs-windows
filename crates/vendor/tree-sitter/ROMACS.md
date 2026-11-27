@@ -18,6 +18,23 @@ lands as its own commit, listed below with its reason and measurement.
 
 Each is its own commit in Romacs's history.
 
+- `tree-sitter: Read a subtree's reference count atomically`
+  (`src/atomic.h`, `src/subtree.c`, `src/parser.c`). Tree copies share
+  subtrees and are how a tree is used on several threads (`ts_tree_copy`);
+  Romacs's ahead parse drops its copies on the parse thread while the main
+  thread edits its own. Retain and release were atomic, but the reads that
+  decide a holder is the only one and may change a subtree in place
+  (`ts_subtree_make_mut`, `ts_subtree_compress`, the parser's balancing) and
+  the assertions were plain loads, and `ts_subtree_clone` copied the count
+  with the node: C data races with a release on another thread. They are
+  acquire loads now (`atomic_load_count`, a `mov` on x86) where the compiler
+  has GCC's atomic builtins, as on every target Romacs builds; the Windows
+  and TinyCC branches keep their plain loads, as their `atomic_load` does.
+  A clone copies the node but its count. Instructions on 300 insert-and-delete reparses of
+  GNU `search.c`: -0.106% (null pair +0.012%); query captures over it: +0.022%
+  (null +0.017%). `tools/treesit-fuzz`: every check holds over 72 runs.
+  Reported upstream separately.
+
 - `perf(parser): enumerate viable missing terminals from the grammar row`
   (`src/parser.c`, `src/language.c`, `src/language.h`). Recovery scans
   the grammar's existing entries once to collect shifts whose destination

@@ -555,6 +555,7 @@ impl Vm {
     ///
     /// Any other error SOURCE's evaluation ends with.
     pub fn eval_as_wait(&mut self, source: &str) -> crate::Result<Option<crate::Local<'_>>> {
+        // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM, or none for a quit, whose flag is a constant
         let (result, quit) = self.quit_watched(|vm| vm.eval_source_raw(source));
         match result {
             Ok(value) => Ok(Some(crate::Local::new(self, value))),

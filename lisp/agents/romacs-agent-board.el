@@ -550,13 +550,13 @@ work), dim when none presses; then its folder."
 
 (defun romacs-agent-board--local-refresh ()
   "Refresh the board when its listing is this editor's own."
-  (when (eq romacs-agent-board-source romacs-agent-log-local)
+  (when (romacs-agent-log-local-source-p romacs-agent-board-source)
     (romacs-agent-board--refresh)))
 
 (defun romacs-agent-board--listing-event (_session event)
   "Invalidate the local listing when EVENT can move its filter inputs."
   (when-let* (((memq (plist-get event :type) '(changed selection cwd)))
-              ((eq romacs-agent-board-source romacs-agent-log-local))
+              ((romacs-agent-log-local-source-p romacs-agent-board-source))
               (buffer (get-buffer romacs-agent-board--name)))
     (with-current-buffer buffer (setq romacs-agent-board--listing nil))))
 
@@ -717,12 +717,13 @@ where it is answered."
 
 (defun romacs-agent-board-settle ()
   "Hide this thread in Settled until explicitly brought back with this key.
-Say when its delegated tasks are still at work."
+A thread drawn settled is brought back, any other settled: as drawn,
+not as it may be by now.  Say when its delegated tasks are still at work."
   (interactive nil romacs-agent-board-mode)
   (romacs-agent-board--acting)
   (let* ((row (romacs-list-row))
          (summary (or (plist-get row :summary) (user-error "No thread on this line"))))
-    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary) t)
+    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary) (eq (plist-get row :key) 'settled))
       (user-error "That thread is gone"))
     (romacs-agent-board--redraw t)
     (when (and (not (eq (plist-get row :key) 'settled))

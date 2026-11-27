@@ -659,6 +659,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let key = store::key(identity, root, &source, &digest);
         host::enter_record();
         let mut names = unit::Names::default();
+        // REENTRY(compile_walk, clean): the source, key and names are Rust data; nothing heap is used after the walk
         let walked = self.compile_walk(&source, &mut names);
         let records = host::leave_record();
         let inputs: Vec<Json> = records.into_iter()
@@ -707,8 +708,10 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// compile.
     fn compile_walk(&mut self, source: &Path, names: &mut unit::Names)
         -> Result<std::result::Result<Vec<(usize, usize, usize, usize, Vec<u8>)>, String>> {
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         self.eval_source_raw("(require 'romacs-compile)")?;
         let file = serde_json::to_string(&source.to_string_lossy()).map_err(|e| e.to_string())?;
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         let begun = self.eval_source_raw(&format!("(romacs-compile--begin {file})"))?;
         if begun != Value::NIL {
             return Ok(Err(self.source_string(begun).unwrap_or("not compiled").to_owned()));
@@ -716,6 +719,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let eof = self.intern(":eof");
         let mut units = vec![];
         loop {
+            // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
             let next = self.eval_source_raw("(romacs-compile--next)")?;
             if next == eof {
                 break;
@@ -737,6 +741,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                 emitted.push((form, numbers, specials));
             }
             for (form, [byte, end, line, ordinal], specials) in emitted {
+                // REENTRY(compile_unit, clean): each emission is a Rust form before any unit compiles; :eof is in the initial obarray, whose symbols are never reclaimed
                 let data = match self.compile_unit(&form, specials, names) {
                     Ok(data) => data,
                     // A constant a unit cannot keep: the file is source by design.
@@ -746,6 +751,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                 units.push((ordinal?, byte?, end?, line?, data));
             }
         }
+        // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         let report = self.eval_source_raw("(romacs-compile--end)")?;
         let not_inlined: Vec<String> = self.list_values(report)?.get(1).map_or(Ok(vec![]), |v| self.list_values(*v))?
             .into_iter()
@@ -765,6 +771,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                      std::mem::replace(&mut self.mutator.lazy_regime, false),
                      std::mem::replace(&mut self.mutator.defer_expansion_errors, false));
         self.mutator.seed_file_specials = true;
+        // REENTRY(compile_request, clean): FORM is Rust data; the result is a function id the encoder reads afterwards
         let compiled = self.compile_request(form);
         self.mutator.seed_file_specials = false;
         (self.mutator.file_specials, self.mutator.lazy_regime, self.mutator.defer_expansion_errors) = saved;

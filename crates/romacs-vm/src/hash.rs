@@ -110,6 +110,7 @@ impl Weakness {
 }
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: hash table accessors
 pub(super) struct HashTable {
     pub(super) test: Test,
     pub(super) weakness: Weakness,
