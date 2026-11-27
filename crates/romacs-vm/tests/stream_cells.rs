@@ -123,7 +123,7 @@ fn each_streams_context_cells_are_its_own() {
     // A's single command starts after its first key; B's at its start.
     select(&mut vm, A);
     eval(&mut vm, "(progn (setq unread-command-events '(f1)) (read-key-sequence nil)
-        (setq unread-command-events '((t . f2))) (read-key-sequence nil nil t))");
+        (setq unread-command-events '((t . f2))) (read-key-sequence nil t))");
     assert_eq!((vm.input_stream_single_key_start(A), vm.input_stream_single_key_start(b)), (Some(1), Some(0)));
     step(&mut vm, b, "f2");
     assert_eq!(vm.input_stream_single_key_start(A), Some(1), "B's step left A's start");

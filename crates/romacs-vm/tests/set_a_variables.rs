@@ -1,10 +1,9 @@
 //! Set A's variables as built-in input-stream cells (command-loop DESIGN
 //! §2.1, slice C1b): none can be aliased, made void or buffer-local. GNU
-//! refuses each for its DEFVAR_KBOARD five; for the five DEFVAR_LISP globals
+//! refuses each for its `DEFVAR_KBOARD` five; for the five `DEFVAR_LISP` globals
 //! it refuses aliasing and making void but allows buffer-local values
-//! (divergence D007), and its Lisp `undo-auto--this-command-amalgamating'
-//! allows all three (divergence D008). Each test has a VM of its own, as a
-//! refusal that fails would change the variable for the rest of a process.
+//! (divergence D007), and its Lisp `undo-auto--this-command-amalgamating`
+//! allows all three (divergence D008).
 use romacs_vm::Vm;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -24,8 +23,8 @@ fn refusal(vm: &mut Vm, source: &str) -> String {
 
 #[test]
 fn set_a_refuses_aliasing() {
+    let mut vm = gnu_lisp::gnu_lisp(&[]);
     for name in KBOARD.iter().chain(&GLOBAL).chain(&[AMALGAMATING]) {
-        let mut vm = gnu_lisp::gnu_lisp(&[]);
         assert_eq!(refusal(&mut vm, &format!("(defvaralias '{name} 'set-a-target)")),
                    format!("(error \"Cannot make a built-in variable an alias: {name}\")"));
     }
@@ -33,8 +32,8 @@ fn set_a_refuses_aliasing() {
 
 #[test]
 fn kboard_cells_refuse_buffer_local_values() {
+    let mut vm = gnu_lisp::gnu_lisp(&[]);
     for name in KBOARD {
-        let mut vm = gnu_lisp::gnu_lisp(&[]);
         let refused = format!("(error \"Symbol {name} may not be buffer-local\")");
         assert_eq!(refusal(&mut vm, &format!("(with-temp-buffer (make-local-variable '{name}))")), refused);
         assert_eq!(refusal(&mut vm, &format!("(make-variable-buffer-local '{name})")), refused);
@@ -45,14 +44,14 @@ fn kboard_cells_refuse_buffer_local_values() {
 /// probe `class.el`); the stream cell refuses.
 #[test]
 fn global_cells_refuse_buffer_local_values() {
+    let mut vm = gnu_lisp::gnu_lisp(&[]);
     for name in GLOBAL {
-        let mut vm = gnu_lisp::gnu_lisp(&[]);
         assert_eq!(refusal(&mut vm, &format!("(with-temp-buffer (make-local-variable '{name}))")),
                    format!("(error \"Symbol {name} may not be buffer-local\")"));
     }
 }
 
-/// D008: GNU's Lisp `defvar' can be made void and buffer-local (pinned probe
+/// D008: GNU's Lisp `defvar` can be made void and buffer-local (pinned probe
 /// `class2.el`: `nil aliased t`); the stream cell refuses as a built-in does.
 #[test]
 fn the_amalgamating_cell_is_a_builtin() {
