@@ -57,6 +57,10 @@ impl Vm {
         let id = self.stream();
         self.streams.store(id, store);
     }
+    /// The number of the input stream current on this mutator.
+    pub fn input_stream_current(&self) -> usize {
+        self.stream().number()
+    }
     /// A new input stream: its number.
     pub fn input_stream_open(&mut self) -> usize {
         self.streams.open().number()

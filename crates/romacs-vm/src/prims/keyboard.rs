@@ -160,6 +160,13 @@ fn command_loop_top(cx) {
     Ok(Value::NIL)
 }}
 
+// The number of the input stream current on this mutator, which its steps
+// and Lisp read (command-loop DESIGN §2.1; GNU's `current_kboard`).
+defsubr! { name = "romacs--input-stream", gnu = "romacs:input-stream", effect = Reads,
+fn input_stream(cx) {
+    Value::integer(i64::try_from(cx.input_stream_current()).unwrap_or(i64::MAX)).map_err(Fault::Error)
+}}
+
 // A new input stream (command-loop DESIGN §2.1; GNU makes a KBOARD per
 // terminal): its number, a fixnum.
 defsubr! { name = "romacs--input-stream-open", gnu = "romacs:input-stream", effect = Global,

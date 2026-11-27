@@ -302,6 +302,10 @@ mod leaf {
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
         }
+        /// The current input stream's number (`Vm::input_stream_current`).
+        pub(crate) fn input_stream_current(&self) -> usize {
+            self.vm.input_stream_current()
+        }
         /// A new input stream: its number (`Vm::input_stream_open`).
         pub(crate) fn input_stream_open(&mut self) -> usize {
             self.vm.input_stream_open()
