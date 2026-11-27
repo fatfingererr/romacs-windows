@@ -157,3 +157,107 @@ fn a_top_level_run_after_a_call_from_rust_keeps_its_program() {
     vm.execute_raw(function).unwrap();
     assert!(!vm.mutator_rest.execution.holds_nothing(), "a top-level run left its program among the spares");
 }
+
+const DEEP: &str = "(defun rq-deep (n) (if (> n 0) (let ((a (cons n nil))) (+ (car a) (rq-deep (1- n)))) 0))";
+/// As DEEP, allocating nothing: no collection lands in a measured loop, whose
+/// cost would then hang on how often the harness collects.
+const DEEP_PLAIN: &str = "(defun rq-deep (n) (if (> n 0) (let ((a n)) (+ a (rq-deep (1- n)))) 0))";
+
+/// A call from Rust's exit costs the same however deep its callee went: it
+/// does not clear what the callee left in its registers, which a Lisp
+/// call's return does not either (a self-insert command run by the command
+/// loop goes deep). The bar, depth 400 at most depth 100 + 3,500 over Lisp,
+/// catches that exit fill: before R2 the difference was 10,934 (6,032
+/// against 16,966). After R2 it measures 2,200-2,444, all of it the
+/// engine's frames buffer regrowing from 16 records: with a 512-record
+/// start it is 26-179, but that start costs every call from Rust about 190
+/// (4.79 direct calls). The bar comes back down once frames are stored as
+/// offsets and the buffer stays with its program. Counted on
+/// non-incremental gate builds (`tools/lib/nonincremental_tests.txt`).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
+fn a_deep_call_from_rust_costs_no_more_over_lisp_than_a_shallow_one() {
+    let mut vm = vm_with(DEEP_PLAIN);
+    vm.set_gc_stress(0);
+    vm.set_collection_floor(usize::MAX / 4);
+    let deep = vm.intern("rq-deep");
+    let mut over_lisp = |depth: i64| {
+        let lisp = per_iteration(&mut vm, "", &format!("(rq-deep {depth})"));
+        let arg = [Value::integer(depth).unwrap()];
+        for _ in 0..10 {
+            vm.reader_call(deep, &arg).unwrap();
+        }
+        let request = per_time(|| {
+            for _ in 0..N {
+                vm.reader_call(deep, &arg).unwrap();
+            }
+        });
+        request - lisp
+    };
+    let (shallow, deep) = (over_lisp(100), over_lisp(400));
+    eprintln!("over Lisp: depth 100 {shallow:.0}, depth 400 {deep:.0}");
+    assert!(deep <= shallow + 3_500.0, "a call from Rust costs {deep:.0} over Lisp at depth 400, {shallow:.0} at depth 100");
+}
+
+const KEEP: &str = "(defvar rq-weak (make-hash-table :test 'eq :weakness 'key))
+  (defun rq-fill (n) (if (> n 0) (let ((a (cons n nil))) (puthash a t rq-weak) (+ (car a) (rq-fill (1- n)))) 0))
+  (defun rq-collect () (garbage-collect) (hash-table-count rq-weak))";
+
+/// The most any idle program's registers may hold of what its last run left.
+fn idle_extent(vm: &Vm) -> usize {
+    std::iter::once(&vm.mutator_rest.execution).chain(&vm.mutator_rest.spare_programs).map(|p| p.dirty).max().unwrap_or(0)
+}
+
+/// What a deep call from Rust left in its registers is not kept alive by
+/// the next call on them. The next, shallow call takes the file the deep
+/// one wrote, its weak keys still in it (no collection between). A
+/// collection inside it keeps at most what sits in its own live frame's
+/// slots it has not written (`Registers`' retention bound) and clears the
+/// rest of the deep extent, so its exit gives the file back with its own
+/// small extent, NIL above; a collection after it keeps nothing.
+#[test]
+fn a_collection_frees_what_an_earlier_call_from_rust_left() {
+    let mut vm = vm_with(KEEP);
+    vm.set_gc_moving(true);
+    vm.set_gc_verify(true);
+    vm.set_gc_stress(0);
+    vm.set_collection_floor(usize::MAX / 4);
+    let (fill, collect) = (vm.intern("rq-fill"), vm.intern("rq-collect"));
+    assert_eq!(vm.reader_call(fill, &[Value::integer(200).unwrap()]).unwrap().as_integer().unwrap(), 20_100);
+    let deep = idle_extent(&vm);
+    assert!(deep >= 200, "the deep call's file went back with extent {deep}");
+    CLEARED.with(|log| log.borrow_mut().clear());
+    let during = vm.reader_call(collect, &[]).unwrap().as_integer().unwrap();
+    // The collection cleared the deep tail from the running shallow call's
+    // file, not from an idle one.
+    let cleared: usize = CLEARED.with(|log| log.borrow().iter().sum());
+    assert!(cleared + 64 >= deep, "the collection inside the next call cleared {cleared} slots of its running file, the deep extent {deep}");
+    let shallow = idle_extent(&vm);
+    assert!(shallow < 64, "the collection inside the next call left the deep extent: {shallow} of {deep}");
+    let idle = std::iter::once(&vm.mutator_rest.execution).chain(&vm.mutator_rest.spare_programs);
+    assert!(idle.into_iter().all(Program::at_rest), "an idle file holds a value above its extent");
+    assert!(during <= 4, "a collection in the next call kept {during} of 200 conses the deep call left");
+    vm.collect(&mut []);
+    let after = vm.eval_source_raw("(hash-table-count rq-weak)").unwrap().as_integer().unwrap();
+    assert_eq!(after, 0, "a collection after the next call kept what the deep call left");
+}
+
+/// What a call from Rust left in its registers is gone after the next
+/// collection, which moves objects: no idle file holds a Value across one.
+#[test]
+fn a_collection_clears_what_a_call_from_rust_left() {
+    let mut vm = vm_with(DEEP);
+    vm.set_gc_moving(true);
+    vm.set_gc_verify(true);
+    let deep = vm.intern("rq-deep");
+    let arg = Value::integer(200).unwrap();
+    for _ in 0..3 {
+        assert_eq!(vm.reader_call(deep, &[arg]).unwrap().as_integer().unwrap(), 20_100);
+        vm.collect(&mut []);
+        let idle = std::iter::once(&vm.mutator_rest.execution).chain(vm.mutator_rest.spare_programs.iter());
+        for program in idle {
+            assert_eq!(program.dirty, 0, "an idle program's registers kept what its run left");
+            assert!(program.registers.iter().all(|&v| v == Value::NIL), "an idle register file holds a Value after a collection");
+        }
+    }
+}

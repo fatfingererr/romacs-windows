@@ -1800,6 +1800,8 @@ impl Vm {
             return false;
         }
         if [self.conses.log_lost(), self.closures.log_lost(), self.cells.log_lost(), self.objects.log_lost(), self.functions.changed().is_none()].contains(&true) {
+            // Counted as a collection: idle registers end clear, as after any.
+            self.clear_dead_tails();
             self.promote_all();
         } else {
             self.minor(roots);
