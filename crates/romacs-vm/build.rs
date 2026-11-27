@@ -670,10 +670,13 @@ fn generate_primitives(root: &Path, out: &Path) {
     let manifest: Vec<_> = rows.iter().filter(|r| r.gate.is_none()).map(|r| format!(
         "{{\"name\":{},\"rust\":{},\"ident\":{},\"gnu\":{},\"effect\":{},\"min\":{},\"max\":{}}}",
         json_string(&r.name), json_string(&format!("{}:{}", r.source, r.line)), json_string(&r.ident), json_string(&r.gnu), json_string(&r.effect), r.arity, r.max.map_or_else(|| json_string("many"), |n| n.to_string()))).collect();
-    let mut docs: Vec<(&str, &str)> = rows.iter()
-        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc))).collect();
+    // A gated primitive's row under its gate, as its registration: no build
+    // without the primitive carries its name or docstring.
+    let mut docs: Vec<(&str, &str, Option<&str>)> = rows.iter()
+        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc, r.gate))).collect();
     docs.sort_unstable();
-    let docs: String = docs.iter().map(|(name, doc)| format!("    ({name:?}, {doc:?}),\n")).collect();
+    let docs: String = docs.iter()
+        .map(|(name, doc, gate)| format!("    {}({name:?}, {doc:?}),\n", gate_attribute(*gate))).collect();
     fs::write(out.join("primitive_docs.rs"), format!(
         "/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
          pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")).unwrap();

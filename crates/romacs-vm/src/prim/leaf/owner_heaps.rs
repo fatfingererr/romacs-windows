@@ -14,6 +14,16 @@ impl Leaf<'_> {
             None => Ok(Value::NIL),
         }
     }
+    /// (HEAP . INDEX) of OBJECT, an entry of the objects table, or nil.
+    pub(crate) fn owner_heap_of(&mut self, object: Value) -> Out {
+        let Some(i) = object.index_if(0).filter(|&raw| raw & crate::image::IMAGE == 0)
+            .and_then(|raw| raw.checked_sub(1)).filter(|&i| i < self.vm.objects.len()) else {
+            return Ok(Value::NIL);
+        };
+        let heap = Value::integer(i64::from(self.vm.objects.heap_of(i))).map_err(Fault::Error)?;
+        let index = Value::integer(i64::try_from(i).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        Ok(self.vm.alloc_cons(heap, index))
+    }
     /// `Vm::owner_heaps_totals`, as a list.
     pub(crate) fn owner_heaps_totals(&mut self) -> Out {
         let mut list = Value::NIL;

@@ -112,6 +112,8 @@ fn act_in_role() -> bool {
         Ok("image-frees") => image_frees(&store.unwrap()),
         Ok("image-blocks") => image_blocks(&store.unwrap()),
         Ok("l1-image") => l1_image(&store.unwrap()),
+        #[cfg(feature = "owner-heaps")]
+        Ok("owner-buffers") => owner_buffers(&store.unwrap()),
         Ok("heap-file") => heap_file(&store.unwrap()),
         Ok("trim") => trim(),
         Ok("alone") => alone(),
@@ -1147,6 +1149,72 @@ fn a_world_built_with_l1_on_publishes_no_before_image() {
     let store = scratch.join("store");
     let overwritten = format!("(nil \"{}\")", "x".repeat(40));
     assert_eq!(outcome(&mut child_of(L1_IMAGE, "l1-image", &store)), json!({"sentinel": false, "value": overwritten}).to_string());
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[cfg(feature = "owner-heaps")]
+const OWNER_BUFFERS: &str = "a_buffer_made_after_a_restore_is_a_handle_that_never_moves_and_survives_a_minor";
+
+/// A world with a buffer of its own; restored, a buffer made before any
+/// owner's turn, its heap and index (`romacs--owner-heap-of`) beside the
+/// image's buffer's, then after a requested compaction, then after an
+/// automatic minor collection with the buffer held in a list.
+#[cfg(feature = "owner-heaps")]
+fn owner_buffers(store: &Path) {
+    let world = World::new(store.to_owned(), vec!["consumer world-image-owner-buffers".into()]).unwrap();
+    match world.launch::<u64>(|| std::env::args_os().skip(1).collect(), true, |_| {}) {
+        Launch::Build => {
+            world.begin_build().unwrap();
+            let built = world.build(|| {
+                let mut vm = Vm::new();
+                vm.world_begin();
+                vm.eval_source("(get-buffer-create \"owner-image-built\")").unwrap();
+                Ok((vm, 42u64, json!({})))
+            });
+            std::process::exit(i32::from(built.is_err()));
+        }
+        Launch::Restored { mut vm, .. } => {
+            vm.world_reinit();
+            let eval = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap();
+            let built = eval(&mut vm, "(car (romacs--owner-heap-of (get-buffer \"owner-image-built\")))");
+            let made = eval(&mut vm, "(progn (setq owner-image-made (get-buffer-create \"owner-image-made\")) \
+                                      (setq owner-image-kept (list owner-image-made 'kept)) (romacs--owner-heap-of owner-image-made))");
+            vm.collect_compacting();
+            let compacted = eval(&mut vm, "(romacs--owner-heap-of owner-image-made)");
+            vm.set_gc_minor(true);
+            eval(&mut vm, "(romacs--take-collections)");
+            // Collections until a minor among them (a full may come first, for the heap's growth).
+            let kinds = eval(&mut vm, "(let (kinds (n 0)) (while (and (not (memq 'minor kinds)) (< n 50)) \
+                                       (let ((g gcs-done)) (while (= g gcs-done) (make-list 1000 nil))) (setq n (1+ n)) \
+                                       (setq kinds (append kinds (mapcar #'car (cdr (romacs--take-collections)))))) \
+                                       (delete-dups kinds))");
+            let kept = eval(&mut vm, "(list (eq (car owner-image-kept) owner-image-made) (buffer-live-p (car owner-image-kept)) \
+                                      (buffer-name (car owner-image-kept)) (cadr owner-image-kept) (romacs--owner-heap-of owner-image-made))");
+            println!("WORLD-IMAGE {}", json!({"built": built, "made": made, "compacted": compacted, "kinds": kinds, "kept": kept}));
+        }
+        Launch::Chain { reason } => println!("WORLD-IMAGE {}", json!({"mode": "source", "reason": reason})),
+    }
+}
+
+/// A buffer the world built stays in the world's cards; one made after
+/// the restore, before any owner's turn, is a buffer handle (`H_BUF`, 255):
+/// no compaction moves it once it exists, and a minor collection keeps it
+/// and what holds it.
+#[cfg(feature = "owner-heaps")]
+#[test]
+fn a_buffer_made_after_a_restore_is_a_handle_that_never_moves_and_survives_a_minor() {
+    if act_in_role() {
+        return;
+    }
+    let scratch = scratch(OWNER_BUFFERS);
+    let store = scratch.join("store");
+    let got: serde_json::Value = serde_json::from_str(&outcome(&mut child_of(OWNER_BUFFERS, "owner-buffers", &store))).unwrap();
+    assert_eq!(got["built"], "0", "the image's buffer is the world's: {got}");
+    let made = got["made"].as_str().unwrap();
+    assert!(made.starts_with("(255 . "), "a handle's card: {got}");
+    assert_eq!(got["compacted"], made, "not moved: {got}");
+    assert!(got["kinds"].as_str().unwrap().contains("minor"), "a minor ran: {got}");
+    assert_eq!(got["kept"].as_str().unwrap(), format!("(t t \"owner-image-made\" kept {made})"), "{got}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
