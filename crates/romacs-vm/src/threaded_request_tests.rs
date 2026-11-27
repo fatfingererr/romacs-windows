@@ -43,6 +43,12 @@ fn vm_with(source: &str) -> Vm {
 /// (`tools/lib/nonincremental_tests.txt`). R1's target was a cut of 38%; it
 /// measured 35% (the request floor of an orchestration request, 3,658 to
 /// 2,371), and the bar sits just above what it reached.
+///
+/// The gate runs it with glibc's defaults. This test binary's engine takes
+/// its 768-byte frames buffer from glibc at every entry, so with
+/// `glibc.malloc.tcache_count=0` it reads 5.37. The production editor's
+/// request cost is allocator-independent (measured: 2,399 instructions a
+/// request either way).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized, non-incremental build")]
 fn a_call_from_rust_costs_at_most_4_5_direct_calls() {
