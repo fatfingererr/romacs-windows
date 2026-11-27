@@ -620,8 +620,8 @@ def incomplete_run(run_dir, reason):
     return None
 
 
-def suite_environment(src, run_dir, scratch, suite):
-    environment = run_env(src, scratch / suite)
+def suite_environment(src, run_dir, home):
+    environment = run_env(src, home)
     # Preserve outputs Nextest would otherwise discard on passing tests.
     environment['ROMACS_GATE_NOTICES'] = str(run_dir / NOTICES)
     environment['ROMACS_GATE_EVIDENCE'] = str(run_dir / EVIDENCE)
@@ -683,12 +683,13 @@ def run_feature_suites(src, run_dir, scratch, plan, expr, target, threads, suite
     flags = cargo_flags(src)
     build_environment = dict(env(src), CARGO_TARGET_DIR=f'{target}-features')
     failed, broken = [], False
-    for feature, binaries in plan.items():
+    for index, (feature, binaries) in enumerate(plan.items(), start=1):
         suite = 'feature-' + feature.replace('/', '+', 1)
+        home = scratch / f'f{index}'  # Leave room for Unix socket paths under TMPDIR.
         workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm2']
                       for binary in binaries)
         commands = feature_commands(feature, binaries, expr, flags, nextest, workers, repeat)
-        result = run_feature_suite(src, run_dir, scratch, suite, binaries, commands,
+        result = run_feature_suite(src, run_dir, home, suite, binaries, commands,
                                    build_environment, suites, repeat, t0)
         broken |= result is None
         failed.extend(result or ())
@@ -704,9 +705,9 @@ def feature_inventory_packages(suite, binaries, inventory):
                           for case in inventory[binary]['testcases'].values())})
 
 
-def run_feature_suite(src, run_dir, scratch, suite, binaries, commands, build_environment, suites, repeat, t0):
+def run_feature_suite(src, run_dir, home, suite, binaries, commands, build_environment, suites, repeat, t0):
     check, listing, command = commands
-    environment = suite_environment(src, run_dir, scratch, suite)
+    environment = suite_environment(src, run_dir, home)
     environment.update(CARGO_HOME=build_environment['CARGO_HOME'],
                        CARGO_TARGET_DIR=build_environment['CARGO_TARGET_DIR'])
     # A case can exist only with the feature enabled. Ask Nextest to apply
@@ -760,7 +761,7 @@ def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, re
     procs, inventories = {}, {}
     try:
         for suite in suites:
-            environment = suite_environment(src, run_dir, scratch, suite)
+            environment = suite_environment(src, run_dir, scratch / suite)
             options = ['--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
                        '--binaries-metadata', str(run_dir / f'{suite}-binaries.json')]
             listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']
