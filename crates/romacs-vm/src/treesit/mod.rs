@@ -484,6 +484,7 @@ pub(crate) enum Object {
 /// GNU's `Lisp_TS_Parser`. A copy shares the parser (no Lisp operation
 /// copies one).
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Parser {
     pub buffer: Value,
     pub language: Value,
@@ -503,6 +504,7 @@ pub(crate) struct Parser {
 /// GNU's `Lisp_TS_Node`: a node of the tree generation TREE, made when its
 /// parser's timestamp was TIMESTAMP.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Node {
     pub parser: Value,
     pub node: native::Node,
@@ -512,6 +514,7 @@ pub(crate) struct Node {
 
 /// GNU's `Lisp_TS_Query`: compiled on first use unless eager.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Query {
     pub language: Value,
     pub source: Value,
@@ -570,6 +573,7 @@ impl Compiled {
 
 /// A primitive suspended in a Lisp call; its values are traced.
 #[derive(Clone)]
+// GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Task {
     pub values: Vec<Value>,
     // CELL(Plain)

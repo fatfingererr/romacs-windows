@@ -468,6 +468,7 @@ impl Vm {
     pub(crate) fn mark_deactivated(&mut self) -> Faulty<()> {
         let deactivate = self.change_slots().deactivate;
         if self.variable_trapped(self.indirect_variable(deactivate)) || !self.mutator.deferred_writes.is_empty() {
+            // REENTRY(write_from_native, held): a native writer: queued for its engine's completion, or, with no engine to complete it, its watchers hold collection (rooted_write unset)
             return self.write_from_native(crate::watchers::NativeWrite::set(deactivate, Value::TRUE));
         }
         self.store_deactivated(deactivate)

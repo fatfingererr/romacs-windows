@@ -23,18 +23,22 @@
               pinned GNU binary; without one the stage cannot run.
   tests       the Rust tests the change can reach, by tools/lib/impact.py (the
               packages and test files it selects, and the structural rules),
-              run on this tree into CARGO_TARGET_DIR. The rules that run the
-              compiler (SLOW_RULES) and the live harnesses are the queue's, and
-              the summary names them. A change the map cannot place reaches
-              everything, which is the queue's full check: the stage says so
-              and does not pass. --no-tests leaves the stage out.
+              run on this tree into CARGO_TARGET_DIR. Codegen-sensitive tests
+              use a non-incremental build in a persistent sibling target.
+              The rules that run the compiler (SLOW_RULES) and the live
+              harnesses are the queue's, and the summary names them.
+              A change the map cannot place reaches
+              everything: the stage runs the structural and non-incremental
+              tests here and leaves the full check to the queue.
+              --no-tests leaves the stage out.
 
 One line a stage and one a finding, each with its fix. Exit 1 when a stage
 fails, 2 when one could not run.
 
 A run on a worktree with no uncommitted change leaves a receipt for HEAD's
 tree, ~/.cache/romacs/dev-check/receipts/TREE.json: the exit, each
-stage's status, whether the tests ran. The merge queue's submit reads it to
+stage's status, whether tests were requested, and a list of failing test
+identities when all test runs can be accounted for. The merge queue's submit reads it to
 know this exact tree was checked, and never reruns the check. ~ is the
 account's home from the password database, so a run under a private HOME
 or XDG_CACHE_HOME still leaves it there; ROMACS_DEV_CHECK_RECEIPTS names
@@ -325,12 +329,12 @@ def toolchain_path(env):
 
 
 def failures(log):
-    """The failing tests of a nextest LOG, each (TEST, WHY): WHY the lines its panic printed."""
+    """The failing tests of a nextest LOG as ((BINARY_ID, TEST), panic lines) pairs."""
     found, lines = {}, log.splitlines()
     for index, line in enumerate(lines):
-        failed = re.match(r'\s+(?:FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL)\b.*?\]\s+(?:\(.*?\)\s+)?(\S+ \S+)\s*$', line)
+        failed = re.match(r'\s+(?:FAIL|TIMEOUT|SIG[A-Z0-9]+|ABORT|EXEC FAIL)\b.*?\]\s+(?:\(.*?\)\s+)?(\S+)\s+(\S+)\s*$', line)
         if failed:
-            found.setdefault(failed[1], [])
+            found.setdefault(failed.groups(), [])
         panic = re.match(r"\s+thread '([^']+)' \(\d+\) panicked at ", line)
         if panic:
             why = []
@@ -339,9 +343,38 @@ def failures(log):
                     break
                 why.append(after.strip())
             for test in found:
-                if test.endswith(panic[1]) and not found[test]:
+                if test[1] == panic[1] and not found[test]:
                     found[test] = why
     return sorted(found.items())
+
+
+COMMAND_ERROR = re.compile(r'^error(?:\[[^\]\n]+\])?:', re.MULTILINE)
+NEXTEST_START = re.compile(r'^    Starting (\d+) tests? across ', re.MULTILINE)
+NEXTEST_DURATION = r'\[\s*\d+(?:\.\d+)?s\]'
+NEXTEST_SUMMARY = re.compile(
+    rf'^     Summary {NEXTEST_DURATION}\s+(\d+) tests? run: (\d+) passed(?:, (\d+) failed)?, \d+ skipped$',
+    re.MULTILINE)
+NEXTEST_FAIL = re.compile(rf'^\s+FAIL {NEXTEST_DURATION}\s+(?:\(\d+/\d+\)\s+)?(\S+)\s+(\S+)$')
+
+
+def nextest_failures(code, output):
+    """Exact ordinary failures in a complete Nextest run, or None when uncertain."""
+    selected = NEXTEST_START.findall(output)
+    reports = list(NEXTEST_SUMMARY.finditer(output))
+    if code not in (0, 100) or len(selected) != 1 or len(reports) != 1 or '\ufffd' in output:
+        return None
+    summary = reports[0]
+    ran, passed, failed = (int(value or 0) for value in summary.groups())
+    if ran == 0 or ran != int(selected[0]) or passed + failed != ran or COMMAND_ERROR.search(output[:summary.start()]):
+        return None
+    tail = [line.rstrip() for line in output[summary.end():].splitlines() if line.strip()]
+    if code == 0:
+        return [] if not failed and not tail else None
+    if not failed or len(tail) != failed + 1 or tail[-1] != 'error: test run failed':
+        return None
+    rows = [NEXTEST_FAIL.fullmatch(line) for line in tail[:-1]]
+    identities = {row.groups() for row in rows if row}
+    return sorted(identities) if len(identities) == failed else None
 
 
 def build_errors(log, limit=4):
@@ -363,11 +396,12 @@ def log_path(root):
 
 
 def tests(root, names, threads):
-    """(STATUS, SUMMARY, FINDINGS) of the tests a change to the paths NAMES can reach, on ROOT's tree."""
+    """(STATUS, SUMMARY, FINDINGS, FAILED_TESTS) of the tests the change can reach.
+    FAILED_TESTS is None when the stage never ran its commands."""
     path = toolchain_path(os.environ)
     if path is None:
         return 'SKIP', 'incomplete: no cargo (neither PATH nor ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN has cargo and cargo-nextest)', [
-            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH']
+            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH'], None
     # What the stage runs finds the toolchain on PATH; its caller's PATH is put back.
     before = os.environ.get('PATH')
     os.environ['PATH'] = path
@@ -412,54 +446,99 @@ def commands(runs, threads):
     return ([build] if build else []) + [
         ['cargo', 'nextest', 'run', '--cargo-profile', 'gate', '--locked', '--offline', '-p', package, *flags,
          '--test-threads', str(threads), '--no-fail-fast', '--retries', '0', '--no-tests=fail',
+         '--message-format', 'human', '--color', 'never',
          '--status-level', 'fail', '--final-status-level', 'fail', '-E', rule]
         for package, flags, rule in runs]
 
 
+def split_runs(runs, entries):
+    """Move ENTRIES out of the normal RUNS and into exact, per-package runs."""
+    targets, terms = {}, {}
+    for binary, name in entries:
+        package, _, target = binary.partition('::')
+        targets.setdefault(package, set()).add(target)
+        terms.setdefault(package, []).append(f'(binary_id(={binary}) & test(={name}))')
+    rules = {package: ' | '.join(tests) for package, tests in terms.items()}
+    normal = [(package, flags, f'({rule}) & not ({rules[package]})' if package in rules else rule)
+              for package, flags, rule in runs]
+    separate = [(package, [flag for target in sorted(targets[package])
+                           for flag in (('--test', target) if target else ('--lib',))], rule)
+                for package, rule in rules.items()]
+    return normal, separate
+
+
 def run_tests(root, names, threads):
     """The tests stage on ROOT's tree, with the toolchain on PATH."""
-    answer = impact.select(names, root, impact.metadata_of(root))
+    metadata = impact.metadata_of(root)
+    answer = impact.select(names, root, metadata)
+    try:
+        entries = impact.selected_nonincremental(impact.nonincremental_tests(root), answer)
+    except (OSError, ValueError) as exc:
+        return 'FAIL', 'could not read the non-incremental test list', [f'{exc}; fix: check the listed test identities'], None
     runs = plan(answer, root)
     if runs is None:
-        # The rest is the queue's, but the structural rules take seconds and no
-        # path selects them: a change that reaches everything still runs them.
-        rules = plan({**answer, 'everything': False, 'packages': {}, 'files': {}, 'leave': []}, root)
-        status, log, spent = execute(root, rules, threads)
-        if status:
-            return failed_runs(log.read_text(errors='replace'), spent)
+        runs = plan({**answer, 'everything': False, 'packages': {}, 'files': {}, 'leave': []}, root)
+    normal, separate = split_runs(runs, entries)
+    status, log, spent, failed = execute(root, normal, threads, separate, metadata['target_directory'])
+    if status:
+        return failed_runs(log.read_text(errors='replace'), spent, failed)
+    if answer['everything']:
         why = ', '.join(answer['reasons'][:3]) + (' ...' if len(answer['reasons']) > 3 else '')
-        return 'SKIP', f'the change reaches everything ({why}): the structural rules hold ({spent}); the queue runs the full check', [
-            'fix: none needed; submit, or run `python3 tools/gate full` for the whole suite here']
-    status, log, spent = execute(root, runs, threads)
+        return 'SKIP', f'the change reaches everything ({why}): the structural rules and non-incremental tests hold ({spent}); the queue runs the full check', [
+            'fix: none needed; submit, or run `python3 tools/gate full` for the whole suite here'], failed
     reached = f'{len(answer["packages"])} package(s) and {len(answer["files"])} test file(s) reached'
-    if status == 0:
-        return 'ok', f'{reached} hold ({spent}); {queue_runs(answer)}', []
-    return failed_runs(log.read_text(errors='replace'), spent)
+    return 'ok', f'{reached} hold ({spent}); {queue_runs(answer)}', [], failed
 
 
-def execute(root, runs, threads):
-    """Run RUNS' commands on ROOT's tree: (STATUS, LOG, SPENT), STATUS nonzero when any failed."""
-    log, started, status = log_path(root), time.monotonic(), 0
-    with log.open('w') as sink, tempfile.TemporaryDirectory(prefix='rdc-', dir=log.parent) as scratch:
+def execute(root, runs, threads, separate, target):
+    """Run both builds: (FAILED, LOG, SPENT, FAILED_TESTS)."""
+    log, started = log_path(root), time.monotonic()
+    with log.open('w+', encoding='utf-8', errors='replace') as sink, \
+         tempfile.TemporaryDirectory(prefix='rdc-', dir=log.parent) as scratch:
         env = test_environment(scratch)
-        for command in commands(runs, threads):
-            sink.write(f'$ {" ".join(command)}\n')
-            sink.flush()
-            status |= subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                     stdout=sink, stderr=subprocess.STDOUT).returncode
-    return status, log, f'{time.monotonic() - started:.0f} s, log {log}'
+        results = run_commands(root, commands(runs, threads), env, sink)
+        if separate:
+            sibling = Path(target).with_name(Path(target).name + '-nonincremental')
+            sink.write(f'\nNon-incremental tests in {sibling}\n')
+            results.extend(run_commands(root, commands(separate, threads),
+                                        {**env, 'CARGO_INCREMENTAL': '0', 'CARGO_TARGET_DIR': str(sibling)}, sink))
+    failed = (sorted({test for _, identities in results for test in identities})
+              if results and all(identities is not None for _, identities in results) else None)
+    return any(code for code, _ in results), log, f'{time.monotonic() - started:.0f} s, log {log}', failed
 
 
-def failed_runs(log, spent):
-    """(STATUS, SUMMARY, FINDINGS) of runs that failed, from their nextest LOG: the
-    tests that failed and the compiler's errors, either or both."""
+def run_commands(root, commands, env, sink):
+    """Log each command and retain its exit code and independently checked failures."""
+    results = []
+    for command in commands:
+        sink.write(f'$ {" ".join(command)}\n')
+        sink.flush()
+        start = sink.tell()
+        try:
+            code = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=sink, stderr=subprocess.STDOUT).returncode
+        except OSError as exc:
+            sink.write(f'error: {exc}\n')
+            code = 1
+        sink.seek(start)
+        output = sink.read()
+        if command[1:3] == ['nextest', 'run']:
+            failed = nextest_failures(code, output)
+        else:
+            failed = [] if code == 0 and not COMMAND_ERROR.search(output) else None
+        results.append((code, failed))
+    return results
+
+
+def failed_runs(log, spent, failed_tests=None):
+    """Report failed runs, with identities only when every run was accounted for."""
     failed, errors = failures(log), build_errors(log)
-    findings = [f'{test}: {" ".join(why)[:400] or "see the log"}' for test, why in failed] + \
+    findings = [f'{binary} {test}: {" ".join(why)[:400] or "see the log"}' for (binary, test), why in failed] + \
                [f'{error}; fix: make it compile' for error in errors]
     if not failed:
-        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log']
+        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log'], None
     built = '; and a package did not build' if errors else ''
-    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings
+    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings, failed_tests
 
 
 def report(stages):
@@ -481,14 +560,17 @@ def receipt_path(tree):
     return receipts / f'{tree}.json'
 
 
-def receipt(tree, head, trunk, stages, status, tests_ran):
+def receipt(tree, head, trunk, stages, status, tests_ran, failed_tests):
     """The receipt of a run over STAGES (NAME, STATUS, ...) that ended with STATUS, for TREE."""
-    return {'schema': 1, 'tree': tree, 'head': head, 'trunk': trunk, 'exit': status, 'tests': tests_ran,
-            'stages': [{'name': name, 'status': stage_status} for name, stage_status, *_ in stages],
-            'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+    record = {'schema': 1, 'tree': tree, 'head': head, 'trunk': trunk, 'exit': status, 'tests': tests_ran,
+              'stages': [{'name': name, 'status': stage_status} for name, stage_status, *_ in stages],
+              'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
+    if failed_tests is not None:
+        record['failed_tests'] = [{'binary_id': binary, 'test': test} for binary, test in failed_tests]
+    return record
 
 
-def write_receipt(root, trunk, stages, status, tests_ran):
+def write_receipt(root, trunk, stages, status, tests_ran, failed_tests):
     """Leave this run's receipt for HEAD's tree, when the worktree holds no uncommitted change
     (then what was checked is that tree): its path, or None."""
     if git(root, 'status', '--porcelain', '--untracked-files=no', check=False).stdout.strip():
@@ -498,7 +580,8 @@ def write_receipt(root, trunk, stages, status, tests_ran):
     path = receipt_path(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
     draft = path.with_name(f'.{path.name}.{os.getpid()}')
-    draft.write_text(json.dumps(receipt(tree, head, trunk, stages, status, tests_ran), indent=1) + '\n')
+    record = receipt(tree, head, trunk, stages, status, tests_ran, failed_tests)
+    draft.write_text(json.dumps(record, indent=1) + '\n')
     draft.replace(path)
     return path
 
@@ -516,12 +599,14 @@ def main():
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
+    failed_tests = None
     if not args.no_tests:
-        stages.append(('tests', *tests(ROOT, names, args.threads)))
+        *test_stage, failed_tests = tests(ROOT, names, args.threads)
+        stages.append(('tests', *test_stage))
     lines, status = report(stages)
     print('\n'.join(lines))
     try:
-        if write_receipt(ROOT, trunk, stages, status, not args.no_tests) is None:
+        if write_receipt(ROOT, trunk, stages, status, not args.no_tests, failed_tests) is None:
             print('dev-check: no receipt: the worktree has uncommitted changes, so no commit\'s tree was checked')
     except (OSError, RuntimeError) as exc:
         print(f'dev-check: no receipt: {exc}')

@@ -54,6 +54,7 @@ impl std::ops::DerefMut for BufferState {
     fn deref_mut(&mut self) -> &mut Self::Target { &mut *self.modification }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: buffer accessors
 pub(crate) struct ByteBuffer {
     pub(crate) state: BufferState,
     pub bytes: Vec<u8>,

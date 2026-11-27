@@ -47,19 +47,23 @@ impl Vm {
         {
             let form = self.expansion_form(function, 0)?;
             let form = Form::List(vec![Form::Sym("function".into()), form]);
+            // REENTRY(compile_request, held): an open compiler builder holds collection
             let entry = self.compile_request(&form)?.0;
             // ARGS are rooted across making the closure and read back.
             let frame = self.root_frame(args);
             self.mutator.propagate_next = true;
+            // REENTRY(execute_raw, rooted): ARGS are a frame across making the closure, read back
             let result = self.execute_raw(entry);
             self.release_request_entry(entry);
             self.mutator.propagate_next = false;
             let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
             self.drop_frame(frame);
+            // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
             return self.reader_call(result?, &args);
         } else {
             function
         };
+        // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
         self.reader_call(function, args)
     }
 
@@ -79,6 +83,7 @@ impl Vm {
             let count = Value::integer(args.len() as i64)?;
             return self.macroexpand_fault("wrong-number-of-arguments", &[name, count]);
         }
+        // REENTRY(macroexpand_value, clean): ARGS are not used after the expansion
         self.macroexpand_value(args[0], args.get(1).copied().unwrap_or(Value::NIL))
     }
 
@@ -147,6 +152,7 @@ impl Vm {
                 self.slots[slot].function
             } else {
                 let macro_symbol = self.intern("macro");
+                // REENTRY(autoload_do_load, rooted): FORM and ENVIRONMENT are a frame, read back each step
                 let loaded = self.autoload_do_load(definition, symbol, macro_symbol)?;
                 let form = self.rooted(frame, 0);
                 // autoload_do_load can install an alias to a native macro:
@@ -178,6 +184,7 @@ impl Vm {
             let form = self.rooted(frame, 0);
             self.record_macro_uses(&cells);
             let args = self.macro_arguments(form)?;
+            // REENTRY(call_macro_expander, rooted): FORM and ENVIRONMENT are a frame, read back each step
             let newform = self.call_macro_expander(expander, &args)?;
             let form = self.rooted(frame, 0);
             if newform == form {

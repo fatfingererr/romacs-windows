@@ -556,6 +556,7 @@ impl Connection {
 }
 
 /// The Lisp `sqlite` object: a database or a result set (`set` mode).
+// GC_PUBLIC: sqlite handle accessors
 pub(crate) struct Handle {
     /// The database's file or `:memory:N` name; a set shares its database's.
     pub(crate) name: String,

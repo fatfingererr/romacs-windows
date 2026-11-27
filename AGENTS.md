@@ -120,6 +120,14 @@ possible; say so where you do.
   `// CELL(Class)` in the comment lines directly above it: what the collector
   must know of it, `Plain` when it holds no Lisp value. The classes are `Behind`'s
   in `crates/romacs-vm/tests/no_remote_references.rs`, which checks each.
+- Every VM field and heap `Object` variant declares its collector class
+  directly above it with `// GC_CLASS(Class)`. A table entry type with a
+  public field carries `// GC_PUBLIC: reason` above the type. The ownership
+  check derives entry types from the tables and their payload enums.
+- A call that can collect or reenter Lisp without taking `brand::Gc` has
+  `// REENTRY(callee, class): reason` directly above its call line. The
+  reason says how any live values stay rooted, as checked by
+  `crates/romacs-vm/tests/reentry_sites.rs`.
 - A host query or effect (files, environment, clocks, processes) outside
   `crates/romacs-vm/src/host.rs` carries `// HOST(API, CLASS): reason` in the
   comment lines directly above it, with exactly one CLASS; a classless
