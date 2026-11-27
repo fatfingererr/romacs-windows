@@ -846,16 +846,27 @@ fn test_only(rel: &str) -> bool {
     rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel.contains("/tests/") || rel.ends_with("/prims/block_test_hooks.rs")
 }
 
-/// SOURCE's `host::kept(` calls, each a fault unless REL is in `KEPT`.
-fn kept_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
-    if KEPT.iter().any(|(file, _)| rel == format!("crates/romacs-vm/src/{file}")) { return Vec::new() }
+/// SOURCE's `host::NAME(` calls, each a fault named FAULT.
+fn host_calls(rel: &str, source: &str, name: &str, fault: &str) -> Vec<(String, Row)> {
     let view = views(source);
     let code = Code { toks: tokens(&view.code), code: &view.code };
     let newlines: Vec<usize> = source.match_indices('\n').map(|(offset, _)| offset).collect();
-    (3..code.toks.len()).filter(|&i| code.word(i) == "kept" && code.word(i - 3) == "host" && code.punct(i + 1, b'('))
-        .map(|i| ("host::kept( outside KEPT".to_owned(), Row {
+    (3..code.toks.len()).filter(|&i| code.word(i) == name && code.word(i - 3) == "host" && code.punct(i + 1, b'('))
+        .map(|i| (fault.to_owned(), Row {
             path: rel.to_owned(), line: newlines.partition_point(|&offset| offset < code.toks[i].0) + 1,
-            what: "host::kept".to_owned(), effect: false })).collect()
+            what: format!("host::{name}"), effect: false })).collect()
+}
+
+/// SOURCE's `host::kept(` calls, each a fault unless REL is in `KEPT`.
+fn kept_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
+    if KEPT.iter().any(|(file, _)| rel == format!("crates/romacs-vm/src/{file}")) { return Vec::new() }
+    host_calls(rel, source, "kept", "host::kept( outside KEPT")
+}
+
+/// SOURCE's `host::gap(` calls, each a fault until `declared` finds its
+/// `GAP` tag: the runtime asserts permit exactly the tagged gaps.
+fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
+    host_calls(rel, source, "gap", "host::gap( without a TODO(#436) tag")
 }
 
 /// The tag of a known gap in the write log's accounting, at its site, with
@@ -893,6 +904,24 @@ fn b() {
 }
 
 #[test]
+fn a_gap_scope_needs_its_tag() {
+    let rel = "crates/romacs-vm/src/lib.rs";
+    let source = "\
+fn a() {
+    // TODO(#436): an identity made on the mutator
+    let id = crate::host::gap(|| make());
+}
+fn b() {
+    // a scope with no tag
+    crate::host::gap(|| make());
+}
+";
+    let sources = [(rel.to_owned(), source.to_owned())];
+    let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
+    assert_eq!(open, [("host::gap( without a TODO(#436) tag".to_owned(), 7)]);
+}
+
+#[test]
 fn host_effects_hold() {
     let base = repository();
     let (_, comments, rows) = scan(&base, CRATES.iter().flat_map(|c| roots(&base.join(c))).collect());
@@ -910,6 +939,7 @@ fn host_effects_hold() {
         .collect();
     let listed = |rel: &str, list: &[(&str, &str)]| list.iter().any(|(file, _)| rel == format!("crates/romacs-vm/src/{file}"));
     for (rel, source) in &sources {
+        faults.extend(gap_faults(rel, source));
         let off = listed(rel, OFF_MUTATOR);
         if off || rel == BOUNDARY || rel.starts_with(BOUNDARY_MODULES) || test_only(rel) { continue }
         faults.extend(host_call_faults(rel, source, &classes));
@@ -917,8 +947,16 @@ fn host_effects_hold() {
         faults.extend(kept_faults(rel, source));
         faults.extend(unasserted_qualifiers(rel, source, &comments));
     }
+    // The embedder may reach a gap scope too (`romacs_vm::host::gap`).
+    let mut tagged = sources.clone();
+    for path in super::rust_files(&base.join("crates/romacs-vm-gui/src")) {
+        let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+        let source = std::fs::read_to_string(&path).unwrap();
+        faults.extend(gap_faults(&rel, &source));
+        tagged.push((rel, source));
+    }
     let mutator: Vec<(String, String)> = sources.iter().filter(|(rel, _)| !test_only(rel)).cloned().collect();
-    let faults = declared(qualified(faults, &comments, &sources, &Reach::of(&mutator)), &sources);
+    let faults = declared(qualified(faults, &comments, &sources, &Reach::of(&mutator)), &tagged);
     assert!(faults.is_empty(), "host effects: {} ungated host functions or unpaired sites:\n{}",
             faults.len(), faults.iter().map(|(f, r)| format!("  {f}: {}:{} {}", r.path, r.line, r.what)).collect::<Vec<_>>().join("\n"));
 }

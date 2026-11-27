@@ -458,7 +458,9 @@ impl Read for Fd<'_> {
 }
 impl Write for Fd<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        crate::subprocess::write(self.0, buf)
+        // TODO(#436): the handshake's and a read's writes (an alert, a key update) run outside an issuance, until the
+        // TLS slice; a flush's are inside process_flush's
+        crate::host::gap(|| crate::subprocess::write(self.0, buf))
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())

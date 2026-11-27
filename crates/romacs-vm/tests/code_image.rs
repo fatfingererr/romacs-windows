@@ -943,6 +943,7 @@ fn a_code_image_published_with_l1_on_holds_no_before_image() {
     for form in l1_sentinel::SETUP {
         vm.eval_source(form).unwrap();
     }
+    vm.collect_garbage();
     let entry = vm.compile_source("(list l1-sentinel-held l1-sentinel-text)").unwrap();
     vm.publish_code_image(&store.0, entry, [7; 32]).unwrap();
     let files: Vec<_> = std::fs::read_dir(&store.0).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();

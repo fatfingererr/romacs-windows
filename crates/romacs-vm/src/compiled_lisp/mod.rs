@@ -112,7 +112,9 @@ impl Configured {
         if let Some(identity) = self.identity.get() {
             return Some(identity);
         }
-        let identity = (self.config.identity)()?;
+        // TODO(#436): the embedder's identity, made once at the first compiled load, runs the launcher's store
+        // (`World::new`, its manifest) on the mutator, unpaired
+        let identity = host::gap(|| (self.config.identity)())?;
         Some(self.identity.get_or_init(|| identity))
     }
 }

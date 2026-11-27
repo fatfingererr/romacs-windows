@@ -17,6 +17,8 @@ const SITES: &[(&str, usize, &str)] = &[
      "tests of the present-mode choice failing closed, with no VM"),
     ("crates/romacs-vm-gui/src/main.rs", 2,
      "`main` holds no VM; the evaluator thread's top: the unwinding drops the VM, and the session ends"),
+    ("crates/romacs-vm/src/boundary_tests.rs", 10,
+     "tests of the host-site checks, which panic before any host call and run no Lisp, inside a wait or issue at most"),
     ("crates/romacs-vm/src/gc.rs", 2,
      "`Vm::catching` itself, and a mark handing its host back before re-raising"),
     ("crates/romacs-vm/src/gc_mark.rs", 4, "tests of a panic inside the collector, which nests no engine"),

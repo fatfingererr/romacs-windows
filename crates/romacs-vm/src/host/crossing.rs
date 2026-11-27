@@ -319,8 +319,9 @@ pub fn kept<R>(class: Class, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Check that no mutator runs on this thread inside a segment: the claim of
-/// every `// HOST(API, thread)` site, which calls this beside its tag. The
+/// Check that no mutator runs on this thread inside a segment, outside a
+/// declared gap (`gap`): the claim of every `// HOST(API, thread)` site,
+/// which calls this beside its tag. The
 /// census checks such a site at source level by path and bare calls only;
 /// this catches a method call that reaches it from a mutator in any debug
 /// or test build. A release build pays nothing.
@@ -329,12 +330,13 @@ pub fn kept<R>(class: Class, f: impl FnOnce() -> R) -> R {
 /// In such a build, when a mutator's tally is in this thread's scope.
 pub fn assert_off_mutator() {
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    assert!(!in_scope(), "a HOST(thread) site ran on a mutator inside a segment");
+    assert!(!in_scope() || GAP.get() > 0, "a HOST(thread) site ran on a mutator inside a segment");
 }
 
 /// Check that an effect of CLASS runs where its class needs, when a
 /// mutator is in scope: a blocking one inside `Vm::wait`, an escaping one
-/// inside an issuance or a kept disposition (`kept`). The claim of every
+/// inside an issuance or a kept disposition (`kept`), or inside a declared
+/// gap (`gap`). The claim of every
 /// `// HOST(API, via CALLER)` site, which calls this beside its tag: the
 /// census checks CALLER's route at source level, this every route a test
 /// or debug build takes, a method call's too. A release build pays nothing.
@@ -349,10 +351,36 @@ pub fn assert_wrapped(class: Class) {
             Class::Escape | Class::Acquisition => tally.span.get() != Span::Idle || tally.kept.get().is_some(),
             _ => true,
         };
-        assert!(wrapped, "a HOST(via) {} site ran unwrapped on a mutator", class.name());
+        assert!(wrapped || GAP.get() > 0, "a HOST(via) {} site ran unwrapped on a mutator", class.name());
     }
     #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
     let _ = class;
+}
+
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+thread_local! {
+    /// How many `gap`s this thread is inside.
+    static GAP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Run F, a known gap of the write log tagged `TODO(#436)` at its call:
+/// the `via` sites it reaches may run unwrapped (`assert_wrapped`) and its
+/// `thread` sites on a mutator (`assert_off_mutator`). It
+/// counts, arms and issues nothing; a release build runs F alone.
+#[inline]
+pub fn gap<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    {
+        struct Out;
+        impl Drop for Out {
+            fn drop(&mut self) { GAP.set(GAP.get() - 1); }
+        }
+        GAP.set(GAP.get() + 1);
+        let _out = Out;
+        f()
+    }
+    #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
+    f()
 }
 
 /// Run F on the tally in scope, if a mutator is.

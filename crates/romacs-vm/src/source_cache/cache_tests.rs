@@ -140,6 +140,7 @@ fn source_ir_saved_with_l1_on_holds_no_before_image() {
     for form in l1_sentinel::SETUP {
         vm.eval_source(form).unwrap();
     }
+    vm.collect_garbage();
     assert!(!vm.heap_parts_empty(), "the setup leaves images open");
     vm.set_source_cache_store(dir.clone()).unwrap();
     let function = vm.compile_source("(list l1-sentinel-held l1-sentinel-text)").unwrap();

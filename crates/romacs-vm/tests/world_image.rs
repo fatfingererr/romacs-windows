@@ -1124,6 +1124,7 @@ fn l1_image(store: &Path) {
                 for form in l1_sentinel::SETUP {
                     vm.eval_source(form).unwrap();
                 }
+                vm.collect_garbage();
                 Ok((vm, 42u64, json!({})))
             });
             std::process::exit(i32::from(built.is_err()));
