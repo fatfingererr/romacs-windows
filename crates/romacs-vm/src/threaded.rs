@@ -15,7 +15,7 @@ pub(super) use signal_handlers::SignalHandler;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -1037,6 +1037,7 @@ fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
         return None;
     }
     for _ in 0..n {
+        // REENTRY(unbind_one, clean): only with no watchers at all: it runs no Lisp
         if e.vm.unbind_one().is_err() {
             return Some(e.vm.mutator.propagated_escape.take());
         }
@@ -1046,6 +1047,7 @@ fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
 /// `unbind_now`'s lend: the unlet watchers may collect. True when a restore
 /// signalled; its escape is then the pending one.
 fn unbind_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
+    // REENTRY(unbind, suspended): `lend::unbind', which takes the permission
     lend::unbind(m, gc, n, (), |e, (), signal| signal.map(|signal| e.escape = Some(signal)).is_some())
 }
 /// Unbind N from orchestration: in a leaf when nothing is trapped, else lent.
@@ -1617,6 +1619,7 @@ impl Vm {
         // watchers: it sees the leaf's frame, whichever way it came.
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
+            // REENTRY(execute_args, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
             let result = execute_args(vm, trampoline, &registers);
             vm.mutator.propagate_next = false;
             result
@@ -1730,6 +1733,7 @@ impl Vm {
 }
 
 pub(super) fn execute(vm: &mut Vm, function: usize) -> Result<Value> {
+    // REENTRY(execute_args, clean): a tail call
     execute_args(vm, function, &[])
 }
 pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
@@ -1785,6 +1789,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         // Nested macro calls get their own engines and must not consume this
         // execution's propagation request. The open builder holds collection.
         let propagate = std::mem::take(&mut vm.mutator.propagate_next);
+        // REENTRY(force_lazy, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
         let forced = vm.force_lazy(function);
         vm.mutator.propagate_next = propagate;
         forced?;
@@ -1903,6 +1908,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         orchestrate(Eng::lend(&mut engine, gc.by_ref()), n, unwind_lent, done);
         [value] = engine.vm.release_frame(frame);
     } else {
+        // REENTRY(unwind, clean): taken only with nothing to pop or no watchers at all, so it runs no Lisp; the other branch roots VALUE
         engine.vm.unwind(n);
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
@@ -1941,6 +1947,7 @@ fn done(_: Eng<'_, '_>, (): ()) {}
 /// The engine's exit unwinding, its unlet watchers free to collect.
 #[inline(never)]
 fn unwind_lent<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, n: usize) {
+    // REENTRY(unwind, suspended): `lend::unwind', which takes the permission
     lend::unwind(&mut m, gc.by_ref(), n);
 }
 fn lower_function(
@@ -3156,6 +3163,7 @@ unsafe fn resolve_entry(
             if en.vm.functions[function].lazy.is_some() {
                 // No collection runs in it (`force_lazy`), and it runs on a
                 // file of its own, so `target`, the arguments and `r` stand.
+                // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
                 if !force_lazy(en, function) {
                     return Value::UNBOUND;
                 }
@@ -4272,6 +4280,7 @@ unsafe fn t2_enter_closure(
         if !depth_room(en) { return Value::UNBOUND; }
         // A lazy function's width is a placeholder until it is forced, so the
         // room is made below, once forcing and lowering have fixed it.
+        // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
         if en.vm.functions[function].lazy.is_some() && !force_lazy(en, function) {
             return Value::UNBOUND;
         }
@@ -4779,6 +4788,7 @@ unsafe fn set_global_now(e: &mut Engine<'_>, slot: usize, r: *mut Value, reg: us
         if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
             return None;
         }
+        // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
         let outcome = e.vm.set_variable_value(slot, *r.add(reg));
         Some(write_failed(e, outcome, *r.add(reg)))
     }
@@ -4852,6 +4862,7 @@ fn bind_special_now(e: &mut Engine<'_>, slot: usize, value: Value) -> Option<Res
     if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
         return None;
     }
+    // REENTRY(bind_variable, clean): only a variable no watcher hears gets here: it runs no Lisp
     let outcome = e.vm.bind_variable(slot, value);
     Some(write_failed(e, outcome, value))
 }
@@ -5073,6 +5084,7 @@ impl Vm {
         let trampoline = self.reader_trampoline(0)?;
         self.mutator.aftermath_runs += 1;
         self.mutator.propagate_next = propagate;
+        // REENTRY(execute_args, clean): the runner is an interned symbol and nothing else is held
         let outcome = execute_args(self, trampoline, &[runner]);
         self.mutator.propagate_next = false;
         self.mutator.aftermath_runs -= 1;

@@ -1,12 +1,16 @@
 # crates/romacs-vm/src/command_loop
-GNU keyboard.c's key reader (`read_key_sequence`, `read_char`,
-`read_filtered_event`) and the input stream it reads into (GNU's KBOARD).
+GNU keyboard.c's command loop: the key reader (`read_key_sequence`,
+`read_char`, `read_filtered_event`), the input stream it reads into (GNU's
+KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
+(`turn.rs`).
 
 ## Boundary
-- Owns the reader and the stream's command keys, single-command start and
-  raw keys. The command loop's step, hooks, input methods, filters,
-  translation functions, the host and batch waits and the echo stay Lisp
-  (`lisp/vm/keyboard.el`): the reader calls them, never reimplements them.
+- Owns the reader, the step, the loop's prologue, the turn pair and the
+  stream's command keys, single-command start and raw keys. The hooks
+  (`romacs--safe-run-hooks`), `command-execute`, input methods, filters,
+  translation functions, the host and batch waits, the echo and the error
+  shells stay Lisp (`lisp/vm/keyboard.el`): Rust calls them, never
+  reimplements them.
 - Keymap lookups go through C1w's walk (`crates/romacs-vm/src/keymap/walk.rs`)
   and the active maps through `crates/romacs-vm/src/active_keymaps.rs`.
 
@@ -21,6 +25,12 @@ GNU keyboard.c's key reader (`read_key_sequence`, `read_char`,
 - `Err(())` means an escape waits in `propagated_escape`. Every read leaves
   through `keyseq::read`'s exit: the end hooks once if the sequence started
   (the escape kept unless they make their own), then its frame popped.
+- A turn closes on every exit: `romacs-turn-end` iff `owner--turn-start`
+  returned (a hook that is still `ignore` is skipped, a void one starts
+  nothing), then the step's typing end, then `boundary()`. Typing begins
+  once per step and ends once, in the command's turn or else in the step.
+- The step's and the prologue's own variable writes tell no watcher
+  (`put`), as GNU's C assigns them.
 - `Streams::store` is the only writer of a stream's fields (Rust privacy is
   the census of DESIGN §2.1).
 - Follow maps are taken at GNU's three points only. `test_undefined` and the
@@ -33,6 +43,8 @@ GNU keyboard.c's key reader (`read_key_sequence`, `read_char`,
 - `cargo test --profile gate --locked --offline -p romacs-vm --lib command_loop::`
 - `python3 tools/test-ert --file test/romacs/lisp/command-loop-tests.el`, and
   the same file on the pinned GNU.
+- The `gnu` target's `command_turn::` and `typing_receipts::` rows, run
+  with nextest (a process a test).
 
 ## Traps
 - `(t . E)` and `(no-record . E)` are decoded twice: by `read_char` for the

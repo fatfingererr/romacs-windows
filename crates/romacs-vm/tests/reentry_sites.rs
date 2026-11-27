@@ -1,14 +1,14 @@
 //! The GC roots rule over native reentry (design note A10): no heap Value
 //! stays in a Rust local across a call that can run Lisp or collect. Every
-//! production call site of such a call is listed, with how its frame keeps
-//! that rule, in `fixtures/reentry-sites.txt`. A new site, a site whose call
-//! count changed, or a listed site that no longer exists fails here until the
-//! fixture classifies it again. A function that takes the permission (`brand::Gc`)
+//! production call site of such a call says how its frame keeps that rule in
+//! a `// REENTRY(callee, class): reason` comment above the call's line.
+//! The scanner matches each annotation to one call. A function that takes the permission (`brand::Gc`)
 //! is the compiler's and is not an entry; every call of an entry that does not take
 //! it is a site, in a converted module too, whose suspended bodies can collect.
 #[path = "support/rust_tokens.rs"]
+#[expect(dead_code, reason = "this scan needs token positions, so it uses tokens_at")]
 mod rust_tokens;
-use rust_tokens::{tokens, Token};
+use rust_tokens::{tokens_at, Token};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -33,15 +33,13 @@ const ENTRIES: &[&str] = &[
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];
 
-type Site = (String, String, String);
-
-/// Calls of ENTRIES in SOURCE as (enclosing function, callee): a name
+/// Calls of ENTRIES in SOURCE as (enclosing function, callee, line): a name
 /// followed by `(` that is not being declared, and `.collect(&`, a
 /// collection rather than an iterator's. Items under `#[cfg(test)]` are
 /// skipped; a nested function's calls are its own.
-fn calls(source: &str) -> Vec<(String, String)> {
+fn calls(source: &str) -> Vec<(String, String, usize)> {
     use Token::{Ident, Punct};
-    let toks = tokens(source);
+    let (toks, lines): (Vec<_>, Vec<_>) = tokens_at(source).into_iter().unzip();
     let ident = |i: usize| match toks.get(i) { Some(Ident(name)) => Some(name.as_str()), _ => None };
     let punct = |i: usize, c: char| toks.get(i) == Some(&Punct(c));
     // Past `::<..>' explicit generic arguments at I, balanced; `->' inside
@@ -113,7 +111,7 @@ fn calls(source: &str) -> Vec<(String, String)> {
                     else { ENTRIES.iter().copied().find(|entry| entry == name) };
                 if let Some(callee) = callee {
                     let function = functions.last().map_or("<top>", |(name, _)| name.as_str());
-                    found.push((function.to_owned(), callee.to_owned()));
+                    found.push((function.to_owned(), callee.to_owned(), lines[i]));
                 }
             }
             _ => {}
@@ -123,24 +121,41 @@ fn calls(source: &str) -> Vec<(String, String)> {
     found
 }
 
-fn scan(dir: &Path, root: &Path, sites: &mut BTreeMap<Site, usize>) {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-    entries.sort();
-    for path in entries {
-        let relative = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-        if path.is_dir() {
-            if relative != "bin" {
-                scan(&path, root, sites);
-            }
+fn production(file: &str) -> bool {
+    !file.starts_with("bin/") && !file.ends_with("_tests.rs") && file != "main.rs"
+}
+
+fn annotations(source: &str, calls: &[(String, String, usize)]) -> Vec<String> {
+    let lines: Vec<_> = source.lines().map(str::trim_start).collect();
+    let mut remaining = BTreeMap::new();
+    for (function, callee, line) in calls {
+        remaining.entry((*line, callee.as_str())).or_insert_with(Vec::new).push(function);
+    }
+    let mut problems = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(mark) = line.strip_prefix("// REENTRY(") else { continue };
+        let fields = mark.split_once("):").and_then(|(tag, reason)| {
+            let (callee, class) = tag.split_once(',')?;
+            Some((callee.trim(), class.trim(), reason.trim()))
+        });
+        let Some((callee, class, note)) = fields else {
+            problems.push(format!("{}: malformed REENTRY annotation", i + 1));
             continue;
+        };
+        if !CLASSES.contains(&class) || note.is_empty() {
+            problems.push(format!("{}: REENTRY needs a known class and a reason", i + 1));
         }
-        if !relative.ends_with(".rs") || relative.ends_with("_tests.rs") || relative == "main.rs" {
-            continue;
-        }
-        for (function, callee) in calls(&std::fs::read_to_string(&path).unwrap()) {
-            *sites.entry((relative.clone(), function, callee)).or_default() += 1;
+        let target = i + 2 + lines[i + 1..].iter().take_while(|line| line.starts_with("//")).count();
+        if remaining.get_mut(&(target, callee)).and_then(Vec::pop).is_none() {
+            problems.push(format!("{}: no unaudited call of {callee} below REENTRY annotation", i + 1));
         }
     }
+    for ((line, callee), functions) in remaining {
+        for function in functions {
+            problems.push(format!("{line}: unclassified {function} → {callee}"));
+        }
+    }
+    problems
 }
 
 /// The scanner sees what a line matcher missed, and nothing in comments,
@@ -176,49 +191,37 @@ fn the_scanner_finds_calls_a_line_matcher_missed() {
     let expect = [("helper", "reader_call"), ("spaced", "reader_call"), ("spaced", "execute_raw"),
         ("inner", "eval_form_raw"), ("outer", "load_file_raw"), ("generic", "reader_call"), ("generic", "execute_args"), ("subr", "safe_call"), ("collects", "collect"), ("after", "finish_request"),
         ("in_a_leaf", "eval_form_raw"), ("in_a_lend", "reader_call")];
-    let expect: Vec<_> = expect.iter().map(|(f, c)| (f.to_string(), c.to_string())).collect();
+    let found: Vec<_> = found.iter().map(|(f, c, _)| (f.as_str(), c.as_str())).collect();
     assert_eq!(found, expect);
 }
 
 #[test]
+fn annotations_match_one_call_and_need_reasons() {
+    let source = "fn task() {\n    // REENTRY(safe_call, clean): no locals\n    safe_call(); safe_call();\n\
+                  // REENTRY(execute, clean):\n    execute();\n\
+                  // REENTRY(unwind, rooted): stale\n    resume();\n}";
+    assert_eq!(annotations(source, &calls(source)), [
+        "4: REENTRY needs a known class and a reason",
+        "6: no unaudited call of unwind below REENTRY annotation",
+        "3: unclassified task → safe_call",
+    ]);
+}
+
+#[test]
 fn every_reentry_call_site_is_classified() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = manifest.join("src");
-    let mut found = BTreeMap::new();
-    scan(&src, &src, &mut found);
-    let fixture = std::fs::read_to_string(manifest.join("tests/fixtures/reentry-sites.txt")).unwrap();
-    let mut listed = BTreeMap::new();
-    let mut problems = vec![];
-    for line in fixture.lines() {
-        let entry = line.split('#').next().unwrap().trim();
-        if entry.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = entry.split_whitespace().collect();
-        let [file, function, callee, count, class] = fields[..] else {
-            problems.push(format!("malformed: {line}"));
-            continue;
-        };
-        if !CLASSES.contains(&class) {
-            problems.push(format!("unknown class {class}: {line}"));
-        }
-        if !line.contains('#') {
-            problems.push(format!("no reason given: {line}"));
-        }
-        listed.insert((file.to_string(), function.to_string(), callee.to_string()), count.parse::<usize>().unwrap_or(0));
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &src, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut count = 0;
+    let mut problems = Vec::new();
+    for (file, source) in files.into_iter().filter(|(file, _)| production(file)) {
+        let calls = calls(&source);
+        count += calls.len();
+        problems.extend(annotations(&source, &calls).into_iter().map(|problem| format!("{file}:{problem}")));
     }
-    for (site, count) in &found {
-        match listed.get(site) {
-            Some(n) if n == count => {}
-            Some(n) => problems.push(format!("{} {} {}: {count} calls, fixture says {n}", site.0, site.1, site.2)),
-            None => problems.push(format!("unclassified: {} {} {} {count}", site.0, site.1, site.2)),
-        }
-    }
-    for site in listed.keys().filter(|site| !found.contains_key(*site)) {
-        problems.push(format!("no longer present: {} {} {}", site.0, site.1, site.2));
-    }
-    assert!(found.len() > 100, "the scan found {} sites", found.len());
-    assert!(problems.is_empty(), "classify each site in tests/fixtures/reentry-sites.txt:\n{}", problems.join("\n"));
+    assert!(count > 100, "the scan found {count} sites");
+    assert!(problems.is_empty(), "classify each site with a REENTRY annotation:\n{}", problems.join("\n"));
 }
 
 /// The `#[cfg(test)]` modules declared in SOURCE whose own file isn't named

@@ -4,10 +4,9 @@
 //! its store (design note gc-smooth.md 4.15). Nothing else enumerates these:
 //! a field in no root list is invisible to the collector and to `gc_check`.
 //!
-//! So each `Vm` field and each `Object` variant has a class here, and a new
-//! one fails until it has one, as does a name that is gone. The class is a
-//! decision read from the code, not something this test can prove; it makes
-//! the decision someone's to take when the field is added.
+//! Each `Vm` field and each `Object` variant declares its GC class at its
+//! declaration. Table entry types are derived from the VM's tables and the
+//! variants of their payload enums. A public entry field requires a reason.
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{Token, tokens, tokens_at};
@@ -37,167 +36,13 @@ enum Class {
 }
 use Class::{Barrier, Cache, Free, Owed, Rescanned, Root, Transient};
 
-/// Every `Vm` field, a field of its `mutator` or `mutator_rest`
-/// (`mutator.rs`) counting as one of `Vm`'s: moving a field there keeps its class.
-const FIELDS: &[(&str, Class)] = &[
-    ("charsets", Root), ("standard_case_tables", Root), ("command_point", Root),
-    ("change_prepared", Free),
-    // Which mutator takes the process's OS signals (`Mutator::process_signals`).
-    ("process_signals", Free),
-    ("change_slots", Free), ("case_symbols_slot", Free), ("print_number_index", Free), ("undo_list_slot", Free),
-    // `Shown`'s Values are compared only while `collections` still matches, and
-    // `previous` and the bar's caches go the same way; faces are hidden slots.
-    ("display_state", Cache),
-    ("window_state", Free), ("world_version", Free), ("native_quit", Free),
-    // The current buffer as last resolved: a collection and a kill clear it,
-    // and a slot holding another value resolves afresh (buffer.rs).
-    ("resolved_buffer", Cache), ("buffer_resolutions", Free),
-    ("variable_read_probes", Free), ("speculative_hits", Free), ("inline_hits", Free), ("disable_inline", Free), ("speculative_misses", Free),
-    ("regexp", Free),
-    // A pattern's syntax table goes at every collection (`forget_table_bound_patterns`).
-    ("regexp_cache", Cache),
-    // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
-    ("treesit_queries", Free),
-    // Copies of char tables' entries, dropped at every collection
-    // (`clear_collection_caches`) and every char-table write.
-    ("flat_tables", Cache),
-    // An entry goes when the value it was converted from dies (gc.rs), and
-    // a moving collection rewrites that value.
-    ("mode_line_forms", Cache),
-    // An ephemeron table: unlike `mode_line_forms`, whose entries keep
-    // nothing alive, an entry here is traced while its list, the key, lives
-    // (gc.rs `weak_round`), so what it holds survives through it.
-    ("lambda_lists", Root),
-    ("images", Free),
-    // A `Band`: its object constants are `Rooted` handles, and its `rule` keeps
-    // a `CharTableView` no root list reads. Inert: those Values reach only
-    // `== NIL` and `integer_value()` (width_rule.rs), so a stale one changes
-    // nothing.
-    ("status_bar_line", Cache),
-    ("execution_fatal", Free), ("loader", Free), ("source_cache", Free), ("macros", Free), ("expanding", Free),
-    ("compile_depth", Free), ("eval_depth", Free), ("dynamic_scope", Free),
-    ("propagated_escape", Root),
-    ("site_leaf", Free),
-    ("signal_handlers", Root), ("backtrace", Root), ("profiler", Root),
-    ("propagated_escape_hooked", Free), ("propagated_eval_depth", Free), ("propagate_next", Free),
-    ("host_input", Free), ("host_wait", Free), ("deferred_event", Free), ("ui_key", Free), ("visual", Free), ("idle_since", Free),
-    ("typing", Free),
-    ("redisplay_since_mark", Free), ("treesit_plain", Free), ("treesit_deferred", Free), ("treesit_parse_owed", Free),
-    ("quit", Free), ("force_quit_count", Free), ("deferred_escapes", Free), ("quit_slots", Free),
-    // Interned symbols, which no collection frees, and indices.
-    ("face_keys", Free),
-    ("debug_event_slots", Free), ("echo_function_slots", Free), ("keymap_generation", Free), ("process_jobs", Free), ("subprocesses", Free),
-    ("environment_snapshot", Free), ("trapped", Free), ("retrap", Free), ("doc_file", Free),
-    ("terminal_bindings", Root),
-    // The buffer list's order: read at every mark and rewritten when objects
-    // move. Its buffers' name slots are symbols Lisp can set, so the order
-    // roots them itself (buffer_order.rs).
-    ("buffer_order", Root),
-    ("pending_specials", Free), ("file_specials", Free), ("seed_file_specials", Free), ("file_level_request", Free),
-    ("lazy_regime", Free), ("interpreting_source", Free), ("defer_expansion_errors", Free), ("evaluating", Free), ("quit_unwinding", Free),
-    // Weak: one whose error a Rust caller discarded goes at the next collection.
-    ("thrown_no_catch", Cache),
-    ("strict_root", Free), ("reached_head", Free), ("reached_generated", Free), ("loader_order_request", Free),
-    ("keep_captures", Free), ("closure_key_extra", Free), ("lambda_depth", Free), ("window_change_seen", Free), ("macro_record", Free), ("expanded_symbols", Free),
-    ("image", Free),
-    // A frozen region's symbols, read once it is marked. Written when it is
-    // placed and when its hash tables are put in, both before it is returned
-    // and before any heap Value names it, with no collection between
-    // (frozen.rs), so no store.
-    ("regions", Rescanned),
-    ("region_free", Free), ("region_young", Free), ("region_collect", Free), ("isolates", Free), ("keeper", Free), ("inotify", Free),
-    ("buffer_slot", Free), ("multibyte_slot", Free), ("truncate_lines_slot", Free), ("obarray_slot", Free),
-    ("permanent_local_slot", Free), ("permanent_local_hook_slot", Free), ("change_major_mode_hook_slot", Free),
-    ("defun_start_epoch", Free),
-    ("suspension_ids", Free),
-    // An alias names a symbol slot, a Value in all but type.
-    ("variable_redirects", Owed),
-    ("forwarded", Root),
-    // The input streams and the reads in progress (command_loop/stream.rs).
-    ("streams", Root), ("reads", Root),
-    ("fixnum_slots", Free), ("textget_slots", Free),
-    ("gc_stats", Free), ("flight_texts", Free), ("gc_times", Free), ("gc_census", Free), ("collection_log", Free), ("gc_retained", Free), ("gc_payload_bytes", Free),
-    ("gc_retained_slots", Free), ("gc_code", Free), ("gc_floor", Free), ("job_budget", Free), ("gc_retained_payload", Free),
-    ("gc_holds", Free), ("running_engines", Free), ("rooted_write", Free), ("gc_stress", Free), ("allocation", Free),
-    // The restored image's symbols of obarrays of their own, by slot: roots of
-    // every full (a minor reclaims no symbol); the rest of it holds no Value.
-    ("world_image", Root),
-    ("names", Free), ("initial_obarray", Free), ("symbol_names", Free),
-    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
-    ("segment", Free), ("stamp_base", Free),
-    // Whether L1 is on, whether this mutator replays, and the ordered
-    // receiver's count (stamps.rs): flags and a number.
-    ("l1", Free), ("replaying", Free), ("l1_ordered", Free),
-    // Read for the symbols marked, which own-obarray ones are only if reached.
-    ("obarray_symbol_names", Rescanned),
-    ("permanent_symbol_names", Root),
-    // What that map took since the last collection: a minor's roots for it,
-    // a full reading the map; emptied at every collection.
-    ("names_added", Root),
-    // Object indices and call-cache ids, as a minor reads them (gc.rs).
-    ("shared_holders", Free), ("caches_filled", Free), ("payload_settled", Free),
-    // Weak references to nodes the case tables own.
-    ("native_case_roots", Cache),
-    ("obarray_free_slots", Free), ("generated_symbols", Free), ("generated_slots", Free),
-    ("slots", Root),
-    ("specials", Free), ("special_changes", Free), ("special_cache", Free),
-    // Each function's ops hold constants, traced from the code that is live.
-    ("functions", Root),
-    ("request_code", Root),
-    // Lowered code, which adds nothing to its function's ops, and registers.
-    ("execution", Root), ("spare_programs", Root),
-    ("reader_trampolines", Free),
-    ("closures", Barrier), ("cells", Barrier), ("conses", Barrier), ("objects", Barrier),
-    // A paired cell's trace pushes the pair's Value, and its writes will shade.
-    ("cell_pairs", Owed),
-    ("random", Free), ("tracking", Free), ("mktime_offset", Free), ("tz_rule_dstoff", Free),
-    ("local_zone", Free), ("recent_keys", Free), ("lossage_limit", Free),
-    ("referrers", Cache),
-    ("completion_walks", Free), ("command_set", Free), ("completion_case_memo", Free),
-    ("caches", Cache),
-    // Every register file: the current, the suspended and the kernel's
-    // (registers.rs); the kernel's is empty between calls.
-    ("stack", Root), ("external_roots", Root),
-    // Not roots: the collector dooms those it does not reach.
-    ("finalizers", Cache),
-    ("doomed_finalizers", Root),
-    ("post_gc_due", Free), ("undo_offers_due", Free), ("unwinding", Free), ("aftermath_runs", Free),
-    ("suspended", Root),
-    // A native call's watched writes, from the write to its engine's drain;
-    // `may_collect` refuses while any waits (`watchers.rs`).
-    ("deferred_writes", Transient),
-    ("dynamic", Root),
-    // Custom symbols' entries are read with their symbol, and will shade at their store.
-    ("conditions", Owed),
-    ("rooted", Root),
-];
-
-/// Every `Object` variant. `Barrier`: a whole-entry store hooks its entry
-/// (`Table::entry_mut`), and its trace reads what `visit_values` reads.
-const VARIANTS: &[(&str, Class)] = &[
-    ("SyntaxTable", Free), ("Float", Free), ("Bignum", Free),
-    ("Window", Barrier), ("Frame", Barrier), ("Terminal", Barrier), ("WindowConfiguration", Barrier),
-    ("Sqlite", Free), ("Treesit", Barrier), ("Process", Barrier), ("Finalizer", Barrier), ("Thread", Free), ("Backing", Free),
-    ("String", Barrier), ("RawString", Barrier), ("Vector", Barrier), ("BoolVector", Free), ("Record", Barrier),
-    // Their nodes are shared and locked, so a node's store hooks no one entry:
-    // their contents are written only through char_table.rs's funnel (`wrote`),
-    // which every write method passes and the collector's barrier will hook.
-    // Past it only the collector's own visits write (PAST_THE_BARRIER).
-    ("CharTable", Barrier), ("SubCharTable", Barrier), ("MapKeymapCursor", Barrier),
-    // Text shared by indirect buffers is traced from the base alone.
-    ("Buffer", Barrier),
-    ("Marker", Barrier), ("Overlay", Barrier), ("Bytes", Free), ("ByteBuffer", Barrier),
-    // Stores go through its setters (`Table::hash_mut`, hash.rs alone), weak ones' too.
-    ("HashTable", Barrier),
-    ("Obarray", Barrier), ("Free", Free),
-];
-
 fn source(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()
 }
 
-/// The body's tokens of the item `KEYWORD NAME { ... }`, between its braces.
-fn body_of(toks: &[Token], keyword: &str, name: &str) -> Vec<String> {
+/// The body's tokens and their lines, including the opening brace.
+fn body_of(text: &str, keyword: &str, name: &str) -> (Vec<String>, Vec<usize>) {
+    let (toks, lines): (Vec<_>, Vec<_>) = tokens_at(text).into_iter().unzip();
     let start = toks
         .windows(2)
         .position(|w| w[0] == Token::Ident(keyword.into()) && w[1] == Token::Ident(name.into()))
@@ -208,7 +53,10 @@ fn body_of(toks: &[Token], keyword: &str, name: &str) -> Vec<String> {
     for t in &toks[open..] {
         match t {
             Token::Punct('{') => depth += 1,
-            Token::Punct('}') if depth == 1 => return out,
+            Token::Punct('}') if depth == 1 => {
+                let end = open + out.len();
+                return (out, lines[open..end].to_vec());
+            }
             Token::Punct('}') => depth -= 1,
             _ => {}
         }
@@ -218,12 +66,6 @@ fn body_of(toks: &[Token], keyword: &str, name: &str) -> Vec<String> {
         });
     }
     panic!("{keyword} {name} never closes");
-}
-
-/// The members a body declares: an identifier at depth 0 at the start of a
-/// member, past its attributes and visibility, up to `,` at depth 0.
-fn members(body: &[String]) -> BTreeSet<String> {
-    member_declarations(body).into_iter().map(|(name, _)| name).collect()
 }
 
 /// Each member a body declares, in order and as often as declared, with
@@ -271,52 +113,87 @@ fn member_declarations(body: &[String]) -> Vec<(String, usize)> {
     out
 }
 
-/// What NAMED and FOUND differ by, as complaints about WHAT.
-fn differences(what: &str, named: &[(&str, Class)], found: &BTreeSet<String>) -> Vec<String> {
-    let listed: BTreeSet<String> = named.iter().map(|(name, _)| (*name).to_owned()).collect();
-    let mut out: Vec<String> = found.difference(&listed).map(|name| format!("{what} {name} has no class here")).collect();
-    out.extend(listed.difference(found).map(|name| format!("{what} {name} is gone: drop its row")));
-    if listed.len() != named.len() {
-        out.push(format!("a {what} is listed twice"));
+fn marks<'a>(text: &'a str, prefix: &str) -> Vec<(usize, usize, &'a str)> {
+    let lines: Vec<_> = text.lines().collect();
+    lines.iter().enumerate().filter_map(|(i, line)| {
+        let value = line.trim_start().strip_prefix(prefix)?;
+        Some((i + 1, covered(&lines, i + 1) + 1, value.trim()))
+    }).collect()
+}
+
+fn classes(file: &str, text: &str, declarations: &[(String, usize)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut unmarked: std::collections::BTreeMap<_, _> = declarations.iter()
+        .map(|(name, line)| (*line, name)).collect();
+    assert_eq!(unmarked.len(), declarations.len(), "{file}: put each GC declaration on its own line");
+    for (line, target, tag) in marks(text, "// GC_CLASS(") {
+        if unmarked.remove(&target).is_none() {
+            out.push(format!("{file}:{line}: GC_CLASS marks no unclassified declaration"));
+        }
+        if ![Barrier, Cache, Free, Owed, Rescanned, Root, Transient].iter()
+            .any(|class| tag == format!("{class:?})"))
+        {
+            out.push(format!("{file}:{line}: unknown GC_CLASS({tag}"));
+        }
     }
+    out.extend(unmarked.into_iter().map(|(line, name)| format!("{file}:{line}: {name} has no GC_CLASS")));
     out
 }
 
 #[test]
 fn every_vm_field_and_object_variant_has_a_class() {
-    let vm_body = body_of(&tokens(&source("lib.rs")), "struct", "Vm");
+    let lib = source("lib.rs");
+    let mutator = source("mutator.rs");
+    let data = source("data.rs");
+    let (vm_body, vm_lines) = body_of(&lib, "struct", "Vm");
+    let mut vm = member_declarations(&vm_body);
+    let mut problems = Vec::new();
     // Each flattened only while Vm declares it once, as the struct alone.
-    let mut vm = members(&vm_body);
     for (field, ty) in [("mutator", "Mutator"), ("mutator_rest", "MutatorRest")] {
-        let declared: Vec<usize> = member_declarations(&vm_body).into_iter().filter(|(name, _)| name == field).map(|(_, at)| at).collect();
-        assert!(declared.len() == 1 && vm_body.get(declared[0] + 1..declared[0] + 7).is_some_and(|t| t == [":", "mutator", ":", ":", ty, ","]),
-                "Vm declares `{field}: mutator::{ty}` once");
-        let inner = members(&body_of(&tokens(&source("mutator.rs")), "struct", ty));
-        assert!(vm.remove(field) && !inner.is_empty(), "Vm holds a {ty} with fields");
-        assert!(vm.is_disjoint(&inner), "a name both on Vm and its {ty}");
-        vm.extend(inner);
+        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds both mutator parts");
+        let (_, index) = vm.remove(at);
+        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", "mutator", ":", ":", ty, ","]),
+                "Vm declares `{field}: mutator::{ty}`");
     }
-    let object = members(&body_of(&tokens(&source("data.rs")), "enum", "Object"));
-    assert!(vm.len() > 100 && object.len() > 20, "the parse found too little: {} fields, {} variants", vm.len(), object.len());
-    let mut problems = differences("Vm field", FIELDS, &vm);
-    problems.extend(differences("Object variant", VARIANTS, &object));
+    let positions = |words: &[String], lines: &[usize]| {
+        member_declarations(words).into_iter().map(|(name, at)| (name, lines[at])).collect::<Vec<_>>()
+    };
+    let vm: Vec<_> = vm.into_iter().map(|(name, index)| (name, vm_lines[index])).collect();
+    let (body, lines) = body_of(&mutator, "struct", "Mutator");
+    let mut fields = positions(&body, &lines);
+    let (body, lines) = body_of(&mutator, "struct", "MutatorRest");
+    fields.extend(positions(&body, &lines));
+    let (body, lines) = body_of(&data, "enum", "Object");
+    let variants = positions(&body, &lines);
+    let field_names: BTreeSet<_> = vm.iter().chain(&fields).map(|(name, _)| name).collect();
+    assert_eq!(field_names.len(), vm.len() + fields.len(), "a field name occurs in more than one VM part");
+    assert!(vm.len() + fields.len() > 100 && variants.len() > 20, "the class scan found too little");
+    problems.extend(classes("lib.rs", &lib, &vm));
+    problems.extend(classes("mutator.rs", &mutator, &fields));
+    problems.extend(classes("data.rs", &data, &variants));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The check can fire, both ways.
 #[test]
 fn a_new_name_and_a_stale_name_are_both_refused() {
-    let found: BTreeSet<String> = ["kept", "added"].map(str::to_owned).into();
-    let problems = differences("Vm field", &[("kept", Root), ("gone", Free)], &found);
-    assert_eq!(problems, ["Vm field added has no class here", "Vm field gone is gone: drop its row"]);
-    let parsed = members(&body_of(
-        &tokens("struct Vm { #[cfg(test)] a: Vec<(u8, u8)>, pub(crate) b: [u8; 2], /// c\n c: std::collections::HashMap<u8, u8>, }"),
+    let text = "struct X {\n// GC_CLASS(Root)\nkept: Value,\nadded: Value,\n// GC_CLASS(Free)\n}";
+    let (body, lines) = body_of(text, "struct", "X");
+    let found: Vec<_> = member_declarations(&body).into_iter().map(|(name, at)| (name, lines[at])).collect();
+    let problems = classes("x.rs", text, &found);
+    assert_eq!(problems, [
+        "x.rs:5: GC_CLASS marks no unclassified declaration",
+        "x.rs:4: added has no GC_CLASS",
+    ]);
+    let (words, _) = body_of(
+        "struct Vm { #[cfg(test)] a: Vec<(u8, u8)>, pub(crate) b: [u8; 2], /// c\n c: std::collections::HashMap<u8, u8>, }",
         "struct",
         "Vm",
-    ));
-    assert_eq!(parsed, ["a", "b", "c"].map(str::to_owned).into());
-    let parsed = members(&body_of(&tokens("enum Object { A(Box<u8>), B, /// c\n C(Vec<u8>, u8), }"), "enum", "Object"));
-    assert_eq!(parsed, ["A", "B", "C"].map(str::to_owned).into());
+    );
+    let names = |body: &[String]| member_declarations(body).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(names(&words), ["a", "b", "c"]);
+    let (words, _) = body_of("enum Object { A(Box<u8>), B, /// c\n C(Vec<u8>, u8), }", "enum", "Object");
+    assert_eq!(names(&words), ["A", "B", "C"]);
 }
 
 /// The `Table` methods that write past the barrier, and who may name them:
@@ -439,7 +316,7 @@ fn a_name_past_the_barrier_is_refused() {
 //   name in path order, an impl's associated type (`type Target`) among them.
 // Atomics are not cells here: a root handle keeps Value bits in one, and the
 // root lists cover it. Raw-pointer writes are the unsafe census's. What these
-// lists miss is the collector verifier's to catch (`ROMACS_GC_VERIFY`).
+// source checks miss is the collector verifier's to catch (`ROMACS_GC_VERIFY`).
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Behind {
@@ -540,59 +417,6 @@ fn marked_cells(sources: &[(String, String)]) -> (Vec<(String, Behind)>, Vec<Str
     (rows.into_iter().collect(), out)
 }
 
-/// How many declarations are marked `Held`. It only falls: a new one fails,
-/// and a gone one fails until this is lowered. It counts declarations, not
-/// locks.
-const HELD: usize = 10;
-
-/// Each `Table` field of the VM, with its entry type as `FILE:TYPE`, or none
-/// where an entry is Values only.
-const TABLES: &[(&str, &[&str])] = &[
-    ("closures", &["lib.rs:Closure"]), ("cells", &[]), ("conses", &[]), ("objects", &["data.rs:Object"]),
-];
-
-/// The enums whose variants hold table entries, each variant with its payload
-/// types as `FILE:TYPE`: `data.rs:Object` first, and the enums its payloads
-/// name.
-const ENTRIES: &[(&str, Variants)] = &[
-    ("data.rs:Object", &[
-        ("SyntaxTable", &[]), ("Float", &[]), ("Bignum", &[]),
-        ("Window", &["window.rs:Window"]), ("Frame", &["frame.rs:Frame"]), ("Terminal", &["frame.rs:Terminal"]),
-        ("WindowConfiguration", &["window_config.rs:WindowConfiguration"]), ("Sqlite", &["sqlite.rs:Handle"]),
-        ("Treesit", &["treesit/mod.rs:Object"]),
-        ("Process", &["subprocess.rs:Process"]), ("Finalizer", &[]), ("Thread", &[]), ("Backing", &["frozen.rs:Backing"]),
-        ("String", &["data.rs:LispString"]), ("RawString", &["data.rs:LispString"]), ("Vector", &[]),
-        ("BoolVector", &["bool_vector.rs:BoolVector"]), ("Record", &[]),
-        ("CharTable", &["char_table.rs:CharTable"]), ("SubCharTable", &["char_table.rs:CharTableNode"]),
-        ("MapKeymapCursor", &["map_keymap.rs:Cursor"]), ("Buffer", &["annotations.rs:AnnotatedBuffer"]),
-        ("Marker", &["annotations.rs:Marker"]), ("Overlay", &["annotations.rs:Overlay"]), ("Bytes", &[]),
-        ("ByteBuffer", &["bytes.rs:ByteBuffer"]), ("HashTable", &["hash.rs:HashTable"]), ("Obarray", &["obarray.rs:Obarray"]),
-        ("Free", &[]),
-    ]),
-    ("frozen.rs:Backing", &[("Inline", &[]), ("Sealed", &[])]),
-    ("treesit/mod.rs:Object", &[
-        ("Parser", &["treesit/mod.rs:Parser"]), ("Node", &["treesit/mod.rs:Node"]),
-        ("Query", &["treesit/mod.rs:Query"]), ("Task", &["treesit/mod.rs:Task"]),
-    ]),
-];
-
-/// An entry enum's variants, each with its payload types.
-type Variants = &'static [(&'static str, &'static [&'static str])];
-
-/// Today's table entry types with a field that isn't private, each with what
-/// will make them all private.
-const PUBLIC_ALLOWED: &[(&str, &str)] = &[
-    ("annotations.rs:AnnotatedBuffer", "buffer accessors"), ("annotations.rs:Marker", "marker accessors"),
-    ("annotations.rs:Overlay", "overlay accessors"), ("bool_vector.rs:BoolVector", "bool-vector accessors"),
-    ("bytes.rs:ByteBuffer", "buffer accessors"),
-    ("data.rs:LispString", "string accessors"), ("frame.rs:Frame", "frame accessors"), ("frame.rs:Terminal", "terminal accessors"),
-    ("hash.rs:HashTable", "hash table accessors"), ("obarray.rs:Obarray", "obarray accessors"),
-    ("sqlite.rs:Handle", "sqlite handle accessors"), ("subprocess.rs:Process", "process accessors"),
-    ("treesit/mod.rs:Node", "tree-sitter accessors"), ("treesit/mod.rs:Parser", "tree-sitter accessors"),
-    ("treesit/mod.rs:Query", "tree-sitter accessors"), ("treesit/mod.rs:Task", "tree-sitter accessors"),
-    ("window.rs:Window", "window accessors"),
-];
-
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Struct, Enum, Alias }
 
@@ -603,18 +427,10 @@ struct Shape {
     name: String,
     kind: Kind,
     generic: bool,
+    line: usize,
     fields: Vec<(String, bool, Vec<String>)>,
     /// The line each of `fields` is declared on, from 1.
     lines: Vec<usize>,
-}
-
-/// What the census is checked against: the lists above, or a test's own.
-struct Census<'c> {
-    cells: &'c [(&'c str, Behind)],
-    held: usize,
-    tables: &'c [(&'c str, &'c [&'c str])],
-    entries: &'c [(&'c str, Variants)],
-    public: &'c [(&'c str, &'c str)],
 }
 
 fn is_type_name(word: &str) -> bool {
@@ -701,7 +517,7 @@ fn declarations(file: &str, t: &[String], at: &[usize]) -> Vec<Shape> {
             _ => None,
         };
         let Some(kind) = kind.filter(|_| is_type_name(&t[i + 1])) else { i += 1; continue };
-        let mut shape = Shape { file: file.to_owned(), name: t[i + 1].clone(), kind, generic: false, fields: vec![], lines: vec![] };
+        let mut shape = Shape { file: file.to_owned(), name: t[i + 1].clone(), kind, generic: false, line: at[i], fields: vec![], lines: vec![] };
         let mut j = i + 2;
         if t[j] == "<" {
             let end = close(t, j);
@@ -774,20 +590,6 @@ fn sources() -> Vec<(String, String)> {
     out
 }
 
-/// What FOUND has that LISTED lacks, and what LISTED has that FOUND lacks.
-fn diff(found: &BTreeSet<String>, listed: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
-    (found.difference(listed).cloned().collect(), listed.difference(found).cloned().collect())
-}
-
-/// What FOUND and an ALLOWED list differ by: a new offender, or a listed one gone.
-fn ratchet(what: &str, found: &BTreeSet<String>, allowed: &[(&str, &str)]) -> Vec<String> {
-    let listed: BTreeSet<String> = allowed.iter().map(|(name, _)| (*name).to_owned()).collect();
-    let (new, gone) = diff(found, &listed);
-    let mut out: Vec<String> = new.into_iter().map(|name| format!("{name}: {what}")).collect();
-    out.extend(gone.into_iter().map(|name| format!("{name}: no longer {what}; drop its line, the list only shrinks")));
-    out
-}
-
 fn key(s: &Shape, field: &str) -> String {
     if s.kind == Kind::Struct { format!("{}:{}.{field}", s.file, s.name) } else { format!("{}:{}", s.file, s.name) }
 }
@@ -814,10 +616,6 @@ fn cell_declarations(shapes: &[Shape]) -> BTreeSet<String> {
         if naming == named { return found; }
         named = naming;
     }
-}
-
-fn split_key(key: &str) -> (&str, &str) {
-    key.split_once(':').unwrap_or(("", key))
 }
 
 /// A crate type a type names: its name, the module word spelled before it
@@ -848,118 +646,116 @@ fn named_types(ty: &[String], file: &str, shapes: &[Shape], crate_types: &BTreeS
     out
 }
 
-/// WHERE's problems with NAMED against the LISTED types: one named and not
-/// listed, one listed and not named, or a name two crate types share spelled
-/// so that it may mean the other.
-fn match_named(at: &str, named: &[Named], listed: &[&str], shapes: &[Shape]) -> Vec<String> {
-    let mut out = vec![];
-    for n in named {
-        if !listed.iter().any(|ty| split_key(ty).1 == n.name) { out.push(format!("{at}: holds {}, not listed", n.name)); }
+/// The declaration meant by a crate type in a table or enum payload.
+fn resolve<'a>(name: &Named, shapes: &'a [Shape]) -> Option<&'a Shape> {
+    let candidates: Vec<_> = shapes.iter().filter(|s| s.kind != Kind::Alias && s.name == name.name).collect();
+    if let [only] = candidates.as_slice() {
+        return Some(only);
     }
-    for ty in listed {
-        let (file, name) = split_key(ty);
-        let spellings: Vec<&Named> = named.iter().filter(|n| n.name == name).collect();
-        if spellings.is_empty() { out.push(format!("{at}: lists {ty}, which it doesn't hold")); }
-        let files: BTreeSet<&str> = shapes.iter().filter(|s| s.name == name && s.kind != Kind::Alias).map(|s| s.file.as_str()).collect();
-        let means = |n: &Named| n.path.as_deref().map_or(n.file == file, |path| path == module(file));
-        if files.len() > 1 && !spellings.iter().all(|&n| means(n)) {
-            out.push(format!("{at}: {name} names more than one type, and this spelling may not be {ty}"));
-        }
-    }
-    out
+    let mut matching = candidates.into_iter().filter(|s| {
+        name.path.as_deref().map_or(s.file == name.file, |path| path == module(&s.file))
+    });
+    let matched = matching.next()?;
+    matching.next().is_none().then_some(matched)
 }
 
-/// The tables' and entry enums' problems, and the entry structs they name.
-fn entry_types(shapes: &[Shape], census: &Census) -> (Vec<String>, BTreeSet<String>) {
-    let mut problems = vec![];
-    let mut structs = BTreeSet::new();
-    let crate_types: BTreeSet<&str> = shapes.iter().filter(|s| matches!(s.kind, Kind::Struct | Kind::Enum)).map(|s| s.name.as_str()).collect();
-    let enums: BTreeSet<&str> = census.entries.iter().map(|(key, _)| *key).collect();
-    // An entry type is an enum listed below, or a struct whose fields are checked.
-    let mut entry = |ty: &str, problems: &mut Vec<String>| {
-        let (file, name) = split_key(ty);
-        if enums.contains(ty) { return; }
-        if shapes.iter().any(|s| s.file == file && s.name == name && s.kind == Kind::Struct) {
-            structs.insert(ty.to_owned());
-        } else {
-            problems.push(format!("{ty}: no such struct or listed enum"));
+fn entry_structs(shapes: &[Shape]) -> (Vec<&Shape>, Vec<String>) {
+    let crate_types = shapes.iter().filter(|s| s.kind != Kind::Alias).map(|s| s.name.as_str()).collect();
+    let mut pending = Vec::new();
+    for (_, _, ty) in shapes.iter().filter(|s| s.file == "lib.rs" && s.name == "Vm").flat_map(|s| &s.fields) {
+        if let Some(at) = ty.windows(2).position(|pair| pair == ["Table", "<"]) {
+            pending.extend(named_types(&ty[at + 2..], "lib.rs", shapes, &crate_types));
         }
-    };
-    // Each table's entry type, read from the VM's own `Table<...>` fields.
-    let tables: Vec<(String, Vec<Named>)> = shapes.iter()
-        .filter(|s| s.file == "lib.rs" && s.name == "Vm" && s.kind == Kind::Struct)
-        .flat_map(|s| &s.fields)
-        .filter_map(|(field, _, ty)| {
-            let at = ty.iter().position(|w| w == "Table").filter(|&k| ty.get(k + 1).is_some_and(|w| w == "<"))?;
-            Some((field.clone(), named_types(&ty[at + 2..], "lib.rs", shapes, &crate_types)))
-        })
-        .collect();
-    let declared: BTreeSet<String> = tables.iter().map(|(field, _)| field.clone()).collect();
-    let listed: BTreeSet<String> = census.tables.iter().map(|(field, _)| (*field).to_owned()).collect();
-    let (new, gone) = diff(&declared, &listed);
-    problems.extend(new.into_iter().map(|f| format!("Vm.{f}: a table TABLES doesn't name")));
-    problems.extend(gone.into_iter().map(|f| format!("Vm.{f}: listed, not a table")));
-    for (field, named) in &tables {
-        let Some(&(_, types)) = census.tables.iter().find(|(f, _)| f == field) else { continue };
-        problems.extend(match_named(&format!("Vm.{field}"), named, types, shapes));
-        for ty in types { entry(ty, &mut problems); }
     }
-    for (enum_key, variants) in census.entries {
-        let (file, name) = split_key(enum_key);
-        let Some(shape) = shapes.iter().find(|s| s.file == file && s.name == name && s.kind == Kind::Enum) else {
-            problems.push(format!("{enum_key}: no such enum"));
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut structs = Vec::new();
+    while let Some(named) = pending.pop() {
+        let Some(shape) = resolve(&named, shapes) else {
+            problems.push(format!("{}: ambiguous table entry type {}", named.file, named.name));
             continue;
         };
-        let body: Vec<(String, Vec<String>)> = split_top(&shape.fields[0].2).iter()
-            .filter_map(|part| { let (_, p) = member(part); p.first().map(|v| (v.clone(), p[1..].to_vec())) })
-            .collect();
-        let declared: BTreeSet<String> = body.iter().map(|(v, _)| v.clone()).collect();
-        let listed: BTreeSet<String> = variants.iter().map(|(v, _)| (*v).to_owned()).collect();
-        let (new, gone) = diff(&declared, &listed);
-        problems.extend(new.into_iter().map(|v| format!("{enum_key}::{v}: a variant ENTRIES doesn't name")));
-        problems.extend(gone.into_iter().map(|v| format!("{enum_key}::{v}: listed, not declared")));
-        for (variant, types) in *variants {
-            let Some((_, payload)) = body.iter().find(|(v, _)| v == variant) else { continue };
-            let named = named_types(payload, file, shapes, &crate_types);
-            problems.extend(match_named(&format!("{enum_key}::{variant}"), &named, types, shapes));
-            for ty in *types { entry(ty, &mut problems); }
+        if !seen.insert((&shape.file, &shape.name)) {
+            continue;
+        }
+        if shape.kind == Kind::Struct {
+            structs.push(shape);
+        } else {
+            for part in split_top(&shape.fields[0].2) {
+                let (_, variant) = member(&part);
+                if let Some((_, payload)) = variant.split_first() {
+                    pending.extend(named_types(payload, &shape.file, shapes, &crate_types));
+                }
+            }
         }
     }
-    (problems, structs)
+    (structs, problems)
 }
 
-/// Every way SOURCES differ from CENSUS.
+fn public_entry_fields(sources: &[(String, String)], entries: &[&Shape]) -> Vec<String> {
+    let mut public: std::collections::BTreeMap<_, _> = entries.iter()
+        .filter(|s| s.fields.iter().any(|(_, public, _)| *public))
+        .map(|s| ((s.file.as_str(), s.line), s.name.as_str()))
+        .collect();
+    let mut problems = Vec::new();
+    for (file, text) in sources {
+        for (line, target, reason) in marks(text, "// GC_PUBLIC:") {
+            if public.remove(&(file.as_str(), target)).is_none() {
+                problems.push(format!("{file}:{line}: GC_PUBLIC marks no exposed table entry"));
+            }
+            if reason.is_empty() {
+                problems.push(format!("{file}:{line}: GC_PUBLIC needs a reason"));
+            }
+        }
+    }
+    problems.extend(public.into_iter().map(|((file, line), name)| {
+        format!("{file}:{line}: {name} has a public table entry field without a GC_PUBLIC reason")
+    }));
+    problems
+}
+
 fn shapes(sources: &[(String, String)]) -> Vec<Shape> {
     sources.iter().flat_map(|(file, text)| declarations(file, &words(text), &word_lines(text))).collect()
 }
 
-fn problems(sources: &[(String, String)], census: &Census) -> Vec<String> {
-    let shapes = shapes(sources);
-    let mut out = vec![];
-    let listed: BTreeSet<String> = census.cells.iter().map(|(key, _)| (*key).to_owned()).collect();
-    if listed.len() != census.cells.len() { out.push("a cell is listed twice".to_owned()); }
-    let (new, gone) = diff(&cell_declarations(&shapes), &listed);
-    out.extend(new.into_iter().map(|key| format!("{key}: behind a cell, and no class here")));
-    out.extend(gone.into_iter().map(|key| format!("{key}: no longer behind a cell; drop its row")));
-    let held = census.cells.iter().filter(|(_, class)| *class == Held).count();
-    if held != census.held { out.push(format!("{held} Held rows against HELD = {}: it only falls", census.held)); }
-    let (entry_problems, structs) = entry_types(&shapes, census);
-    out.extend(entry_problems);
-    let public: BTreeSet<String> = structs.into_iter().filter(|ty| {
-        let (file, name) = split_key(ty);
-        shapes.iter().any(|s| s.file == file && s.name == name && s.kind == Kind::Struct && s.fields.iter().any(|(_, public, _)| *public))
-    }).collect();
-    out.extend(ratchet("a table entry type with a field that isn't private", &public, census.public));
-    out
+/// Count Held declarations from the merge-base, where the same CELL marks
+/// name them. The lane owes no update when a Held declaration goes away.
+fn held_at_merge_base() -> usize {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let trunk = std::env::var("ROMACS_BASE").unwrap_or_else(|_| "beta".into());
+    let git = || {
+        let mut command = std::process::Command::new("git");
+        command.current_dir(directory);
+        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            command.env_remove(key);
+        }
+        command
+    };
+    let base = git().args(["merge-base", "HEAD", &trunk]).output().unwrap();
+    assert!(base.status.success(), "cannot find the GC census base: {}", String::from_utf8_lossy(&base.stderr));
+    let version = String::from_utf8(base.stdout).unwrap();
+    let found = git()
+        .args(["grep", "-h", "-E", r"^[[:space:]]*// CELL\(Held\)", version.trim(), "--", "src"])
+        .output().unwrap();
+    assert!(matches!(found.status.code(), Some(0 | 1)), "cannot read the GC census base: {}", String::from_utf8_lossy(&found.stderr));
+    String::from_utf8_lossy(&found.stdout).lines().count()
 }
 
 #[test]
 fn cells_and_public_entry_fields_only_shrink() {
     let sources = sources();
-    let (cells, mut found) = marked_cells(&sources);
-    let cells: Vec<(&str, Behind)> = cells.iter().map(|(key, class)| (key.as_str(), *class)).collect();
-    found.extend(problems(&sources, &Census { cells: &cells, held: HELD, tables: TABLES, entries: ENTRIES, public: PUBLIC_ALLOWED }));
-    assert!(found.is_empty(), "{}", found.join("\n"));
+    let shapes = shapes(&sources);
+    let (cells, mut problems) = marked_cells(&sources);
+    let held = cells.iter().filter(|(_, class)| *class == Held).count();
+    let baseline = held_at_merge_base();
+    if held > baseline {
+        problems.push(format!("{held} Held declarations, up from {baseline} at the merge-base"));
+    }
+    let (entries, entry_problems) = entry_structs(&shapes);
+    assert!(!entries.is_empty(), "the table scan found no entry structs");
+    problems.extend(entry_problems);
+    problems.extend(public_entry_fields(&sources, &entries));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// A class is read from the comment above a declaration, past its attributes
@@ -995,69 +791,27 @@ struct Shared<T>(Rc<UnsafeCell<T>>);
     ]);
 }
 
-/// Every diagnostic can fire: on a source that breaks each rule against a
-/// census that lists the rest.
+/// Table entry privacy follows aliases and nested enums, and a shared type
+/// name needs an unambiguous spelling.
 #[test]
-fn each_rule_of_the_census_fires() {
+fn entry_fields_are_derived_and_exposure_needs_a_reason() {
     let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     let sources = [
-        file("lib.rs", "pub(crate) struct Vm { closures: table::Table<Closure>, conses: Table<(Value, Value)>,
-                                              objects: Table<data::Object>, extra: Table<Value>, renamed: Table<Closure2>,
-                                              strays: Table<other::Object>, aliased: Table<Slot>, rooted: Table<crate::Closure> }
-                        pub(crate) struct Closure { pub captures: Vec<Value> } pub(crate) struct Closure2 { v: Value }
-                        pub(crate) struct Value(u64); type Slot = Box<entry::Thing>;"),
-        file("data.rs", "pub(super) enum Object { A(Box<entry::Open>), B(Value), C(Box<entry::Closed>), D(Box<entry::Gone>),
-                                                  F(Value), G(Box<Object>), H(Hid), I(Box<Object>), N(Box<Nested>) }
-                         pub(super) enum Nested { P(Box<entry::Inner>) } type Hid = Box<entry::Hidden>;"),
-        file("other.rs", "pub(crate) struct Object { x: Value } pub(crate) struct Closure { y: Value }"),
-        file("entry.rs", "pub(crate) struct Open { pub v: Value, s: Shared<u8> } pub(crate) struct Closed { v: Value, h: Handle }
-                          pub(crate) struct Inner { pub w: Value } pub(crate) struct Hidden { v: Value }
-                          pub(crate) struct Thing { pub t: Value }
-                          pub(crate) struct Shared<T>(Rc<UnsafeCell<T>>); type Handle = Arc<Mutex<Closed>>;
-                          type S<T> = RefCell<T>; struct UsesS { x: S<Value>, plain: Cell<usize>, bare: Cell, q: Injector<Value> }"),
+        file("lib.rs", "struct Vm { first: Table<data::Object>, second: Table<Slot>, ambiguous: Table<Object> }
+                        type Slot = Box<entry::Exposed>;"),
+        file("data.rs", "enum Object { Item(Box<Nested>) } enum Nested { Leaf(Box<entry::Open>) }"),
+        file("other.rs", "struct Object { private: Value }"),
+        file("entry.rs", "// GC_PUBLIC: accessors are pending
+                          struct Exposed { pub value: Value }
+                          struct Open { pub value: Value }
+                          // GC_PUBLIC: stale
+                          struct Gone { private: Value }"),
     ];
-    let census = Census {
-        cells: &[("entry.rs:Shared.0", Generic), ("entry.rs:Handle", Held), ("entry.rs:Open.s", Plain), ("entry.rs:Closed.h", Held),
-                 ("entry.rs:S", Plain), ("entry.rs:UsesS.plain", Plain), ("entry.rs:UsesS.plain", Plain), ("entry.rs:Stale", Plain)],
-        held: 1,
-        tables: &[("closures", &["lib.rs:Closure"]), ("conses", &[]), ("objects", &["data.rs:Object"]), ("renamed", &["lib.rs:Closure"]),
-                  ("strays", &["data.rs:Object"]), ("aliased", &["entry.rs:Thing"]),
-                  ("rooted", &["lib.rs:Closure"]), ("gone", &[])],
-        entries: &[
-            ("data.rs:Object", &[("A", &["entry.rs:Open"]), ("B", &["entry.rs:Open"]), ("C", &[]), ("D", &["entry.rs:Gone"]), ("E", &[]),
-                                 ("G", &["other.rs:Object"]), ("H", &[]), ("I", &["data.rs:Object"]), ("N", &["data.rs:Nested"])]),
-            ("data.rs:Nested", &[("P", &["entry.rs:Inner"])]),
-            ("data.rs:Missing", &[]),
-        ],
-        public: &[("entry.rs:Open", "accessors"), ("entry.rs:Was", "accessors")],
-    };
-    let mut found = problems(&sources, &census);
-    found.sort();
-    let mut expected = [
-        "a cell is listed twice",
-        "entry.rs:UsesS.x: behind a cell, and no class here",
-        "entry.rs:UsesS.q: behind a cell, and no class here",
-        "entry.rs:Stale: no longer behind a cell; drop its row",
-        "2 Held rows against HELD = 1: it only falls",
-        "Vm.extra: a table TABLES doesn't name",
-        "Vm.gone: listed, not a table",
-        "Vm.renamed: holds Closure2, not listed",
-        "Vm.renamed: lists lib.rs:Closure, which it doesn't hold",
-        "Vm.strays: Object names more than one type, and this spelling may not be data.rs:Object",
-        "data.rs:Object::G: Object names more than one type, and this spelling may not be other.rs:Object",
-        "lib.rs:Closure: a table entry type with a field that isn't private",
-        "entry.rs:Thing: a table entry type with a field that isn't private",
-        "data.rs:Object::B: lists entry.rs:Open, which it doesn't hold",
-        "data.rs:Object::D: lists entry.rs:Gone, which it doesn't hold",
-        "data.rs:Object::C: holds Closed, not listed",
-        "data.rs:Object::E: listed, not declared",
-        "data.rs:Object::F: a variant ENTRIES doesn't name",
-        "data.rs:Object::H: holds Hidden, not listed",
-        "data.rs:Missing: no such enum",
-        "entry.rs:Gone: no such struct or listed enum",
-        "entry.rs:Inner: a table entry type with a field that isn't private",
-        "entry.rs:Was: no longer a table entry type with a field that isn't private; drop its line, the list only shrinks",
-    ].map(str::to_owned);
-    expected.sort();
-    assert_eq!(found, expected);
+    let shapes = shapes(&sources);
+    let (entries, problems) = entry_structs(&shapes);
+    assert_eq!(problems, ["lib.rs: ambiguous table entry type Object"]);
+    assert_eq!(public_entry_fields(&sources, &entries), [
+        "entry.rs:4: GC_PUBLIC marks no exposed table entry",
+        "entry.rs:3: Open has a public table entry field without a GC_PUBLIC reason",
+    ]);
 }

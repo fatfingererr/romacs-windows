@@ -276,19 +276,23 @@ impl Vm {
     /// Source-file eval still executes top-level forms sequentially.
     pub fn compile_source(&mut self, source: &str) -> Result<usize> {
         let form = self.source_progn(source)?;
+        // REENTRY(compile, held): an open compiler builder holds collection
         self.compile(&form)
     }
     pub(super) fn request_source_ir(&mut self, source: &str) -> Result<String> {
         let outcome = (|| {
             let form = self.source_progn(source)?;
+            // REENTRY(compile_request, held): an open compiler builder holds collection
             let (id, _) = self.compile_request(&form)?;
             self.dump_ir(id)
         })();
+        // REENTRY(finish_request, collector): no Values outstanding
         self.finish_request(outcome.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
         outcome
     }
     fn source_progn(&mut self, mut source: &str) -> Result<Form> {
         let mut forms = vec![Form::Sym("progn".into())];
+        // REENTRY(read_source_raw, clean): only the source text, which is plain
         while let Some((value, used)) = self.read_source_raw(source)? {
             forms.push(self.source_form(value, 0)?);
             source = &source[used..];
@@ -305,10 +309,12 @@ impl Vm {
     /// Use `compile` and `execute_rooted` with mutable roots to retain such values.
     pub(crate) fn eval_source_raw(&mut self, source: &str) -> Result<Value> {
         let outcome = self.eval_source_inner(source);
+        // REENTRY(finish_request, collector): the request's result is its root
         self.finish_request(outcome)
     }
     fn eval_source_inner(&mut self, source: &str) -> Result<Value> {
         if let Some(f) = self.cached_submission(source) {
+            // REENTRY(execute_raw, clean): a cached submission, nothing held
             return self.execute_raw(f);
         }
         // The last form's value is rooted across reading the next one, which
@@ -319,12 +325,15 @@ impl Vm {
         outcome.map(|()| value)
     }
     fn eval_source_forms(&mut self, mut source: &str, last: &crate::gc::RootFrame) -> Result<()> {
+        // REENTRY(read_source_raw, rooted): the last value is a frame; the source is plain text
         while let Some((value, used)) = self.read_source_raw(source)? {
             let form = self.source_form(value, 0)?;
             let result = if let Some(result) = self.direct_form(&form) {
                 result?
             } else {
+                // REENTRY(cached_source_form, held): an open compiler builder holds collection
                 let function = self.cached_source_form(&source[..used], &form)?;
+                // REENTRY(execute_raw, rooted): the last value is a frame; the form's objects are rooted
                 self.execute_raw(function)?
             };
             self.set_rooted(last, 0, result);

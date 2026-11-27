@@ -585,12 +585,15 @@ impl Vm {
     /// `set_variable_value's notifications of the value in FRAME.
     fn notify_set(&mut self, base: usize, frame: &crate::gc::RootFrame) -> Result<()> {
         if self.rooted(frame, 0) == Value::UNBOUND {
+            // REENTRY(notify_watchers_at, rooted): VALUE is read from the caller's frame before each call
             return self.notify_watchers_at(base, Value::UNBOUND, "makunbound", Some(Value::NIL));
         }
+        // REENTRY(notify_watchers, rooted): VALUE is read from the caller's frame before each call
         self.notify_watchers(base, self.rooted(frame, 0), "set")?;
         // set_internal's set_default_internal reports again.
         if let Some(forwarded::Fwd::Buffer(i)) = self.forwarding(base) {
             let buffer = self.buffer_index()?;
+            // REENTRY(notify_watchers_at, rooted): VALUE is read from the caller's frame before each call
             if self.sets_shadowed_default(base, i, buffer) { self.notify_watchers_at(base, self.rooted(frame, 0), "set", Some(Value::NIL))?; }
         }
         Ok(())
@@ -620,6 +623,7 @@ impl Vm {
         // would see it, so a build does not capture that.
         if let Some(forwarded::Fwd::Tracked(cell)) = self.native_forwarding(base) {
             self.tracked_watched(base);
+            // REENTRY(bind_variable, clean): a tracked variable's binding, again through the tracking: VALUE is passed on and nothing is used after
             return self.untracked(cell as usize, |vm| vm.bind_variable(slot, value));
         }
         let mut local = self.binding(base, false)?;
@@ -642,8 +646,10 @@ impl Vm {
             // The value is rooted across its watchers and read back.
             let frame = self.root_frame(&[value]);
             let notified = if matches!(forwarded, Some(forwarded::Fwd::Buffer(_))) && binding.3 == Let::Default {
+                // REENTRY(notify_watchers_at, rooted): VALUE is a frame, read back for the store; the old value is a binding
                 self.notify_watchers_at(base, value, "set", Some(Value::NIL))
             } else {
+                // REENTRY(notify_watchers, rooted): VALUE is a frame, read back for the store; the old value is a binding
                 self.notify_watchers(base, value, "let")
             };
             [value] = self.release_frame(frame);
@@ -742,6 +748,7 @@ impl Vm {
                 if self.mutator.deferred_writes.is_empty() && !self.variable_trapped(slot) {
                     self.assign_variable(slot, value)?;
                 } else {
+                    // REENTRY(write_from_native, held): set and makunbound: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
                     self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
                 }
                 Ok(if p == Set { value } else { symbol })
@@ -802,6 +809,7 @@ impl Vm {
                     let dynvars = self.slot("macroexp--dynvars");
                     let declared = self.variable_value(dynvars)?;
                     let declared = self.keymap_cons(symbol, declared);
+                    // REENTRY(set_variable_value, held): the file-local defvar's `macroexp--dynvars`, in place beside defvar's set-default; its engine is not suspended, so nothing collects
                     self.set_variable_value(dynvars, declared)?;
                 }
                 Ok(symbol)
@@ -820,6 +828,7 @@ impl Vm {
                 };
                 if let Some((_,old,_,_)) = shadow { *old = value; }
                 else {
+                    // REENTRY(notify_watchers_at, held): defvar's set-default, in place: a tracked variable's defvar records its saved write at the call, which a queued store would repeat as a plain write
                     self.notify_watchers_at(slot, value, "set", Some(Value::NIL))?;
                     self.slots[slot].value = value;
                 }
