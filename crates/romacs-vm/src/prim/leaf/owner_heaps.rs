@@ -62,4 +62,27 @@ impl Leaf<'_> {
         }
         Ok(self.vm.alloc_cons(slot_list, world_list))
     }
+    /// `owner_census::take_holders`, for Lisp: (KIND CLASS BUFFER SLOW
+    /// COUNT) a kind of holder test, most made first.
+    pub(crate) fn owner_holders(&mut self) -> Out {
+        let mut rows: Vec<_> = crate::owner_census::take_holders().into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut list = Value::NIL;
+        for ((table, class, buffer, slow), n) in rows.into_iter().rev() {
+            let kind = match table {
+                t if t.ends_with("Object") => "object",
+                t if t.ends_with("Closure") => "closure",
+                t if t.starts_with('(') => "cons",
+                _ => "cell",
+            };
+            let kind = self.vm.make_lisp_string(kind.as_bytes().to_vec(), true);
+            let class = self.vm.make_lisp_string(class.name().as_bytes().to_vec(), true);
+            let n = Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+            let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
+            let row = [kind, class, flag(buffer), flag(slow), n]
+                .into_iter().rev().fold(Value::NIL, |tail, v| self.vm.alloc_cons(v, tail));
+            list = self.vm.alloc_cons(row, list);
+        }
+        Ok(list)
+    }
 }

@@ -203,6 +203,20 @@ impl<T> Table<T> {
 }
 
 impl<T: Fill> Table<T> {
+    /// Count the holder test of a store or handout into entry I (the count
+    /// arm's, `owner_census::holder`), at the test, before any slow path.
+    #[cfg(feature = "owner-heaps-count")]
+    pub(crate) fn census_holder(&self, i: usize) {
+        use crate::owner_census::Class;
+        let Some(entry) = self.entries.get(i) else { return };
+        let class = match self.heaps.card[i / CARD] {
+            WORLD_HEAP => Class::World,
+            H_BUF => Class::Buffers,
+            heap if heap == self.heaps.owner => Class::Own,
+            _ => Class::Other,
+        };
+        crate::owner_census::holder((std::any::type_name::<T>(), class, entry.buffer(), self.holder_flags(i) != 0));
+    }
     /// The slow path's own part for entry I: what made the store slow. On
     /// one mutator the store then goes ahead, a world holder's too.
     #[cold]
