@@ -39,7 +39,8 @@ that load. A count is the length of its member list.
         The ONLY writer of ledger/parity-ratchet.json. Measures every unit twice on a
         clean tree. Every census file must be measured, and the censuses must agree.
         GNU members must pass every run. Up to five unstable passes are excluded and
-        named in the proof. Use tools/record-parity-floors
+        named in the proof. An unstable vacuous-budget member prevents publication.
+        Use tools/record-parity-floors
         to build the subject-bound evidence. Publishing requires beta or
         FORGE_TRUNK_JOB=1. Floors that did not change keep their original
         provenance and file bytes. --out can write a separate proposal on any
@@ -1389,6 +1390,13 @@ def cmd_record(args) -> int:
     gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs])
     for member, verdicts in unstable.items():
         print(f'{PREFIX} excluding unstable GNU pass {member}: {" / ".join(verdicts)}', flush=True)
+    old = json.loads(floor.read_text()) if floor.is_file() else None
+    budget = (old or {}).get('gnu_suite', {}).get('vacuous_budget', {})
+    unstable_budget = sorted(f'{file}::{name}' for file, names in budget.items() for name in names
+                             if f'{file}::{name}' in unstable)
+    if unstable_budget:
+        raise Refusal(EXIT_NOT_MEASURED, 'unstable GNU passes in the vacuous budget: '
+                      + ', '.join(unstable_budget))
     real_ert = measure_real_ert(root, gnu['members'], gnu_ert, args.jobs)
     print(f"{PREFIX} real-ERT ({real_ert['harness']}): {real_ert['passed']}/{real_ert['of']} reduced-harness passes "
           f"also pass under GNU ert.el ({real_ert['files_aborted']} of {real_ert['files']} files aborted)", flush=True)
@@ -1425,7 +1433,6 @@ def cmd_record(args) -> int:
                                  'census_cold': c['cold']['seconds']} for g, c in runs],
             'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z')},
     }
-    old = json.loads(floor.read_text()) if floor.is_file() else None
     if old is not None:
         verdicts = {**gnu['verdicts'], **{k: v for c in cen.values() for k, v in c['verdicts'].items()}}
         for e in apply_lowerings(old, data, lower, verdicts):

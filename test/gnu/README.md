@@ -135,8 +135,10 @@ the WARM and COLD Lisp census beside it (`crates/romacs-vm/tests/
 parity_ratchet.rs`). A lost floor member fails and names the test. Gains pass
 on lanes, and the trunk recorder publishes the GNU tests that pass every run.
 It reports unstable passes by name and includes their verdicts in a new
-recording's proof. More than five unstable passes, incomparable runs or
-disagreeing censuses prevent publication. `tools/check-derived` checks the
+recording's proof. More than five unstable passes, an unstable vacuous-budget
+member, incomparable runs or disagreeing censuses prevent publication. A run
+that measured nothing is red. The recorder refuses losses from a protected
+floor unless given `--lower UNIT --because`. `tools/check-derived` checks the
 recorded floors for losses.
 Quick local check: `python3 tools/lib/parity_ratchet.py check --tier fast`.
 
