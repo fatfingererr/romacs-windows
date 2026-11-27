@@ -188,6 +188,7 @@ class Record(unittest.TestCase):
             measured = copy.deepcopy(old)
             measured['provenance']['commit'] = 'new'
             measured['gnu_suite']['real_ert']['adapter_sha256'] = 'new-binary'
+            measured['gnu_suite']['real_ert']['abort_details'] = {'other.el': {'error': 'aborted', 'tail': []}}
             measured['gnu_suite']['real_ert']['ert_adapter']['sha256'] = 'new-script'
             original = json.dumps(old) + '\n'
             floor.write_text(original)
