@@ -80,8 +80,7 @@ impl Leaf<'_> {
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
         if self.vm.inotify.is_none() { return Ok(Value::NIL) }
         let removed = self.issue_with(crate::host::Class::Escape, |cx| {
-            let fd = cx.vm.inotify.as_ref().expect("checked above").as_fd();
-            crate::host::inotify_rm_watch(fd, wd as i32)
+            cx.vm.inotify.as_ref().map_or(Ok(()), |fd| crate::host::inotify_rm_watch(fd.as_fd(), wd as i32))
         });
         match removed {
             Ok(()) => Ok(Value::TRUE),

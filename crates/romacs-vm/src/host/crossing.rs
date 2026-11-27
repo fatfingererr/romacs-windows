@@ -202,8 +202,10 @@ pub struct Entered {
     nested: bool,
     /// Whether a mutator was in scope before.
     was_on: bool,
-    /// The tally to put back, when this entry swapped another's out.
-    previous: Option<Option<Rc<Tally>>>,
+    /// Whether this entry swapped another mutator's tally out, which
+    /// `previous` holds to put back.
+    swapped: bool,
+    previous: Option<Rc<Tally>>,
 }
 
 /// TALLY's mutator in this thread's scope until the guard drops: one
@@ -215,15 +217,17 @@ pub fn enter(tally: &Rc<Tally>) -> Entered {
         let was_on = scope.on.get();
         let same = std::ptr::eq(scope.at.get(), Rc::as_ptr(tally));
         if was_on && same {
-            return Entered { nested: true, was_on, previous: None };
+            return Entered { nested: true, was_on, swapped: false, previous: None };
         }
         scope.on.set(true);
-        let previous = (!same).then(|| {
-            scope.at.set(Rc::as_ptr(tally));
-            scope.tally.replace(Some(Rc::clone(tally)))
-        });
-        // An outermost entry leaves its tally installed when it exits.
-        Entered { nested: false, was_on, previous: previous.filter(|_| was_on) }
+        if same {
+            return Entered { nested: false, was_on, swapped: false, previous: None };
+        }
+        scope.at.set(Rc::as_ptr(tally));
+        let previous = scope.tally.replace(Some(Rc::clone(tally)));
+        // An outermost entry leaves its tally installed when it exits; one
+        // inside another mutator's puts that one's back.
+        Entered { nested: false, was_on, swapped: was_on, previous }
     })
 }
 
@@ -232,7 +236,8 @@ impl Drop for Entered {
         if self.nested { return }
         SCOPE.with(|scope| {
             scope.on.set(self.was_on);
-            if let Some(previous) = self.previous.take() {
+            if self.swapped {
+                let previous = self.previous.take();
                 scope.at.set(previous.as_ref().map_or(std::ptr::null(), Rc::as_ptr));
                 *scope.tally.borrow_mut() = previous;
             }

@@ -185,6 +185,8 @@ fn run(_: Request, _: std::process::Command, _: Arc<AtomicBool>) -> Output {
     }
 }
 
+// SMELL(long-function): the job watcher's one loop over its child's whole life; L1b-0a adds only the off-mutator
+// check its thread tags need
 #[cfg(target_os = "linux")]
 fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicBool>) -> Output {
     use std::io::{Read, Write};

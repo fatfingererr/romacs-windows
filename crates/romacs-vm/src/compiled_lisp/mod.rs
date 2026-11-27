@@ -758,7 +758,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// Say on standard error why the compile of PATH this process just
     /// started failed (STATUS, its artifact's), as that compile said it in
     /// the compile log: unless this process's standard error is that log. A
-    /// refusal by the file's own word (`no-byte-compile') is no failure.
+    /// refusal by the file's own word (`no-byte-compile`) is no failure.
     fn say_failure(&mut self, configured: &Configured, path: &Path, status: &store::Status) {
         if let store::Status::Error(reason) = status && !configured.nested {
             self.compile_report(path, reason);

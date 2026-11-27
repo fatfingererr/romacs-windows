@@ -175,12 +175,6 @@ impl Vm {
         self.issue_proving(class, false, f)
     }
 
-    /// `issue_marked` of F, which works on the VM's own state (a worker's
-    /// table) and whose host effects mark their progress.
-    pub(crate) fn issue_marked_mut<R>(&mut self, class: Class, f: impl FnOnce(&mut Self) -> R) -> R {
-        issue_through(self, |vm| vm, class, |_| false, f)
-    }
-
     /// `issue`, or with `SUCCESS_PROVES` false `issue_marked`.
     fn issue_proving<T, E>(&mut self, class: Class, success_proves: bool, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         issue_through(self, |vm| vm, class, |result: &Result<T, E>| success_proves && result.is_ok(), |_| f())

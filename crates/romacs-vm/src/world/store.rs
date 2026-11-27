@@ -1091,10 +1091,10 @@ impl World {
     /// nothing it cannot capture reaches the image. The lock is held until
     /// the process exits.
     pub fn begin_build(&self) -> std::io::Result<()> {
+        use std::os::fd::FromRawFd;
         crate::host::assert_off_mutator();
         // The launcher's lock, handed on; taking it again on the same open
         // file only confirms it.
-        use std::os::fd::FromRawFd;
         let handed = host::take_marker(LOCK_ENV).and_then(|fd| fd.to_str()?.parse::<i32>().ok());
         // Without one, the world's lock is opened and locked under the
         // store's, held until the flock is: `prune` cannot unlink it between.

@@ -114,8 +114,7 @@ impl Leaf<'_> {
                 if let Some(link) = &self.vm.keeper {
                     return Err(failed(format!("This session is attached to the keeper with pid {}; detach first", link.client.keeper.pid)));
                 }
-                let socket = path(&self.string_bytes(arg(0))?);
-                let client = self.vm.issue(crate::host::Class::Acquisition, || crate::host::keeper_attach(&socket)).map_err(failed)?;
+                let client = { let socket = path(&self.string_bytes(arg(0))?); self.vm.issue(crate::host::Class::Acquisition, || crate::host::keeper_attach(&socket)).map_err(failed)? };
                 let (pid, epoch) = (client.keeper.pid, client.keeper.epoch);
                 self.vm.keeper = Some(crate::keeper::Link::new(client));
                 let items = [(":pid", integer(pid)), (":incarnation", self.string(&format!("{epoch:016x}")))];

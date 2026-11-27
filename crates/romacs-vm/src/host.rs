@@ -1148,8 +1148,8 @@ impl Captured {
 // HOST(block): opens by path, nonblocking only when FLAGS asks: a FIFO's open can block; a regular
 // file is pure
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
-    counted(Class::Block);
     use std::os::unix::fs::OpenOptionsExt;
+    counted(Class::Block);
     credential_in_build(path.as_ref())?;
     let result = crate::flight::checked("open", || bytes(path.as_ref()), || OpenOptions::new().read(true).custom_flags(flags).open(&path), |r| crate::flight::outcome(r, |_| 0));
     if !building() {
@@ -1655,10 +1655,10 @@ pub fn same_fact(recorded: &Json, now: &Json) -> bool {
 /// a record that asks the host nothing.
 // HOST(escape): asks a keyed query again: reads by path, and reaches runtime_root, which may exit
 pub fn replay(record: &Json) -> Option<Json> {
+    use std::os::unix::ffi::OsStringExt;
     counted(Class::Escape);
     let kind = record["kind"].as_str()?;
     let path = || decoded(&record["path"]).map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
-    use std::os::unix::ffi::OsStringExt;
     let saved = (mode(), BUILD.with(|b| b.borrow_mut().take()));
     enter_build(Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] });
     begin_recipe();
@@ -1718,21 +1718,7 @@ pub fn replay(record: &Json) -> Option<Json> {
                 "system-name" => { let _ = system_name(); }
                 _ => return None,
             },
-            // TODO(#436): a replayed user or group lookup, which can block (a FIFO, a slow NSS), inside kept(Cache), unpaired
-            "user-db" => {
-                let key = &record["key"];
-                if let Some(list) = key.as_str() {
-                    match list { "users" => { account_names(false); } "groups" => { account_names(true); } _ => return None }
-                } else if let Some(uid) = key["uid"].as_u64() {
-                    let _ = user_by_uid(uid as u32, 1 << 16);
-                } else if let Some(gid) = key["gid"].as_u64() {
-                    let _ = group_by_gid(gid as u32, 1 << 16);
-                } else if key.get("group").is_some() {
-                    let _ = group_by_name(&std::ffi::CString::new(decoded(&key["group"])?).ok()?, 1 << 16);
-                } else {
-                    let _ = user_by_name(&std::ffi::CString::new(decoded(&key["name"])?).ok()?, 1 << 16);
-                }
-            }
+            "user-db" => ask_user_db(&record["key"])?,
             _ => return None,
         }
         Some(())
@@ -1745,6 +1731,23 @@ pub fn replay(record: &Json) -> Option<Json> {
         .find(|r| r["kind"] == record["kind"] && r["probe"] == record["probe"] && r["fact"] == record["fact"])?.clone();
     answer.as_object_mut()?.remove("site");
     Some(answer)
+}
+
+/// `replay`'s user database question, by KEY: a list, an id or a name.
+// TODO(#436): a replayed user or group lookup, which can block (a slow NSS), inside kept(Cache), unpaired
+fn ask_user_db(key: &Json) -> Option<()> {
+    if let Some(list) = key.as_str() {
+        match list { "users" => { account_names(false); } "groups" => { account_names(true); } _ => return None }
+    } else if let Some(uid) = key["uid"].as_u64() {
+        let _ = user_by_uid(uid as u32, 1 << 16);
+    } else if let Some(gid) = key["gid"].as_u64() {
+        let _ = group_by_gid(gid as u32, 1 << 16);
+    } else if key.get("group").is_some() {
+        let _ = group_by_name(&std::ffi::CString::new(decoded(&key["group"])?).ok()?, 1 << 16);
+    } else {
+        let _ = user_by_name(&std::ffi::CString::new(decoded(&key["name"])?).ok()?, 1 << 16);
+    }
+    Some(())
 }
 
 /// Whether RECORD is a keyed query restore must ask again: the other kinds
@@ -1825,9 +1828,9 @@ pub enum Priority {
 /// main. Best effort.
 // HOST(escape): lowers this thread's niceness and I/O class, which its children inherit: no inverse
 pub fn lower_priority(priority: Priority) {
-    counted(Class::Escape);
     const IOPRIO_CLASS_BE: libc::c_long = 2;
     const IOPRIO_CLASS_IDLE: libc::c_long = 3;
+    counted(Class::Escape);
     let (nice, io) = match priority {
         Priority::Idle => (19, IOPRIO_CLASS_IDLE << 13),
         Priority::Worker => (10, (IOPRIO_CLASS_BE << 13) | 7),
@@ -1934,8 +1937,8 @@ pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
 /// library's, shared by the process, so one walk runs at a time.
 // HOST(block): walks the account database through NSS, which can wait on sssd or LDAP
 pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
-    counted(Class::Block);
     static WALK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    counted(Class::Block);
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let names = sys::account_names(groups);
     if building() {
@@ -2474,8 +2477,8 @@ pub enum Flock {
 // HOST(acquisition): a flock others see, held until its file closes; a blocking HOW also waits
 // (acquisition first)
 pub fn lock(fd: impl std::os::fd::AsFd, how: Flock) -> io::Result<bool> {
-    counted(Class::Acquisition);
     use rustix::fs::FlockOperation as Op;
+    counted(Class::Acquisition);
     let operation = match how {
         Flock::Shared => Op::LockShared,
         Flock::Exclusive => Op::LockExclusive,
@@ -2505,8 +2508,8 @@ pub fn close_on_exec(fd: impl std::os::fd::AsFd) -> io::Result<()> {
 /// store's own, never a fact of a build.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<File> {
-    counted(Class::Acquisition);
     use std::os::unix::fs::OpenOptionsExt;
+    counted(Class::Acquisition);
     let mut options = OpenOptions::new();
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).mode(0o600);
     match how {
@@ -2604,8 +2607,8 @@ pub fn store_dir_is_empty(dir: std::os::fd::BorrowedFd<'_>) -> io::Result<bool> 
 /// (openat), so nothing above is resolved again.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file_at(dir: std::os::fd::BorrowedFd<'_>, name: &str, how: StoreOpen) -> io::Result<File> {
-    counted(Class::Acquisition);
     use rustix::fs::OFlags;
+    counted(Class::Acquisition);
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | match how {
         StoreOpen::Read => OFlags::RDONLY,
         StoreOpen::Write { create: true, .. } => OFlags::WRONLY | OFlags::CREATE,
@@ -2644,8 +2647,8 @@ pub fn read_store_file(path: impl AsRef<Path>) -> io::Result<String> {
 /// emptied first (`open_store_file`).
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
 pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    counted(Class::Acquisition);
     use std::io::Write;
+    counted(Class::Acquisition);
     open_store_file(path, StoreOpen::Write { create: true, truncate: true })?.write_all(bytes.as_ref())
 }
 
@@ -2777,6 +2780,9 @@ pub fn send_packet(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8], fd: Option
 /// BYTES as one packet on SOCKET, the owner's channel to its master: a
 /// ping or a pong. Runtime-internal (L1b §3.2): gated as `send_packet`
 /// is, but no crossing and no segment.
+///
+/// # Errors
+/// As `send_packet`'s.
 // HOST(escape, internal): the owner's channel to its master, which L1b §3.2 lists as runtime-internal
 pub fn send_control(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
     gate(|| "sendmsg".into())?;
@@ -2807,8 +2813,8 @@ fn sendmsg_packet(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8], fd: Option<
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: std::os::fd::BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    counted(Class::Block);
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    counted(Class::Block);
     let mut bytes = vec![0u8; capacity];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -3167,8 +3173,8 @@ pub fn forked_child() -> bool {
 /// counter (the inherited one counts the zygote's thread).
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
-    counted(Class::Acquisition);
     use std::sync::atomic::Ordering;
+    counted(Class::Acquisition);
     // What was sent the child since the fork is its own: delivered once the
     // reset is done, however it ends.
     let _restore = RestoreForkMask(FORK_MASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
@@ -3379,8 +3385,8 @@ fn next_sample(due: Instant, now: Instant, period: std::time::Duration) -> Insta
 /// last call, taken; `pending' only looks.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn termination_signal(pending: bool) -> Option<i32> {
-    counted(Class::Take);
     use std::sync::atomic::Ordering;
+    counted(Class::Take);
     let signal = if pending { TERMINATION.load(Ordering::SeqCst) } else { TERMINATION.swap(0, Ordering::SeqCst) };
     (signal != 0).then_some(signal)
 }
@@ -4326,9 +4332,9 @@ pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
 // HOST(acquisition): connects to the listener to wake it (a socket, rule 1: acquisition first),
 // then removes its file
 pub fn inspect_stop() {
-    counted(Class::Acquisition);
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::Ordering::SeqCst;
+    counted(Class::Acquisition);
     let Some(listener) = inspect_lock(&INSPECT_LISTENER).take() else { return };
     INSPECT_ENABLED.store(false, SeqCst);
     listener.stop.store(true, SeqCst);

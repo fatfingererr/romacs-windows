@@ -1,6 +1,4 @@
 //! L1b §10.1: the turn pair, command depth and dispatch at waits.
-#[path = "support/gnu_lisp.rs"]
-mod gnu_lisp;
 #[path = "support/l1b.rs"]
 mod l1b;
 
@@ -9,12 +7,6 @@ use romacs_vm::Vm;
 
 fn bare() -> Vm {
     let mut vm = Vm::new();
-    enable(&mut vm);
-    vm
-}
-
-fn session() -> Vm {
-    let mut vm = gnu_lisp::gnu_lisp(&["lisp/vm/hooks.el", "lisp/vm/keyboard.el"]);
     enable(&mut vm);
     vm
 }
