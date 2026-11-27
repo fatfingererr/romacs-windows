@@ -721,7 +721,8 @@ fn shapes(sources: &[(String, String)]) -> Vec<Shape> {
 /// Count Held declarations from the merge-base, where the same CELL marks
 /// name them. The lane owes no update when a Held declaration goes away.
 fn held_at_merge_base() -> usize {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git_root = std::env::var_os("ROMACS_VACUITY_GIT_ROOT");
+    let directory = git_root.as_deref().map_or(Path::new(env!("CARGO_MANIFEST_DIR")), Path::new);
     let trunk = std::env::var("ROMACS_BASE").unwrap_or_else(|_| "beta".into());
     let git = || {
         let mut command = std::process::Command::new("git");
@@ -731,12 +732,19 @@ fn held_at_merge_base() -> usize {
         }
         command
     };
+    // A staged tree has no parents. The checkout's HEAD supplies its ancestry.
     let base = git().args(["merge-base", "HEAD", &trunk]).output().unwrap();
     assert!(base.status.success(), "cannot find the GC census base: {}", String::from_utf8_lossy(&base.stderr));
     let version = String::from_utf8(base.stdout).unwrap();
-    let found = git()
-        .args(["grep", "-h", "-E", r"^[[:space:]]*// CELL\(Held\)", version.trim(), "--", "src"])
-        .output().unwrap();
+    let mut grep = git();
+    grep.args(["grep", "-h", "-E", r"^[[:space:]]*// CELL\(Held\)"]);
+    if git_root.is_some() {
+        // Name the subtree as an object so a wrong path fails even with no matches.
+        grep.arg(format!("{}:crates/romacs-vm/src", version.trim()));
+    } else {
+        grep.args([version.trim(), "--", "src"]);
+    }
+    let found = grep.output().unwrap();
     assert!(matches!(found.status.code(), Some(0 | 1)), "cannot read the GC census base: {}", String::from_utf8_lossy(&found.stderr));
     String::from_utf8_lossy(&found.stdout).lines().count()
 }
