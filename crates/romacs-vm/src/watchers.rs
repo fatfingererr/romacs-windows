@@ -147,6 +147,29 @@ impl Vm {
         self.drop_frame(frame);
         outcome
     }
+    /// A watched `set-default` of SLOT to the value in FRAME: its first
+    /// `set`, then GNU `set_default_internal`'s store (data.c:2085), whose
+    /// `set_internal` reports a second `set` for a global built-in, not for a
+    /// per-buffer one nor a KBOARD or Lisp stream cell (its class, pinned
+    /// GNU).
+    fn set_default_reported(&mut self, slot: usize, frame: &RootFrame) -> std::result::Result<(), Fault> {
+        // REENTRY(notify_watchers_at, rooted): VALUE is in FRAME, read back
+        self.notify_watchers_at(slot, self.rooted(frame, 0), "set", Some(Value::NIL)).map_err(Fault::Error)?;
+        let Some(fwd) = self.native_forwarding(slot) else {
+            self.set_var(slot, self.rooted(frame, 0));
+            return Ok(());
+        };
+        let again = self.forwarding(slot).is_some_and(|fwd| match fwd {
+            crate::forwarded::Fwd::Buffer(_) | crate::forwarded::Fwd::Tracked(_) => false,
+            crate::forwarded::Fwd::Stream(i) => crate::forwarded::stream_class(i) == crate::forwarded::StreamClass::Global,
+            _ => true,
+        });
+        if again {
+            // REENTRY(notify_watchers_at, rooted): VALUE is in FRAME, read back
+            self.notify_watchers_at(slot, self.rooted(frame, 0), "set", Some(Value::NIL)).map_err(Fault::Error)?;
+        }
+        self.set_forwarded_default(slot, fwd, self.rooted(frame, 0), crate::forwarded::SetFlag::Set)
+    }
     fn perform_rooted(&mut self, kind: WriteKind, slot: usize, frame: &RootFrame) -> std::result::Result<(), Fault> {
         let reported = |vm: &mut Vm, value: Value, operation: &str, place: Value| {
             // REENTRY(notify_watchers_at, rooted): VALUE and the buffer are in FRAME, read back
@@ -159,19 +182,7 @@ impl Vm {
                 self.notify_watchers(slot, self.rooted(frame, 0), "let").map_err(Fault::Error)?;
                 self.assign_variable(slot, self.rooted(frame, 0)).map_err(Fault::Error)
             }
-            WriteKind::SetDefault => {
-                reported(self, self.rooted(frame, 0), "set", Value::NIL)?;
-                // GNU set_default_internal, SYMBOL_FORWARDED arm (data.c:2085).
-                let Some(fwd) = self.native_forwarding(slot) else {
-                    self.set_var(slot, self.rooted(frame, 0));
-                    return Ok(());
-                };
-                // A global variable's set_internal reports again.
-                if self.forwarding(slot).is_some_and(|fwd| !matches!(fwd, crate::forwarded::Fwd::Buffer(_) | crate::forwarded::Fwd::Tracked(_))) {
-                    reported(self, self.rooted(frame, 0), "set", Value::NIL)?;
-                }
-                self.set_forwarded_default(slot, fwd, self.rooted(frame, 0), crate::forwarded::SetFlag::Set)
-            }
+            WriteKind::SetDefault => self.set_default_reported(slot, frame),
             WriteKind::Alias => {
                 // eval.c:713: NEW's watchers see the alias before it is made.
                 reported(self, self.rooted(frame, 0), "defvaralias", Value::NIL)?;

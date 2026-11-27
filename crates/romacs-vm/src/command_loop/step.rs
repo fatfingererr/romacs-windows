@@ -5,7 +5,7 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here.
-use super::{Args, Done, M, MAIN, Name, Store, call_named, escape, fboundp_at, get, landed, put, slot_of, symbol};
+use super::{Args, Done, M, Name, Store, call_named, escape, fboundp_at, get, landed, put, slot_of, symbol};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::{Leaf, ReadCall};
@@ -69,8 +69,7 @@ fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
 pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
     for name in [Name::DeactivateMark, Name::ThisCommand, Name::RealThisCommand, Name::ThisOriginalCommand, Name::ThisCommandKeysShiftTranslated] {
-        let slot = slot_of(vm, name);
-        vm.assign_variable(slot, Value::NIL)?;
+        super::put_raw(vm, name, Value::NIL)?;
     }
     Ok(())
 }
@@ -205,7 +204,7 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
     run_hook(m, gc.by_ref(), Name::PostCommandHook)?;
     m.leaf((), |vm, ()| {
         rotate(vm)?;
-        vm.streams_mut().store(MAIN, Store::Keys(&[], 0));
+        vm.store_stream(Store::Keys(&[], 0));
         Ok(())
     })?;
     mark_tail(m, gc.by_ref(), state, tick)?;

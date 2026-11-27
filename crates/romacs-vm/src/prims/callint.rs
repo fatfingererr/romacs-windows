@@ -273,29 +273,29 @@ const ARGS: usize = 11; // reversed argument list
 const HISTORY: usize = 12; // reversed command-history items
 const FLAGS: usize = 13; // RECORD_THEN_FAIL | ARG_FROM_TTY
 const POSITION_ARGS: usize = 14;
-const WIDTH: usize = 15;
+const STREAM: usize = 15; // the input stream the command variables were saved from
+const WIDTH: usize = 16;
 const RECORD_THEN_FAIL: i64 = 1;
 const ARG_FROM_TTY: i64 = 2;
-const COMMAND_VARS: [&str; 4] = ["this-command", "this-original-command", "real-this-command", "last-command"];
 
 defsubr! { name = "call-interactively", gnu = "callint.c:256", effect = Global,
 fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Value) -> Step {
     // callint.c:282-299, in GNU's order: save the command variables, check
     // KEYS (CHECK_VECTOR), take the prefix, then ask `interactive-form'
     // through its symbol (so advice on it applies).
+    // The command variables and the prefix are the current input stream's
+    // cells; they are restored into that stream (`run_command`).
     let mut saved = vec![Value::NIL; WIDTH];
-    for (i, name) in COMMAND_VARS.iter().enumerate() {
-        let symbol = cx.intern(name);
-        saved[SAVED_VARS + i] = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
-    }
+    let (context, stream) = cx.command_context();
+    saved[SAVED_VARS..SAVED_VARS + 4].copy_from_slice(&context[..4]);
+    saved[STREAM] = stream;
     if keys != Value::NIL && cx.kind(keys) != Kind::Vector {
         return Err(Fault::Wrong("vectorp", keys));
     }
-    let prefix = cx.intern("current-prefix-arg");
     saved[FUNCTION] = function;
     saved[RECORD] = record_flag;
     saved[KEYS] = keys;
-    saved[PREFIX] = cx.variable_value(prefix)?.unwrap_or(Value::NIL);
+    saved[PREFIX] = context[4];
     saved[POS] = fixnum(0);
     saved[NEXT_EVENT] = fixnum(0);
     saved[FLAGS] = fixnum(0);
@@ -438,13 +438,11 @@ fn recorded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     run_command(cx, saved)
 }
 
-/// Restore the command variables (callint.c:792-795) and call
-/// `funcall-interactively' through its symbol with the arguments.
+/// Restore the command variables (callint.c:792-795) into the stream they
+/// were saved from, which an interactive spec may have switched away from,
+/// and call `funcall-interactively` through its symbol with the arguments.
 fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
-    for (i, name) in COMMAND_VARS.iter().enumerate() {
-        let symbol = cx.intern(name);
-        cx.store_variable(symbol, saved[SAVED_VARS + i])?;
-    }
+    cx.restore_command_context(saved[STREAM], [saved[SAVED_VARS], saved[SAVED_VARS + 1], saved[SAVED_VARS + 2], saved[SAVED_VARS + 3]])?;
     let mut args = vec![saved[FUNCTION]];
     let mut tail = saved[ARGS];
     let mut reversed = Vec::new();
