@@ -1076,11 +1076,17 @@ name is longer than Claude Code keeps."
                when (file-exists-p source)
                collect (cons source (expand-file-name name (expand-file-name new projects)))))))
 
+(defun romacs-agent--claude-mode-kind (mode)
+  "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
+  (pcase mode
+    ("bypassPermissions" 'bypass) ("auto" 'auto) ("default" 'ask) ("acceptEdits" 'edits) ("plan" 'plan)))
+
 (romacs-agent-define-harness 'claude
   :display "Claude Code" :icon 'claude :t3-driver "claudeAgent"
   :config-variable "CLAUDE_CONFIG_DIR" :config-default "~/.claude"
   :program-option 'romacs-agent-claude-program :arguments-option 'romacs-agent-claude-arguments
   :idle-compact-prompt "/compact"
+  :mode-kind #'romacs-agent--claude-mode-kind
   ;; What Claude Code sets for the commands it runs (a parent session's).
   :scrub '("CLAUDECODE" "CLAUDE_AGENT_SDK_VERSION" "CLAUDE_CODE_CHILD_SESSION" "CLAUDE_CODE_ENTRYPOINT"
            "CLAUDE_CODE_EXECPATH" "CLAUDE_CODE_MESSAGING_SOCKET" "CLAUDE_CODE_MESSAGING_TOKEN"
