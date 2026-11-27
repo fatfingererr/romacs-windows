@@ -374,6 +374,9 @@ fn call_interactively_restores_the_stream_it_saved() {
 fn a_world_image_keeps_both_streams_and_the_selection() {
     let mut vm = gnu_lisp::gnu_lisp_with("(progn (setq last-command (list 'sc-a-heap 1))
         (romacs--input-stream-select (romacs--input-stream-open)) (setq last-command (list 'sc-b-heap 2)))");
+    // In the `gnu` target, whose allocator is the world arena, the session
+    // is the restored image's, not a boot from source.
+    assert!(!romacs_vm::world::arena::serves_heap() || romacs_vm::world::arena::mapped_image().is_some(), "restored from a world");
     assert_eq!(eval(&mut vm, "last-command"), "(sc-b-heap 2)");
     select(&mut vm, A);
     assert_eq!(eval(&mut vm, "last-command"), "(sc-a-heap 1)");
