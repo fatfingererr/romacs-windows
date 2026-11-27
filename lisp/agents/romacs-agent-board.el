@@ -776,15 +776,20 @@ that machine."
 (defun romacs-agent-board--read-machine ()
   "The source of the machine a new thread runs on: this editor's when no
 other machine is named, else read, the board's own first."
-  (if (not (or (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)
-               (bound-and-true-p romacs-agent-remote-host)))
-      romacs-agent-log-local
-    (require 'romacs-agent-remote)
-    (let* ((here (or (car (romacs-agent-machine-here)) (system-name)))
-           (others (mapcar #'car (romacs-agent-remote--hosts)))
-           (shown (romacs-agent-board-source-machine (or romacs-agent-board--drawn-source romacs-agent-board-source)))
-           (name (completing-read "Run on machine: " (cons here others) nil t nil nil (or shown here))))
-      (if (equal name here) romacs-agent-log-local (romacs-agent-remote-source name)))))
+  (let* ((board (or romacs-agent-board--drawn-source romacs-agent-board-source))
+         (shown (and (not (eq board 'drawing)) (romacs-agent-board-source-machine board))))
+    (if (not (or shown (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)
+                 (bound-and-true-p romacs-agent-remote-host)))
+        romacs-agent-log-local
+      (require 'romacs-agent-remote)
+      (let* ((here (or (car (romacs-agent-machine-here)) (system-name)))
+             (others (mapcar #'car (romacs-agent-remote--hosts)))
+             (names (delete-dups (append (list here) (and shown (list shown)) others)))
+             (name (romacs-agent--read-ordered "Run on machine: " names nil nil t nil nil (or shown here))))
+        (cond ((equal name here) romacs-agent-log-local)
+              ;; The board's own, as it reached it: a socket named, too.
+              ((equal name shown) board)
+              (t (romacs-agent-remote-source name)))))))
 
 (cl-defgeneric romacs-agent-board-source-new (source cwd)
   "Start a session where SOURCE's sessions run, in directory CWD offered.")

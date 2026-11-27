@@ -106,8 +106,11 @@ destination it is reached at unless PLIST says otherwise, with
 The entry whose :system (else NAME) is this machine's `system-name' is
 this machine: its settings are the ones its sessions start under.  Every
 other is a machine this editor connects to in the background, whose
-sessions it starts and shows (\[romacs-agent-board] then c asks which
-machine), reaching the agents service of the Romacs running there."
+sessions it starts and shows (on the board, \\[romacs-agents] then c
+asks which machine), reaching the agents service of the Romacs running
+there.  Startup reads it once init is done (`after-init-hook'): set it
+in init, in `use-package''s :config of a library loaded then (not
+deferred), or call `romacs-agent-machines-start' after setting it later."
   :type '(alist :key-type (string :tag "Machine")
                 :value-type (plist :options ((:ssh string) (:relay string) (:system string)
                                              (:providers sexp) (:default-provider string)

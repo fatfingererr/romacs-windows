@@ -506,8 +506,10 @@ prompt; its chat shown once the service lists it."
          (providers (mapcar (lambda (p) (gethash "name" p)) (romacs-agent-remote-providers source)))
          (project (completing-read (format "Project on %s: " (romacs-agent-remote-name source)) projects nil nil
                                    (and cwd (directory-file-name cwd))))
-         (provider (if (cdr providers) (completing-read "Provider: " providers nil t nil nil (car providers))
-                     (car providers)))
+         ;; Nothing chosen: the far machine's own default.
+         (provider (and (cdr providers)
+                        (romacs-agent-remote--choice
+                         (romacs-agent--read-ordered "Provider (RET: its default): " providers nil nil t))))
          (model (romacs-agent-remote--read-model source provider)))
     ;; A path on the other machine, as typed: nothing of it is read here.
     (unless (and (string-prefix-p "/" project) (not (string-match-p "\\`/[^/:]+:" project)))
@@ -522,13 +524,17 @@ prompt; its chat shown once the service lists it."
 
 (defun romacs-agent-remote--read-model (source provider)
   "A model of PROVIDER's, as SOURCE's service listed them, read when it
-lists several; nil leaves the choice to the instance there."
+lists any; nil, nothing chosen or no PROVIDER, leaves the choice to the
+instance there."
   (let* ((row (cl-find provider (romacs-agent-remote-providers source)
                        :key (lambda (p) (gethash "name" p)) :test #'equal))
          (models (and row (mapcar (lambda (m) (gethash "id" m)) (gethash "models" row)))))
-    (when (cdr models)
-      (let ((model (completing-read "Model (RET: its default): " models nil t)))
-        (and (not (string-empty-p model)) model)))))
+    (when models
+      (romacs-agent-remote--choice (romacs-agent--read-ordered "Model (RET: its default): " models nil nil t)))))
+
+(defun romacs-agent-remote--choice (answer)
+  "ANSWER, read, or nil when nothing was."
+  (and (not (string-empty-p answer)) answer))
 
 (defun romacs-agent-remote--show-when-listed (source id deadline)
   "Show the chat of SOURCE's session ID once its service lists it, until DEADLINE."
@@ -600,7 +606,7 @@ that Romacs holds."
                                    `(,@romacs-agent-remote--master-options
                                      "-o" ,(concat "ControlPath=" (expand-file-name "%C" control)))
                                  '("-o" "ControlMaster=no" "-o" "ControlPath=none"))
-                             ,(plist-get place :ssh)
+                             "--" ,(plist-get place :ssh)
                              ,(or (plist-get place :relay) romacs-agent-remote-relay-command) "stdio"
                              ,@(and (plist-get place :owner) (list "--service" romacs-agent-remote--owner-socket))))
 
@@ -842,13 +848,8 @@ several, the board's own offered first."
 read when there are several: its sessions, drawn from its agents
 service, connected unless it is.  Machines connected before stay so."
   (interactive (list (romacs-agent-remote--read-host)))
-  (let* ((source (gethash host romacs-agent-remote--sources))
-         (client (and source (romacs-agent-remote-client source))))
-    ;; Connected where HOST is now named: shown; else connected there.
-    (if (and client (romacs-agent-client-live-p client)
-             (equal (romacs-agent-remote-place source) (cdr (assoc host (romacs-agent-remote--hosts)))))
-        (setq romacs-agent-remote--source source romacs-agent-board-source source)
-      (romacs-agent-remote-connect nil host)))
+  (let ((source (romacs-agent-remote-source host)))
+    (setq romacs-agent-remote--source source romacs-agent-board-source source))
   (romacs-agents))
 
 (defun romacs-agent-remote-chat (id &optional source)

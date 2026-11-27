@@ -798,7 +798,7 @@ a state root of its own, and a service of its own on `socket'."
   (let ((romacs-agent-remote-ssh "ssh") (romacs-agent-remote-relay-command "romacs-relay"))
     (should (equal (romacs-agent-remote--ssh-command '(:ssh "me@box" :relay "~/bin/romacs-relay") "/run/r/ssh")
                    (append '("ssh") romacs-agent-remote--ssh-options romacs-agent-remote--master-options
-                           '("-o" "ControlPath=/run/r/ssh/%C" "me@box" "~/bin/romacs-relay" "stdio"))))
+                           '("-o" "ControlPath=/run/r/ssh/%C" "--" "me@box" "~/bin/romacs-relay" "stdio"))))
     (should (equal (last (romacs-agent-remote--ssh-command '(:ssh "box") "/run/r/ssh") 2) '("romacs-relay" "stdio")))
     ;; No place for a master's socket: none.
     (should (member "ControlPath=none" (romacs-agent-remote--ssh-command '(:ssh "box") nil)))
