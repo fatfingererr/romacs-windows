@@ -263,3 +263,50 @@ fn a_command_event_is_its_own_key() {
     vm.command_event(CommandEvent::Named("f7".into())).unwrap();
     assert_eq!(text(&mut vm, "probe"), "[f7]");
 }
+
+/// keyboard.c command_loop_1 runs `pre-command-hook` before each command
+/// and `post-command-hook` after it, an undefined key's too. Pinned GNU,
+/// the same events unread as (t . E) into `recursive-edit`:
+/// `(pre self-insert-command) (post self-insert-command nil [97]) (pre nil)
+/// (post nil … [unbound-test])`.
+#[test]
+fn a_command_event_runs_the_command_hooks() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defvar hook-log nil)
+        (setq pre-command-hook (list (lambda () (setq hook-log (cons (list 'pre this-command) hook-log)))))
+        (setq post-command-hook (list (lambda () (setq hook-log (cons (list 'post this-command last-command (this-command-keys-vector)) hook-log))))))")
+        .unwrap();
+    vm.command_event(CommandEvent::Character('a' as i64)).unwrap();
+    vm.command_event(CommandEvent::Named("unbound-test".into())).unwrap();
+    assert_eq!(text(&mut vm, "(reverse hook-log)"),
+        "((pre self-insert-command) (post self-insert-command nil [97]) (pre nil) (post nil self-insert-command [unbound-test]))");
+}
+
+/// keyboard.c command_loop_1 calls `undefined` for a key bound to nothing,
+/// an explicit nil included. Pinned GNU: `([955] [unbound-test])`.
+#[test]
+fn an_unbound_command_event_runs_undefined() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defvar undefined-keys nil) (global-set-key [955] nil)
+        (defun undefined () (interactive) (setq undefined-keys (cons (this-single-command-keys) undefined-keys))))")
+        .unwrap();
+    vm.command_event(CommandEvent::Named("unbound-test".into())).unwrap();
+    vm.command_event(CommandEvent::Character(955)).unwrap();
+    assert_eq!(text(&mut vm, "undefined-keys"), "([955] [unbound-test])");
+}
+
+/// `command_event` takes one complete key sequence: a lone prefix reads on
+/// past the queue, which with no host keyboard ends as a batch read does,
+/// and the next event runs as its own command.
+#[test]
+fn a_lone_prefix_command_event_ends_at_the_end_of_input() {
+    let mut vm = Vm::new();
+    let out = vm.command_event(CommandEvent::Character(24)).unwrap();
+    assert_eq!(out.command, None);
+    let signal = out.signal.expect("end of input");
+    assert_eq!((signal.condition.as_str(), signal.data.as_str()), ("end-of-file", "(\"Error reading from stdin\")"));
+    let out = vm.command_event(CommandEvent::Character('a' as i64)).unwrap();
+    assert_eq!(out.command.as_deref(), Some("self-insert-command"));
+    assert!(out.signal.is_none(), "{out:?}");
+    assert_eq!(text(&mut vm, "(list (buffer-string) unread-command-events)"), "(\"a\" nil)");
+}

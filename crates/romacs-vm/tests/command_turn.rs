@@ -77,6 +77,20 @@ fn a_throw_to_top_level_reenters_by_the_prologue_turn() {
         (start command nil) top-level-form (end command (normal nil))))");
 }
 
+/// An embedder's event (`Vm::command_event`) runs its command as a turn,
+/// closed on every exit; an error is reported by the prologue turn.
+#[test]
+fn a_command_event_runs_as_a_turn() {
+    let mut vm = logged();
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f5".into())).unwrap();
+    assert!(out.signal.is_none(), "{out:?}");
+    assert_eq!(eval(&mut vm, "(prog1 (reverse ct-log) (setq ct-log nil))"), "((start command [f5]) ok (end command (normal nil)))");
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f6".into())).unwrap();
+    assert_eq!((out.command.as_deref(), out.signal.map(|s| s.condition)), (Some("ct-bad"), Some("error".to_owned())));
+    assert_eq!(eval(&mut vm, "(reverse ct-log)"), "((start command [f6]) bad (end command (error (error \"boom\"))) \
+        (start command nil) (report error) (end command (normal nil)))");
+}
+
 /// A keyboard macro's command that signals: its turn closes, and the error
 /// leaves the macro with no prologue turn after it.
 #[test]
