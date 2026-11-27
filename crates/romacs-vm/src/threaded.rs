@@ -1981,7 +1981,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
 }
 /// The program a finished engine ran, its file given back cleared over what
 /// it used: back among the spares when it ends its nesting at once
-/// (GIVE_BACK, `execute_args_once`), else the VM's current program.
+/// (`give_back`, `execute_args_once`), else the VM's current program.
 fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
     let registers = engine.vm.mutator.stack.leave(engine.stack_used);
     engine.rest.values.clear();
@@ -3118,8 +3118,7 @@ unsafe fn invoke(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        let mut target = target;
-        if !target.tag_is(4) {
+        let target = if target.tag_is(4) { target } else {
             let entry = *en.entries.get_unchecked((*pc).site);
             if entry.target == target {
                 if entry.primitive.is_some() {
@@ -3129,11 +3128,8 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            let Some(closure) = remembered_closure(en.vm, &entry, target) else {
-                return resolve_entry(e, r, pc, target, start, argc);
-            };
-            target = closure;
-        }
+            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+        };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
         };

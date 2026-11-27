@@ -61,8 +61,8 @@ fn a_call_from_rust_costs_at_most_4_5_direct_calls() {
     assert!(request <= 4.5 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
 }
 
-/// A `funcall' of a symbol resolves it once per definition, not per call: it
-/// costs about what a `funcall' of the function itself does.
+/// A `funcall` of a symbol resolves it once per definition, not per call: it
+/// costs about what a `funcall` of the function itself does.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "counts instructions of an optimized build")]
 fn a_funcall_of_a_symbol_costs_what_one_of_its_function_does() {
@@ -100,7 +100,7 @@ fn a_funcall_of_a_symbol_follows_its_function_cell() {
     );
 }
 
-/// Inside a call from Rust, and inside a `funcall' of a symbol from Lisp, the
+/// Inside a call from Rust, and inside a `funcall` of a symbol from Lisp, the
 /// backtrace names the called symbol.
 #[test]
 fn a_call_through_a_symbol_is_named_in_the_backtrace() {
