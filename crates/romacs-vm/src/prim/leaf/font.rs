@@ -43,7 +43,7 @@ impl Leaf<'_> {
     pub(crate) fn cached_font_object(&mut self, entity: &crate::FontEntity, pixel_size: i64) -> Option<Value> {
         let index = self.vm.ui_ref(|ui| ui.display.as_ref().filter(|d| d.open)?.font_objects.index.get(entity)?.get(&pixel_size).copied()).flatten()?;
         let slot = self.vm.slot(crate::prim::FONT_OBJECTS);
-        match self.vm.object_if(self.vm.slots[slot].value) {
+        match self.vm.object_if(self.vm.var(slot)) {
             Some(data::Object::Vector(objects)) => objects.get(index).copied(),
             _ => None,
         }
@@ -53,7 +53,7 @@ impl Leaf<'_> {
     pub(crate) fn cache_font_object(&mut self, entity: crate::FontEntity, pixel_size: i64, object: Value) {
         let Some(len) = self.vm.ui_ref(|ui| ui.display.as_ref().filter(|d| d.open).map(|d| d.font_objects.len)).flatten() else { return };
         let slot = self.vm.slot(crate::prim::FONT_OBJECTS);
-        let vector = self.vm.slots[slot].value;
+        let vector = self.vm.var(slot);
         let room = matches!(self.vm.object_if(vector), Some(data::Object::Vector(objects)) if objects.len() > len);
         if !room {
             let mut grown = match self.vm.object_if(vector) {
@@ -61,9 +61,10 @@ impl Leaf<'_> {
                 _ => Vec::new(),
             };
             grown.resize((2 * len).max(8), Value::NIL);
-            self.vm.slots[slot].value = self.vm.allocate_object(data::Object::Vector(grown));
+            let cell_value = self.vm.allocate_object(data::Object::Vector(grown));
+            self.vm.set_var(slot, cell_value);
         }
-        let (objects, Some(index)) = (self.vm.slots[slot].value, i64::try_from(len).ok().and_then(|n| Value::integer(n).ok())) else { return };
+        let (objects, Some(index)) = (self.vm.var(slot), i64::try_from(len).ok().and_then(|n| Value::integer(n).ok())) else { return };
         // A vector a world holds may refuse the write: the font goes uncached.
         if self.vector_set(objects, index, object).is_err() { return; }
         self.vm.with_display(|display| {
@@ -74,7 +75,7 @@ impl Leaf<'_> {
     /// The display forgot its fonts (`Fclear_font_cache`): so do their objects.
     pub(crate) fn forget_font_objects(&mut self) {
         let slot = self.vm.slot(crate::prim::FONT_OBJECTS);
-        self.vm.slots[slot].value = Value::NIL;
+        self.vm.set_var(slot, Value::NIL);
         self.vm.with_display(|display| display.font_objects = crate::display_host::FontObjects::default());
     }
     /// The frame's default face's font request, as painting realizes it.

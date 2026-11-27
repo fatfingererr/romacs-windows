@@ -412,13 +412,13 @@ impl Vm {
         let Some(format) = self.window_mode_line_format(window)? else { return Ok(None) };
         let format = self.band_format_form(format);
         let [root, buffer_slot, saved, selection] = ["#:vm2-status-bar-window", "#:vm2-status-bar-buffer", "#:vm2-status-bar-current", "#:vm2-status-bar-selected"].map(|name| self.slot(name));
-        self.slots[root].value = window;
-        self.slots[buffer_slot].value = self.window(window)?.buffer;
-        self.slots[saved].value = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = self.slots[buffer_slot].value;
+        self.set_var(root, window);
+        self.set_var(buffer_slot, self.window(window)?.buffer);
+        self.set_var(saved, self.buffer_cell());
+        self.set_buffer_cell(self.var(buffer_slot));
         self.display_state.building_band = true;
         let outcome = (|| {
-            let window = self.slots[root].value;
+            let window = self.var(root);
             let [_, below] = self.window_dividers(window)?;
             let text_height = self.window(window)?.height.saturating_sub(below);
             let mut state = self.mode_line_state(root, buffer_slot, text_height)?;
@@ -426,18 +426,18 @@ impl Vm {
             state.marks = true;
             let frame = self.frame_value_peek();
             let selected = self.frame(frame)?.selected;
-            self.slots[selection].value = selected;
+            self.set_var(selection, selected);
             self.frame_mut(frame)?.selected = window;
             let band = self.mode_line_band(&format, &state);
             let frame = self.frame_value_peek();
-            self.frame_mut(frame)?.selected = self.slots[selection].value;
+            self.frame_mut(frame)?.selected = self.var(selection);
             band
         })();
         self.display_state.building_band = false;
-        if self.buffer_state(self.slots[saved].value).is_ok_and(|b| b.live) {
-            self.slots[self.buffer_slot].value = self.slots[saved].value;
+        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
+            self.set_buffer_cell(self.var(saved));
         }
-        for slot in [root, buffer_slot, saved, selection] { self.slots[slot].value = Value::UNBOUND; }
+        for slot in [root, buffer_slot, saved, selection] { self.set_var(slot, Value::UNBOUND); }
         outcome.map(Some)
     }
     /// BAR, the bar top-level frame ROOT wants, when its last layout made
@@ -500,9 +500,9 @@ impl crate::window::Windows<'_> {
         self.vm.status_bar_line = Some(line);
         let string = string.map_err(crate::prim::Fault::Error)?;
         let slot = self.vm.slot("#:vm2-status-bar-string");
-        self.vm.slots[slot].value = string;
+        self.vm.set_var(slot, string);
         let window = self.window_of_id(Value::integer(id as i64).map_err(crate::prim::Fault::Error)?)?;
-        let string = std::mem::replace(&mut self.vm.slots[slot].value, Value::UNBOUND);
+        let string = self.vm.replace_var(slot, Value::UNBOUND);
         if window == Value::NIL || string == Value::NIL { return Ok(Value::NIL); }
         Ok(self.vm.list_value(&[window, string, column]))
     }

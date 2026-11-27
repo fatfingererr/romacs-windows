@@ -1187,7 +1187,7 @@ impl Vm {
     }
     fn font_alternative_family_value(&self) -> Value {
         self.names.get(prim::FONT_ALTERNATIVE_FAMILIES)
-            .map(|&slot| self.slots[slot].value)
+            .map(|&slot| self.var(slot))
             .filter(|&value| value != Value::UNBOUND)
             .unwrap_or(Value::NIL)
     }
@@ -1426,7 +1426,7 @@ impl Vm {
         let v = if let Some(view) = self.str_view(v) {
             let name = view.as_str().ok_or("not-unicode-string")?.to_owned();
             let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-            self.slots[slot].value
+            self.var(slot)
         } else {
             v
         };
@@ -1628,11 +1628,11 @@ impl Vm {
     ) -> Result<WindowSnapshot> {
         let root = self.slot("#:vm2-snapshot-window");
         let slot = self.slot("#:vm2-window-buffer");
-        self.slots[root].value = window;
-        self.slots[slot].value = self.window(window)?.buffer;
+        self.set_var(root, window);
+        self.set_var(slot, self.window(window)?.buffer);
         let outcome = self.snapshot_window_inner(root, slot, width, height);
-        self.slots[root].value = Value::UNBOUND;
-        self.slots[slot].value = Value::UNBOUND;
+        self.set_var(root, Value::UNBOUND);
+        self.set_var(slot, Value::UNBOUND);
         outcome
     }
     /// init_iterator's line wrap in the current buffer, for a window
@@ -1654,10 +1654,10 @@ impl Vm {
         let root = self.root_of(window)?;
         let full_width = self.window(root).is_ok_and(|r| r.x == x && r.width == width);
         let columns = i64::from(width / self.window_state.column.max(1));
-        let saved = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let wrap = self.line_wrap(full_width, columns);
-        self.slots[self.buffer_slot].value = saved;
+        self.set_buffer_cell(saved);
         wrap
     }
     /// BUFFER's `tab-width' as GNU's SANE_TAB_WIDTH: 1 to 1000, else 8.
@@ -1682,11 +1682,11 @@ impl Vm {
     }
     /// The value of variable NAME in BUFFER (`buffer-local-value').
     pub(crate) fn buffer_variable(&mut self, buffer: Value, name: &str) -> Result<Value> {
-        let saved = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let slot = self.slot(name);
         let value = self.variable_value(slot);
-        self.slots[self.buffer_slot].value = saved;
+        self.set_buffer_cell(saved);
         value
     }
     /// WINDOW's horizontal scroll in pixels for its BUFFER's rows: its
@@ -1724,15 +1724,15 @@ impl Vm {
     }
     fn snapshot_region(&mut self, window: Value, buffer: Value, point: i64) -> Result<Option<std::ops::Range<usize>>> {
         if window != self.selected_window_value()? { return Ok(None); }
-        let saved = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let active = (|| -> Result<bool> {
             let mark = self.slot("mark-active");
             // HOST(delayed-variable): reads through variable_value, which checks the fence
             let transient = self.slot("transient-mark-mode");
             Ok(self.variable_value(mark)? != Value::NIL && self.variable_value(transient)? != Value::NIL)
         })();
-        self.slots[self.buffer_slot].value = saved;
+        self.set_buffer_cell(saved);
         if !active? || !self.native_region_asked(window)? { return Ok(None); }
         let Some(marker) = self.buffer_mark_value(buffer) else { return Ok(None); };
         let Some(Object::Marker(mark)) = self.object_if(marker) else { return Ok(None); };
@@ -1802,7 +1802,7 @@ impl Vm {
         match self.reuse_shown(root, slot, width, height)? {
             Some(snapshot) => {
                 self.display_state.stats.reused += 1;
-                self.check_reuse(self.slots[root].value, height, &snapshot);
+                self.check_reuse(self.var(root), height, &snapshot);
                 Ok(self.publish_window(snapshot))
             }
             None => self.rebuild_window(root, slot, width, height),
@@ -1814,7 +1814,7 @@ impl Vm {
     fn rebuild_window(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<WindowSnapshot> {
         self.display_state.stats.rebuilt += 1;
         let bands = self.redisplay_and_build_mode_line(root, slot, height, true)?;
-        let window = self.slots[root].value;
+        let window = self.var(root);
         let band_face = self.mode_line_face_name(window)?;
         let header_face = self.header_line_face_name(window)?;
         let w = self.window(window)?;
@@ -1822,7 +1822,7 @@ impl Vm {
             return Err("window deleted during snapshot".into());
         }
         let (id, buffer, mini, view_generation, picture) = (w.id, w.buffer, w.mini, w.shows, pane_picture(w));
-        self.slots[slot].value = buffer;
+        self.set_var(slot, buffer);
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
@@ -1877,7 +1877,7 @@ impl Vm {
         let key = self.shown_key(window, width, height)?;
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.slots[slot].value), key, point, mini, len, at_zv, table: table.id, ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id, ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2596,10 +2596,10 @@ impl Vm {
         let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer)
             .map(|binding| (binding.session, binding.revision));
         let slots = self.display_variable_slots();
-        let saved = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let variables = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
-        self.slots[self.buffer_slot].value = saved;
+        self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
         let selected = self.selected_window_value()?;
         Ok(ShownKey {
@@ -2640,7 +2640,7 @@ impl Vm {
     /// blink or a cursor motion draws only the cursor and the mode line
     /// (try_cursor_movement). None when a full redisplay is due.
     fn reuse_shown(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<Option<WindowSnapshot>> {
-        let window = self.slots[root].value;
+        let window = self.var(root);
         let w = self.window(window)?;
         let (id, mini, forced, cursor_off) = (w.id, w.mini, w.force_start, w.cursor_off);
         if forced || !self.display_state.previous.contains_key(&id) {
@@ -2684,7 +2684,7 @@ impl Vm {
         }
         let Some(bands) = self.fresh_bands(root, slot, width, height, &key)? else { return Ok(None) };
         bands.apply(&mut snapshot);
-        let picture = pane_picture(self.window(self.slots[root].value)?);
+        let picture = pane_picture(self.window(self.var(root))?);
         let Some(shown) = self.display_state.shown.get_mut(&id) else { return Ok(None) };
         (shown.point, shown.built) = (point, picture);
         Ok(Some(snapshot))
@@ -2694,7 +2694,7 @@ impl Vm {
     /// the faces they ask for; None when their Lisp changed what the window
     /// shows or what the record rests on, so a full redisplay is due.
     fn fresh_bands(&mut self, root: usize, slot: usize, width: u32, height: u32, key: &ShownKey) -> Result<Option<FreshBands>> {
-        let id = self.window(self.slots[root].value)?.id;
+        let id = self.window(self.var(root))?.id;
         // Face and font changes, `force-window-update' and new faces advance
         // the display version and drop the records this reuse rests on.
         let version = self.display_state.version;
@@ -2705,7 +2705,7 @@ impl Vm {
             || !self.display_state.previous.contains_key(&id) {
             return Ok(None);
         }
-        let window = self.slots[root].value;
+        let window = self.var(root);
         if self.shown_key(window, width, height)? != *key {
             return Ok(None);
         }
@@ -2795,13 +2795,13 @@ impl Vm {
         if !self.has_layout_host() { return Ok(()); }
         let root = self.slot("#:vm2-redisplay-window");
         let saved = self.slot("#:vm2-redisplay-saved-buffer");
-        self.slots[saved].value = self.slots[self.buffer_slot].value;
+        self.set_var(saved, self.buffer_cell());
         let outcome = self.redisplay_point_visibility_windows(root);
-        if self.buffer_state(self.slots[saved].value).is_ok_and(|b| b.live) {
-            self.slots[self.buffer_slot].value = self.slots[saved].value;
+        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
+            self.set_buffer_cell(self.var(saved));
         }
-        self.slots[saved].value = Value::UNBOUND;
-        self.slots[root].value = Value::UNBOUND;
+        self.set_var(saved, Value::UNBOUND);
+        self.set_var(root, Value::UNBOUND);
         outcome
     }
     fn redisplay_point_visibility_windows(&mut self, root: usize) -> Result<()> {
@@ -2816,8 +2816,8 @@ impl Vm {
             let format = self.window_band_format(v)?;
             let header = crate::window::Windows::new(self).header_line_format(v).map_err(crate::forwarded::fault_text)?;
             let bands = self.window_state.line * (u32::from(format.is_some()) + u32::from(header != Value::NIL));
-            self.slots[root].value = v;
-            self.slots[self.buffer_slot].value = self.window(v)?.buffer;
+            self.set_var(root, v);
+            self.set_buffer_cell(self.window(v)?.buffer);
             self.keep_point_visible(v, height.saturating_sub(bands))?;
         }
         Ok(())
@@ -2829,19 +2829,19 @@ impl Vm {
     /// fontification when LAYOUT (its start and text may have changed).
     fn redisplay_and_build_mode_line(&mut self, root: usize, buffer_slot: usize, height: u32, layout: bool) -> Result<Bands> {
         let saved = self.slot("#:vm2-band-saved-current-buffer");
-        self.slots[saved].value = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = self.slots[buffer_slot].value;
+        self.set_var(saved, self.buffer_cell());
+        self.set_buffer_cell(self.var(buffer_slot));
         self.display_state.building_band = true;
         let outcome = self.redisplay_window_inner(root, buffer_slot, height, layout);
         self.display_state.building_band = false;
-        if self.buffer_state(self.slots[saved].value).is_ok_and(|b| b.live) {
-            self.slots[self.buffer_slot].value = self.slots[saved].value;
+        if self.buffer_state(self.var(saved)).is_ok_and(|b| b.live) {
+            self.set_buffer_cell(self.var(saved));
         }
-        self.slots[saved].value = Value::UNBOUND;
+        self.set_var(saved, Value::UNBOUND);
         outcome
     }
     fn redisplay_window_inner(&mut self, root: usize, buffer_slot: usize, height: u32, layout: bool) -> Result<Bands> {
-        if self.window(self.slots[root].value)?.mini {
+        if self.window(self.var(root))?.mini {
             if !layout { return Ok(Bands::default()); }
             let plan = self.fontify_plan(root, buffer_slot)?;
             return self.redisplay_window_fontify(root, buffer_slot, height, plan, Ahead::Not).map(|_| Bands::default());
@@ -2850,7 +2850,7 @@ impl Vm {
         // are retained as untraced heap Values across a collecting :eval. An
         // object with no source spelling displays as GNU's *invalid* where it
         // is itself an element (`mode_line_form`).
-        let window = self.slots[root].value;
+        let window = self.var(root);
         let format = self.window_band_format(window)?;
         // The header line window_wants_header_line gives the window, its
         // parameter's or its buffer's format.
@@ -2866,7 +2866,7 @@ impl Vm {
             let plan = self.fontify_plan(root, buffer_slot)?;
             let ahead = match plan { Some(Plain::No) => self.fontify_ahead(root, buffer_slot)?, _ => Ahead::Not };
             if matches!(ahead, Ahead::Gone) { return Ok(Bands::default()); }
-            self.keep_point_visible(self.slots[root].value, text_height)?;
+            self.keep_point_visible(self.var(root), text_height)?;
             if !self.redisplay_window_fontify(root, buffer_slot, text_height, plan, ahead)? {
                 return Ok(Bands::default());
             }
@@ -2886,7 +2886,7 @@ impl Vm {
         // display_mode_lines (xdisp.c:20620-20641), then restores buffer point
         // (21626-21645). Do this after visibility has finalized window-point:
         // that pass can move the window marker for a forced window-start.
-        let buffer = self.slots[buffer_slot].value;
+        let buffer = self.var(buffer_slot);
         self.mirror_shown(buffer)?;
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
@@ -2895,29 +2895,29 @@ impl Vm {
         let begv = b.char_of_byte(b.accessible().start)?.0 + 1;
         let zv = b.char_of_byte(b.accessible().end)?.0 + 1;
         let real_selected = self.selected_window_value()?;
-        if self.slots[root].value != real_selected {
-            let point = self.window_point_value(self.slots[root].value)?.as_integer()?;
+        if self.var(root) != real_selected {
+            let point = self.window_point_value(self.var(root))?.as_integer()?;
             let point = Value::integer(point.clamp(begv as i64, zv as i64))?;
-            self.set_buffer_point_for_window(self.slots[root].value, point)?;
+            self.set_buffer_point_for_window(self.var(root), point)?;
         }
         // GNU display_mode_lines (xdisp.c:28114-28156) selects W only
         // while evaluating its band, without select-window's point effects.
         // The saved selection is a slot root; the temporary selection belongs
         // to the Frame, so both edges move with a collecting :eval.
         let saved = self.slot("#:vm2-band-saved-selected-window");
-        self.slots[saved].value = real_selected;
-        self.frame_mut(self.frame_value_peek())?.selected = self.slots[root].value;
+        self.set_var(saved, real_selected);
+        self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
         let outcome = (|| Ok([
             forms[0].map(|form| self.mode_line_band(form, state)).transpose()?,
             forms[1].map(|form| self.mode_line_band(form, state)).transpose()?,
         ]))();
-        self.frame_mut(self.frame_value_peek())?.selected = self.slots[saved].value;
-        self.slots[saved].value = Value::UNBOUND;
+        self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
+        self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
         // by character position if Lisp changed its text. As in GNU's restore,
         // a saved point beyond the new ZV falls back to the buffer's true end.
-        let buffer = self.slots[buffer_slot].value;
+        let buffer = self.var(buffer_slot);
         if let Object::ByteBuffer(b) = self.object_mut(buffer)? {
             b.point = ByteOffset(saved_point.0.clamp(b.restriction.start.0, b.restriction.end.0));
             return outcome;
@@ -2985,7 +2985,7 @@ impl Vm {
             }
             Some(Plain::No) => {}
         }
-        let mut range = self.displayed_range(self.slots[root].value, text_height)?;
+        let mut range = self.displayed_range(self.var(root), text_height)?;
         if let (Ahead::Done { start, end, state }, Some((from, to))) = (ahead, range)
             && from == start && self.window_text_state(root)? == state {
             range = (to > end).then_some((end, to));
@@ -2993,19 +2993,19 @@ impl Vm {
         let mut tries = 1;
         while let Some((start, end)) = range {
             let shown = self.window_text_state(root)?;
-            let ran = self.fontify_range(self.slots[root].value, start, end)?;
-            let w = self.window(self.slots[root].value)?;
+            let ran = self.fontify_range(self.var(root), start, end)?;
+            let w = self.window(self.var(root))?;
             if !w.live() {
                 return Ok(false);
             }
             let buffer = w.buffer;
-            self.slots[buffer_slot].value = buffer;
-            self.slots[self.buffer_slot].value = buffer;
+            self.set_var(buffer_slot, buffer);
+            self.set_buffer_cell(buffer);
             let now = self.window_text_state(root)?;
             if !ran || now == shown {
                 break;
             }
-            let next = self.displayed_range(self.slots[root].value, text_height)?;
+            let next = self.displayed_range(self.var(root), text_height)?;
             range = if (now.1, now.2) == (shown.1, shown.2) {
                 // Only properties changed: the text now in view past END.
                 next.filter(|&(_, later)| later > end).map(|(_, later)| (end, later))
@@ -3034,7 +3034,7 @@ impl Vm {
     /// with, so one serves point's visibility and the range shown alike;
     /// with no such record the window fontifies after its layout.
     fn fontify_ahead(&mut self, root: usize, buffer_slot: usize) -> Result<Ahead> {
-        let window = self.slots[root].value;
+        let window = self.var(root);
         if !self.may_lay_out(window)? { return Ok(Ahead::Not); }
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
@@ -3056,11 +3056,11 @@ impl Vm {
         self.fontify_range(window, start, end)?;
         // Its Lisp may have collected and moved the window and its buffer:
         // only ROOT's and BUFFER_SLOT's traced copies are current.
-        let w = self.window(self.slots[root].value)?;
+        let w = self.window(self.var(root))?;
         if !w.live() { return Ok(Ahead::Gone); }
-        let (shown, switched) = (w.buffer, w.buffer != self.slots[buffer_slot].value);
-        self.slots[buffer_slot].value = shown;
-        self.slots[self.buffer_slot].value = shown;
+        let (shown, switched) = (w.buffer, w.buffer != self.var(buffer_slot));
+        self.set_var(buffer_slot, shown);
+        self.set_buffer_cell(shown);
         let after = self.window_text_state(root)?;
         // A walk whose Lisp showed another buffer, or changed the text or
         // the start, is no first pass: the range shown is walked afresh.
@@ -3072,7 +3072,7 @@ impl Vm {
     /// `lisp/romacs-treesit.el`): lexical faces from the syntax table
     /// and the mode's keywords, which the landing's fontification replaces.
     fn treesit_stopgap(&mut self, root: usize, text_height: u32) -> Result<()> {
-        let window = self.slots[root].value;
+        let window = self.var(root);
         let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(()) };
         let position = |n: usize| Value::integer(i64::try_from(n).unwrap_or(i64::MAX));
         let args = [window, position(start)?, position(end)?];
@@ -3087,8 +3087,8 @@ impl Vm {
     /// the first parse of the buffer in BUFFER_SLOT: fontifying would wait
     /// for the parse.
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
-        let id = self.window(self.slots[root].value)?.id;
-        let buffer = self.slots[buffer_slot].value;
+        let id = self.window(self.var(root))?.id;
+        let buffer = self.var(buffer_slot);
         let limit = if self.treesit_deferred.is_some() { self.treesit_show_limit() } else { 0 };
         // A first parse on its thread: the window takes stopgap faces until
         // it lands, as for a visit's early parse.
@@ -3223,7 +3223,7 @@ impl Vm {
     /// (MODIFF, which property changes advance), its character edits
     /// (CHARS_MODIFF) and its start.
     fn window_text_state(&self, root: usize) -> Result<(u64, u64, Value)> {
-        let w = self.window(self.slots[root].value)?;
+        let w = self.window(self.var(root))?;
         let start = self.marker_position_value(w.start)?;
         let state = self.buffer_state(w.buffer)?;
         Ok((state.modiff, state.chars_modiff, start))
@@ -3279,36 +3279,37 @@ impl Vm {
         // A format can call format-mode-line again from :eval: each call
         // roots its window, buffer and the selection it restores in slots
         // of its own depth.
-        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.slots[slot].value == Value::UNBOUND }).unwrap();
+        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.var(slot) == Value::UNBOUND }).unwrap();
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] = ["", "-buffer", "-face", "-selected", "-current"]
             .map(|suffix| self.slot(&format!("#:vm2-format-mode-line-{depth}{suffix}")));
-        self.slots[root].value = window;
-        self.slots[buffer_slot].value = buffer;
-        self.slots[face_slot].value = face;
-        self.slots[saved_window].value = self.selected_window_value()?;
-        self.slots[saved_buffer].value = self.slots[self.buffer_slot].value;
+        self.set_var(root, window);
+        self.set_var(buffer_slot, buffer);
+        self.set_var(face_slot, face);
+        let cell_value = self.selected_window_value()?;
+        self.set_var(saved_window, cell_value);
+        self.set_var(saved_buffer, self.buffer_cell());
         let format = self.mode_line_form(format);
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
             // Fselect_window (WINDOW, t): its point becomes its buffer's.
             self.select_window_value(window, false)?;
-            self.slots[self.buffer_slot].value = buffer;
+            self.set_buffer_cell(buffer);
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
         // unwind_format_mode_line: the old selection, if it lives, then
         // the old current buffer.
-        let old = self.slots[saved_window].value;
+        let old = self.var(saved_window);
         if self.window(old).is_ok_and(|w| w.live()) { self.select_window_value(old, false)?; }
-        if self.buffer_state(self.slots[saved_buffer].value).is_ok_and(|b| b.live) {
-            self.slots[self.buffer_slot].value = self.slots[saved_buffer].value;
+        if self.buffer_state(self.var(saved_buffer)).is_ok_and(|b| b.live) {
+            self.set_buffer_cell(self.var(saved_buffer));
         }
-        let face = self.slots[face_slot].value;
-        for slot in [root, buffer_slot, face_slot, saved_window, saved_buffer] { self.slots[slot].value = Value::UNBOUND; }
+        let face = self.var(face_slot);
+        for slot in [root, buffer_slot, face_slot, saved_window, saved_buffer] { self.set_var(slot, Value::UNBOUND); }
         let band = outcome?;
         let elt_slot = self.slot(mode_line::ELT_RESTARTED);
-        self.slots[elt_slot].value = Value::integer(band.elt)?;
+        self.set_var(elt_slot, Value::integer(band.elt)?);
         self.mode_line_string(&band, face)
     }
     /// BAND's text with GNU's properties: each piece's `mode-line-elt-no'
@@ -3359,17 +3360,17 @@ impl Vm {
         // Every run's value, in one list rooted while the window's display
         // resolves them all with its geometry read once.
         let slot = self.slot("#:vm2-band-spaces");
-        self.slots[slot].value = Value::NIL;
+        self.set_var(slot, Value::NIL);
         for (_, form, _) in runs.iter().rev() {
             let value = self.ml_prop_value(form)?;
             let cell = self.list_value(&[value]);
             let cell_at = self.writable_cons(cell)?;
-            self.conses.set_cdr(cell_at, self.slots[slot].value);
-            self.slots[slot].value = cell;
+            self.conses.set_cdr(cell_at, self.var(slot));
+            self.set_var(slot, cell);
         }
-        let (window, specs) = (self.slots[root].value, self.slots[slot].value);
+        let (window, specs) = (self.var(root), self.var(slot));
         let widths = crate::prim::band_stretches(self, window, specs).unwrap_or_default();
-        self.slots[slot].value = Value::UNBOUND;
+        self.set_var(slot, Value::UNBOUND);
         Ok(runs.into_iter().zip(widths).filter_map(|((range, _, _), width)| Some((range, width?))).collect())
     }
     fn mode_line_string(&mut self, band: &mode_line::Band, face: Value) -> Result<Value> {
@@ -3410,7 +3411,7 @@ impl Vm {
         // The projected properties (VM2-G1B). A value may be made by Lisp
         // that collects, so the string is rooted while each is put.
         let slot = self.slot("#:vm2-mode-line-string");
-        self.slots[slot].value = string;
+        self.set_var(slot, string);
         let outcome = (|| {
             // A value shared by several pieces (one `:propertize') is made
             // once, so every piece carries the same object, as GNU's do.
@@ -3423,14 +3424,14 @@ impl Vm {
                         Some(&value) => value,
                         None => { let value = self.ml_prop_value(form)?; made.insert(key, value); value }
                     };
-                    let Object::String(s) = self.object_mut(self.slots[slot].value)? else { return Err("mode-line string required".into()) };
+                    let Object::String(s) = self.object_mut(self.var(slot))? else { return Err("mode-line string required".into()) };
                     s.properties.put(ByteOffset(range.start)..ByteOffset(range.end), property, value);
                 }
             }
             Ok(())
         })();
-        let string = self.slots[slot].value;
-        self.slots[slot].value = Value::UNBOUND;
+        let string = self.var(slot);
+        self.set_var(slot, Value::UNBOUND);
         outcome.map(|()| string)
     }
     /// A projected property's value from its form: the object a string
@@ -3449,11 +3450,11 @@ impl Vm {
     }
     /// The window and buffer facts `decode_mode_spec` reads, after scrolling.
     fn mode_line_state(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<mode_line::SpecState> {
-        let buffer = self.slots[buffer_slot].value;
+        let buffer = self.var(buffer_slot);
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let window = self.slots[root].value;
+        let window = self.var(root);
         let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
@@ -3468,7 +3469,7 @@ impl Vm {
         let frame_cols = (frame_width / self.window_state.column.max(1)).max(1) as usize;
         // keyboard.el's Frecursive_edit keeps it.
         let command_loop_level = self.names.get("romacs--command-loop-level")
-            .and_then(|&slot| self.slots[slot].value.integer_value())
+            .and_then(|&slot| self.var(slot).integer_value())
             .map_or(0, |level| level.max(0) as usize);
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
@@ -3544,7 +3545,7 @@ impl Vm {
     }
     /// The lface vector FACE paints from, without touching the tables.
     fn painted_lface(&self, face: Value) -> Option<Value> {
-        let tables = self.names.get("#:vm2-frame-face-tables").map(|&slot| self.slots[slot].value)?;
+        let tables = self.names.get("#:vm2-frame-face-tables").map(|&slot| self.var(slot))?;
         let local = self.eq_hash_get(tables, self.painted_frame())?;
         self.eq_hash_get(local, face)
     }
@@ -3756,7 +3757,7 @@ impl Vm {
     /// The current buffer's default face in WINDOW where its
     /// `face-remapping-alist' remaps faces, else None.
     pub(crate) fn remapped_default_face(&mut self, window: Value) -> Result<Option<Face>> {
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let alist = self.buffer_variable(buffer, "face-remapping-alist")?;
         if alist == Value::NIL || alist == Value::UNBOUND { return Ok(None); }
         Ok(Some(self.display_faces_for(window, buffer)?.face(FaceHandle(0))))
@@ -3769,7 +3770,7 @@ impl Vm {
     /// The faces of the current buffer in WINDOW, else the selected window.
     fn current_faces(&mut self, window: Option<Value>) -> Result<std::rc::Rc<FaceTable>> {
         let window = match window { Some(window) => window, None => self.selected_window_value()? };
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         self.display_faces_for(window, buffer)
     }
     /// WINDOW's parameter NAME's value, as a face filter compares it.
@@ -3783,7 +3784,7 @@ impl Vm {
     /// (VM2-WTPS1).
     pub(crate) fn host_measure_elements(&mut self, window: Value, shown: &[(char, crate::prim::FaceKey)]) -> Result<romacs_layout_input::Measured> {
         let table = self.current_faces(Some(window))?;
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let span = match self.shown_text(buffer) {
             Ok(b) => {
                 let byte = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset((pos - 1).max(0) as usize)).map(|b| b.0);

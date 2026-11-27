@@ -412,7 +412,7 @@ impl Vm {
     /// object (`ml_symbol_value'), any other format as it is now.
     pub(super) fn band_format_form(&mut self, value: Value) -> Form {
         let slot = self.slot("romacs-mode-line-format");
-        if self.slots[slot].value == value && value != Value::NIL && value != Value::UNBOUND {
+        if self.var(slot) == value && value != Value::NIL && value != Value::UNBOUND {
             if let Some((known, form)) = self.mode_line_forms.get(&slot) && *known == value { return form.clone(); }
             let form = self.mode_line_form(value);
             self.mode_line_forms.insert(slot, (value, form.clone()));
@@ -510,8 +510,8 @@ impl Vm {
     /// it restarted GNU's global count.
     fn ml_elt_restarted(&mut self) -> Option<i64> {
         let slot = self.slot(ELT_RESTARTED);
-        let n = self.slots[slot].value.integer_value();
-        self.slots[slot].value = Value::UNBOUND;
+        let n = self.var(slot).integer_value();
+        self.set_var(slot, Value::UNBOUND);
         n
     }
 
@@ -888,7 +888,7 @@ impl Vm {
             // (xdisp.c:29840). The initial terminal keeps GNU's "not yet
             // decided" mnemonics (`decode_mode_spec_coding`).
             'z' | 'Z' if self.frame_type() != Value::TRUE => {
-                let multibyte = !matches!(self.object_if(self.slots[self.buffer_slot].value), Some(crate::data::Object::ByteBuffer(_)));
+                let multibyte = !matches!(self.object_if(self.buffer_cell()), Some(crate::data::Object::ByteBuffer(_)));
                 let slot = self.slot("buffer-file-coding-system");
                 let coding = self.variable_value(slot)?;
                 let coding = if coding == Value::UNBOUND { Value::NIL } else { coding };

@@ -558,11 +558,11 @@ impl Vm {
             // Selecting a window selects its frame (window.c select_window).
             let frame = self.window(v)?.frame;
             let slot = self.slot(crate::frame::SELECTED_FRAME);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
             self.frame_mut(frame)?.selected = v;
         }
         let buffer = self.window(v)?.buffer;
-        self.slots[self.buffer_slot].value = buffer;
+        self.set_buffer_cell(buffer);
         // window.c select_window's record_and_return: record_buffer moves
         // the buffer to the front of `buffer-list' (buffer.c:2120).
         if record { self.record_buffer_model(buffer); }
@@ -750,7 +750,7 @@ impl Vm {
             let next = self.first_leaf(self.frame(frame)?.root)?;
             self.frame_mut(frame)?.selected = next;
             if self.window(selected)?.dead {
-                self.slots[self.buffer_slot].value = self.window(next)?.buffer;
+                self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;
                 self.set_buffer_point_for_window(next, point)?;
             }
@@ -1645,7 +1645,7 @@ impl Vm {
                 if v == self.window_root(SELECTED) {
                     // CHECK_FIXNUM_COERCE_MARKER replaces POS when the
                     // window's buffer is not current, so that POS is returned.
-                    let coerced = self.window(v)?.buffer != self.slots[self.buffer_slot].value;
+                    let coerced = self.window(v)?.buffer != self.buffer_cell();
                     let pos = if coerced && matches!(self.object_if(b), Some(Object::Marker(_))) { self.marker_position_value(b)? } else { b };
                     self.set_buffer_point_for_window(v, pos)?;
                     if coerced { pos } else { b }
@@ -2508,7 +2508,7 @@ impl<'a> Windows<'a> {
     pub(crate) fn last_nonminibuffer_frame(&mut self) -> Out {
         self.vm.ensure_windows().map_err(internal)?;
         let i = self.vm.slot("#:vm2-last-nonminibuffer-frame");
-        Ok(self.vm.slots[i].value)
+        Ok(self.vm.var(i))
     }
     pub(crate) fn frame_terminal(&mut self, frame: Value) -> Out {
         self.live_frame(frame)?;
@@ -2577,7 +2577,7 @@ impl<'a> Windows<'a> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let host = self.vm.slot(crate::prim::ECHO_AREA_HOST);
         let initial = self.vm.frame_type() == Value::TRUE
-            && matches!(self.vm.slots[host].value, Value::NIL | Value::UNBOUND);
+            && matches!(self.vm.var(host), Value::NIL | Value::UNBOUND);
         if let Some(Object::Frame(f)) = self.vm.object_if(frame) {
             return Ok(if f.live && initial { Value::TRUE } else { Value::NIL });
         }
@@ -2778,7 +2778,7 @@ impl<'a> Windows<'a> {
     /// Whether a minibuffer is active, its window then counting as showing
     /// its buffer.
     fn minibuffer_active(&self) -> bool {
-        self.vm.names.get("romacs--minibuf-level").is_some_and(|&i| self.vm.slots[i].value.integer_value().is_some_and(|depth| depth > 0))
+        self.vm.names.get("romacs--minibuf-level").is_some_and(|&i| self.vm.var(i).integer_value().is_some_and(|depth| depth > 0))
     }
     /// The buffer window W counts as showing for `get-buffer-window': a
     /// live window's, the mini-window's only while a minibuffer is ACTIVE.
