@@ -91,6 +91,73 @@ fn a_command_event_runs_as_a_turn() {
         (start command nil) (report error) (end command (normal nil)))");
 }
 
+/// An embedder's read past the events it queued, with no host keyboard,
+/// ends input at once: no wait for a timer or process to queue more
+/// (`romacs--read-batch-wait`), which a timer due soon prolongs and a live
+/// process prolongs for as long as it lives. A lone prefix and a key the
+/// maps translate into a prefix (Escape, ESC) end so.
+#[test]
+fn an_embedders_read_past_its_events_ends_at_once() {
+    let mut vm = logged();
+    eval(&mut vm, "(progn (setq romacs-batch-read-horizon 5) (run-with-timer 4 nil #'ignore)
+        (define-key function-key-map [escape] [27]) (global-set-key [27 ?x] 'ct-ok))");
+    let ends_at_once = |vm: &mut Vm, event: romacs_vm::CommandEvent| {
+        let start = std::time::Instant::now();
+        let out = vm.command_event(event.clone()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{event:?} waited {:?}", start.elapsed());
+        assert_eq!(out.signal.map(|s| s.condition).as_deref(), Some("end-of-file"), "{event:?}");
+    };
+    ends_at_once(&mut vm, romacs_vm::CommandEvent::Character(24));
+    ends_at_once(&mut vm, romacs_vm::CommandEvent::Named("escape".into()));
+}
+
+/// The same with a live process and no timer: the batch read would wait
+/// for as long as the process lives.
+#[test]
+fn an_embedders_read_past_its_events_ends_at_once_under_a_live_process() {
+    let mut vm = logged();
+    assert_eq!(eval(&mut vm, "(progn (setq ct-proc (start-process \"ct-sleep\" nil \"sleep\" \"8\")) (and (process-live-p ct-proc) t))"), "t");
+    let start = std::time::Instant::now();
+    let out = vm.command_event(romacs_vm::CommandEvent::Character(24)).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "waited {:?}", start.elapsed());
+    assert_eq!(out.signal.map(|s| s.condition).as_deref(), Some("end-of-file"));
+    eval(&mut vm, "(delete-process ct-proc)");
+}
+
+/// A command that enters a recursive edit reads its keys from the events
+/// queued after its own; C-M-c leaves it, and the command ends normally.
+/// `this-command` is then the inner command, as in pinned GNU, whose outer
+/// command sees `my-inner` (command-loop probes/exits.gnu.out).
+#[test]
+fn an_embedders_recursive_edit_reads_the_queued_keys() {
+    use romacs_vm::CommandEvent::{Character, Named};
+    let mut vm = logged();
+    eval(&mut vm, "(progn (defun ct-edit () (interactive) (recursive-edit)) (global-set-key [f9] 'ct-edit)
+        (global-set-key [134217731] 'exit-recursive-edit) (erase-buffer) (setq ct-log nil))");
+    let out = vm.command_keys(&[Named("f9".into()), Character('a' as i64), Character(134_217_731)]).unwrap();
+    assert_eq!((out.command.as_deref(), out.signal), (Some("exit-recursive-edit"), None));
+    assert_eq!(eval(&mut vm, "(list (buffer-string) (recursion-depth) unread-command-events)"), "(\"a\" 0 nil)");
+}
+
+/// The same command with nothing queued after it: its recursive edit's read
+/// ends input at once, which leaves the edit as a batch read does
+/// (`romacs--batch-end-of-input`), and the command ends in that signal.
+/// The edit's loop reset `this-command` at its top before that read, so the
+/// outcome names no command.
+#[test]
+fn an_embedders_recursive_edit_with_no_more_keys_ends_in_end_of_file() {
+    let mut vm = logged();
+    eval(&mut vm, "(progn (setq romacs-batch-read-horizon 5) (run-with-timer 4 nil #'ignore)
+        (defun ct-edit () (interactive) (recursive-edit)) (global-set-key [f9] 'ct-edit) (erase-buffer) (setq ct-log nil))");
+    let start = std::time::Instant::now();
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f9".into())).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "waited {:?}", start.elapsed());
+    assert_eq!((out.command.as_deref(), out.signal.map(|s| s.condition).as_deref()), (None, Some("end-of-file")));
+    assert_eq!(eval(&mut vm, "(recursion-depth)"), "0");
+    vm.command_event(romacs_vm::CommandEvent::Character('a' as i64)).unwrap();
+    assert_eq!(eval(&mut vm, "(buffer-string)"), "\"a\"");
+}
+
 /// A keyboard macro's command that signals: its turn closes, and the error
 /// leaves the macro with no prologue turn after it.
 #[test]
