@@ -5,12 +5,15 @@
 //! machine without the counter fails, never passes unmeasured.
 use super::*;
 
-const N: usize = 20_000;
+const N: u32 = 20_000;
 
-fn instructions(run: impl FnOnce()) -> u64 {
+/// This thread's instructions for RUN, which does something N times, per time.
+#[expect(clippy::cast_precision_loss, reason = "a count far below 2^52")]
+fn per_time(run: impl FnOnce()) -> f64 {
     let before = crate::host::thread_instructions().expect("an instruction counter");
     run();
-    crate::host::thread_instructions().expect("an instruction counter") - before
+    let total = crate::host::thread_instructions().expect("an instruction counter") - before;
+    total as f64 / f64::from(N)
 }
 
 /// Instructions per iteration of `(while (< n N) BODY (setq n (1+ n)))`, BINDINGS
@@ -19,10 +22,9 @@ fn per_iteration(vm: &mut Vm, bindings: &str, body: &str) -> f64 {
     let source = format!("(let ((n 0) {bindings}) (while (< n {N}) {body} (setq n (1+ n))))");
     let function = vm.compile_source(&source).unwrap();
     vm.execute_raw(function).unwrap();
-    instructions(|| {
+    per_time(|| {
         vm.execute_raw(function).unwrap();
-    }) as f64
-        / N as f64
+    })
 }
 
 fn vm_with(source: &str) -> Vm {
@@ -50,12 +52,11 @@ fn a_call_from_rust_costs_at_most_4_5_direct_calls() {
     for _ in 0..10 {
         vm.reader_call(f, &[]).unwrap();
     }
-    let request = instructions(|| {
+    let request = per_time(|| {
         for _ in 0..N {
             vm.reader_call(f, &[]).unwrap();
         }
-    }) as f64
-        / N as f64;
+    });
     eprintln!("a call from Rust: {request:.0} instructions, {:.2} direct calls ({direct:.0})", request / direct);
     assert!(request <= 4.5 * direct, "a call from Rust costs {request:.0} instructions, {:.1} direct calls ({direct:.0})", request / direct);
 }

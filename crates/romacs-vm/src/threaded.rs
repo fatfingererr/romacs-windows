@@ -657,33 +657,12 @@ pub(super) struct Program {
     // Empty between executions; reuse argument-stack capacity like registers.
     rest: RestStack,
 }
-/// The activation records an engine starts with room for, and keeps for the
-/// next run at most (`SPARE_FRAMES`); a deep run's are given back.
-const FRAMES: usize = 512;
-thread_local! {
-    /// Engines' activation-record buffers, empty, their capacity kept for the
-    /// next entry on this thread: one per nesting level in use, so an entry
-    /// allocates none. Outside the Vm, whose state holds no address: a
-    /// record points into a register file.
-    static SPARE_FRAMES: std::cell::RefCell<Vec<Vec<Frame>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-/// An empty activation-record buffer with room for `FRAMES`.
-fn take_frames() -> Vec<Frame> {
-    SPARE_FRAMES.with_borrow_mut(Vec::pop).unwrap_or_else(|| Vec::with_capacity(FRAMES))
-}
-/// The nesting levels whose buffers the pool keeps; a deeper one's are freed.
-const SPARE_FRAME_LEVELS: usize = 64;
-/// Give FRAMES back for the next entry, emptied, a deep run's room cut back.
-fn give_frames(mut frames: Vec<Frame>) {
-    frames.clear();
-    frames.shrink_to(FRAMES);
-    SPARE_FRAMES.with_borrow_mut(|spare| if spare.len() < SPARE_FRAME_LEVELS { spare.push(frames) });
-}
-/// Free this thread's pooled buffers: a world's capture holds no
-/// allocation that nothing in the restored world owns (`Vm::world_normalize`).
-pub(crate) fn forget_spare_frames() {
-    SPARE_FRAMES.with_borrow_mut(|spare| drop(std::mem::take(spare)));
-}
+/// The activation records an engine starts with room for: few, so the
+/// buffer comes from the allocator's small-size cache, as most runs (a call
+/// from Rust, a form) stay shallow; a deep run's grows as a `Vec` does. The
+/// 512 it reserved before were a large allocation and its free at every
+/// entry and exit.
+const FRAMES: usize = 16;
 impl Program {
     #[cfg(test)]
     pub(super) fn rest_stack_capacity(&self) -> (usize, usize) {
@@ -1891,7 +1870,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         vm,
         code: program.code,
         rest: program.rest,
-        frames: take_frames(),
+        frames: Vec::with_capacity(FRAMES),
         native_mark: None,
         apply_function: None,
         apply_mark: None,
@@ -1989,23 +1968,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     engine.vm.trace_leave(backtrace_mark);
     // Only entered frames can have written values: clear that prefix, not
     // the whole file (`Registers::leave`).
-    let registers = engine.vm.mutator.stack.leave(engine.stack_used);
-    engine.rest.values.clear();
-    engine.rest.activations.clear();
-    give_frames(std::mem::take(&mut engine.frames));
-    let program = Program {
-        rest: std::mem::take(&mut engine.rest),
-        code: std::mem::take(&mut engine.code),
-        entries: std::mem::take(&mut engine.entries),
-        inline_bodies: std::mem::take(&mut engine.inline_bodies),
-        free_entries: std::mem::take(&mut engine.free_entries),
-        registers,
-    };
-    if spare && once {
-        engine.vm.mutator_rest.spare_programs.push(program);
-    } else {
-        engine.vm.mutator_rest.execution = program;
-    }
+    put_back_program(&mut engine, spare && once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
@@ -2014,6 +1977,27 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     match engine.error {
         Some(error) => Err(error),
         None => Ok(value),
+    }
+}
+/// The program a finished engine ran, its file given back cleared over what
+/// it used: back among the spares when it ends its nesting at once
+/// (GIVE_BACK, `execute_args_once`), else the VM's current program.
+fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
+    let registers = engine.vm.mutator.stack.leave(engine.stack_used);
+    engine.rest.values.clear();
+    engine.rest.activations.clear();
+    let program = Program {
+        rest: std::mem::take(&mut engine.rest),
+        code: std::mem::take(&mut engine.code),
+        entries: std::mem::take(&mut engine.entries),
+        inline_bodies: std::mem::take(&mut engine.inline_bodies),
+        free_entries: std::mem::take(&mut engine.free_entries),
+        registers,
+    };
+    if give_back {
+        engine.vm.mutator_rest.spare_programs.push(program);
+    } else {
+        engine.vm.mutator_rest.execution = program;
     }
 }
 /// A collection at an engine's entry: a stress one, or one allocation asked
@@ -3145,13 +3129,10 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            // A closure called through its symbol, no function cell written
-            // since (`remember_symbol`): the symbol's cell holds it still.
-            let cell = en.vm.slots.get((target.payload() as usize).wrapping_sub(1));
-            match cell {
-                Some(cell) if entry.target == target && entry.world_version == en.vm.world_version && symbol_entry(target) => target = cell.function,
-                _ => return resolve_entry(e, r, pc, target, start, argc),
-            }
+            let Some(closure) = remembered_closure(en.vm, &entry, target) else {
+                return resolve_entry(e, r, pc, target, start, argc);
+            };
+            target = closure;
         }
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -4271,9 +4252,19 @@ unsafe fn t2_dispatch(
 // is not inlined and takes `&slot`. The helpers below keep that scratch, and
 // the prepare_apply Result with its error drop, out of the dispatching frame.
 /// Whether TARGET is a symbol a call site may remember (`remember_symbol`).
-#[inline(always)]
+#[inline]
 fn symbol_entry(target: Value) -> bool {
     target.tag_is(7) && target != Value::UNBOUND
+}
+/// The closure a call site's ENTRY remembered for the symbol TARGET, no
+/// function cell written since (`remember_symbol`): the symbol's cell holds
+/// it still.
+#[inline]
+fn remembered_closure(vm: &Vm, entry: &EntryCache, target: Value) -> Option<Value> {
+    if entry.target != target || entry.world_version != vm.world_version || !symbol_entry(target) {
+        return None;
+    }
+    target.index_if(7).and_then(|i| vm.slots.get(i.wrapping_sub(1))).map(|cell| cell.function)
 }
 /// Remember at the generic call SITE (`Op::Call`) that SYMBOL's function is
 /// CLOSURE, so `invoke` enters it without resolving SYMBOL again for as long
@@ -4286,12 +4277,12 @@ fn symbol_entry(target: Value) -> bool {
 /// names SYMBOL in the backtrace, read from its register (`trace_call`).
 #[inline(never)]
 fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Value) {
-    let Some(function) = e.vm.closures.get(closure.payload() as usize).map(|closure| closure.function) else { return };
+    let Some(function) = closure.index_if(4).and_then(|i| e.vm.closures.get(i)).map(|closure| closure.function) else { return };
     let Some(&entry) = e.entries.get(site) else { return };
     if !entry.lowered || entry.function != function || entry.primitive.is_some() {
         return;
     }
-    let slot = symbol.payload() as usize - 1;
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
     if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
         || e.vm.macros.contains(&slot)
         || e.vm.obarray_symbol_names.contains_key(&slot)

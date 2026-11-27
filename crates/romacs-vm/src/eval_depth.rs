@@ -92,7 +92,7 @@ impl Vm {
         // The common case, as `threaded::depth_room`: a limit of 100 or more,
         // not exceeded, which `eval_depth_limit` would leave as it is.
         let limit = if self.forwarded.eval_limit_symbol == usize::MAX { self.forwarded.eval_limit() } else { self.eval_limit() };
-        if limit >= 100 && self.mutator.eval_depth as u64 <= limit as u64 {
+        if limit >= 100 && usize::try_from(limit).is_ok_and(|limit| self.mutator.eval_depth <= limit) {
             return Ok(());
         }
         if self.mutator.eval_depth > self.eval_depth_limit() {
