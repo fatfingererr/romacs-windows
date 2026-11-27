@@ -85,7 +85,7 @@ impl Vm {
     /// Begin a turn of the current buffer: every allocation goes to its
     /// heap until the turn commits. The buffer is resolved, never made.
     fn owner_begin(&mut self) {
-        if self.slots.var(self.buffer_slot) == crate::Value::NIL {
+        if self.var(self.buffer_slot) == crate::Value::NIL {
             return;
         }
         let Ok(buffer) = self.buffer_index() else { return };
