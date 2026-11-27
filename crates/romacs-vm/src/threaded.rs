@@ -15,7 +15,7 @@ pub(super) use signal_handlers::SignalHandler;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -790,6 +790,8 @@ impl Program {
 /// pointer into the engine's frame and no copy. The instruction and entry
 /// buffers themselves do not move, so the addresses a suspended handler holds
 /// stay good; its registers stay where they are in `Mutator::stack` (`Registers`).
+/// It holds no address: the engine keeps its frames, and its registers are a
+/// slot, so the record is `Send`.
 pub(super) struct Suspended {
     code: Vec<Code>,
     entries: Vec<EntryCache>,
@@ -797,26 +799,27 @@ pub(super) struct Suspended {
     apply_function: Option<Value>,
     controls: Vec<Control>,
     escape: Option<Escape>,
-    frames: Vec<Frame>,
     /// Where its registers are: file FILE of `Mutator::stack` (`Registers::file`),
     /// the current one until something sets them aside.
     file: usize,
     /// The running activation's function, or `K_FUNCTION` in a continuation.
     function: usize,
-    regs: *mut Value,
+    /// The running activation's first register, a slot of file FILE.
+    regs: usize,
     /// The highest slot of its file written since the last collection: what
     /// `Vm::clear_dead_tails` clears down to the top.
     stack_used: usize,
     spread_end: usize,
 }
+// The record holds no address (a step toward a `Send` Vm).
+const _: fn() = || { fn send<T: Send>() {} send::<Suspended>(); };
 impl Suspended {
     /// The end of the registers this engine still uses in FILE: its running
     /// activation's window, and a pending spread's. A continuation's width is
     /// its layout's, from its header; anything unreadable is the whole file,
     /// so a fault costs retention, never a root.
     fn top(&self, file: &[Value], functions: &[Arc<Function>]) -> usize {
-        let slot = std::mem::size_of::<Value>();
-        let start = (self.regs as usize).wrapping_sub(file.as_ptr() as usize) / slot;
+        let start = self.regs;
         let width = if self.function == K_FUNCTION {
             let count = |at: usize| file.get(start + at).and_then(|v| v.integer_value()).and_then(|n| usize::try_from(n).ok());
             count(K_SAVED_N).zip(count(K_ARGS_N)).map(|(saved, args)| K_SAVED + saved + args)
@@ -926,26 +929,19 @@ impl Vm {
         #[cfg(test)]
         CLEARED.with(|log| log.borrow_mut().push(cleared));
     }
-    /// Every suspended engine's activations, oldest engine first, as Lisp data:
-    /// ((ENGINE KIND FUNCTION FILE START)...). KIND is `function` or
-    /// `continuation` (`K_CODE`) for those its frames saved, and `running` for
-    /// the one it was in. FUNCTION is nil in a continuation, which runs no
-    /// function's code. FILE and START say where its registers are.
+    /// Every suspended engine's running activation, oldest engine first, as
+    /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
+    /// a continuation (`K_CODE`), which runs no function's code. FILE and START
+    /// say where its registers are. The frames an engine saved stay with the
+    /// engine while it is suspended, out of the Vm's reach: the backtrace
+    /// names their calls.
     pub(crate) fn suspended_activations(&mut self) -> Value {
         let number = |n: usize| Value::integer(i64::try_from(n).expect("an index fits i64")).expect("an index fits a fixnum");
-        let [function, continuation, running] = ["function", "continuation", "running"].map(|kind| self.intern(kind));
-        let mut rows = Vec::new();
-        for (engine, record) in self.mutator_rest.suspended.iter().enumerate() {
-            let base = self.mutator.stack.file(record.file).as_ptr() as usize;
-            let start = |regs: *mut Value| (regs as usize).wrapping_sub(base) / std::mem::size_of::<Value>();
-            let code_of = |code: usize| if code == K_FUNCTION { Value::NIL } else { number(code) };
-            let row = |kind, code: usize, regs| [number(engine), kind, code_of(code), number(record.file), number(start(regs))];
-            for frame in &record.frames {
-                let kind = if K_CODE.as_ptr_range().contains(&frame.pc) { continuation } else { function };
-                rows.push(row(kind, frame.function as usize, frame.regs));
-            }
-            rows.push(row(running, record.function, record.regs));
-        }
+        let running = self.intern("running");
+        let rows: Vec<[Value; 5]> = self.mutator_rest.suspended.iter().enumerate().map(|(engine, record)| {
+            let function = if record.function == K_FUNCTION { Value::NIL } else { number(record.function) };
+            [number(engine), running, function, number(record.file), number(record.regs)]
+        }).collect();
         let rows: Vec<Value> = rows.iter().map(|row| self.list_value(row)).collect();
         self.list_value(&rows)
     }
@@ -1041,6 +1037,7 @@ fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
         return None;
     }
     for _ in 0..n {
+        // REENTRY(unbind_one, clean): only with no watchers at all: it runs no Lisp
         if e.vm.unbind_one().is_err() {
             return Some(e.vm.mutator.propagated_escape.take());
         }
@@ -1050,6 +1047,7 @@ fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
 /// `unbind_now`'s lend: the unlet watchers may collect. True when a restore
 /// signalled; its escape is then the pending one.
 fn unbind_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
+    // REENTRY(unbind, suspended): `lend::unbind', which takes the permission
     lend::unbind(m, gc, n, (), |e, (), signal| signal.map(|signal| e.escape = Some(signal)).is_some())
 }
 /// Unbind N from orchestration: in a leaf when nothing is trapped, else lent.
@@ -1621,6 +1619,7 @@ impl Vm {
         // watchers: it sees the leaf's frame, whichever way it came.
         self.leaf_lisp(|vm| {
             vm.mutator.propagate_next = true;
+            // REENTRY(execute_args, suspended): the caller set its engine aside; ARGS become the callee's registers before it can collect
             let result = execute_args(vm, trampoline, &registers);
             vm.mutator.propagate_next = false;
             result
@@ -1734,6 +1733,7 @@ impl Vm {
 }
 
 pub(super) fn execute(vm: &mut Vm, function: usize) -> Result<Value> {
+    // REENTRY(execute_args, clean): a tail call
     execute_args(vm, function, &[])
 }
 pub(super) fn execute_args(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Value> {
@@ -1790,6 +1790,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         // Nested macro calls get their own engines and must not consume this
         // execution's propagation request. The open builder holds collection.
         let propagate = std::mem::take(&mut vm.mutator.propagate_next);
+        // REENTRY(force_lazy, held): an open compiler builder holds collection; ARGS are kept across it and copied to the registers after
         let forced = vm.force_lazy(function);
         vm.mutator.propagate_next = propagate;
         forced?;
@@ -1908,6 +1909,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value]) -> Result<Va
         orchestrate(Eng::lend(&mut engine, gc.by_ref()), n, unwind_lent, done);
         [value] = engine.vm.release_frame(frame);
     } else {
+        // REENTRY(unwind, clean): taken only with nothing to pop or no watchers at all, so it runs no Lisp; the other branch roots VALUE
         engine.vm.unwind(n);
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
@@ -1946,6 +1948,7 @@ fn done(_: Eng<'_, '_>, (): ()) {}
 /// The engine's exit unwinding, its unlet watchers free to collect.
 #[inline(never)]
 fn unwind_lent<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, n: usize) {
+    // REENTRY(unwind, suspended): `lend::unwind', which takes the permission
     lend::unwind(&mut m, gc.by_ref(), n);
 }
 fn lower_function(
@@ -3161,6 +3164,7 @@ unsafe fn resolve_entry(
             if en.vm.functions[function].lazy.is_some() {
                 // No collection runs in it (`force_lazy`), and it runs on a
                 // file of its own, so `target`, the arguments and `r` stand.
+                // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
                 if !force_lazy(en, function) {
                     return Value::UNBOUND;
                 }
@@ -4286,6 +4290,7 @@ unsafe fn t2_enter_closure(
         if !depth_room(en) { return Value::UNBOUND; }
         // A lazy function's width is a placeholder until it is forced, so the
         // room is made below, once forcing and lowering have fixed it.
+        // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
         if en.vm.functions[function].lazy.is_some() && !force_lazy(en, function) {
             return Value::UNBOUND;
         }
@@ -4794,6 +4799,7 @@ unsafe fn set_global_now(e: &mut Engine<'_>, slot: usize, r: *mut Value, reg: us
         if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
             return None;
         }
+        // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
         let outcome = e.vm.set_variable_value(slot, *r.add(reg));
         Some(write_failed(e, outcome, *r.add(reg)))
     }
@@ -4867,6 +4873,7 @@ fn bind_special_now(e: &mut Engine<'_>, slot: usize, value: Value) -> Option<Res
     if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
         return None;
     }
+    // REENTRY(bind_variable, clean): only a variable no watcher hears gets here: it runs no Lisp
     let outcome = e.vm.bind_variable(slot, value);
     Some(write_failed(e, outcome, value))
 }
@@ -5092,6 +5099,7 @@ impl Vm {
         let trampoline = self.reader_trampoline(0)?;
         self.mutator.aftermath_runs += 1;
         self.mutator.propagate_next = propagate;
+        // REENTRY(execute_args, clean): the runner is an interned symbol and nothing else is held
         let outcome = execute_args(self, trampoline, &[runner]);
         self.mutator.propagate_next = false;
         self.mutator.aftermath_runs -= 1;

@@ -243,7 +243,7 @@ impl Leaf<'_> {
 
     /// row_to_value: text decoded as `utf-8' without recording the coding
     /// system (code_convert_string_norecord), always multibyte.
-    fn sqlite_row(&mut self, statement: &Statement) -> Out {
+    fn sqlite_row(&mut self, statement: &mut Statement) -> Out {
         let columns = statement.row();
         let inhibit = self.intern("inhibit-eol-conversion");
         let inhibit = self.variable_value(inhibit)?.is_some_and(|v| v != Value::NIL);
@@ -262,7 +262,7 @@ impl Leaf<'_> {
         }
         Ok(self.sqlite_list(values))
     }
-    fn sqlite_column_names(&mut self, statement: &Statement) -> Value {
+    fn sqlite_column_names(&mut self, statement: &mut Statement) -> Value {
         let names: Vec<Value> = statement.column_names().iter().map(|n| self.sqlite_string(n)).collect();
         self.sqlite_list(names)
     }
@@ -327,7 +327,7 @@ impl Leaf<'_> {
         self.sqlite_outcome(end)?;
         let rows = self.sqlite_list(rows);
         if return_type == self.intern("full") {
-            let columns = self.sqlite_column_names(&statement);
+            let columns = self.sqlite_column_names(&mut statement);
             return Ok(self.cons(columns, rows));
         }
         Ok(rows)
@@ -402,7 +402,7 @@ impl Leaf<'_> {
         *eof = matches!(step, Step::Done);
         let result = match step {
             Step::Done => Ok(Value::NIL),
-            Step::Row => self.sqlite_row(&statement),
+            Step::Row => self.sqlite_row(&mut statement),
             Step::Error(_) | Step::Stopped => {
                 let message = statement.connection().errmsg();
                 Err(self.sqlite_message(&message))
@@ -416,7 +416,7 @@ impl Leaf<'_> {
 
     pub(crate) fn sqlite_columns(&mut self, set: Value) -> Out {
         self.sqlite_check(set, true)?;
-        let State::Set { statement: Some(statement), .. } = &self.sqlite_handle(set).expect("checked").state else { unreachable!("checked") };
+        let State::Set { statement: Some(statement), .. } = &mut self.sqlite_handle_mut(set).state else { unreachable!("checked") };
         let names = statement.column_names();
         let names: Vec<Value> = names.iter().map(|n| self.sqlite_string(n)).collect();
         Ok(self.sqlite_list(names))

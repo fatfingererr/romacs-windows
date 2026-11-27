@@ -488,6 +488,21 @@ fn a_backtrace_reads_suspended_engines_through_a_moving_collection() {
     assert_eq!(out, "(\"kept\")");
 }
 
+#[test]
+fn a_parked_continuation_resumes_where_it_was() {
+    // `apply` of `funcall` runs its lambda in a continuation (`K_CODE`); the
+    // `eval` inside suspends the engine with that frame saved, after a moving
+    // collection, and the string the frames hold is read after it resumes.
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
+    vm.eval_source_raw("(defun pc-rec (d s)
+                          (if (= d 0)
+                              (apply #'funcall (list (lambda () (garbage-collect) (cons s (eval '(+ 1 2) t)))))
+                            (cons d (pc-rec (1- d) s))))").unwrap();
+    let out = vm.eval_source("(pc-rec 3 (concat \"ke\" \"pt\"))").unwrap().display().unwrap();
+    assert_eq!(out, "(3 2 1 \"kept\" . 3)");
+    assert!(vm.mutator_rest.suspended.is_empty());
+}
 /// What a suspended engine runs is readable while it waits: which engine and
 /// function holds which registers, in the files the engines own.
 #[test]
@@ -496,16 +511,19 @@ fn suspended_activations_name_each_engine_and_its_registers() {
     vm.set_gc_stress(0);
     assert_eq!(vm.eval_source("(romacs--suspended-activations)").unwrap().display().unwrap(), "nil");
     vm.eval_source_raw("(defun sa-inner () (romacs--suspended-activations))").unwrap();
-    vm.eval_source_raw("(defun sa-outer () (eval '(sa-inner) t))").unwrap();
-    let out = vm.eval_source("(let* ((rows (sa-outer)) (first (car rows)))
-                                (list (> (length rows) 0) (car first) (car (cdr first))
-                                      (integerp (nth 2 first)) (nth 3 first) (natnump (nth 4 first))))")
+    vm.eval_source_raw("(defun sa-middle () (eval '(sa-inner) t))").unwrap();
+    vm.eval_source_raw("(defun sa-outer () (eval '(sa-middle) t))").unwrap();
+    // Two engines wait, each in its own file, oldest first; each row is the
+    // activation it was running, a called function's, above its file's start.
+    let out = vm.eval_source("(let ((rows (sa-outer)) (shape nil))
+                                (while rows
+                                  (let ((row (car rows)))
+                                    (setq shape (cons (list (car row) (car (cdr row)) (integerp (nth 2 row))
+                                                            (nth 3 row) (> (nth 4 row) 0))
+                                                      shape)))
+                                  (setq rows (cdr rows)))
+                                shape)")
         .unwrap().display().unwrap();
-    assert_eq!(out, "(t 0 function t 0 t)");
-    // The engine's last row is the activation it was running.
-    let last = vm.eval_source("(let ((rows (sa-outer)))
-                                 (while (cdr rows) (setq rows (cdr rows)))
-                                 (car (cdr (car rows))))").unwrap().display().unwrap();
-    assert_eq!(last, "running");
+    assert_eq!(out, "((1 running t 1 t) (0 running t 0 t))");
     assert!(vm.mutator_rest.suspended.is_empty());
 }

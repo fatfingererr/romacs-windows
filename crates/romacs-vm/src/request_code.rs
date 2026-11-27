@@ -211,6 +211,7 @@ impl Vm {
     }
 
     pub(super) fn compile_request(&mut self, form: &Form) -> Result<(usize, Vec<usize>)> {
+        // REENTRY(compile, held): an open compiler builder holds collection
         self.request_compilation(|vm| vm.compile(form))
     }
 
@@ -224,6 +225,7 @@ impl Vm {
         let previous = self.request_code.compiling;
         let start = self.request_code.compiled.len();
         self.request_code.compiling = true;
+        // REENTRY(compile, held): an open compiler builder holds collection
         let result = compile(self);
         if result.is_err() {
             self.request_code.since_collection += 1;
@@ -326,13 +328,16 @@ impl Vm {
     /// heap `Value` must be passed to `execute_rooted`/`collect` as a root or not
     /// reused; embedders hold `Local`/`Rooted` (handle.rs) and cannot get one.
     pub(crate) fn eval_form_raw(&mut self, form: &Form) -> Result<Value> {
+        // REENTRY(compile_request, held): an open compiler builder holds collection
         let outcome = self.compile_request(form).and_then(|(id, _)| {
+            // REENTRY(execute_raw, clean): FORM's objects are rooted
             let outcome = self.execute_raw(id);
             // A top-level request entry is never wrapped in a Closure. Its
             // children may escape, but the entry itself has a single owner.
             self.release_request_entry(id);
             outcome
         });
+        // REENTRY(finish_request, collector): the request's result is its root
         self.finish_request(outcome)
     }
 
@@ -340,12 +345,17 @@ impl Vm {
     /// `:eval'), through its cached code (`cached_datum'). One with no
     /// structural key is compiled for this use alone, as `eval_form_raw'.
     pub(crate) fn eval_datum_raw(&mut self, form: &Form) -> Result<Value> {
+        // REENTRY(cached_datum, held): an open compiler builder holds collection
         match self.cached_datum(form) {
             Ok(Some(function)) => {
+                // REENTRY(execute_raw, clean): the cached code roots its constants
                 let outcome = self.execute_raw(function);
+                // REENTRY(finish_request, collector): the request's result is its root
                 self.finish_request(outcome)
             }
+            // REENTRY(eval_form_raw, clean): FORM's objects are rooted
             Ok(None) => self.eval_form_raw(form),
+            // REENTRY(finish_request, collector): the request's result is its root
             Err(error) => self.finish_request(Err(error)),
         }
     }
@@ -379,6 +389,7 @@ impl Vm {
         {
             match &mut outcome {
                 Ok(value) => self.collect(std::slice::from_mut(value)),
+                // REENTRY(collect, collector): at a request boundary, when may_collect(0)
                 Err(_) => self.collect(&mut []),
             }
             // A nested request's caller polls soon for what this left.
@@ -390,6 +401,7 @@ impl Vm {
         debug_assert!(self.mutator.eval_depth > 0 || !self.aftermath_held(), "no engine runs at a request's end");
         if self.mutator.eval_depth == 0 && let Some(runner) = self.safe_runner(0) {
             let frame = self.root_frame(&[*outcome.as_ref().unwrap_or(&Value::NIL)]);
+            // REENTRY(run_aftermath, rooted): the outcome's value is a RootFrame across the run, read back
             let _ = self.run_aftermath(runner, false);
             let [value] = self.release_frame(frame);
             if let Ok(kept) = &mut outcome { *kept = value; }

@@ -715,6 +715,7 @@ impl crate::Vm {
         let (messages, landed) = self.image_completions();
         for message in messages {
             let text = self.allocate_object(crate::data::Object::String(Box::new(crate::data::LispString::new(&message))));
+            // REENTRY(call_prepared_source_propagating, clean): each message string is only the call's argument; nothing heap from before it is used after
             self.call_prepared_source_propagating(IMAGE_ERROR_LOG, &[text])?;
         }
         Ok(landed)

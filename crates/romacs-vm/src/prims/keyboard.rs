@@ -1,15 +1,17 @@
 //! GNU src/keyboard.c and src/macros.c: the command loop, its key reader,
 //! the `read-event' family and keyboard macros.
 //!
-//! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. GNU's
-//! `command_loop_1', `read_key_sequence' and `read_char' call Lisp at every
-//! step (hooks, keymap lookup, the command itself), so they are Lisp here:
-//! lisp/vm/keyboard.el, the "Lisp half". Each entry point below enters it
-//! with one `Step::Call', installing it on first use so a bare `Vm::new()'
-//! stays bare. The key reader is Rust (`crate::command_loop`): its
-//! primitives are reading ones (`Body::Reader`), and this command's keys
-//! (`this-command-keys' and its siblings) are the input stream's. The Rust
-//! half also keeps `recent-keys' recording and `ding'.
+//! Tier: T2 (PRIMITIVE-DOCTRINE section 3), like prims/minibuf.rs. The
+//! command loop's step (`command_loop_1`), its prologue and the key reader
+//! (`read_key_sequence`, `read_char`) are Rust (`crate::command_loop`):
+//! reading primitives (`Body::Reader`) that call the Lisp they keep (the
+//! hooks, `command-execute`, input methods, filters). The shells around
+//! them (the host's command, `command_loop_2`, the recursive edit) and
+//! keyboard macros are lisp/vm/keyboard.el, the "Lisp half": each of those
+//! entry points below enters it with one `Step::Call`, installing it on
+//! first use so a bare `Vm::new()` stays bare. This command's keys
+//! (`this-command-keys` and its siblings) are the input stream's. The Rust
+//! half also keeps `recent-keys` recording and `ding`.
 use super::*;
 
 /// The Lisp half, evaluated once per VM on first use from the runtime
@@ -145,7 +147,30 @@ fn read_key_sequence_vector(call, prompt: Value; optional continue_echo: Value, 
     crate::command_loop::read_key_sequence_vs(call, false)
 }}
 
-// The command loop's own read (lisp/vm/keyboard.el `romacs--command-loop-step'):
+// One pass of keyboard.c command_loop_1 (crate::command_loop, step.rs):
+// the keys read, or nil at the end of an executing keyboard macro.
+defsubr! { name = "romacs--command-loop-step", gnu = "keyboard.c:1318", effect = Global,
+fn command_loop_step(call) -> Reader { crate::command_loop::command_loop_step(call) }}
+
+// command_loop_1's top, which a host runs after each command: no command
+// running, the selected window's buffer current. Value: nil.
+defsubr! { name = "romacs--command-loop-top", gnu = "keyboard.c:1363", effect = Global,
+fn command_loop_top(cx) {
+    cx.command_loop_top()?;
+    Ok(Value::NIL)
+}}
+
+// command_loop_1's start as one turn, with a shell's ENTRY: nil, (error
+// DATA) or `top-level' (crate::command_loop, turn.rs). Value: nil.
+defsubr! { name = "romacs--command-loop-prologue", gnu = "keyboard.c:1323", effect = Global,
+fn command_loop_prologue(call, entry: Value) -> Reader { crate::command_loop::command_loop_prologue(call) }}
+
+// keyboard.c command_loop at depth 0, which batch startup enters after a
+// throw to `top-level' (src/batch.rs): command_loop_2 reporting errors.
+defsubr! { name = "romacs--run-command-loop", gnu = "keyboard.c:1113", effect = Global,
+fn run_command_loop(cx) -> Step { enter(cx, "romacs--command-loop-2", vec![Value::TRUE]) }}
+
+// The command loop's own read, also the corpus's (keyseq.rs):
 // the keys, or nil at the end of an executing macro, with the binding in
 // `romacs--key-sequence-command' and its remapping in
 // `romacs--key-sequence-remapped' (keyboard.c read_key_sequence_cmd and
@@ -476,21 +501,4 @@ defsubr! { name = "char-resolve-modifiers", gnu = "character.c:883", effect = Pu
 fn char_resolve_modifiers(_cx, character: Value) {
     let c = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     Ok(Value::integer(resolve_modifier_mask(c)).unwrap())
-}}
-
-// A command step begins: the native keys read from now are its own, until
-// a step inside it begins (typing.rs). Value: nil.
-defsubr! { name = "romacs--typing-begin", gnu = "romacs:keyboard", effect = Global,
-fn typing_begin(cx) {
-    cx.typing_begin();
-    Ok(Value::NIL)
-}}
-
-// The step that began last ends, LOCAL unless thrown out of: its keys wait
-// for the next redisplay to show what it did, or, thrown out of, belong to
-// the step around it (typing.rs). Value: nil.
-defsubr! { name = "romacs--typing-end", gnu = "romacs:keyboard", effect = Global,
-fn typing_end(cx, local: Value) {
-    cx.typing_end(local != Value::NIL);
-    Ok(Value::NIL)
 }}

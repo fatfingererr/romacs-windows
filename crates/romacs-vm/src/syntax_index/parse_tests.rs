@@ -318,3 +318,42 @@ fn a_spent_comment_is_not_served() {
     assert!(!index.parse(&mut scanner, text.len(), context, from, end, &mut served).unwrap());
     assert_eq!((served, index.stats.declined[Decline::Unresumable as usize]), (start, 1));
 }
+
+/// The leaves under NODE: each one's characters, unchecked and unsafe
+/// bits, and whether it is raw.
+fn leaves_of(node: &Node, out: &mut Vec<(usize, u8, u8, bool)>) {
+    if node.is_leaf() {
+        out.push((node.chars, node.unchecked, node.unsafe_ends, node.raw));
+    } else {
+        node.children.iter().for_each(|child| leaves_of(child, out));
+    }
+}
+
+/// A fresh tree made ready whole for a context in one pass (the first
+/// served parse) has the leaves `ready' makes leaf by leaf: the same cuts,
+/// moved past escapes, char quotes, math and split comment starters the
+/// same way, with the same checked and unsafe bits for every context.
+#[test]
+fn a_fresh_tree_cut_whole_matches_one_cut_leaf_by_leaf() {
+    let mut rng = Rng(0x00c7_b01c_5ca1_ab1e);
+    for case in 0..400 {
+        let table = random_table(&mut rng);
+        let len = 1 + rng.below(600);
+        let bytes = random_text(&mut rng, len);
+        let plain = Plain { text: bytes.clone(), table: |c| table.get(usize::from(c)).copied().unwrap_or(SCLOSE) };
+        let ppss = BTreeMap::new();
+        let scanner = Scanner { text: &plain, begv: plain.pos(1), zv: plain.pos(i64::try_from(len).unwrap() + 1), options: Options::default(),
+                                ppss: &ppss, defun_start: None, modiff: 0 };
+        let leaf = 1 + rng.below(40);
+        let slot = u8::try_from(rng.below(CONTEXTS)).unwrap();
+        let mut whole = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
+        let mut by_leaf = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
+        whole.cut_fresh(&scanner, slot);
+        while by_leaf.ready(&scanner, slot, (0, len)) {}
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        leaves_of(whole.root.as_ref().unwrap(), &mut a);
+        leaves_of(by_leaf.root.as_ref().unwrap(), &mut b);
+        assert_eq!(a, b, "case {case}, leaf {leaf}, slot {slot}, text {:?}", String::from_utf8_lossy(&bytes));
+        assert_eq!(whole.root.as_ref().unwrap().chars, len);
+    }
+}

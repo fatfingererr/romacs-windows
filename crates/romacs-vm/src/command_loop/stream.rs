@@ -117,14 +117,18 @@ impl Act {
     }
 }
 
-/// The reading activations in progress, innermost last, and the count of
-/// the reader's Lisp calls. Scratch, never in an image.
+/// The reading activations in progress, innermost last, the count of
+/// the reader's Lisp calls, and the command loop's symbol slots. Scratch,
+/// never in an image.
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
+    /// The slots of `super::NAMES`, captured on the loop's first use (not as
+    /// the VM is made: a VM that never runs the loop makes none of them).
+    pub(super) slots: Option<[usize; super::NAME_COUNT]>,
 }
 
 impl Reads {

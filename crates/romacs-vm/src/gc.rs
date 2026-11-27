@@ -507,6 +507,7 @@ pub fn assert_no_retention_growth(
     let mut report = RetentionReport::default();
     for &n in sizes {
         workload(vm, n);
+        // REENTRY(collect, collector): a test helper collecting with no engine running
         vm.collect(&mut []);
         let s = vm.heap_stats();
         report.sizes.push(n);
@@ -587,6 +588,7 @@ impl Vm {
         self.mutator.native_quit = mark.native_quit;
         // Unwind bindings while the backtrace still names them.
         let trapped = std::mem::take(&mut self.trapped);
+        // REENTRY(unwind, clean): a caught panic's recovery (Vm::catching): watchers are set aside, so the restores run no Lisp; no heap Value is used after
         self.unwind(self.mutator.dynamic.len().saturating_sub(mark.dynamic));
         self.trapped = trapped;
         for base in self.mutator.retrap.drain(mark.retrap.min(self.mutator.retrap.len())..) { self.trapped.insert(base); }
@@ -665,8 +667,9 @@ impl Vm {
     /// builder, no watcher notification from an unrooted native writer, and
     /// no native write waiting for its engine (`deferred_writes`, untraced).
     /// Every other native frame on the stack holds its Values in traced
-    /// storage: a binding, a `#:` slot or a [`RootFrame`]
-    /// (tests/fixtures/reentry-sites.txt lists each call site).
+    /// storage: a binding, a `#:` slot or a [`RootFrame`].
+    /// The REENTRY annotations checked by `tests/reentry_sites.rs`
+    /// explain how each call preserves its live values.
     pub(crate) fn may_collect(&self, own: usize) -> bool {
         self.mutator.gc_holds == 0 && self.mutator.deferred_writes.is_empty()
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own

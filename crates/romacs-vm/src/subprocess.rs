@@ -33,6 +33,7 @@ pub(crate) const SLOTS: usize = Slot::Thread as usize + 1;
 /// A process object. Its descriptors live in [`Table`] under `serial`, so a
 /// moved or copied object never owns an OS resource.
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: process accessors
 pub(crate) struct Process {
     pub slots: [Value; SLOTS],
     pub serial: u64,

@@ -297,23 +297,20 @@ mod leaf {
         pub(crate) fn raw_command_keys(&self) -> &[Value] {
             self.vm.streams().raw_keys(crate::command_loop::MAIN)
         }
+        /// keyboard.c `command_loop_1`'s top, after a host's command
+        /// (`command_loop::reset`).
+        pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
+            crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
         /// Write the stream's command keys (`Streams::store`).
         pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
             self.vm.streams_mut().store(crate::command_loop::MAIN, store);
-        }
-        /// A command step begins (`Vm::typing_begin').
-        pub(crate) fn typing_begin(&mut self) {
-            self.vm.typing_begin();
         }
         pub(crate) fn current_message(&mut self) -> super::Out {
             self.vm.current_message().map_err(Fault::Error)
         }
         pub(crate) fn echo_current(&mut self) -> bool {
             self.vm.echo_current()
-        }
-        /// The step that began last ends, LOCAL unless thrown out of (`Vm::typing_end').
-        pub(crate) fn typing_end(&mut self, local: bool) {
-            self.vm.typing_end(local);
         }
         /// The automatic collection's trigger (`Vm::collection_budget').
         pub(crate) fn collection_budget(&self) -> (f64, f64) {
@@ -341,6 +338,7 @@ mod leaf {
         }
         /// xdisp.c safe_calln (see `Vm::safe_call').
         pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
+            // REENTRY(safe_call, held): a leaf: its engine is not suspended
             self.vm.safe_call(function, args)
         }
         /// What a function `:height' of the face NAME came to, None for none.
@@ -384,6 +382,7 @@ mod leaf {
         /// leaf, a watcher's signal stays pending as itself and a `throw',
         /// which the leaf cannot carry out, is refused by name.
         pub(crate) fn write(&mut self, write: crate::watchers::NativeWrite) -> std::result::Result<(), Fault> {
+            // REENTRY(write_from_native, held): a native writer: queued for its engine's completion, or, with no engine to complete it, its watchers hold collection (rooted_write unset)
             self.vm.write_from_native(write).map_err(|fault| match fault {
                 Fault::Error(text) => self.watcher_fault(text),
                 fault => fault,
@@ -2822,6 +2821,7 @@ impl Vm {
             let file = self.wait("prelude", || crate::host::runtime_lisp(path))?;
             // TODO(#436): a prelude read by path, unpaired, until the shared-read slice
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            // REENTRY(eval_source_raw, boundary): VM setup: no caller Values
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(value)
