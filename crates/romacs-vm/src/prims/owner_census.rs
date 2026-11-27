@@ -9,3 +9,13 @@ defsubr! { name = "romacs--owner-census", gnu = "romacs:owner-heaps", effect = G
 fn romacs_owner_census(cx) {
     cx.owner_census()
 }}
+
+// (romacs--owner-holders): the holder tests owners' turns made since the
+// last call, as (KIND CLASS BUFFER SLOW COUNT): KIND the table's ("cons",
+// "cell", "closure", "object"), CLASS the card's heap ("world", "h-buf",
+// "own" or "other"), BUFFER whether the entry is a buffer, SLOW whether the
+// store took the slow path.
+defsubr! { name = "romacs--owner-holders", gnu = "romacs:owner-heaps", effect = Global,
+fn romacs_owner_holders(cx) {
+    cx.owner_holders()
+}}

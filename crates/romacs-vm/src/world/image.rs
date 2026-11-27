@@ -302,6 +302,9 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();
+    // No world build captures this VM: buffers take their own cards now.
+    #[cfg(feature = "owner-heaps")]
+    root.0.owner_heaps_restored();
     // With the other counters of the process: what the VM stores from now
     // on is stamped at or above the epoch its last collection ended at.
     crate::epoch::raise(root.0.allocation.since);

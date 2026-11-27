@@ -14,6 +14,16 @@ impl Leaf<'_> {
             None => Ok(Value::NIL),
         }
     }
+    /// (HEAP . INDEX) of OBJECT, an entry of the objects table, or nil.
+    pub(crate) fn owner_heap_of(&mut self, object: Value) -> Out {
+        let Some(i) = object.index_if(0).filter(|&raw| raw & crate::image::IMAGE == 0)
+            .and_then(|raw| raw.checked_sub(1)).filter(|&i| i < self.vm.objects.len()) else {
+            return Ok(Value::NIL);
+        };
+        let heap = Value::integer(i64::from(self.vm.objects.heap_of(i))).map_err(Fault::Error)?;
+        let index = Value::integer(i64::try_from(i).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+        Ok(self.vm.alloc_cons(heap, index))
+    }
     /// `Vm::owner_heaps_totals`, as a list.
     pub(crate) fn owner_heaps_totals(&mut self) -> Out {
         let mut list = Value::NIL;
@@ -61,5 +71,28 @@ impl Leaf<'_> {
             slot_list = self.vm.alloc_cons(pair, slot_list);
         }
         Ok(self.vm.alloc_cons(slot_list, world_list))
+    }
+    /// `owner_census::take_holders`, for Lisp: (KIND CLASS BUFFER SLOW
+    /// COUNT) a kind of holder test, most made first.
+    pub(crate) fn owner_holders(&mut self) -> Out {
+        let mut rows: Vec<_> = crate::owner_census::take_holders().into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut list = Value::NIL;
+        for ((table, class, buffer, slow), n) in rows.into_iter().rev() {
+            let kind = match table {
+                t if t.ends_with("Object") => "object",
+                t if t.ends_with("Closure") => "closure",
+                t if t.starts_with('(') => "cons",
+                _ => "cell",
+            };
+            let kind = self.vm.make_lisp_string(kind.as_bytes().to_vec(), true);
+            let class = self.vm.make_lisp_string(class.name().as_bytes().to_vec(), true);
+            let n = Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
+            let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
+            let row = [kind, class, flag(buffer), flag(slow), n]
+                .into_iter().rev().fold(Value::NIL, |tail, v| self.vm.alloc_cons(v, tail));
+            list = self.vm.alloc_cons(row, list);
+        }
+        Ok(list)
     }
 }
