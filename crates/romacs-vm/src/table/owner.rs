@@ -78,8 +78,9 @@ pub(crate) struct Heaps {
     /// the card's end. Its own field, so an owner's allocation inlines one
     /// load of it (`Table::alloc`); `cursors` keeps it between turns.
     pub(super) bump: (usize, usize),
-    /// Each heap's bump cursor while no turn of it is open: as `bump`.
-    cursors: Vec<(usize, usize)>,
+    /// Each heap's bump cursor while no turn of it is open: as `bump`. One
+    /// for every heap id, so a turn's open and close are a load and a store.
+    cursors: Box<[(usize, usize); 256]>,
     /// Each heap's cards, and where the search for one with a free entry
     /// starts again.
     cards: Vec<(Vec<usize>, usize)>,
@@ -114,7 +115,7 @@ pub(crate) struct Stats {
 
 impl Default for Heaps {
     fn default() -> Self {
-        Self { card: Vec::new(), flags: [0; 256], owner: WORLD_HEAP, bump: (0, 0), cursors: Vec::new(), cards: Vec::new(),
+        Self { card: Vec::new(), flags: [0; 256], owner: WORLD_HEAP, bump: (0, 0), cursors: Box::new([(0, 0); 256]), cards: Vec::new(),
             owned_end: 0, world_full: false, stats: Stats::default(),
             #[cfg(test)]
             searched: 0 }
@@ -147,7 +148,7 @@ impl<T> Table<T> {
     pub(crate) fn open_owner(&mut self, owner: u8) {
         debug_assert!(owner != WORLD_HEAP && owner != H_BUF, "an owner's heap");
         self.heaps.owner = owner;
-        self.heaps.bump = self.heaps.cursors.get(usize::from(owner)).copied().unwrap_or((0, 0));
+        self.heaps.bump = self.heaps.cursors[usize::from(owner)];
         self.flags |= OWNER;
         // Only the world's byte changes (`sync_heap_flags` says what each holds).
         self.heaps.flags[usize::from(WORLD_HEAP)] |= WORLD;
@@ -155,19 +156,11 @@ impl<T> Table<T> {
     /// Close the open owner's turn.
     pub(crate) fn close_owner(&mut self) {
         if self.flags & OWNER != 0 {
-            *self.cursor_mut(self.heaps.owner) = self.heaps.bump;
+            self.heaps.cursors[usize::from(self.heaps.owner)] = self.heaps.bump;
         }
         self.flags &= !OWNER;
         self.heaps.owner = WORLD_HEAP;
         self.heaps.flags[usize::from(WORLD_HEAP)] &= !WORLD;
-    }
-    /// HEAP's cursor between its turns, made (0, 0) at its first.
-    fn cursor_mut(&mut self, heap: u8) -> &mut (usize, usize) {
-        let h = usize::from(heap);
-        if self.heaps.cursors.len() <= h {
-            self.heaps.cursors.resize(h + 1, (0, 0));
-        }
-        &mut self.heaps.cursors[h]
     }
     /// The open owner's next entry by its bump cursor, if its card has one.
     #[inline(always)]
@@ -290,12 +283,12 @@ impl<T: Fill> Table<T> {
             return self.alloc_stamped(value, stamp);
         }
         debug_assert!(heap == H_BUF, "a handle's heap is no owner's");
-        let cursor = *self.cursor_mut(heap);
+        let cursor = self.heaps.cursors[usize::from(heap)];
         let (i, end) = match cursor {
             (next, end) if next < end && self.colors[next] == FREE => (next, end),
             _ => self.claim_entry(heap, cursor),
         };
-        *self.cursor_mut(heap) = (i + 1, end);
+        self.heaps.cursors[usize::from(heap)] = (i + 1, end);
         self.place(i, value, stamp)
     }
     /// VALUE in free entry I, of a card not the world's. Its index.
