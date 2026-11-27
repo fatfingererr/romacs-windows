@@ -44,8 +44,7 @@
     (let ((romacs-agent-glyphs nil) (romacs-agent-default-provider "claude"))
       (cl-flet ((header () (substring-no-properties
                             (romacs-agent-ui--header-text (romacs-agent-ui--header-inputs session)))))
-        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  44%")))
-        ;; A mode other than bypassing approvals is worth a glance.
+        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  bypass  44%")))
         (setf (romacs-agent-permission-mode session) "plan")
         (should (string-search "  plan  " (header)))
         ;; Another account of the harness is named only on hover: the harness is what shows.

@@ -460,6 +460,15 @@ to is first known."
             ((and (plist-get options :plan) (not (plist-get options :plan-from)) mode (not (equal mode "plan")))
              (romacs-agent--set-options session (append (list :plan-from mode) options)))))))
 
+(defun romacs-agent-mode-kind (session)
+  "SESSION's permission mode as every harness's is read: `plan' in plan
+mode, else what its driver's :mode-kind makes of the mode its harness
+said, or nil when that is none of them or not known."
+  (if (plist-get (romacs-agent-options session) :plan) 'plan
+    (when-let* ((mode (romacs-agent-permission-mode session))
+                (kind (romacs-agent--harness-get session :mode-kind)))
+      (funcall kind mode))))
+
 (defun romacs-agent-set-plan (session on)
   "Put SESSION in its harness's own plan mode when ON, else back in the
 mode it had: what plan mode lets it do is the harness's to say.  A
@@ -945,6 +954,11 @@ instances) is derived again when it changes.")
       the options holding its program and its extra arguments;
   :effort-option NAME   the MCP model option for effort, reasoningEffort
       or effort (default); targets accept both spellings;
+  :mode-kind (MODE)   optional: what its permission MODE, as its
+      `session' or `mode' events say it, is among every harness's:
+      `bypass' (nothing asked), `auto' (a reviewer answers), `ask',
+      `edits' (edits go unasked) or `plan'; nil for none of them
+      (`romacs-agent-mode-kind');
   :idle-compact-prompt TEXT   optional: a prompt that compacts the
       harness's conversation while its prompt cache is warm;
   :scrub NAMES   variables it sets for the commands it runs (its own
