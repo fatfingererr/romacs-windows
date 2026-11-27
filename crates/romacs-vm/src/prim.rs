@@ -287,24 +287,33 @@ mod leaf {
         }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
-            self.vm.streams().keys(crate::command_loop::MAIN)
+            self.vm.streams().keys(self.vm.stream())
         }
         /// Where the stream's single command's keys start.
         pub(crate) fn single_command_key_start(&self) -> usize {
-            self.vm.streams().single_key_start(crate::command_loop::MAIN)
+            self.vm.streams().single_key_start(self.vm.stream())
         }
         /// The raw keys of the stream's last key sequence.
         pub(crate) fn raw_command_keys(&self) -> &[Value] {
-            self.vm.streams().raw_keys(crate::command_loop::MAIN)
+            self.vm.streams().raw_keys(self.vm.stream())
         }
         /// keyboard.c `command_loop_1`'s top, after a host's command
         /// (`command_loop::reset`).
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
         }
+        /// A new input stream: its number (`Vm::input_stream_open`).
+        pub(crate) fn input_stream_open(&mut self) -> usize {
+            self.vm.input_stream_open()
+        }
+        /// Make input stream N current: the previous one's number
+        /// (`Vm::input_stream_select`).
+        pub(crate) fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, Fault> {
+            self.vm.input_stream_select(n).map_err(Fault::Error)
+        }
         /// Write the stream's command keys (`Streams::store`).
         pub(crate) fn store_command_keys(&mut self, store: crate::command_loop::Store<'_>) {
-            self.vm.streams_mut().store(crate::command_loop::MAIN, store);
+            self.vm.store_stream(store);
         }
         pub(crate) fn current_message(&mut self) -> super::Out {
             self.vm.current_message().map_err(Fault::Error)

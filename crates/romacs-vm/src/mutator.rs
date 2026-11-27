@@ -20,6 +20,10 @@ pub(crate) struct Mutator {
     /// log takes them.
     // GC_CLASS(Free)
     pub(crate) l1_ordered: crate::stamps::OrderedCalls,
+    /// The input stream this mutator's steps and Lisp read (command-loop
+    /// DESIGN §2.1; GNU's `current_kboard`).
+    // GC_CLASS(Free)
+    pub(crate) current_stream: crate::command_loop::StreamId,
     /// search.c's match data (`m_search_regs`): the last successful match.
     // GC_CLASS(Free)
     pub(crate) regexp: regexp::MatchState,
@@ -226,6 +230,7 @@ impl Mutator {
         Mutator {
             replaying: false,
             l1_ordered: Default::default(),
+            current_stream: Default::default(),
             regexp: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),

@@ -14,10 +14,17 @@ use super::keyseq::KeyseqFrame;
 use crate::Value;
 
 /// A stream's index in the table, stable while the stream lives.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct StreamId(usize);
 
-/// The stream every read uses until streams are selected per mutator (C1b).
+impl StreamId {
+    /// The stream's number, as Lisp and a host name it.
+    pub(crate) fn number(self) -> usize {
+        self.0
+    }
+}
+
+/// The first stream, every mutator's until it selects another.
 pub(crate) const MAIN: StreamId = StreamId(0);
 
 /// One input stream's durable state.
@@ -72,6 +79,15 @@ impl Streams {
     /// STREAM's raw keys (`raw_keybuf`).
     pub(crate) fn raw_keys(&self, id: StreamId) -> &[Value] {
         &self.stream(id).raw_keys
+    }
+    /// A new stream, its fields empty: its id.
+    pub(crate) fn open(&mut self) -> StreamId {
+        self.table.push(InputStream::default());
+        StreamId(self.table.len() - 1)
+    }
+    /// The stream numbered N, if there is one.
+    pub(crate) fn id(&self, n: usize) -> Option<StreamId> {
+        (n < self.table.len()).then_some(StreamId(n))
     }
     /// The one writer of a stream's fields.
     pub(crate) fn store(&mut self, id: StreamId, store: Store<'_>) {

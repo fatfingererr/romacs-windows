@@ -190,7 +190,7 @@ fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<
     }
     m.leaf((), |vm, ()| {
         for name in [Name::PrefixArg, Name::LastPrefixArg, Name::DeactivateMark] { put(vm, name, Value::NIL)?; }
-        vm.streams_mut().store(super::MAIN, super::Store::Keys(&[], 0));
+        vm.store_stream(super::Store::Keys(&[], 0));
         Ok(())
     })?;
     super::step::run_hook(m, gc, Name::PostCommandHook)?;

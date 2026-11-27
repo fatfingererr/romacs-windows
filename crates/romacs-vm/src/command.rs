@@ -45,7 +45,7 @@ fn run_command_event<'b>(mut m: Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, event: Form)
     let set_event = call("setq", vec![sym("last-command-event"), quote(event.clone())]);
     threaded::eval_form(m, gc.by_ref(), &set_event, (), |vm, (), event| -> Result<()> {
         let event = event?;
-        vm.streams_mut().store(crate::command_loop::MAIN, crate::command_loop::Store::Keys(&[event], 0));
+        vm.store_stream(crate::command_loop::Store::Keys(&[event], 0));
         Ok(())
     })?;
     // The GUI records the keys of a sequence it resolved itself.

@@ -12,7 +12,7 @@
 //! order, so each watcher runs where the Lisp reader's `setq` ran it.
 use super::keyremap::{self, FKEY, KEYTRAN, Scan};
 use super::read_char::{self, CharArgs};
-use super::{Done, M, MAIN, Store, call, escape, signal, step, store, var};
+use super::{Done, M, Store, call, escape, signal, step, store, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::keymap::{KeyWalk, Walked};
@@ -193,7 +193,7 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
         shown?;
     }
     if !continue_echo {
-        m.leaf((), |vm, ()| vm.streams_mut().store(MAIN, Store::Keys(&[], 0)));
+        m.leaf((), |vm, ()| vm.store_stream(Store::Keys(&[], 0)));
     }
     // Only the command loop's own reads give the input method the echo area.
     let values = m.leaf(cmd_loop, |vm, cmd_loop| {
@@ -266,8 +266,8 @@ fn begin(vm: &mut Vm, depth: usize) {
     let indec = var(vm, "input-decode-map");
     let fkey = if var_bound(vm, "local-function-key-map") { var(vm, "local-function-key-map") } else { var(vm, "function-key-map") };
     let keytran = var(vm, "key-translation-map");
-    let keys_start = vm.streams().keys(MAIN).len();
-    vm.streams_mut().store(MAIN, Store::SingleStart(keys_start));
+    let keys_start = vm.streams().keys(vm.stream()).len();
+    vm.store_stream(Store::SingleStart(keys_start));
     let f = frame(vm, depth);
     f.keys_start = keys_start;
     f.scans = [Scan::new(indec), Scan::new(fkey), Scan::new(keytran)];
@@ -297,7 +297,7 @@ fn replay_maps(vm: &mut Vm, depth: usize) -> Done<()> {
     let f = frame(vm, depth);
     let (mock, keys_start) = (f.mock, f.keys_start);
     let (first, second) = (f.keybuf.first().copied().filter(|_| mock > 0), f.keybuf.get(1).copied().filter(|_| mock > 1));
-    vm.streams_mut().store(MAIN, Store::TruncateKeys(keys_start));
+    vm.store_stream(Store::TruncateKeys(keys_start));
     if let Some(first) = first {
         return take_maps(vm, depth, first, second.unwrap_or(Value::NIL));
     }
@@ -384,10 +384,10 @@ fn drop_unbound(vm: &mut Vm, depth: usize) -> bool {
 /// `read_char`, again after a delayed `switch-frame` or a fake prefix.
 /// False when the executing macro ended.
 fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
-    let keys = m.leaf((), |vm, ()| vm.streams().keys(MAIN).len());
+    let keys = m.leaf((), |vm, ()| vm.streams().keys(vm.stream()).len());
     loop {
         let fresh = m.leaf((depth, keys), |vm, (depth, keys)| {
-            vm.streams_mut().store(MAIN, Store::TruncateKeys(keys));
+            vm.store_stream(Store::TruncateKeys(keys));
             reread(vm, depth)
         });
         match fresh {
@@ -410,7 +410,7 @@ fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
         let key = f.keybuf[f.n];
         f.key = key;
         f.checkpoint = None;
-        vm.streams_mut().store(MAIN, Store::PushKey(key));
+        vm.store_stream(Store::PushKey(key));
         return None;
     }
     if var(vm, "executing-kbd-macro") != Value::NIL && read_char::at_end_of_macro(vm) && !read_char::unread_p(vm) {
@@ -440,7 +440,7 @@ fn prepare_read(vm: &mut Vm, depth: usize) -> RootFrame {
 fn checkpoint(vm: &mut Vm, depth: usize) -> Checkpoint {
     let nonmenu = var(vm, "last-nonmenu-event");
     let macro_events = if var(vm, "defining-kbd-macro") == Value::NIL { Value::NIL } else { var(vm, "romacs--kbd-macro-events") };
-    let (keys, single_start) = (vm.streams().keys(MAIN).to_vec(), vm.streams().single_key_start(MAIN));
+    let (keys, single_start) = (vm.streams().keys(vm.stream()).to_vec(), vm.streams().single_key_start(vm.stream()));
     let f = frame(vm, depth);
     Checkpoint { n: f.n, mock: f.mock, binding: f.binding, maps: f.maps, maps_at: f.maps_at, first_taken: f.first_taken,
                  first_unbound: f.first_unbound, scans: f.scans, upper: f.upper, shift_translated: f.shift_translated,
@@ -549,8 +549,8 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         store(vm, depth, "last-nonmenu-event", key)
     })?;
     m.leaf(depth, |vm, depth| {
-        let (keys, n) = (vm.streams().keys(MAIN).len(), frame(vm, depth).n);
-        vm.streams_mut().store(MAIN, Store::SingleStart(keys.saturating_sub(n)));
+        let (keys, n) = (vm.streams().keys(vm.stream()).len(), frame(vm, depth).n);
+        vm.store_stream(Store::SingleStart(keys.saturating_sub(n)));
     });
     if keyremap::translate(m, gc.by_ref(), depth)? {
         m.leaf(depth, |vm, depth| {
@@ -704,7 +704,7 @@ fn restore<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> 
     })?;
     m.leaf(depth, |vm, depth| {
         let Some(c) = frame(vm, depth).checkpoint.take() else { return };
-        vm.streams_mut().store(MAIN, Store::Keys(&c.keys, c.single_start));
+        vm.store_stream(Store::Keys(&c.keys, c.single_start));
     });
     Ok(())
 }
@@ -734,13 +734,13 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
             let rest = f.keybuf.get(f.n..f.mock).map(<[Value]>::to_vec).unwrap_or_default();
             f.n = f.n.max(f.mock);
             f.keybuf.truncate(f.n);
-            for event in rest { vm.streams_mut().store(MAIN, Store::PushKey(event)); }
+            for event in rest { vm.store_stream(Store::PushKey(event)); }
         }
         let f = frame(vm, depth);
         let (delayed, raw) = (f.delayed, std::mem::take(&mut f.raw));
         let command = if ended { Value::NIL } else if f.state == State::Help { f.help } else { f.binding };
         vm.set_unread_switch_frame(delayed);
-        vm.streams_mut().store(MAIN, Store::RawKeys(&raw));
+        vm.store_stream(Store::RawKeys(&raw));
         vm.reads.act(depth).result = command;
         store(vm, depth, "romacs--key-sequence-command", command)?;
         Ok(command != Value::NIL && Leaf::new(vm).kind(command) == Kind::Symbol)

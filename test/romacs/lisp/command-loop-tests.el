@@ -1464,5 +1464,47 @@ write of `quit-flag', as its watcher left it."
       (should (equal (should-error (read-event nil t))
                      '(wrong-type-argument consp bad))))))
 
+;;;; Set A's classes (command-loop DESIGN §2.1, slice C1b).
+
+(defconst command-loop-tests--set-a
+  '((last-command . kboard) (real-last-command . kboard) (last-repeatable-command . kboard)
+    (prefix-arg . kboard) (last-prefix-arg . kboard)
+    (this-command . global) (real-this-command . global) (this-original-command . global)
+    (current-prefix-arg . global) (last-command-event . global)
+    (undo-auto--this-command-amalgamating . lisp))
+  "Set A's variables and their GNU class: DEFVAR_KBOARD, DEFVAR_LISP, or a Lisp `defvar'.")
+
+(defconst command-loop-tests--class-operations
+  '((kboard (a set) (b set) (c let) (d set) (b set) (e let) (b set))
+    (global (a set) (b set) (b set) (c let) (d set) (b set) (b unlet) (e let) (b set) (b unlet))
+    (lisp (a set) (b set) (c let) (d set) (b unlet) (e let) (b unlet)))
+  "The watcher operations each class reports for `command-loop-tests--operations' (pinned GNU).")
+
+(defun command-loop-tests--operations (variable)
+  "VARIABLE's watcher operations for a set, a `set-default', a `let' with an
+inner set, and a `let' thrown out of; its value is restored after."
+  (let* ((log nil)
+         (saved (symbol-value variable))
+         (watch (lambda (_symbol value operation locus)
+                  (push (if locus (list value operation locus) (list value operation)) log))))
+    (add-variable-watcher variable watch)
+    (unwind-protect
+        (progn
+          (set variable 'a)
+          (set-default variable 'b)
+          (eval `(let ((,variable 'c)) (setq ,variable 'd)) t)
+          (eval `(catch 'command-loop-tests--out
+                   (let ((,variable 'e)) (throw 'command-loop-tests--out nil)))
+                t)
+          (reverse log))
+      (remove-variable-watcher variable watch)
+      (set variable saved))))
+
+(ert-deftest command-loop-tests-set-a-watcher-classes ()
+  "Each of set A's variables reports its GNU class's watcher operations."
+  (dolist (entry command-loop-tests--set-a)
+    (should (equal (cons (car entry) (command-loop-tests--operations (car entry)))
+                   (cons (car entry) (alist-get (cdr entry) command-loop-tests--class-operations))))))
+
 (provide 'command-loop-tests)
 ;;; command-loop-tests.el ends here

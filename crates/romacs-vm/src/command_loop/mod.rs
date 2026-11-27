@@ -33,7 +33,7 @@ pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use read_char::read_filtered_event;
 pub(crate) use step::{command_loop_step, reset};
 pub(crate) use turn::command_loop_prologue;
-pub(crate) use stream::{MAIN, Reads, Store, Streams};
+pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
 impl Vm {
@@ -44,6 +44,37 @@ impl Vm {
     /// The input streams, to write through `Streams::store`.
     pub(crate) fn streams_mut(&mut self) -> &mut Streams {
         &mut self.streams
+    }
+    /// The stream current on this mutator: the one its step reads, and the
+    /// one Lisp outside a step reads (GNU's `current_kboard`).
+    pub(crate) fn stream(&self) -> StreamId {
+        self.mutator.current_stream
+    }
+    /// STORE to the current stream (`Streams::store`).
+    pub(crate) fn store_stream(&mut self, store: Store<'_>) {
+        let id = self.stream();
+        self.streams.store(id, store);
+    }
+    /// A new input stream: its number.
+    pub fn input_stream_open(&mut self) -> usize {
+        self.streams.open().number()
+    }
+    /// Where the single command's keys start in input stream N's keys
+    /// (`this_single_command_key_start`), if there is such a stream.
+    pub fn input_stream_single_key_start(&self, n: usize) -> Option<usize> {
+        self.streams.id(n).map(|id| self.streams.single_key_start(id))
+    }
+    /// Make the input stream numbered N current on this mutator: the number
+    /// of the one that was. Refused while a read is in progress or a
+    /// command step runs, whose later writes would go to the other stream.
+    /// No boundary settles the old stream yet (DESIGN §2.7: the switch's
+    /// boundary lands with its consumer).
+    pub fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, String> {
+        let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
+        if !self.reads.idle() || self.typing_running() {
+            return Err("Cannot switch input streams while a command is being read or run".into());
+        }
+        Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
     }
 }
 
