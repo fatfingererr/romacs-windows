@@ -208,25 +208,42 @@ fn stream_cell(vm: &Vm, slot: usize) -> Option<u16> {
         _ => None,
     }
 }
+/// The cell a world build's tracking keeps for the variable at SLOT, when
+/// it is a stream cell behind `Fwd::Tracked`: the access is noted through
+/// the tracking, then made in the stream the caller names.
+fn tracked_cell(vm: &Vm, slot: usize) -> Option<u16> {
+    match vm.variable_redirects.get(slot) {
+        Some(Some(crate::VariableRedirect::Forwarded(crate::forwarded::Fwd::Tracked(_)))) => match vm.tracked_forwarding(slot) {
+            Some(crate::forwarded::Fwd::Stream(i)) => Some(i),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 /// The value of the variable at SLOT in STREAM's cell, or the variable's
-/// current value when it is not one (`stream_cell`); nil when void.
+/// current value when it is no stream cell; nil when void.
 fn read_at(vm: &mut Vm, slot: usize, stream: StreamId) -> Value {
     if let Some(i) = stream_cell(vm, slot) { return vm.streams().cell(stream, i); }
+    if let Some(i) = tracked_cell(vm, slot) {
+        return vm.tracked(slot, crate::world::Access::Read, |vm| vm.streams().cell(stream, i));
+    }
     match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
 }
-/// Set the variable at SLOT in STREAM's cell, or the variable when it is
-/// not one (`stream_cell`), as GNU's C assigns it, telling no watcher.
+/// Set the variable at SLOT in STREAM's cell, or the variable when it is no
+/// stream cell, as GNU's C assigns it, telling no watcher. A cell a world
+/// build tracks is written through the tracking, in STREAM still.
 fn write_at(vm: &mut Vm, slot: usize, stream: StreamId, value: Value) -> crate::Result<()> {
-    match stream_cell(vm, slot) {
-        Some(i) => {
-            vm.streams_mut().store(stream, Store::Cell(i, value));
-            Ok(())
-        }
-        None => vm.assign_variable(slot, value),
+    if let Some(i) = stream_cell(vm, slot) {
+        vm.streams_mut().store(stream, Store::Cell(i, value));
+    } else if let Some(i) = tracked_cell(vm, slot) {
+        vm.tracked(slot, crate::world::Access::Write, |vm| vm.streams_mut().store(stream, Store::Cell(i, value)));
+    } else {
+        return vm.assign_variable(slot, value);
     }
+    Ok(())
 }
 /// The current value of the variable NAME, nil when void: a context cell
 /// read from the current stream.
