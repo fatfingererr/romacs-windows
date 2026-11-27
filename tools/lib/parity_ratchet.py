@@ -1363,7 +1363,7 @@ def repeated_passes(runs: list[dict], previous: dict,
 
 
 def stable_gnu_passes(runs: list[dict], previous: dict | None = None,
-                      previous_classes: dict | None = None) -> tuple[dict, dict[str, list[str]]]:
+                      evidence: dict | None = None) -> tuple[dict, dict[str, list[str]]]:
     """Combine comparable runs and preserve classes for carried floors."""
     first = runs[0]
     for run in runs:
@@ -1375,7 +1375,8 @@ def stable_gnu_passes(runs: list[dict], previous: dict | None = None,
             raise Refusal(EXIT_NOT_MEASURED, 'GNU measurements used different binaries or test populations')
 
     aborts = [set(run.get('abort_details', {})) for run in runs]
-    members, unstable_members = repeated_passes([run['members'] for run in runs], previous or {}, aborts)
+    previous = previous or {}
+    members, unstable_members = repeated_passes([run['members'] for run in runs], previous.get('passing', {}), aborts)
     unstable = {f'{file}::{name}': ['file aborted' if file in aborted else run['verdicts'][f'{file}::{name}']
                                    for run, aborted in zip(runs, aborts)]
                 for file, name in unstable_members}
@@ -1390,10 +1391,17 @@ def stable_gnu_passes(runs: list[dict], previous: dict | None = None,
                         if file not in aborted and member in run['classes']]
             if any(classification != observed[0] for classification in observed[1:]):
                 raise Refusal(EXIT_NOT_MEASURED, f'{member}: passing runs disagree on GNU member classification')
-            recorded = (previous_classes or {}).get(member)
-            if not observed and recorded is None:
+            if observed:
+                classes[member] = observed[0]
+                continue
+            recorded = previous.get('classes', {}).get(member)
+            if recorded is None:
                 raise Refusal(EXIT_NOT_MEASURED, f'{member}: no recorded class for an aborted GNU file')
-            classes[member] = observed[0] if observed else recorded
+            current = classify_member((evidence or {}).get(member), recorded)
+            if ((current['class'] in BUDGET_CLASSES) != (recorded['class'] in BUDGET_CLASSES)
+                    or current['counted'] != recorded['counted']):
+                raise Refusal(EXIT_NOT_MEASURED, f'{member}: a changed class needs a completed GNU pass')
+            classes[member] = current
     return dict(first, members={file: members.get(file, []) for file in first['files']},
                 classes=classes), unstable
 
@@ -1505,8 +1513,9 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
     if any(censuses[mode]['members'] != cen[mode]['members']
            for _, censuses in runs[1:] for mode in CENSUS_MODES):
         raise Refusal(EXIT_NOT_MEASURED, 'Lisp census measurements of the same tree disagree')
-    gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs], previous.get('passing'),
-                                      previous.get('classes'))
+    gnu_runs = [measurement for measurement, _ in runs]
+    evidence = load_evidence(root) if any(run.get('abort_details') for run in gnu_runs) else {}
+    gnu, unstable = stable_gnu_passes(gnu_runs, previous, evidence)
     proof['unstable_gnu_passes'] = unstable
     for member, verdicts in unstable.items():
         action = 'retaining' if member in gnu['classes'] else 'excluding'
@@ -1519,7 +1528,10 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
         print(f"{PREFIX} real-ERT run {attempt + 1}/{args.repeat} ({measured['harness']}): "
               f"{measured['passed']}/{measured['of']} reduced-harness passes also pass "
               f"({measured['files_aborted']} of {measured['files']} files aborted)", flush=True)
-    real_ert, unstable_real = stable_real_passes(real_runs, previous.get('real_ert', {}).get('passing', {}))
+    prior_real = previous.get('real_ert', {}).get('passing', {})
+    prior_real = {file: sorted(set(names) & set(gnu['members'].get(file, [])))
+                  for file, names in prior_real.items()}
+    real_ert, unstable_real = stable_real_passes(real_runs, prior_real)
     proof['unstable_real_ert_passes'] = unstable_real
     if any(hashlib.sha256(pathlib.Path(b).read_bytes()).hexdigest() != h for b, h in frozen_sha.items()):
         raise Refusal(EXIT_NOT_MEASURED, 'a frozen binary changed during recording')

@@ -210,7 +210,7 @@ class Record(unittest.TestCase):
         second = self.gnu_run(['stable', 'second'])
         first['classes']['test.el::first']['class'] = 'VACUOUS'
 
-        gnu, flaky = pr.stable_gnu_passes([first, second], {'test.el': ['first', 'sixth']})
+        gnu, flaky = pr.stable_gnu_passes([first, second], {'passing': {'test.el': ['first', 'sixth']}})
 
         self.assertEqual(gnu['members'], {'test.el': ['first', 'stable']})
         self.assertEqual(set(gnu['classes']), {'test.el::first', 'test.el::stable'})
@@ -248,12 +248,16 @@ class Record(unittest.TestCase):
         first = self.gnu_run(['first'])
         first['abort_details'] = {'test.el': {'error': 'deadline', 'tail': []}}
         second = self.gnu_run(['first'])
-        recorded_class = {'class': 'VACUOUS', 'counted': False, 'file_loaded': True}
-        gnu, flaky = pr.stable_gnu_passes([first, second], {'test.el': ['stable']},
-                                           {'test.el::stable': recorded_class})
+        member = 'test.el::stable'
+        recorded_class = {'class': 'VACUOUS', 'counted': False, 'file_loaded': True, 'why': 'earlier proof'}
+        previous = {'passing': {'test.el': ['stable']}, 'classes': {member: recorded_class}}
+        current = {'class': 'VACUOUS', 'method': 'probe', 'why': 'current proof'}
+        gnu, flaky = pr.stable_gnu_passes([first, second], previous, {member: current})
         self.assertEqual(gnu['members'], {'test.el': ['stable']})
-        self.assertEqual(gnu['classes'], {'test.el::stable': recorded_class})
+        self.assertEqual(gnu['classes'][member], pr.classify_member(current, recorded_class))
         self.assertEqual(flaky, {})
+        with self.assertRaisesRegex(pr.Refusal, 'a changed class needs a completed GNU pass'):
+            pr.stable_gnu_passes([first, second], previous, {member: {**current, 'class': 'GENUINE'}})
 
     def test_record_writes_abort_proof_when_a_floor_is_lost(self):
         first = self.gnu_run(['first', 'stable'])
