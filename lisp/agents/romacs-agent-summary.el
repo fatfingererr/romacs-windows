@@ -278,12 +278,13 @@ approval policy, the models and the providers.")
 
 (defun romacs-agent-summary--still ()
   "Drop every summary kept when what all of them were made under changed."
-  (pcase-let ((`(,policy ,models . ,providers) romacs-agent-summary--made-under))
+  (pcase-let ((`(,policy ,models . ,providers) romacs-agent-summary--made-under)
+              (now (romacs-agent--providers)))
     (unless (and romacs-agent-summary--made-under (eq policy romacs-agent-approval-policy)
-                 (eq models romacs-agent-models) (eq providers romacs-agent-providers))
+                 (eq models romacs-agent-models) (eq providers now))
       (clrhash romacs-agent--summaries)
       (setq romacs-agent-summary--made-under
-            (cons romacs-agent-approval-policy (cons romacs-agent-models romacs-agent-providers))))))
+            (cons romacs-agent-approval-policy (cons romacs-agent-models now))))))
 
 (defun romacs-agent-summary--all-stale (&rest _)
   "Every summary kept is stale: the models reported changed."
