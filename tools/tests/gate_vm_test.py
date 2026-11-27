@@ -103,13 +103,16 @@ class Receipts(unittest.TestCase):
             cache.mkdir()
             args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                       tree='frozen-tree', group='nocore', mode='full',
-                                      expr='all()', threads=1, display_threads=1,
+                                      expr='all()', feature_packages=None, threads=1, display_threads=1,
                                       repeat=1, require=['romacs-vm::romacs_vm$probe'])
 
             def completed(src, run_dir, expr, threads, run, t0, suites, repeat):
                 suites['vm2'] = ['romacs-vm']
+                suites['feature-romacs-vm+l1'] = ['romacs-vm']
                 (run_dir / 'vm2.jsonl').write_text(json.dumps(dict(
                     type='test', event='ok', name='romacs-vm::romacs_vm$probe')) + '\n')
+                (run_dir / 'feature-romacs-vm+l1.jsonl').write_text(json.dumps(dict(
+                    type='test', event='ok', name='romacs-vm::l1_substrate$probe')) + '\n')
                 return []
 
             with mock.patch.object(gate, 'CACHE', cache), \
@@ -124,8 +127,9 @@ class Receipts(unittest.TestCase):
             self.assertEqual(receipt['tree'], 'frozen-tree')
             self.assertEqual(receipt['verdict'], 'GREEN')
             self.assertTrue(receipt['complete'])
-            self.assertEqual(receipt['passed'], args.require)
-            self.assertEqual(receipt['selected'], {'vm2': 1})
+            self.assertEqual(receipt['passed'], ['romacs-vm::l1_substrate$probe', *args.require])
+            self.assertEqual(receipt['selected'], {'vm2': 1, 'feature-romacs-vm+l1': 1})
+            self.assertEqual(receipt['outcomes']['feature-romacs-vm+l1']['ok'], 1)
 
     def test_incomplete_build_preserves_failure_reason_in_receipt(self):
         for failure in ('combined build failed (exit 42)', None):
@@ -135,7 +139,7 @@ class Receipts(unittest.TestCase):
                 cache.mkdir()
                 args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                           tree='frozen-tree', group='nocore', mode='full',
-                                          expr='all()', threads=1, display_threads=1,
+                                          expr='all()', feature_packages=None, threads=1, display_threads=1,
                                           repeat=1, require=[])
                 def incomplete(src, run_dir, *args):
                     if failure:
@@ -160,7 +164,7 @@ class Receipts(unittest.TestCase):
             cache.mkdir()
             args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                       tree='frozen-tree', group='nocore', mode='full',
-                                      expr='all()', threads=1, display_threads=1,
+                                      expr='all()', feature_packages=None, threads=1, display_threads=1,
                                       repeat=1, require=[])
             with mock.patch.object(gate, 'CACHE', cache), \
                  mock.patch.object(gate, 'out', side_effect=ValueError('bad input')), \
