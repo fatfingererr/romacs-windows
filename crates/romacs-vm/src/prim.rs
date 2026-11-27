@@ -2183,6 +2183,8 @@ mod leaf {
     mod host_calls;
     mod display_stats;
     mod l1_barrier;
+    #[cfg(feature = "owner-heaps")]
+    mod owner_heaps;
     mod fontify_stops;
     mod markdown;
     mod compiled_lisp;

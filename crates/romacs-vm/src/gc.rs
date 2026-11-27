@@ -1165,6 +1165,23 @@ impl Vm {
                 .sum::<usize>();
         s
     }
+    /// Where a compaction moves each table's entries, and the fillers
+    /// in front of each (`Table::compaction_map`), in the order conses,
+    /// closures, cells, objects; what follows an object's index past the
+    /// tables moves with it (`owner-heaps`' owner buffers).
+    fn compaction_maps(&mut self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let tables = [
+            self.conses.compaction_map(pads),
+            self.closures.compaction_map(pads),
+            self.cells.compaction_map(pads),
+            self.objects.compaction_map(pads),
+        ];
+        let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
+        let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
+        #[cfg(feature = "owner-heaps")]
+        self.owner_turns.compacted(&maps[3]);
+        (fill, maps)
+    }
     /// Whether this collection compacts the tables, moving their entries
     /// and rewriting every reference: when asked (`collect_compacting') and
     /// always under the stress and moving modes. Nothing else moves the
@@ -1178,6 +1195,11 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
+        // An owner's entries never move (`owner_heaps.rs`).
+        #[cfg(feature = "owner-heaps")]
+        if self.has_owned_cards() {
+            return false;
+        }
         self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
     }
     /// A collection stopped: the tables hold no marks.
@@ -1472,14 +1494,7 @@ impl Vm {
         // references half rewritten, which nothing can undo.
         // Stress fillers go only where live objects would move past them,
         // and the image's entries never move (`Table::compaction_map`).
-        let tables = [
-            self.conses.compaction_map(pads),
-            self.closures.compaction_map(pads),
-            self.cells.compaction_map(pads),
-            self.objects.compaction_map(pads),
-        ];
-        let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
-        let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
+        let (fill, maps) = self.compaction_maps(pads);
         let mut rewrite = |v: &mut Value| {
             let tag = v.tag();
             let arena = match tag {
