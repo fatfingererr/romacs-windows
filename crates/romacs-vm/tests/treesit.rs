@@ -1082,6 +1082,42 @@ fn twins_take_one_background_reparse_and_each_notify() {
     check_background_twin_notifier_histories(&mut vm);
 }
 
+/// Twins ride one parse on a thread, and each holds its own copy of the
+/// result: the parser that started the parse, leaving it (new ranges) and
+/// then deleted before its twin asks, leaves the twin its tree. The
+/// evaluator parses nothing for it.
+#[test]
+fn a_twin_keeps_the_shared_parse_its_starter_left() {
+    const CHILD: &str = "ROMACS_TREESIT_TWIN_LEFT_CHILD";
+    const NAME: &str = "a_twin_keeps_the_shared_parse_its_starter_left";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), NAME);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = fresh_twins_vm("ts-twin-left", 4000);
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (treesit-parser-root-node treesit-test-twin) (setq romacs-treesit-show-before-parse 8))").unwrap();
+    let before = romacs_vm::treesit_parses_in_process();
+    let evaluator = romacs_vm::treesit_parses_on_this_thread();
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" (goto-char (point-min)) (insert \"static \"))").unwrap();
+    deferred_frame(&mut vm);
+    // The registry visits the newest parser first: the twin started the
+    // parse, and the parser rode it.
+    vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (treesit-parser-set-included-ranges treesit-test-twin '((1 . 2))) (treesit-parser-delete treesit-test-twin))").unwrap();
+    wait_landed(&mut vm, "ts-twin-left");
+    let rider = vm.eval_source("(with-current-buffer \"ts-twin-left\" \
+        (string-prefix-p \"static int f0\" (treesit-node-text (treesit-parser-root-node treesit-test-parser))))")
+        .unwrap().display().unwrap();
+    assert_eq!(rider, "t");
+    assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "the rider's tree is the shared parse");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), evaluator, "the evaluator parsed nothing");
+}
+
 fn check_background_twin_notifier_histories(vm: &mut Vm) {
     vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
         (setq romacs-treesit-show-before-parse 128) \
