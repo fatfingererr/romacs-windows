@@ -28,7 +28,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
-pub use crossing::{Class, Crossings, Entered, Flagged, Span, Tally, assert_off_mutator, assert_wrapped, crossing, enter, gap, in_scope, kept, scoped};
+pub use crossing::{Class, Crossings, Entered, Entry, Flagged, Span, Tally, assert_off_mutator, assert_wrapped, begin, crossing, end, enter, entries, gap, in_scope, kept, restore_entries, scoped};
 pub use std::fs::OpenOptions;
 pub use sys::Passwd;
 

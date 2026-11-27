@@ -188,55 +188,88 @@ pub fn scoped<R>(tally: &Rc<Tally>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// An entry's scope (`Vm::in_scope`), put back as it was when dropped, a
-/// caught panic's included: its tally runs one entry fewer, and a tally it
-/// swapped out of another mutator's run is installed again.
-pub struct Entered {
-    tally: Rc<Tally>,
-    /// Whether this entry swapped out the tally of a mutator running an
-    /// entry, which `previous` holds to put back.
-    swapped: bool,
-    previous: Option<Rc<Tally>>,
-}
-
-/// TALLY's mutator in this thread's scope until the guard drops. A `Vm`
-/// stays on its thread, so when its tally is the installed one the entry
-/// touches no thread-local: a count up, and down when the guard drops.
+/// What ending an entry puts back (`begin`, `end`): nothing when its
+/// tally was installed already, or when the tally it replaced ran no entry;
+/// else that tally, to install again.
 #[must_use]
-#[inline]
-pub fn enter(tally: &Rc<Tally>) -> Entered {
-    let (swapped, previous) = if tally.installed.get() { (false, None) } else { install(tally) };
-    tally.running.set(tally.running.get() + 1);
-    Entered { tally: Rc::clone(tally), swapped, previous }
+pub enum Entry {
+    Installed,
+    Swapped(Rc<Tally>),
 }
 
-/// `enter` of TALLY where another mutator's tally is installed: install
-/// it, and say whether that other one was running an entry, with it to
-/// put back if so. An outermost entry leaves TALLY installed when it exits.
+/// Begin an entry of TALLY's mutator on this thread, which `end` ends;
+/// `Vm::catching` puts the count back after a caught panic
+/// (`restore_entries`). A `Vm` stays on its thread, so while its tally is
+/// the installed one this is a test and a count, with no thread-local.
+#[inline]
+pub fn begin(tally: &Rc<Tally>) -> Entry {
+    let entry = if tally.installed.get() { Entry::Installed } else { install(tally) };
+    tally.running.set(tally.running.get() + 1);
+    entry
+}
+
+/// End an entry of TALLY that `begin` began, with what it returned.
+#[inline]
+pub fn end(tally: &Tally, entry: Entry) {
+    tally.running.set(tally.running.get() - 1);
+    if let Entry::Swapped(previous) = entry { reinstall(tally, previous); }
+}
+
+/// `begin` of TALLY where another mutator's tally is installed: install
+/// it, with the other one to put back when that one runs an entry. An
+/// outermost entry leaves TALLY installed when it ends.
 #[cold]
 #[inline(never)]
-fn install(tally: &Rc<Tally>) -> (bool, Option<Rc<Tally>>) {
+fn install(tally: &Rc<Tally>) -> Entry {
     let previous = INSTALLED.with(|installed| installed.replace(Some(Rc::clone(tally))));
     tally.installed.set(true);
-    if let Some(previous) = &previous { previous.installed.set(false); }
-    let swapped = previous.as_ref().is_some_and(|previous| previous.running.get() > 0);
-    (swapped, previous.filter(|_| swapped))
+    let Some(previous) = previous else { return Entry::Installed };
+    previous.installed.set(false);
+    if previous.running.get() > 0 { Entry::Swapped(previous) } else { Entry::Installed }
 }
 
-/// Put PREVIOUS back in place of TALLY, as the installed tally.
+/// Install PREVIOUS again in place of TALLY.
 #[cold]
 #[inline(never)]
-fn reinstall(tally: &Tally, previous: Option<Rc<Tally>>) {
+fn reinstall(tally: &Tally, previous: Rc<Tally>) {
     tally.installed.set(false);
-    if let Some(previous) = &previous { previous.installed.set(true); }
-    INSTALLED.with(|installed| *installed.borrow_mut() = previous);
+    previous.installed.set(true);
+    INSTALLED.with(|installed| *installed.borrow_mut() = Some(previous));
+}
+
+/// How many entries TALLY's mutator runs, for `Vm::catching`'s mark.
+#[must_use]
+pub fn entries(tally: &Tally) -> u32 {
+    tally.running.get()
+}
+
+/// After a caught panic (`Vm::catching`), TALLY runs RUNNING entries
+/// again, and its mutator, the one that caught it, is the installed one.
+pub fn restore_entries(tally: &Rc<Tally>, running: u32) {
+    if !tally.installed.get() {
+        let previous = INSTALLED.with(|installed| installed.replace(Some(Rc::clone(tally))));
+        if let Some(previous) = previous { previous.installed.set(false); }
+        tally.installed.set(true);
+    }
+    tally.running.set(running);
+}
+
+/// An entry's scope as a guard (`Vm::in_scope`): `begin`, and `end` when
+/// dropped, a caught panic's included.
+pub struct Entered {
+    tally: Rc<Tally>,
+    entry: Entry,
+}
+
+/// TALLY's mutator in this thread's scope until the guard drops.
+#[must_use]
+pub fn enter(tally: &Rc<Tally>) -> Entered {
+    Entered { entry: begin(tally), tally: Rc::clone(tally) }
 }
 
 impl Drop for Entered {
-    #[inline]
     fn drop(&mut self) {
-        self.tally.running.set(self.tally.running.get() - 1);
-        if self.swapped { reinstall(&self.tally, self.previous.take()); }
+        end(&self.tally, std::mem::replace(&mut self.entry, Entry::Installed));
     }
 }
 

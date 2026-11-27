@@ -1792,10 +1792,12 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
         // Host crossings in the run reach this mutator's tally (L1b §3.2):
-        // the guard alone, which touches no thread-local while this VM's
-        // tally is the installed one (`a_call_from_rust_costs_at_most_4_5_direct_calls`).
-        let _entered = crate::host::enter(&vm.mutator.boundaries.tally);
-        vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once))
+        // a test and a count while its tally is the installed one; a caught
+        // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
+        let entry = crate::host::begin(&vm.mutator.boundaries.tally);
+        let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
+        crate::host::end(&vm.mutator.boundaries.tally, entry);
+        result
     };
     vm.mutator.eval_depth = saved;
     result

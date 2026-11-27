@@ -103,6 +103,24 @@ fn a_take_commits_a_pending_escape_before_it() {
 }
 
 #[test]
+fn a_panic_caught_by_the_vm_puts_its_entries_back() {
+    use crate::host;
+    let mut vm = Vm::new();
+    // An entry the evaluator begins has no guard: a panic out of it leaves
+    // its count for `Vm::catching` to put back, as `eval_depth` is.
+    let caught = vm.catching(|vm| {
+        let _entry = host::begin(&vm.mutator.boundaries.tally);
+        assert!(host::in_scope());
+        panic!("caught");
+    });
+    assert!(caught.is_err());
+    assert!(!host::in_scope(), "the caught entry is not in scope");
+    // The next entry counts and ends as before.
+    vm.eval_source("(+ 1 2)").unwrap();
+    assert!(!host::in_scope());
+}
+
+#[test]
 fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
     use crate::host::{self, Class, Span};
     use std::panic::{AssertUnwindSafe, catch_unwind};
