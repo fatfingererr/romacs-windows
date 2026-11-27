@@ -510,6 +510,19 @@ fn gate_attribute(gate: Option<&str>) -> String {
     gate.map_or_else(String::new, |gate| format!("#[cfg({gate})] "))
 }
 
+/// primitive_docs.rs for ROWS: each docstring by name, sorted. A gated
+/// primitive's row is under its gate, as its registration is: no build
+/// without the primitive carries its name or docstring.
+fn primitive_docs(rows: &[PrimitiveRow]) -> String {
+    let mut docs: Vec<(&str, &str, Option<&str>)> = rows.iter()
+        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc, r.gate))).collect();
+    docs.sort_unstable();
+    let docs: String = docs.iter()
+        .map(|(name, doc, gate)| format!("    {}({name:?}, {doc:?}),\n", gate_attribute(*gate))).collect();
+    format!("/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
+             pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")
+}
+
 fn generate_primitives(root: &Path, out: &Path) {
     let dir = root.join("src/prims");
     let mut files = Vec::new();
@@ -670,16 +683,7 @@ fn generate_primitives(root: &Path, out: &Path) {
     let manifest: Vec<_> = rows.iter().filter(|r| r.gate.is_none()).map(|r| format!(
         "{{\"name\":{},\"rust\":{},\"ident\":{},\"gnu\":{},\"effect\":{},\"min\":{},\"max\":{}}}",
         json_string(&r.name), json_string(&format!("{}:{}", r.source, r.line)), json_string(&r.ident), json_string(&r.gnu), json_string(&r.effect), r.arity, r.max.map_or_else(|| json_string("many"), |n| n.to_string()))).collect();
-    // A gated primitive's row under its gate, as its registration: no build
-    // without the primitive carries its name or docstring.
-    let mut docs: Vec<(&str, &str, Option<&str>)> = rows.iter()
-        .filter_map(|r| r.doc.as_deref().map(|doc| (r.name.as_str(), doc, r.gate))).collect();
-    docs.sort_unstable();
-    let docs: String = docs.iter()
-        .map(|(name, doc, gate)| format!("    {}({name:?}, {doc:?}),\n", gate_attribute(*gate))).collect();
-    fs::write(out.join("primitive_docs.rs"), format!(
-        "/// Each Romacs primitive's docstring by name, sorted (build.rs `doc_above`).\n\
-         pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")).unwrap();
+    fs::write(out.join("primitive_docs.rs"), primitive_docs(&rows)).unwrap();
     fs::write(out.join("prims_mods.rs"), modules).unwrap();
     fs::write(
         out.join("generated_prims.rs"),
