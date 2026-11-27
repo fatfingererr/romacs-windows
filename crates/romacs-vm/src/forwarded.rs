@@ -1876,7 +1876,14 @@ impl Vm {
     }
     /// GNU `do_specbind`'s store for a forwarded SLOT, once its binding is
     /// recorded: a failed store leaves that binding to restore OLD.
-    pub(super) fn store_forwarded_binding(&mut self, slot: usize, fwd: Fwd, value: Value, kind: Let) -> std::result::Result<(), Fault> {
+    /// A stream cell's binding stores into the stream it recorded in OWNER,
+    /// whatever stream a `let` watcher made current meanwhile.
+    pub(super) fn store_forwarded_binding(&mut self, slot: usize, fwd: Fwd, value: Value, kind: Let, owner: Value) -> std::result::Result<(), Fault> {
+        if let Fwd::Stream(i) = fwd {
+            let stream = self.binding_stream(slot, owner).ok_or_else(|| Fault::Error(LOST_STREAM.into()))?;
+            self.streams_mut().store(stream, crate::command_loop::Store::Cell(i, value));
+            return Ok(());
+        }
         let value = match self.localized_forwarded(slot) { Some(localized) => Self::localized_value(localized, value)?, None => value };
         if kind == Let::Default {
             self.set_forwarded_default(slot, fwd, value, SetFlag::Bind)
@@ -1927,7 +1934,7 @@ impl Vm {
                 self.forwarded.ints[i as usize] = n;
             }
             Fwd::Stream(i) => {
-                let stream = owner_stream(self, owner).ok_or("a stream cell's binding records a live stream")?;
+                let stream = owner_stream(self, owner).ok_or(LOST_STREAM)?;
                 self.streams_mut().store(stream, crate::command_loop::Store::Cell(i, old));
             }
             Fwd::Buffer(i) if let_default => self.forwarded.defaults[i as usize] = old,
@@ -2009,6 +2016,22 @@ impl Vm {
 /// The stream a stream cell's binding recorded (`Vm::forwarded_binding`).
 fn owner_stream(vm: &Vm, owner: Value) -> Option<crate::command_loop::StreamId> {
     owner.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| vm.streams().id(n))
+}
+
+const LOST_STREAM: &str = "a stream cell's binding records a live stream";
+
+impl Vm {
+    /// The stream a binding of SLOT made with OWNER recorded, when SLOT is
+    /// a stream cell (GNU's `let.where.kbd`): what its saved value, its
+    /// restore and every reader of saved bindings belong to.
+    pub(crate) fn binding_stream(&self, slot: usize, owner: Value) -> Option<crate::command_loop::StreamId> {
+        if matches!(self.forwarding_ref(slot), Some(Fwd::Stream(_))) { owner_stream(self, owner) } else { None }
+    }
+    /// Whether a binding of SLOT made with OWNER binds the variable the
+    /// current stream sees: any binding but a stream cell's on another stream.
+    pub(crate) fn binding_here(&self, slot: usize, owner: Value) -> bool {
+        self.binding_stream(slot, owner).is_none_or(|stream| stream == self.stream())
+    }
 }
 
 /// data.c's refusal of a buffer-local value for a KBOARD variable

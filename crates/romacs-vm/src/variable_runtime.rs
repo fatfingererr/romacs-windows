@@ -234,10 +234,12 @@ impl<const N: usize> Places<N> {
 impl Vm {
     /// GNU eval.c:747: search oldest-first for this exact symbol, without
     /// following aliases. A buffer's local's lets (`SPECPDL_LET_LOCAL`) are
-    /// excluded. Saved values are already traced by `dynamic`.
+    /// excluded, and so is a stream cell's made on another stream, whose
+    /// saved value is that stream's. Saved values are already traced by
+    /// `dynamic`.
     pub(super) fn default_toplevel_binding(&mut self, slot: usize) -> Option<usize> {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        self.mutator.dynamic.iter().position(|&(bound, _, _, kind)| bound == slot && kind != Let::Local)
+        self.mutator.dynamic.iter().position(|&(bound, _, owner, kind)| bound == slot && kind != Let::Local && self.binding_here(slot, owner))
     }
 
     /// GNU eval.c:766: the oldest SPECPDL_LET_LOCAL of exactly this symbol
@@ -660,7 +662,7 @@ impl Vm {
             local = self.binding(base, false)?;
         }
         if let Some(fwd) = forwarded {
-            return self.store_forwarded_binding(base, fwd, value, binding.3).map_err(forwarded::fault_text);
+            return self.store_forwarded_binding(base, fwd, value, binding.3, binding.2).map_err(forwarded::fault_text);
         }
         let value = match self.localized_forwarded(base) {
             Some(fwd) => Self::localized_value(fwd, value).map_err(forwarded::fault_text)?,

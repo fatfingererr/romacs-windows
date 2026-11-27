@@ -168,10 +168,11 @@ fn input_stream(cx) {
 }}
 
 // A new input stream (command-loop DESIGN §2.1; GNU makes a KBOARD per
-// terminal): its number, a fixnum.
+// terminal): its number, a fixnum. Signals while a read is in progress or
+// a command step runs.
 defsubr! { name = "romacs--input-stream-open", gnu = "romacs:input-stream", effect = Global,
 fn input_stream_open(cx) {
-    Value::integer(i64::try_from(cx.input_stream_open()).unwrap_or(i64::MAX)).map_err(Fault::Error)
+    Value::integer(i64::try_from(cx.input_stream_open()?).unwrap_or(i64::MAX)).map_err(Fault::Error)
 }}
 
 // Make the input stream numbered ID current on this mutator: its steps and

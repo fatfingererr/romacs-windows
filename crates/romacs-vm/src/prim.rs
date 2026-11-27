@@ -302,13 +302,27 @@ mod leaf {
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
         }
+        /// `call-interactively`'s command variables and `current-prefix-arg`
+        /// from the current stream, and that stream's number, a fixnum
+        /// (`Vm::command_context`).
+        pub(crate) fn command_context(&mut self) -> ([Value; 5], Value) {
+            let (values, stream) = self.vm.command_context();
+            (values, Value::integer(i64::try_from(stream.number()).unwrap_or(i64::MAX)).unwrap_or(Value::NIL))
+        }
+        /// The command variables restored into the stream numbered STREAM
+        /// (`Vm::restore_command_context`).
+        pub(crate) fn restore_command_context(&mut self, stream: Value, values: [Value; 4]) -> std::result::Result<(), Fault> {
+            let stream = stream.integer_value().and_then(|n| usize::try_from(n).ok()).and_then(|n| self.vm.streams().id(n))
+                .ok_or_else(|| Fault::Error("call-interactively's saved stream is gone".into()))?;
+            self.vm.restore_command_context(stream, values).map_err(Fault::Error)
+        }
         /// The current input stream's number (`Vm::input_stream_current`).
         pub(crate) fn input_stream_current(&self) -> usize {
             self.vm.input_stream_current()
         }
         /// A new input stream: its number (`Vm::input_stream_open`).
-        pub(crate) fn input_stream_open(&mut self) -> usize {
-            self.vm.input_stream_open()
+        pub(crate) fn input_stream_open(&mut self) -> std::result::Result<usize, Fault> {
+            self.vm.input_stream_open().map_err(Fault::Error)
         }
         /// Make input stream N current: the previous one's number
         /// (`Vm::input_stream_select`).

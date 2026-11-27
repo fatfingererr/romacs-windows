@@ -69,12 +69,7 @@ fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
 pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
     for name in [Name::DeactivateMark, Name::ThisCommand, Name::RealThisCommand, Name::ThisOriginalCommand, Name::ThisCommandKeysShiftTranslated] {
-        let slot = slot_of(vm, name);
-        if let Some(i) = super::stream_cell(vm, slot) {
-            vm.store_stream(Store::Cell(i, Value::NIL));
-        } else {
-            vm.assign_variable(slot, Value::NIL)?;
-        }
+        super::put_raw(vm, name, Value::NIL)?;
     }
     Ok(())
 }

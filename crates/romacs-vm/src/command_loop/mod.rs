@@ -61,9 +61,24 @@ impl Vm {
     pub fn input_stream_current(&self) -> usize {
         self.stream().number()
     }
-    /// A new input stream: its number.
-    pub fn input_stream_open(&mut self) -> usize {
-        self.streams.open().number()
+    /// A new input stream: its number. Refused, as a switch is, while a
+    /// read is in progress or a command step runs.
+    ///
+    /// # Errors
+    /// A read in progress or a command step running.
+    pub fn input_stream_open(&mut self) -> std::result::Result<usize, String> {
+        self.streams_idle()?;
+        Ok(self.streams.open().number())
+    }
+    /// Whether streams may be opened or switched: no read in progress and
+    /// no command step running, whose later writes would go to another
+    /// stream. A command `Vm::command_event` runs has no step; C4 gives it
+    /// one.
+    fn streams_idle(&self) -> std::result::Result<(), String> {
+        if !self.reads.idle() || self.typing_running() {
+            return Err("Cannot open or switch input streams while a command is being read or run".into());
+        }
+        Ok(())
     }
     /// Where the single command's keys start in input stream N's keys
     /// (`this_single_command_key_start`), if there is such a stream.
@@ -80,9 +95,7 @@ impl Vm {
     /// No stream numbered N, a read in progress or a command step running.
     pub fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, String> {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
-        if !self.reads.idle() || self.typing_running() {
-            return Err("Cannot switch input streams while a command is being read or run".into());
-        }
+        self.streams_idle()?;
         Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
     }
 }
@@ -186,7 +199,7 @@ fn slot_of(vm: &mut Vm, name: Name) -> usize {
 fn symbol(vm: &mut Vm, name: Name) -> Value {
     Value::reference(slot_of(vm, name) + 1, 7)
 }
-/// The input-stream cell NAME's variable is, when its redirect is that
+/// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access
 /// resolves it, when the variable's own path reaches the same cell.
 fn stream_cell(vm: &Vm, slot: usize) -> Option<u16> {
@@ -195,27 +208,73 @@ fn stream_cell(vm: &Vm, slot: usize) -> Option<u16> {
         _ => None,
     }
 }
-/// The current value of the variable NAME, nil when void: a context cell
-/// read from the current stream.
-fn get(vm: &mut Vm, name: Name) -> Value {
-    let slot = slot_of(vm, name);
-    if let Some(i) = stream_cell(vm, slot) { return vm.streams().cell(vm.stream(), i); }
+/// The value of the variable at SLOT in STREAM's cell, or the variable's
+/// current value when it is not one (`stream_cell`); nil when void.
+fn read_at(vm: &mut Vm, slot: usize, stream: StreamId) -> Value {
+    if let Some(i) = stream_cell(vm, slot) { return vm.streams().cell(stream, i); }
     match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
+}
+/// Set the variable at SLOT in STREAM's cell, or the variable when it is
+/// not one (`stream_cell`), as GNU's C assigns it, telling no watcher.
+fn write_at(vm: &mut Vm, slot: usize, stream: StreamId, value: Value) -> crate::Result<()> {
+    match stream_cell(vm, slot) {
+        Some(i) => {
+            vm.streams_mut().store(stream, Store::Cell(i, value));
+            Ok(())
+        }
+        None => vm.assign_variable(slot, value),
+    }
+}
+/// The current value of the variable NAME, nil when void: a context cell
+/// read from the current stream.
+fn get(vm: &mut Vm, name: Name) -> Value {
+    let slot = slot_of(vm, name);
+    let stream = vm.stream();
+    read_at(vm, slot, stream)
 }
 /// Set the variable NAME as GNU's C assigns it, telling no watcher: the
 /// command loop's own writes (DESIGN §2.3). A context cell is written in
 /// the current stream through `Streams::store`, as GNU's `kset_*` and
 /// `Vthis_command =` assign the KBOARD and the global.
 fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
+    put_raw(vm, name, value).map_err(|error| escape(vm, error))
+}
+/// `put`, its failure the engine's text.
+fn put_raw(vm: &mut Vm, name: Name, value: Value) -> crate::Result<()> {
     let slot = slot_of(vm, name);
-    if let Some(i) = stream_cell(vm, slot) {
-        vm.store_stream(Store::Cell(i, value));
-        return Ok(());
+    let stream = vm.stream();
+    write_at(vm, slot, stream, value)
+}
+
+/// `call-interactively`'s command variables (callint.c:282-299): read
+/// from the current stream, and restored into the stream they were read
+/// from, whatever stream the interactive spec made current
+/// (`restore_command_context`).
+const COMMAND_CONTEXT: [Name; 4] = [Name::ThisCommand, Name::ThisOriginalCommand, Name::RealThisCommand, Name::LastCommand];
+
+impl Vm {
+    /// `call-interactively`'s saved command variables and
+    /// `current-prefix-arg`, from the current stream, and that stream.
+    pub(crate) fn command_context(&mut self) -> ([Value; 5], StreamId) {
+        let stream = self.stream();
+        let mut values = [Value::NIL; 5];
+        for (value, name) in values.iter_mut().zip(COMMAND_CONTEXT.iter().chain(&[Name::CurrentPrefixArg])) {
+            let slot = slot_of(self, *name);
+            *value = read_at(self, slot, stream);
+        }
+        (values, stream)
     }
-    vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
+    /// callint.c:792-795: the command variables restored into STREAM.
+    pub(crate) fn restore_command_context(&mut self, stream: StreamId, values: [Value; 4]) -> crate::Result<()> {
+        for (value, name) in values.into_iter().zip(COMMAND_CONTEXT) {
+            let slot = slot_of(self, name);
+            write_at(self, slot, stream, value)?;
+        }
+        Ok(())
+    }
 }
 /// Whether NAME is a function, as `fboundp` answers.
 fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
