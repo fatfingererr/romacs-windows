@@ -72,6 +72,8 @@ impl Vm {
     /// alive by an L1 image may remain: the heap is settled first.
     fn ready_for_code_image(&mut self, entry: usize) -> Result<()> {
         self.settle_l1_for_export()?;
+        #[cfg(feature = "owner-heaps")]
+        self.write_back_permanent_cells();
         self.require_live_function(entry)?;
         if self.image.is_some()
             || !self.regions_empty()
@@ -409,6 +411,10 @@ impl Vm {
             return Err("invalid image entry".into());
         }
         vm.restore_private_image_roots()?;
+        // The slots are the image's: their permanent cells again, seeded
+        // from them (`value_cells.rs`).
+        #[cfg(feature = "owner-heaps")]
+        vm.make_permanent_cells();
         Ok((vm, entry))
     }
     // Every reachable Lisp object is strand-owned; only encoded bytes stay

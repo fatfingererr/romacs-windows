@@ -3875,26 +3875,30 @@ impl Vm {
             // REENTRY(unbind_forwarded, rooted): it roots OLD and OWNER itself
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
-        let mut value = value;
-        if let Some(base) = base && self.variable_trapped(base) {
-            let frame = self.root_frame(&[value]);
-            // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
-            let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
-                // REENTRY(notify_watchers, rooted): the popped VALUE is a frame, read back for the restore
-                else { self.notify_watchers(base, value, "unlet") };
-            [value] = self.release_frame(frame);
-            notified?;
-        }
-        // The `let` that turned the mutator's cell on turns it off.
+        let (value, notified) = self.unlet_watchers(base, value);
+        // The `let` that turned the mutator's cell on turns it off, a
+        // watcher's error or not (`value_cells.rs`).
         #[cfg(feature = "owner-heaps")]
         if kind == Let::Cell {
-            self.turn_cell_off(slot, value);
-            return Ok(());
+            return self.end_cell_binding(slot, value, notified);
         }
+        notified?;
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())
+    }
+    /// The watchers of the variable at BASE told of an unbinding that puts
+    /// VALUE back: the value read back, and whether one signalled.
+    pub(crate) fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> (Value, Result<()>) {
+        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return (value, Ok(())) };
+        let frame = self.root_frame(&[value]);
+        // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
+        let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
+            // REENTRY(notify_watchers, rooted): the popped VALUE is a frame, read back for the restore
+            else { self.notify_watchers(base, value, "unlet") };
+        let [value] = self.release_frame(frame);
+        (value, notified)
     }
     /// OWNER's local of the variable at BASE, if OWNER is live and still has
     /// one.

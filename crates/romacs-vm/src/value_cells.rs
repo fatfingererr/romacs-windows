@@ -64,6 +64,40 @@ impl Vm {
             self.set_var(slot, saved);
         }
     }
+    /// End the `let` that turned SLOT's cell on, its `unlet` watchers told
+    /// (NOTIFIED): the cell goes off and the world takes SAVED; when a
+    /// watcher signalled, the binding's value survives instead, as the slot
+    /// keeps it without cells, and the error is returned.
+    pub(crate) fn end_cell_binding(&mut self, slot: usize, saved: Value, notified: crate::Result<()>) -> crate::Result<()> {
+        let kept = if notified.is_ok() { saved } else { self.var(slot) };
+        self.turn_cell_off(slot, kept);
+        notified
+    }
+    /// Whether SLOT's cell is on in the running mutator.
+    pub(crate) fn cell_is_on(&self, slot: usize) -> bool {
+        let cell = self.slots[slot].cell() as usize;
+        cell != 0 && self.mutator.value_cells[cell] != NO_CELL
+    }
+    /// `backtrace-eval`'s swap back into a `let` whose cell its swap out
+    /// turned off (`Vm::backtrace_swap_binding`): the watchers told, as a
+    /// restore tells them, and the cell on again holding VALUE, the
+    /// binding's; the world is not written. A watcher's error leaves the
+    /// cell off, as it leaves the slot without cells.
+    pub(crate) fn rebind_cell(&mut self, slot: usize, base: Option<usize>, value: Value) -> crate::Result<()> {
+        let (value, notified) = self.unlet_watchers(base, value);
+        notified?;
+        let cell = self.slots[slot].cell();
+        self.mutator.value_cells[cell as usize] = value;
+        Ok(())
+    }
+    /// Write the permanent cells' values to their slots: an exporter's
+    /// image holds the slots (`publish_code_image`, `image::capture`).
+    pub(crate) fn write_back_permanent_cells(&mut self) {
+        let matched = self.slot("#:vm2-match-buffer");
+        for (slot, cell) in [(self.buffer_slot, BUFFER_CELL), (matched, MATCH_BUFFER_CELL)] {
+            *self.slots[slot].raw_value_mut() = self.mutator.value_cells[cell as usize];
+        }
+    }
     /// Every cell, to mark or rewrite: collector roots.
     pub(crate) fn visit_cells(&mut self, f: &mut impl FnMut(&mut Value)) {
         for v in &mut self.mutator.value_cells {

@@ -218,7 +218,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites, the code image's export and restore.
     ("raw_value", |file| collector(file) || ["slots.rs", "code_image.rs", "value_cells.rs", "value_cells_tests.rs"].contains(&file)),
-    ("raw_value_mut", |file| collector(file) || file == "slots.rs"),
+    ("raw_value_mut", |file| collector(file) || ["slots.rs", "value_cells.rs"].contains(&file)),
     ("image_slot", |file| ["slots.rs", "code_image.rs"].contains(&file)),
 ];
 

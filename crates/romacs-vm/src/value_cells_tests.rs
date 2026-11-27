@@ -129,3 +129,65 @@ fn an_owner_turn_of_the_first_workloads_kind_writes_no_world_slot() {
     let names: Vec<&str> = slots.keys().map(|&i| vm.symbol_names[i].as_str()).collect();
     assert!(names.is_empty(), "world slots written in the turn: {names:?}");
 }
+
+/// Sol R3B-1: a code image round trip keeps both permanent cells: the
+/// publish writes their values back to the slots, and the restore gives the
+/// slots their cells again, so `set-buffer` reaches the turn's opener and a
+/// search's match buffer stays the mutator's.
+#[test]
+fn a_code_image_round_trip_keeps_the_permanent_cells() {
+    let mut source = Vm::new();
+    let matched = source.slot("#:vm2-match-buffer");
+    source.set_var(matched, Value::TRUE);
+    let entry = source.compile_source("nil").expect("an entry");
+    let store = std::env::temp_dir().join(format!("romacs-r3b-code-{}", std::process::id()));
+    std::fs::create_dir_all(&store).unwrap();
+    let key = source.publish_code_image(&store, entry, [77; 32]).expect("published");
+    assert_eq!(source.slots[matched].raw_value(), Value::TRUE, "the publish wrote the cell back");
+    let (mut vm, _) = Vm::from_code_image(crate::ImageRegion::open(&store, &key).unwrap(), [77; 32]).expect("restored");
+    let _ = std::fs::remove_dir_all(&store);
+    let matched = vm.slot("#:vm2-match-buffer");
+    assert_eq!(vm.var(matched), Value::TRUE, "the restore seeded the cell");
+    vm.eval_source_raw("(set-buffer (get-buffer-create \"r3b-ci\"))").expect("a buffer");
+    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
+    assert!(vm.owner_open_heap().is_some(), "the turn's opener sees the current buffer");
+    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
+    let world = vm.slots[matched].raw_value();
+    assert_eq!(eval(&mut vm, "(progn (insert \"abc\") (goto-char 1) (re-search-forward \"b\") (match-beginning 0))"), "2");
+    assert_eq!(vm.slots[matched].raw_value(), world, "the match buffer is the mutator's cell");
+}
+
+/// Sol R3B-3: an `unlet` watcher that signals still retires the cell; the
+/// value that survives the error, the binding's, is the world's.
+#[test]
+fn a_signalling_unlet_watcher_retires_the_cell() {
+    let (mut vm, slot) = special("r3b-w");
+    vm.eval_source_raw("(add-variable-watcher 'r3b-w (lambda (_s _n op _w) (when (eq op 'unlet) (error \"no unlet\"))))")
+        .expect("a watcher");
+    assert_eq!(eval(&mut vm, "(condition-case nil (let ((r3b-w 2)) nil) (error 'caught))"), "caught");
+    assert!(!on(&vm, slot), "the cell is off");
+    assert_eq!(vm.slots[slot].raw_value(), Value::fixnum(2).unwrap(), "the surviving value is the world's");
+    assert_eq!(eval(&mut vm, "r3b-w"), "2");
+}
+
+/// Sol R3B-2: `backtrace-eval` swaps a cell's binding out and back in
+/// without moving it to the world: a `setq` after it is still the cell's,
+/// and the owner turn writes no world slot.
+#[cfg(feature = "owner-heaps-count")]
+#[test]
+fn backtrace_eval_keeps_the_binding_in_the_cell() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().expect("the prelude");
+    vm.eval_source_raw("(progn (defvar r3b-b 'outer) (defun r3b-inner () (backtrace-eval 'r3b-b 1 'r3b-inner)) \
+        (defun r3b-mid () (let ((r3b-b 'mid)) (list (r3b-inner) (progn (setq r3b-b 'set) r3b-b)))) \
+        (set-buffer (get-buffer-create \"r3b-bt\")) (r3b-mid))").expect("defined and run once");
+    crate::owner_census::take();
+    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
+    let seen = eval(&mut vm, "(r3b-mid)");
+    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
+    let (slots, _) = crate::owner_census::take();
+    assert_eq!(seen, "(outer set)");
+    let names: Vec<&str> = slots.keys().map(|&i| vm.symbol_names[i].as_str()).collect();
+    assert!(names.is_empty(), "world slots written in the turn: {names:?}");
+    assert_eq!(eval(&mut vm, "r3b-b"), "outer");
+}
