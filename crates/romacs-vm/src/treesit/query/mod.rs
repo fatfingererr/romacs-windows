@@ -5,7 +5,7 @@ mod execute;
 mod ffi;
 mod model;
 
-use super::native::{Language, Node, Tree};
+use super::native::{Generation, Language, Node};
 use crate::quit::NativeStop;
 use ffi::{CCursor, CGrammar};
 use model::{ErrorKind, Predicate, Program, query_index};
@@ -77,12 +77,12 @@ impl Query {
     /// Run this query at NODE in TREE, discarding partial matches on STOP.
     pub(crate) fn matches(
         &self,
-        tree: &Tree,
+        tree: &Generation,
         node: Node,
         range: (u32, u32),
         stop: &NativeStop,
     ) -> Result<Option<Vec<Match>>, InvalidQueryNode> {
-        self.try_matches_in(&tree.binding(), node, range, stop)
+        self.try_matches_in(tree.binding(), node, range, stop)
     }
 
     #[cfg(test)]

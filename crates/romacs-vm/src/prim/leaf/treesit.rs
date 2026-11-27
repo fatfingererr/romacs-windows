@@ -430,7 +430,7 @@ impl Leaf<'_> {
 
     pub(crate) fn ts_make_node(&mut self, parser: Value, node: native::Node) -> Value {
         let p = self.ts_parser(parser).ok().expect("a parser");
-        let tree = p.core.borrow().tree.clone().expect("a parsed tree");
+        let tree = p.core.borrow_mut().tree.as_mut().map(native::Tree::generation).expect("a parsed tree");
         let timestamp = p.timestamp;
         self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
     }
@@ -527,7 +527,7 @@ impl Leaf<'_> {
             let o = self.ts_parser(*other).ok().filter(|o| o.buffer == p.buffer)?;
             let n = o.native.borrow();
             (n.language() == native.language() && n.sees_all(length)).then(|| {
-                let copy = tree.duplicate();
+                let mut copy = tree.duplicate();
                 // buffer-swap-text moves the registry with the text, while
                 // parser Lisp objects keep their buffer identities.
                 if c.linecols != core.linecols || !parsers.iter().any(|(member, _)| *member == parser) {
@@ -690,16 +690,19 @@ impl Leaf<'_> {
             self.ts_parser_mut(parser).within_reparse = false;
             return Err(quit);
         }
-        let (old, visible) = { let c = core.borrow(); (c.tree.clone(), c.visible) };
+        // A copy of the old tree to parse from and compare with (its subtrees
+        // shared, its included ranges copied), and the
+        // core keeps its own until the new one replaces it.
+        let (old, visible) = { let c = core.borrow(); (c.tree.as_ref().map(native::Tree::duplicate), c.visible) };
         let ahead = core.borrow_mut().ahead.take();
-        let mut new = self.ts_reparse_tree(parser, buffer, visible, old.as_deref(), ahead)?;
+        let mut new = self.ts_reparse_tree(parser, buffer, visible, old.as_ref(), ahead)?;
         let changed = old.as_ref().map(|old| {
             let included = self.ts_parser(parser).map(|p| p.native.borrow().included_ranges())?;
             Ok(new.compare(old, included))
         }).transpose()?;
         {
             let mut c = core.borrow_mut();
-            c.tree = Some(Rc::new(new));
+            c.tree = Some(new);
             c.need_reparse = false;
             c.waiting_slot = false;
         }
@@ -770,7 +773,7 @@ impl Leaf<'_> {
     /// The root node of PARSER's current tree; a parser never parsed (its
     /// notifier re-entered it) parses nothing here.
     pub(crate) fn ts_root(&mut self, parser: Value) -> Out {
-        let tree = self.ts_parser(parser)?.core.borrow().tree.clone();
+        let tree = self.ts_parser(parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation);
         match tree {
             Some(tree) => Ok(self.ts_make_node(parser, tree.root())),
             None => Err(self.ts_signal("treesit-parse-error", &[self.ts_parser(parser)?.buffer])),
@@ -884,7 +887,7 @@ fn cursor_to(cursor: &mut native::Cursor, target: native::Node, start: u32, end:
 
 /// treesit_cursor_helper: a cursor on NODE made from TREE's root, so its
 /// parents and siblings are reachable; None past the recursion limit.
-pub(crate) fn cursor_on(tree: &native::Tree, node: native::Node) -> Option<native::Cursor> {
+pub(crate) fn cursor_on(tree: &native::Generation, node: native::Node) -> Option<native::Cursor> {
     let mut cursor = native::Cursor::new(tree.root());
     cursor_to(&mut cursor, node, node.start(), node.end(), RECURSION_LIMIT).then_some(cursor)
 }
@@ -1886,10 +1889,11 @@ impl Leaf<'_> {
         }
     }
     /// A walk task over CURSOR of NODE's parser.
-    fn ts_walk_task(&mut self, node: Value, predicate: Value, process: Value, cursor: native::Cursor, tree: Rc<native::Tree>, kind: ts::WalkKind) -> Value {
-        let parser = self.ts_node(node).ok().expect("a node").parser;
+    fn ts_walk_task(&mut self, node: Value, predicate: Value, process: Value, cursor: native::Cursor, tree: std::sync::Arc<native::Generation>, kind: ts::WalkKind) -> Value {
+        let n = self.ts_node(node).ok().expect("a node");
+        let (parser, timestamp) = (n.parser, n.timestamp);
         let values = vec![parser, predicate, process, Value::NIL];
-        let walk = ts::Walk { cursor, tree, results: Vec::new(), pending: None, kind };
+        let walk = ts::Walk { cursor, tree, timestamp, results: Vec::new(), pending: None, kind };
         self.ts_allocate(ts::Object::Task(ts::Task { values, state: Rc::new(RefCell::new(ts::TaskState::Walk(walk))) }))
     }
 
@@ -1904,9 +1908,9 @@ impl Leaf<'_> {
         self.ts_walk_run(task)
     }
     /// The parser's current tree and a cursor on NODE in it.
-    fn ts_helper_cursor(&mut self, node: Value) -> R<Option<(native::Cursor, Rc<native::Tree>)>> {
+    fn ts_helper_cursor(&mut self, node: Value) -> R<Option<(native::Cursor, std::sync::Arc<native::Generation>)>> {
         let n = self.ts_node(node)?.clone();
-        let Some(tree) = self.ts_parser(n.parser)?.core.borrow().tree.clone() else { return Ok(None) };
+        let Some(tree) = self.ts_parser(n.parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation) else { return Ok(None) };
         Ok(cursor_on(&tree, n.node).map(|c| (c, tree)))
     }
     pub(crate) fn ts_search_subtree(&mut self, node: Value, predicate: Value, backward: Value, all: Value, depth: Value) -> R<Next> {
@@ -1992,8 +1996,7 @@ impl Leaf<'_> {
     }
     fn ts_walk_node(&mut self, task: Value, node: native::Node) -> Value {
         let parser = self.ts_task(task).values[WALK_PARSER];
-        let tree = self.ts_walk(task).tree.clone();
-        let timestamp = self.ts_parser(parser).map_or(0, |p| p.timestamp);
+        let (tree, timestamp) = { let walk = self.ts_walk(task); (walk.tree.clone(), walk.timestamp) };
         self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
     }
     fn ts_walk_call(&mut self, task: Value, f: Value, node: Value, guarded: bool) -> Next {
