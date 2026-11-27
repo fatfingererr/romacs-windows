@@ -519,6 +519,10 @@ fn source_gate(source: &str) -> Option<&'static str> {
         Some("test")
     } else if source.ends_with("_test_hooks.rs") {
         Some("feature = \"test-hooks\"")
+    } else if source.ends_with("/owner_heaps.rs") {
+        Some("feature = \"owner-heaps\"")
+    } else if source.ends_with("/owner_census.rs") {
+        Some("feature = \"owner-heaps-count\"")
     } else {
         None
     }

@@ -22,6 +22,7 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
   `(let* ((romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent-tools--reaper nil)
           (romacs-agent-reap-after 300)
+          (romacs-agent-sleep-after nil)
           (review (romacs-agent--make :id "r" :harness 'codex :state 'idle :unit "romacs-agent-r"
                                       :dir (make-temp-file "romacs-reap-" t)
                                       :last-time (- (float-time) 1000)
@@ -241,12 +242,35 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
       (delete-directory root t)
       (delete-directory run t))))
 
+(ert-deftest romacs-agent-reap-a-user-s-idle-session-after-its-own-time ()
+  ;; A user's own session sleeps too, after `romacs-agent-sleep-after':
+  ;; no harness holds a sign-in for days.
+  (romacs-agent-reap-tests--with
+    (let* ((romacs-agent-sleep-after 3600)
+           (own (romacs-agent--make :id "u" :harness 'claude :state 'idle :unit "romacs-agent-u"
+                                    :last-time (- (float-time) 4000) :options nil))
+           (recent (romacs-agent--make :id "v" :harness 'claude :state 'idle :unit "romacs-agent-v"
+                                       :last-time (- (float-time) 600) :options nil)))
+      (dolist (s (list own recent))
+        (push (make-process :name "romacs-reap-supervisor" :command '("cat") :noquery t) supervisors)
+        (setf (romacs-agent-connection s) (car supervisors) (romacs-agent-caught-up s) t)
+        (puthash (romacs-agent-id s) s romacs-agent--sessions))
+      (should (= (romacs-agent-tools--reap-delay own) 3600))
+      (should (= (romacs-agent-tools--reap-delay review) 300))
+      ;; Its turn's end runs the reaper, as a task's does.
+      (romacs-agent-tools--reap-on-event own (list :type 'done))
+      (should (equal scheduled (list romacs-agent-tools--reap-every)))
+      ;; Idle past its hour: asleep; idle ten minutes: kept.
+      (romacs-agent-tools--reap-sweep)
+      (should (memq own asleep))
+      (should-not (memq recent stopped)))))
+
 (ert-deftest romacs-agent-reap-any-delegated-task-and-on-restore ()
   (romacs-agent-reap-tests--with
     ;; A task some session delegated, whatever its role, or none.
     (should (= (romacs-agent-tools--reap-delay lane) 300))
     (should (= (romacs-agent-tools--reap-delay (romacs-agent--make :id "n" :options '(:parent "lead"))) 300))
-    ;; A user's own session: never.
+    ;; A user's own session: its own time, here never.
     (should-not (romacs-agent-tools--reap-delay (romacs-agent--make :id "u" :options nil)))
     (let ((romacs-agent-reap-after nil)) (should-not (romacs-agent-tools--reap-delay lane)))
     ;; A restart runs the reaper, once however often it says so: its

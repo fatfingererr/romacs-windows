@@ -24,6 +24,10 @@ pub(crate) struct Mutator {
     /// numbers and flags, and the tally its crossings count in.
     // GC_CLASS(Free)
     pub(crate) boundaries: crate::boundary::Boundaries,
+    /// The input stream this mutator's steps and Lisp read (command-loop
+    /// DESIGN §2.1; GNU's `current_kboard`).
+    // GC_CLASS(Free)
+    pub(crate) current_stream: crate::command_loop::StreamId,
     /// search.c's match data (`m_search_regs`): the last successful match.
     // GC_CLASS(Free)
     pub(crate) regexp: regexp::MatchState,
@@ -231,6 +235,7 @@ impl Mutator {
             replaying: false,
             l1_ordered: Default::default(),
             boundaries: crate::boundary::Boundaries::default(),
+            current_stream: crate::command_loop::MAIN,
             regexp: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),
@@ -296,8 +301,9 @@ pub(crate) struct MutatorRest {
     // Lowered code, which adds nothing to its function's ops, and registers.
     // GC_CLASS(Root)
     pub(crate) execution: threaded::Program,
-    /// Programs of finished nested engine runs (registers all NIL again,
-    /// lowered code kept), reused by the next nested run
+    /// Programs of finished nested engine runs (registers NIL above what
+    /// their runs left, all NIL after a collection; lowered code kept),
+    /// reused by the next nested run
     /// (`threaded::Vm::end_nested_execution`). Code invalidation and the
     /// collector reach them as they reach `execution`.
     // GC_CLASS(Root)

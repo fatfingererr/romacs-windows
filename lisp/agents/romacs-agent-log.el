@@ -376,6 +376,15 @@ waits on (`romacs-agent-log-source-approvals').")
 policy, as SOURCE has it: no other source's requests."
   nil)
 
+(cl-defgeneric romacs-agent-log-source-directory (_source _session)
+  "The directory SESSION runs in, as this editor reaches it through
+SOURCE, or nil when it reaches none: the chat's `default-directory'."
+  nil)
+
+(cl-defmethod romacs-agent-log-source-directory ((_source romacs-agent-log-local-source) session)
+  (let ((cwd (romacs-agent-cwd session)))
+    (and cwd (file-directory-p cwd) (expand-file-name cwd))))
+
 (cl-defgeneric romacs-agent-log-source-commands-p (_source)
   "Whether this editor's session commands (its model, rename, fork, stop
 and the others of the chat's menu) act on SOURCE's sessions."
@@ -400,6 +409,8 @@ act on its source's."
   (setq-local romacs-agent-ui--session (and (romacs-agent-log--commands-p) session))
   (let ((name (romacs-agent-log--buffer-name session)))
     (unless (equal (buffer-name) name) (rename-buffer name t)))
+  (when-let* ((directory (romacs-agent-log-source-directory romacs-agent-log--source session)))
+    (setq default-directory (file-name-as-directory directory)))
   (romacs-agent-log--header-show))
 
 ;;; Drawing

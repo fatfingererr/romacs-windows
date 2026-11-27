@@ -47,7 +47,7 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 44] = [
+        let checks: [(&str, bool); 42] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
@@ -57,8 +57,6 @@ impl Vm {
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
-            ("host_input", self.host_input.is_none()),
-            ("host_wait", self.host_wait.is_none()),
             ("reads", self.reads.idle()), // no key read in progress (command_loop)
             ("ui_key", self.ui_key.is_none()),
             // Restored as the renderer's default, which the options in the
@@ -150,6 +148,8 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut c
     // settles the heap first (`World::publish_world`). A capture cannot
     // itself, as it needs the tables dense.
     vm.require_no_l1_images()?;
+    #[cfg(feature = "owner-heaps")]
+    vm.require_no_owner_heaps()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among

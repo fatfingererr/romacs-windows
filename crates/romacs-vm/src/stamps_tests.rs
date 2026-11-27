@@ -103,6 +103,10 @@ fn stamped(n: usize) -> Table<Value> {
     *flags = L1;
     stamps.open(born_stamp(5, 0).expect("fits"));
     stamps.enable(true, 0);
+    // With owner heaps a store tests its heap's copy of the byte, which
+    // `Vm::set_l1` keeps; a raw write keeps it here.
+    #[cfg(feature = "owner-heaps")]
+    t.sync_heap_flags();
     for _ in 0..n {
         t.push(Value::NIL);
     }

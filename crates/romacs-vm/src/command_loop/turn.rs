@@ -77,7 +77,7 @@ fn owner_kind(vm: &mut Vm, label: Value) -> Value {
 /// Returns how the turn ended, after its close ran on every exit.
 pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, dispatch: bool, step: Option<StepId>,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
-    if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
+    if dispatch { m.leaf((), |vm, ()| boundary(vm, Edge::Open)); }
     let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), end_callable(vm)));
     let started = start(m, gc.by_ref(), spec, start_hook);
     let mut outcome = match started {
@@ -87,7 +87,7 @@ pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, 
     if started == Ok(true) && let Some(callable) = &end_hook { outcome = end(m, gc, spec, callable, outcome); }
     if let Some(callable) = end_hook { m.leaf(callable, Vm::drop_frame); }
     if let Some(id) = step { m.leaf((id, outcome.is_ok()), |vm, (id, local)| vm.typing_end(id, local)); }
-    if dispatch { m.leaf((), |vm, ()| boundary(vm)); }
+    if dispatch { m.leaf((), |vm, ()| boundary(vm, Edge::Close)); }
     outcome
 }
 
@@ -159,7 +159,24 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
 /// Contract for those slices: it runs inside a leaf (`Mx::leaf`), so it may
 /// not collect, wait or call Lisp. A point that must do any of those makes
 /// its call site a request first.
-fn boundary(_vm: &mut Vm) {}
+///
+/// EDGE says which end: a turn's `Open` begins its segment, its `Close`
+/// commits it; a wait makes both, `Close` then `Open`.
+pub(crate) fn boundary(vm: &mut Vm, edge: Edge) {
+    // P2's commit and freeze: an owner's turn begins and commits
+    // (`owner_heaps.rs`).
+    #[cfg(feature = "owner-heaps")]
+    vm.owner_boundary(edge);
+    #[cfg(not(feature = "owner-heaps"))]
+    let _ = (vm, edge);
+}
+
+/// Which end of a turn a `boundary` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Open,
+    Close,
+}
 
 /// `romacs--command-loop-prologue ENTRY`: keyboard.c `command_loop_1`'s
 /// start as one turn (`command-prologue`, owner KIND `command`), run when a
@@ -190,7 +207,7 @@ fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<
     }
     m.leaf((), |vm, ()| {
         for name in [Name::PrefixArg, Name::LastPrefixArg, Name::DeactivateMark] { put(vm, name, Value::NIL)?; }
-        vm.streams_mut().store(super::MAIN, super::Store::Keys(&[], 0));
+        vm.store_stream(super::Store::Keys(&[], 0));
         Ok(())
     })?;
     super::step::run_hook(m, gc, Name::PostCommandHook)?;

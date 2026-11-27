@@ -18,6 +18,7 @@
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
   (require 'romacs-agent-claude)
+  (require 'romacs-agent-codex)
   (require 'romacs-agent-ui))
 
 (defconst romacs-agent-header-tests--id "11111111-2222-4333-8444-555555555555")
@@ -104,12 +105,14 @@ string, an overlay."
   ;; No form: showing the header runs no Lisp, and its `%' is said literally.
   (romacs-agent-header-tests--with
     (should (equal (romacs-agent-header-tests--header)
-                   (concat (romacs-agent-ui--harness-icon 'claude) "  opus-5-5 high  44%%")))
+                   (concat (romacs-agent-ui--harness-icon 'claude) "  opus-5-5 high  bypass  44%%")))
     ;; Its faces are its own text properties.
     (should (eq (get-text-property (string-search "44" header-line-format) 'face header-line-format)
                 'romacs-agent-context))
     (should (eq (get-text-property (string-search "opus" header-line-format) 'face header-line-format)
-                'romacs-agent-model))))
+                'romacs-agent-model))
+    (should (eq (get-text-property (string-search "bypass" header-line-format) 'face header-line-format)
+                'romacs-agent-mode-bypass))))
 
 (ert-deftest romacs-agent-header-follows-each-event ()
   (romacs-agent-header-tests--with
@@ -124,7 +127,7 @@ string, an overlay."
       (should (shows "  50%%"))
       ;; Its permission mode.
       (raise :type 'mode :permission-mode "acceptEdits")
-      (should (shows "  acceptEdits  "))
+      (should (shows "  edits  "))
       ;; Its state, in the board's words: waiting for the user, then a
       ;; turn's end, failed, while no one has seen it.
       (raise :type 'approval :request-id "r1" :tool "Bash" :user t)
@@ -156,6 +159,7 @@ string, an overlay."
       (should (shows "  plan  "))
       (romacs-agent-set-plan session nil)
       (should-not (shows "plan"))
+      (should (shows "  bypass  "))
       ;; A selection waiting for its turn's end, then in effect.
       (romacs-agent--raise session (list :type 'input :text "go" :time 1.0))
       (romacs-agent-select session "claude-sonnet-5-5" "low")
@@ -235,7 +239,7 @@ string, an overlay."
                     (list :state 'armed :model "claude-sonnet-5-5" :effort "low"))
               (cl-letf (((symbol-function 'romacs-agent-resume) #'ignore))
                 (romacs-agent--restart session))
-              (should (shows " low  → harness's own"))
+              (should (shows " low  bypass  → harness's own"))
               (romacs-agent--settle session)
               (should-not (shows "→"))))
         (delete-directory dir t)))))
@@ -260,9 +264,9 @@ string, an overlay."
                 ((symbol-function 'romacs-agent-sessions) (lambda () (list session))))
         (unwind-protect
             (progn (customize-set-variable 'romacs-agent-glyphs t)
-                   (should (string-suffix-p "  🛠️  opus-5-5 high  🧵1  44%%" (romacs-agent-header-tests--header))))
+                   (should (string-suffix-p "  🛠️  opus-5-5 high  bypass  🧵1  44%%" (romacs-agent-header-tests--header))))
           (customize-set-variable 'romacs-agent-glyphs nil))
-        (should (string-suffix-p "  Working  opus-5-5 high  1 threads live  44%%" (romacs-agent-header-tests--header))))
+        (should (string-suffix-p "  Working  opus-5-5 high  bypass  1 threads live  44%%" (romacs-agent-header-tests--header))))
       ;; A font set that cannot draw the harness's icon: its name.
       (cl-letf (((symbol-function 'char-displayable-p) #'ignore)
                 ((symbol-function 'romacs-agent-sessions) (lambda () (list session))))
@@ -339,7 +343,7 @@ string, an overlay."
     (romacs-agent--raise session (list :type 'input :text "go" :time (float-time)))
     (romacs-agent--raise session (list :type 'mode :permission-mode "acceptEdits"))
     ;; Then the chat's own: how long the turn has run, and how to stop it.
-    (should (string-prefix-p (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  acceptEdits  44%%  ")
+    (should (string-prefix-p (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  edits  44%%  ")
                              (romacs-agent-header-tests--header)))
     (save-window-excursion
       (delete-other-windows)
@@ -356,6 +360,36 @@ string, an overlay."
         (dolist (window (list wide narrow))
           (should-not (seq-some (lambda (parameter) (stringp (cdr parameter))) (window-parameters window)))
           (should (eq (buffer-local-value 'header-line-format (window-buffer window)) header-line-format)))))))
+
+(ert-deftest romacs-agent-header-says-every-harness-s-mode-alike ()
+  ;; Each harness names its permission modes its own way; the header says
+  ;; them in the same five words, each in its colour, else a shadowed "?".
+  (cl-flet ((codex (json) (romacs-agent--codex-mode-kind
+                           (romacs-agent--codex-mode (json-parse-string json))))
+            (shown (session)
+              (let ((text (romacs-agent-ui--header-text (romacs-agent-ui--header-inputs session))))
+                (string-match "  \\([a-z?]+\\)\\'" text)
+                (list (match-string-no-properties 1 text)
+                      (get-text-property (match-beginning 1) 'face text)))))
+    (should (equal (mapcar #'romacs-agent--claude-mode-kind
+                           '("bypassPermissions" "auto" "default" "acceptEdits" "plan" "dontAsk"))
+                   '(bypass auto ask edits plan nil)))
+    (should (eq (codex "{\"approvalPolicy\":\"never\",\"sandbox\":{\"type\":\"dangerFullAccess\"},\"approvalsReviewer\":\"user\"}")
+                'bypass))
+    (should (eq (codex "{\"approvalPolicy\":\"on-request\",\"sandbox\":{\"type\":\"dangerFullAccess\"},\"approvalsReviewer\":\"auto_review\"}")
+                'auto))
+    (should (eq (codex "{\"approvalPolicy\":\"on-request\",\"sandbox\":{\"type\":\"workspaceWrite\"}}") 'edits))
+    (should (eq (codex "{\"approvalPolicy\":\"untrusted\",\"sandbox\":{\"type\":\"readOnly\"}}") 'ask))
+    (should-not (romacs-agent--codex-mode (json-parse-string "{\"model\":\"gpt\"}")))
+    (let ((romacs-agent-glyphs nil)
+          (session (romacs-agent--make :id "S-mode" :harness 'codex :provider "codex" :state 'idle
+                                       :model "gpt-6.2-sol")))
+      ;; A Codex that has not said its mode yet.
+      (should (equal (shown session) '("?" romacs-agent-mode-unknown)))
+      (setf (romacs-agent-permission-mode session) "never dangerFullAccess user")
+      (should (equal (shown session) '("bypass" romacs-agent-mode-bypass)))
+      (setf (romacs-agent-options session) '(:plan t))
+      (should (equal (shown session) '("plan" romacs-agent-mode-plan))))))
 
 (provide 'romacs-agent-header-tests)
 ;;; romacs-agent-header-tests.el ends here

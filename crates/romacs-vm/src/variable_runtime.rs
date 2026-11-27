@@ -234,10 +234,12 @@ impl<const N: usize> Places<N> {
 impl Vm {
     /// GNU eval.c:747: search oldest-first for this exact symbol, without
     /// following aliases. A buffer's local's lets (`SPECPDL_LET_LOCAL`) are
-    /// excluded. Saved values are already traced by `dynamic`.
+    /// excluded, and so is a stream cell's made on another stream, whose
+    /// saved value is that stream's. Saved values are already traced by
+    /// `dynamic`.
     pub(super) fn default_toplevel_binding(&mut self, slot: usize) -> Option<usize> {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
-        self.mutator.dynamic.iter().position(|&(bound, _, _, kind)| bound == slot && kind != Let::Local)
+        self.mutator.dynamic.iter().position(|&(bound, _, owner, kind)| bound == slot && kind != Let::Local && self.binding_here(slot, owner))
     }
 
     /// GNU eval.c:766: the oldest SPECPDL_LET_LOCAL of exactly this symbol
@@ -527,7 +529,7 @@ impl Vm {
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
         Ok(match self.native_forwarding(slot) {
             Some(fwd @ (Fwd::Obj(_) | Fwd::Bool(_) | Fwd::Int(_))) => local.unwrap_or(Place::Native(fwd)),
-            Some(Fwd::Buffer(_) | Fwd::Tracked(_)) => Place::Each,
+            Some(Fwd::Buffer(_) | Fwd::Stream(_) | Fwd::Tracked(_)) => Place::Each,
             None => local.unwrap_or(Place::Slot(slot)),
         })
     }
@@ -600,7 +602,9 @@ impl Vm {
     }
     /// Declare the forwarded global built-in at SLOT one with buffer-local
     /// values.
+    /// A stream cell has no buffer-local values (`forwarded::not_buffer_local`).
     pub(super) fn promote_forwarded_local(&mut self, slot: usize, explicit: bool) -> Result<()> {
+        if matches!(self.forwarding(slot), Some(forwarded::Fwd::Stream(_))) { return Err(forwarded::not_buffer_local(self, slot)); }
         if matches!(self.forwarding(slot), Some(forwarded::Fwd::Bool(_)))
             // HOST(dynamic:saved): reads saved values of a localized Boolean, which the tracking never
             // holds
@@ -658,7 +662,7 @@ impl Vm {
             local = self.binding(base, false)?;
         }
         if let Some(fwd) = forwarded {
-            return self.store_forwarded_binding(base, fwd, value, binding.3).map_err(forwarded::fault_text);
+            return self.store_forwarded_binding(base, fwd, value, binding.3, binding.2).map_err(forwarded::fault_text);
         }
         let value = match self.localized_forwarded(base) {
             Some(fwd) => Self::localized_value(fwd, value).map_err(forwarded::fault_text)?,

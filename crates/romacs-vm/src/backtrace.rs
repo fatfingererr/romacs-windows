@@ -326,12 +326,13 @@ impl Vm {
         }
     }
     /// What makes the binding at AT and a newer one bindings of the same
-    /// variable: its slot, whether it is a buffer's local, and whose.
+    /// variable: its slot, whether it is a buffer's local, and whose; or, for
+    /// a stream cell, the stream it was made on.
     fn backtrace_shadow_key(&self, at: usize) -> (usize, bool, u64) {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         let (slot, _, owner, kind) = self.mutator.dynamic[at];
         let local = kind == Let::Local;
-        (slot, local, if local { owner.0 } else { Value::NIL.0 })
+        (slot, local, if local || self.binding_stream(slot, owner).is_some() { owner.0 } else { Value::NIL.0 })
     }
     /// The binding that saved the value of the one at AT: the nearest newer
     /// binding of the same variable. A scan of the newer bindings, as GNU's
@@ -401,6 +402,10 @@ impl Vm {
                     .and_then(|n| n.checked_sub(1))
                     .ok_or("buffer required")?;
                 Ok(self.forwarded_buffer_value(buffer, i))
+            }
+            Some(forwarded::Fwd::Stream(i)) => {
+                let stream = self.binding_stream(slot, owner).ok_or("a stream cell's binding records a live stream")?;
+                Ok(self.streams().cell(stream, i))
             }
             Some(fwd) if default => self.forwarded_default(fwd),
             Some(fwd) => self.forwarded_value(fwd),

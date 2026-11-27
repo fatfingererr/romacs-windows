@@ -450,6 +450,11 @@ impl Vm {
         }
     }
 
+    /// Whether a command step runs.
+    pub(crate) fn typing_running(&self) -> bool {
+        !self.typing.active.is_empty()
+    }
+
     /// How many command steps are running.
     #[cfg(test)]
     pub(crate) fn typing_steps(&self) -> usize {

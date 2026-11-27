@@ -149,6 +149,10 @@ mod epoch;
 mod slots;
 mod stamps;
 mod boundary;
+#[cfg(feature = "owner-heaps")]
+mod owner_heaps;
+#[cfg(feature = "owner-heaps-count")]
+mod owner_census;
 mod heap_part;
 mod gc_mark;
 mod table;
@@ -1470,6 +1474,12 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
+    /// The owner turns on this mutator (`owner_heaps.rs`): buffers' heaps by
+    /// object index, no Value; a compaction forwards the indices.
+    #[cfg(feature = "owner-heaps")]
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    owner_turns: owner_heaps::Turns,
     /// The objects whose storage records its own writes (`gc::shares_storage`),
     /// as the last minor found them all, or None where no minor since a full,
     /// a promotion or a restore knows them: the minor that needs them then
@@ -1519,14 +1529,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     profiler: profiler::Profiler,
-    /// The embedder's keyboard while one is attached (host_input.rs).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    host_input: Option<Box<dyn host_input::HostInput>>,
-    /// A host wait in progress, its host moved out of `host_input`.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    host_wait: Option<host_input::HostWait>,
     /// A host event a `switch-frame' event went before, and the id of the
     /// top-level frame it came from: the next read's (host_input.rs).
     #[snapshot(at_rest)]
@@ -1976,6 +1978,8 @@ impl Vm {
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
             caches_filled: Vec::new(),
+            #[cfg(feature = "owner-heaps")]
+            owner_turns: owner_heaps::Turns::default(),
             names_added: Vec::new(),
             payload_settled: 0,
             mode_line_forms: Default::default(),
@@ -1986,8 +1990,6 @@ impl Vm {
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
             profiler: profiler::Profiler::default(),
-            host_input: None,
-            host_wait: None,
             deferred_event: None,
             typing: typing::Typing::default(),
             ui_key: None,
@@ -2144,16 +2146,9 @@ impl Vm {
             "kill-buffer-query-functions",
             "kill-ring-yank-pointer",
             "yank-undo-function",
-            // keyboard.c / minibuf.c DEFVARs that call-interactively reads,
-            // saves and restores (callint.c:282-299, 792-795).
-            "this-command",
-            "this-original-command",
-            "real-this-command",
-            "real-last-command",
-            "last-command",
-            "prefix-arg",
-            "current-prefix-arg",
-            "last-command-event",
+            // minibuf.c's DEFVAR that call-interactively adds to
+            // (callint.c:792-795). The command variables it saves and
+            // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
             // add-to-history fallback and `*' code. GNU's buffer-read-only
@@ -2307,10 +2302,6 @@ impl Vm {
             self.obarray_slot = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
-            self.specials.insert(name.to_owned());
-        }
-        if name == "current-prefix-arg" {
-            self.set_var(i, Value::NIL);
             self.specials.insert(name.to_owned());
         }
         i

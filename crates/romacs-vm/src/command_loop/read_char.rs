@@ -6,7 +6,7 @@
 //! `romacs--read-batch-input`) runs timers, processes and special events.
 //! Then the input method, the record and the command keys. And
 //! `read_filtered_event`, behind `read-event` and `read-char`.
-use super::{Done, M, MAIN, Store, call, call_bound, signal, step, store, var};
+use super::{Done, M, Store, call, call_bound, signal, step, store, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::{Kind, Leaf, ReadCall};
@@ -333,10 +333,10 @@ fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
     }
     // The command's keys, kept across the method's own reads.
     let saved = m.leaf((), |vm, ()| {
-        let keys = vm.streams().keys(MAIN).to_vec();
-        let start = vm.streams().single_key_start(MAIN);
+        let keys = vm.streams().keys(vm.stream()).to_vec();
+        let start = vm.streams().single_key_start(vm.stream());
         let keys = Leaf::new(vm).vector(&keys);
-        vm.streams_mut().store(MAIN, Store::Keys(&[], 0));
+        vm.store_stream(Store::Keys(&[], 0));
         (vm.root_frame(&[keys]), start)
     });
     let called = method_call(m, gc.by_ref(), at, own, keymap_read);
@@ -344,7 +344,7 @@ fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
         let [keys] = vm.release_frame(keys);
         if !ok { return Err(()); }
         let keys = Leaf::new(vm).vector_values(keys).unwrap_or_default();
-        vm.streams_mut().store(MAIN, Store::Keys(&keys, start));
+        vm.store_stream(Store::Keys(&keys, start));
         queue_rest(vm, at, own)
     });
     called?;
@@ -403,8 +403,8 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
     if !taken.recorded { record(m, gc.by_ref(), at, own)?; }
     step(m, gc, at, (at, own, taken.reread, untimed), |vm, (at, own, reread, untimed)| {
         let event = vm.rooted(own, 0);
-        if untimed && (!reread || vm.streams().keys(MAIN).is_empty()) {
-            vm.streams_mut().store(MAIN, Store::PushKey(event));
+        if untimed && (!reread || vm.streams().keys(vm.stream()).is_empty()) {
+            vm.store_stream(Store::PushKey(event));
         }
         store(vm, at, "last-input-event", event)
     })

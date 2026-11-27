@@ -51,6 +51,10 @@ const QUARANTINED: u8 = 0x84;
 const DIRTY: u8 = 0x08;
 /// The entry survived a collection.
 const OLD: u8 = 0x10;
+/// The entry is frozen (`owner-heaps`): a store into it takes the slow
+/// path, whatever its heap (P2-BUILD-PLAN §7).
+#[cfg(feature = "owner-heaps")]
+const FROZEN: u8 = 0x20;
 const LOW_BITS: u64 = 0x0101_0101_0101_0101;
 /// A heap's flag byte, which the barrier's holder test reads at every store
 /// and handout: any bit set sends the store to the slow path, out of line.
@@ -66,6 +70,17 @@ pub(crate) const RECORDS: u8 = L1 | REPLAYING;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
+
+#[cfg(feature = "owner-heaps")]
+mod owner;
+#[cfg(feature = "owner-heaps")]
+pub(crate) use owner::{Fill, H_BUF, OWNER, WORLD_HEAP};
+/// What a free entry of an owner's new card holds (`owner::Fill`): with the
+/// feature off, nothing is asked of an entry kind.
+#[cfg(not(feature = "owner-heaps"))]
+pub(crate) trait Fill {}
+#[cfg(not(feature = "owner-heaps"))]
+impl<T> Fill for T {}
 
 /// Bytes of entries past which a table stops copying to grow.
 const RESERVE_FROM: usize = 1 << 20;
@@ -360,6 +375,9 @@ pub(crate) struct Table<T> {
     stamps: Stamps,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
+    /// Each card's heap, and each heap's flag byte (`owner-heaps`).
+    #[cfg(feature = "owner-heaps")]
+    heaps: owner::Heaps,
     /// Free entries `alloc' has handed out again, for tests.
     #[cfg(test)]
     pub(crate) reused: usize,
@@ -369,6 +387,8 @@ impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Vec::new(),
+            #[cfg(feature = "owner-heaps")]
+            heaps: owner::Heaps::default(),
             #[cfg(test)]
             reused: 0,
         }
@@ -396,7 +416,7 @@ impl Table<(Value, Value)> {
     /// heap's flag byte 0: GC's card and `DIRTY` alone, and no call.
     #[inline(always)]
     pub(crate) fn set_half_unflagged(&mut self, i: usize, field: usize, new: Value) {
-        debug_assert_eq!(self.flags, 0, "the caller found the flag byte clear");
+        debug_assert_eq!(self.store_flags(i), 0, "the caller found the flag byte clear");
         let (entry, color, _, _) = self.store_parts(i);
         *color |= DIRTY;
         if field == 0 { entry.0 = new } else { entry.1 = new }
@@ -477,7 +497,11 @@ impl Table<Object> {
     /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
-        if self.flags != 0 {
+        #[cfg(feature = "owner-heaps")]
+        let flagged = i < self.entries.len() && self.store_flags(i) != 0;
+        #[cfg(not(feature = "owner-heaps"))]
+        let flagged = self.flags != 0;
+        if flagged {
             if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
             self.flagged_store(i);
         }
@@ -519,7 +543,7 @@ pub(crate) trait WholeEntry {}
 impl WholeEntry for Object {}
 impl WholeEntry for crate::Closure {}
 
-impl<T: WholeEntry + HeapEntry> Table<T> {
+impl<T: WholeEntry + HeapEntry + Fill> Table<T> {
     /// Entry I, to change anywhere. The borrow keeps everything else off this
     /// table while it lives, and nothing runs Lisp without the VM it is part of.
     #[inline]
@@ -538,13 +562,13 @@ impl<T: WholeEntry + HeapEntry> Table<T> {
     }
 }
 
-impl<T: HeapEntry> Table<T> {
+impl<T: HeapEntry + Fill> Table<T> {
     /// Entry I and its colour, borrowed apart: what a store needs, for one
     /// test of I. Two references, so the flagged path returns them in
     /// registers: a handler that inlines a store keeps its dispatch a jump.
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
-        if self.flags != 0 {
+        if self.store_flags(i) != 0 {
             return self.store_at_flagged(i);
         }
         let (entry, color, _, _) = self.store_parts(i);
@@ -565,6 +589,8 @@ impl<T: HeapEntry> Table<T> {
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, i: usize) {
+        #[cfg(feature = "owner-heaps")]
+        self.owner_slow_store(i);
         if self.flags & RECORDS == L1 && self.stamps.first(i) {
             let image = self.entries[i].image();
             self.stamps.take(i, image);
@@ -596,10 +622,24 @@ impl<T> Table<T> {
     pub(crate) fn born(&self, i: usize) -> bool {
         self.stamps.born(i)
     }
-    /// This heap's flag byte (`L1`).
+    /// This heap's flag byte (`L1`): what allocation tests.
     #[inline(always)]
     pub(crate) fn flags(&self) -> u8 {
         self.flags
+    }
+    /// The flag byte a store into entry I tests (P2-BUILD-PLAN §7): this
+    /// heap's, or with `owner-heaps` the flag byte of the heap entry I's card
+    /// belongs to, beside the colour's `FROZEN`. Non-zero sends the store to
+    /// the slow path.
+    #[inline(always)]
+    pub(crate) fn store_flags(&self, i: usize) -> u8 {
+        #[cfg(feature = "owner-heaps")]
+        return self.holder_flags(i);
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            let _ = i;
+            self.flags
+        }
     }
     /// Whether this heap's part holds no first-store image.
     pub(crate) fn part_is_empty(&self) -> bool {
@@ -650,6 +690,10 @@ impl<T> Table<T> {
     pub(crate) fn collector_entries_mut(&mut self) -> &mut [T] {
         &mut self.entries
     }
+}
+
+/// Allocation: an owner's turn allocates into its heap (`owner-heaps`).
+impl<T: Fill> Table<T> {
     /// A new entry holding VALUE: the lowest free one, else one at the end.
     /// Its index.
     #[inline]
@@ -664,6 +708,10 @@ impl<T> Table<T> {
     #[inline(never)]
     fn alloc_flagged(&mut self, value: T) -> usize {
         let stamp = self.flags & L1 != 0;
+        #[cfg(feature = "owner-heaps")]
+        if self.flags & OWNER != 0 {
+            return self.owner_alloc(value, stamp);
+        }
         self.alloc_stamped(value, stamp)
     }
     /// As `alloc`, for a caller that found this heap's flag byte 0: no stamp.
@@ -677,6 +725,9 @@ impl<T> Table<T> {
         if self.free == 0 {
             return self.push_stamped(value, stamp);
         }
+        #[cfg(feature = "owner-heaps")]
+        let Some(i) = self.next_free_world() else { return self.push_stamped(value, stamp) };
+        #[cfg(not(feature = "owner-heaps"))]
         let i = self.next_free();
         #[cfg(test)]
         { self.reused += 1; }
@@ -699,6 +750,8 @@ impl<T> Table<T> {
     /// `push` in a flagged heap, out of line (`alloc_flagged`).
     #[inline(never)]
     fn push_flagged(&mut self, value: T) -> usize {
+        // At the end even in an owner's turn: a caller of `push` and `extend`
+        // may know the index before it asks (`Vm::thaw`).
         let stamp = self.flags & L1 != 0;
         self.push_stamped(value, stamp)
     }
@@ -710,7 +763,13 @@ impl<T> Table<T> {
         }
         // The card and the colour first: no entry is ever without them (`store_at`).
         let i = self.colors.len();
-        if i / CARD == self.cards.len() { self.cards.push(1) } else { self.cards[i / CARD] = 1 }
+        if i / CARD == self.cards.len() {
+            self.cards.push(1);
+            #[cfg(feature = "owner-heaps")]
+            self.heaps_follow_cards();
+        } else {
+            self.cards[i / CARD] = 1;
+        }
         self.colors.push(IN_USE);
         if stamp { self.stamps.pushed(); }
         self.entries.push(value);
@@ -721,8 +780,12 @@ impl<T> Table<T> {
             self.push(value);
         }
     }
+}
+
+impl<T> Table<T> {
     /// The lowest free entry at or above `cursor', there being one: the
     /// first zero colour, found as `memchr` finds a byte, many at a time.
+    #[cfg(not(feature = "owner-heaps"))]
     #[inline]
     fn next_free(&self) -> usize {
         let at = self.cursor;
@@ -827,6 +890,8 @@ impl<T> Table<T> {
             quarantined += usize::from(*color == QUARANTINED);
         }
         (self.free, self.quarantined, self.cursor, self.marking, self.sticky, self.image_reached) = (free, quarantined, 0, false, 0, false);
+        #[cfg(feature = "owner-heaps")]
+        self.owner_cards_swept();
         self.generation += 1;
     }
     /// After a completed mark: every dead entry through DESTROY, which leaves
@@ -860,6 +925,9 @@ impl<T> Table<T> {
         self.generation += 1;
         // Every survivor is old and clean, so nothing logged still stands.
         self.barrier = Barrier::default();
+        // An owner's cards stay, free or not: their entries are its heap's.
+        #[cfg(feature = "owner-heaps")]
+        let last = { self.owner_cards_swept(); last.max(self.heaps.owned_end) };
         self.cut(last);
         self.cards.fill(0);
     }
@@ -871,6 +939,8 @@ impl<T> Table<T> {
         self.colors.truncate(len);
         self.stamps.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
+        #[cfg(feature = "owner-heaps")]
+        self.heaps_follow_cards();
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:
     /// a reserved table, past what the next BUDGET allocations will touch.
@@ -942,6 +1012,8 @@ impl<T> Table<T> {
         }
         // Cards and colours for them first, whatever FILLER does (`store_at`).
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
+        #[cfg(feature = "owner-heaps")]
+        { debug_assert!(!self.has_owned_cards(), "no entry of an owner moves"); self.heaps_follow_cards(); }
         self.colors.resize(self.entries.len() + n, FREE);
         if self.flags & L1 != 0 { self.stamps.prepend(n); }
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
@@ -952,6 +1024,8 @@ impl<T> Table<T> {
         // Never shorter than the entries on the way (`store_parts`), the
         // cards before the colours.
         self.cards.resize(self.entries.len().div_ceil(CARD), 0);
+        #[cfg(feature = "owner-heaps")]
+        self.heaps_follow_cards();
         self.colors.resize(self.entries.len(), OLD | IN_USE);
         debug_assert!(self.flags & L1 == 0 || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
         // The image's colours are written only where a mark is to clear:

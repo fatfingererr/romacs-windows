@@ -143,6 +143,8 @@ impl std::ops::Index<usize> for Slots {
 impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
+        #[cfg(feature = "owner-heaps-count")]
+        crate::owner_census::slot(i);
         if self.flags != 0 {
             return self.index_mut_flagged(i);
         }

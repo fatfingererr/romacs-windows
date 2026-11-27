@@ -160,6 +160,31 @@ fn command_loop_top(cx) {
     Ok(Value::NIL)
 }}
 
+// The number of the input stream current on this mutator, which its steps
+// and Lisp read (command-loop DESIGN §2.1; GNU's `current_kboard`).
+defsubr! { name = "romacs--input-stream", gnu = "romacs:input-stream", effect = Reads,
+fn input_stream(cx) {
+    Value::integer(i64::try_from(cx.input_stream_current()).unwrap_or(i64::MAX)).map_err(Fault::Error)
+}}
+
+// A new input stream (command-loop DESIGN §2.1; GNU makes a KBOARD per
+// terminal): its number, a fixnum. Signals while a read is in progress, a
+// command step runs or a world is built (`Vm::input_stream_open`).
+defsubr! { name = "romacs--input-stream-open", gnu = "romacs:input-stream", effect = Global,
+fn input_stream_open(cx) {
+    Value::integer(i64::try_from(cx.input_stream_open()?).unwrap_or(i64::MAX)).map_err(Fault::Error)
+}}
+
+// Make the input stream numbered ID current on this mutator: its steps and
+// Lisp read that stream's command context. Value: the previous stream's
+// number. Signals while a read is in progress, a command step runs or a
+// world is built.
+defsubr! { name = "romacs--input-stream-select", gnu = "romacs:input-stream", effect = Global,
+fn input_stream_select(cx, id: Value) {
+    let n = id.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", id))?;
+    Value::integer(i64::try_from(cx.input_stream_select(n)?).unwrap_or(i64::MAX)).map_err(Fault::Error)
+}}
+
 // command_loop_1's start as one turn, with a shell's ENTRY: nil, (error
 // DATA) or `top-level' (crate::command_loop, turn.rs). Value: nil.
 defsubr! { name = "romacs--command-loop-prologue", gnu = "keyboard.c:1323", effect = Global,
