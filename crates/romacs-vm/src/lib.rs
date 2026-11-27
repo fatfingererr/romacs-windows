@@ -1293,35 +1293,7 @@ struct Cache {
     version: u64,
     target: Value,
 }
-#[derive(romacs_snapshot::Snapshot)]
-struct Slot {
-    value: Value,
-    function: Value,
-    version: u64,
-    /// GNU `u.s.plist` (lisp.h): the symbol's own property list, owned by the
-    /// symbol OBJECT, never by its name. A moving heap Value: a collector
-    /// root, marked and forwarded with the slot (gc.rs).
-    plist: Value,
-    /// Whether and how the variable may have buffer-local values, which
-    /// each buffer keeps in its own store (`local_vars.rs`).
-    localness: Localness,
-    /// Object-owned declaration flag for uninterned symbols.
-    declared_special: bool,
-    written_since_restore: bool,
-}
-impl Slot {
-    const fn new() -> Self {
-        Self {
-            value: Value::UNBOUND,
-            function: Value::UNBOUND,
-            version: 1,
-            plist: Value::NIL,
-            localness: Localness::Never,
-            declared_special: false,
-            written_since_restore: false,
-        }
-    }
-}
+use slots::Slot;
 /// A variable's declaration as one with buffer-local values: written at
 /// its first localization (GNU's `SYMBOL_LOCALIZED` and `local_if_set`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]

@@ -338,6 +338,11 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
     // A secret's wipe (`clear-string`), which L1 must not copy.
     ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
+    // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
+    // collector's reads and rewrites, the code image's export and restore.
+    ("raw_value", |file| collector(file) || ["slots.rs", "code_image.rs"].contains(&file)),
+    ("raw_value_mut", |file| collector(file) || file == "slots.rs"),
+    ("image_slot", |file| ["slots.rs", "code_image.rs"].contains(&file)),
 ];
 
 /// Whether a file under `src` may call a method.
