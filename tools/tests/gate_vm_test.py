@@ -103,7 +103,7 @@ class Receipts(unittest.TestCase):
             cache.mkdir()
             args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                       tree='frozen-tree', group='nocore', mode='full',
-                                      expr='all()', feature_packages=None, threads=1, display_threads=1,
+                                      expr='all()', threads=1, display_threads=1,
                                       repeat=1, require=['romacs-vm::romacs_vm$probe'])
 
             def completed(src, run_dir, expr, threads, run, t0, suites, repeat):
@@ -139,7 +139,7 @@ class Receipts(unittest.TestCase):
                 cache.mkdir()
                 args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                           tree='frozen-tree', group='nocore', mode='full',
-                                          expr='all()', feature_packages=None, threads=1, display_threads=1,
+                                          expr='all()', threads=1, display_threads=1,
                                           repeat=1, require=[])
                 def incomplete(src, run_dir, *args):
                     if failure:
@@ -164,7 +164,7 @@ class Receipts(unittest.TestCase):
             cache.mkdir()
             args = argparse.Namespace(oracle=None, worktree=str(root), run_dir=str(root / 'run'),
                                       tree='frozen-tree', group='nocore', mode='full',
-                                      expr='all()', feature_packages=None, threads=1, display_threads=1,
+                                      expr='all()', threads=1, display_threads=1,
                                       repeat=1, require=[])
             with mock.patch.object(gate, 'CACHE', cache), \
                  mock.patch.object(gate, 'out', side_effect=ValueError('bad input')), \

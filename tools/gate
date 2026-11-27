@@ -11,6 +11,7 @@
 Full covers surviving workspace test targets and the declared feature suites.
 Declare a feature-dependent test binary in tools/lib/feature_tests.txt as
 PKG/FEATURE BINARY_ID  # reason, using the exact Nextest binary ID.
+Feature suites keep the run's filter and build in a sibling target directory.
 All workspace suites, including VM2 oracle tests, remain included.
 A gate-owned nextest config avoids retired editor filters and setup scripts.
 VM2 and support tests run beside a disjoint display suite. No editor binary,
@@ -558,8 +559,8 @@ def nextest_run_command(nextest, options, expr, threads, repeat, no_tests='pass'
     return cmd
 
 
-def feature_commands(feature, binaries, flags, nextest, threads, repeat):
-    """Check the workspace, then list and run only the named Cargo targets."""
+def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
+    """Commands for the workspace check and filtered test inventory and run."""
     check = ['cargo', 'check', '--workspace', '--all-targets', '--profile', 'gate',
              *flags, '--features', feature]
     packages, targets = {}, []
@@ -575,9 +576,10 @@ def feature_commands(feature, binaries, flags, nextest, threads, repeat):
             targets.append('--lib')
     pkgs = [word for package in packages for word in ('-p', package)]
     options = ['--cargo-profile', 'gate', *flags, '--features', feature, *pkgs, *targets]
-    expr = ' | '.join(f'binary_id(={binary})' for binary in binaries)
-    listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']
-    return check, listing, nextest_run_command(nextest, options, expr, threads, repeat, 'fail')
+    ids = ' | '.join(f'binary_id(={binary})' for binary in binaries)
+    selected = f'({expr}) & ({ids})'
+    listing = [*nextest, 'list', *options, '-E', selected, '--message-format', 'json']
+    return check, listing, nextest_run_command(nextest, options, selected, threads, repeat, 'fail')
 
 
 def nextest_options(run_dir):
@@ -674,58 +676,57 @@ def suite_results(run_dir, suite, process, inventory, repeat, t0):
     return failed
 
 
-def selected_packages(inventories):
-    return {binary['package-name'] for inventory in inventories
-            for binary in inventory.values()
-            if any(not test['ignored'] and test['filter-match']['status'] == 'matches'
-                   for test in binary['testcases'].values())}
-
-
-def selected_features(plan, packages):
-    if packages is None:
-        return plan
-    return {feature: binaries for feature, binaries in plan.items()
-            if any(binary.split('::', 1)[0] in packages for binary in binaries)}
-
-
-def run_feature_suites(src, run_dir, scratch, plan, threads, suites, repeat, t0):
+def run_feature_suites(src, run_dir, scratch, plan, expr, target, threads, suites, repeat, t0):
     if not plan:
         return []
     nextest = nextest_options(run_dir)
     flags = cargo_flags(src)
-    build_environment = env(src)
+    build_environment = dict(env(src), CARGO_TARGET_DIR=f'{target}-features')
     failed, broken = [], False
     for feature, binaries in plan.items():
         suite = 'feature-' + feature.replace('/', '+', 1)
-        packages = sorted({binary.split('::', 1)[0] for binary in binaries})
-        suites[suite] = packages
-        workers = min(threads['display' if package in DISPLAY_PACKAGES else 'vm2'] for package in packages)
-        check, listing, command = feature_commands(feature, binaries, flags, nextest, workers, repeat)
-        print(f'gate: checking {feature}', flush=True)
-        with (run_dir / f'{suite}-check.log').open('w') as log:
-            rc = subprocess.call(check, cwd=src, env=build_environment, stdout=log, stderr=subprocess.STDOUT)
-        if rc:
-            raise SuiteFailure(f'{suite} workspace check failed (exit {rc})')
-        environment = suite_environment(src, run_dir, scratch, suite)
-        environment['CARGO_HOME'] = build_environment['CARGO_HOME']
-        # Cargo must resolve the feature for both Nextest calls. The run reuses
-        # the artifacts from listing, which records which tests must finish.
-        inventory = list_suite(src, run_dir, suite, listing, environment)
-        runnable = {binary['binary-id'] for binary in inventory.values()
-                    if any(not case['ignored'] and case['filter-match']['status'] == 'matches'
-                           for case in binary['testcases'].values())}
-        missing = set(binaries) - runnable
-        if missing:
-            raise SuiteFailure(f'{suite} has no runnable tests in {", ".join(sorted(missing))}')
-        process = start_suite(src, run_dir, suite, command, environment)
-        try:
-            result = suite_results(run_dir, suite, process, inventory, repeat, t0)
-            broken |= result is None
-            failed.extend(result or ())
-        finally:
-            process.terminate()
-            process.wait()
+        workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm2']
+                      for binary in binaries)
+        commands = feature_commands(feature, binaries, expr, flags, nextest, workers, repeat)
+        result = run_feature_suite(src, run_dir, scratch, suite, binaries, commands,
+                                   build_environment, suites, repeat, t0)
+        broken |= result is None
+        failed.extend(result or ())
     return None if broken else failed
+
+
+def feature_inventory_packages(suite, binaries, inventory):
+    missing = set(binaries) - inventory.keys()
+    if missing:
+        raise SuiteFailure(f'{suite} is missing declared binaries: {", ".join(sorted(missing))}')
+    return sorted({inventory[binary]['package-name'] for binary in binaries
+                   if any(not case['ignored'] and case['filter-match']['status'] == 'matches'
+                          for case in inventory[binary]['testcases'].values())})
+
+
+def run_feature_suite(src, run_dir, scratch, suite, binaries, commands, build_environment, suites, repeat, t0):
+    check, listing, command = commands
+    environment = suite_environment(src, run_dir, scratch, suite)
+    environment.update(CARGO_HOME=build_environment['CARGO_HOME'],
+                       CARGO_TARGET_DIR=build_environment['CARGO_TARGET_DIR'])
+    # A case can exist only with the feature enabled. Ask Nextest to apply
+    # the caller's filter to the feature build before deciding what to run.
+    inventory = list_suite(src, run_dir, suite, listing, environment)
+    packages = feature_inventory_packages(suite, binaries, inventory)
+    if not packages:
+        return []
+    suites[suite] = packages
+    print(f'gate: checking {suite}', flush=True)
+    with (run_dir / f'{suite}-check.log').open('w') as log:
+        rc = subprocess.call(check, cwd=src, env=build_environment, stdout=log, stderr=subprocess.STDOUT)
+    if rc:
+        raise SuiteFailure(f'{suite} workspace check failed (exit {rc})')
+    process = start_suite(src, run_dir, suite, command, environment)
+    try:
+        return suite_results(run_dir, suite, process, inventory, repeat, t0)
+    finally:
+        process.terminate()
+        process.wait()
 
 
 def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run):
@@ -768,14 +769,14 @@ def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, re
             procs[suite] = start_suite(src, run_dir, suite, command, environment)
         results = [suite_results(run_dir, suite, process, inventories[suite], repeat, t0)
                    for suite, process in procs.items()]
-        return (None if None in results else [test for failed in results for test in failed]), inventories
+        return None if None in results else [test for failed in results for test in failed]
     finally:
         for process in procs.values():
             process.terminate()
             process.wait()
 
 
-def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1, feature_packages=None):
+def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
     """Build and run the default workspace suites, then the selected feature suites."""
     SHORT.mkdir(parents=True, exist_ok=True)
     scratch = pathlib.Path(tempfile.mkdtemp(dir=SHORT))  # short: Unix socket names are <= 108 bytes
@@ -795,16 +796,15 @@ def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1, featur
         build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run)
         if not run:
             return []
-        failed, inventories = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
+        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
         if failed is None:
             return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
-        if plan and feature_packages is None and expr != 'all()':
-            feature_packages = selected_packages(inventories.values())
-        selected = selected_features(plan, feature_packages)
-        features_failed = run_feature_suites(src, run_dir, scratch, selected, threads, suites, repeat, t0)
-        if features_failed is None:
-            return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
-        failed += features_failed
+        if plan:
+            features_failed = run_feature_suites(src, run_dir, scratch, plan, expr, metadata['target_directory'],
+                                                 threads, suites, repeat, t0)
+            if features_failed is None:
+                return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
+            failed += features_failed
         (run_dir / 'failures.txt').write_text(''.join(f'{name}\n' for name in sorted(failed)))
         return failed
     except SuiteFailure as error:
@@ -882,18 +882,8 @@ def filter_for(names, root=None):
     default this file's): what they can reach (tools/lib/impact.py); None when
     that is everything. The train asks it of a merged tree's gate."""
     root = pathlib.Path(root) if root else pathlib.Path(__file__).resolve().parents[1]
-    return impact_plan(names, root)['filter']
-
-
-def impact_plan(names, root):
     selector = impact(root)
-    return selector.select(names, root, selector.metadata_of(root))
-
-
-def changed_feature_packages(plan):
-    if plan['everything']:
-        return None
-    return sorted(set(plan['packages']) | {binary.split('::', 1)[0] for binary in plan['files']})
+    return selector.select(names, root, selector.metadata_of(root))['filter']
 
 
 def changed_filter(wt, base='beta'):
@@ -1012,8 +1002,7 @@ def inner(args):
         if not build_only:
             provision_fixtures(src)
         threads = {'vm2': args.threads, 'display': args.display_threads}
-        feature_scope = {} if args.feature_packages is None else {'feature_packages': args.feature_packages.split(',')}
-        failed = build_and_run(src, run_dir, args.expr, threads, not build_only, t0, suites, args.repeat, **feature_scope)
+        failed = build_and_run(src, run_dir, args.expr, threads, not build_only, t0, suites, args.repeat)
         if failed is None:
             failure_path = run_dir / 'failure-reason.txt'
             reason = (failure_path.read_text().strip() if failure_path.exists() else None)
@@ -1087,7 +1076,6 @@ def gate_main():
         ap.add_argument(hidden, help=argparse.SUPPRESS)
     ap.add_argument('--inner', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--expr', default='all()', help=argparse.SUPPRESS)
-    ap.add_argument('--feature-packages', help=argparse.SUPPRESS)
     ap.add_argument('mode', choices=['full', 'focused', 'changed', 'build', 'reuse'])
     ap.add_argument('rest', nargs='*')
     if sys.argv[1:2] == [JOB_FLAG]:
@@ -1117,14 +1105,9 @@ def gate_main():
         ORACLE = _override_oracle(args.oracle) if args.oracle else _pinned_oracle(wt)
         return reuse(wt, args, group)
     tree = freeze(wt, staged=args.staged)
-    feature_scope = []
     expr = args.rest[0] if args.mode == 'focused' else 'all()'
     if args.mode == 'changed':
-        plan = impact_plan(changed_names(wt, *args.rest[:1]), wt)
-        expr = plan['filter'] or 'all()'
-        packages = changed_feature_packages(plan)
-        if packages is not None:
-            feature_scope = ['--feature-packages', ','.join(packages)]
+        expr = changed_filter(wt, *args.rest[:1]) or 'all()'
     (CACHE / 'runs').mkdir(parents=True, exist_ok=True)
     run_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'{lane}-{time.strftime("%Y%m%d-%H%M%S")}-', dir=CACHE / 'runs'))
     frozen = out('git', 'show', f'{tree}:tools/gate', cwd=wt)
@@ -1137,7 +1120,7 @@ def gate_main():
     return launch(run_dir, group, args, ['--inner', '--worktree', str(wt), '--run-dir', str(run_dir),
                                          '--tree', tree, '--group', group, '--expr', expr,
                                          '--threads', str(args.threads), '--display-threads', str(args.display_threads),
-                                         '--repeat', str(args.repeat), *feature_scope, *required, *oracle, args.mode])
+                                         '--repeat', str(args.repeat), *required, *oracle, args.mode])
 
 
 def gibibytes(value):
