@@ -154,13 +154,15 @@ impl Vm {
                 let value = self.alloc_cons(key, Value::TRUE);
                 entries.push(value);
             }
-            self.slots[slot].value = self.list_value(&entries);
+            let cell_value = self.list_value(&entries);
+            self.set_var(slot, cell_value);
         } else if name == "yank-excluded-properties" {
             let entries: Vec<_> = YANK_EXCLUDED
                 .iter()
                 .map(|key| Value::reference(self.slot(key) + 1, 7))
                 .collect();
-            self.slots[slot].value = self.list_value(&entries);
+            let cell_value = self.list_value(&entries);
+            self.set_var(slot, cell_value);
         }
         if name == "yank-handled-properties" {
             let mut entries = vec![];
@@ -173,7 +175,8 @@ impl Vm {
                 let entry = self.alloc_cons(key, function);
                 entries.push(entry);
             }
-            self.slots[slot].value = self.list_value(&entries);
+            let cell_value = self.list_value(&entries);
+            self.set_var(slot, cell_value);
         }
         if let Some(definition) = annotation_definition(name) {
             let form = Form::from_json(definition).expect("valid built-in annotation definition");
@@ -201,7 +204,7 @@ impl Vm {
     }
     fn annotation_set_variable(&mut self, name: &str, value: Value) {
         let slot = self.slot(name);
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
     }
     fn annotation_yank_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
@@ -343,7 +346,7 @@ impl Vm {
                     return Err("wrong primitive arity".into());
                 }
                 let index = self.buffer_index()?;
-                let object = self.slots[self.buffer_slot].value;
+                let object = self.buffer_cell();
                 let a = usize::try_from(self.mutator.stack[start].as_integer()?)
                     .map_err(|_| "index out of range")?;
                 let end = usize::try_from(self.mutator.stack[start + 1].as_integer()?)
@@ -447,7 +450,7 @@ impl Vm {
                 let excluded = if noexclude {
                     Some(vec![])
                 } else if let Some(i) = self.names.get("yank-excluded-properties") {
-                    let value = self.slots[*i].value;
+                    let value = self.var(*i);
                     if value == Value::TRUE {
                         None
                     } else {
@@ -524,7 +527,7 @@ impl Vm {
                 .any(|name| self.property_key(name) == Some(key))
                 .then_some(true));
         };
-        for entry in self.list_values(self.slots[*slot].value)? {
+        for entry in self.list_values(self.var(*slot))? {
             let (symbol, flag) = self.cons_pair(entry)?;
             if symbol == key.symbol() {
                 return Ok(Some(flag != Value::NIL));
@@ -690,10 +693,10 @@ impl Vm {
     /// `annotation_variable` of the variable at SLOT.
     fn annotation_slot_value(&self, slot: usize) -> Value {
         // Nil current is the `*scratch*' not yet made, which has no locals.
-        let local = self.slots[self.buffer_slot].value.object_index_if()
+        let local = self.buffer_cell().object_index_if()
             .and_then(|index| self.per_buffer(index))
             .and_then(|b| b.locals().get(Value::reference(slot + 1, 7)));
-        let value = local.unwrap_or(self.slots[slot].value);
+        let value = local.unwrap_or(self.var(slot));
         if value == Value::UNBOUND { Value::NIL } else { value }
     }
     pub(super) fn annotation_plist(&self, mut plist: Value, key: Value) -> Result<Option<Value>> {
@@ -1167,9 +1170,9 @@ mod tests {
     fn a_property_variable_reads_its_default_when_no_buffer_is_current() {
         let mut vm = Vm::new();
         run(&mut vm, serde_json::json!(["set-default", ["quote", "char-property-alias-alist"], ["quote", [["p", "q"]]]]));
-        let current = std::mem::replace(&mut vm.slots[vm.buffer_slot].value, Value::NIL);
+        let current = vm.replace_buffer_cell(Value::NIL);
         let read = vm.annotation_variable("char-property-alias-alist");
-        vm.slots[vm.buffer_slot].value = current;
+        vm.set_buffer_cell(current);
         assert_eq!(vm.display(read).unwrap(), "((p q))");
     }
     #[test]

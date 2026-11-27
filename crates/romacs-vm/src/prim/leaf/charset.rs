@@ -378,7 +378,8 @@ impl Leaf<'_> {
             self.vm.charsets.bindings.push((alias, i));
         }
         let slot = self.vm.slot("charset-list");
-        self.vm.slots[slot].value = self.cons(alias, self.vm.slots[slot].value);
+        let cell_value = self.cons(alias, self.vm.var(slot));
+        self.vm.set_var(slot, cell_value);
         Ok(Value::NIL)
     }
 }

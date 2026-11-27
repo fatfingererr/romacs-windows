@@ -153,11 +153,11 @@ mod tests {
         vm.eval_source("(setq gnbn-retained (get-buffer-create \"gnbn-retired\"))").unwrap();
         let slot = vm.slot("#:vm2-buffer:gnbn-retired");
         assert_eq!(vm.eval_source_raw("(equal (generate-new-buffer-name \"gnbn-retired\") \"gnbn-retired<2>\")").unwrap(), Value::TRUE);
-        vm.slots[slot].value = Value::UNBOUND;
+        vm.set_var(slot, Value::UNBOUND);
         assert_eq!(vm.eval_source_raw("(let ((name (copy-sequence \"gnbn-retired\"))) (eq name (generate-new-buffer-name name)))").unwrap(), Value::TRUE);
         vm.eval_source("(get-buffer-create \"gnbn-numbered\") (setq gnbn-retained (get-buffer-create \"gnbn-numbered<2>\")) (get-buffer-create \"gnbn-numbered<3>\")").unwrap();
         let slot = vm.slot("#:vm2-buffer:gnbn-numbered<2>");
-        vm.slots[slot].value = Value::UNBOUND;
+        vm.set_var(slot, Value::UNBOUND);
         assert_eq!(vm.eval_source_raw("(equal (generate-new-buffer-name \"gnbn-numbered\") \"gnbn-numbered<2>\")").unwrap(), Value::TRUE);
     }
 }

@@ -101,7 +101,7 @@ impl Leaf<'_> {
         let byte = self.line_boundary_byte(n, end)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         if let data::Object::Buffer(b) = &self.vm.objects[index] {
-            let (point, buffer) = (b.point, self.vm.slots[self.vm.buffer_slot].value);
+            let (point, buffer) = (b.point, self.vm.buffer_cell());
             // A read that signals takes the general path, which first
             // checks what would make it unnecessary.
             if let Ok(false) = self.field_near_bytes(buffer, ByteOffset(byte), point) {
@@ -146,7 +146,7 @@ impl Leaf<'_> {
         let accessible = (begv..=zv).contains(&new) && (begv..=zv).contains(&old);
         if let (true, data::Object::Buffer(b)) = (accessible, &self.vm.objects[index]) {
             let byte = |n: i64| b.byte_of_char(CharOffset((n - 1) as usize)).map_err(Fault::Error);
-            let (new, old, buffer) = (byte(new)?, byte(old)?, self.vm.slots[self.vm.buffer_slot].value);
+            let (new, old, buffer) = (byte(new)?, byte(old)?, self.vm.buffer_cell());
             return self.field_near_bytes(buffer, new, old);
         }
         let key = self.intern("field");

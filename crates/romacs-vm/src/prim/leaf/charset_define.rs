@@ -21,13 +21,14 @@ impl Leaf<'_> {
             let filename = std::ffi::OsString::from_vec(self.string_view(map)?.bytes().to_vec());
             let slot = self.vm.slot("charset-map-path");
             self.vm.specials.insert("charset-map-path".into());
-            if self.vm.slots[slot].value == Value::UNBOUND {
+            if self.vm.var(slot) == Value::UNBOUND {
                 let directory = crate::host::runtime_root().join("etc/charsets");
                 let path = self.string(&directory.to_string_lossy());
-                self.vm.slots[slot].value = self.cons(path, Value::NIL);
+                let cell_value = self.cons(path, Value::NIL);
+                self.vm.set_var(slot, cell_value);
             }
             let mut directories = Vec::new();
-            let mut tail = self.vm.slots[slot].value;
+            let mut tail = self.vm.var(slot);
             while let Some((head, rest)) = self.pair(tail) {
                 if head == Value::NIL { directories.push(std::path::PathBuf::new()); }
                 else { directories.push(std::path::PathBuf::from(std::ffi::OsString::from_vec(self.string_view(head)?.bytes().to_vec()))); }
@@ -262,7 +263,8 @@ impl Leaf<'_> {
         }
         if old.is_none() {
             let slot=self.vm.slot("charset-list");
-            self.vm.slots[slot].value=self.cons(a[0],self.vm.slots[slot].value);
+            let cell_value = self.cons(a[0],self.vm.var(slot));
+            self.vm.set_var(slot, cell_value);
             let position=if a[9] != Value::NIL {self.vm.charsets.ordered.len()} else {self.vm.charsets.ordered.iter().position(|id| self.vm.charsets.records[self.vm.charsets.ids[*id]].supplementary).unwrap_or(self.vm.charsets.ordered.len())};
             self.vm.charsets.ordered.insert(position,id); self.vm.charsets.ordered_tick+=1;
         }

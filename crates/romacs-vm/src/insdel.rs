@@ -89,7 +89,7 @@ fn tmem(vm: &Vm, symbol: Value, set: Value) -> bool {
 impl Vm {
     fn current_buffer_value(&mut self) -> Faulty<Value> {
         self.buffer_index().map_err(Fault::Error)?;
-        Ok(self.slots[self.buffer_slot].value)
+        Ok(self.buffer_cell())
     }
 
     /// The current buffer's point, BEGV and ZV as character positions.

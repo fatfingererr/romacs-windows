@@ -746,7 +746,7 @@ impl Leaf<'_> {
                 let index = self.vm.buffer_index().map_err(Fault::Error)?;
                 let (begv, zv, _) = self.syntax_bounds(index)?;
                 if !(begv.char <= from && to <= zv.char) {
-                    let buffer = self.vm.slots[self.vm.buffer_slot].value;
+                    let buffer = self.vm.buffer_cell();
                     let data = self.cons(args[1], Value::NIL);
                     let data = self.cons(args[0], data);
                     let data = self.cons(buffer, data);
