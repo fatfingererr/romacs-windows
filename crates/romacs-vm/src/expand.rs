@@ -784,7 +784,7 @@ mod tests {
             Name::Generated(id)
         );
         let slot = vm.slot("saved-temporary");
-        vm.slots[slot].value = generated;
+        vm.set_var(slot, generated);
         let entry = vm.compile_source("saved-temporary").unwrap();
         let store = std::env::temp_dir().join(format!("vm2-generated-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&store).unwrap();

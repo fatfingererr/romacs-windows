@@ -67,7 +67,7 @@ impl Vm {
     pub(crate) fn write_from_native(&mut self, write: NativeWrite) -> std::result::Result<(), Fault> {
         let heard = write.kind == WriteKind::Defalias || self.variable_trapped(self.indirect_variable(write.slot));
         if !self.mutator.deferred_writes.is_empty() || (heard && self.mutator.running_engines > self.mutator_rest.suspended.len()) {
-            let buffer = self.slots[self.buffer_slot].value;
+            let buffer = self.buffer_cell();
             self.mutator.deferred_writes.push((write, buffer));
             return Ok(());
         }
@@ -117,15 +117,15 @@ impl Vm {
             let kind = if matches!(kind, WriteKind::ClearLocal | WriteKind::StoreLocal) { WriteKind::Report } else { kind };
             return self.perform_write(NativeWrite { kind, ..write });
         }
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if buffer == current {
             return self.perform_write(write);
         }
         let saved = self.root_frame(&[current]);
-        self.slots[self.buffer_slot].value = buffer;
+        self.set_buffer_cell(buffer);
         let outcome = self.perform_write(write);
         let [current] = self.release_frame(saved);
-        if self.live_buffer_value(current) { self.slots[self.buffer_slot].value = current; }
+        if self.live_buffer_value(current) { self.set_buffer_cell(current); }
         outcome
     }
     /// Tell the watchers, then store. A watcher's escape waits in
@@ -136,7 +136,7 @@ impl Vm {
             return self.set_variable_value(slot, value).map_err(Fault::Error);
         }
         // The value and the buffer are rooted across the watchers, read back.
-        let frame = self.root_frame(&[value, self.slots[self.buffer_slot].value]);
+        let frame = self.root_frame(&[value, self.buffer_cell()]);
         let outcome = self.perform_rooted(kind, slot, &frame);
         self.drop_frame(frame);
         outcome
@@ -155,7 +155,7 @@ impl Vm {
                 reported(self, self.rooted(frame, 0), "set", Value::NIL)?;
                 // GNU set_default_internal, SYMBOL_FORWARDED arm (data.c:2085).
                 let Some(fwd) = self.native_forwarding(slot) else {
-                    self.slots[slot].value = self.rooted(frame, 0);
+                    self.set_var(slot, self.rooted(frame, 0));
                     return Ok(());
                 };
                 // A global variable's set_internal reports again.
@@ -215,7 +215,7 @@ impl Vm {
             Some(place) => place,
             None if self.local_if_set(base)? => {
                 self.buffer_index()?;
-                self.slots[self.buffer_slot].value
+                self.buffer_cell()
             }
             None => Value::NIL,
         };

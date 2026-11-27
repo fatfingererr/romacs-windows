@@ -10,7 +10,7 @@ fn entry_barrier_keymap_lookup_in_unrestricted_buffer_stays_clean() {
     .unwrap();
     let property = vm.intern("keymap");
     vm.check_buffer_entry_store(false, |vm, _| {
-        let expected = vm.slots[vm.names["entry-map"]].value;
+        let expected = vm.var(vm.names["entry-map"]);
         assert_eq!(vm.keymap_at_point(property).ok(), Some(expected));
     });
 }
@@ -27,7 +27,7 @@ fn entry_barrier_keymap_lookup_temporarily_widens_and_dirties_the_buffer() {
     .unwrap();
     let property = vm.intern("keymap");
     vm.check_buffer_entry_store(true, |vm, index| {
-        let expected = vm.slots[vm.names["entry-map"]].value;
+        let expected = vm.var(vm.names["entry-map"]);
         assert_eq!(vm.keymap_at_point(property).ok(), Some(expected));
         let data::Object::Buffer(text) = &vm.objects[index] else {
             panic!("expected a multibyte buffer")
@@ -50,7 +50,7 @@ fn entry_barrier_local_keymap_fallback_stays_clean() {
     .unwrap();
     let property = vm.intern("local-map");
     vm.check_buffer_entry_store(false, |vm, _| {
-        let expected = vm.slots[vm.names["entry-map"]].value;
+        let expected = vm.var(vm.names["entry-map"]);
         assert_eq!(vm.keymap_at_point(property).ok(), Some(expected));
     });
 }
@@ -68,7 +68,7 @@ fn entry_barrier_installing_the_local_keymap_dirties_the_buffer() {
         let data::Object::Buffer(text) = &vm.objects[index] else {
             panic!("expected a multibyte buffer")
         };
-        assert_eq!(text.local_keymap, vm.slots[vm.names["entry-map"]].value);
+        assert_eq!(text.local_keymap, vm.var(vm.names["entry-map"]));
     });
 }
 
@@ -102,12 +102,12 @@ fn dense_keymap_slots_survive_moving_gc_without_retention() {
     for round in 0..4 {
         for _ in 0..200 { vm.allocate_object(data::Object::Vector(vec![])); }
         check(&mut vm, SOURCE, "nil");
-        let map = vm.slots[vm.names["dense-root"]].value;
+        let map = vm.var(vm.names["dense-root"]);
         let old_table = vm.cons_pair(vm.cons_pair(map).unwrap().1).unwrap().0;
         let before = vm.heap_stats().collections;
         vm.collect(&mut []);
         assert_eq!(vm.heap_stats().collections, before + 1, "retention probe must force collection");
-        let map = vm.slots[vm.names["dense-root"]].value;
+        let map = vm.var(vm.names["dense-root"]);
         let table = vm.cons_pair(vm.cons_pair(map).unwrap().1).unwrap().0;
         assert_ne!(old_table, table, "fixture must relocate the character table");
         let stats = vm.heap_stats();
@@ -252,11 +252,11 @@ fn a_nested_lookup_in_a_filter_survives_moving_collections() {
   (define-key kw-low [f6] 'kw-inner)
   (use-local-map (list 'keymap kw-high kw-low))
   nil)"#, "nil");
-    let before = (vm.heap_stats().collections, vm.slots[vm.names["kw-low"]].value);
+    let before = (vm.heap_stats().collections, vm.var(vm.names["kw-low"]));
     check(&mut vm, "(list (key-binding [f5 f7]) (key-binding [f5 f8]) kw-seen (lookup-key (current-local-map) [f5 f8]))",
           r#"(["from-a"] ["from-b"] (kw-inner kw-inner) ["from-b"])"#);
     assert!(vm.heap_stats().collections >= before.0 + 6, "each filter call must collect twice");
-    assert_ne!(vm.slots[vm.names["kw-low"]].value, before.1, "fixture must move the maps it walks");
+    assert_ne!(vm.var(vm.names["kw-low"]), before.1, "fixture must move the maps it walks");
     // A walk stopped at a default binding, in a parent map and on a meta
     // character's ESC, each across two moving collections.
     let collections = vm.heap_stats().collections;
@@ -299,7 +299,7 @@ fn a_filter_that_narrows_a_read_character_leaves_the_walk_at_the_next_one() {
 fn lookup_one_event_allocates_nothing_on_the_lisp_heap() {
     let mut vm = Vm::new();
     check(&mut vm, "(progn (setq m (make-sparse-keymap)) (define-key m [f5] 'five) (define-key m [remap five] 'six) (define-key m [?\\M-x] 'meta-x) nil)", "nil");
-    let map = vm.slots[vm.names["m"]].value;
+    let map = vm.var(vm.names["m"]);
     let (f5, five) = (vm.intern("f5"), vm.intern("five"));
     let meta_x = Value::integer((1 << 27) | i64::from(b'x')).unwrap();
     let cases = [(f5, false, "five"), (five, true, "six"), (meta_x, false, "meta-x")];

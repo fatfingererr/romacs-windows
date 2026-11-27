@@ -2142,11 +2142,12 @@ impl Vm {
         // is a plain symbol, as in GNU.
         if name == "obarray" && self.obarray_slot == usize::MAX {
             self.obarray_slot = i;
-            self.slots[i].value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
+            let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
+            self.set_var(i, cell_value);
             self.specials.insert(name.to_owned());
         }
         if name == "current-prefix-arg" {
-            self.slots[i].value = Value::NIL;
+            self.set_var(i, Value::NIL);
             self.specials.insert(name.to_owned());
         }
         i
@@ -2181,7 +2182,7 @@ impl Vm {
     pub(crate) fn declare_special_raw(&mut self, name: &str, value: Value) {
         self.specials.insert(name.to_owned());
         let i = self.slot(name);
-        self.slots[i].value = value;
+        self.set_var(i, value);
     }
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
         self.compile_entry(form, &NameMap::default(), NameSet::default()).map(|(id, _)| id)
@@ -2718,7 +2719,7 @@ impl Vm {
         // Only `defer_escape` makes the symbol: a VM no C-g interrupted in
         // an expansion never has it.
         let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return vec![] };
-        match self.slots[slot].value {
+        match self.var(slot) {
             Value::UNBOUND => vec![],
             list => self.list_values(list).unwrap_or_default(),
         }
@@ -2727,7 +2728,8 @@ impl Vm {
     /// watcher, alias or buffer-local value may hide or reorder an entry.
     fn set_deferred_escape_list(&mut self, entries: &[Value]) {
         let slot = self.slot(DEFERRED_ESCAPES);
-        self.slots[slot].value = self.list_value(entries);
+        let cell_value = self.list_value(entries);
+        self.set_var(slot, cell_value);
     }
     /// Take the escape deferred under ID, if it still waits: whether it is
     /// a throw, and its condition and data or tag and value.
@@ -2745,8 +2747,8 @@ impl Vm {
     /// by an evaluation that ended some other way, and ends with it.
     pub(crate) fn drop_deferred_escapes(&mut self) {
         let Some(&slot) = self.names.get(DEFERRED_ESCAPES) else { return };
-        if !matches!(self.slots[slot].value, Value::UNBOUND | Value::NIL) {
-            self.slots[slot].value = Value::NIL;
+        if !matches!(self.var(slot), Value::UNBOUND | Value::NIL) {
+            self.set_var(slot, Value::NIL);
         }
     }
     /// OBJECT's error has ended: no throw's mark is kept for it.
@@ -3583,19 +3585,19 @@ impl Vm {
     /// terminal (print.c PRINTPREPARE), not to standard output.
     pub fn set_echo_area_host(&mut self, rendered: bool) {
         let slot = self.slot(prim::ECHO_AREA_HOST);
-        self.slots[slot].value = if rendered { Value::TRUE } else { Value::NIL };
+        self.set_var(slot, if rendered { Value::TRUE } else { Value::NIL });
     }
     /// The echo area's message for `current-message`, as an embedder that
     /// renders the echo area itself shows or clears it.
     pub fn set_echo_area_message(&mut self, text: Option<&str>) {
         let value = text.map_or(Value::NIL, |t| self.make_lisp_string(t.as_bytes().to_vec(), !t.is_ascii()));
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
     }
     /// Whether the echo area shows a message for `current-message'.
     pub fn echo_area_message_shown(&mut self) -> bool {
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
-        self.slots[slot].value != Value::NIL
+        self.var(slot) != Value::NIL
     }
     /// Unwinding pops every binding; one whose restore signals keeps its
     /// value, as GNU's popped entry does. That signal is dropped and the
@@ -3686,7 +3688,7 @@ impl Vm {
             };
             match target {
                 Some(local) => self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)),
-                None => self.slots[base].value = value,
+                None => self.set_var(base, value),
             }
             return Ok(());
         }
@@ -3702,7 +3704,7 @@ impl Vm {
             notified?;
         }
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
-            self.slots[slot].value = value;
+            self.set_var(slot, value);
         }
         Ok(())
     }
@@ -3784,11 +3786,11 @@ impl Vm {
             // The echo area holds the last message; (message nil) clears it.
             let echo = self.slot(prim::ECHO_AREA_MESSAGE);
             if n >= 1 && self.mutator.stack[start] == Value::NIL {
-                self.slots[echo].value = Value::NIL;
+                self.set_var(echo, Value::NIL);
                 return Ok(Value::NIL);
             }
             let value = self.format_string(start, n)?;
-            self.slots[echo].value = value;
+            self.set_var(echo, value);
             // GNU writes the bytes it formatted: a unibyte string's as they
             // are, a raw-byte character as its byte.
             let view = self.str_view(value).ok_or("message: format made no string")?;

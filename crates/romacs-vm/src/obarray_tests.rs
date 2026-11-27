@@ -8,7 +8,7 @@ fn obarray_compiled_call_retains_symbol_slot() {
         let name = vm.make_lisp_string(b"code-owned".to_vec(), false);
         let symbol = vm.obarray_intern(table, name).ok().unwrap();
         let slot = symbol.payload() as usize - 1;
-        vm.slots[slot].value = Value::integer(42).unwrap();
+        vm.set_var(slot, Value::integer(42).unwrap());
         let op = match kind {
             0 => Op::Define(slot, 0), 1 => Op::DefineMacro(slot, 0),
             2 => Op::Direct(0, slot, 0, 0, 0), _ => Op::Sealed(0, slot, 0, 0),
@@ -23,7 +23,7 @@ fn obarray_compiled_call_retains_symbol_slot() {
         let mut roots = [Value::reference(index, 4)];
         vm.collect(&mut roots);
         assert!(vm.obarray_symbol_names.contains_key(&slot), "compiled custom-symbol operand retains its original slot: {kind}");
-        assert_eq!(vm.slots[slot].value, Value::integer(42).unwrap());
+        assert_eq!(vm.var(slot), Value::integer(42).unwrap());
     }
 }
 #[test]
@@ -55,9 +55,9 @@ fn obarray_identity_moves_and_retention_is_flat() {
     assert!(!vm.objects.iter().any(|o| matches!(o, Object::Obarray(_))), "no startup obarray allocation");
     run(&mut vm, "(make-vector 100 nil)");
     run(&mut vm, "(setq ob-root (obarray-make) ob-sym (intern \"custom-name\" ob-root)) (set ob-sym (list (copy-sequence \"payload\")))");
-    let before = vm.slots[vm.names["ob-root"]].value;
+    let before = vm.var(vm.names["ob-root"]);
     vm.collect(&mut []);
-    assert_ne!(before, vm.slots[vm.names["ob-root"]].value, "obarray must move");
+    assert_ne!(before, vm.var(vm.names["ob-root"]), "obarray must move");
     let result = run(&mut vm, "(list (eq ob-sym (intern \"custom-name\" ob-root)) (symbol-value ob-sym))");
     assert_eq!(vm.display(result).unwrap(), "(t (\"payload\"))", "symbol identity and sole-owned value survive moving collection");
     run(&mut vm, "(setq ob-keep ob-root ob-keep-sym ob-sym)");

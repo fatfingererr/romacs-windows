@@ -75,9 +75,9 @@ mod tests {
         let slot = vm.names["reverse-moving-result"];
         // Keep only the numeric old location for the movement assertion, never
         // dereference an unrooted Value after collection.
-        let old = vm.slots[slot].value.0;
+        let old = vm.var(slot).0;
         vm.collect_garbage();
-        assert_ne!(old, vm.slots[slot].value.0, "REVERSE_GC_MOVED");
+        assert_ne!(old, vm.var(slot).0, "REVERSE_GC_MOVED");
         assert_eq!(vm.eval_source("reverse-moving-result").unwrap().display().unwrap(), "((22) (11))", "REVERSE_MOVED_CONTENTS");
     }
 }

@@ -110,7 +110,7 @@ impl Vm {
         // The walk reads each closure's interactive spec by lookup, which a
         // stale table would answer by scanning it whole.
         if let Some(&slot) = self.names.get(super::prim::INTERACTIVE_TABLE) {
-            self.freshen_table(self.slots[slot].value);
+            self.freshen_table(self.var(slot));
         }
         let units = self.seed_roots(roots, (function, plist), limit)?;
         let incarnation = self.plist_value(table, ":incarnation", limit)?;

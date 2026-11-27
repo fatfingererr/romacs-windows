@@ -5,7 +5,7 @@ impl Leaf<'_> {
     /// `current-global-map`.
     pub(crate) fn global_map(&mut self) -> Value {
         self.vm.ensure_keymaps();
-        self.vm.slots[self.vm.names["#:vm2-global-keymap"]].value
+        self.vm.var(self.vm.names["#:vm2-global-keymap"])
     }
     /// A fresh `eql` hash table of ENTRIES, whose keys are distinct.
     pub(crate) fn eql_table(&mut self, entries: &[(Value, Value)]) -> Value {

@@ -221,14 +221,14 @@ impl Vm {
         let highlight = self.slot("redisplay-highlight-region-function");
         let native = self.variable_value(highlight)? == self.display_symbol("romacs--native-region");
         let (overlay, token) = (self.display_symbol("internal-region-overlay"), self.display_symbol("romacs-native-region"));
-        let saved = self.slots[self.buffer_slot].value;
+        let saved = self.buffer_cell();
         let mut work = false;
         for window in self.displayed_windows() {
             let w = self.window(window)?;
             let (buffer, shown) = (w.buffer, w.parameters.iter().any(|&(k, v)| k == overlay && v != Value::NIL && v != token));
-            self.slots[self.buffer_slot].value = buffer;
+            self.set_buffer_cell(buffer);
             let (value, marked) = (self.variable_value(hook), self.variable_value(mark));
-            self.slots[self.buffer_slot].value = saved;
+            self.set_buffer_cell(saved);
             let (value, marked) = (value?, marked? != Value::NIL);
             let functions = |vm: &Self, list: Value| vm.list_values(list).unwrap_or_else(|_| vec![list]);
             let mut members = functions(self, value);

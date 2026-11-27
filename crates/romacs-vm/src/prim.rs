@@ -331,12 +331,12 @@ mod leaf {
         }
         pub(crate) fn set_font_alternative_families(&mut self, raw: Value, names: Vec<Vec<String>>) {
             let slot = self.vm.slot(super::FONT_ALTERNATIVE_FAMILIES);
-            self.vm.slots[slot].value = raw;
+            self.vm.set_var(slot, raw);
             self.vm.display_state.set_font_alternative_families(names);
         }
         pub(crate) fn set_font_alternative_registries(&mut self, raw: Value) {
             let slot = self.vm.slot(super::FONT_ALTERNATIVE_REGISTRIES);
-            self.vm.slots[slot].value = raw;
+            self.vm.set_var(slot, raw);
             self.vm.display_state.free_realized_faces();
         }
         /// xdisp.c safe_calln (see `Vm::safe_call').
@@ -402,11 +402,11 @@ mod leaf {
         /// cell ("#:vm2-..."), rooted like every symbol value; None unset.
         pub(crate) fn internal_value(&mut self, name: &str) -> Option<Value> {
             let slot = self.vm.slot(name);
-            Some(self.vm.slots[slot].value).filter(|&v| v != Value::UNBOUND)
+            Some(self.vm.var(slot)).filter(|&v| v != Value::UNBOUND)
         }
         pub(crate) fn set_internal_value(&mut self, name: &str, value: Value) {
             let slot = self.vm.slot(name);
-            self.vm.slots[slot].value = value;
+            self.vm.set_var(slot, value);
         }
         /// Fget: SYMBOL's KEY property, read as `symbol-plist' reads it.
         pub(crate) fn symbol_property(&mut self, symbol: Value, key: Value) -> std::result::Result<Value, Fault> {
@@ -608,7 +608,7 @@ mod leaf {
         pub fn buffer_name_exists(&self, name: &str) -> bool {
             (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.names.get(&format!("#:vm2-buffer:{name}"))
                 .is_some_and(|&slot| {
-                    self.vm.buffer_state(self.vm.slots[slot].value).ok()
+                    self.vm.buffer_state(self.vm.var(slot)).ok()
                         .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
                 })
         }
@@ -765,7 +765,7 @@ mod leaf {
         /// table once it is made, each ready to read flat: a reader of
         /// what is no table gives no entry.
         fn syntax_tables(&mut self, table: Value) -> [Value; 2] {
-            let standard = self.vm.names.get("#:vm2-standard-syntax").map_or(Value::NIL, |&slot| self.vm.slots[slot].value);
+            let standard = self.vm.names.get("#:vm2-standard-syntax").map_or(Value::NIL, |&slot| self.vm.var(slot));
             self.vm.flatten_table(table);
             self.vm.flatten_table(standard);
             [table, standard]
@@ -953,18 +953,19 @@ mod leaf {
                 return Ok(Value::integer((value.0 & MASK) as i64).unwrap());
             }
             let slot = self.vm.slot("#:vm2-sxhash-eq");
-            if self.vm.slots[slot].value == Value::UNBOUND {
+            if self.vm.var(slot) == Value::UNBOUND {
                 let table = hash::HashTable::new_local_bindings();
-                self.vm.slots[slot].value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+                let cell_value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+                self.vm.set_var(slot, cell_value);
             }
-            let table = self.vm.slots[slot].value;
+            let table = self.vm.var(slot);
             if let Some(hash) = self.vm.declaration_hash_get(table, value).map_err(Fault::Error)? {
                 return Ok(hash);
             }
             let counter = self.vm.slot("#:vm2-next-eq-hash");
-            let hash = self.vm.slots[counter].value.integer_value().unwrap_or(0);
+            let hash = self.vm.var(counter).integer_value().unwrap_or(0);
             let value_hash = Value::integer(hash).map_err(Fault::Error)?;
-            self.vm.slots[counter].value = Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap();
+            self.vm.set_var(counter, Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap());
             self.vm.declaration_hash_put(table, value, value_hash).map_err(Fault::Error)?;
             Ok(value_hash)
         }
@@ -1449,15 +1450,15 @@ mod leaf {
         pub(in crate::prim) fn alias_now(&mut self, new: usize, base: Value) -> std::result::Result<(), Fault> {
             let base = if base == Value::NIL || base == Value::TRUE {
                 let slot = self.vm.slot(if base == Value::NIL { "nil" } else { "t" });
-                self.vm.slots[slot].value = base;
+                self.vm.set_var(slot, base);
                 slot
             } else {
                 let slot = self.symbol_slot(base)?;
                 // GNU binds an interned keyword to itself (lread.c intern);
                 // VM2 self-evaluates keywords without a value cell, so give
                 // the cell its GNU value before an alias can read it.
-                if self.vm.interned_keyword_slot(slot) && self.vm.slots[slot].value == Value::UNBOUND {
-                    self.vm.slots[slot].value = base;
+                if self.vm.interned_keyword_slot(slot) && self.vm.var(slot) == Value::UNBOUND {
+                    self.vm.set_var(slot, base);
                 }
                 slot
             };
@@ -1762,7 +1763,7 @@ mod leaf {
             self.vm.ensure_keymaps();
             let map = self.vm.resolve_keymap(map).ok_or_else(|| Fault::Wrong("keymapp", map))?;
             let slot = self.vm.names["#:vm2-global-keymap"];
-            self.vm.slots[slot].value = map;
+            self.vm.set_var(slot, map);
             Ok(Value::NIL)
         }
         pub fn current_local_map(&mut self) -> std::result::Result<Value, Fault> {
@@ -1974,11 +1975,11 @@ mod leaf {
         }
         pub fn hidden_value(&mut self, name: &str) -> Value {
             let slot = self.vm.slot(name);
-            match self.vm.slots[slot].value { Value::UNBOUND => Value::NIL, value => value }
+            match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value }
         }
         pub fn set_hidden_value(&mut self, name: &str, value: Value) {
             let slot = self.vm.slot(name);
-            self.vm.slots[slot].value = value;
+            self.vm.set_var(slot, value);
         }
         /// TABLE's own value at INDEX or its default, ignoring the parent.
         pub fn char_table_own_element(&self, table: Value, index: usize) -> super::Out {

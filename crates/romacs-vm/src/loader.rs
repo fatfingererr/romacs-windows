@@ -133,7 +133,7 @@ impl Vm {
             .collect::<Result<Vec<_>>>()?;
         let value = self.list_value(&values);
         let slot = self.slot("load-path");
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         Ok(())
     }
     /// The loader's record as JSON: the counters and every step, with a
@@ -171,8 +171,9 @@ impl Vm {
         self.autoload_note_provide();
         if !present {
             let slot = self.slot("features");
-            let old = self.slots[slot].value;
-            self.slots[slot].value = self.alloc_cons(feature, old);
+            let old = self.var(slot);
+            let cell_value = self.alloc_cons(feature, old);
+            self.set_var(slot, cell_value);
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");
@@ -189,7 +190,7 @@ impl Vm {
         // Fmemq: stop at the first match, without copying the list; the
         // copy, bounds-checked per element, made each featurep linear in
         // `features' at ~80 instructions an element.
-        let (limit, mut tail) = (self.list_limit(), self.slots[self.names["features"]].value);
+        let (limit, mut tail) = (self.list_limit(), self.var(self.names["features"]));
         for _ in 0..=limit {
             if tail == Value::NIL {
                 return Ok(false);
@@ -252,7 +253,7 @@ impl Vm {
     /// artifact's library resolutions are checked against the same names.
     pub(crate) fn load_path_roots(&mut self) -> Result<Vec<String>> {
         let slot = self.names["load-path"];
-        let entries = self.list_values(self.slots[slot].value)?;
+        let entries = self.list_values(self.var(slot))?;
         let mut roots = Vec::with_capacity(entries.len());
         let mut directory = None;
         for entry in entries {
@@ -318,8 +319,9 @@ impl Vm {
         self.autoload_note_provide();
         if !present {
             let slot = self.slot("features");
-            let old = self.slots[slot].value;
-            self.slots[slot].value = self.alloc_cons(args[0], old);
+            let old = self.var(slot);
+            let cell_value = self.alloc_cons(args[0], old);
+            self.set_var(slot, cell_value);
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");

@@ -1320,7 +1320,7 @@ impl Vm {
             Kind::Int(n) => Value::integer(n).expect("C initial value is a fixnum"),
             Kind::PerBuffer { .. } => unreachable!("C_SPECIALS holds no per-buffer variables"),
         };
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         if !NOT_SPECIAL.contains(&name) {
             self.specials.insert(name.to_owned());
         }
@@ -1335,7 +1335,8 @@ impl Vm {
     pub(crate) fn reseed_environment_variables(&mut self) {
         for variable in C_SPECIALS {
             if let Kind::Lisp(init @ Init::Getenv(..)) = variable.kind && let Some(&slot) = self.names.get(variable.name) {
-                self.slots[slot].value = self.materialize(init);
+                let cell_value = self.materialize(init);
+                self.set_var(slot, cell_value);
             }
         }
     }
@@ -1553,7 +1554,7 @@ impl Vm {
     /// `*scratch*' not yet made) the startup directory.
     pub(crate) fn inherited_directory(&mut self) -> Value {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("default-directory") else { unreachable!("declared") };
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if let Some(buffer) = current.object_index_if()
             && self.per_buffer(buffer).is_some()
         {
@@ -1598,7 +1599,7 @@ impl Vm {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return Vec::new() };
         // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
         let mut buffers = self.buffer_order();
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if !buffers.contains(&current) { buffers.push(current); }
         buffers.into_iter().filter_map(|buffer| {
             let index = buffer.index(0).ok()?.checked_sub(1)?;
@@ -1637,7 +1638,7 @@ impl Vm {
             locals.3.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
                 && locals.get(i).and_then(|name| self.file_name_bytes(name)).is_some()
         };
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         if visits(&current) { return Some(current); }
         self.buffer_order().into_iter().find(visits)
     }
@@ -1741,7 +1742,7 @@ impl Vm {
     /// no local value in BUFFER, within a `let' of its default made there,
     /// sets the default through set_default_internal.
     pub(super) fn sets_shadowed_default(&self, slot: usize, i: u16, buffer: usize) -> bool {
-        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.slots[self.buffer_slot].value)
+        !self.per_buffer_local_p(buffer, i) && self.let_shadows_buffer_binding(slot, self.buffer_cell())
     }
     /// GNU `set_internal`, SYMBOL_FORWARDED arm (data.c:1791-1818).
     pub(super) fn set_forwarded(&mut self, slot: usize, fwd: Fwd, value: Value, flag: SetFlag) -> std::result::Result<(), Fault> {
@@ -1786,7 +1787,7 @@ impl Vm {
     /// default (SPECPDL_LET_DEFAULT).
     pub(super) fn forwarded_binding(&mut self, slot: usize, fwd: Fwd) -> std::result::Result<(usize, Value, Value, Let), Fault> {
         let old = self.forwarded_value(fwd).map_err(Fault::Error)?;
-        let owner = self.slots[self.buffer_slot].value;
+        let owner = self.buffer_cell();
         // Only a per-buffer variable needs the current buffer; binding any
         // other forwarded variable must not create the initial one.
         let let_default = self.localized_forwarded(slot).is_some() || match fwd {
