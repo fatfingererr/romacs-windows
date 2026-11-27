@@ -58,7 +58,7 @@ pub(crate) const EMPTY_LINECOL: Linecol = Linecol { line: 0, col: 0, bytepos: 0 
 /// and its text's registry, so every text mutation edits the tree at once
 /// as GNU's insdel calls do.
 pub(crate) struct Core {
-    pub tree: Option<Rc<Tree>>,
+    pub tree: Option<Tree>,
     pub need_reparse: bool,
     /// `visible_beg/end`: the text the tree sees, 1-based bytes.
     pub visible: (i64, i64),
@@ -232,11 +232,11 @@ impl Early {
         let changes = self.changes.take()?;
         let tree = self.landed.take().or_else(|| self.result.recv().ok()).flatten()?.tree();
         let mut core = Core::new(self.visible, None);
-        core.tree = Some(Rc::new(tree));
+        core.tree = Some(tree);
         for change in &changes {
             core.record(Change { linecols: None, ..*change }, text);
         }
-        Rc::into_inner(core.tree.take()?).map(|tree| (tree, core.visible, !changes.is_empty()))
+        core.tree.take().map(|tree| (tree, core.visible, !changes.is_empty()))
     }
 }
 
@@ -295,7 +295,7 @@ impl Core {
         if self.ahead.as_mut().is_some_and(|ahead| !ahead.record(c)) {
             self.ahead = None;
         }
-        let Some(tree) = &self.tree else { return };
+        let Some(tree) = &mut self.tree else { return };
         let (visible_beg, visible_end) = self.visible;
         let start_offset = visible_end.min(visible_beg.max(c.start)) - visible_beg;
         let old_end_offset = visible_end.min(visible_beg.max(c.old_end)) - visible_beg;
@@ -323,7 +323,7 @@ impl Core {
     /// accessible region BEGV..ZV (1-based bytes), the parse forced when it
     /// moved. LINECOLS are the buffer's for BEGV and ZV, when tracking.
     pub(crate) fn sync_visible(&mut self, begv: i64, zv: i64, linecols: Option<(Linecol, Linecol)>) {
-        let Some(tree) = &self.tree else {
+        let Some(tree) = &mut self.tree else {
             self.visible = (begv, zv);
             return;
         };
@@ -508,7 +508,8 @@ pub(crate) struct Parser {
 pub(crate) struct Node {
     pub parser: Value,
     pub node: native::Node,
-    pub tree: Rc<Tree>,
+    /// The frozen tree NODE points into, which keeps it alive.
+    pub tree: std::sync::Arc<native::Generation>,
     pub timestamp: u64,
 }
 
@@ -576,11 +577,16 @@ impl Compiled {
 // GC_PUBLIC: tree-sitter accessors
 pub(crate) struct Task {
     pub values: Vec<Value>,
+    /// The task's own, behind a cell so that a step of the walk or capture
+    /// writes it without the arena's write barrier: it holds no Lisp value,
+    /// and `values` keeps the barrier for those. A copy of the task (the
+    /// compiled-Lisp encoder's, which then refuses it) copies it.
     // CELL(Plain)
-    pub state: Rc<RefCell<TaskState>>,
+    pub state: Box<RefCell<TaskState>>,
 }
 
 /// The native part of a suspended primitive (`prim/leaf/treesit.rs`).
+#[derive(Clone)]
 pub(crate) enum TaskState {
     /// treesit-query-capture between `#pred?` calls.
     Capture(crate::treesit::Capture),
@@ -591,6 +597,7 @@ pub(crate) enum TaskState {
 /// treesit-query-capture's matches and progress. `values` of the task
 /// holds, from index 0: the parser, then per match its capture names and
 /// nodes in pairs, as MATCHES's ranges index them.
+#[derive(Clone)]
 pub(crate) struct Capture {
     pub compiled: std::sync::Arc<Compiled>,
     /// (pattern, start in `values`, capture count) per match.
@@ -607,6 +614,7 @@ pub(crate) struct Capture {
 }
 
 /// The faces part of a capture task (`romacs--treesit-fontify`).
+#[derive(Clone)]
 pub(crate) struct Fontify {
     pub start: i64,
     pub end: i64,
@@ -632,9 +640,13 @@ impl Fontify {
 /// A walk of a tree (search, sparse tree, match) between predicate calls:
 /// the cursor, the predicate results of the current node so far, and the
 /// walk's own state.
+#[derive(Clone)]
 pub(crate) struct Walk {
     pub cursor: native::Cursor,
-    pub tree: Rc<Tree>,
+    pub tree: std::sync::Arc<native::Generation>,
+    /// The parser timestamp of the node the walk started from: the nodes it
+    /// gives are of TREE, and outdated once that is (a predicate may reparse).
+    pub timestamp: u64,
     pub results: Vec<bool>,
     /// The pending call: whether it is guarded, and the parser's timestamp
     /// when it was made.
@@ -642,6 +654,7 @@ pub(crate) struct Walk {
     pub kind: WalkKind,
 }
 
+#[derive(Clone)]
 pub(crate) enum WalkKind {
     /// treesit-node-match-p.
     Match,

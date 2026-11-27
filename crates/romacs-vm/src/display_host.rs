@@ -233,7 +233,7 @@ impl Vm {
     pub fn set_display_host(&mut self, host: Option<Box<dyn DisplayHost>>) {
         // Another display's font-objects are none of this one's.
         let objects = self.slot(crate::prim::FONT_OBJECTS);
-        self.slots[objects].value = crate::Value::NIL;
+        self.set_var(objects, crate::Value::NIL);
         // Nor is the bar it painted: its band, click map and expansion.
         self.status_bar_line = None;
         self.display_state.forget_status_bar();

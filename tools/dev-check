@@ -8,6 +8,7 @@
               one in twenty makes it a hot file.
   generated   no tracked file a tool of ours makes (tools/lib/generated_files.py).
   agents      every AGENTS.md names only what exists (tools/lib/agents_md.py).
+  git-tests   Rust tests that query Git can find the checkout in the gate.
   functions   no function of Romacs's own Lisp over the long-function limit
               is added or grows, beside the merge-base's (tools/lib/smells.py
               check-functions: tools/lib/lisp_functions.py measures), nor one of
@@ -70,6 +71,7 @@ import agents_md  # noqa: E402
 import lisp_layout  # noqa: E402
 import generated_files  # noqa: E402
 import impact  # noqa: E402
+import python_tests  # noqa: E402
 import smells  # noqa: E402
 import test_modules  # noqa: E402
 
@@ -207,6 +209,15 @@ def agents(root):
     if found:
         return 'FAIL', f'{len(found)} stale line(s) in the AGENTS.md files', found
     return 'ok', f'{count} AGENTS.md file(s) name nothing missing', []
+
+
+def gate_git_roots(root):
+    """Check the Rust Git callers before building test targets."""
+    path = 'tools/tests/test_gate_git_roots.py'
+    _, ok, _, output = python_tests.run(root, path)
+    if ok:
+        return 'ok', 'Git callers can find the checkout in the gate', []
+    return ('SKIP' if ok is None else 'FAIL'), f'{path} did not pass', output.splitlines()
 
 
 # The Lisp functions' length.
@@ -597,6 +608,7 @@ def main():
     trunk = gate.trunk(ROOT, args.trunk)
     names = gate.changed_names(ROOT, trunk)
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
+              ('git-tests', *gate_git_roots(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
     failed_tests = None

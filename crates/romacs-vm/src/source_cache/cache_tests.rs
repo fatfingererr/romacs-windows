@@ -6,7 +6,7 @@ use super::*;
 /// The value of the variable NAME.
 fn variable(vm: &mut Vm, name: &str) -> Value {
     let slot = vm.slot(name);
-    vm.slots[slot].value
+    vm.var(slot)
 }
 
 /// A list's entry goes with the list, and only then.

@@ -113,7 +113,9 @@ fn recording(tree: &Path) -> bool {
     if std::env::var_os("FORGE_TRUNK_JOB").as_deref() == Some("1".as_ref()) {
         return true;
     }
-    let branch = Command::new("git").current_dir(tree).args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    let git_root = std::env::var_os("ROMACS_VACUITY_GIT_ROOT");
+    let checkout = git_root.as_deref().map_or(tree, Path::new);
+    let branch = Command::new("git").current_dir(checkout).args(["symbolic-ref", "--quiet", "--short", "HEAD"])
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .output().unwrap();
     assert!(branch.status.success() && branch.stdout == b"beta\n",

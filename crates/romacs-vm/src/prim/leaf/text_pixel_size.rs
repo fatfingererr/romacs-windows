@@ -149,15 +149,15 @@ impl Leaf<'_> {
 
     fn with_buffer<T>(&mut self, buffer: Value, body: impl FnOnce(&mut Self) -> std::result::Result<T, Fault>) -> std::result::Result<T, Fault> {
         let slot = self.vm.buffer_slot;
-        let saved = self.vm.slots[slot].value;
-        self.vm.slots[slot].value = buffer;
+        let saved = self.vm.var(slot);
+        self.vm.set_var(slot, buffer);
         let outcome = body(self);
-        self.vm.slots[slot].value = saved;
+        self.vm.set_var(slot, saved);
         outcome
     }
     fn current_buffer_value(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.slots[self.vm.buffer_slot].value)
+        Ok(self.vm.buffer_cell())
     }
     /// Fget_buffer, which must find a live buffer.
     fn live_buffer_named(&mut self, v: Value) -> std::result::Result<Value, Fault> {
@@ -420,7 +420,7 @@ impl Leaf<'_> {
     /// accessible text (its end past the last line), and the lines moved:
     /// vertical motion where every buffer line is one screen line.
     fn buffer_line_motion(&mut self, pt: i64, lines: i64) -> std::result::Result<(i64, i64), Fault> {
-        let Ok(b) = self.vm.shown_text(self.vm.slots[self.vm.buffer_slot].value) else {
+        let Ok(b) = self.vm.shown_text(self.vm.buffer_cell()) else {
             return Err(unsupported("in a unibyte buffer"));
         };
         let r = b.accessible();
@@ -794,7 +794,7 @@ impl Leaf<'_> {
     /// It tests only ASCII blanks; a byte inside a character it passed
     /// becomes the end of that character, as fetch_char_advance leaves it.
     fn accessible_scan(&mut self, scan: impl FnOnce(&[u8]) -> usize) -> std::result::Result<i64, Fault> {
-        let b = match self.vm.object_if(self.vm.slots[self.vm.buffer_slot].value) {
+        let b = match self.vm.object_if(self.vm.buffer_cell()) {
             Some(Object::Buffer(b)) => b,
             // A unibyte buffer's bytes are its characters.
             Some(Object::ByteBuffer(b)) => {
@@ -871,7 +871,7 @@ impl Leaf<'_> {
     /// Where the iterator refuses what it finds first (composed text), the
     /// row starts at POS.
     fn shown_line(&mut self, area: &TextArea, pos: i64) -> std::result::Result<i64, Fault> {
-        let buffer = self.vm.slots[self.vm.buffer_slot].value;
+        let buffer = self.vm.buffer_cell();
         let (begv, zv) = self.accessible_positions(buffer)?;
         let pos = pos.clamp(begv, zv);
         match Source::new(self, Self::view(area, buffer, begv, zv, None), pos).and_then(|mut source| source.line_at(0)) {
@@ -888,7 +888,7 @@ impl Leaf<'_> {
     }
     /// The current buffer's point.
     fn point_position(&mut self) -> std::result::Result<i64, Fault> {
-        match self.vm.object_if(self.vm.slots[self.vm.buffer_slot].value) {
+        match self.vm.object_if(self.vm.buffer_cell()) {
             Some(Object::Buffer(b)) => Ok(b.char_of_byte(b.point).map_err(Fault::Error)?.0 as i64 + 1),
             Some(Object::ByteBuffer(b)) => Ok(b.point.0 as i64 + 1),
             _ => Err(unsupported("in a unibyte buffer")),
@@ -896,7 +896,7 @@ impl Leaf<'_> {
     }
     /// The number of lines before POS's in the accessible text.
     pub(super) fn line_index(&mut self, pos: i64) -> std::result::Result<i64, Fault> {
-        let Ok(b) = self.vm.shown_text(self.vm.slots[self.vm.buffer_slot].value) else {
+        let Ok(b) = self.vm.shown_text(self.vm.buffer_cell()) else {
             return Err(unsupported("in a unibyte buffer"));
         };
         let r = b.accessible();
@@ -970,7 +970,7 @@ impl Leaf<'_> {
         let slot = if wrap == Wrap::Truncate { 0 } else { 1 };
         let glyph = self.special_glyph_width(slot)?;
         let border = i64::from(!area.rightmost);
-        let zv_after_newline = match self.vm.object_if(self.vm.slots[self.vm.buffer_slot].value) {
+        let zv_after_newline = match self.vm.object_if(self.vm.buffer_cell()) {
             Some(Object::Buffer(b)) => b.as_str()[..b.accessible().end.0].ends_with('\n'),
             Some(Object::ByteBuffer(b)) => b.restriction.end.0 > 0 && b.bytes[b.restriction.end.0 - 1] == b'\n',
             _ => false,
@@ -1049,7 +1049,7 @@ impl<'a> Leaf<'a> {
     /// their context, and the iterator at its start TOP, which may begin a
     /// continuation line (start_display).
     fn hosted_from(&mut self, area: &TextArea, top: i64) -> std::result::Result<(Hosted<'_, 'a>, Ctx, It), Fault> {
-        let buffer = self.vm.slots[self.vm.buffer_slot].value;
+        let buffer = self.vm.buffer_cell();
         let (begv, zv) = match self.vm.shown_text(buffer).ok() {
             Some(b) => {
                 let r = b.accessible();

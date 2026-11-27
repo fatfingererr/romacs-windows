@@ -44,6 +44,7 @@ use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+/// The format written to the manifest.
 pub const FORMAT: &str = "romacs-world 3";
 /// Set in a builder: the store it publishes to.
 const BUILD_ENV: &str = "ROMACS_WORLD_BUILD";
@@ -500,7 +501,7 @@ fn world_key(store: &Path, recipe: &[String], remember: bool) -> std::io::Result
     let executable = file_digest(store, &host::open_world_file("/proc/self/exe")?, remember)?;
     let libraries = libraries_digest()
         .map_err(|e| std::io::Error::other(format!("the libraries this process loaded cannot all be identified: {e}")))?;
-    let mut text = format!("{FORMAT}\nexecutable {}\nlibraries {}\n", hex(&executable), hex(&libraries));
+    let mut text = format!("executable {}\nlibraries {}\n", hex(&executable), hex(&libraries));
     for line in recipe {
         text.push_str(line);
         text.push('\n');

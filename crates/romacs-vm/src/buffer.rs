@@ -21,7 +21,7 @@ mod model_tests {
             let mut vm = Vm::new();
             vm.eval_source_raw(source).unwrap();
             let slot = vm.slot("escaped-temp");
-            let buffer = vm.slots[slot].value;
+            let buffer = vm.var(slot);
             assert!(!vm.buffer_state(buffer).unwrap().live, "{source}");
             assert!(vm.buffer_state(buffer).unwrap().name.is_none());
             assert!(vm.require_live_buffer(buffer).is_err());
@@ -57,7 +57,7 @@ mod model_tests {
           (move-overlay moved-overlay 1 2 tmp)
           (set-buffer big)"#).unwrap();
         let slot = vm.slot("tmp");
-        let tmp = vm.slots[slot].value;
+        let tmp = vm.var(slot);
         let index = tmp.index(0).unwrap() - 1;
         let work = (vm.local_slots(index).len(), vm.buffer_referrers(index).len(), vm.referrers().windows.len());
         vm.eval_source_raw("(kill-buffer tmp)").unwrap();
@@ -170,7 +170,7 @@ mod model_tests {
             assert_referrers_kept(&vm);
             let after = vm.referrers.as_ref().unwrap();
             assert!(after.windows.len() < before.windows.len(), "a window died");
-            let index = |vm: &mut Vm, name: &str| { let slot = vm.slot(name); vm.slots[slot].value.index(0).unwrap() - 1 };
+            let index = |vm: &mut Vm, name: &str| { let slot = vm.slot(name); vm.var(slot).index(0).unwrap() - 1 };
             let (kr, marker, overlay) = (index(&mut vm, "kr"), index(&mut vm, "kr-marker"), index(&mut vm, "kr-overlay"));
             let mut expected = vec![marker, overlay];
             expected.sort_unstable();
@@ -247,7 +247,7 @@ mod model_tests {
         vm.eval_source_raw(r#"(setq ex (get-buffer-create "ex")) (with-current-buffer ex (insert "abcdef"))"#).unwrap();
         vm.referrers();
         let slot = vm.slot("ex");
-        let ex = vm.slots[slot].value.index(0).unwrap() - 1;
+        let ex = vm.var(slot).index(0).unwrap() - 1;
         for _ in 0..20 {
             vm.eval_source_raw("(dotimes (_ 200) (with-current-buffer ex (save-excursion (goto-char 3))))").unwrap();
             vm.collect(&mut []);
@@ -270,7 +270,7 @@ mod model_tests {
         vm.eval_source_raw(r#"
           (while (< i 5000) (set-marker m 1 a) (set-marker m 1 b) (setq i (1+ i)))"#).unwrap();
         let slot = vm.slot("a");
-        let a = vm.slots[slot].value.index(0).unwrap() - 1;
+        let a = vm.var(slot).index(0).unwrap() - 1;
         let listed = vm.referrers.as_ref().and_then(|r| r.chains.get(&a)).map_or(0, |c| c.members.len());
         assert!(listed < 128, "{listed}");
     }
@@ -312,7 +312,7 @@ mod model_tests {
           ok"#).unwrap();
         assert_eq!(ok, Value::TRUE);
         let slot = vm.slot("s");
-        let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.slots[slot].value) else { panic!("string") };
+        let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.var(slot)) else { panic!("string") };
         let scanned = s.scanned.get();
         assert!(scanned > 0 && scanned < 4 * 6000, "{scanned}");
     }
@@ -354,7 +354,7 @@ mod model_tests {
         let mut vm = Vm::new();
         vm.eval_source_raw("(setq lifecycle-buffer (get-buffer-create \"locals-cleanup\" t)) (with-current-buffer lifecycle-buffer (set (make-local-variable 'lifecycle-local) 9))").unwrap();
         let buffer_slot = vm.slot("lifecycle-buffer");
-        let index = vm.slots[buffer_slot].value.index(0).unwrap() - 1;
+        let index = vm.var(buffer_slot).index(0).unwrap() - 1;
         let variable = vm.slot("lifecycle-local");
         assert_eq!(vm.local_slots(index), [variable], "the buffer holds its local");
         vm.eval_source_raw("(kill-buffer lifecycle-buffer)").unwrap();
@@ -365,19 +365,19 @@ mod model_tests {
     fn buffer_identity_and_ticks_survive_representation_changes_and_collection() {
         let mut vm = Vm::new();
         let buffer = vm.create_named_buffer("model-test", false).unwrap();
-        vm.slots[vm.buffer_slot].value = buffer;
+        vm.set_buffer_cell(buffer);
         vm.eval_source_raw("(insert \"abc\") (put-text-property 1 2 'model-property t)").unwrap();
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         assert_eq!((vm.buffer_state(buffer).unwrap().modiff, vm.buffer_state(buffer).unwrap().chars_modiff), (4, 3));
         vm.convert_buffer_utf8(false).unwrap();
         vm.collect(&mut []);
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         let state = vm.buffer_state(buffer).unwrap();
         assert_eq!(state.name.as_deref(), Some("model-test"));
         assert_eq!((state.modiff, state.chars_modiff), (4, 3));
         assert!(state.live && state.modified());
         vm.convert_buffer_utf8(true).unwrap();
-        assert_eq!(vm.named_buffer("model-test"), Some(vm.slots[vm.buffer_slot].value));
+        assert_eq!(vm.named_buffer("model-test"), Some(vm.buffer_cell()));
     }
 }
 
@@ -595,7 +595,7 @@ impl Vm {
     }
     pub(crate) fn named_buffer(&mut self, name: &str) -> Option<Value> {
         let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        let value = self.slots[slot].value;
+        let value = self.var(slot);
         self.buffer_state(value).ok().filter(|b| b.live && b.name.as_deref() == Some(name)).map(|_| value)
     }
     pub(crate) fn create_named_buffer(&mut self, name: &str, unique: bool) -> Result<Value> {
@@ -621,7 +621,7 @@ impl Vm {
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         self.set_directory_of(value.index(0)? - 1, directory);
         let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        self.slots[slot].value = value;
+        self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
@@ -647,9 +647,9 @@ impl Vm {
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.slot(&format!("#:vm2-buffer:{old}"));
-        if self.slots[old_slot].value == buffer { self.slots[old_slot].value = Value::UNBOUND; }
+        if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
         let slot = self.slot(&format!("#:vm2-buffer:{name}"));
-        self.slots[slot].value = buffer;
+        self.set_var(slot, buffer);
         self.buffer_state_mut(buffer)?.name = Some(name.to_owned());
         self.display_state.version += 1;
         Ok(())
@@ -770,9 +770,9 @@ impl Vm {
         // A live buffer is registered under its name alone (rename_buffer_model).
         if let Some(name) = self.buffer_state(value)?.name.clone()
             && let Some(&slot) = self.names.get(&format!("#:vm2-buffer:{name}"))
-            && self.slots[slot].value == value
+            && self.var(slot) == value
         {
-            self.slots[slot].value = Value::UNBOUND;
+            self.set_var(slot, Value::UNBOUND);
         }
         self.unlist_buffer(value);
         let index = value.index(0)? - 1;
@@ -782,7 +782,7 @@ impl Vm {
                 _ => None,
             }
         }).collect();
-        if self.slots[self.buffer_slot].value == value || !windows.is_empty() {
+        if self.buffer_cell() == value || !windows.is_empty() {
             let order = self.buffer_order();
             let replacement = self.other_buffer_safely(&order, value, !windows.is_empty())?;
             let point = match self.object(replacement)? {
@@ -803,8 +803,8 @@ impl Vm {
                 w.end_valid = false;
                 w.vscroll_px = 0;
             }
-            if self.slots[self.buffer_slot].value == value {
-                self.slots[self.buffer_slot].value = replacement;
+            if self.buffer_cell() == value {
+                self.set_buffer_cell(replacement);
             }
         }
         // A killed buffer's markers keep where they were, as charpos does:
@@ -905,7 +905,7 @@ impl Vm {
         }
     }
     pub(super) fn buffer_text_p(&self) -> bool {
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         current == Value::NIL || matches!(self.object_if(current), Some(Object::Buffer(_)))
     }
     /// The current buffer's object index: nil makes `*scratch*` current, a
@@ -913,7 +913,7 @@ impl Vm {
     #[inline]
     pub(super) fn buffer_index(&mut self) -> Result<usize> {
         if let Some((value, index)) = self.mutator.resolved_buffer
-            && value == self.slots[self.buffer_slot].value
+            && value == self.buffer_cell()
         {
             #[cfg(any(test, debug_assertions))]
             self.verify_resolved_buffer(value, index);
@@ -925,10 +925,11 @@ impl Vm {
     fn resolve_buffer(&mut self) -> Result<usize> {
         #[cfg(test)]
         { self.buffer_resolutions += 1; }
-        if self.slots[self.buffer_slot].value == Value::NIL {
-            self.slots[self.buffer_slot].value = self.create_named_buffer("*scratch*", false)?;
+        if self.buffer_cell() == Value::NIL {
+            let cell_value = self.create_named_buffer("*scratch*", false)?;
+            self.set_buffer_cell(cell_value);
         }
-        let v = self.slots[self.buffer_slot].value;
+        let v = self.buffer_cell();
         self.require_live_buffer(v)?;
         let index = v.index(0)? - 1;
         self.mutator.resolved_buffer = Some((v, index));
@@ -1016,7 +1017,7 @@ impl Vm {
                     else { self.named_buffer(&name).ok_or_else(|| format!("no buffer named {name}"))? };
             }
             self.require_live_buffer(v)?;
-            self.slots[self.buffer_slot].value = v;
+            self.set_buffer_cell(v);
             return Ok(v);
         }
         let object = if p == GetProperty && n == 3 {
@@ -1041,7 +1042,7 @@ impl Vm {
             self.buffer_index()?
         };
         if p == CurrentBuffer {
-            return Ok(self.slots[self.buffer_slot].value);
+            return Ok(self.buffer_cell());
         }
         // A labeled restriction bounds narrowing and widening
         // (prim/leaf/labeled_restrictions.rs).
@@ -1141,7 +1142,7 @@ impl Vm {
                 self.family_fetch(marks);
                 edited?;
                 if let Some(at) = at {
-                    self.evaporate_overlays_at(self.slots[self.buffer_slot].value, at..at)?;
+                    self.evaporate_overlays_at(self.buffer_cell(), at..at)?;
                 }
                 Ok(Value::NIL)
             }
@@ -1329,7 +1330,7 @@ impl Vm {
         }
         // This is an explicit text/byte boundary, not a second text encoding.
         // Conversion preserves octets and byte-canonical metadata or fails atomically.
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let mut overlays = self.overlay_ends(buffer)?;
         let replacement = match (&self.objects[index], text) {
             (Object::Buffer(t), false) => {
@@ -1563,7 +1564,7 @@ impl Vm {
                 let deleted = region(args[0], args[1])?;
                 let at = deleted.start;
                 b.replace(deleted, b"")?;
-                self.evaporate_unibyte(self.slots[self.buffer_slot].value, at..at)?;
+                self.evaporate_unibyte(self.buffer_cell(), at..at)?;
                 Ok(Value::NIL)
             }
             Substring => {
@@ -1716,7 +1717,7 @@ mod tests {
             .or_default()
             .insert(vm.intern_property_key("x"), leaf);
         let buffer = vm.allocate_object(Object::ByteBuffer(Box::new(b)));
-        vm.slots[vm.buffer_slot].value = buffer;
+        vm.set_buffer_cell(buffer);
         let f = vm
             .compile(&form(serde_json::json!(["set-buffer-multibyte", "t"])))
             .unwrap();
@@ -1952,7 +1953,7 @@ mod tests {
         let mut roots = [vm.execute_raw(f).unwrap()];
         // Keep the GC assertion about external roots, not the name registry.
         let registry = vm.slot("#:vm2-buffer:rooted-live");
-        vm.slots[registry].value = Value::UNBOUND;
+        vm.set_var(registry, Value::UNBOUND);
         let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
         assert_eq!(
             vm.execute_rooted(churn, &mut roots)
@@ -2121,7 +2122,7 @@ impl Vm {
         use crate::prim::Fault;
         let object = if object == Value::NIL {
             self.buffer_index().map_err(Fault::Error)?;
-            self.slots[self.buffer_slot].value
+            self.buffer_cell()
         } else {
             object
         };
@@ -2240,8 +2241,8 @@ impl Vm {
     /// first-change entry and the modification count.
     pub(crate) fn property_modify_tail(&mut self, buffer: Value, hooks: bool) -> std::result::Result<(), crate::prim::Fault> {
         use crate::prim::Fault;
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let result = (|| -> std::result::Result<(), Fault> {
             if hooks {
                 self.mark_deactivated()?;
@@ -2257,7 +2258,7 @@ impl Vm {
             }
             Ok(())
         })();
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result
     }
 
@@ -2278,12 +2279,12 @@ impl Vm {
         let index = plan.object.object_index().map_err(Fault::Error)?;
         if undo {
             let undo = self.property_undo(plan.object, plan.range.clone(), &plan.change)?;
-            let current = self.slots[self.buffer_slot].value;
-            self.slots[self.buffer_slot].value = plan.object;
+            let current = self.buffer_cell();
+            self.set_buffer_cell(plan.object);
             let result = undo.iter().try_for_each(|(beg, end, prop, value)| {
                 self.record_property_change(*beg, *end, *prop, *value).map_err(Fault::Error)
             });
-            self.slots[self.buffer_slot].value = current;
+            self.set_buffer_cell(current);
             result?;
         }
         let faces = match plan.change {
@@ -2406,15 +2407,15 @@ impl Vm {
     pub(crate) fn modification_hooks_in(&mut self, buffer: Value, range: std::ops::Range<ByteOffset>) -> std::result::Result<Vec<Value>, crate::prim::Fault> {
         if self.textget_nowhere(buffer, &[Key::MODIFICATION_HOOKS]) { return Ok(Vec::new()); }
         let runs = self.property_runs(buffer, range, &[Key::MODIFICATION_HOOKS]);
-        let current = self.slots[self.buffer_slot].value;
-        self.slots[self.buffer_slot].value = buffer;
+        let current = self.buffer_cell();
+        self.set_buffer_cell(buffer);
         let mut hooks = Vec::new();
         let result = runs.iter().try_for_each(|(_, plist)| {
             let value = self.text_property_in(plist, Key::MODIFICATION_HOOKS)?;
             if value != Value::NIL && hooks.last() != Some(&value) { hooks.push(value); }
             Ok(())
         });
-        self.slots[self.buffer_slot].value = current;
+        self.set_buffer_cell(current);
         result.map(|()| hooks)
     }
 

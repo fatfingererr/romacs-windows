@@ -863,12 +863,12 @@ fn a_native_poll_quits_inside_a_compiling_macro_expansion() {
     assert!(quit_signalled(&mut vm, &outcome), "the printer's poll did not quit inside the expansion");
     vm.mutator.quit_unwinding = false;
     let inhibit = vm.slot("inhibit-quit");
-    vm.slots[inhibit].value = Value::TRUE;
+    vm.set_var(inhibit, Value::TRUE);
     let call = prepare(&mut vm, "prin1-to-string", "(list l)");
     assert!(signal.interrupt());
     assert!(invoke(&mut vm, call).is_ok(), "under inhibit-quit the print ends with a value");
     assert!(signal.due(), "inhibit-quit holds the press");
-    vm.slots[inhibit].value = Value::NIL;
+    vm.set_var(inhibit, Value::NIL);
     vm.mutator.expanding.pop();
     vm.mutator.compile_depth -= 1;
 }
@@ -887,22 +887,22 @@ fn a_native_poll_quits_for_a_latched_quit_flag() {
     let append = |vm: &mut Vm| {
         vm.with_kernel_stack(&[list, Value::NIL], |vm, n| vm.inside_quit_scope(|vm| vm.primitive(Append, 0, n)))
     };
-    vm.slots[flag].value = Value::TRUE;
+    vm.set_var(flag, Value::TRUE);
     assert!(!signal.due(), "no press, only the flag");
     assert_eq!(append(&mut vm).err().as_deref(), Some(crate::quit::ESCAPED), "append did not quit for quit-flag");
-    assert_eq!(vm.slots[flag].value, Value::NIL, "the quit took the flag");
+    assert_eq!(vm.var(flag), Value::NIL, "the quit took the flag");
     vm.mutator.propagated_escape = None;
     vm.mutator.quit_unwinding = false;
     let call = prepare(&mut vm, "base64-decode-string", "(list (base64-encode-string (make-string 100000 ?a) t))");
-    vm.slots[flag].value = Value::TRUE;
+    vm.set_var(flag, Value::TRUE);
     let outcome = invoke(&mut vm, call);
     assert!(quit_signalled(&mut vm, &outcome), "base64's probe did not stop for quit-flag");
     vm.mutator.quit_unwinding = false;
-    vm.slots[inhibit].value = Value::TRUE;
-    vm.slots[flag].value = Value::TRUE;
+    vm.set_var(inhibit, Value::TRUE);
+    vm.set_var(flag, Value::TRUE);
     assert!(append(&mut vm).is_ok(), "under inhibit-quit append ends with a value");
-    vm.slots[inhibit].value = Value::NIL;
-    vm.slots[flag].value = Value::NIL;
+    vm.set_var(inhibit, Value::NIL);
+    vm.set_var(flag, Value::NIL);
 }
 
 /// A C-g that lands in a kernel's poll reaches Lisp as `quit`, never as an
@@ -1224,7 +1224,7 @@ fn call_process_quit_is_c_g_s_only_for_its_wait_s_token() {
     let (mut vm, _signal) = busy_vm();
     eval(&mut vm, "(setq quit-test-mine (cons nil nil) quit-test-other (cons nil nil))");
     let (slot_mine, slot_other) = (vm.slot("quit-test-mine"), vm.slot("quit-test-other"));
-    let (mine, other) = (vm.slots[slot_mine].value, vm.slots[slot_other].value);
+    let (mine, other) = (vm.var(slot_mine), vm.var(slot_other));
     { let mut cx = Leaf::new(&mut vm); cx.issue_requit(mine); cx.issue_requit(other); }
     for call in ["(romacs--call-process-quit)", "(romacs--call-process-quit 1)", "(romacs--call-process-quit 2)",
                  "(romacs--call-process-quit (cons nil nil))", "(romacs--call-process-quit (cons (car quit-test-mine) (cdr quit-test-mine)))"] {

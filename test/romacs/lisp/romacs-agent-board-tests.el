@@ -255,6 +255,18 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (should (romacs-agent-settled-p (romacs-agent-get "b")))))
         (delete-directory dir t)))))
 
+;; This editor's own sessions are one source whatever object holds it: a
+;; reload of romacs-agent-log.el once made a second, and the board, still
+;; on the first, never followed a change again.
+(ert-deftest romacs-agent-board-follows-any-local-source ()
+  (let ((romacs-agent-board-source (romacs-agent-log--local-source)) (refreshed 0))
+    (cl-letf (((symbol-function 'romacs-agent-board--refresh) (lambda () (cl-incf refreshed))))
+      (romacs-agent-board--local-refresh)
+      (should (= refreshed 1)))
+    (let ((before romacs-agent-log-local))
+      (eval '(defvar romacs-agent-log-local (romacs-agent-log--local-source)) t)
+      (should (eq romacs-agent-log-local before)))))
+
 (ert-deftest romacs-agent-board-settle-holds-delegated-results ()
   (romacs-agent-board-tests--with
     (let* ((dir (make-temp-file "romacs-board-wake-" t))
@@ -955,7 +967,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
       (should (equal (romacs-agent-board-tests--thread-states (romacs-agent-board-tests--thread-rows lead))
                      '(("stored" idle))))
       (should (equal (romacs-agent-board-tests--activity lead) ""))
-      (should (romacs-agent-settle-recorded "stored" t))
+      (should (romacs-agent-settle-recorded "stored"))
       (romacs-agent-board-tests--flush-worker-rows)
       (should (romacs-agent-settled-p (romacs-agent-store-row-session "stored")))
       (should (equal (romacs-agent-board-tests--thread-states (romacs-agent-board-tests--thread-rows lead))

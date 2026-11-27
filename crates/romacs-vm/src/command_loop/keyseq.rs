@@ -433,7 +433,7 @@ fn prepare_read(vm: &mut Vm, depth: usize) -> RootFrame {
         f.checkpoint = Some(Box::new(checkpoint));
         f.clean = clean;
     }
-    let buffer = vm.slots[vm.buffer_slot].value;
+    let buffer = vm.buffer_cell();
     vm.root_frame(&[buffer])
 }
 
@@ -469,7 +469,7 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
         }
         !delay
     });
-    let changed = m.leaf(&before, |vm, before| vm.rooted(before, 0) != vm.slots[vm.buffer_slot].value);
+    let changed = m.leaf(&before, |vm, before| vm.rooted(before, 0) != vm.buffer_cell());
     m.leaf(before, Vm::drop_frame);
     read?;
     cleared?;

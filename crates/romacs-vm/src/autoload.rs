@@ -181,11 +181,11 @@ impl Vm {
         let saved = self.root_frame(&[match_data]);
         let queue = self.slot(QUEUE);
         let mark = self.mutator.dynamic.len();
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         // record_unwind_protect (un_autoload, Vautoload_queue); Vautoload_queue = Qt;
         // HOST(dynamic:saved): specbind: pushes a new binding, saving the value it shadows
-        self.mutator.dynamic.push((queue, self.slots[queue].value, buffer, crate::Let::Plain));
-        self.slots[queue].value = Value::TRUE;
+        self.mutator.dynamic.push((queue, self.var(queue), buffer, crate::Let::Plain));
+        self.set_var(queue, Value::TRUE);
         Ok((mark, saved))
     }
     /// Restore the match data (`Fset_match_data (saved, Qt)`) and undo what a
@@ -221,13 +221,13 @@ impl Vm {
     }
     /// GNU `un_autoload`: undo the current level's records, newest first.
     fn un_autoload(&mut self, queue: usize) {
-        let mut tail = std::mem::replace(&mut self.slots[queue].value, Value::TRUE);
+        let mut tail = self.replace_var(queue, Value::TRUE);
         let features = self.slot("features");
         let mut steps = 0;
         while let Ok((record, next)) = self.cons_pair(tail) {
             if let Ok((head, old)) = self.cons_pair(record) {
                 if head == Value::integer(0).unwrap() {
-                    self.slots[features].value = old;
+                    self.set_var(features, old);
                 } else if head.tag() == 7 && head != Value::UNBOUND {
                     let slot = head.payload() as usize - 1;
                     let (definition, is_macro) = match self.cons_pair(old) {
@@ -248,7 +248,7 @@ impl Vm {
     /// active records the old definition. Call before the cell is written.
     pub(super) fn autoload_note_defalias(&mut self, slot: usize) {
         let Some(&queue) = self.names.get(QUEUE) else { return };
-        if self.slots[queue].value == Value::NIL {
+        if self.var(queue) == Value::NIL {
             return;
         }
         let old = self.slots[slot].function;
@@ -262,21 +262,23 @@ impl Vm {
             old
         };
         let record = self.alloc_cons(Value::reference(slot + 1, 7), old);
-        let tail = self.slots[queue].value;
+        let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };
-        self.slots[queue].value = self.alloc_cons(record, tail);
+        let cell_value = self.alloc_cons(record, tail);
+        self.set_var(queue, cell_value);
     }
     /// fns.c:3751: `provide` while a queue is active records `(0 . features)`.
     pub(super) fn autoload_note_provide(&mut self) {
         let Some(&queue) = self.names.get(QUEUE) else { return };
-        if self.slots[queue].value == Value::NIL {
+        if self.var(queue) == Value::NIL {
             return;
         }
         let features = self.slot("features");
-        let record = self.alloc_cons(Value::integer(0).unwrap(), self.slots[features].value);
-        let tail = self.slots[queue].value;
+        let record = self.alloc_cons(Value::integer(0).unwrap(), self.var(features));
+        let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };
-        self.slots[queue].value = self.alloc_cons(record, tail);
+        let cell_value = self.alloc_cons(record, tail);
+        self.set_var(queue, cell_value);
     }
 }
 

@@ -111,8 +111,8 @@ fn symbols_and_functions() {
     vm.eval_source_raw("(setq hp-s 7) (fset 'hp-g (lambda () 1))").expect("runs");
     vm.set_l1(true);
     let slot = vm.slot("hp-s");
-    vm.slots[slot].value = Value::NIL;
-    vm.slots[slot].value = Value::TRUE;
+    vm.set_var(slot, Value::NIL);
+    vm.set_var(slot, Value::TRUE);
     let part = vm.slots.stamps().part();
     assert_eq!(part.len(), 1);
     assert!(matches!(&part[0].1, Image::Sym(old) if old.value == Value::integer(7).unwrap()));
@@ -195,7 +195,7 @@ fn a_reused_symbol_slot_is_born() {
     assert!(!vm.obarray_free_slots.contains(&free), "the freed slot was reused");
     assert_eq!(vm.slots.stamps().state(free), Some(crate::stamps::Stamp::Born), "the reused symbol reads born");
     assert_eq!(vm.mutator.l1_ordered.born, before + 1, "with its Born record");
-    vm.slots[free].value = Value::TRUE;
+    vm.set_var(free, Value::TRUE);
     assert!(vm.slots.stamps().part().iter().all(|(i, _)| *i != free), "no image of the dead slot");
 }
 

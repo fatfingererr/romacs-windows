@@ -46,10 +46,10 @@ impl Leaf<'_> {
             _ => unreachable!(),
         };
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
-        self.vm.slots[self.vm.buffer_slot].value = target;
+        self.vm.set_buffer_cell(target);
         let symbol = self.intern("buffer-file-name");
         let filename = self.variable_value(symbol).map(|v| v.filter(|&v| matches!(self.kind(v), Kind::String | Kind::Bytes)));
-        self.vm.slots[self.vm.buffer_slot].value = current;
+        self.vm.set_buffer_cell(current);
         Ok((state, filename?))
     }
 
@@ -123,7 +123,7 @@ impl Leaf<'_> {
     /// buffer primitive does.
     pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.slots[self.vm.buffer_slot].value)
+        Ok(self.vm.buffer_cell())
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {

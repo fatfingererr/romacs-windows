@@ -91,7 +91,7 @@ pub(super) struct CodeWalk<'a> {
 
 impl<'a> CodeWalk<'a> {
     pub(super) fn new(vm: &'a Vm) -> Self {
-        let interactive = vm.names.get(prim::INTERACTIVE_TABLE).map_or(Value::NIL, |&slot| vm.slots[slot].value);
+        let interactive = vm.names.get(prim::INTERACTIVE_TABLE).map_or(Value::NIL, |&slot| vm.var(slot));
         CodeWalk { data: Walk::new(vm), closures: vec![], cells: vec![], subrs: vec![], functions: vec![], function_of: HashMap::default(),
                    symbol_values: vec![], names: HashMap::default(), anonymous: vec![], anonymous_of: HashMap::default(),
                    caches: HashMap::default(), spine: vec![], interactive, work: 0 }

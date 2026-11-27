@@ -586,7 +586,7 @@ impl Marking {
                     // symbols are never reclaimed (DIVERGENCES VM2-BOOT4), so a
                     // plist is a root for every slot, interned or not.
                     if keep(&s.plist) { w.stack.push(s.plist); }
-                    if keep(&s.value) { w.stack.push(s.value); }
+                    if keep(&s.raw_value()) { w.stack.push(s.raw_value()); }
                 }
                 units
             }

@@ -67,24 +67,24 @@ impl Vm {
         let decode = self.sparse_keymap(Value::NIL);
         self.declare_special_raw("input-decode-map", decode);
         let head = self.keymap_symbol("keymap");
-        let local = self.keymap_cons(head, self.slots[self.names["function-key-map"]].value);
+        let local = self.keymap_cons(head, self.var(self.names["function-key-map"]));
         self.declare_special_raw("local-function-key-map", local);
         for (name, alias, event) in [("esc-map", "ESC-prefix", 27), ("ctl-x-map", "Control-X-prefix", 24)] {
-            let map = self.slots[self.names[name]].value;
+            let map = self.var(self.names[name]);
             let slot = self.slot(alias);
             // Through the one writer of a function cell, which moves the
             // slot's version on: a call site that cached what the alias named
             // before must not go on trusting it.
             self.define_function(slot, map, false).expect("a function cell's version");
-            let global = self.slots[self.names["global-map"]].value;
+            let global = self.var(self.names["global-map"]);
             self.keymap_store(global, Value::integer(event).unwrap(), Value::reference(slot + 1, 7), false).unwrap();
         }
-        let global = self.slots[self.names["global-map"]].value;
+        let global = self.var(self.names["global-map"]);
         self.declare_special_raw("#:vm2-global-keymap", global);
         self.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
         // keyboard.c keys_of_keyboard: the file notification, focus and
         // frame deletion events' special bindings.
-        let special = self.slots[self.names["special-event-map"]].value;
+        let special = self.var(self.names["special-event-map"]);
         for (event, command) in [("file-notify", "file-notify-handle-event"), ("focus-in", "handle-focus-in"), ("focus-out", "handle-focus-out"), ("delete-frame", "handle-delete-frame")] {
             let (event, command) = (self.intern(event), self.intern(command));
             self.keymap_store(special, event, command, false).unwrap();
@@ -533,7 +533,7 @@ impl Vm {
             if c < 0 { return Err("invalid event".into()); }
             let meta = if bytes { 128 } else { 1 << 27 };
             if c & meta != 0 {
-                let prefix = self.slots[self.names["meta-prefix-char"]].value;
+                let prefix = self.var(self.names["meta-prefix-char"]);
                 return Ok(Decoded::Meta(prefix, Value::integer(c & !meta)?));
             }
         } else if !event.tag_is(7) && event != Value::NIL && event != Value::TRUE && self.str_view(event).is_none() {
@@ -631,10 +631,10 @@ impl Vm {
             MakeSparseKeymap => Ok(self.sparse_keymap(args.first().copied().unwrap_or(Value::NIL))),
             Keymapp => Ok(if self.resolve_keymap(args[0]).is_some() || self.autoloaded_keymap(args[0]) { Value::TRUE } else { Value::NIL }),
             Kbd => self.parse_kbd(args[0]),
-            CurrentGlobalMap => Ok(self.slots[self.names["#:vm2-global-keymap"]].value),
+            CurrentGlobalMap => Ok(self.var(self.names["#:vm2-global-keymap"])),
             DefineKey | GlobalSetKey => {
                 let (map, sequence, value, remove) = if p == DefineKey { (args[0], args[1], args[2], n == 4 && args[3] != Value::NIL) }
-                else { (self.slots[self.names["#:vm2-global-keymap"]].value, args[0], args[1], false) };
+                else { (self.var(self.names["#:vm2-global-keymap"]), args[0], args[1], false) };
                 let value = self.keyboard_macro_definition(value)?;
                 let events = self.key_events(sequence)?;
                 let result = self.define_keymap_key(map, &events, value, remove)?;

@@ -541,7 +541,7 @@ impl Vm {
         for hook in ["pre-command-hook", "post-command-hook"] {
             let slot = self.slot(hook);
             let local = value(self, hook)?;
-            if local == self.slots[slot].value { continue; }
+            if local == self.var(slot) { continue; }
             let mut tail = local;
             for _ in 0..64 {
                 let Ok((head, rest)) = self.cons_pair(tail) else { break };
@@ -579,7 +579,7 @@ impl Vm {
         // `romacs-term-send-key' directly, or a global command the route
         // remaps to it (`self-insert-command' for non-ASCII characters).
         let route = value(self, if alternate { "romacs-term--alternate" } else { "romacs-term--passthrough" })?;
-        let global = self.slots[self.names["#:vm2-global-keymap"]].value;
+        let global = self.var(self.names["#:vm2-global-keymap"]);
         // Events with default bindings, as the reader's `key-binding'; remaps
         // without, as `command-remapping'.
         let lookup = |vm: &mut Self, map: Value, key: Value, remap: bool| vm.lookup_one_event(map, key, remap, !remap).ok();

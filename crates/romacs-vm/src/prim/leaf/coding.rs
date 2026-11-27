@@ -883,15 +883,16 @@ impl Leaf<'_> {
     }
     fn coding_store(&mut self, name: Value, spec: Value) -> std::result::Result<(), Fault> {
         let slot = self.vm.slot(ROOT);
-        let table = self.vm.slots[slot].value;
+        let table = self.vm.var(slot);
         self.vm
             .declaration_hash_put(table, name, spec)
             .map_err(Fault::Error)?;
         let slot = self.vm.slot("coding-system-list");
-        let old = self.vm.slots[slot].value;
-        self.vm.slots[slot].value = self.cons(name, old);
+        let old = self.vm.var(slot);
+        let cell_value = self.cons(name, old);
+        self.vm.set_var(slot, cell_value);
         let slot = self.vm.slot("coding-system-alist");
-        let old = self.vm.slots[slot].value;
+        let old = self.vm.var(slot);
         let text = self.symbol_name(name)?;
         let mut tail = old;
         let mut found = false;
@@ -914,7 +915,8 @@ impl Leaf<'_> {
             }
             let text = self.symbol_name_value(name)?;
             let entry = self.cons(text, Value::NIL);
-            self.vm.slots[slot].value = self.cons(entry, old);
+            let cell_value = self.cons(entry, old);
+            self.vm.set_var(slot, cell_value);
         }
         Ok(())
     }
@@ -945,17 +947,16 @@ impl Leaf<'_> {
     }
     pub fn coding_init(&mut self) -> std::result::Result<(), Fault> {
         let slot = self.vm.slot(ROOT);
-        if self.vm.slots[slot].value != Value::UNBOUND {
+        if self.vm.var(slot) != Value::UNBOUND {
             return Ok(());
         }
         self.vm.specials.insert("inhibit-redisplay".into());
         let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 65);
-        self.vm.slots[slot].value = self
-            .vm
-            .allocate_object(data::Object::HashTable(Box::new(table)));
+        let cell_value = self.vm.allocate_object(data::Object::HashTable(Box::new(table)));
+        self.vm.set_var(slot, cell_value);
         for name in ["coding-system-list", "coding-system-alist"] {
             let slot = self.vm.slot(name);
-            self.vm.slots[slot].value = Value::NIL;
+            self.vm.set_var(slot, Value::NIL);
             self.vm.specials.insert(name.into());
         }
         // The existing native condition catalog owns coding-system-error.
@@ -967,7 +968,7 @@ impl Leaf<'_> {
             let name = format!("coding-category-{category}");
             categories.push(self.intern(&name));
             let slot = self.vm.slot(&name);
-            self.vm.slots[slot].value = no_conversion;
+            self.vm.set_var(slot, no_conversion);
         }
         // syms_of_coding: which argument of each operation names its target.
         let target_idx = self.intern("target-idx");
@@ -978,7 +979,7 @@ impl Leaf<'_> {
         }
         let list = self.coding_list(&categories);
         let slot = self.vm.slot("coding-category-list");
-        self.vm.slots[slot].value = list;
+        self.vm.set_var(slot, list);
         self.vm.specials.insert("coding-category-list".into());
         // Exactly the two syms_of_coding definitions, before mule-conf.el.
         let mut args = [Value::NIL; 16];
@@ -1031,7 +1032,7 @@ impl Leaf<'_> {
         self.coding_init()?;
         let slot = self.vm.slot(ROOT);
         self.vm
-            .declaration_hash_get(self.vm.slots[slot].value, name)
+            .declaration_hash_get(self.vm.var(slot), name)
             .map(|v| v.unwrap_or(Value::NIL))
             .map_err(Fault::Error)
     }
@@ -1690,12 +1691,12 @@ impl Leaf<'_> {
     /// Hidden category vectors, created in syms_of_coding's initial state.
     fn coding_category_state(&mut self, name: &str) -> super::super::Out {
         let slot = self.vm.slot(name);
-        let value = self.vm.slots[slot].value;
+        let value = self.vm.var(slot);
         if value != Value::UNBOUND { return Ok(value); }
         let initial: Vec<Value> = if name == PRIORITIES { (0..CATEGORIES.len() as i64).map(num).collect() }
             else { vec![Value::NIL; CATEGORIES.len()] };
         let vector = self.vector(&initial);
-        self.vm.slots[slot].value = vector;
+        self.vm.set_var(slot, vector);
         Ok(vector)
     }
     /// coding.c Fset_coding_system_priority.
