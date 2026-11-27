@@ -1562,6 +1562,9 @@ impl Vm {
             rewrite(v);
             rewrite(buffer);
         }
+        // The running mutator's value cells (`value_cells.rs`).
+        #[cfg(feature = "owner-heaps")]
+        self.visit_cells(&mut |v| rewrite(v));
         for c in &mut self.caches {
             rewrite(&mut c.target);
         }
@@ -2016,6 +2019,10 @@ impl Vm {
             // away from their buffer during the dynamic extent.
             pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
+        // The running mutator's value cells (`value_cells.rs`): roots of
+        // every collection, a minor's too, as no card records their writes.
+        #[cfg(feature = "owner-heaps")]
+        self.visit_cells(&mut |v| if keep(v) { pending.push(*v) });
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());

@@ -637,7 +637,17 @@ impl Vm {
             (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
             (None, Binding::Default) => {
                 let kind = if self.localized(base) { Let::Default } else { Let::Plain };
-                (base, self.var(base), self.buffer_cell(), kind)
+                let saved = self.var(base);
+                // A plain `let` binds the running mutator's cell, turned on
+                // here unless an outer `let` did (`value_cells.rs`).
+                #[cfg(feature = "owner-heaps")]
+                let kind = if kind == Let::Plain && let Some(cell) = self.cell_to_turn_on(base) {
+                    self.turn_cell_on(base, cell);
+                    Let::Cell
+                } else {
+                    kind
+                };
+                (base, saved, self.buffer_cell(), kind)
             }
         };
         if base != self.buffer_slot {

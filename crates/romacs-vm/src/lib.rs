@@ -150,6 +150,8 @@ mod slots;
 mod stamps;
 #[cfg(feature = "owner-heaps")]
 mod owner_heaps;
+#[cfg(feature = "owner-heaps")]
+mod value_cells;
 #[cfg(feature = "owner-heaps-count")]
 mod owner_census;
 mod heap_part;
@@ -1336,6 +1338,10 @@ pub(crate) enum Let {
     Default,
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
+    /// A `Plain` let that turned the running mutator's cell on
+    /// (`value_cells.rs`): its unbind turns the cell off again.
+    #[cfg(feature = "owner-heaps")]
+    Cell,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
@@ -2168,6 +2174,8 @@ impl Vm {
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
+        #[cfg(feature = "owner-heaps")]
+        vm.make_permanent_cells();
         vm.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
         vm.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
         vm.initialize_conditions();
@@ -3876,6 +3884,12 @@ impl Vm {
                 else { self.notify_watchers(base, value, "unlet") };
             [value] = self.release_frame(frame);
             notified?;
+        }
+        // The `let` that turned the mutator's cell on turns it off.
+        #[cfg(feature = "owner-heaps")]
+        if kind == Let::Cell {
+            self.turn_cell_off(slot, value);
+            return Ok(());
         }
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
