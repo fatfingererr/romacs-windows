@@ -119,7 +119,11 @@ fn boundaries_nest_and_close_idempotently() {
 /// store into a world cons takes the `WORLD` check.
 #[test]
 fn a_nested_turn_and_a_wait_leave_the_outer_owner_standing() {
-    let mut vm = vm_in("owner-heaps-outer");
+    // The prologue runs a non-nil `post-command-hook` through
+    // `romacs--safe-run-hooks`, the prelude's (vm/hooks.el).
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().expect("the prelude");
+    vm.eval_source_raw("(set-buffer (get-buffer-create \"owner-heaps-outer\"))").expect("a buffer");
     let world = vm.alloc_cons(Value::NIL, Value::NIL);
     let heap = open(&mut vm);
     vm.eval_source_raw("(save-current-buffer (set-buffer (get-buffer-create \"owner-heaps-inner\")) (romacs--command-loop-prologue nil))")
