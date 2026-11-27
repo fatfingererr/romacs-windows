@@ -367,17 +367,20 @@ fn call_interactively_restores_the_stream_it_saved() {
     assert_eq!(eval(&mut vm, "(list this-command this-original-command real-this-command last-command)"), "(sc-a-tc sc-a-oc sc-a-rc sc-a-lc)");
 }
 
-/// A world image keeps every stream's cells and which stream is current:
-/// built with heap values on both streams and B selected, the restored VM
-/// reads B's, and A's after a switch.
+/// A world image keeps the context cells and which stream is current. A
+/// build switches no streams (`a_build_opens_and_switches_no_input_streams`),
+/// so an image holds stream A, current, with a heap value built into its
+/// cell; streams open after the restore as ever.
 #[test]
-fn a_world_image_keeps_both_streams_and_the_selection() {
-    let mut vm = gnu_lisp::gnu_lisp_with("(progn (setq last-command (list 'sc-a-heap 1))
-        (romacs--input-stream-select (romacs--input-stream-open)) (setq last-command (list 'sc-b-heap 2)))");
+fn a_world_image_keeps_the_cells_and_the_selection() {
+    let mut vm = gnu_lisp::gnu_lisp_with("(setq last-command (list 'sc-a-heap 1))");
     // In the `gnu` target, whose allocator is the world arena, the session
     // is the restored image's, not a boot from source.
     assert!(!romacs_vm::world::arena::serves_heap() || romacs_vm::world::arena::mapped_image().is_some(), "restored from a world");
-    assert_eq!(eval(&mut vm, "last-command"), "(sc-b-heap 2)");
+    assert_eq!(eval(&mut vm, "(list last-command (romacs--input-stream))"), "((sc-a-heap 1) 0)");
+    let b: usize = eval(&mut vm, "(romacs--input-stream-open)").parse().expect("a stream number");
+    select(&mut vm, b);
+    assert_eq!(eval(&mut vm, "last-command"), "nil");
     select(&mut vm, A);
     assert_eq!(eval(&mut vm, "last-command"), "(sc-a-heap 1)");
 }

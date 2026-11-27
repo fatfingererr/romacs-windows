@@ -594,30 +594,41 @@ fn a_tracked_built_in_automatic_local_is_made_local_at_its_first_set() {
     assert_eq!(on, off);
 }
 
-/// `call-interactively` restores its command variables into the stream it
-/// saved them from when startup tracks them too (command-loop C1b, Sol r2
-/// B4): the cells are wrapped by the startup observation, the interactive
-/// spec writes A's `this-command` and switches to B, and A gets its saved
-/// values back while the command sees B's, with build mode on and off.
+/// A world build opens and switches no input streams (command-loop C1b):
+/// both primitives refuse while one is built, during startup or after it,
+/// and serve as ever without build mode.
 #[test]
-fn a_tracked_command_cell_is_restored_into_its_stream() {
+fn a_build_opens_and_switches_no_input_streams() {
     let bootstrap = "\
 (defvar custom-delayed-init-variables nil)
-(defvar sc-result nil)
-(defun sc-four () (list this-command this-original-command real-this-command last-command))
-(defun sc-ci (_x) (interactive (progn (setq this-command 'sc-a-spec) (romacs--input-stream-select 1) (list 1))) (sc-four))
-(unwind-protect
-    (progn (romacs--startup-phase t)
-           (setq this-command 'sc-a-tc this-original-command 'sc-a-oc real-this-command 'sc-a-rc last-command 'sc-a-lc)
-           (romacs--input-stream-select (romacs--input-stream-open))
-           (setq this-command 'sc-b-tc this-original-command 'sc-b-oc real-this-command 'sc-b-rc last-command 'sc-b-lc)
-           (romacs--input-stream-select 0)
-           (setq sc-result (list (call-interactively 'sc-ci) (sc-four) (progn (romacs--input-stream-select 0) (sc-four)))))
+(defun sc-try () (list (condition-case err (romacs--input-stream-open) (error (car (cdr err))))
+                       (condition-case err (romacs--input-stream-select 0) (error (car (cdr err))))))
+(defvar sc-startup nil)
+(unwind-protect (progn (romacs--startup-phase t) (setq sc-startup (sc-try)))
   (romacs--startup-phase nil))
 ";
-    let expected = "((sc-b-tc sc-b-oc sc-b-rc sc-b-lc) (sc-b-tc sc-b-oc sc-b-rc sc-b-lc) (sc-a-tc sc-a-oc sc-a-rc sc-a-lc))";
-    for building in [true, false] {
-        let (mut vm, _) = run_with(if building { "ci-on" } else { "ci-off" }, bootstrap, "", building);
-        assert_eq!(vm.eval_source("sc-result").and_then(romacs_vm::Local::display).unwrap(), expected, "building {building}");
+    let refused = "\"Cannot open or switch input streams while a world is built\"";
+    let (mut on, _) = run_with("streams-on", bootstrap, "(defvar sc-after (sc-try))\n", true);
+    let (mut off, _) = run_with("streams-off", bootstrap, "(defvar sc-after (sc-try))\n", false);
+    let show = |vm: &mut Vm| vm.eval_source("(list sc-startup sc-after)").and_then(romacs_vm::Local::display).unwrap();
+    assert_eq!(show(&mut on), format!("(({refused} {refused}) ({refused} {refused}))"));
+    assert_eq!(show(&mut off), "((1 0) (2 0))");
+}
+
+/// A build still notes the command loop's accesses to its context cells
+/// through their tracking: `call-interactively`'s restore of the command
+/// variables, which startup read as inputs, is noted as a write after it.
+#[test]
+fn a_build_notes_writes_of_the_command_cells() {
+    let bootstrap = "\
+(defvar custom-delayed-init-variables nil)
+(defun sc-ci () (interactive) nil)
+(unwind-protect (progn (romacs--startup-phase t) (list this-command this-original-command real-this-command last-command))
+  (romacs--startup-phase nil))
+";
+    let (_, trace) = run_with("ci-notes", bootstrap, "(call-interactively 'sc-ci)\n", true);
+    let found = tracks(&trace.unwrap());
+    for symbol in ["this-command", "this-original-command", "real-this-command", "last-command"] {
+        assert!(found.contains(&(1, 6, "write".into(), symbol.into())), "{symbol}: {found:?}");
     }
 }
