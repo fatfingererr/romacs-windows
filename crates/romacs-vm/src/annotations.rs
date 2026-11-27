@@ -144,6 +144,11 @@ fn annotation_definition(name: &str) -> Option<serde_json::Value> {
 }
 
 impl Vm {
+    #[inline(always)]
+    fn set_annotation_list(&mut self, slot: usize, entries: &[Value]) {
+        let list = self.list_value(entries);
+        self.set_var(slot, list);
+    }
     // Initialize allocation-bearing defaults only when first interned. VMs that
     // never use annotations need not retain an otherwise unused Lisp graph.
     pub(super) fn initialize_annotation_slot(&mut self, name: &str, slot: usize) {
@@ -154,15 +159,13 @@ impl Vm {
                 let value = self.alloc_cons(key, Value::TRUE);
                 entries.push(value);
             }
-            let cell_value = self.list_value(&entries);
-            self.set_var(slot, cell_value);
+            self.set_annotation_list(slot, &entries);
         } else if name == "yank-excluded-properties" {
             let entries: Vec<_> = YANK_EXCLUDED
                 .iter()
                 .map(|key| Value::reference(self.slot(key) + 1, 7))
                 .collect();
-            let cell_value = self.list_value(&entries);
-            self.set_var(slot, cell_value);
+            self.set_annotation_list(slot, &entries);
         }
         if name == "yank-handled-properties" {
             let mut entries = vec![];
@@ -175,8 +178,7 @@ impl Vm {
                 let entry = self.alloc_cons(key, function);
                 entries.push(entry);
             }
-            let cell_value = self.list_value(&entries);
-            self.set_var(slot, cell_value);
+            self.set_annotation_list(slot, &entries);
         }
         if let Some(definition) = annotation_definition(name) {
             let form = Form::from_json(definition).expect("valid built-in annotation definition");

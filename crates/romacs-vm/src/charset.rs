@@ -201,6 +201,11 @@ impl Vm {
         let value = self.alloc_cons(car, cdr);
         value
     }
+    #[inline(always)]
+    pub(super) fn prepend_charset_name(&mut self, list_slot: usize, name: Value) {
+        let names = self.alloc_cons(name, self.var(list_slot));
+        self.set_var(list_slot, names);
+    }
     pub(super) fn ensure_charsets(&mut self) {
         if self.charsets.initialized {
             return;
@@ -346,8 +351,7 @@ impl Vm {
             self.charsets.ordered_tick += 1;
             self.charsets.ids.push(id as usize);
             self.charsets.bindings.push((name, id as usize));
-            let cell_value = self.charset_cons(name, self.var(list_slot));
-            self.set_var(list_slot, cell_value);
+            self.prepend_charset_name(list_slot, name);
         }
     }
 }

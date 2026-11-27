@@ -3230,6 +3230,22 @@ impl Vm {
         let state = self.buffer_state(w.buffer)?;
         Ok((state.modiff, state.chars_modiff, start))
     }
+    // A format can call format-mode-line again from :eval. Each call roots
+    // its window, buffer and saved selection in slots of its own depth.
+    #[inline(always)]
+    fn format_mode_line_roots(&mut self, window: Value, buffer: Value, face: Value) -> Result<[usize; 5]> {
+        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.var(slot) == Value::UNBOUND }).unwrap();
+        let slots = ["", "-buffer", "-face", "-selected", "-current"]
+            .map(|suffix| self.slot(&format!("#:vm2-format-mode-line-{depth}{suffix}")));
+        let [root, buffer_slot, face_slot, saved_window, saved_buffer] = slots;
+        self.set_var(root, window);
+        self.set_var(buffer_slot, buffer);
+        self.set_var(face_slot, face);
+        let selected = self.selected_window_value()?;
+        self.set_var(saved_window, selected);
+        self.set_var(saved_buffer, self.buffer_cell());
+        Ok(slots)
+    }
     /// GNU `Fformat_mode_line` (`src/xdisp.c:29058`): FORMAT expanded as
     /// WINDOW's band (the selected window by default) for BUFFER (WINDOW's
     /// by default), with WINDOW selected and BUFFER current meanwhile, by
@@ -3278,18 +3294,8 @@ impl Vm {
         } else {
             face
         };
-        // A format can call format-mode-line again from :eval: each call
-        // roots its window, buffer and the selection it restores in slots
-        // of its own depth.
-        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.var(slot) == Value::UNBOUND }).unwrap();
-        let [root, buffer_slot, face_slot, saved_window, saved_buffer] = ["", "-buffer", "-face", "-selected", "-current"]
-            .map(|suffix| self.slot(&format!("#:vm2-format-mode-line-{depth}{suffix}")));
-        self.set_var(root, window);
-        self.set_var(buffer_slot, buffer);
-        self.set_var(face_slot, face);
-        let cell_value = self.selected_window_value()?;
-        self.set_var(saved_window, cell_value);
-        self.set_var(saved_buffer, self.buffer_cell());
+        let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
+            self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
