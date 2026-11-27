@@ -97,16 +97,41 @@ fn a_turn_needs_a_current_buffer_and_makes_none() {
     assert_eq!(vm.objects.len(), objects, "nothing made");
 }
 
-/// A nested `Open` commits the open turn and begins the next; a `Close`
-/// with none open does nothing.
+/// A nested `Open` commits the open turn and begins the next; its `Close`
+/// commits that and reopens the outer owner; a `Close` with none open
+/// does nothing.
 #[test]
 fn boundaries_nest_and_close_idempotently() {
     let mut vm = vm_in("owner-heaps-nest");
     let heap = open(&mut vm);
     assert_eq!(open(&mut vm), heap, "the same owner, a new turn");
+    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
+    assert_eq!(vm.owner_open_heap(), Some(heap), "the outer turn's owner again");
     close(&mut vm);
     close(&mut vm);
-    assert_eq!(vm.owner_heaps_totals()[0], 2, "two turns committed");
+    assert_eq!(vm.owner_heaps_totals()[0], 3, "the outer turn's two segments and the nested turn committed");
+}
+
+/// P0B-5: a command whose body runs a nested dispatched turn (the nil
+/// prologue, as a recursive edit's entry runs it) in another buffer, and a
+/// wait's segment boundary, keeps its owner: its next allocation is the
+/// owner's, and its store into a world cons takes the `WORLD` check.
+#[test]
+fn a_nested_turn_and_a_wait_leave_the_outer_owner_standing() {
+    let mut vm = vm_in("owner-heaps-outer");
+    let world = vm.alloc_cons(Value::NIL, Value::NIL);
+    let heap = open(&mut vm);
+    vm.eval_source_raw("(save-current-buffer (set-buffer (get-buffer-create \"owner-heaps-inner\")) (romacs--command-loop-prologue nil))")
+        .expect("a nested prologue");
+    assert_eq!(vm.owner_open_heap(), Some(heap), "the outer owner after the nested turn");
+    vm.segment_boundary();
+    assert_eq!(vm.owner_open_heap(), Some(heap), "the outer owner after a wait's boundary");
+    let after = vm.alloc_cons(Value::NIL, Value::NIL);
+    assert_eq!(vm.conses.heap_of(cons(after)), heap, "the outer owner's allocation");
+    let stores = vm.owner_heaps_totals()[4];
+    vm.conses.set_car(cons(world), Value::TRUE);
+    assert_eq!(vm.owner_heaps_totals()[4], stores + 1, "the world store took the WORLD check");
+    close(&mut vm);
 }
 
 /// P0B-1: a thaw in a turn, with the owner's card partly filled, places the

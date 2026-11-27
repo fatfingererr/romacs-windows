@@ -27,6 +27,10 @@ pub(crate) struct Turns {
     next: u8,
     /// The open turn's owner, or None.
     open: Option<u8>,
+    /// The owner each open edge found open, innermost last: its close
+    /// reopens it, so a nested pair (a recursive edit's prologue and steps)
+    /// leaves the outer turn's owner standing (P0B-5).
+    outer: Vec<Option<u8>>,
     /// Turns closed.
     turns: u64,
 }
@@ -58,14 +62,24 @@ impl Turns {
 impl Vm {
     /// The command loop's boundary (`command_loop::boundary`), P2's commit
     /// and freeze point: the open turn, if any, commits; at an `Open` a turn
-    /// of the current buffer's owner begins. Nothing here allocates or runs
-    /// Lisp: with no current buffer yet the segment is the world's.
+    /// of the current buffer's owner begins, and at its `Close` the owner
+    /// the `Open` found open reopens. No Lisp runs and no Lisp object is
+    /// allocated: with no current buffer yet the segment is the world's.
     pub(crate) fn owner_boundary(&mut self, edge: crate::command_loop::Edge) {
-        if self.owner_turns.open.is_some() {
+        let open = self.owner_turns.open;
+        if open.is_some() {
             self.owner_commit();
         }
-        if edge == crate::command_loop::Edge::Open {
-            self.owner_begin();
+        match edge {
+            crate::command_loop::Edge::Open => {
+                self.owner_turns.outer.push(open);
+                self.owner_begin();
+            }
+            crate::command_loop::Edge::Close => {
+                if let Some(Some(heap)) = self.owner_turns.outer.pop() {
+                    self.owner_open(heap);
+                }
+            }
         }
     }
     /// Begin a turn of the current buffer: every allocation goes to its
@@ -81,7 +95,11 @@ impl Vm {
             _ => turns.heap_of(buffer),
         };
         turns.last = Some((buffer, heap));
-        turns.open = Some(heap);
+        self.owner_open(heap);
+    }
+    /// HEAP's turn opens: every allocation goes to it until the turn commits.
+    fn owner_open(&mut self, heap: u8) {
+        self.owner_turns.open = Some(heap);
         #[cfg(feature = "owner-heaps-count")]
         crate::owner_census::turn(true);
         if heap != WORLD_HEAP {
@@ -117,7 +135,7 @@ impl Vm {
     /// Refuse an image of owner state no restore remakes: an open turn, or
     /// entries in an owner's or `H_BUF`'s cards (`world::image::capture`).
     pub(crate) fn require_no_owner_heaps(&self) -> Result<()> {
-        if self.owner_turns.open.is_some() || self.has_owned_cards() {
+        if self.owner_turns.open.is_some() || self.owner_turns.outer.iter().any(Option::is_some) || self.has_owned_cards() {
             return Err("no image captured: owner heaps hold state (an open turn, or owners' cards)".into());
         }
         Ok(())
