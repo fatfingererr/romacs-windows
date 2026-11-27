@@ -703,6 +703,12 @@ impl<T: Fill> Table<T> {
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> usize {
         if self.flags != 0 {
+            // An owner's turn alone (no `L1`) bumps its cursor here; the rest,
+            // a new card included, goes out of line.
+            #[cfg(feature = "owner-heaps")]
+            if self.flags == owner::OWNER && let Some(i) = self.owner_bump() {
+                return self.owner_place(i, value);
+            }
             return self.alloc_flagged(value);
         }
         self.alloc_stamped(value, false)
