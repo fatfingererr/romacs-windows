@@ -96,6 +96,10 @@ pub struct Tally {
     late_escapes: Cell<u64>,
     // CELL(Plain): a count
     unpaired_waits: Cell<u64>,
+    // CELL(Plain): how many entries of this mutator are running (`enter`)
+    running: Cell<u32>,
+    // CELL(Plain): whether this is the thread's installed tally (`INSTALLED`)
+    installed: Cell<bool>,
 }
 
 impl Tally {
@@ -164,21 +168,12 @@ impl Tally {
     }
 }
 
-/// This thread's scope: the tally of the last mutator that entered (kept
-/// installed after its entry exits, replaced only when another enters),
-/// its address to tell mutators apart, and whether a mutator is in scope
-/// now (`on`), which every crossing tests first.
-struct Scope {
-    // CELL(Plain): whether a mutator is in scope on this thread
-    on: Cell<bool>,
-    // CELL(Plain): the installed tally's address, only ever compared
-    at: Cell<*const Tally>,
-    // CELL(Plain): the installed tally, which holds no Value
-    tally: RefCell<Option<Rc<Tally>>>,
-}
-
 thread_local! {
-    static SCOPE: Scope = const { Scope { on: Cell::new(false), at: Cell::new(std::ptr::null()), tally: RefCell::new(None) } };
+    /// The tally of the last mutator that entered on this thread: kept
+    /// installed after its entry exits, replaced only when another enters.
+    /// A mutator is in scope while the installed tally runs an entry.
+    // CELL(Plain): the installed tally, which holds no Value
+    static INSTALLED: RefCell<Option<Rc<Tally>>> = const { RefCell::new(None) };
 }
 
 /// One more of COUNT.
@@ -194,66 +189,66 @@ pub fn scoped<R>(tally: &Rc<Tally>, f: impl FnOnce() -> R) -> R {
 }
 
 /// An entry's scope (`Vm::in_scope`), put back as it was when dropped, a
-/// caught panic's included. The same mutator entering again is a no-op;
-/// an outermost entry sets `on`; another mutator's swaps the installed
-/// tally, which the guard puts back.
+/// caught panic's included: its tally runs one entry fewer, and a tally it
+/// swapped out of another mutator's run is installed again.
 pub struct Entered {
-    /// Nothing to put back: the mutator was in scope already.
-    nested: bool,
-    /// Whether a mutator was in scope before.
-    was_on: bool,
-    /// Whether this entry swapped another mutator's tally out, which
-    /// `previous` holds to put back.
+    tally: Rc<Tally>,
+    /// Whether this entry swapped out the tally of a mutator running an
+    /// entry, which `previous` holds to put back.
     swapped: bool,
     previous: Option<Rc<Tally>>,
 }
 
-/// TALLY's mutator in this thread's scope until the guard drops: one
-/// compare when it is in scope already, a flag set when it was the last to
-/// enter, an `Rc` clone only when another mutator's tally is installed.
+/// TALLY's mutator in this thread's scope until the guard drops. A `Vm`
+/// stays on its thread, so when its tally is the installed one the entry
+/// touches no thread-local: a count up, and down when the guard drops.
 #[must_use]
+#[inline]
 pub fn enter(tally: &Rc<Tally>) -> Entered {
-    SCOPE.with(|scope| {
-        let was_on = scope.on.get();
-        let same = std::ptr::eq(scope.at.get(), Rc::as_ptr(tally));
-        if was_on && same {
-            return Entered { nested: true, was_on, swapped: false, previous: None };
-        }
-        scope.on.set(true);
-        if same {
-            return Entered { nested: false, was_on, swapped: false, previous: None };
-        }
-        scope.at.set(Rc::as_ptr(tally));
-        let previous = scope.tally.replace(Some(Rc::clone(tally)));
-        // An outermost entry leaves its tally installed when it exits; one
-        // inside another mutator's puts that one's back.
-        Entered { nested: false, was_on, swapped: was_on, previous }
-    })
+    let (swapped, previous) = if tally.installed.get() { (false, None) } else { install(tally) };
+    tally.running.set(tally.running.get() + 1);
+    Entered { tally: Rc::clone(tally), swapped, previous }
+}
+
+/// `enter` of TALLY where another mutator's tally is installed: install
+/// it, and say whether that other one was running an entry, with it to
+/// put back if so. An outermost entry leaves TALLY installed when it exits.
+#[cold]
+#[inline(never)]
+fn install(tally: &Rc<Tally>) -> (bool, Option<Rc<Tally>>) {
+    let previous = INSTALLED.with(|installed| installed.replace(Some(Rc::clone(tally))));
+    tally.installed.set(true);
+    if let Some(previous) = &previous { previous.installed.set(false); }
+    let swapped = previous.as_ref().is_some_and(|previous| previous.running.get() > 0);
+    (swapped, previous.filter(|_| swapped))
+}
+
+/// Put PREVIOUS back in place of TALLY, as the installed tally.
+#[cold]
+#[inline(never)]
+fn reinstall(tally: &Tally, previous: Option<Rc<Tally>>) {
+    tally.installed.set(false);
+    if let Some(previous) = &previous { previous.installed.set(true); }
+    INSTALLED.with(|installed| *installed.borrow_mut() = previous);
 }
 
 impl Drop for Entered {
+    #[inline]
     fn drop(&mut self) {
-        if self.nested { return }
-        SCOPE.with(|scope| {
-            scope.on.set(self.was_on);
-            if self.swapped {
-                let previous = self.previous.take();
-                scope.at.set(previous.as_ref().map_or(std::ptr::null(), Rc::as_ptr));
-                *scope.tally.borrow_mut() = previous;
-            }
-        });
+        self.tally.running.set(self.tally.running.get() - 1);
+        if self.swapped { reinstall(&self.tally, self.previous.take()); }
     }
 }
 
 /// Whether a mutator is in scope on this thread.
 #[must_use]
 pub fn in_scope() -> bool {
-    SCOPE.with(|scope| scope.on.get())
+    INSTALLED.with(|installed| installed.borrow().as_ref().is_some_and(|tally| tally.running.get() > 0))
 }
 
 /// The tally in scope, if a mutator is.
 fn active() -> Option<Rc<Tally>> {
-    SCOPE.with(|scope| if scope.on.get() { scope.tally.borrow().clone() } else { None })
+    INSTALLED.with(|installed| installed.borrow().as_ref().filter(|tally| tally.running.get() > 0).cloned())
 }
 
 /// A flag of a tally set for an extent, and put back on every exit, a
@@ -385,10 +380,8 @@ pub fn gap<R>(f: impl FnOnce() -> R) -> R {
 
 /// Run F on the tally in scope, if a mutator is.
 fn with_active(f: impl FnOnce(&Tally)) {
-    SCOPE.with(|scope| {
-        if scope.on.get() && let Some(tally) = scope.tally.borrow().as_deref() {
-            f(tally);
-        }
+    INSTALLED.with(|installed| {
+        if let Some(tally) = installed.borrow().as_deref() && tally.running.get() > 0 { f(tally) }
     });
 }
 
