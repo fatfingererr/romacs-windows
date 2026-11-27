@@ -81,7 +81,7 @@ impl Vm {
             Object::ByteBuffer(b) => b.restriction.clone(),
             _ => return Err("buffer required".into()),
         };
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let tree = self.marker_anchors_mut(buffer)?;
         let [begv, zv] = [bounds.start, bounds.end].map(|at| tree.create(u32::try_from(at.0).expect("an anchor offset"), Bias::Left).expect("restriction anchor"));
         let [begv, zv] = [begv, zv].map(|anchor| {

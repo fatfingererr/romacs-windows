@@ -10,7 +10,6 @@
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
 //! values are, not which, and marks nothing. Mutable slot access also sets
 //! the symbol's written-since-restore bit, which outlives collections.
-use crate::Slot;
 use crate::heap_part::{Image, SlotImage};
 use crate::stamps::Stamps;
 use crate::Value;
@@ -18,6 +17,101 @@ use crate::table::{L1, RECORDS};
 
 /// Slots to a card.
 const CARD: usize = 64;
+
+/// A symbol's slot. Its value cell is this module's: every read and write of
+/// it goes through the funnel below (`Vm::var`, `Vm::set_var` and the
+/// current buffer's), where a per-mutator cell and a pinned world version
+/// can come in; the collector, the image and the restore read it raw
+/// (`Slot::raw_value`, registered in `tests/no_remote_references.rs`'s
+/// `PAST_THE_BARRIER`, which holds every name past the funnel).
+#[derive(romacs_snapshot::Snapshot)]
+pub(crate) struct Slot {
+    value: Value,
+    pub(crate) function: Value,
+    pub(crate) version: u64,
+    /// GNU `u.s.plist` (lisp.h): the symbol's own property list, owned by the
+    /// symbol OBJECT, never by its name. A moving heap Value: a collector
+    /// root, marked and forwarded with the slot (gc.rs).
+    pub(crate) plist: Value,
+    /// Whether and how the variable may have buffer-local values, which
+    /// each buffer keeps in its own store (`local_vars.rs`).
+    pub(crate) localness: crate::Localness,
+    /// Object-owned declaration flag for uninterned symbols.
+    pub(crate) declared_special: bool,
+    pub(crate) written_since_restore: bool,
+}
+impl Slot {
+    pub(crate) const fn new() -> Self {
+        Self {
+            value: Value::UNBOUND,
+            function: Value::UNBOUND,
+            version: 1,
+            plist: Value::NIL,
+            localness: crate::Localness::Never,
+            declared_special: false,
+            written_since_restore: false,
+        }
+    }
+}
+
+impl Slot {
+    /// The value cell as stored, past the funnel: what the collector, the
+    /// image and the restore read (`PAST_THE_BARRIER` holds their files).
+    #[inline(always)]
+    pub(crate) fn raw_value(&self) -> Value {
+        self.value
+    }
+    /// A slot restored from an image, its value cell VALUE and its function
+    /// cell FUNCTION, past the funnel (the code image's restore).
+    pub(crate) fn image_slot(value: Value, function: Value) -> Self {
+        Self { value, function, ..Self::new() }
+    }
+    /// As `raw_value`, to rewrite in place (the collector's forwarding, the
+    /// restore's relocation).
+    #[inline(always)]
+    pub(crate) fn raw_value_mut(&mut self) -> &mut Value {
+        &mut self.value
+    }
+}
+
+impl crate::Vm {
+    /// SLOT's value cell: the stored value, no buffer-local, forwarding or
+    /// watcher (`Vm::variable_value` reads those on top of it). Every read of
+    /// a value cell enters here.
+    #[inline(always)]
+    pub(crate) fn var(&self, slot: usize) -> Value {
+        self.slots[slot].value
+    }
+    /// Store VALUE in SLOT's value cell, through the slot's write handout
+    /// (its card, its written bit, L1's image). Every write enters here.
+    #[inline(always)]
+    pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
+        self.slots[slot].value = value;
+    }
+    /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
+    #[inline(always)]
+    pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
+        std::mem::replace(&mut self.slots[slot].value, value)
+    }
+    /// The current buffer's cell: the buffer its slot holds, nil before the
+    /// first one (D5: the cell R3b makes per mutator).
+    #[inline(always)]
+    pub(crate) fn buffer_cell(&self) -> Value {
+        self.slots[self.buffer_slot].value
+    }
+    /// Make VALUE the current buffer's cell's value.
+    #[inline(always)]
+    pub(crate) fn set_buffer_cell(&mut self, value: Value) {
+        let slot = self.buffer_slot;
+        self.slots[slot].value = value;
+    }
+    /// As `set_buffer_cell`; the value it held.
+    #[inline(always)]
+    pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
+        let slot = self.buffer_slot;
+        std::mem::replace(&mut self.slots[slot].value, value)
+    }
+}
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {

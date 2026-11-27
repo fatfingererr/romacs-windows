@@ -638,11 +638,28 @@ alone: one projection, whoever reads rows."
                         :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled :failed (eql failed 1)
                         :permission-mode mode :context-used used :context-window window :plan-offer offer)))
 
+(defvar romacs-agent-store--settlements (make-hash-table :test #'equal)
+  "Each session id to the settlement (SEEN SETTLED RESUME) the writer was
+asked to put in its row and has not yet: its rows read here say it
+meanwhile, so no view draws one older than what the user just did.")
+
+(defun romacs-agent-store--as-asked (row)
+  "ROW (`romacs-agent-store--row-columns') as this editor last asked the
+writer to make it: a settlement still on its way to it read in."
+  (if-let* ((fields (gethash (car row) romacs-agent-store--settlements)))
+      (let ((row (copy-sequence row)))
+        (pcase-let ((`(,seen ,settled ,resume) fields))
+          (setf (nth 13 row) seen (nth 14 row) settled (nth 20 row) resume))
+        row)
+    row))
+
 (defun romacs-agent-store-row (id)
   "Session ID's row (`romacs-agent-store--row-columns'), or nil."
-  (when-let* ((db (romacs-agent-store--open)))
-    (car (sqlite-select db (concat "select " romacs-agent-store--row-columns " from sessions where id = ?")
-                        (list id)))))
+  (when-let* ((db (romacs-agent-store--open))
+              (row (car (sqlite-select db (concat "select " romacs-agent-store--row-columns
+                                                  " from sessions where id = ?")
+                                       (list id)))))
+    (romacs-agent-store--as-asked row)))
 
 (defun romacs-agent-store-row-session (id)
   "The session ID names, made from its row alone (none of its kept state
@@ -656,11 +673,12 @@ header's facts too.  Nil with no row.  Acting on it loads it
   "The rows (`romacs-agent-store--row-columns') of the sessions not loaded,
 newest first; with PARENT, only its direct children's."
   (when-let* ((db (romacs-agent-store--open)))
-    (seq-remove (lambda (row) (romacs-agent-loaded (car row)))
-                (sqlite-select db (concat "select " romacs-agent-store--row-columns
-                                          " from sessions" (and parent " where parent = ?")
-                                          " order by last_time desc")
-                               (and parent (list parent))))))
+    (cl-loop for row in (sqlite-select db (concat "select " romacs-agent-store--row-columns
+                                                  " from sessions" (and parent " where parent = ?")
+                                                  " order by last_time desc")
+                                       (and parent (list parent)))
+             unless (romacs-agent-loaded (car row))
+             collect (romacs-agent-store--as-asked row))))
 
 (defun romacs-agent-store-unloaded (&optional parent)
   "The sessions that have a row but are not loaded, newest first, each a
@@ -929,12 +947,17 @@ nothing else of it.  A failure signals."
     fields))
 
 (defun romacs-agent-store-project-settlement (session &optional then)
-  "Project SESSION's saved settlement into its row, then call THEN."
-  (let ((id (romacs-agent-id session)) (dir (romacs-agent-dir session)))
+  "Project SESSION's saved settlement into its row, then call THEN.
+Until the writer has, this editor's reads of the row say it."
+  (let* ((id (romacs-agent-id session)) (dir (romacs-agent-dir session))
+         (asked (romacs-agent-store--settlement dir)))
+    (when asked (puthash id asked romacs-agent-store--settlements))
     (romacs-agent-write
      'romacs-agent-store--settlement-row (list id dir)
      (lambda (answer)
        (when (eq (car answer) 'ok)
+         (when (equal (gethash id romacs-agent-store--settlements) (cadr answer))
+           (remhash id romacs-agent-store--settlements))
          (when (equal (cadr answer) (romacs-agent-store--settlement dir))
            (romacs-agent-mark id 'settlement nil)
            (when then (funcall then)))

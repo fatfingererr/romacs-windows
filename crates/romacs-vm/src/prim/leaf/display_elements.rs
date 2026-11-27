@@ -1056,7 +1056,7 @@ impl Leaf<'_> {
             return Ok(true);
         }
         let glyphless = match self.vm.object_if(look.glyphless) { Some(Object::CharTable(t)) if !t.extras().is_empty() => Some(look.glyphless), _ => None };
-        let Ok(b) = self.vm.shown_text(self.vm.slots[self.vm.buffer_slot].value) else { return Ok(false) };
+        let Ok(b) = self.vm.shown_text(self.vm.buffer_cell()) else { return Ok(false) };
         let text = &b.as_str()[from.min(b.as_str().len())..to.min(b.as_str().len())];
         let mut special = vec![];
         for (at, ch) in text.char_indices() {

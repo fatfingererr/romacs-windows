@@ -550,7 +550,7 @@ impl Vm {
     pub(crate) fn record_property_change(&mut self, beg: i64, end: i64, prop: Value, value: Value) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
-        if !self.buffer_state(self.slots[self.buffer_slot].value)?.modified() { self.record_first_change()?; }
+        if !self.buffer_state(self.buffer_cell())?.modified() { self.record_first_change()?; }
         let (beg, end) = (Value::integer(beg)?, Value::integer(end)?);
         let mut entry = self.alloc_cons(beg, end);
         for item in [value, prop, Value::NIL] {
@@ -594,7 +594,7 @@ impl Vm {
         }
         let cause = self.slot("undo-auto--last-boundary-cause");
         let explicit = Value::reference(self.slot("explicit") + 1, 7);
-        self.slots[cause].value = explicit;
+        self.set_var(cause, explicit);
         self.note_command_point()?;
         Ok(Value::NIL)
     }

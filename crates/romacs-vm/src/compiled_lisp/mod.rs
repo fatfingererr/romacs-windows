@@ -530,7 +530,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     fn current_elc(&self, path: &Path) -> bool {
         let elc = path.with_extension("elc");
         let Ok(compiled) = host::metadata(&elc) else { return false };
-        let prefer_newer = self.names.get("load-prefer-newer").is_some_and(|&s| self.slots[s].value != Value::NIL);
+        let prefer_newer = self.names.get("load-prefer-newer").is_some_and(|&s| self.var(s) != Value::NIL);
         if !prefer_newer {
             return true;
         }

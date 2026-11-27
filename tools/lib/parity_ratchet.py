@@ -19,15 +19,12 @@ that load. A count is the length of its member list.
         Equal is PASS (exit 0). A floor member that no longer passes/loads is
         FAIL (exit 1), naming the unit, floor, measurement, delta and each lost
         member with its current verdict -- also when a gain elsewhere hides the
-        loss in the count. A new member with nothing lost is FAIL-WITH-
-        INSTRUCTION (exit 3): the improvement must be recorded explicitly. A
+        loss in the count. A new member with nothing lost is PASS and the
+        improvement is reported for the trunk recorder. A
         measurement that did not run, ran nothing, or measured a different GNU
         test denominator is RED (exit 4), never PASS. A census's population is
         the tree's (census_population), counted each time and never recorded;
         a loaded member that left it is lost like any other.
-        --accept-gains keeps those regression checks but reports genuine gains
-        as PASS without changing recorded floors. The gate uses this mode;
-        improvements stay in its run output, not generated-evidence commits.
         A unit that lost a member is measured once more (same frozen binary,
         whole unit, same inputs). The loss stands unless that confirming run
         ALONE meets the unit's floor; then it is UNCONFIRMED: printed, counted
@@ -40,8 +37,14 @@ that load. A count is the length of its member list.
         gate: every unit the gate runs. Builds the binaries unless given.
     parity_ratchet.py record [--lower UNIT --because TEXT]...
         The ONLY writer of ledger/parity-ratchet.json. Measures every unit twice on a
-        clean tree and refuses unless both runs agree, every census file was
-        measured and romacs reported tests. Refuses to drop any recorded member
+        clean tree. Every census file must be measured, and the censuses must agree.
+        GNU members must pass every run. Up to five unstable passes are excluded and
+        named in the proof. An unstable vacuous-budget member prevents publication.
+        Use tools/record-parity-floors
+        to build the subject-bound evidence. Publishing requires beta or
+        FORGE_TRUNK_JOB=1. Floors that did not change keep their original
+        provenance and file bytes. --out can write a separate proposal on any
+        branch. Refuses to drop any recorded member
         unless that unit is named with --lower and a reason, which is kept in
         the file's `lowerings` (rule: lowering is only valid when the thing
         measured was replaced, and needs independent review).
@@ -95,8 +98,9 @@ CENSUS_MODES = ('warm', 'cold')
 # (0a3f55579) and refused every census until re-recorded.
 CENSUS_DENOMINATORS = frozenset({'gnu_target_total', 'shared_total', 'files_measured'})
 GATE_SHARDS = 71
+MAX_UNSTABLE_GNU_PASSES = 5
 PREFIX = 'parity-ratchet:'
-EXIT_PASS, EXIT_LOWER, EXIT_INVALID, EXIT_HIGHER, EXIT_NOT_MEASURED = 0, 1, 2, 3, 4
+EXIT_PASS, EXIT_LOWER, EXIT_INVALID, EXIT_NOT_MEASURED = 0, 1, 2, 4
 RECORD_COMMAND = 'python3 tools/lib/parity_ratchet.py record'
 
 
@@ -229,6 +233,16 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
                           + (p.stderr or p.stdout)[-2000:])
         summary = json.loads((out / 'summary.json').read_text())
         rows = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines() if line.strip()]
+        abort_details = {}
+        for file, error in sorted((summary.get('infrastructure_errors') or {}).items()):
+            log = out / 'log' / (file.replace('/', '__') + '.log')
+            tail = []
+            if log.is_file():
+                with log.open(errors='replace') as stream:
+                    tail = list(collections.deque((line.rstrip()[:512] for line in stream
+                                                   if line.strip() and not line.startswith('ERT-SCOREBOARD ')),
+                                                  maxlen=6))
+            abort_details[file] = {'error': error, 'tail': tail}
     adapter = summary.get('ert_adapter') or {}
     if (summary.get('is_gnu_ert') is not True or summary.get('engine') != 'romacs'
             or summary.get('bootstrap_regime') != 'gnu-ert'
@@ -241,7 +255,8 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
     passing = {f: v for f, v in passing.items() if v}
     return {'harness': BATCH_REAL_LABEL, 'is_gnu_ert': True, 'passed': sum(len(v) for v in passing.values()), 'of': of,
             'ert_adapter': adapter, 'is_unmodified_gnu_ert': False,
-            'passing': passing, 'files': len(files), 'files_aborted': len(summary.get('infrastructure_errors') or {}),
+            'passing': passing, 'files': len(files), 'files_aborted': len(abort_details),
+            'abort_details': abort_details,
             'oracle_sha256': (summary.get('gnu') or {}).get('sha256'), 'adapter_sha256': summary.get('adapter_sha256')}
 
 
@@ -733,7 +748,7 @@ def verdicts_of(m: dict) -> dict[str, str]:
     return {f: v for f, v in m['verdicts'].items() if f in population}
 
 
-def report(unit_label: str, data: dict, m: dict, *, accept_gains: bool = False) -> int:
+def report(unit_label: str, data: dict, m: dict) -> int:
     """Print the verdict for one measurement; return its exit status."""
     problems = denominators(data, m)
     support = m.get('generated_support')
@@ -796,11 +811,10 @@ def report(unit_label: str, data: dict, m: dict, *, accept_gains: bool = False) 
     for e in higher:
         print(f"{PREFIX} HIGHER {e['unit']}: floor {e['floor']}, measured {e['measured']} "
               f"(delta {e['measured'] - e['floor']:+d}); gained: {', '.join(e['gained'][:20])}")
-    status = (EXIT_LOWER if lower or growth else EXIT_HIGHER if higher or progress else EXIT_PASS)
-    if accept_gains and status == EXIT_HIGHER:
-        status = EXIT_PASS
+    status = EXIT_LOWER if lower or growth else EXIT_PASS
+    if status == EXIT_PASS and (higher or progress):
         print(f'{PREFIX} gains retained in run output; recorded floors are unchanged')
-    word = {EXIT_PASS: 'PASS', EXIT_LOWER: 'FAIL', EXIT_HIGHER: 'FAIL-WITH-INSTRUCTION'}[status]
+    word = 'PASS' if status == EXIT_PASS else 'FAIL'
     honest = ''
     if m['kind'] == 'gnu' and m.get('bootstrap_regime'):
         print(f'{PREFIX} harness {m["harness"]} bootstrap {m["bootstrap_regime"]}')
@@ -814,10 +828,6 @@ def report(unit_label: str, data: dict, m: dict, *, accept_gains: bool = False) 
     print(f'{PREFIX} {word} {unit_label}: measured {measured_total} floor {floor_total} '
           f'units {len(units)} denominator {denom} reported {reported} seconds {m["seconds"]} '
           f'unconfirmed {sum(len(v) for v in (conf.get("forgiven") or {}).values())}{honest}')
-    if status == EXIT_HIGHER:
-        print(f'{PREFIX} the numbers went UP (a gain, or a vacuous pass that now fails honestly). Record it in '
-              f'this commit, explicitly:\n    {RECORD_COMMAND}\n  then commit {RATCHET_NAME}. '
-              'The checker never raises its own floors or lowers its own budget.')
     if status == EXIT_LOWER:
         print(f'{PREFIX} a parity floor fell or the vacuous budget grew. Fix the regression; floors are never '
               'lowered to land.')
@@ -1164,7 +1174,7 @@ def cmd_check(args) -> int:
             m = confirm_losses(root, data, m, gnu_ert, census, args.jobs, fingerprints[m['kind'] == 'gnu'])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                status = report(unit, data, m, accept_gains=getattr(args, 'accept_gains', False))
+                status = report(unit, data, m)
             print(buf.getvalue(), end='')
             try:
                 gate_evidence(buf.getvalue().splitlines())
@@ -1172,7 +1182,7 @@ def cmd_check(args) -> int:
                 print(f'{PREFIX} NOT-MEASURED {unit}: the verdict could not be kept as gate evidence ({e}); '
                       'a verdict nobody can audit is not evidence')
                 status = EXIT_NOT_MEASURED
-            worst = max(worst, status, key=lambda s: {EXIT_PASS: 0, EXIT_HIGHER: 1, EXIT_LOWER: 2, EXIT_NOT_MEASURED: 3}[s])
+            worst = max(worst, status)
     return worst
 
 
@@ -1279,17 +1289,82 @@ def preserve_identical_provenance(old, data):
     payload and source/binary bindings agree. Fresh runs still execute fully
     and print their own results; this does not reuse measurement outcomes.
     """
-    keys = ('commit', 'tree', 'gnu_ert_sha256', 'census_sha256', 'repeat_runs_identical')
+    keys = ('commit', 'tree', 'gnu_ert_sha256', 'census_sha256')
+    proof = ('repeat_runs_identical', 'repeat_runs', 'unstable_gnu_passes')
     before, after = (old or {}).get('provenance', {}), data.get('provenance', {})
     if (old is not None
             and {k: v for k, v in old.items() if k != 'provenance'} ==
                 {k: v for k, v in data.items() if k != 'provenance'}
-            and all(before.get(key) is not None and before.get(key) == after.get(key) for key in keys)):
+            and all(before.get(key) is not None and before.get(key) == after.get(key) for key in keys)
+            and all(before.get(key) == after.get(key) for key in proof)):
         data['provenance'] = dict(before)
+
+
+def measured_floors(data: dict) -> tuple:
+    """Comparable measurements, with the real-ERT adapter identity left in its receipt."""
+    suite = data['gnu_suite']
+    if 'real_ert' in suite:
+        real = {key: value for key, value in suite['real_ert'].items()
+                if key not in ('adapter_sha256', 'abort_details')}
+        if 'ert_adapter' in real:
+            real['ert_adapter'] = {key: value for key, value in real['ert_adapter'].items() if key != 'sha256'}
+        suite = {**suite, 'real_ert': real}
+    return data['schema'], suite, data['census']
+
+
+def publish_record(path: pathlib.Path, old: dict | None, data: dict, *, proposal: bool) -> bool:
+    if not proposal and old is not None and measured_floors(old) == measured_floors(data):
+        return False
+    preserve_identical_provenance(old, data)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, prefix=f'.{path.name}.', delete=False) as stream:
+        tmp = pathlib.Path(stream.name)
+        try:
+            stream.write(json.dumps(data, indent=1, sort_keys=True) + '\n')
+            stream.close()
+            if path.exists():
+                tmp.chmod(path.stat().st_mode & 0o777)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return True
+
+
+def stable_gnu_passes(runs: list[dict]) -> tuple[dict, dict[str, list[str]]]:
+    """Keep the passes with the same classification in every comparable run."""
+    first = runs[0]
+    for run in runs:
+        if not run.get('facts_reported'):
+            raise Refusal(EXIT_NOT_MEASURED, 'run.py reported no file-load facts; no member can be counted without them')
+        if (run['files'] != first['files'] or run['tests_per_file'] != first['tests_per_file']
+                or run['verdicts'].keys() != first['verdicts'].keys()
+                or run['binary_sha256'] != first['binary_sha256']):
+            raise Refusal(EXIT_NOT_MEASURED, 'GNU measurements used different binaries or test populations')
+
+    passing = [{f'{file}::{name}' for file, names in run['members'].items() for name in names}
+               for run in runs]
+    stable = set.intersection(*passing)
+    unstable = sorted(set.union(*passing) - stable)
+    if len(unstable) > MAX_UNSTABLE_GNU_PASSES:
+        raise Refusal(EXIT_NOT_MEASURED, f'{len(unstable)} unstable passes exceed the limit of '
+                      f'{MAX_UNSTABLE_GNU_PASSES}; check the test rig: {", ".join(unstable[:10])}')
+    for member in sorted(stable):
+        if any(run['classes'][member] != first['classes'][member] for run in runs[1:]):
+            raise Refusal(EXIT_NOT_MEASURED, f'{member}: passing runs disagree on GNU member classification')
+
+    measured = dict(first,
+                    members={file: [name for name in names if f'{file}::{name}' in stable]
+                             for file, names in first['members'].items()},
+                    classes={name: first['classes'][name] for name in sorted(stable)})
+    return measured, {name: [run['verdicts'][name] for run in runs] for name in unstable}
 
 
 def cmd_record(args) -> int:
     root = pathlib.Path(args.root).resolve()
+    floor = ratchet_path(root).resolve()
+    path = pathlib.Path(args.out).resolve() if args.out else floor
+    proposal = path != floor
+    if not proposal and os.environ.get('FORGE_TRUNK_JOB') != '1' and git(root, 'rev-parse', '--abbrev-ref', 'HEAD').strip() != 'beta':
+        raise Refusal(EXIT_INVALID, 'publishing parity floors requires beta or FORGE_TRUNK_JOB=1; use --out for a proposal')
     dirty = contamination(root)
     if dirty:
         raise Refusal(EXIT_INVALID, 'refusing to record floors from a tree that is not exactly HEAD '
@@ -1320,14 +1395,20 @@ def cmd_record(args) -> int:
         print(f'{PREFIX} record run {attempt + 1}/{args.repeat}: GNU passed '
               f'{sum(len(v) for v in gnu["members"].values())}, warm {len(cen["warm"]["members"]["census-warm"])}, '
               f'cold {len(cen["cold"]["members"]["census-cold"])}', flush=True)
-    first = runs[0]
-    for gnu, cen in runs[1:]:
-        if (gnu['members'] != first[0]['members'] or gnu['classes'] != first[0]['classes']
-                or any(cen[m]['members'] != first[1][m]['members'] for m in CENSUS_MODES)):
-            raise Refusal(EXIT_NOT_MEASURED, 'two measurements of the same tree disagree; a flaky number is not a floor')
-    gnu, cen = first
-    if not gnu.get('facts_reported'):
-        raise Refusal(EXIT_NOT_MEASURED, 'run.py reported no file-load facts; no member can be counted without them')
+    cen = runs[0][1]
+    if any(censuses[mode]['members'] != cen[mode]['members']
+           for _, censuses in runs[1:] for mode in CENSUS_MODES):
+        raise Refusal(EXIT_NOT_MEASURED, 'Lisp census measurements of the same tree disagree')
+    gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs])
+    for member, verdicts in unstable.items():
+        print(f'{PREFIX} excluding unstable GNU pass {member}: {" / ".join(verdicts)}', flush=True)
+    old = json.loads(floor.read_text()) if floor.is_file() else None
+    budget = (old or {}).get('gnu_suite', {}).get('vacuous_budget', {})
+    unstable_budget = sorted(f'{file}::{name}' for file, names in budget.items() for name in names
+                             if f'{file}::{name}' in unstable)
+    if unstable_budget:
+        raise Refusal(EXIT_NOT_MEASURED, 'unstable GNU passes in the vacuous budget: '
+                      + ', '.join(unstable_budget))
     real_ert = measure_real_ert(root, gnu['members'], gnu_ert, args.jobs)
     print(f"{PREFIX} real-ERT ({real_ert['harness']}): {real_ert['passed']}/{real_ert['of']} reduced-harness passes "
           f"also pass under GNU ert.el ({real_ert['files_aborted']} of {real_ert['files']} files aborted)", flush=True)
@@ -1346,7 +1427,7 @@ def cmd_record(args) -> int:
                  '(crates/romacs-gnu-tests/tests/parity_ratchet.rs, crates/romacs-vm/tests/parity_ratchet.rs) and by '
                  'tools/check-derived. gnu_suite.passed counts REDUCED-harness passes (romacs-mini-ert, NOT GNU '
                  'ert.el); gnu_suite.real_ert counts passes under GNU ert.el; gnu_suite.honest.counted counts GENUINE '
-                 'members whose file loaded. A lost protected member fails; a gain fails until recorded; the '
+                 'members whose file loaded. A lost protected member fails; the trunk recorder publishes gains. The '
                  'vacuous_budget may only decrease, and a budget member that stops passing is progress.',
         'gnu_suite': honest_suite(gnu['files'], gnu['tests_per_file'], gnu['members'], gnu['classes'], real_ert),
         'census': {mode: {'gnu_parity_loaded': len(c['members'][f'census-{mode}']),
@@ -1357,17 +1438,13 @@ def cmd_record(args) -> int:
         'provenance': {
             'commit': git(root, 'rev-parse', 'HEAD').strip(), 'tree': git(root, 'rev-parse', 'HEAD^{tree}').strip(),
             'gnu_ert_sha256': frozen_sha[gnu_ert], 'census_sha256': frozen_sha[census],
-            'repeat_runs_identical': args.repeat, 'host': platform.node(),
+            'repeat_runs': args.repeat, 'unstable_gnu_passes': unstable, 'host': platform.node(),
             'loadavg_before': load_before, 'loadavg_after': loadavg(),
             'seconds_total': round(time.monotonic() - started, 1),
             'seconds_per_run': [{'gnu_suite': g['seconds'], 'census_warm': c['warm']['seconds'],
                                  'census_cold': c['cold']['seconds']} for g, c in runs],
             'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%S%z')},
     }
-    path = ratchet_path(root)
-    old = json.loads(path.read_text()) if path.is_file() else None
-    if args.out:  # a reviewable proposal: every check below still applies; the ratchet is not touched
-        path = pathlib.Path(args.out).resolve()
     if old is not None:
         verdicts = {**gnu['verdicts'], **{k: v for c in cen.values() for k, v in c['verdicts'].items()}}
         for e in apply_lowerings(old, data, lower, verdicts):
@@ -1377,12 +1454,11 @@ def cmd_record(args) -> int:
     problems = consistency(data)
     if problems:
         raise Refusal(EXIT_INVALID, 'the recorded floors would be inconsistent:\n  ' + '\n  '.join(problems))
-    preserve_identical_provenance(old, data)
-    tmp = path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + '\n')
-    tmp.replace(path)
+    if not publish_record(path, old, data, proposal=proposal):
+        print(f'{PREFIX} {path.name} unchanged; floors match the complete measurement')
+        return 0
     g = data['gnu_suite']
-    print(f"{PREFIX} recorded {path.name}: real-ERT {g['real_ert']['passed']}/{g['real_ert']['of']} ({REAL_LABEL}); "
+    print(f"{PREFIX} recorded {path.name}: real-ERT {g['real_ert']['passed']}/{g['real_ert']['of']} ({g['real_ert']['harness']}); "
           f"reduced-harness passes {g['passed']} ({REDUCED_LABEL}): GENUINE {g['honest']['genuine']}, counted "
           f"{g['honest']['counted']} (file loaded), UNPROBEABLE {g['honest']['unprobeable']}, vacuous budget "
           f"{g['honest']['vacuous_budget']}", flush=True)
@@ -1625,8 +1701,8 @@ def main(argv=None) -> int:
     c = sub.choices['check']
     c.add_argument('--unit')
     c.add_argument('--tier', choices=['fast', 'gate'])
-    c.add_argument('--accept-gains', action='store_true',
-                   help='allow improvements without rewriting floors; all losses and budget growth still fail')
+    # Older gate runners still pass this flag.
+    c.add_argument('--accept-gains', action='store_true', help=argparse.SUPPRESS)
     r = sub.choices['record']
     r.add_argument('--repeat', type=int, default=2)
     r.add_argument('--lower', action='append')

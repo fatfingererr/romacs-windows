@@ -810,7 +810,7 @@ nothing more."
              (key (list selection (romacs-agent-model session) (romacs-agent-harness session)
                         (plist-get (romacs-agent-driver-state session) :reported-effort)
                         (gethash (romacs-agent-provider session) romacs-agent--models-probes)
-                        romacs-agent-models romacs-agent-providers)))
+                        romacs-agent-models (romacs-agent--providers))))
         (unless (equal key (car romacs-agent-ui--header-default-effort))
           (setq romacs-agent-ui--header-default-effort
                 (cons key (romacs-agent-ui--default-effort session selection))))

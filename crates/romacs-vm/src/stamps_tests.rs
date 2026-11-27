@@ -46,7 +46,7 @@ fn every_heap_is_stamped() {
     vm.set_l1(true);
     let slot = vm.slot("st-sym");
     assert_eq!(vm.slots.stamps().state(slot), Some(Stamp::Old));
-    vm.slots[slot].value = Value::NIL;
+    vm.set_var(slot, Value::NIL);
     assert_eq!(vm.slots.stamps().state(slot), Some(Stamp::Logged));
     let fresh = vm.slot("st-fresh-symbol-made-with-l1-on");
     assert_eq!(vm.slots.stamps().state(fresh), Some(Stamp::Born), "a slot pushed while on is born");

@@ -165,7 +165,7 @@ impl Vm {
     /// so this is the dynamic value. Unbound reads as nil.
     #[inline(always)]
     pub(crate) fn quit_variables(&self) -> [Value; 3] {
-        self.quit_slots.map(|slot| match self.slots[slot].value { v if v == Value::UNBOUND => Value::NIL, v => v })
+        self.quit_slots.map(|slot| match self.var(slot) { v if v == Value::UNBOUND => Value::NIL, v => v })
     }
 
     /// The quit signal the host's input thread shares with this evaluator.
@@ -179,7 +179,7 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn quit_due(&self) -> bool {
         let (pressed, busy) = self.mutator.quit.state();
-        pressed || (busy && self.slots[self.quit_slots[0]].value != Value::NIL && self.slots[self.quit_slots[0]].value != Value::UNBOUND)
+        pressed || (busy && self.var(self.quit_slots[0]) != Value::NIL && self.var(self.quit_slots[0]) != Value::UNBOUND)
     }
 
     /// Whether a native loop's entry should stop before it starts, as
@@ -461,7 +461,7 @@ impl Vm {
     pub(crate) fn debug_event_mask(&self) -> u8 {
         if !self.mutator.process_signals { return 0; }
         let [variable, events @ ..] = self.debug_event_slots;
-        let value = self.slots[variable].value;
+        let value = self.var(variable);
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
 

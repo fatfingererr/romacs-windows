@@ -27,7 +27,7 @@ mod tests {
     fn casetab_reset_installs_current_standard_four_roots() {
         let mut vm = Vm::new();
         vm.eval_source_raw("(set-case-table (make-char-table 'case-table)) (set-standard-case-table (make-char-table 'case-table)) (kill-all-local-variables)").unwrap();
-        let buffer = vm.slots[vm.buffer_slot].value;
+        let buffer = vm.buffer_cell();
         assert_eq!(roots(&vm, buffer), vm.standard_case_tables);
     }
 

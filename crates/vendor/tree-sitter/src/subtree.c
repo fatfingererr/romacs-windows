@@ -261,8 +261,12 @@ MutableSubtree ts_subtree_clone(Subtree self) {
   size_t alloc_size = ts_subtree_alloc_size(self.ptr->child_count);
   Subtree *new_children = ts_malloc(alloc_size);
   Subtree *old_children = ts_subtree_children(self);
-  memcpy(new_children, old_children, alloc_size);
+  // The children, then the node's data but its reference count, which
+  // another thread may be changing: the clone's own count starts at one.
+  memcpy(new_children, old_children, self.ptr->child_count * sizeof(Subtree));
   SubtreeHeapData *result = (SubtreeHeapData *)&new_children[self.ptr->child_count];
+  size_t counted = offsetof(SubtreeHeapData, padding);
+  memcpy((char *)result + counted, (const char *)self.ptr + counted, sizeof(SubtreeHeapData) - counted);
   if (self.ptr->child_count > 0) {
     for (uint32_t i = 0; i < self.ptr->child_count; i++) {
       ts_subtree_retain(new_children[i]);
@@ -283,7 +287,7 @@ MutableSubtree ts_subtree_clone(Subtree self) {
 // perform a copy.
 MutableSubtree ts_subtree_make_mut(SubtreePool *pool, Subtree self) {
   if (self.data.is_inline) return (MutableSubtree) {self.data};
-  if (self.ptr->ref_count == 1) return ts_subtree_to_mut_unsafe(self);
+  if (atomic_load_count(&self.ptr->ref_count) == 1) return ts_subtree_to_mut_unsafe(self);
   MutableSubtree result = ts_subtree_clone(self);
   ts_subtree_release(pool, self);
   return result;
@@ -300,13 +304,13 @@ void ts_subtree_compress(
   MutableSubtree tree = self;
   TSSymbol symbol = tree.ptr->symbol;
   for (unsigned i = 0; i < count; i++) {
-    if (tree.ptr->ref_count > 1 || tree.ptr->child_count < 2) break;
+    if (atomic_load_count(&tree.ptr->ref_count) > 1 || tree.ptr->child_count < 2) break;
 
     MutableSubtree child = ts_subtree_to_mut_unsafe(ts_subtree_children(tree)[0]);
     if (
       child.data.is_inline ||
       child.ptr->child_count < 2 ||
-      child.ptr->ref_count > 1 ||
+      atomic_load_count(&child.ptr->ref_count) > 1 ||
       child.ptr->symbol != symbol
     ) break;
 
@@ -314,7 +318,7 @@ void ts_subtree_compress(
     if (
       grandchild.data.is_inline ||
       grandchild.ptr->child_count < 2 ||
-      grandchild.ptr->ref_count > 1 ||
+      atomic_load_count(&grandchild.ptr->ref_count) > 1 ||
       grandchild.ptr->symbol != symbol
     ) break;
 
@@ -569,16 +573,17 @@ Subtree ts_subtree_new_missing_leaf(
 
 void ts_subtree_retain(Subtree self) {
   if (self.data.is_inline) return;
-  ts_assert(self.ptr->ref_count > 0);
-  atomic_inc((volatile uint32_t *)&self.ptr->ref_count);
-  ts_assert(self.ptr->ref_count != 0);
+  ts_assert(atomic_load_count(&self.ptr->ref_count) > 0);
+  uint32_t count = atomic_inc((volatile uint32_t *)&self.ptr->ref_count);
+  ts_assert(count != 0);
+  (void)count;
 }
 
 void ts_subtree_release(SubtreePool *pool, Subtree self) {
   if (self.data.is_inline) return;
   array_clear(&pool->tree_stack);
 
-  ts_assert(self.ptr->ref_count > 0);
+  ts_assert(atomic_load_count(&self.ptr->ref_count) > 0);
   if (atomic_dec((volatile uint32_t *)&self.ptr->ref_count) == 0) {
     array_push(&pool->tree_stack, ts_subtree_to_mut_unsafe(self));
   }
@@ -590,7 +595,7 @@ void ts_subtree_release(SubtreePool *pool, Subtree self) {
       for (uint32_t i = 0; i < tree.ptr->child_count; i++) {
         Subtree child = children[i];
         if (child.data.is_inline) continue;
-        ts_assert(child.ptr->ref_count > 0);
+        ts_assert(atomic_load_count(&child.ptr->ref_count) > 0);
         if (atomic_dec((volatile uint32_t *)&child.ptr->ref_count) == 0) {
           array_push(&pool->tree_stack, ts_subtree_to_mut_unsafe(child));
         }

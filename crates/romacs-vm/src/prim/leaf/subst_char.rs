@@ -27,7 +27,7 @@ impl Leaf<'_> {
         };
         // validate_region: args_out_of_range_3 (current_buffer, START, END).
         if lo < begv || hi > zv {
-            let buffer = self.vm.slots[self.vm.buffer_slot].value;
+            let buffer = self.vm.buffer_cell();
             let data = self.cons(end, Value::NIL);
             let data = self.cons(start, data);
             let data = self.cons(buffer, data);

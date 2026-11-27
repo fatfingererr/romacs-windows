@@ -334,7 +334,7 @@ impl Vm {
     /// text, logical lines, which never show less. None when it shows no
     /// text.
     pub(crate) fn displayed_range(&mut self, window: Value, text_height: u32) -> Result<Option<(usize, usize)>> {
-        self.mirror_shown(self.slots[self.buffer_slot].value)?;
+        self.mirror_shown(self.buffer_cell())?;
         let w = self.window(window)?;
         let (rows, start) = (self.window_rows(text_height.saturating_add(w.vscroll_px)).1, w.start);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1).max(1) as usize;
@@ -345,7 +345,7 @@ impl Vm {
                 .then(|| crate::prim::hosted_rows_end(self, window, start as i64, rows as i64).ok())
                 .flatten(),
         };
-        let Ok(b) = self.shown_text(self.slots[self.buffer_slot].value) else {
+        let Ok(b) = self.shown_text(self.buffer_cell()) else {
             return Ok(None);
         };
         let accessible = b.accessible();

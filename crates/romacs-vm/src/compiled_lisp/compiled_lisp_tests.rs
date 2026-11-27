@@ -189,7 +189,7 @@ fn pending_bodies_survive_a_moving_collection() {
     let child = vm.closures[closure.index(4).unwrap()].function;
     assert!(vm.functions[child].pending.is_some(), "the closure's body is still pending");
     let slot = vm.slot("t-pending-closure");
-    vm.slots[slot].value = closure;
+    vm.set_var(slot, closure);
     let held = |vm: &Vm| vm.functions[child].pending.as_ref().unwrap().values.clone();
     let before = held(&vm);
     vm.collect(&mut []);

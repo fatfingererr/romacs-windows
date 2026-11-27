@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8] = b"RLC6\n";
-/// What a key binds besides its inputs: this format and the compiler.
-const FORMAT: &str = concat!("romacs-compiled-lisp 8\n", env!("VM2_COMPILER_ID"));
+/// The compiler identity hashes the artifact codec along with the rest of the VM.
+const COMPILER_ID: &str = env!("VM2_COMPILER_ID");
 /// The default cap on the store's artifacts, in bytes.
 pub(super) const BUDGET: u64 = 256 << 20;
 
@@ -29,7 +29,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 /// This compiler generation's directory: older generations are pruned.
 pub(super) fn generation(store: &Path) -> PathBuf {
-    store.join(&hex(&Sha256::digest(FORMAT.as_bytes()))[..16])
+    store.join(&hex(&Sha256::digest(COMPILER_ID.as_bytes()))[..16])
 }
 
 /// The key of SOURCE (its resolved path, `rooted` under ROOT, and content
@@ -38,7 +38,7 @@ pub(super) fn generation(store: &Path) -> PathBuf {
 /// `load-path` of the load.
 pub(super) fn key(env: &str, root: Option<&Path>, source: &Path, digest: &[u8; 32]) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(FORMAT.as_bytes());
+    hash.update(COMPILER_ID.as_bytes());
     hash.update([0]);
     hash.update(env.as_bytes());
     hash.update([1]);
