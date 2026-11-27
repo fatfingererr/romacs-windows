@@ -62,21 +62,27 @@ impl Vm {
         self.stream().number()
     }
     /// A new input stream: its number. Refused, as a switch is, while a
-    /// read is in progress or a command step runs.
+    /// read is in progress, a command step runs or a world is built.
     ///
     /// # Errors
-    /// A read in progress or a command step running.
+    /// A read in progress, a command step running or a world being built.
     pub fn input_stream_open(&mut self) -> std::result::Result<usize, String> {
         self.streams_idle()?;
         Ok(self.streams.open().number())
     }
     /// Whether streams may be opened or switched: no read in progress and
     /// no command step running, whose later writes would go to another
-    /// stream. A command `Vm::command_event` runs has no step; C4 gives it
-    /// one.
+    /// stream, and no world being built. A build has no input streams to
+    /// switch, and its tracking notes each access in the current stream
+    /// only, so the stream a cell is saved from is always the current one
+    /// there (a restriction for builds alone; P2's streams are not built).
+    /// A command `Vm::command_event` runs has no step; C4 gives it one.
     fn streams_idle(&self) -> std::result::Result<(), String> {
         if !self.reads.idle() || self.typing_running() {
             return Err("Cannot open or switch input streams while a command is being read or run".into());
+        }
+        if self.tracking.is_some() {
+            return Err("Cannot open or switch input streams while a world is built".into());
         }
         Ok(())
     }
@@ -92,7 +98,8 @@ impl Vm {
     /// boundary lands with its consumer).
     ///
     /// # Errors
-    /// No stream numbered N, a read in progress or a command step running.
+    /// No stream numbered N, a read in progress, a command step running or a
+    /// world being built.
     pub fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, String> {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
         self.streams_idle()?;
@@ -208,42 +215,28 @@ fn stream_cell(vm: &Vm, slot: usize) -> Option<u16> {
         _ => None,
     }
 }
-/// The cell a world build's tracking keeps for the variable at SLOT, when
-/// it is a stream cell behind `Fwd::Tracked`: the access is noted through
-/// the tracking, then made in the stream the caller names.
-fn tracked_cell(vm: &Vm, slot: usize) -> Option<u16> {
-    match vm.variable_redirects.get(slot) {
-        Some(Some(crate::VariableRedirect::Forwarded(crate::forwarded::Fwd::Tracked(_)))) => match vm.tracked_forwarding(slot) {
-            Some(crate::forwarded::Fwd::Stream(i)) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 /// The value of the variable at SLOT in STREAM's cell, or the variable's
-/// current value when it is no stream cell; nil when void.
+/// current value when it is not one (`stream_cell`); nil when void. A cell
+/// a world build tracks takes the variable's path, in the current stream,
+/// which is STREAM: a build switches no streams (`streams_idle`).
 fn read_at(vm: &mut Vm, slot: usize, stream: StreamId) -> Value {
     if let Some(i) = stream_cell(vm, slot) { return vm.streams().cell(stream, i); }
-    if let Some(i) = tracked_cell(vm, slot) {
-        return vm.tracked(slot, crate::world::Access::Read, |vm| vm.streams().cell(stream, i));
-    }
     match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
 }
-/// Set the variable at SLOT in STREAM's cell, or the variable when it is no
-/// stream cell, as GNU's C assigns it, telling no watcher. A cell a world
-/// build tracks is written through the tracking, in STREAM still.
+/// Set the variable at SLOT in STREAM's cell, or the variable when it is
+/// not one (`stream_cell`), as GNU's C assigns it, telling no watcher; a
+/// tracked cell as `read_at` reads it.
 fn write_at(vm: &mut Vm, slot: usize, stream: StreamId, value: Value) -> crate::Result<()> {
-    if let Some(i) = stream_cell(vm, slot) {
-        vm.streams_mut().store(stream, Store::Cell(i, value));
-    } else if let Some(i) = tracked_cell(vm, slot) {
-        vm.tracked(slot, crate::world::Access::Write, |vm| vm.streams_mut().store(stream, Store::Cell(i, value)));
-    } else {
-        return vm.assign_variable(slot, value);
+    match stream_cell(vm, slot) {
+        Some(i) => {
+            vm.streams_mut().store(stream, Store::Cell(i, value));
+            Ok(())
+        }
+        None => vm.assign_variable(slot, value),
     }
-    Ok(())
 }
 /// The current value of the variable NAME, nil when void: a context cell
 /// read from the current stream.
