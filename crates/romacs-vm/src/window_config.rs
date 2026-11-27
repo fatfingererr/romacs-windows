@@ -208,7 +208,7 @@ impl Vm {
             frame,
             selected_frame: self.frame_value_peek(),
             current_window,
-            current_buffer: self.slots[self.buffer_slot].value,
+            current_buffer: self.buffer_cell(),
             root,
             windows,
         };
@@ -229,7 +229,7 @@ impl Vm {
     /// Point of the current buffer to POSITION (goto-char, already clipped).
     fn config_goto(&mut self, position: Value) -> Result<()> {
         let n = position.as_integer()?;
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         if let Object::Buffer(b) = self.object_mut(buffer)? {
             b.point = b.byte_of_char(coordinates::CharOffset((n - 1) as usize))?;
         }
@@ -269,7 +269,7 @@ impl Vm {
             return Err("window configuration required".into());
         };
         let data = (**data).clone();
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         let new_current = if self.config_buffer_live(data.current_buffer) { data.current_buffer } else { Value::NIL };
         let selected = self.window_root(SELECTED);
         let current_window_buffer = self.window(data.current_window)?.buffer;
@@ -389,14 +389,14 @@ impl Vm {
         if self.window(window)?.live() {
             self.frame_mut(frame)?.selected = window;
             let slot = self.slot(crate::frame::SELECTED_FRAME);
-            self.slots[slot].value = frame;
+            self.set_var(slot, frame);
             let point = self.marker_position_value(self.window(window)?.point)?;
             self.set_buffer_point_for_window(window, point)?;
             self.window_state.select_count += 1;
             let count = self.window_state.select_count;
             self.window_mut(window)?.use_time = count;
             let buffer = self.window(window)?.buffer;
-            self.slots[self.buffer_slot].value = buffer;
+            self.set_buffer_cell(buffer);
             self.record_buffer_model(buffer);
             recorded = Some(buffer);
         }
@@ -414,7 +414,7 @@ impl Vm {
             self.select_frame_value(reselect, false)?;
         }
         if new_current != Value::NIL && self.config_buffer_live(new_current) {
-            self.slots[self.buffer_slot].value = new_current;
+            self.set_buffer_cell(new_current);
             let selected = self.window_root(SELECTED);
             if self.window(selected)?.buffer != new_current {
                 self.config_goto(old_point)?;

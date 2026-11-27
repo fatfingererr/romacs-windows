@@ -358,7 +358,7 @@ impl Vm {
         let base = self.indirect_variable(slot);
         match self.binding(base, true)? {
             crate::variable_runtime::Binding::Local(local) => if self.local_value(local) != value { self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)) },
-            crate::variable_runtime::Binding::Default => if self.slots[base].value != value { self.slots[base].value = value },
+            crate::variable_runtime::Binding::Default => if self.var(base) != value { self.set_var(base, value) },
         }
         Ok(())
     }

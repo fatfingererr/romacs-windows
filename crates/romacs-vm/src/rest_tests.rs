@@ -37,7 +37,7 @@ fn opaque_rest_allocation_observation_and_compaction() {
     let mut counts = Vec::new();
     let mut capacities = Vec::new();
     for n in [100, 1000, 10000] {
-        vm.slots[slot].value = Value::integer(n).unwrap();
+        vm.set_var(slot, Value::integer(n).unwrap());
         let before = vm.heap_stats().allocations;
         let answer = vm.eval_source_raw("(rest1-run)").unwrap();
         assert_eq!(answer, Value::integer(n).unwrap());

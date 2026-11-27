@@ -142,7 +142,7 @@ impl Vm {
             let slot = &self.slots[i];
             let mut record = vec![
                 json!(name),
-                json!(relocate(slot.value)?.0),
+                json!(relocate(slot.raw_value())?.0),
                 json!(relocate(slot.function)?.0),
                 json!(slot.declared_special || (self.specials.contains(name) && !self.generated_slots.contains_key(&i))),
             ];
@@ -315,7 +315,7 @@ impl Vm {
             if i < names.len() && name != names[i] {
                 return Err("primitive symbol ABI mismatch".into());
             }
-            vm.slots.push(Slot { value: v, function: f, ..Slot::new() });
+            vm.slots.push(Slot::image_slot(v, f));
             if s[3].as_bool().ok_or("invalid special flag")? {
                 vm.slots[i].declared_special = true;
                 vm.special_changes += 1;
@@ -391,7 +391,7 @@ impl Vm {
             vm.slots[slot].plist = value(&record[1])?;
         }
         for s in &vm.slots {
-            vm.validate_code_value(s.value)?;
+            vm.validate_code_value(s.raw_value())?;
             vm.validate_code_value(s.function)?;
             vm.validate_code_value(s.plist)?;
         }
@@ -417,9 +417,9 @@ impl Vm {
         let mut copies = HashMap::default();
         let mut pending = Vec::new();
         for slot in 0..self.slots.len() {
-            let value = self.private_image_root(self.slots[slot].value, &mut copies, &mut pending)?;
+            let value = self.private_image_root(self.var(slot), &mut copies, &mut pending)?;
             let function = self.private_image_root(self.slots[slot].function, &mut copies, &mut pending)?;
-            self.slots[slot].value = value;
+            self.set_var(slot, value);
             self.slots[slot].function = function;
             self.slots[slot].plist = self.private_image_root(self.slots[slot].plist, &mut copies, &mut pending)?;
         }
@@ -544,7 +544,7 @@ impl Vm {
                 if Self::image_value(*v) {
                     let private = roots.get(&v.0.to_string()).ok_or("missing image literal root")
                         .and_then(|slot| number(slot).map_err(|_| "invalid image literal root"))
-                        .and_then(|slot| self.slots.get(slot).map(|s| s.value).ok_or("invalid image literal slot"));
+                        .and_then(|slot| self.slots.get(slot).map(|s| s.raw_value()).ok_or("invalid image literal slot"));
                     match private {
                         Ok(private) => *v = private,
                         Err(e) => error = Some(e),
@@ -795,7 +795,7 @@ mod image_alias_tests {
         let mut source = Vm::new();
         source.eval_source("(setq image-condition-owner nil image-condition-value (list 'restored 7))").unwrap();
         let owner = conditions::SymbolId::new(Value::reference(source.names["image-condition-owner"] + 1, 7)).unwrap();
-        let message = source.slots[source.names["image-condition-value"]].value;
+        let message = source.var(source.names["image-condition-value"]);
         source.conditions.put(owner, Value::TRUE, message);
         // The registry alone names it.
         source.eval_source("(setq image-condition-value nil)").unwrap();
@@ -817,7 +817,7 @@ mod image_alias_tests {
         source.eval_source("(setq freeze-shared '(1 2)) (setplist 'freeze-owner freeze-shared)").unwrap();
         let root_slot = source.names["freeze-shared"];
         let plist_slot = source.names["freeze-owner"];
-        let root = source.slots[root_slot].value;
+        let root = source.var(root_slot);
         let owner = conditions::SymbolId::new(Value::reference(plist_slot + 1, 7)).unwrap();
         source.conditions.put(owner, Value::TRUE, root);
         let entry = source.compile(&Form::List(vec![Form::Sym("quote".into()), Form::Object(handle::FormObject::new(&source, root))])).unwrap();
@@ -828,7 +828,7 @@ mod image_alias_tests {
         let (mut loaded, entry) = Vm::from_code_image(image, [63; 32]).unwrap();
         loaded.collect_garbage();
         let cold = loaded.execute_raw(entry).unwrap();
-        let root = loaded.slots[root_slot].value;
+        let root = loaded.var(root_slot);
         let plist = loaded.slots[plist_slot].plist;
         assert_eq!(root, cold, "ROOT_TO_COLD_ALIAS_IDENTITY");
         assert_eq!(root, plist, "ROOT_TO_PLIST_ALIAS_IDENTITY");
@@ -836,8 +836,8 @@ mod image_alias_tests {
         assert_eq!(root, loaded.conditions.entries[&owner].properties[0].1, "ROOT_TO_CONDITION_PROPERTY_IDENTITY");
         loaded.eval_source("(put 'freeze-owner 1 9)").unwrap();
         loaded.collect_garbage();
-        assert_eq!(loaded.slots[root_slot].value, loaded.slots[plist_slot].plist, "PLIST_PUT_PRESERVES_ALIAS");
-        assert_eq!(loaded.display(loaded.slots[root_slot].value).unwrap(), "(1 9)", "PLIST_PUT_MUTATES_SHARED_ROOT");
+        assert_eq!(loaded.var(root_slot), loaded.slots[plist_slot].plist, "PLIST_PUT_PRESERVES_ALIAS");
+        assert_eq!(loaded.display(loaded.var(root_slot)).unwrap(), "(1 9)", "PLIST_PUT_MUTATES_SHARED_ROOT");
         std::fs::remove_dir_all(path).unwrap();
     }
 }

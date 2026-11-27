@@ -494,6 +494,9 @@ is tried again soon; the board shows it again when it shows that machine."
 
 (add-hook 'romacs-agent-client-rows-functions #'romacs-agent-remote--rows-changed)
 
+(cl-defmethod romacs-agent-board-source-machine ((source romacs-agent-remote))
+  (romacs-agent-remote-name source))
+
 (cl-defmethod romacs-agent-board-source-new ((source romacs-agent-remote) cwd)
   "Start a session on SOURCE's machine: its project read among those its
 service listed, CWD offered, its provider among its instances, its first
@@ -501,24 +504,37 @@ prompt; its chat shown once the service lists it."
   (romacs-agent-remote--live-client source)
   (let* ((projects (mapcar (lambda (p) (gethash "cwd" p)) (romacs-agent-remote-projects source)))
          (providers (mapcar (lambda (p) (gethash "name" p)) (romacs-agent-remote-providers source)))
-         (project (completing-read "Project on the other machine: " projects nil nil
+         (project (completing-read (format "Project on %s: " (romacs-agent-remote-name source)) projects nil nil
                                    (and cwd (directory-file-name cwd))))
-         (provider (if (cdr providers) (completing-read "Provider: " providers nil t nil nil (car providers))
-                     (car providers)))
-         (prompt (progn
-                   ;; A path on the other machine, as typed: nothing of it is
-                   ;; read here.
-                   (unless (and (string-prefix-p "/" project) (not (string-match-p "\\`/[^/:]+:" project)))
-                     (user-error "A project on the other machine is an absolute path there: %s" project))
-                   (read-string "First prompt (RET: none): "))))
+         ;; Nothing chosen: the far machine's own default.
+         (provider (and (cdr providers)
+                        (romacs-agent-remote--choice
+                         (romacs-agent--read-ordered "Provider (RET: its default): " providers nil nil t))))
+         (model (romacs-agent-remote--read-model source provider)))
+    ;; A path on the other machine, as typed: nothing of it is read here.
+    (unless (and (string-prefix-p "/" project) (not (string-match-p "\\`/[^/:]+:" project)))
+      (user-error "A project on %s is an absolute path there: %s" (romacs-agent-remote-name source) project))
     (romacs-agent-remote--lists source)
     (romacs-agent-client-command
      (romacs-agent-remote-client source) "agents/start"
-     (romacs-agent-rpc-object "cwd" project "provider" (or provider :null)
-                              "prompt" (if (string-empty-p prompt) :null prompt))
+     (romacs-agent-rpc-object "cwd" project "provider" (or provider :null) "model" (or model :null))
      (lambda (result error)
        (if error (message "Not started: %s" (gethash "message" error))
          (romacs-agent-remote--show-when-listed source (gethash "id" result) (+ (float-time) 10)))))))
+
+(defun romacs-agent-remote--read-model (source provider)
+  "A model of PROVIDER's, as SOURCE's service listed them, read when it
+lists any; nil, nothing chosen or no PROVIDER, leaves the choice to the
+instance there."
+  (let* ((row (cl-find provider (romacs-agent-remote-providers source)
+                       :key (lambda (p) (gethash "name" p)) :test #'equal))
+         (models (and row (mapcar (lambda (m) (gethash "id" m)) (gethash "models" row)))))
+    (when models
+      (romacs-agent-remote--choice (romacs-agent--read-ordered "Model (RET: its default): " models nil nil t)))))
+
+(defun romacs-agent-remote--choice (answer)
+  "ANSWER, read, or nil when nothing was."
+  (and (not (string-empty-p answer)) answer))
 
 (defun romacs-agent-remote--show-when-listed (source id deadline)
   "Show the chat of SOURCE's session ID once its service lists it, until DEADLINE."
@@ -531,11 +547,26 @@ prompt; its chat shown once the service lists it."
 
 ;;; Connecting
 
+(defun romacs-agent-remote--machine-place (entry)
+  "The place of ENTRY, a machine of `romacs-agent-machines' other than this
+one: reached over ssh, to the agents service of the Romacs that runs
+there and holds its sessions, never one started for it (`:owner')."
+  (let ((plist (cdr entry)))
+    (list :ssh (or (plist-get plist :ssh) (car entry))
+          :relay (or (plist-get plist :relay) romacs-agent-remote-relay-command)
+          :owner t)))
+
 (defun romacs-agent-remote--hosts ()
-  "Every machine named, each (NAME . PLACE): `romacs-agent-remote-hosts',
-then `romacs-agent-remote-host' as a machine named by its URL."
-  (append romacs-agent-remote-hosts
-          (and romacs-agent-remote-host (list (list romacs-agent-remote-host :url romacs-agent-remote-host)))))
+  "Every other machine named, each (NAME . PLACE): those of
+`romacs-agent-machines' but this one, then `romacs-agent-remote-hosts',
+then `romacs-agent-remote-host' as a machine named by its URL; the first
+of a name wins."
+  (cl-remove-duplicates
+   (append (mapcar (lambda (entry) (cons (car entry) (romacs-agent-remote--machine-place entry)))
+                   (romacs-agent-machines-other))
+           romacs-agent-remote-hosts
+           (and romacs-agent-remote-host (list (list romacs-agent-remote-host :url romacs-agent-remote-host))))
+   :key #'car :test #'equal :from-end t))
 
 (defun romacs-agent-remote--socket (name)
   "The local socket `romacs-relay connect' listens on for the machine NAME:
@@ -557,18 +588,27 @@ temporary name, 17, after it), or when ssh would read its name otherwise
       (set-file-modes dir #o700)
       dir)))
 
+(defconst romacs-agent-remote--owner-socket
+  "\"$XDG_RUNTIME_DIR\"/romacs/agents/service/service-relay.sock"
+  "Where the far side's shell finds the relay socket of the agents service
+its Romacs serves (`romacs-agent-service-start'): named, `romacs-relay
+stdio' connects there and starts no service of its own.")
+
 (defun romacs-agent-remote--ssh-command (place control)
   "The command whose pipes carry the protocol to the service of PLACE, a
 machine reached over ssh, its master connection's socket in the directory
 CONTROL, named by ssh's digest of the destination (%C); with no CONTROL,
-no master."
+no master.  A PLACE with :owner reaches the service its Romacs serves
+only: a headless one started beside it would be refused the sessions
+that Romacs holds."
   `(,romacs-agent-remote-ssh ,@romacs-agent-remote--ssh-options
                              ,@(if control
                                    `(,@romacs-agent-remote--master-options
                                      "-o" ,(concat "ControlPath=" (expand-file-name "%C" control)))
                                  '("-o" "ControlMaster=no" "-o" "ControlPath=none"))
-                             ,(plist-get place :ssh)
-                             ,(or (plist-get place :relay) romacs-agent-remote-relay-command) "stdio"))
+                             "--" ,(plist-get place :ssh)
+                             ,(or (plist-get place :relay) romacs-agent-remote-relay-command) "stdio"
+                             ,@(and (plist-get place :owner) (list "--service" romacs-agent-remote--owner-socket))))
 
 (defun romacs-agent-remote--stderr (source)
   "The buffer of what SOURCE's ssh says on its standard error, emptied."
@@ -605,13 +645,40 @@ service is connected afresh, the editor not waiting, and each chat of it
 shown is followed afresh once it is.  Machines connected before stay so.
 The source."
   (let* ((name (or host socket (car (car (romacs-agent-remote--hosts)))
-                   (user-error "No machine named: set `romacs-agent-remote-hosts'")))
+                   (user-error "No machine named: set `romacs-agent-machines'")))
          (place (or socket (cdr (assoc name (romacs-agent-remote--hosts)))
-                    (user-error "No machine %s in `romacs-agent-remote-hosts'" name)))
+                    (user-error "No machine %s in `romacs-agent-machines'" name)))
          (source (romacs-agent-remote--host-source name place)))
     (setq romacs-agent-remote--source source romacs-agent-board-source source)
     (romacs-agent-remote--open source)
     source))
+
+(defun romacs-agent-remote-source (name)
+  "The source of NAME, another machine (`romacs-agent-remote--hosts'),
+connecting it in the background unless it is connected or connecting;
+the board left as it is."
+  (let* ((place (or (cdr (assoc name (romacs-agent-remote--hosts)))
+                    (user-error "No machine %s in `romacs-agent-machines'" name)))
+         (source (romacs-agent-remote--host-source name place)))
+    (unless (or (romacs-agent-remote-client source) (romacs-agent-remote-dial source)
+                (timerp (romacs-agent-remote-retry source)))
+      (romacs-agent-remote--open source))
+    source))
+
+;;;###autoload
+(defun romacs-agent-machines-start ()
+  "Take part with the other machines of `romacs-agent-machines': serve
+this editor's sessions to them (`romacs-agent-service-start'), and
+connect to each of them in the background, each connection made again
+when it ends."
+  (interactive)
+  (when (romacs-agent-machines-other)
+    (require 'romacs-agent-service)
+    (unless romacs-agent-service--listeners
+      (condition-case err (romacs-agent-service-start)
+        (error (message "Agents: not served to the other machines: %s" (error-message-string err)))))
+    (dolist (entry (romacs-agent-machines-other))
+      (romacs-agent-remote-source (car entry)))))
 
 (defun romacs-agent-remote--open (source)
   "Connect SOURCE to its machine's service afresh, by its place: a socket,
@@ -760,17 +827,18 @@ shows this editor's own sessions again when it showed SOURCE's."
     (romacs-agent-board--refresh)))
 
 (defun romacs-agent-remote--live-client (source)
-  "SOURCE's client, connected, or a user error."
+  "SOURCE's client, connected, or a user error saying what its ssh said last."
   (let ((client (and source (romacs-agent-remote-client source))))
     (unless (and client (romacs-agent-client-live-p client))
-      (user-error (substitute-command-keys "Not connected: \\[romacs-agents-remote] connects")))
+      (user-error "%s: not connected%s" (if source (romacs-agent-remote-name source) "Another machine")
+                  (if-let* ((said (and source (romacs-agent-remote--said-last source)))) (format " (%s)" said) "")))
     client))
 
 (defun romacs-agent-remote--read-host ()
-  "A machine's name of `romacs-agent-remote-hosts', read when there are
+  "A machine's name of `romacs-agent-machines', read when there are
 several, the board's own offered first."
   (let ((names (mapcar #'car (romacs-agent-remote--hosts))))
-    (cond ((null names) (user-error "No machine named: set `romacs-agent-remote-hosts'"))
+    (cond ((null names) (user-error "No other machine named: set `romacs-agent-machines'"))
           ((null (cdr names)) (car names))
           (t (completing-read "Agents on: " names nil t nil nil
                               (and romacs-agent-remote--source (romacs-agent-remote-name romacs-agent-remote--source)))))))
@@ -780,13 +848,8 @@ several, the board's own offered first."
 read when there are several: its sessions, drawn from its agents
 service, connected unless it is.  Machines connected before stay so."
   (interactive (list (romacs-agent-remote--read-host)))
-  (let* ((source (gethash host romacs-agent-remote--sources))
-         (client (and source (romacs-agent-remote-client source))))
-    ;; Connected where HOST is now named: shown; else connected there.
-    (if (and client (romacs-agent-client-live-p client)
-             (equal (romacs-agent-remote-place source) (cdr (assoc host (romacs-agent-remote--hosts)))))
-        (setq romacs-agent-remote--source source romacs-agent-board-source source)
-      (romacs-agent-remote-connect nil host)))
+  (let ((source (romacs-agent-remote-source host)))
+    (setq romacs-agent-remote--source source romacs-agent-board-source source))
   (romacs-agents))
 
 (defun romacs-agent-remote-chat (id &optional source)

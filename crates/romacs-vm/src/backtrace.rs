@@ -404,7 +404,7 @@ impl Vm {
             }
             Some(fwd) if default => self.forwarded_default(fwd),
             Some(fwd) => self.forwarded_value(fwd),
-            None => Ok(self.slots[slot].value),
+            None => Ok(self.var(slot)),
         }
     }
     pub(super) fn backtrace_locals(&mut self, n: Value, base: Value) -> prim::Out {
@@ -591,7 +591,7 @@ impl Vm {
     /// save_excursion_save).
     pub(super) fn excursion_window(&mut self) -> Result<Value> {
         let window = self.selected_window_value()?;
-        Ok(if self.window(window)?.buffer == self.slots[self.buffer_slot].value { window } else { Value::NIL })
+        Ok(if self.window(window)?.buffer == self.buffer_cell() { window } else { Value::NIL })
     }
     /// One excursion: GNU save_excursion_save of the current state into its
     /// record, then save_excursion_restore of the state it held: the saved
@@ -600,7 +600,7 @@ impl Vm {
     /// that buffer.
     fn backtrace_swap_excursion(&mut self, k: usize) -> Result<()> {
         let (marker, window) = (self.mutator.backtrace.excursions[k].marker, self.mutator.backtrace.excursions[k].window);
-        let current = self.slots[self.buffer_slot].value;
+        let current = self.buffer_cell();
         let here = self.save_excursion_data()?;
         let here_window = self.excursion_window()?;
         let frame = self.root_frame(&[marker, window, here, current, here_window]);

@@ -45,7 +45,7 @@ fn written(locals: bool) -> (Written, usize) {
       ;; run finds it.
       (funcall own-run (get-buffer-create "own-w") t)"#, if locals { "t" } else { "nil" })).unwrap();
     let named = vm.slot(if locals { "own-a" } else { "own-b" });
-    let killed = vm.slots[named].value.index(0).unwrap() - 1;
+    let killed = vm.var(named).index(0).unwrap() - 1;
     vm.collect(&mut []);
     assert!(vm.generations_settled());
     vm.eval_source_raw("(funcall own-run (if own-locals own-a own-b) own-locals)").unwrap();
@@ -79,7 +79,7 @@ fn a_local_keeps_its_obarray_symbol_and_a_reused_slot_has_none() {
       (with-current-buffer rl-buf (set (make-local-variable rl-sym) 42))
       (setq rl-name (symbol-name rl-sym) rl-ob nil rl-sym nil)"#).unwrap();
     let named = vm.slot("rl-buf");
-    let buffer = vm.slots[named].value.index(0).unwrap() - 1;
+    let buffer = vm.var(named).index(0).unwrap() - 1;
     let [held] = vm.local_slots(buffer)[..] else { panic!("one local") };
     vm.collect(&mut []);
     assert!(!vm.obarray_free_slots.contains(&held), "the buffer's local keeps its symbol");
@@ -159,12 +159,12 @@ fn a_buffers_storage_counts_its_locals() {
     };
     vm.eval_source_raw("(setq sb (get-buffer-create \"sb\"))").unwrap();
     let named = vm.slot("sb");
-    let index = vm.slots[named].value.index(0).unwrap() - 1;
+    let index = vm.var(named).index(0).unwrap() - 1;
     let before = storage(&vm, index);
     vm.eval_source_raw("(save-current-buffer (set-buffer sb) (let ((i 0)) (while (< i 100) (set (make-local-variable (intern (format \"sb-l%d\" i))) i) (setq i (1+ i)))))").unwrap();
     let entry = size_of::<(Value, Value)>();
     assert_eq!(storage(&vm, index) - before, 100 * entry, "multibyte");
     vm.eval_source_raw("(save-current-buffer (set-buffer sb) (set-buffer-multibyte nil))").unwrap();
-    let index = vm.slots[named].value.index(0).unwrap() - 1;
+    let index = vm.var(named).index(0).unwrap() - 1;
     assert!(storage(&vm, index) >= 100 * entry, "unibyte");
 }

@@ -206,7 +206,7 @@ mod tests {
                     .unwrap();
                 vm.collect(&mut []);
                 let slot = vm.names["diagnostic-function"];
-                let function = vm.slots[slot].value;
+                let function = vm.var(slot);
                 let closure = &vm.closures[function.index(4).unwrap()];
                 let code = closure.function;
                 let metadata = closure.metadata.clone();
@@ -377,19 +377,20 @@ impl Vm {
     }
     pub(super) fn interactive_entry(&mut self, closure: Value) -> Option<(Value, Value)> {
         let slot = *self.names.get(prim::INTERACTIVE_TABLE)?;
-        let table = self.slots[slot].value;
+        let table = self.var(slot);
         let entry = self.declaration_hash_get(table, closure).ok()??;
         self.cons_pair(entry).ok()
     }
 
     pub(super) fn register_interactive_spec(&mut self, closure: Value, spec: Value, thunk: Value) -> Result<()> {
         let slot = self.slot(prim::INTERACTIVE_TABLE);
-        if self.slots[slot].value == Value::UNBOUND {
+        if self.var(slot) == Value::UNBOUND {
             // The key-weak table sheds capacity as well as dead closures.
             let table = Box::new(hash::HashTable::new_local_bindings());
-            self.slots[slot].value = self.allocate_object(data::Object::HashTable(table));
+            let cell_value = self.allocate_object(data::Object::HashTable(table));
+            self.set_var(slot, cell_value);
         }
-        let table = self.slots[slot].value;
+        let table = self.var(slot);
         let entry = self.keymap_cons(spec, thunk);
         self.declaration_hash_put(table, closure, entry)
     }

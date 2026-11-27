@@ -36,11 +36,11 @@ impl Leaf<'_> {
 
     pub(crate) fn standard_category_table(&mut self) -> Value {
         let slot = self.vm.slot(STANDARD);
-        if self.vm.slots[slot].value == Value::UNBOUND || self.vm.slots[slot].value == Value::NIL {
+        if self.vm.var(slot) == Value::UNBOUND || self.vm.var(slot) == Value::NIL {
             let table = self.make_category_table();
-            self.vm.slots[slot].value = table;
+            self.vm.set_var(slot, table);
         }
-        self.vm.slots[slot].value
+        self.vm.var(slot)
     }
 
     pub(crate) fn is_category_table(&mut self, value: Value) -> bool {

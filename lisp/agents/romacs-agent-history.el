@@ -194,7 +194,7 @@ until the lock lets it: a listing left unwritten lists nothing."
   "The form giving a batch process this editor's settings the scan reads:
 its providers, T3's settings file and the listing's size."
   (format "(setq romacs-agent-providers '%S romacs-agent-history-limit %S%s)"
-          romacs-agent-providers romacs-agent-history-limit
+          (romacs-agent--providers) romacs-agent-history-limit
           ;; T3's, when set here: unset, the process keeps its own default.
           (if (boundp 'romacs-agent-t3-settings) (format " romacs-agent-t3-settings %S" romacs-agent-t3-settings) "")))
 

@@ -64,7 +64,7 @@ impl Vm {
     /// editfns.c save_excursion_save: a left-biased marker at point.
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let point = match &self.objects[index] {
             Object::Buffer(t) => t.point,
             Object::ByteBuffer(b) => b.point,
@@ -82,7 +82,7 @@ impl Vm {
         let buffer = self.marker(data)?.buffer;
         if buffer == Value::NIL { return Ok(Value::NIL); }
         self.require_live_buffer(buffer)?;
-        self.slots[self.buffer_slot].value = buffer;
+        self.set_buffer_cell(buffer);
         let at = ByteOffset(self.marker_byte(self.marker(data)?)?.ok_or("invalid marker anchor")?);
         match self.object_mut(buffer)? {
             Object::Buffer(t) => {
@@ -124,7 +124,7 @@ impl Vm {
         let index = self.buffer_index()?;
         let restriction = self.saved_restriction(index)?;
         let labeled = self.labeled_restrictions(index);
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         if restriction == buffer && labeled == Value::NIL { return Ok(buffer); }
         let labels = self.alloc_cons(buffer, labeled);
         Ok(self.alloc_cons(restriction, labels))
@@ -132,7 +132,7 @@ impl Vm {
 
     /// `save_restriction_save_1`.
     fn saved_restriction(&mut self, index: usize) -> Result<Value> {
-        let buffer = self.slots[self.buffer_slot].value;
+        let buffer = self.buffer_cell();
         let bounds = match &self.objects[index] {
             Object::Buffer(t) if t.accessible() != (ByteOffset(0)..ByteOffset(t.len_bytes())) => t.accessible(),
             Object::ByteBuffer(b) if b.restriction != (ByteOffset(0)..ByteOffset(b.bytes.len())) => b.restriction.clone(),

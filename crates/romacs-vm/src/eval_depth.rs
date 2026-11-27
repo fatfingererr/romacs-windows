@@ -44,6 +44,14 @@ pub(super) fn native_stack_floor() -> usize {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     { NATIVE_STACK_HEADROOM.saturating_mul(2) }
 }
+/// `native_stack_floor` from ROOM, what `stacker::remaining_stack` read just
+/// now on this segment.
+pub(super) fn native_stack_floor_from(room: usize) -> usize {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    { stack_pointer().saturating_sub(room).saturating_add(NATIVE_STACK_HEADROOM) }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    { let _ = room; NATIVE_STACK_HEADROOM.saturating_mul(2) }
+}
 
 impl Vm {
     /// The current buffer's object index and its local value of
@@ -54,7 +62,7 @@ impl Vm {
         if symbol == usize::MAX {
             return None;
         }
-        let buffer = self.slots[self.buffer_slot].value.object_index_if()?;
+        let buffer = self.buffer_cell().object_index_if()?;
         Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, symbol)?.ok()? })
     }
     /// `max-lisp-eval-depth' as evaluation reads it: the current buffer's
@@ -81,6 +89,12 @@ impl Vm {
 
     /// Check an already incremented depth; entry/exit ownership stays with the engine.
     pub(super) fn check_eval_depth(&mut self) -> Result<()> {
+        // The common case, as `threaded::depth_room`: a limit of 100 or more,
+        // not exceeded, which `eval_depth_limit` would leave as it is.
+        let limit = if self.forwarded.eval_limit_symbol == usize::MAX { self.forwarded.eval_limit() } else { self.eval_limit() };
+        if limit >= 100 && usize::try_from(limit).is_ok_and(|limit| self.mutator.eval_depth <= limit) {
+            return Ok(());
+        }
         if self.mutator.eval_depth > self.eval_depth_limit() {
             Err("excessive-lisp-nesting".into())
         } else {
@@ -174,6 +188,27 @@ mod tests {
         assert!(vm.check_eval_depth().is_ok(), "DEPTH_BOUNDARY_INCLUSIVE");
         vm.mutator.eval_depth = 101;
         assert!(vm.check_eval_depth().is_err(), "DEPTH_BOUNDARY");
+    }
+
+    /// The check's fast path (a limit of 100 or more, not exceeded) reads a
+    /// buffer-local limit, and leaves a limit below 100 to GNU's raise, which
+    /// happens only once the depth exceeds it.
+    #[test]
+    fn check_reads_a_buffer_local_limit_and_raises_only_past_a_low_one() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(set (make-local-variable 'max-lisp-eval-depth) 150)").unwrap();
+        vm.mutator.eval_depth = 150;
+        assert!(vm.check_eval_depth().is_ok(), "LOCAL_BOUNDARY_INCLUSIVE");
+        vm.mutator.eval_depth = 151;
+        assert!(vm.check_eval_depth().is_err(), "LOCAL_LIMIT");
+        let mut vm = Vm::new();
+        limits(&mut vm, 50, 200);
+        vm.mutator.eval_depth = 50;
+        assert!(vm.check_eval_depth().is_ok(), "LOW_LIMIT_NOT_EXCEEDED");
+        assert_eq!(number(&mut vm, "max-lisp-eval-depth"), 50, "LOW_LIMIT_KEPT");
+        vm.mutator.eval_depth = 51;
+        assert!(vm.check_eval_depth().is_ok(), "LOW_LIMIT_RAISED");
+        assert_eq!(number(&mut vm, "max-lisp-eval-depth"), 100, "LOW_LIMIT_RAISED_TO_100");
     }
 
     #[test]

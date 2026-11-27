@@ -403,7 +403,7 @@ impl Vm {
     /// Whether `parse-sexp-lookup-properties' makes a string's own
     /// `syntax-table' properties part of what a regexp matches in it.
     pub(crate) fn string_syntax_properties(&self) -> bool {
-        self.slots[self.names["parse-sexp-lookup-properties"]].value != Value::NIL
+        self.var(self.names["parse-sexp-lookup-properties"]) != Value::NIL
     }
 
     /// Whether each ASCII character is a word constituent in the current
@@ -707,7 +707,7 @@ impl Vm {
             return Err(Fault::Wrong("listp", list));
         }
         let buffer_slot = self.names["#:vm2-match-buffer"];
-        self.slots[buffer_slot].value = Value::NIL;
+        self.set_var(buffer_slot, Value::NIL);
         // GNU validates the complete proper list before updating registers.
         // Only Rust memory is allocated below: retained cells cannot move.
         let mut cells = Vec::new();
@@ -727,7 +727,7 @@ impl Vm {
         while i * 2 < cells.len() {
             let (cell, from) = cells[i * 2];
             if matches!(self.object_if(from), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
-                self.slots[buffer_slot].value = from;
+                self.set_var(buffer_slot, from);
                 break;
             }
             if i >= length { break; }
@@ -735,7 +735,7 @@ impl Vm {
                 self.mutator.regexp.groups[i] = None;
             } else {
                 if let Some(Object::Marker(m)) = self.object_if(from) {
-                    if m.buffer != Value::NIL { self.slots[buffer_slot].value = m.buffer; }
+                    if m.buffer != Value::NIL { self.set_var(buffer_slot, m.buffer); }
                 }
                 let a = self.regexp_match_position(from)?;
                 self.regexp_reseat(cell, from, reseat)?;
@@ -944,7 +944,7 @@ impl Vm {
     #[inline]
     fn regexp_preserve(&mut self) -> bool {
         let slot = self.search_slots().preserve_match_data;
-        self.slots[slot].value != Value::NIL
+        self.var(slot) != Value::NIL
     }
     /// The current buffer's binding: case-fold-search is often buffer-local.
     fn regexp_case_fold(&mut self) -> SearchResult<bool> {
@@ -1010,11 +1010,11 @@ impl Vm {
         }
         self.mutator.regexp.succeeded = true;
         let slot = self.search_slots().match_buffer;
-        self.slots[slot].value = if buffer {
-            self.slots[self.buffer_slot].value
+        self.set_var(slot, if buffer {
+            self.buffer_cell()
         } else {
             Value::NIL
-        };
+        });
     }
     /// The compiled pattern that matches exactly STRING: `search_command`
     /// with RE false is the same search over STRING quoted, which matches
@@ -1093,7 +1093,7 @@ impl Vm {
             }
         } else {
             let index = self.buffer_index()?;
-            let buffer = self.slots[self.buffer_slot].value;
+            let buffer = self.buffer_cell();
             let fail = || {
                 Fault::Signal(
                     "args-out-of-range",
@@ -1147,9 +1147,9 @@ impl Vm {
             .rposition(Option::is_some)
             .map_or(0, |i| i + 1);
         let buffer_slot = self.names["#:vm2-match-buffer"];
-        let buffer_search = self.slots[buffer_slot].value != Value::NIL;
+        let buffer_search = self.var(buffer_slot) != Value::NIL;
         let binary_buffer = matches!(
-            self.object_if(self.slots[buffer_slot].value),
+            self.object_if(self.var(buffer_slot)),
             Some(Object::ByteBuffer(_))
         );
         let integer_positions = integers != Value::NIL || binary_buffer;
@@ -1169,7 +1169,7 @@ impl Vm {
                         self.set_marker_object(
                             m,
                             Value::integer(p as i64)?,
-                            self.slots[buffer_slot].value,
+                            self.var(buffer_slot),
                         )?
                     }
                 };
@@ -1177,7 +1177,7 @@ impl Vm {
             }
         }
         if buffer_search && integers != Value::NIL {
-            values.push(self.slots[buffer_slot].value);
+            values.push(self.var(buffer_slot));
         }
         if reuse.tag() != 3 {
             return Ok(self.list_value(&values));
@@ -1566,7 +1566,7 @@ impl Vm {
     /// whatever it is, since handle_user_signal clears it.
     fn arm_regexp_quit(&self) -> ArmedQuit {
         let reached = self.native_quit_reached();
-        let inhibit = self.slots[self.quit_slots[1]].value;
+        let inhibit = self.var(self.quit_slots[1]);
         let presses = reached && std::sync::Arc::strong_count(&self.mutator.quit) > 1 && (inhibit == Value::NIL || inhibit == Value::UNBOUND);
         let debug_events = if reached { self.debug_event_mask() } else { 0 };
         let inspected = self.mutator.process_signals && crate::host::inspect_enabled();

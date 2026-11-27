@@ -1533,7 +1533,7 @@ impl Vm {
         self.reclaim_obarray_symbols(&obarray_symbols_live.reached);
         for name in self.permanent_symbol_names.values_mut() { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
-            rewrite(&mut s.value);
+            rewrite(s.raw_value_mut());
             rewrite(&mut s.function);
             rewrite(&mut s.plist);
         }
@@ -1997,7 +1997,7 @@ impl Vm {
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             // Both saved and active values stay roots even if Lisp switches
             // away from their buffer during the dynamic extent.
-            pending.extend([old, self.slots[slot].value, buffer, Value::reference(slot + 1, 7)]);
+            pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
@@ -2220,7 +2220,7 @@ impl Vm {
             let slot = v.payload() as usize - 1;
             if let Some(&name) = self.obarray_symbol_names.get(&slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
-                pending.extend([name, s.value, s.function, s.plist]);
+                pending.extend([name, s.raw_value(), s.function, s.plist]);
                 if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
                     for &(key, value) in &entry.properties { pending.extend([key, value]); }
                 }

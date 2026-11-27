@@ -80,7 +80,7 @@ impl Vm {
     /// Whether `romacs-display-check` is on: its value outside any buffer.
     pub(super) fn display_check(&mut self) -> bool {
         let slot = self.slot("romacs-display-check");
-        !matches!(self.slots[slot].value, Value::NIL | Value::UNBOUND)
+        !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// Under `romacs-display-check`, compare REUSED, the snapshot reuse
     /// answered for WINDOW at HEIGHT, with the window's text built in full

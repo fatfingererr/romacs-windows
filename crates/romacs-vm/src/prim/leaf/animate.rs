@@ -37,7 +37,7 @@ impl Leaf<'_> {
         // names are one stage.
         let stage = if self.kind(stage) == Kind::Symbol { stage } else { self.intern(&shown) };
         let slot = self.vm.slot("romacs-progress-state");
-        let old = self.vm.slots[slot].value;
+        let old = self.vm.var(slot);
         let mut others = Vec::new();
         let mut tail = old;
         let mut seen = std::collections::HashSet::new();
@@ -52,7 +52,8 @@ impl Leaf<'_> {
         let mut alist = Value::NIL;
         for entry in others.into_iter().rev() { alist = self.cons(entry, alist); }
         let entry = self.cons(stage, labelled);
-        self.vm.slots[slot].value = self.cons(entry, alist);
+        let cell_value = self.cons(entry, alist);
+        self.vm.set_var(slot, cell_value);
         Ok(if took { Value::TRUE } else { Value::NIL })
     }
 }
