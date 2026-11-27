@@ -652,10 +652,15 @@ pub(super) struct Program {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    // Idle storage contains only NIL and is not part of the GC root set.
+    // Idle storage is not part of the GC root set: NIL above `dirty`, and
+    // all NIL after a collection (`clear_registers`).
     registers: Vec<Value>,
     // Empty between executions; reuse argument-stack capacity like registers.
     rest: RestStack,
+    /// How many of `registers`' first slots may still hold what the last run
+    /// wrote; NIL above. Untraced, so cleared before every collection
+    /// (`clear_registers`): what they hold is valid until then.
+    dirty: usize,
 }
 /// The activation records an engine starts with room for: few, so the
 /// buffer comes from the allocator's small-size cache, as most runs (a call
@@ -681,6 +686,30 @@ impl Program {
     #[cfg(test)]
     pub(super) fn code_is_empty(&self) -> bool {
         self.code.iter().all(Code::is_none) && self.entries.len() == self.free_entries.len()
+    }
+    /// NIL above `dirty`, as idle registers always are; below it, what the
+    /// last run left, until the next collection.
+    #[cfg(test)]
+    pub(super) fn at_rest(&self) -> bool {
+        self.registers[self.dirty.min(self.registers.len())..].iter().all(|&v| v == Value::NIL)
+    }
+    /// All NIL, as a collection leaves idle registers (`clear_registers`).
+    #[cfg(test)]
+    pub(super) fn cleared(&self) -> bool {
+        self.dirty == 0 && self.registers.iter().all(|&v| v == Value::NIL)
+    }
+    /// NIL over the slots the last run left (`dirty`): before a collection,
+    /// which does not trace an idle program's registers and may move what
+    /// they hold. WHOLE checks all of the file above `dirty`, not a window.
+    pub(super) fn clear_registers(&mut self, whole: bool) {
+        let end = self.dirty.min(self.registers.len());
+        // Above `dirty` the file holds NIL: a write its run did not count
+        // would survive the collection here, stale. Checked over a window
+        // in every build (collections are cold), the whole file under verify.
+        let to = if whole { self.registers.len() } else { (end + WINDOW).min(self.registers.len()) };
+        assert!(self.registers[end..to].iter().all(|&v| v == Value::NIL), "an idle register file holds a value above its run's extent");
+        self.registers[..end].fill(Value::NIL);
+        self.dirty = 0;
     }
     /// Drop the lowered code an idle program caches; it is lowered again on
     /// first use. The per-site tables keep room for SPARE_SITES at most, so a
@@ -917,7 +946,8 @@ impl Vm {
         self.mutator.stack.files().zip(tops).map(|(f, t)| &f[..t]).collect()
     }
     /// Before marking: NIL over every slot an engine wrote above its top since
-    /// the last collection, and its `stack_used` down to the top, so no stale
+    /// the last collection, and its `stack_used` down to the top, and over
+    /// what idle programs' last runs left in their registers, so no stale
     /// register keeps an object alive and none is traced later as a root.
     pub(crate) fn clear_dead_tails(&mut self) {
         #[cfg(test)]
@@ -930,13 +960,25 @@ impl Vm {
             #[cfg(test)]
             { cleared += end - top; }
             record.stack_used = top;
-            // Above `stack_used` a file holds NIL already: a missed raise of it fails here.
+            // Above `stack_used` a file holds NIL already: a missed raise of
+            // it fails here, over a window in every build (a stale slot there
+            // would outlive this collection's moves), the whole file under verify.
+            let above = &file[end..(end + WINDOW).min(file.len())];
+            assert!(above.iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's extent");
             if self.gc_stress.verify || cfg!(debug_assertions) {
                 assert!(file[top..].iter().all(|&v| v == Value::NIL), "a register file holds a value above its engine's top");
             }
         }
         #[cfg(test)]
         CLEARED.with(|log| log.borrow_mut().push(cleared));
+        // Idle programs' registers are not traced: what their last runs left
+        // goes before anything moves (`Program::dirty`). Every idle program
+        // must be reached here (`programs_mut`): one held anywhere else
+        // across a collection would keep stale references.
+        let whole = self.gc_stress.verify || cfg!(debug_assertions);
+        for program in self.programs_mut() {
+            program.clear_registers(whole);
+        }
     }
     /// Every suspended engine's running activation, oldest engine first, as
     /// Lisp data: ((ENGINE running FUNCTION FILE START)...). FUNCTION is nil in
@@ -1726,7 +1768,7 @@ impl Vm {
     }
 
     /// After a nested engine run, whose program the suspended engine does not
-    /// own: keep it, registers all NIL again and lowered code intact, for the
+    /// own: keep it, its registers as the run left them and lowered code intact, for the
     /// next nested run instead of reallocating, refilling and relowering.
     pub(super) fn end_nested_execution(&mut self) {
         // A run that ends its nesting at once gave its spare back itself
@@ -1855,7 +1897,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     let width = vm.functions[function].regs;
     debug_assert!(args.len() <= width.max(1), "an entry passes at most its function's registers");
     let size = width.max(args.len()).checked_add(WINDOW).ok_or("register storage overflow")?.next_power_of_two();
-    vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args);
+    vm.mutator.stack.enter(std::mem::take(&mut program.registers), size, args, width.max(args.len()).min(program.dirty));
     let regs = vm.mutator.stack.as_mut_ptr();
     let limit = file_limit(&vm.mutator.stack);
     let mark = vm.mutator.dynamic.len();
@@ -1863,7 +1905,7 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     let backtrace_mark = vm.mutator.backtrace.frames.len();
     let vm_propagate = std::mem::take(&mut vm.mutator.propagate_next);
     let mut engine = Engine {
-        stack_used: width.max(args.len()),
+        stack_used: width.max(args.len()).max(program.dirty),
         limit,
         spread_end: 0,
         depth_base: vm.mutator.eval_depth,
@@ -1966,8 +2008,6 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
     }
     engine.vm.mutator.signal_handlers.truncate(handler_mark);
     engine.vm.trace_leave(backtrace_mark);
-    // Only entered frames can have written values: clear that prefix, not
-    // the whole file (`Registers::leave`).
     put_back_program(&mut engine, spare && once);
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = rooted_write;
@@ -1979,11 +2019,14 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         None => Ok(value),
     }
 }
-/// The program a finished engine ran, its file given back cleared over what
-/// it used: back among the spares when it ends its nesting at once
-/// (`give_back`, `execute_args_once`), else the VM's current program.
+/// The program a finished engine ran, its file given back with how far its
+/// run wrote (`Program::dirty`, cleared by the next collection): back among
+/// the spares when it ends its nesting at once (`give_back`,
+/// `execute_args_once`), else the VM's current program.
 fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
-    let registers = engine.vm.mutator.stack.leave(engine.stack_used);
+    // Every write raises `stack_used` (frames, continuation layouts, apply's
+    // spreads): the file goes back with that extent (`Registers::leave`).
+    let (registers, dirty) = engine.vm.mutator.stack.leave(engine.stack_used);
     engine.rest.values.clear();
     engine.rest.activations.clear();
     let program = Program {
@@ -1993,6 +2036,7 @@ fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
         inline_bodies: std::mem::take(&mut engine.inline_bodies),
         free_entries: std::mem::take(&mut engine.free_entries),
         registers,
+        dirty,
     };
     if give_back {
         engine.vm.mutator_rest.spare_programs.push(program);
@@ -6414,7 +6458,9 @@ mod register_tests {
         assert_eq!(value, "(1 2 3)");
         let grown = vm.mutator_rest.execution.registers.len();
         assert!(grown > FILE_START, "the predicate's frame grew the file: {grown}");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     /// What a returned call left in its registers is not a root: they lie
@@ -6488,7 +6534,9 @@ mod register_tests {
             .unwrap();
         assert_eq!(vm.eval_source("(cap-probe 300)").unwrap().as_integer().unwrap(), 599);
         assert_eq!(vm.mutator_rest.execution.registers.len(), FILE_START, "a 180,000-slot file was kept");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     #[test]
@@ -6500,10 +6548,14 @@ mod register_tests {
         vm.eval_source_raw("(register-probe 800)").unwrap();
         let widened = vm.mutator_rest.execution.registers.len();
         assert!(widened > FILE_START, "the recursion grew the file: {widened}");
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
         vm.eval_source_raw("(register-probe 1)").unwrap();
         assert_eq!(vm.mutator_rest.execution.registers.len(), widened);
-        assert!(vm.mutator_rest.execution.registers.iter().all(|&value| value == Value::NIL));
+        assert!(vm.mutator_rest.execution.at_rest());
+        vm.collect(&mut []);
+        assert!(vm.mutator_rest.execution.cleared());
     }
 
     #[test]
@@ -6564,10 +6616,11 @@ mod register_tests {
             assert_eq!(result.is_err(), index == 2, "{source}: {result:?}");
             assert!(vm.mutator.stack.is_empty(), "idle storage must not be a root set");
             assert!(!vm.mutator_rest.execution.registers.is_empty());
-            assert!(
-                vm.mutator_rest.execution.registers.iter().all(|v| *v == Value::NIL),
-                "retained storage must not hold stale moving references: {source}"
-            );
+            // Stale references may stay below the extent the run reports,
+            // never past the next collection, which clears them first.
+            assert!(vm.mutator_rest.execution.at_rest(), "retained storage holds a value past its run's extent: {source}");
+            vm.collect(&mut []);
+            assert!(vm.mutator_rest.execution.cleared(), "retained storage must not hold stale moving references: {source}");
         }
         let f = vm.compile_source("42").unwrap();
         vm.execute_raw(f).unwrap();

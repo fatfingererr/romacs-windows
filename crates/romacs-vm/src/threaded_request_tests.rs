@@ -197,21 +197,61 @@ const KEEP: &str = "(defvar rq-weak (make-hash-table :test 'eq :weakness 'key))
   (defun rq-fill (n) (if (> n 0) (let ((a (cons n nil))) (puthash a t rq-weak) (+ (car a) (rq-fill (1- n)))) 0))
   (defun rq-collect () (garbage-collect) (hash-table-count rq-weak))";
 
+/// The most any idle program's registers may hold of what its last run left.
+fn idle_extent(vm: &Vm) -> usize {
+    std::iter::once(&vm.mutator_rest.execution).chain(&vm.mutator_rest.spare_programs).map(|p| p.dirty).max().unwrap_or(0)
+}
+
 /// What a deep call from Rust left in its registers is not kept alive by
-/// the next call on them. A collection inside that next, shallow call keeps
-/// at most what sits in its own live frame's slots it has not written
-/// (`Registers`' retention bound), and a collection after it keeps nothing.
+/// the next call on them. The next, shallow call takes the file the deep
+/// one wrote, its weak keys still in it (no collection between). A
+/// collection inside it keeps at most what sits in its own live frame's
+/// slots it has not written (`Registers`' retention bound) and clears the
+/// rest of the deep extent, so its exit gives the file back with its own
+/// small extent, NIL above; a collection after it keeps nothing.
 #[test]
 fn a_collection_frees_what_an_earlier_call_from_rust_left() {
     let mut vm = vm_with(KEEP);
     vm.set_gc_moving(true);
     vm.set_gc_verify(true);
+    vm.set_gc_stress(0);
+    vm.set_collection_floor(usize::MAX / 4);
     let (fill, collect) = (vm.intern("rq-fill"), vm.intern("rq-collect"));
     assert_eq!(vm.reader_call(fill, &[Value::integer(200).unwrap()]).unwrap().as_integer().unwrap(), 20_100);
+    let deep = idle_extent(&vm);
+    assert!(deep >= 200, "the deep call's file went back with extent {deep}");
+    CLEARED.with(|log| log.borrow_mut().clear());
     let during = vm.reader_call(collect, &[]).unwrap().as_integer().unwrap();
+    // The collection cleared the deep tail from the running shallow call's
+    // file, not from an idle one.
+    let cleared: usize = CLEARED.with(|log| log.borrow().iter().sum());
+    assert!(cleared + 64 >= deep, "the collection inside the next call cleared {cleared} slots of its running file, the deep extent {deep}");
+    let shallow = idle_extent(&vm);
+    assert!(shallow < 64, "the collection inside the next call left the deep extent: {shallow} of {deep}");
+    let idle = std::iter::once(&vm.mutator_rest.execution).chain(&vm.mutator_rest.spare_programs);
+    assert!(idle.into_iter().all(Program::at_rest), "an idle file holds a value above its extent");
     assert!(during <= 4, "a collection in the next call kept {during} of 200 conses the deep call left");
     vm.collect(&mut []);
     let after = vm.eval_source_raw("(hash-table-count rq-weak)").unwrap().as_integer().unwrap();
     assert_eq!(after, 0, "a collection after the next call kept what the deep call left");
 }
 
+/// What a call from Rust left in its registers is gone after the next
+/// collection, which moves objects: no idle file holds a Value across one.
+#[test]
+fn a_collection_clears_what_a_call_from_rust_left() {
+    let mut vm = vm_with(DEEP);
+    vm.set_gc_moving(true);
+    vm.set_gc_verify(true);
+    let deep = vm.intern("rq-deep");
+    let arg = Value::integer(200).unwrap();
+    for _ in 0..3 {
+        assert_eq!(vm.reader_call(deep, &[arg]).unwrap().as_integer().unwrap(), 20_100);
+        vm.collect(&mut []);
+        let idle = std::iter::once(&vm.mutator_rest.execution).chain(vm.mutator_rest.spare_programs.iter());
+        for program in idle {
+            assert_eq!(program.dirty, 0, "an idle program's registers kept what its run left");
+            assert!(program.registers.iter().all(|&v| v == Value::NIL), "an idle register file holds a Value after a collection");
+        }
+    }
+}

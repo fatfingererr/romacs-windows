@@ -5,6 +5,27 @@
 //! reallocate, drop or swap one: the fields are private, there is no
 //! `Default`, and the current file is reached only as a slice (`Deref`),
 //! whose shape cannot change. Every allocation change is a method here.
+//!
+//! What a file may hold, and the trade it makes. An engine's exit does not
+//! clear what its run wrote (`leave`): that would cost every call from Rust
+//! in proportion to how deep its callee went, which a Lisp call's return
+//! does not pay. The file goes back with how far it was written
+//! (`threaded::Program::dirty`, NIL above it); the next run on it clears
+//! only its own entry window and counts the rest as written
+//! (`stack_used`); every collection clears, before it marks or moves, each
+//! idle file up to its extent and each running file above its traced top.
+//! So no stale slot above a traced top is traced as a root or survives a
+//! move. What a collection may still keep alive is a value of an earlier
+//! run in a slot of a live frame, below the traced top, that its own run
+//! has not written yet: such a slot is a root, traced and forwarded, and
+//! keeps alive all its value reaches (a list head keeps the whole list), at
+//! every collection while that frame lives, a long run's (a wait loop's)
+//! included; a weak entry or finalizer of it waits as long. The slots are
+//! bounded by the live frames' sizes, not what they reach. One run already
+//! has this retention, where a returned call's slots lie under the next
+//! frame's unwritten ones; across runs the value is an earlier command's
+//! (`threaded::request_tests`,
+//! `a_collection_frees_what_an_earlier_call_from_rust_left`).
 use crate::Value;
 use std::ops::{Deref, DerefMut};
 
@@ -122,31 +143,42 @@ impl Registers {
         self.resume();
     }
     /// An engine's entry: FILE (a spare, or empty) becomes the current file,
-    /// at least SIZE slots and all NIL past ARGS, which fill its first slots.
+    /// at least SIZE slots, ARGS in its first ones. Past them it holds NIL,
+    /// or what the file's last run left below its dirty extent
+    /// (`threaded::Program`): the entry clears that up to CLEAR (its own
+    /// window, or the extent if lower); its frames overwrite the rest, or a
+    /// collection clears it (the engine's `stack_used` covers it).
     /// The current file must be empty, as its caller set it aside: taking a
     /// file over it would free a running engine's.
     #[inline]
-    pub(crate) fn enter(&mut self, file: Vec<Value>, size: usize, args: &[Value]) {
+    pub(crate) fn enter(&mut self, file: Vec<Value>, size: usize, args: &[Value], clear: usize) {
         assert!(self.current.is_empty(), "a nested run's caller set its registers aside");
         self.current = file;
-        // A spare file comes back all NIL, as long as its last run grew it.
+        // Growth is NIL; what a spare's last run left is the entry's to clear.
         if self.current.len() < size.max(FILE_START) {
             self.current.resize(size.max(FILE_START), Value::NIL);
         }
         self.current[..args.len()].copy_from_slice(args);
+        if clear > args.len() {
+            self.current[args.len()..clear].fill(Value::NIL);
+        }
     }
-    /// An engine's end: clear the USED slots it wrote and give its file back
-    /// for the next run. A file a deep run grew is kept, up to a cap; past
-    /// it, cut back, not dropped: an empty file means "no program" to the
-    /// spares.
+    /// An engine's end: give its file back for the next run, with how many
+    /// of its first slots may still hold what it wrote (USED; NIL above):
+    /// the next run overwrites them or a collection clears them
+    /// (`threaded::Program::clear_registers`), not this exit, whose cost
+    /// would grow with how deep the run went. A file a deep run grew is
+    /// kept, up to a cap; past it, cut back, not dropped: an empty file
+    /// means "no program" to the spares.
     #[inline]
-    pub(crate) fn leave(&mut self, used: usize) -> Vec<Value> {
-        self.current[..used].fill(Value::NIL);
+    pub(crate) fn leave(&mut self, used: usize) -> (Vec<Value>, usize) {
+        let mut used = used.min(self.current.len());
         if self.current.len() > SPARE_CAP {
             self.current.truncate(FILE_START);
             self.current.shrink_to_fit();
+            used = used.min(FILE_START);
         }
-        std::mem::take(&mut self.current)
+        (std::mem::take(&mut self.current), used)
     }
     /// Grow the current file to SIZE slots, NIL-filled. It may move: every
     /// pointer into it must be rebased (`threaded::grow_registers`).
@@ -184,7 +216,7 @@ mod tests {
     fn entering_over_a_live_file_panics() {
         let mut registers = Registers::new();
         registers.test_vec().push(Value::NIL);
-        registers.enter(Vec::new(), 1, &[]);
+        registers.enter(Vec::new(), 1, &[], 0);
     }
 
     /// A set-aside file keeps its allocation beneath a kernel's and a nested
@@ -192,7 +224,7 @@ mod tests {
     #[test]
     fn a_suspended_file_stays_where_it_is() {
         let mut registers = Registers::new();
-        registers.enter(Vec::new(), 1, &[Value::TRUE]);
+        registers.enter(Vec::new(), 1, &[Value::TRUE], 0);
         let base = registers.as_ptr();
         assert_eq!(registers.len(), FILE_START);
         registers.enter_kernel(&[Value::NIL, Value::TRUE]);
@@ -200,13 +232,16 @@ mod tests {
         assert_eq!(registers.file(0).as_ptr(), base);
         registers.leave_kernel();
         registers.suspend();
-        registers.enter(Vec::new(), 1, &[]);
+        registers.enter(Vec::new(), 1, &[], 0);
         assert_eq!(registers.files().map(<[Value]>::as_ptr).next(), Some(base));
-        let spare = registers.leave(0);
-        assert_eq!(spare.len(), FILE_START);
+        let (spare, dirty) = registers.leave(0);
+        assert_eq!((spare.len(), dirty), (FILE_START, 0));
         registers.resume();
         assert_eq!((registers.as_ptr(), registers[0]), (base, Value::TRUE));
-        let file = registers.leave(1);
-        assert!(file.iter().all(|&v| v == Value::NIL) && registers.at_rest());
+        // What the run wrote stays, below the extent it reports, for the next
+        // run or a collection to clear.
+        let (file, dirty) = registers.leave(1);
+        assert_eq!((dirty, file[0]), (1, Value::TRUE));
+        assert!(file[1..].iter().all(|&v| v == Value::NIL) && registers.at_rest());
     }
 }
