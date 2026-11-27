@@ -4,9 +4,8 @@
 //! owner of its generation, so a method can borrow the node for a call.
 //! Type names are read raw because the binding panics on a missing name.
 //! The Rust query engine borrows this module's trees for structural search.
-use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, CString};
-use std::rc::Rc;
+use std::sync::Arc;
 use tree_sitter::ffi;
 
 #[cfg(test)]
@@ -130,26 +129,26 @@ impl Language {
     }
 }
 
-/// A parse tree, deleted with its last handle. One `Tree` is one tree
-/// generation: every node of it holds this handle, so `ts_node_eq`, which
-/// compares the tree pointer, is stable for its nodes (§2.1). The second
-/// field is the tree's pinned copy once it shares its subtrees: a copy
-/// nothing edits. An edit of a tree copies the subtrees it shares instead of
-/// changing them in place, and a node of the tree points into those
-/// subtrees: the pinned copy keeps them for as long as any tree sharing
-/// them, and so any node of one, lives.
+/// A parser's parse tree, the one text edits change: owned by its core,
+/// never shared. What nodes read is a [`Generation`] of it, frozen at the
+/// first node asked of a publication (`generation`) and kept by every node,
+/// walk and query cursor of that publication; an edit after it changes this
+/// tree only, copying the subtrees the generation shares, so a node sees its
+/// generation as it was made (as GNU's nodes keep their offsets).
 pub(crate) struct Tree {
-    // CELL(Plain)
-    inner: RefCell<Editable>,
-    // CELL(Plain)
-    pinned: OnceCell<Rc<tree_sitter::Tree>>,
-    parsed_from_scratch: bool,
-}
-
-struct Editable {
     tree: tree_sitter::Tree,
     revision: Revision,
-    comparison: Option<std::sync::Arc<Comparison>>,
+    comparison: Option<Arc<Comparison>>,
+    parsed_from_scratch: bool,
+    generation: Option<Arc<Generation>>,
+}
+
+/// A tree generation nodes read: a copy of a parser's tree taken once per
+/// publication, which nothing edits. One `Generation` is one `TSTree`, so
+/// `ts_node_eq`, which compares the tree pointer, is stable for its nodes
+/// (§2.1), and each publication's nodes are a tree of their own.
+pub(crate) struct Generation {
+    tree: tree_sitter::Tree,
 }
 
 /// Copies of a parse share an origin when the parsers belong to the same
@@ -194,8 +193,7 @@ fn point(p: TSPoint) -> tree_sitter::Point {
 
 impl Tree {
     fn new(tree: tree_sitter::Tree, parsed_from_scratch: bool) -> Self {
-        let revision = Revision::new();
-        Self { inner: RefCell::new(Editable { tree, revision, comparison: None }), pinned: OnceCell::new(), parsed_from_scratch }
+        Self { tree, revision: Revision::new(), comparison: None, parsed_from_scratch, generation: None }
     }
 
     pub(crate) fn parsed_from_scratch(&self) -> bool {
@@ -203,26 +201,24 @@ impl Tree {
     }
 
     pub(crate) fn revision(&self) -> Revision {
-        self.inner.borrow().revision.clone()
+        self.revision.clone()
     }
 
-    pub(crate) fn forget_revision(&self) {
-        let mut inner = self.inner.borrow_mut();
-        inner.revision = Revision::new();
-        inner.comparison = None;
+    pub(crate) fn forget_revision(&mut self) {
+        self.revision = Revision::new();
+        self.comparison = None;
     }
 
-    /// ts_tree_edit of this generation in place, as GNU edits its tree:
-    /// nodes made before the edit keep their old offsets.
-    pub(crate) fn edit(&self, edit: &TSInputEdit) {
-        let mut inner = self.inner.borrow_mut();
-        inner.comparison = None;
-        if let Some(edits) = inner.revision.edits.checked_add(1) {
-            inner.revision.edits = edits;
+    /// ts_tree_edit of this tree, as GNU edits its tree; the generation its
+    /// nodes read stays as it was.
+    pub(crate) fn edit(&mut self, edit: &TSInputEdit) {
+        self.comparison = None;
+        if let Some(edits) = self.revision.edits.checked_add(1) {
+            self.revision.edits = edits;
         } else {
-            inner.revision = Revision::new();
+            self.revision = Revision::new();
         }
-        inner.tree.edit(&tree_sitter::InputEdit {
+        self.tree.edit(&tree_sitter::InputEdit {
             start_byte: edit.start_byte as usize,
             old_end_byte: edit.old_end_byte as usize,
             new_end_byte: edit.new_end_byte as usize,
@@ -231,60 +227,65 @@ impl Tree {
             new_end_position: point(edit.new_end_point),
         });
     }
-    pub(crate) fn root(&self) -> Node {
-        self.inner.borrow().tree.root_node().into()
-    }
-    pub(super) fn binding(&self) -> std::cell::Ref<'_, tree_sitter::Tree> {
-        std::cell::Ref::map(self.inner.borrow(), |inner| &inner.tree)
+    /// The generation this publication's nodes read, frozen at the first ask.
+    pub(crate) fn generation(&mut self) -> Arc<Generation> {
+        Arc::clone(self.generation.get_or_insert_with(|| Arc::new(Generation { tree: self.tree.clone() })))
     }
     /// This tree, new from a parse, to send to another thread.
     pub(crate) fn loose(self) -> Loose {
-        Loose { tree: self.inner.into_inner().tree, parsed_from_scratch: self.parsed_from_scratch }
+        Loose { tree: self.tree, parsed_from_scratch: self.parsed_from_scratch }
     }
     /// `ts_tree_copy` for another thread to parse from: a tree of its own,
     /// sharing this one's subtrees. No node is made of it here.
     pub(crate) fn share(&self) -> Loose {
-        Loose { tree: self.inner.borrow().tree.clone(), parsed_from_scratch: self.parsed_from_scratch }
+        Loose { tree: self.tree.clone(), parsed_from_scratch: self.parsed_from_scratch }
     }
     /// ts_tree_copy: a tree of its own to edit, sharing this one's subtrees
-    /// until the edits part them, so O(1) in the tree's size. Only an
-    /// unedited tree: the nodes its pinned copy keeps are the ones it had.
+    /// until the edits part them, so O(1) in the tree's size, with this
+    /// tree's revision and comparison. Its nodes are a generation of its own.
     pub(crate) fn duplicate(&self) -> Tree {
-        let inner = self.inner.borrow();
-        let pinned = self.pinned.get_or_init(|| Rc::new(inner.tree.clone()));
-        let copy = Editable { tree: inner.tree.clone(), revision: inner.revision.clone(), comparison: inner.comparison.clone() };
-        Tree { inner: RefCell::new(copy), pinned: OnceCell::from(pinned.clone()), parsed_from_scratch: self.parsed_from_scratch }
+        Tree { tree: self.tree.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
+               parsed_from_scratch: self.parsed_from_scratch, generation: None }
     }
     /// ts_tree_get_changed_ranges from OLD to this tree, as byte ranges.
     pub(crate) fn changed_since(&self, old: &Tree) -> Vec<(u32, u32)> {
         COMPARISONS.with(|n| n.set(n.get() + 1));
-        old.inner.borrow().tree.changed_ranges(&self.inner.borrow().tree)
+        old.tree.changed_ranges(&self.tree)
             .map(|r| (r.start_byte as u32, r.end_byte as u32)).collect()
     }
 
     pub(crate) fn publish_comparison(&mut self, old: Revision, included: Vec<(u32, u32)>, changed: Vec<(u32, u32)>) {
-        self.inner.get_mut().comparison = Some(std::sync::Arc::new(Comparison { old, included, changed }));
+        self.comparison = Some(Arc::new(Comparison { old, included, changed }));
     }
 
     /// The published comparison belongs to this new tree. A handle with
     /// different input still needs its own ranges for its notifiers.
     pub(crate) fn compare(&mut self, old: &Tree, included: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
         let revision = old.revision();
-        if let Some(published) = self.inner.get_mut().comparison.as_deref()
-            && std::sync::Arc::ptr_eq(&published.old.origin, &revision.origin)
+        if let Some(published) = self.comparison.as_deref()
+            && Arc::ptr_eq(&published.old.origin, &revision.origin)
             && published.old.edits == revision.edits && published.included == included
         {
             return published.changed.clone();
         }
         let changed = self.changed_since(old);
-        if self.inner.get_mut().comparison.is_none() && self.included_ranges() == included {
+        if self.comparison.is_none() && self.included_ranges() == included {
             self.publish_comparison(revision, included, changed.clone());
         }
         changed
     }
 
     pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
-        byte_ranges(&self.inner.borrow().tree.included_ranges())
+        byte_ranges(&self.tree.included_ranges())
+    }
+}
+
+impl Generation {
+    pub(crate) fn root(&self) -> Node {
+        self.tree.root_node().into()
+    }
+    pub(super) fn binding(&self) -> &tree_sitter::Tree {
+        &self.tree
     }
 }
 
@@ -373,7 +374,6 @@ impl Parser {
     /// starts afresh rather than resuming this one.
     pub(crate) fn parse_until(&mut self, old: Option<&Tree>, source: &dyn Source, stop: &crate::quit::NativeStop)
                               -> Result<Option<Tree>, crate::quit::Stopped> {
-        let old = old.map(|tree| tree.inner.borrow());
         PARSES.with(|n| n.set(n.get() + 1));
         PARSES_IN_PROCESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (mut stopped, mut calls) = (false, 0u32);
@@ -383,7 +383,7 @@ impl Parser {
             if stopped { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
         };
         let options = stop.armed().then(|| tree_sitter::ParseOptions::new().progress_callback(&mut progress));
-        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.as_ref().map(|old| &old.tree), options);
+        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), options);
         if stopped {
             self.0.reset();
             return Err(crate::quit::Stopped);

@@ -110,6 +110,26 @@ fn treesit_matches_pinned_gnu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A node taken before an edit reads the tree as it was when it was made
+/// until the parser reparses (VM2-TREESIT-GENERATION): its children and a
+/// search from it see the old text's structure, the root asked for after the
+/// edit sees the new, and the old node is outdated once that reparse ran.
+#[test]
+fn a_node_taken_before_an_edit_reads_its_tree_as_it_was() {
+    let mut vm = gnu_lisp(&[]);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let source = format!("(progn {SYSTEM_SETUP} \
+        (with-temp-buffer (insert \"int a; int b;\") \
+          (let* ((p (treesit-parser-create 'c)) (old (treesit-parser-root-node p))) \
+            (goto-char 1) (insert \"int z; \") \
+            (let ((before (list (treesit-node-child-count old) (treesit-node-end (treesit-node-child old 1)) \
+                                (treesit-node-type (treesit-search-subtree old \"identifier\" t))))) \
+              (list before (treesit-node-child-count (treesit-parser-root-node p)) \
+                    (condition-case e (treesit-node-child-count old) (treesit-node-outdated (car e))))))))");
+    let value = vm.eval_source(&source).and_then(|v| v.display());
+    assert_eq!(value.as_deref(), Ok("((2 14 \"identifier\") 3 treesit-node-outdated)"));
+}
+
 /// An early parse gives the first parser of a buffer what a parse would,
 /// through the buffer's changes since, unless it is narrowed or the parser
 /// asks otherwise.

@@ -178,11 +178,11 @@ impl Ahead {
             }
         };
         let mut core = Core::new(self.visible, None);
-        core.tree = Some(Rc::new(tree));
+        core.tree = Some(tree);
         for change in &self.changes {
             core.record(Change { linecols: None, ..*change }, text);
         }
-        Rc::into_inner(core.tree.take()?).map(|tree| (tree, core.visible, edited))
+        core.tree.take().map(|tree| (tree, core.visible, edited))
     }
 }
 
