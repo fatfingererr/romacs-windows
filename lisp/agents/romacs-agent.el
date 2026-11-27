@@ -88,6 +88,58 @@ session records its instance's directory, and resumes there."
 the first of `romacs-agent-providers'."
   :type '(choice (const nil) string) :group 'romacs-agent)
 
+(defcustom romacs-agent-machines nil
+  "The machines agents run on, one init for all of them: each entry is
+\(NAME . PLIST), NAME how the machine is called here and the ssh
+destination it is reached at unless PLIST says otherwise, with
+  :ssh DESTINATION   what ssh takes (a host, USER@HOST, a Host of its
+                     configuration); NAME by default
+  :relay COMMAND     how its shell runs `romacs-relay', its shell no
+                     login shell (`romacs-agent-remote-relay-command'
+                     by default)
+  :system NAME       the `system-name' it runs as, NAME by default
+  :providers, :default-provider, :pools
+                     what `romacs-agent-providers',
+                     `romacs-agent-default-provider' and
+                     `romacs-agent-pools' are on that machine, each
+                     left out leaving that variable's value.
+The entry whose :system (else NAME) is this machine's `system-name' is
+this machine: its settings are the ones its sessions start under.  Every
+other is a machine this editor connects to in the background, whose
+sessions it starts and shows (on the board, \\[romacs-agents] then c
+asks which machine), reaching the agents service of the Romacs running
+there.  Startup reads it once init is done (`after-init-hook'): set it
+in init, in `use-package''s :config of a library loaded then (not
+deferred), or call `romacs-agent-machines-start' after setting it later."
+  :type '(alist :key-type (string :tag "Machine")
+                :value-type (plist :options ((:ssh string) (:relay string) (:system string)
+                                             (:providers sexp) (:default-provider string)
+                                             (:pools sexp))))
+  :group 'romacs-agent)
+
+(defun romacs-agent-machine-here ()
+  "This machine's entry of `romacs-agent-machines', or nil."
+  (let ((system (system-name)))
+    (cl-find-if (lambda (entry) (equal (or (plist-get (cdr entry) :system) (car entry)) system))
+                romacs-agent-machines)))
+
+(defun romacs-agent-machines-other ()
+  "Every entry of `romacs-agent-machines' but this machine's."
+  (remq (romacs-agent-machine-here) romacs-agent-machines))
+
+(defun romacs-agent--here (key value)
+  "KEY's setting on this machine: its entry's, when it has KEY, else VALUE."
+  (let ((plist (cdr (romacs-agent-machine-here))))
+    (if (plist-member plist key) (plist-get plist key) value)))
+
+(defun romacs-agent--providers ()
+  "`romacs-agent-providers' as this machine has them (`romacs-agent-machines')."
+  (romacs-agent--here :providers romacs-agent-providers))
+
+(defun romacs-agent--default-provider-name ()
+  "`romacs-agent-default-provider' as this machine has it."
+  (romacs-agent--here :default-provider romacs-agent-default-provider))
+
 (defcustom romacs-agent-models nil
   "Models to offer beside those each harness reports of itself, as
 \(HARNESS ROW...), a ROW being (ID :label LABEL :efforts EFFORTS
@@ -575,7 +627,17 @@ connection, is answered on catching up."
                   (and (file-directory-p marks) (romacs-agent--mark-files marks 1)))
           (run-at-time 0 nil (lambda () (require 'romacs-agent) (romacs-agent-restore-soon)))))))
 
-  (add-hook 'after-init-hook #'romacs-agent--restore-at-startup))
+  (add-hook 'after-init-hook #'romacs-agent--restore-at-startup)
+
+  (defun romacs-agent--machines-at-startup ()
+    "At GUI startup, take part with the other machines of
+`romacs-agent-machines' when it names any (`romacs-agent-machines-start')."
+    (when (and (not noninteractive) (bound-and-true-p romacs-agent-machines))
+      (run-at-time 0 nil (lambda ()
+                           (require 'romacs-agent-remote)
+                           (romacs-agent-machines-start)))))
+
+  (add-hook 'after-init-hook #'romacs-agent--machines-at-startup))
 
 (defun romacs-agent--short (id) (substring id 0 (min 8 (length id))))
 
@@ -1145,7 +1207,7 @@ instance it accepts: finding that need not read a long list."
                 (push instance instances)
                 (when (and stop (funcall stop instance)) (throw 'romacs-agent--walked nil)))))
     (catch 'romacs-agent--walked
-      (dolist (entry romacs-agent-providers)
+      (dolist (entry (romacs-agent--providers))
         (if (or (eq entry 't3) (eq (car-safe entry) 't3))
             (let ((settings (progn (require 'romacs-agent-t3)
                                    (or (plist-get (cdr-safe entry) :settings) romacs-agent-t3-settings))))
@@ -1224,7 +1286,7 @@ whatever the editor's own environment and the user manager's say."
   (romacs-agent--env-words (romacs-agent--harness-get session :config-variable) (romacs-agent-config-dir session)))
 
 (defun romacs-agent--default-provider ()
-  (or romacs-agent-default-provider
+  (or (romacs-agent--default-provider-name)
       (let ((enabled (lambda (i) (plist-get i :enabled))))
         (plist-get (cl-find-if enabled (car (romacs-agent--walk-instances enabled))) :name))
       (user-error "No agent provider: `romacs-agent-providers' names no enabled instance")))
@@ -2415,19 +2477,20 @@ Settled, it no longer goes on from a usage limit: that message goes."
   ;; Its views follow, as they follow its events.
   (romacs-agent--raise session (list :type 'settled)))
 
-(defun romacs-agent-settle-recorded (id &optional toggle)
-  "Settle the thread ID without loading it, or bring it back with TOGGLE.
-Return nil when the thread is gone."
+(defun romacs-agent-settle-recorded (id &optional undo)
+  "Settle the thread ID without loading it, or bring it back with UNDO.
+What is asked is done, whatever the thread says now: a view passes what
+the user saw, never a toggle of state that may be a moment ahead of its
+draw.  Return nil when the thread is gone."
   (let* ((live (gethash id romacs-agent--sessions))
          (session (or live (romacs-agent-store-row-session id))))
     (when (and session (or live (file-readable-p (expand-file-name "manifest.json" (romacs-agent-dir session)))))
-      (let ((undo (and toggle (romacs-agent-settled-p session))))
-        (if live (romacs-agent-settle live undo)
-          (romacs-agent--keep-settlement session undo)
-          (unless undo (remhash id romacs-agent--quiet))
-          (romacs-agent-store-project-settlement
-           session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
-                                        (romacs-agent--unloaded-p (romacs-agent-dir session))))))))
+      (if live (romacs-agent-settle live undo)
+        (romacs-agent--keep-settlement session undo)
+        (unless undo (remhash id romacs-agent--quiet))
+        (romacs-agent-store-project-settlement
+         session (when undo (lambda () (unless (gethash id romacs-agent--sessions)
+                                      (romacs-agent--unloaded-p (romacs-agent-dir session)))))))
       t)))
 
 (defun romacs-agent--note-end (session)
@@ -4241,7 +4304,7 @@ agent's tool call) means its pool: the first account with room
   "HARNESS's enabled instances, in its pool's order (`romacs-agent-pools')."
   (let ((instances (cl-remove-if-not (lambda (i) (and (plist-get i :enabled) (eq (plist-get i :harness) harness)))
                                      (romacs-agent-instances)))
-        (order (alist-get harness romacs-agent-pools)))
+        (order (alist-get harness (romacs-agent--here :pools romacs-agent-pools))))
     (if (null order) instances
       (delq nil (mapcar (lambda (name) (cl-find name instances :key (lambda (i) (plist-get i :name)) :test #'equal))
                         order)))))
@@ -5458,7 +5521,7 @@ instance's name, or a harness (a symbol) whose pool picks one
 \(`romacs-agent-pool-pick'); nil, `romacs-agent-default-provider', else the
 first enabled instance's harness's pool.  A `user-error' says why none can
 start there: unknown, disabled, or its configuration directory missing."
-  (let* ((name (or provider romacs-agent-default-provider
+  (let* ((name (or provider (romacs-agent--default-provider-name)
                    (plist-get (romacs-agent--configured (romacs-agent--default-provider)) :harness)))
          (pool (and (symbolp name) name))
          (instance (or (and pool (romacs-agent-pool-pick pool))

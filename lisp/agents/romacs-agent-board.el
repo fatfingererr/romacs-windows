@@ -550,13 +550,13 @@ work), dim when none presses; then its folder."
 
 (defun romacs-agent-board--local-refresh ()
   "Refresh the board when its listing is this editor's own."
-  (when (eq romacs-agent-board-source romacs-agent-log-local)
+  (when (romacs-agent-log-local-source-p romacs-agent-board-source)
     (romacs-agent-board--refresh)))
 
 (defun romacs-agent-board--listing-event (_session event)
   "Invalidate the local listing when EVENT can move its filter inputs."
   (when-let* (((memq (plist-get event :type) '(changed selection cwd)))
-              ((eq romacs-agent-board-source romacs-agent-log-local))
+              ((romacs-agent-log-local-source-p romacs-agent-board-source))
               (buffer (get-buffer romacs-agent-board--name)))
     (with-current-buffer buffer (setq romacs-agent-board--listing nil))))
 
@@ -717,12 +717,13 @@ where it is answered."
 
 (defun romacs-agent-board-settle ()
   "Hide this thread in Settled until explicitly brought back with this key.
-Say when its delegated tasks are still at work."
+A thread drawn settled is brought back, any other settled: as drawn,
+not as it may be by now.  Say when its delegated tasks are still at work."
   (interactive nil romacs-agent-board-mode)
   (romacs-agent-board--acting)
   (let* ((row (romacs-list-row))
          (summary (or (plist-get row :summary) (user-error "No thread on this line"))))
-    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary) t)
+    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary) (eq (plist-get row :key) 'settled))
       (user-error "That thread is gone"))
     (romacs-agent-board--redraw t)
     (when (and (not (eq (plist-get row :key) 'settled))
@@ -753,21 +754,49 @@ going on."
         (romacs-agent-settle-recorded id))
       (romacs-agent-board--redraw t))))
 
-(defun romacs-agent-board-new ()
-  "Start a new thread, in this row's project, where the board's sessions
-run (`romacs-agent-board-source')."
-  (interactive nil romacs-agent-board-mode)
-  ;; Its row's directory is the drawn rows' source's: started there only.
-  (unless (eq (or romacs-agent-board--drawn-source romacs-agent-board-source) romacs-agent-board-source)
-    (user-error "The board shows another source's sessions: draw it again (g)"))
-  (let* ((row (romacs-list-row))
-         (cwd (cond ((plist-get row :summary) (romacs-agent-summary-cwd (plist-get row :summary)))
-                    ((plist-get row :cwd))
-                    ((plist-get row :item) (plist-get (plist-get row :item) :cwd)))))
-    (romacs-agent-board-source-new romacs-agent-board-source cwd)))
+(defun romacs-agent-board-new (&optional source)
+  "Start a new thread on SOURCE, the machine it runs on (the board's by
+default): read among `romacs-agent-machines' when there are others, the
+board's own offered first; in this row's project when the board shows
+that machine."
+  (interactive (list (romacs-agent-board--read-machine)) romacs-agent-board-mode)
+  (let* ((source (or source romacs-agent-board-source))
+         (row (romacs-list-row))
+         (shown (or romacs-agent-board--drawn-source romacs-agent-board-source))
+         ;; A row's directory is its own machine's: offered there only.
+         (cwd (and (eq source shown)
+                   (cond ((plist-get row :summary) (romacs-agent-summary-cwd (plist-get row :summary)))
+                         ((plist-get row :cwd))
+                         ((plist-get row :item) (plist-get (plist-get row :item) :cwd))))))
+    (romacs-agent-board-source-new source cwd)))
+
+(declare-function romacs-agent-remote--hosts "romacs-agent-remote" ())
+(declare-function romacs-agent-remote-source "romacs-agent-remote" (name))
+
+(defun romacs-agent-board--read-machine ()
+  "The source of the machine a new thread runs on: this editor's when no
+other machine is named, else read, the board's own first."
+  (let* ((board (or romacs-agent-board--drawn-source romacs-agent-board-source))
+         (shown (and (not (eq board 'drawing)) (romacs-agent-board-source-machine board))))
+    (if (not (or shown (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)
+                 (bound-and-true-p romacs-agent-remote-host)))
+        romacs-agent-log-local
+      (require 'romacs-agent-remote)
+      (let* ((here (or (car (romacs-agent-machine-here)) (system-name)))
+             (others (mapcar #'car (romacs-agent-remote--hosts)))
+             (names (delete-dups (append (list here) (and shown (list shown)) others)))
+             (name (romacs-agent--read-ordered "Run on machine: " names nil nil t nil nil (or shown here))))
+        (cond ((equal name here) romacs-agent-log-local)
+              ;; The board's own, as it reached it: a socket named, too.
+              ((equal name shown) board)
+              (t (romacs-agent-remote-source name)))))))
 
 (cl-defgeneric romacs-agent-board-source-new (source cwd)
   "Start a session where SOURCE's sessions run, in directory CWD offered.")
+
+(cl-defgeneric romacs-agent-board-source-machine (_source)
+  "The name of the machine SOURCE's sessions run on, nil for this one's."
+  nil)
 
 (cl-defmethod romacs-agent-board-source-new ((_source romacs-agent-log-local-source) cwd)
   (apply #'funcall-interactively #'romacs-agent-start
