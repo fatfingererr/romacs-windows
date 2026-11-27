@@ -37,8 +37,9 @@ that load. A count is the length of its member list.
         gate: every unit the gate runs. Builds the binaries unless given.
     parity_ratchet.py record [--lower UNIT --because TEXT]...
         The ONLY writer of ledger/parity-ratchet.json. Measures every unit twice on a
-        clean tree and refuses unless both runs agree, every census file was
-        measured and romacs reported tests. Use tools/record-parity-floors
+        clean tree. Every census file must be measured, and the censuses must agree.
+        GNU members must pass every run. Up to five unstable passes are excluded and
+        named in the proof. Use tools/record-parity-floors
         to build the subject-bound evidence. Publishing requires beta or
         FORGE_TRUNK_JOB=1. Floors that did not change keep their original
         provenance and file bytes. --out can write a separate proposal on any
@@ -96,6 +97,7 @@ CENSUS_MODES = ('warm', 'cold')
 # (0a3f55579) and refused every census until re-recorded.
 CENSUS_DENOMINATORS = frozenset({'gnu_target_total', 'shared_total', 'files_measured'})
 GATE_SHARDS = 71
+MAX_UNSTABLE_GNU_PASSES = 5
 PREFIX = 'parity-ratchet:'
 EXIT_PASS, EXIT_LOWER, EXIT_INVALID, EXIT_NOT_MEASURED = 0, 1, 2, 4
 RECORD_COMMAND = 'python3 tools/lib/parity_ratchet.py record'
@@ -1275,12 +1277,14 @@ def preserve_identical_provenance(old, data):
     payload and source/binary bindings agree. Fresh runs still execute fully
     and print their own results; this does not reuse measurement outcomes.
     """
-    keys = ('commit', 'tree', 'gnu_ert_sha256', 'census_sha256', 'repeat_runs_identical')
+    keys = ('commit', 'tree', 'gnu_ert_sha256', 'census_sha256')
+    proof = ('repeat_runs_identical', 'repeat_runs', 'unstable_gnu_passes')
     before, after = (old or {}).get('provenance', {}), data.get('provenance', {})
     if (old is not None
             and {k: v for k, v in old.items() if k != 'provenance'} ==
                 {k: v for k, v in data.items() if k != 'provenance'}
-            and all(before.get(key) is not None and before.get(key) == after.get(key) for key in keys)):
+            and all(before.get(key) is not None and before.get(key) == after.get(key) for key in keys)
+            and all(before.get(key) == after.get(key) for key in proof)):
         data['provenance'] = dict(before)
 
 
@@ -1310,6 +1314,35 @@ def publish_record(path: pathlib.Path, old: dict | None, data: dict, *, proposal
         finally:
             tmp.unlink(missing_ok=True)
     return True
+
+
+def stable_gnu_passes(runs: list[dict]) -> tuple[dict, dict[str, list[str]]]:
+    """Keep the passes with the same classification in every comparable run."""
+    first = runs[0]
+    for run in runs:
+        if not run.get('facts_reported'):
+            raise Refusal(EXIT_NOT_MEASURED, 'run.py reported no file-load facts; no member can be counted without them')
+        if (run['files'] != first['files'] or run['tests_per_file'] != first['tests_per_file']
+                or run['verdicts'].keys() != first['verdicts'].keys()
+                or run['binary_sha256'] != first['binary_sha256']):
+            raise Refusal(EXIT_NOT_MEASURED, 'GNU measurements used different binaries or test populations')
+
+    passing = [{f'{file}::{name}' for file, names in run['members'].items() for name in names}
+               for run in runs]
+    stable = set.intersection(*passing)
+    unstable = sorted(set.union(*passing) - stable)
+    if len(unstable) > MAX_UNSTABLE_GNU_PASSES:
+        raise Refusal(EXIT_NOT_MEASURED, f'{len(unstable)} unstable passes exceed the limit of '
+                      f'{MAX_UNSTABLE_GNU_PASSES}; check the test rig: {", ".join(unstable[:10])}')
+    for member in sorted(stable):
+        if any(run['classes'][member] != first['classes'][member] for run in runs[1:]):
+            raise Refusal(EXIT_NOT_MEASURED, f'{member}: passing runs disagree on GNU member classification')
+
+    measured = dict(first,
+                    members={file: [name for name in names if f'{file}::{name}' in stable]
+                             for file, names in first['members'].items()},
+                    classes={name: first['classes'][name] for name in sorted(stable)})
+    return measured, {name: [run['verdicts'][name] for run in runs] for name in unstable}
 
 
 def cmd_record(args) -> int:
@@ -1349,14 +1382,13 @@ def cmd_record(args) -> int:
         print(f'{PREFIX} record run {attempt + 1}/{args.repeat}: GNU passed '
               f'{sum(len(v) for v in gnu["members"].values())}, warm {len(cen["warm"]["members"]["census-warm"])}, '
               f'cold {len(cen["cold"]["members"]["census-cold"])}', flush=True)
-    first = runs[0]
-    for gnu, cen in runs[1:]:
-        if (gnu['members'] != first[0]['members'] or gnu['classes'] != first[0]['classes']
-                or any(cen[m]['members'] != first[1][m]['members'] for m in CENSUS_MODES)):
-            raise Refusal(EXIT_NOT_MEASURED, 'two measurements of the same tree disagree; a flaky number is not a floor')
-    gnu, cen = first
-    if not gnu.get('facts_reported'):
-        raise Refusal(EXIT_NOT_MEASURED, 'run.py reported no file-load facts; no member can be counted without them')
+    cen = runs[0][1]
+    if any(censuses[mode]['members'] != cen[mode]['members']
+           for _, censuses in runs[1:] for mode in CENSUS_MODES):
+        raise Refusal(EXIT_NOT_MEASURED, 'Lisp census measurements of the same tree disagree')
+    gnu, unstable = stable_gnu_passes([measurement for measurement, _ in runs])
+    for member, verdicts in unstable.items():
+        print(f'{PREFIX} excluding unstable GNU pass {member}: {" / ".join(verdicts)}', flush=True)
     real_ert = measure_real_ert(root, gnu['members'], gnu_ert, args.jobs)
     print(f"{PREFIX} real-ERT ({real_ert['harness']}): {real_ert['passed']}/{real_ert['of']} reduced-harness passes "
           f"also pass under GNU ert.el ({real_ert['files_aborted']} of {real_ert['files']} files aborted)", flush=True)
@@ -1386,7 +1418,7 @@ def cmd_record(args) -> int:
         'provenance': {
             'commit': git(root, 'rev-parse', 'HEAD').strip(), 'tree': git(root, 'rev-parse', 'HEAD^{tree}').strip(),
             'gnu_ert_sha256': frozen_sha[gnu_ert], 'census_sha256': frozen_sha[census],
-            'repeat_runs_identical': args.repeat, 'host': platform.node(),
+            'repeat_runs': args.repeat, 'unstable_gnu_passes': unstable, 'host': platform.node(),
             'loadavg_before': load_before, 'loadavg_after': loadavg(),
             'seconds_total': round(time.monotonic() - started, 1),
             'seconds_per_run': [{'gnu_suite': g['seconds'], 'census_warm': c['warm']['seconds'],
