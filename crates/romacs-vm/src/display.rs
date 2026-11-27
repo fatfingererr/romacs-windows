@@ -77,31 +77,45 @@ impl FaceTable {
     }
 }
 
+/// A face table's id as the caches and the display code using the table
+/// hold it, counted: `DisplayState` keeps the table while anything holds
+/// its id, so a table a face change let go stays the same table for the
+/// code still using it (a publication's Lisp, a nested frame). Only the id
+/// is shared, never the table, which `DisplayState` alone owns.
+#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
+pub(crate) struct TableRef {
+    id: std::sync::Arc<u64>,
+}
+impl TableRef {
+    pub(crate) fn id(&self) -> u64 {
+        *self.id
+    }
+    /// Whether anything but `DisplayState`'s own ref holds the table.
+    fn held(&self) -> bool {
+        std::sync::Arc::strong_count(&self.id) > 1
+    }
+}
+
 /// More faces than a screen shows in a long while: a table past this is
 /// dropped, so one that outlives many distinct merged faces stays small.
 const FACE_TABLE_LIMIT: usize = 4096;
 
-/// A window's faces: its table's, with the window's own `default' where a
-/// terminal gives it one.
+/// A window's faces: its table's, given with each use, with the window's
+/// own `default' where a terminal gives it one.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) struct WindowFaces {
-    table: std::rc::Rc<FaceTable>,
     default: Face,
 }
 impl WindowFaces {
-    fn new(table: std::rc::Rc<FaceTable>) -> WindowFaces {
-        let default = table.face(FaceHandle(0));
-        WindowFaces { table, default }
+    fn new(table: &FaceTable) -> WindowFaces {
+        WindowFaces { default: table.face(FaceHandle(0)) }
     }
-    fn get(&self, handle: FaceHandle) -> Face {
-        if handle.0 == 0 { self.default.clone() } else { self.table.face(handle) }
-    }
-    fn add(&self, face: Face) -> FaceHandle {
-        self.table.add(face)
+    fn get(&self, table: &FaceTable, handle: FaceHandle) -> Face {
+        if handle.0 == 0 { self.default.clone() } else { table.face(handle) }
     }
     /// The list a snapshot carries.
-    fn published(&self) -> Vec<Face> {
-        let mut faces = self.table.faces.borrow().clone();
+    fn published(&self, table: &FaceTable) -> Vec<Face> {
+        let mut faces = table.faces.borrow().clone();
         faces[0] = self.default.clone();
         faces
     }
@@ -131,7 +145,7 @@ pub(crate) struct ShownText {
     /// TEXT reaches the end of the accessible text, not only the last row
     /// the window can show.
     pub(crate) at_zv: bool,
-    table: std::rc::Rc<FaceTable>,
+    table: TableRef,
     /// The merged face rows FACES gained, by `face' value.
     merged: std::collections::HashMap<u64, FaceHandle>,
     /// Where TEXT is the display elements of the buffer (`display'
@@ -253,15 +267,22 @@ pub(super) struct DisplayState {
     /// A face's function `:height' as its value over the default height when
     /// it was set (VM2-FACEFN1): realising a face runs no Lisp.
     pub(super) face_heights: std::collections::BTreeMap<String, i64>,
+    /// Every face table, by id, with the ref that counts its holders: the
+    /// caches below and display code in progress hold the others.
+    /// A few at a time (the plain one, eight remapped, each terminal's and
+    /// those held), so found by a scan of their refs.
+    tables: Vec<(TableRef, FaceTable)>,
+    /// Tables a cache let go while something still held them.
+    retired: Vec<u64>,
     /// The faces shown so far, until a face changes.
-    face_table: Option<std::rc::Rc<FaceTable>>,
+    face_table: Option<TableRef>,
     /// Face tables realized through a buffer's `face-remapping-alist', the
     /// latest first: the face revision, the alist's value, the values of
     /// the window parameters its `:filtered' faces test, and the table.
-    remapped: Vec<(u64, BoundedDatum, Vec<Option<romacs_face::Datum>>, std::rc::Rc<FaceTable>)>,
+    remapped: Vec<(u64, BoundedDatum, Vec<Option<romacs_face::Datum>>, TableRef)>,
     /// Each terminal's own table, by session: what its programs colour
     /// stays out of every other buffer's.
-    terminal_tables: std::collections::HashMap<u64, std::rc::Rc<FaceTable>>,
+    terminal_tables: std::collections::HashMap<u64, TableRef>,
     /// The last face table's id.
     table_ids: u64,
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
@@ -346,6 +367,9 @@ pub(super) struct DisplayState {
     check_told: std::collections::BTreeMap<u64, u16>,
 }
 
+/// `Send`, as a `Vm` moving to another thread needs its display state to be.
+const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
+
 /// A refusal of the hosted measurement a displayed window answered by
 /// approximation instead: its CLASS (the refusal's message), the major
 /// MODE of the buffer asked about, and how many times.
@@ -354,10 +378,45 @@ pub(crate) struct LayoutRefusal { pub class: String, pub mode: String, pub n: u6
 impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
-        self.face_table = None;
-        self.remapped.clear();
-        self.terminal_tables.clear();
+        let caches: Vec<TableRef> = self.face_table.take().into_iter()
+            .chain(self.remapped.drain(..).map(|(.., table)| table))
+            .chain(self.terminal_tables.drain().map(|(_, table)| table))
+            .collect();
+        for table in caches {
+            self.release(table);
+        }
         self.face_revision += 1;
+    }
+    /// The table TABLE names: kept while TABLE lives.
+    pub(super) fn table(&self, table: &TableRef) -> &FaceTable {
+        match self.tables.iter().find(|(own, _)| std::sync::Arc::ptr_eq(&own.id, &table.id)) {
+            Some((_, found)) => found,
+            None => unreachable!("a face table stays while its ref lives (`release`, `reap`)"),
+        }
+    }
+    /// TABLE, a new one, owned from now on; retired tables no one holds go.
+    fn adopt(&mut self, table: FaceTable) -> TableRef {
+        self.reap();
+        let held = TableRef { id: std::sync::Arc::new(table.id) };
+        self.tables.push((held.clone(), table));
+        held
+    }
+    /// A cache lets TABLE go: the table goes too unless something else
+    /// holds it, and then once nothing does (`reap`).
+    fn release(&mut self, table: TableRef) {
+        let id = table.id();
+        drop(table);
+        self.retired.push(id);
+        self.reap();
+    }
+    /// Drop the retired tables nothing holds any longer.
+    fn reap(&mut self) {
+        let tables = &mut self.tables;
+        self.retired.retain(|id| {
+            let held = tables.iter().any(|(own, _)| own.id() == *id && own.held());
+            if !held { tables.retain(|(own, _)| own.id() != *id); }
+            held
+        });
     }
     pub(super) fn set_font_alternative_families(&mut self, names: Vec<Vec<String>>) {
         self.font_alternatives.set_family_alist(names);
@@ -482,6 +541,8 @@ impl DisplayState {
             base: Self::initial_base(),
             face_heights: Default::default(),
             fontsets: Default::default(),
+            tables: Default::default(),
+            retired: vec![],
             face_table: None,
             remapped: vec![],
             terminal_tables: Default::default(),
@@ -1356,7 +1417,7 @@ impl Vm {
     pub(crate) fn display_face(&self, name: &str) -> Result<Face> {
         let fresh;
         let table = match &self.display_state.face_table {
-            Some(table) => table,
+            Some(table) => self.display_state.table(table),
             None => { fresh = self.face_table_for(0, &romacs_face::Remap::empty(), false)?; &fresh }
         };
         Ok(table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
@@ -1755,8 +1816,9 @@ impl Vm {
         if !spliced.has_strings() { return Ok(None); }
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
+        let ft = self.display_state.table(&shown.table);
         for (bytes, value) in &spliced.string_faces {
-            strings.push(FaceRun { bytes: bytes.clone(), face: self.face_handle(&shown.table, &shown.faces, &mut shown.merged, *value) });
+            strings.push(FaceRun { bytes: bytes.clone(), face: self.face_handle(ft, &mut shown.merged, *value) });
         }
         let runs = mini_window::display_face_runs(face_runs, &spliced.segments, strings);
         // Each buffer segment's raw bytes, where the splice put it.
@@ -1853,12 +1915,12 @@ impl Vm {
             buffer_version: self.display_state.version,
             text: TextSlice { extends, utf8, face_runs, raw },
             mode_line,
-            mode_line_face: self.named(&table, &band_face).ok_or("mode-line face required")?,
+            mode_line_face: self.named(self.face_table(&table), &band_face).ok_or("mode-line face required")?,
             header_line,
-            header_line_face: self.named(&table, &header_face).ok_or("header-line face required")?,
+            header_line_face: self.named(self.face_table(&table), &header_face).ok_or("header-line face required")?,
             vscroll_px: self.window(window)?.vscroll_px,
             hscroll: self.window_hscroll_px(window, buffer)?,
-            faces: faces.published(),
+            faces: faces.published(self.face_table(&table)),
             tab_width: self.buffer_tab_width(buffer)?,
             wrap: self.window_line_wrap(window, buffer)?,
             cursor_off: self.window(window)?.cursor_off,
@@ -1877,7 +1939,7 @@ impl Vm {
         let key = self.shown_key(window, width, height)?;
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id, ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -1902,7 +1964,7 @@ impl Vm {
         };
         // Its handles index the table it was published with.
         let table = self.window_faces(window)?;
-        let current = self.display_state.shown.get(&id).is_some_and(|shown| shown.table == table.id);
+        let current = self.display_state.shown.get(&id).is_some_and(|shown| shown.table == table.id());
         let shown = self.display_state.previous.get(&id).filter(|_| current)
             .map(|p| if header { (p.header_line.clone(), p.header_line_face, p.band_stretches.header_line.clone()) }
                      else { (p.mode_line.clone(), p.mode_line_face, p.band_stretches.mode_line.clone()) });
@@ -1911,7 +1973,7 @@ impl Vm {
             (true, Some((Some(band), face, stretches))) => (Some(band), face, stretches),
             (true, _) => {
                 let name = if header { self.header_line_face_name(window)? } else { self.mode_line_face_name(window)? };
-                let face = self.named(&table, &name).ok_or("band face required")?;
+                let face = self.named(self.face_table(&table), &name).ok_or("band face required")?;
                 (Some(TextSlice { extends: vec![], utf8: " ".into(), face_runs: vec![], raw: vec![] }), face, vec![])
             }
         })
@@ -2030,7 +2092,8 @@ impl Vm {
         let table = self.window_faces(window)?;
         let chrome = self.window_chrome(window, &table, false)?;
         let band_stretches = BandStretches { header_line: header_stretches, mode_line: mode_stretches };
-        let faces = shown.map_or_else(|| WindowFaces::new(table.clone()).published(), |shown| shown.faces.published());
+        let faces = shown.map_or_else(|| { let t = self.face_table(&table); WindowFaces::new(t).published(t) },
+                                      |shown| shown.faces.published(self.face_table(&shown.table)));
         let (start_byte, point_byte) = shown.map_or((0, 0), |shown| (shown.start_byte, shown.point_byte));
         let text = shown.map_or_else(|| TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] }, |shown| shown.text.clone());
         Ok(WindowSnapshot { underline_rules: Default::default(), band_stretches, id, width, height, start_byte, point_byte, buffer_version: 0,
@@ -2081,7 +2144,7 @@ impl Vm {
         if shown.at_zv && end.end >= shown.text.utf8.len() {
             // The default face's own height, remapped (text-scale), not the floor.
             let table = self.window_faces(window)?;
-            let line = self.face_row_height(vec![table.face(FaceHandle(0))], vec![0]).unwrap_or_else(|_| self.min_row_height()) as f32;
+            let line = self.face_row_height(vec![self.face_table(&table).face(FaceHandle(0))], vec![0]).unwrap_or_else(|_| self.min_row_height()) as f32;
             let mut y = rows.last().map_or(0.0, |r| r.y + r.height);
             while y < body { rows.push(romacs_layout_input::Row { start: shown.text.utf8.len(), y, height: line }); y += line; }
         }
@@ -2190,7 +2253,7 @@ impl Vm {
         let chrome = self.window_chrome(window, &table, false)?;
         let snapshot = WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), id, width, height, start_byte: shown.start_byte, point_byte: shown.point_byte, buffer_version: 0,
             text: shown.text.clone(), mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-            vscroll_px: 0, hscroll: self.window_hscroll_px(window, buffer)?, faces: shown.faces.published(), tab_width, wrap, cursor_off: false, cursor: Default::default(), stretches: shown.stretches.clone(), images: shown.images.clone(),
+            vscroll_px: 0, hscroll: self.window_hscroll_px(window, buffer)?, faces: shown.faces.published(self.face_table(&shown.table)), tab_width, wrap, cursor_off: false, cursor: Default::default(), stretches: shown.stretches.clone(), images: shown.images.clone(),
             wrap_flips: shown.wrap_flips.clone(), line_numbers: shown.line_numbers.clone(), chrome };
         let end = self.lay_out_alone(snapshot)?;
         Ok(Some((end, shown)))
@@ -2216,18 +2279,19 @@ impl Vm {
     }
     /// The least height a row in TABLE's faces can have: its default face's
     /// row height, as `min_row_height'.  Kept per table and face revision.
-    pub(crate) fn row_floor_of(&mut self, table: &FaceTable) -> u32 {
+    pub(crate) fn row_floor_of(&mut self, table: &TableRef) -> u32 {
         let line = self.window_state.line.max(1);
         if !self.has_layout_host() { return line; }
         let revision = self.display_state.face_revision;
-        if let Some((known, height)) = table.floor.get() && known == revision { return height; }
-        let height = self.face_row_height(vec![table.face(FaceHandle(0))], vec![0]).map_or(line, |height| height.clamp(1, line));
-        table.floor.set(Some((revision, height)));
+        if let Some((known, height)) = self.face_table(table).floor.get() && known == revision { return height; }
+        let default = self.face_table(table).face(FaceHandle(0));
+        let height = self.face_row_height(vec![default], vec![0]).map_or(line, |height| height.clamp(1, line));
+        self.face_table(table).floor.set(Some((revision, height)));
         height
     }
     /// WINDOW's chrome for its text from buffer byte BASE, which reaches
     /// the accessible end when AT_ZV: the boundary indicators' marks.
-    fn text_chrome(&mut self, window: Value, table: &FaceTable, base: usize, at_zv: bool) -> Result<romacs_layout_input::WindowChrome> {
+    fn text_chrome(&mut self, window: Value, table: &TableRef, base: usize, at_zv: bool) -> Result<romacs_layout_input::WindowChrome> {
         let mut chrome = self.window_chrome(window, table, true)?;
         let begv = match self.shown_text(self.window(window)?.buffer) { Ok(b) => b.accessible().start.0, _ => 0 };
         (chrome.indicators.bob, chrome.indicators.eob) = (base <= begv, at_zv);
@@ -2313,7 +2377,9 @@ impl Vm {
         let labels = if mini { None } else { crate::prim::window_line_numbers(self, window, start).ok().flatten() };
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
         if let Some(range) = region.clone() { sources.add_region(range, region_face); }
-        let mut faces = WindowFaces::new(table.clone());
+        // Read with no `&mut self' from here: the window's table, borrowed.
+        let ft = self.face_table(&table);
+        let mut faces = WindowFaces::new(ft);
         let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer);
         if let Some(binding) = terminal {
             if let Some(color) = binding.default_colors[0] { faces.default.foreground = color; }
@@ -2324,9 +2390,9 @@ impl Vm {
         let ansi = if styles.is_empty() { crate::terminal_host::DEFAULT_ANSI } else { self.terminal_ansi() };
         let mut terminal_faces = std::collections::HashMap::new();
         let mut region_faces = std::collections::HashMap::new();
-        let region_background = self.named(&table, "region").map(|i| faces.get(i).background);
+        let region_background = self.named(ft, "region").map(|i| faces.get(ft, i).background);
         // A control character other than TAB and newline shows as an escape.
-        let escape = self.named(&table, "escape-glyph");
+        let escape = self.named(ft, "escape-glyph");
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
         let mut style_index = styles.partition_point(|run| run.bytes.end <= shown.start);
         // The face the buffer's character CH at byte AT shows in, and for a
@@ -2334,7 +2400,7 @@ impl Vm {
         let mut buffer_face = |vm: &Self, faces: &WindowFaces, sources: &mut ElementFaces, at: usize, ch: char| -> Result<(FaceHandle, Option<FaceHandle>)> {
             // Within the last run of one face, that face.
             let mut face = if (sources.run.0..sources.run.1).contains(&at) { sources.run.2 }
-                else { vm.element_face(&table, faces, sources, crate::prim::FaceKey::Buffer(0), Some(at))? };
+                else { vm.element_face(ft, sources, crate::prim::FaceKey::Buffer(0), Some(at))? };
             // Whether the faces merged at AT (`sources.run') alone make its face.
             let mut layered = true;
             if ((ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at)) && let Some(escape) = escape { face = escape; layered = false; }
@@ -2344,7 +2410,7 @@ impl Vm {
                 face = *terminal_faces.entry(run.style).or_insert_with(|| {
                     let resolved = run.style.face(&default, &ansi);
                     if resolved == default { return FaceHandle(0); }
-                    faces.add(resolved)
+                    ft.add(resolved)
                 });
             }
             // The region is one of the overlays (`ElementFaces::add_region'),
@@ -2353,9 +2419,9 @@ impl Vm {
             if !layered && region.as_ref().is_some_and(|range| range.contains(&at)) {
                 if let Some(background) = region_background {
                     face = *region_faces.entry(face.0).or_insert_with(|| {
-                        let mut selected = faces.get(face);
+                        let mut selected = faces.get(ft, face);
                         selected.background = background;
-                        faces.add(selected)
+                        ft.add(selected)
                     });
                 }
             }
@@ -2364,7 +2430,7 @@ impl Vm {
             // the filtered merge of the faces there.
             let extend = if ch != '\n' { None }
                 else if face == FaceHandle(0) { decorated(&faces.default).then_some(FaceHandle(0)) }
-                else if layered { let layers = sources.run.3.clone(); vm.extend_face(&table, faces, sources, &layers) }
+                else if layered { let layers = sources.run.3.clone(); vm.extend_face(ft, sources, &layers) }
                 else { None };
             Ok((face, extend))
         };
@@ -2413,7 +2479,7 @@ impl Vm {
             let merged = sources.merged;
             let line_numbers = labels.map(|labels| {
                 let starts = std::iter::once(0).chain(utf8.match_indices('\n').map(|(at, _)| at + 1)).map(|at| (at, base + at)).collect();
-                line_numbers(self, &table, b.body(), b.accessible().start.0, &labels, starts, utf8.len(), at_zv)
+                line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, utf8.len(), at_zv)
             });
             return Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw }, start_byte, point_byte, faces, base, at_zv, table: table.clone(), merged,
                 segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers });
@@ -2440,7 +2506,7 @@ impl Vm {
                 if let Some(face) = extend { extends.push(romacs_layout_input::Extend { byte: display as u32, face }); }
                 face
             } else {
-                let face = self.element_face(&table, &faces, &mut sources, e.face, None)?;
+                let face = self.element_face(ft, &mut sources, e.face, None)?;
                 // A string's newline extends the string's face itself
                 // (extend_face_to_end_of_line's `it->s').
                 if e.c == '\n' && (face != FaceHandle(0) || decorated(&faces.default)) {
@@ -2477,24 +2543,34 @@ impl Vm {
         segments.push(mini_window::Segment { display: utf8.len(), buffer: shown.end, len: 1, string: false });
         let len = utf8.len();
         let merged = sources.merged;
-        let line_numbers = labels.map(|labels| line_numbers(self, &table, b.body(), b.accessible().start.0, &labels, starts, len, at_zv));
-        // produce_stretch_glyph: FACTOR times the glyph's pixel width.
+        let line_numbers = labels.map(|labels| line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, len, at_zv));
+        if !relative.is_empty() {
+            let published = faces.published(ft);
+            self.relative_stretches(relative, published, &mut stretches)?;
+        }
+        Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw: vec![] }, start_byte: start_at.unwrap_or(len), point_byte: cursor_at.or(point_at).unwrap_or(len),
+            faces, base: 0, at_zv, table: table.clone(), merged, segments: Some(segments), stretches, images, wrap_flips, line_numbers })
+    }
+    /// produce_stretch_glyph: each RELATIVE space FACTOR times the pixel
+    /// width of its glyph C in FACES, among STRETCHES by byte.
+    fn relative_stretches(&mut self, relative: Vec<(usize, FaceHandle, char, f64)>, mut faces: Vec<Face>,
+                          stretches: &mut Vec<romacs_layout_input::Stretch>) -> Result<()> {
         for (byte, face, c, factor) in relative {
             let input = romacs_layout_input::MeasureInput {
                 font_selection: self.display_state.font_selection_order,
                 font_alternatives: self.font_alternative_state()?,
                 fontsets: self.fontset_state(),
                 no_font: self.no_font_display(),
-                faces: faces.published(),
+                faces,
                 text: TextSlice { extends: vec![], utf8: c.to_string(), face_runs: vec![FaceRun { bytes: 0..c.len_utf8(), face }], raw: vec![] },
             };
             let advance = if self.has_layout_host() { self.host_layout(&input)?.glyphs[0].0 } else { self.window_state.column };
+            faces = input.faces;
             let width = romacs_layout_input::StretchWidth::Width { width: (factor * f64::from(advance)) as i64, zero_ok: false };
             let at = stretches.partition_point(|s: &romacs_layout_input::Stretch| s.byte < byte);
             stretches.insert(at, romacs_layout_input::Stretch { byte, width });
         }
-        Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw: vec![] }, start_byte: start_at.unwrap_or(len), point_byte: cursor_at.or(point_at).unwrap_or(len),
-            faces, base: 0, at_zv, table: table.clone(), merged, segments: Some(segments), stretches, images, wrap_flips, line_numbers })
+        Ok(())
     }
     /// Whether WINDOW shows BUFFER's bytes SHOWN as more than its
     /// characters: text there has a `display' or `invisible' property, maybe
@@ -2628,7 +2704,7 @@ impl Vm {
             root,
             metrics: (self.window_state.line, self.window_state.column),
             faces: self.display_state.face_revision,
-            table: self.display_faces_for(window, buffer)?.id,
+            table: self.display_faces_for(window, buffer)?.id(),
             variables,
             header,
         })
@@ -2713,20 +2789,21 @@ impl Vm {
         let table = self.window_faces(window)?;
         // A remapping changes the table with no change of face: the
         // reused text's handles index the table it was published with.
-        if self.display_state.shown.get(&id).map(|shown| shown.table) != Some(table.id) { return Ok(None); }
+        if self.display_state.shown.get(&id).map(|shown| shown.table) != Some(table.id()) { return Ok(None); }
         let (mode_line, header_line, band_stretches) = self.band_slices(root, &table, bands, &face, &header_face)?;
-        let mode_line_face = self.named(&table, &face).ok_or("mode-line face required")?;
-        let header_line_face = self.named(&table, &header_face).ok_or("header-line face required")?;
+        let ft = self.face_table(&table);
+        let mode_line_face = self.named(ft, &face).ok_or("mode-line face required")?;
+        let header_line_face = self.named(ft, &header_face).ok_or("header-line face required")?;
         // The bands may have asked for faces the published list predates.
         let known = self.display_state.previous.get(&id).map_or(0, |p| p.faces.len());
-        let added = table.faces.borrow().get(known..).unwrap_or(&[]).to_vec();
+        let added = ft.faces.borrow().get(known..).unwrap_or(&[]).to_vec();
         Ok(Some(FreshBands { mode_line, header_line, band_stretches, mode_line_face, header_line_face, added }))
     }
     /// The row of FACES for a `face' property VALUE: a face symbol's own
     /// row, and for a list of faces or an attribute list a row merged as
     /// GNU's C merges them (xfaces.c merge_face_ref), added once per value
     /// to FACES and MERGED. What the display cannot realize shows as default.
-    fn face_handle(&self, table: &FaceTable, faces: &WindowFaces,
+    fn face_handle(&self, table: &FaceTable,
                    merged: &mut std::collections::HashMap<u64, FaceHandle>, value: Value) -> FaceHandle {
         let graph = Graph(self);
         match graph.view(value.0) {
@@ -2741,7 +2818,7 @@ impl Vm {
                 face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok()
             });
         let handle = match face {
-            Some(face) => faces.add(face),
+            Some(face) => table.add(face),
             None => FaceHandle(0),
         };
         merged.insert(value.0, handle);
@@ -3327,11 +3404,11 @@ impl Vm {
     /// BANDS as the window paints them (`band_slice'), each band's text
     /// with the stretches its `(space ...)' displays make, resolved with
     /// the window ROOT holds.
-    fn band_slices(&mut self, root: usize, table: &FaceTable, bands: Bands, mode_face: &str, header_face: &str) -> Result<(Option<TextSlice>, Option<TextSlice>, BandStretches)> {
+    fn band_slices(&mut self, root: usize, table: &TableRef, bands: Bands, mode_face: &str, header_face: &str) -> Result<(Option<TextSlice>, Option<TextSlice>, BandStretches)> {
         let slice = |vm: &mut Vm, band: Option<mode_line::Band>, base: &str| -> Result<(Option<TextSlice>, Vec<Stretch>)> {
             let Some(band) = band else { return Ok((None, vec![])) };
             let spaces = vm.band_spaces(root, &band)?;
-            let (text, stretches) = band_slice(vm, table, band, base, &spaces);
+            let (text, stretches) = band_slice(vm, vm.face_table(table), band, base, &spaces);
             Ok((Some(text), stretches))
         };
         let (mode_line, mode) = slice(self, bands.mode_line, mode_face)?;
@@ -3529,7 +3606,7 @@ impl Vm {
         let distinguish = self.variable_value(slot)? != Value::NIL;
         let wanted = if selected || !distinguish { "mode-line-active" } else { "mode-line-inactive" };
         let table = self.display_faces()?;
-        let defined = self.named(&table, wanted).is_some();
+        let defined = self.named(self.face_table(&table), wanted).is_some();
         Ok(if defined { wanted } else { "mode-line" }.to_owned())
     }
     /// CURRENT_HEADER_LINE_ACTIVE_FACE_ID (dispextern.h): `header-line-active'
@@ -3541,8 +3618,9 @@ impl Vm {
         let distinguish = self.variable_value(slot)? != Value::NIL;
         let wanted = if selected || !distinguish { "header-line-active" } else { "header-line-inactive" };
         let table = self.display_faces()?;
-        if self.named(&table, wanted).is_some() { return Ok(wanted.to_owned()); }
-        if self.named(&table, "header-line").is_some() { return Ok("header-line".to_owned()); }
+        let ft = self.face_table(&table);
+        if self.named(ft, wanted).is_some() { return Ok(wanted.to_owned()); }
+        if self.named(ft, "header-line").is_some() { return Ok("header-line".to_owned()); }
         self.mode_line_face_name(window)
     }
     /// The frame whose faces the display paints: a child frame shows its
@@ -3697,15 +3775,20 @@ impl Vm {
         self.define_faces(&mut view, face_ref.names());
         view.realize_ref(face_ref)
     }
+    /// The face table TABLE names.
+    pub(crate) fn face_table(&self, table: &TableRef) -> &FaceTable {
+        self.display_state.table(table)
+    }
     /// The faces shown so far, with no remapping.
-    pub(crate) fn display_faces(&mut self) -> Result<std::rc::Rc<FaceTable>> {
+    pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
         if let Some(table) = &self.display_state.face_table {
-            if table.len() < FACE_TABLE_LIMIT { return Ok(table.clone()); }
+            if self.display_state.table(table).len() < FACE_TABLE_LIMIT { return Ok(table.clone()); }
         }
         self.display_state.table_ids += 1;
         let id = self.display_state.table_ids;
-        let table = std::rc::Rc::new(self.face_table_for(id, &romacs_face::Remap::empty(), false)?);
-        self.display_state.face_table = Some(table.clone());
+        let table = self.face_table_for(id, &romacs_face::Remap::empty(), false)?;
+        let table = self.display_state.adopt(table);
+        if let Some(full) = self.display_state.face_table.replace(table.clone()) { self.display_state.release(full); }
         Ok(table)
     }
     /// The faces WINDOW shows BUFFER in: the plain table, or with the
@@ -3714,7 +3797,7 @@ impl Vm {
     /// default one included), its `:filtered' faces as WINDOW's parameters
     /// select them (filter_face_ref).  Realized once per face revision,
     /// remapping and filter values, not per redisplay.
-    pub(crate) fn display_faces_for(&mut self, window: Value, buffer: Value) -> Result<std::rc::Rc<FaceTable>> {
+    pub(crate) fn display_faces_for(&mut self, window: Value, buffer: Value) -> Result<TableRef> {
         let alist = self.buffer_variable(buffer, "face-remapping-alist")?;
         if alist == Value::NIL || alist == Value::UNBOUND { return self.plain_faces_for(buffer); }
         // A remapping the faces cannot read paints as none (VM2-FACE-REMAP).
@@ -3725,8 +3808,9 @@ impl Vm {
         let revision = self.display_state.face_revision;
         if let Some(at) = self.display_state.remapped.iter().position(|(r, d, v, _)| *r == revision && *d == datum && *v == values) {
             let table = self.display_state.remapped[at].3.clone();
-            if table.len() < FACE_TABLE_LIMIT { return Ok(table); }
-            self.display_state.remapped.remove(at);
+            if self.display_state.table(&table).len() < FACE_TABLE_LIMIT { return Ok(table); }
+            let (.., full) = self.display_state.remapped.remove(at);
+            self.display_state.release(full);
         }
         // evaluate_face_filter compares with EQ: only a symbol, a fixnum, nil or
         // t can be the window's own value; a string or list never is (another
@@ -3737,30 +3821,34 @@ impl Vm {
             remap.for_window(&|name, value| parameters.iter().position(|p| &**p == name).and_then(|i| values[i].as_ref()).is_some_and(|v| eq(v, value)))
         };
         self.display_state.table_ids += 1;
-        let table = std::rc::Rc::new(self.face_table_for(self.display_state.table_ids, &remap, true)?);
+        let table = self.face_table_for(self.display_state.table_ids, &remap, true)?;
+        let table = self.display_state.adopt(table);
         self.display_state.remapped.insert(0, (revision, datum, values, table.clone()));
-        self.display_state.remapped.truncate(8);
+        for (.., old) in self.display_state.remapped.split_off(8.min(self.display_state.remapped.len())) {
+            self.display_state.release(old);
+        }
         Ok(table)
     }
     /// BUFFER's faces with no remapping: the shared table, or a terminal's
     /// own, since any colour a program prints makes a row there.
-    fn plain_faces_for(&mut self, buffer: Value) -> Result<std::rc::Rc<FaceTable>> {
+    fn plain_faces_for(&mut self, buffer: Value) -> Result<TableRef> {
         let Some(session) = self.buffer_state(buffer).ok().and_then(|state| state.terminal) else {
             return self.display_faces();
         };
         if let Some(table) = self.display_state.terminal_tables.get(&session)
-            && table.len() < FACE_TABLE_LIMIT {
+            && self.display_state.table(table).len() < FACE_TABLE_LIMIT {
             return Ok(table.clone());
         }
         self.display_state.table_ids += 1;
-        let table = std::rc::Rc::new(self.face_table_for(self.display_state.table_ids, &romacs_face::Remap::empty(), false)?);
-        self.display_state.terminal_tables.insert(session, table.clone());
+        let table = self.face_table_for(self.display_state.table_ids, &romacs_face::Remap::empty(), false)?;
+        let table = self.display_state.adopt(table);
+        if let Some(full) = self.display_state.terminal_tables.insert(session, table.clone()) { self.display_state.release(full); }
         Ok(table)
     }
     /// SESSION no longer shows in BUFFER, which may be dead.
     pub(crate) fn terminal_ended(&mut self, session: u64, buffer: Value) {
         if let Ok(state) = self.buffer_state_mut(buffer) { state.terminal = None; }
-        self.display_state.terminal_tables.remove(&session);
+        if let Some(table) = self.display_state.terminal_tables.remove(&session) { self.display_state.release(table); }
     }
     /// The current buffer's default face in WINDOW where its
     /// `face-remapping-alist' remaps faces, else None.
@@ -3768,15 +3856,16 @@ impl Vm {
         let buffer = self.buffer_cell();
         let alist = self.buffer_variable(buffer, "face-remapping-alist")?;
         if alist == Value::NIL || alist == Value::UNBOUND { return Ok(None); }
-        Ok(Some(self.display_faces_for(window, buffer)?.face(FaceHandle(0))))
+        let table = self.display_faces_for(window, buffer)?;
+        Ok(Some(self.display_state.table(&table).face(FaceHandle(0))))
     }
     /// The faces of WINDOW's buffer, as `display_faces_for'.
-    pub(crate) fn window_faces(&mut self, window: Value) -> Result<std::rc::Rc<FaceTable>> {
+    pub(crate) fn window_faces(&mut self, window: Value) -> Result<TableRef> {
         let buffer = self.window(window)?.buffer;
         self.display_faces_for(window, buffer)
     }
     /// The faces of the current buffer in WINDOW, else the selected window.
-    fn current_faces(&mut self, window: Option<Value>) -> Result<std::rc::Rc<FaceTable>> {
+    fn current_faces(&mut self, window: Option<Value>) -> Result<TableRef> {
         let window = match window { Some(window) => window, None => self.selected_window_value()? };
         let buffer = self.buffer_cell();
         self.display_faces_for(window, buffer)
@@ -3803,12 +3892,13 @@ impl Vm {
             _ => return Err("Unicode display buffer required".into()),
         };
         let mut sources = ElementFaces::new(self, window, buffer, span)?;
-        let faces = WindowFaces::new(table.clone());
-        let escape = self.named(&table, "escape-glyph");
+        let ft = self.face_table(&table);
+        let faces = WindowFaces::new(ft);
+        let escape = self.named(ft, "escape-glyph");
         let mut text = String::with_capacity(shown.len());
         let mut face_runs: Vec<FaceRun> = vec![];
         for &(c, key) in shown {
-            let mut face = self.element_face(&table, &faces, &mut sources, key, None)?;
+            let mut face = self.element_face(ft, &mut sources, key, None)?;
             // As painting does, a control character shows as its escape.
             if c.is_control() && c != '\n' && c != '\t' && let Some(escape) = escape { face = escape; }
             let start = text.len();
@@ -3818,12 +3908,13 @@ impl Vm {
                 _ => face_runs.push(FaceRun { bytes: start..text.len(), face }),
             }
         }
+        let published = faces.published(ft);
         let input = romacs_layout_input::MeasureInput {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: self.font_alternative_state()?,
             fontsets: self.fontset_state(),
             no_font: self.no_font_display(),
-            faces: faces.published(),
+            faces: published,
             text: TextSlice { extends: vec![], utf8: text, face_runs, raw: vec![] },
         };
         self.host_layout(&input)
@@ -3833,7 +3924,7 @@ impl Vm {
     /// the faces of the overlays there, the higher priority first; and
     /// face_at_string_position: a string's `face' over that, or for an
     /// overlay's string over the text's alone, face_for_overlay_string).
-    fn element_face(&self, table: &FaceTable, faces: &WindowFaces, sources: &mut ElementFaces,
+    fn element_face(&self, table: &FaceTable, sources: &mut ElementFaces,
                     key: crate::prim::FaceKey, at: Option<usize>) -> Result<FaceHandle> {
         let (string, charpos, glyph) = match key {
             crate::prim::FaceKey::Buffer(charpos) => (None, charpos, Value::NIL),
@@ -3876,27 +3967,27 @@ impl Vm {
                 face
             } else { Value::NIL };
             layers.push(text_face);
-            let handle = self.layered_face(table, faces, sources, &layers);
+            let handle = self.layered_face(table, sources, &layers);
             sources.run = (at, next, handle, layers);
         }
         let Some((string, strpos, overlay)) = string else {
             if glyph == Value::NIL { return Ok(sources.run.2); }
             let layers: Vec<Value> = std::iter::once(glyph).chain(sources.run.3.iter().copied()).collect();
-            return Ok(self.layered_face(table, faces, sources, &layers));
+            return Ok(self.layered_face(table, sources, &layers));
         };
         let own = self.property_textget(string, strpos as i64, sources.face).map_err(crate::forwarded::fault_text)?;
         let base = if overlay { &sources.run.3[sources.run.3.len() - 1..] } else { &sources.run.3[..] };
         if own == Value::NIL && !overlay && glyph == Value::NIL { return Ok(sources.run.2); }
         // A string's glyph shows in its own face over the string's.
         let layers: Vec<Value> = (glyph != Value::NIL).then_some(glyph).into_iter().chain(std::iter::once(own)).chain(base.iter().copied()).collect();
-        Ok(self.layered_face(table, faces, sources, &layers))
+        Ok(self.layered_face(table, sources, &layers))
     }
     /// The face of the face references LAYERS, the first taking precedence.
-    fn layered_face(&self, table: &FaceTable, faces: &WindowFaces, sources: &mut ElementFaces, layers: &[Value]) -> FaceHandle {
+    fn layered_face(&self, table: &FaceTable, sources: &mut ElementFaces, layers: &[Value]) -> FaceHandle {
         let layers: Vec<Value> = layers.iter().copied().filter(|&v| v != Value::NIL).collect();
         match layers.as_slice() {
             [] => return FaceHandle(0),
-            [one] => return self.face_handle(table, faces, &mut sources.merged, *one),
+            [one] => return self.face_handle(table, &mut sources.merged, *one),
             _ => {}
         }
         let key: Vec<u64> = layers.iter().map(|v| v.0).collect();
@@ -3909,7 +4000,7 @@ impl Vm {
                 face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok()
             });
         let handle = match face {
-            Some(face) => faces.add(face),
+            Some(face) => table.add(face),
             None => FaceHandle(0),
         };
         sources.layered.insert(key, handle);
@@ -3920,7 +4011,7 @@ impl Vm {
     /// face not the default: `face_at_pos' with the `:extend' filter, the
     /// merge of only those faces whose own realised `:extend' is non-nil
     /// (a list of faces filtered face by face), or none.
-    fn extend_face(&self, table: &FaceTable, faces: &WindowFaces, sources: &mut ElementFaces, layers: &[Value]) -> Option<FaceHandle> {
+    fn extend_face(&self, table: &FaceTable, sources: &mut ElementFaces, layers: &[Value]) -> Option<FaceHandle> {
         let key: Vec<u64> = layers.iter().map(|v| v.0).collect();
         if let Some(&handle) = sources.extended.get(&key) { return handle; }
         let graph = Graph(self);
@@ -3948,7 +4039,7 @@ impl Vm {
             .and_then(|list| BoundedDatum::new(&list).ok())
             .and_then(|datum| romacs_face::remap::parse_face_ref(&datum).ok())
             .and_then(|face_ref| face_of_attrs(&self.realized_ref(table, &face_ref), "extended face").ok())
-            .map(|face| faces.add(face));
+            .map(|face| table.add(face));
         sources.extended.insert(key, handle);
         handle
     }
@@ -3960,7 +4051,8 @@ impl Vm {
     /// in WINDOW (else the selected window), remapped, and its row height.
     pub(crate) fn host_face_advance_in(&mut self, window: Option<Value>, name: &str, c: char) -> Result<(u32, u32)> {
         let table = self.current_faces(window)?;
-        let face = self.named(&table, name).map(|h| table.face(h)).ok_or("unknown face")?;
+        let ft = self.face_table(&table);
+        let face = self.named(ft, name).map(|h| ft.face(h)).ok_or("unknown face")?;
         let input = romacs_layout_input::MeasureInput {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: self.font_alternative_state()?,
@@ -3988,8 +4080,9 @@ impl Vm {
             None => {
                 let table = self.window_faces(window)?;
                 let band = if header { self.header_line_face_name(window)? } else { self.mode_line_face_name(window)? };
-                let index = self.named(&table, &band).ok_or("band face required")?.0 as usize;
-                (table.faces.borrow().clone(), vec![index])
+                let ft = self.face_table(&table);
+                let index = self.named(ft, &band).ok_or("band face required")?.0 as usize;
+                (ft.faces.borrow().clone(), vec![index])
             }
         };
         self.face_row_height(faces, runs)
@@ -4014,7 +4107,7 @@ impl Vm {
     fn snapshot_face(&self, name: &str) -> Result<Face> {
         let fresh;
         let table = match &self.display_state.face_table {
-            Some(table) => table,
+            Some(table) => self.display_state.table(table),
             None => { fresh = self.face_table_for(0, &romacs_face::Remap::empty(), false)?; &fresh }
         };
         self.named(table, name).map(|handle| table.face(handle)).ok_or_else(|| "unknown face".into())
@@ -4183,4 +4276,39 @@ fn laid(end: &romacs_layout_input::WindowEnd, byte_end: usize, base: usize, len:
     let byte = |display: usize| segments.map_or(base + display, |s| shown_byte(s, display));
     let visible_end = match end.visible_end > len { true if at_zv => usize::MAX, true => byte(len), false => byte(end.visible_end) };
     Laid { end: byte_end, visible_end, body_height: end.body_height, point: None }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    /// A face change lets the cached tables go: one nothing holds goes at once;
+    /// one display code still holds stays the same table until it lets go, then
+    /// goes when the next table is made (lanes/s2-send S8d).
+    #[test]
+    fn a_face_table_lives_while_held_and_no_longer() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        let unheld = vm.display_faces().unwrap().id();
+        vm.display_state.faces_changed();
+        assert!(!vm.display_state.tables.iter().any(|(own, _)| own.id() == unheld), "a table nothing holds goes with the cache");
+        let held = vm.display_faces().unwrap();
+        let handle = vm.named(vm.face_table(&held), "default").unwrap();
+        vm.display_state.faces_changed();
+        assert_eq!(vm.face_table(&held).face(handle), vm.face_table(&held).face(FaceHandle(0)), "the held table stays itself");
+        let id = held.id();
+        drop(held);
+        let next = vm.display_faces().unwrap();
+        assert_ne!(next.id(), id);
+        assert!(!vm.display_state.tables.iter().any(|(own, _)| own.id() == id), "let go, it goes when the next table is made");
+        // However often faces change between frames, only what is held stays.
+        drop(next);
+        for _ in 0..100 {
+            let _table = vm.display_faces().unwrap();
+            vm.display_state.faces_changed();
+        }
+        assert_eq!((vm.display_state.tables.len(), vm.display_state.retired.len()), (1, 1), "only the last, held as faces changed");
+        let _next = vm.display_faces().unwrap();
+        assert_eq!((vm.display_state.tables.len(), vm.display_state.retired.len()), (1, 0), "the next table reaps it");
+    }
 }

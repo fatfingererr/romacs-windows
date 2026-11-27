@@ -91,7 +91,7 @@ impl Vm {
     pub(super) fn check_reuse(&mut self, window: Value, height: u32, reused: &WindowSnapshot) {
         if !self.display_check() { return; }
         let found = match self.full_text(window, height) {
-            Ok(rebuilt) => differences(reused, &rebuilt, &rebuilt.faces.published()),
+            Ok(rebuilt) => differences(reused, &rebuilt, &rebuilt.faces.published(self.face_table(&rebuilt.table))),
             Err(error) => vec![(NO_BUILD, error)],
         };
         if found.is_empty() { return; }
