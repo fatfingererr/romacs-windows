@@ -113,9 +113,10 @@ fn boundaries_nest_and_close_idempotently() {
 }
 
 /// P0B-5: a command whose body runs a nested dispatched turn (the nil
-/// prologue, as a recursive edit's entry runs it) in another buffer, and a
-/// wait's segment boundary, keeps its owner: its next allocation is the
-/// owner's, and its store into a world cons takes the `WORLD` check.
+/// prologue, as a recursive edit's entry runs it) in another buffer, a
+/// wait's segment boundary, and a nested turn a throw to `top-level`
+/// leaves, keeps its owner: its next allocation is the owner's, and its
+/// store into a world cons takes the `WORLD` check.
 #[test]
 fn a_nested_turn_and_a_wait_leave_the_outer_owner_standing() {
     let mut vm = vm_in("owner-heaps-outer");
@@ -126,6 +127,12 @@ fn a_nested_turn_and_a_wait_leave_the_outer_owner_standing() {
     assert_eq!(vm.owner_open_heap(), Some(heap), "the outer owner after the nested turn");
     vm.segment_boundary();
     assert_eq!(vm.owner_open_heap(), Some(heap), "the outer owner after a wait's boundary");
+    vm.eval_source_raw("(setq post-command-hook (list (lambda () (throw 'top-level 'escaped))))").expect("a hook that throws");
+    let thrown = vm.eval_source_raw("(catch 'top-level (save-current-buffer (set-buffer \"owner-heaps-inner\") (romacs--command-loop-prologue nil)))")
+        .expect("the throw caught");
+    vm.eval_source_raw("(setq post-command-hook nil)").expect("the hook cleared");
+    assert_eq!(printed(&vm, thrown), "escaped", "the nested turn left by the throw");
+    assert_eq!(vm.owner_open_heap(), Some(heap), "the outer owner after an escape out of the nested turn");
     let after = vm.alloc_cons(Value::NIL, Value::NIL);
     assert_eq!(vm.conses.heap_of(cons(after)), heap, "the outer owner's allocation");
     let stores = vm.owner_heaps_totals()[4];
