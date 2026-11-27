@@ -1183,13 +1183,15 @@ fn owner_buffers(store: &Path) {
             let compacted = eval(&mut vm, "(romacs--owner-heap-of owner-image-made)");
             vm.set_gc_minor(true);
             eval(&mut vm, "(romacs--take-collections)");
-            // Collections until a minor among them (a full may come first, for the heap's growth).
+            // Collections until a minor among them (a full may come first, for the heap's growth). A bare
+            // VM: primitives and special forms only.
             let kinds = eval(&mut vm, "(let (kinds (n 0)) (while (and (not (memq 'minor kinds)) (< n 50)) \
                                        (let ((g gcs-done)) (while (= g gcs-done) (make-list 1000 nil))) (setq n (1+ n)) \
-                                       (setq kinds (append kinds (mapcar #'car (cdr (romacs--take-collections)))))) \
-                                       (delete-dups kinds))");
+                                       (let ((records (cdr (romacs--take-collections)))) \
+                                         (while records (setq kinds (cons (car (car records)) kinds) records (cdr records))))) \
+                                       kinds)");
             let kept = eval(&mut vm, "(list (eq (car owner-image-kept) owner-image-made) (buffer-live-p (car owner-image-kept)) \
-                                      (buffer-name (car owner-image-kept)) (cadr owner-image-kept) (romacs--owner-heap-of owner-image-made))");
+                                      (buffer-name (car owner-image-kept)) (car (cdr owner-image-kept)) (romacs--owner-heap-of owner-image-made))");
             println!("WORLD-IMAGE {}", json!({"built": built, "made": made, "compacted": compacted, "kinds": kinds, "kept": kept}));
         }
         Launch::Chain { reason } => println!("WORLD-IMAGE {}", json!({"mode": "source", "reason": reason})),

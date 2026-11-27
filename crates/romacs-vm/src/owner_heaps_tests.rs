@@ -111,8 +111,10 @@ fn owner_entries_never_move() {
 fn a_sweep_in_a_turn_keeps_the_live_under_the_cursor() {
     use crate::table::CARD;
     let mut vm = vm_in("owner-heaps-sweep");
+    // Freed entries reusable at once, never quarantined (`ROMACS_GC_VERIFY`).
+    vm.set_gc_verify(false);
     let heap = open(&mut vm);
-    let list = vm.eval_source_raw("(setq owner-heaps-live (number-sequence 1 10))").expect("a list");
+    let list = vm.eval_source_raw("(setq owner-heaps-live (list 1 2 3 4 5 6 7 8 9 10))").expect("a list");
     let mut live = Vec::new();
     let mut at = list;
     while let Some(i) = at.index_if(3) {
