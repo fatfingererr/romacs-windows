@@ -30,33 +30,27 @@ fn set_a_refuses_aliasing() {
     }
 }
 
+/// Every cell refuses, exactly, each operation that would make it void or
+/// buffer-local, and keeps its value: `makunbound` as any built-in, and
+/// `make-local-variable`, `make-variable-buffer-local` and `setq-local` as
+/// GNU's KBOARD variables (`data.c:2222`, `:2287`). GNU allows the
+/// buffer-local ones for the five globals (D007) and all three for its
+/// Lisp `undo-auto--this-command-amalgamating` (D008).
 #[test]
-fn kboard_cells_refuse_buffer_local_values() {
+fn every_cell_refuses_void_and_buffer_local_values_exactly() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
-    for name in KBOARD {
-        let refused = format!("(error \"Symbol {name} may not be buffer-local\")");
-        assert_eq!(refusal(&mut vm, &format!("(with-temp-buffer (make-local-variable '{name}))")), refused);
-        assert_eq!(refusal(&mut vm, &format!("(make-variable-buffer-local '{name})")), refused);
+    for name in KBOARD.iter().chain(&GLOBAL).chain(&[AMALGAMATING]) {
+        eval(&mut vm, &format!("(setq {name} 'kept)"));
+        let not_local = format!("(error \"Symbol {name} may not be buffer-local\")");
+        let outcomes = [
+            (format!("(makunbound '{name})"), format!("(error \"Built-in variable may not be unbound : {name}\")")),
+            (format!("(with-temp-buffer (make-local-variable '{name}))"), not_local.clone()),
+            (format!("(make-variable-buffer-local '{name})"), not_local.clone()),
+            (format!("(with-temp-buffer (setq-local {name} 'local))"), not_local.clone()),
+        ];
+        for (operation, refused) in outcomes {
+            assert_eq!(refusal(&mut vm, &operation), refused, "{operation}");
+            assert_eq!(eval(&mut vm, &format!("(list {name} (boundp '{name}) (local-variable-if-set-p '{name}))")), "(kept t nil)", "{operation}");
+        }
     }
-}
-
-/// D007: GNU gives each of these a buffer-local value (`(loc t b)`, pinned
-/// probe `class.el`); the stream cell refuses.
-#[test]
-fn global_cells_refuse_buffer_local_values() {
-    let mut vm = gnu_lisp::gnu_lisp(&[]);
-    for name in GLOBAL {
-        assert_eq!(refusal(&mut vm, &format!("(with-temp-buffer (make-local-variable '{name}))")),
-                   format!("(error \"Symbol {name} may not be buffer-local\")"));
-    }
-}
-
-/// D008: GNU's Lisp `defvar` can be made void and buffer-local (pinned probe
-/// `class2.el`: `nil aliased t`); the stream cell refuses as a built-in does.
-#[test]
-fn the_amalgamating_cell_is_a_builtin() {
-    let mut vm = gnu_lisp::gnu_lisp(&[]);
-    assert_eq!(refusal(&mut vm, &format!("(with-temp-buffer (setq-local {AMALGAMATING} 'local))")),
-               format!("(error \"Symbol {AMALGAMATING} may not be buffer-local\")"));
-    assert_ne!(refusal(&mut vm, &format!("(let (({AMALGAMATING} 'bound)) (makunbound '{AMALGAMATING}))")), "none");
 }
