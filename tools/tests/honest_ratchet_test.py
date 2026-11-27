@@ -235,7 +235,8 @@ class HonestRatchet(unittest.TestCase):
         import json
         summary = dict(is_gnu_ert=True, engine='romacs', bootstrap_regime='gnu-ert',
                        is_unmodified_gnu_ert=False,
-                       ert_adapter=dict(name='romacs-batch', automatic_window_isolation=False))
+                       ert_adapter=dict(name='romacs-batch', automatic_window_isolation=False),
+                       infrastructure_errors={SUBR: 'native ERT timed out'})
 
         def measured(command, **kwargs):
             self.assertEqual(command[command.index('--ert-adapter') + 1], 'romacs-batch')
@@ -244,14 +245,24 @@ class HonestRatchet(unittest.TestCase):
             out.mkdir()
             (out / 'summary.json').write_text(json.dumps(summary))
             (out / 'results.jsonl').write_text(json.dumps(dict(file=RX, test='rx-and', verdict='passed')))
-            return pr.subprocess.CompletedProcess(command, 0, '', '')
+            (out / 'log').mkdir()
+            (out / 'log/lisp__subr-tests.el.log').write_text(
+                'startup noise\n' * 8 + 'Waiting for shell\n' + 'ERT-SCOREBOARD {"event":"start"}\n'
+                + 'Shell did not exit\n')
+            return pr.subprocess.CompletedProcess(command, 4, '', '')
 
         with patch.dict(pr.os.environ, ROMACS_GNU_ORACLE='/fixture/gnu'), \
                 patch.object(pr.subprocess, 'run', side_effect=measured):
-            result = pr.measure_real_ert(pathlib.Path('.'), {RX: ['rx-and']}, '/fixture/romacs', 1)
+            members = {RX: ['rx-and'], SUBR: ['subr-test']}
+            result = pr.measure_real_ert(pathlib.Path('.'), members, '/fixture/romacs', 1)
             self.assertEqual(result['harness'], pr.BATCH_REAL_LABEL)
             self.assertFalse(result['is_unmodified_gnu_ert'])
             self.assertEqual(result['passed'], 1)
+            self.assertEqual(result['files_aborted'], 1)
+            self.assertEqual(result['abort_details'], {
+                SUBR: {'error': 'native ERT timed out',
+                       'tail': ['startup noise'] * 4 + ['Waiting for shell', 'Shell did not exit']},
+            })
             summary['is_unmodified_gnu_ert'] = True
             with self.assertRaises(pr.Refusal):
                 pr.measure_real_ert(pathlib.Path('.'), {RX: ['rx-and']}, '/fixture/romacs', 1)

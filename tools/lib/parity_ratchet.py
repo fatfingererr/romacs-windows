@@ -233,6 +233,16 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
                           + (p.stderr or p.stdout)[-2000:])
         summary = json.loads((out / 'summary.json').read_text())
         rows = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines() if line.strip()]
+        abort_details = {}
+        for file, error in sorted((summary.get('infrastructure_errors') or {}).items()):
+            log = out / 'log' / (file.replace('/', '__') + '.log')
+            tail = []
+            if log.is_file():
+                with log.open(errors='replace') as stream:
+                    tail = list(collections.deque((line.rstrip()[:512] for line in stream
+                                                   if line.strip() and not line.startswith('ERT-SCOREBOARD ')),
+                                                  maxlen=6))
+            abort_details[file] = {'error': error, 'tail': tail}
     adapter = summary.get('ert_adapter') or {}
     if (summary.get('is_gnu_ert') is not True or summary.get('engine') != 'romacs'
             or summary.get('bootstrap_regime') != 'gnu-ert'
@@ -245,7 +255,8 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
     passing = {f: v for f, v in passing.items() if v}
     return {'harness': BATCH_REAL_LABEL, 'is_gnu_ert': True, 'passed': sum(len(v) for v in passing.values()), 'of': of,
             'ert_adapter': adapter, 'is_unmodified_gnu_ert': False,
-            'passing': passing, 'files': len(files), 'files_aborted': len(summary.get('infrastructure_errors') or {}),
+            'passing': passing, 'files': len(files), 'files_aborted': len(abort_details),
+            'abort_details': abort_details,
             'oracle_sha256': (summary.get('gnu') or {}).get('sha256'), 'adapter_sha256': summary.get('adapter_sha256')}
 
 
@@ -1293,7 +1304,8 @@ def measured_floors(data: dict) -> tuple:
     """Comparable measurements, with the real-ERT adapter identity left in its receipt."""
     suite = data['gnu_suite']
     if 'real_ert' in suite:
-        real = {key: value for key, value in suite['real_ert'].items() if key != 'adapter_sha256'}
+        real = {key: value for key, value in suite['real_ert'].items()
+                if key not in ('adapter_sha256', 'abort_details')}
         if 'ert_adapter' in real:
             real['ert_adapter'] = {key: value for key, value in real['ert_adapter'].items() if key != 'sha256'}
         suite = {**suite, 'real_ert': real}
@@ -1446,7 +1458,7 @@ def cmd_record(args) -> int:
         print(f'{PREFIX} {path.name} unchanged; floors match the complete measurement')
         return 0
     g = data['gnu_suite']
-    print(f"{PREFIX} recorded {path.name}: real-ERT {g['real_ert']['passed']}/{g['real_ert']['of']} ({REAL_LABEL}); "
+    print(f"{PREFIX} recorded {path.name}: real-ERT {g['real_ert']['passed']}/{g['real_ert']['of']} ({g['real_ert']['harness']}); "
           f"reduced-harness passes {g['passed']} ({REDUCED_LABEL}): GENUINE {g['honest']['genuine']}, counted "
           f"{g['honest']['counted']} (file loaded), UNPROBEABLE {g['honest']['unprobeable']}, vacuous budget "
           f"{g['honest']['vacuous_budget']}", flush=True)
