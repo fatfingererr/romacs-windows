@@ -516,6 +516,24 @@ them inherits."
               (should (= (window-point window) (point-max))))))
       (kill-buffer buffer))))
 
+(ert-deftest romacs-agent-log-a-chat-is-in-its-session-s-directory ()
+  ;; Not in the directory of whatever buffer was current when it was made.
+  (let* ((project (make-temp-file "romacs-agent-log-project" t))
+         (session (romacs-agent--make :id "S-cwd" :harness 'claude :state 'idle :title "cwd" :cwd project))
+         (other (romacs-agent--make :id "S-cwd-other" :harness 'claude :state 'idle :title "other"
+                                    :cwd project))
+         (chat nil) (other-chat nil))
+    (unwind-protect
+        (let ((default-directory temporary-file-directory))
+          (setq chat (romacs-agent-log-chat session t))
+          (should (equal (buffer-local-value 'default-directory chat) (file-name-as-directory project)))
+          ;; Another source's session runs where this editor has no path.
+          (setq other-chat (romacs-agent-log-chat other t (romacs-agent-log-tests--source)))
+          (should (equal (buffer-local-value 'default-directory other-chat) temporary-file-directory)))
+      (when chat (kill-buffer chat))
+      (when other-chat (kill-buffer other-chat))
+      (delete-directory project t))))
+
 (defvar desktop-buffer-ok-count)
 (defvar desktop-buffer-fail-count)
 (defvar desktop-first-buffer)

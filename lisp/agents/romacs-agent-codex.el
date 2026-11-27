@@ -413,6 +413,27 @@ message again: its text and record (another session's) the steer's."
     (cond ((hash-table-p error) (or (romacs-agent--value (gethash "message" error)) "error"))
           ((stringp error) error))))
 
+(defun romacs-agent--codex-mode (result)
+  "The permission mode a thread's start RESULT says, as Codex puts it:
+its approval policy, sandbox and approvals reviewer, one word each, or
+nil when it says no policy."
+  (let ((approval (romacs-agent--value (gethash "approvalPolicy" result)))
+        (sandbox (romacs-agent--value (gethash "sandbox" result))))
+    (when approval
+      (string-join (list (if (stringp approval) approval "granular")
+                         (or (and (hash-table-p sandbox) (romacs-agent--value (gethash "type" sandbox))) "?")
+                         (or (romacs-agent--value (gethash "approvalsReviewer" result)) "user"))
+                   " "))))
+
+(defun romacs-agent--codex-mode-kind (mode)
+  "Codex's permission MODE (`romacs-agent--codex-mode') among every
+harness's (`romacs-agent-mode-kind')."
+  (pcase-let ((`(,approval ,sandbox ,reviewer) (split-string mode " ")))
+    (cond ((and (equal approval "never") (member sandbox '("dangerFullAccess" "externalSandbox"))) 'bypass)
+          ((equal reviewer "auto_review") 'auto)
+          ((equal sandbox "workspaceWrite") 'edits)
+          ((member approval '("untrusted" "on-request" "granular")) 'ask))))
+
 (defun romacs-agent--codex-answer (state model interrupted id object)
   "Decode the answer OBJECT for request ID, with driver STATE.
 MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut."
@@ -430,7 +451,9 @@ MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut."
          (append (list (list :type 'handshake :state
                              (append (list :thread thread)
                                      (and (stringp effort) (list :reported-effort (cons selected-model effort)))))
-                       (list :type 'session :harness-session thread :model selected-model))
+                       (append (list :type 'session :harness-session thread :model selected-model)
+                               (when-let* ((mode (romacs-agent--codex-mode result)))
+                                 (list :permission-mode mode))))
                  ;; Codex takes up no turn its last run was cut in: it is over.
                  (when interrupted
                    (list (list :type 'done :error t :interrupted t :reason "Cut short when Codex stopped"))))))
@@ -922,6 +945,7 @@ thread: its rollout, wherever its day put it."
   :config-variable "CODEX_HOME" :config-default "~/.codex"
   :program-option 'romacs-agent-codex-program :arguments-option 'romacs-agent-codex-arguments
   :effort-option "reasoningEffort"
+  :mode-kind #'romacs-agent--codex-mode-kind
   ;; What Codex sets for the commands it runs (codex-cli 0.164, read from
   ;; a child's environment).
   :scrub '("CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS" "CODEX_CI" "CODEX_SANDBOX_NETWORK_DISABLED"
