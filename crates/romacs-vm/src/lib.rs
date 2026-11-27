@@ -1734,6 +1734,9 @@ pub struct Vm {
     textget_slots: [usize; 2],
     // GC_CLASS(Free)
     gc_stats: HeapStats,
+    /// The flight recorder's text digests for this VM's steps (flight.rs).
+    // GC_CLASS(Free)
+    flight_texts: flight::TextDigests,
     /// Where the last collection's time went (`romacs--gc-phases').
     // GC_CLASS(Free)
     gc_times: gc::GcTimes,
@@ -2048,6 +2051,7 @@ impl Vm {
             fixnum_slots: [usize::MAX; 2],
             textget_slots: [usize::MAX; 2],
             gc_stats: HeapStats::default(),
+            flight_texts: Default::default(),
             gc_times: Default::default(),
             gc_census: Default::default(),
             world_image: gc_image::WorldImage::default(),

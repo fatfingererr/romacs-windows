@@ -11,6 +11,10 @@ static inline size_t atomic_load(const volatile size_t *p) {
   return *p;
 }
 
+static inline uint32_t atomic_load_count(const volatile uint32_t *p) {
+  return *p;
+}
+
 static inline uint32_t atomic_inc(volatile uint32_t *p) {
   *p += 1;
   return *p;
@@ -29,6 +33,10 @@ static inline size_t atomic_load(const volatile size_t *p) {
   return *p;
 }
 
+static inline uint32_t atomic_load_count(const volatile uint32_t *p) {
+  return *p;
+}
+
 static inline uint32_t atomic_inc(volatile uint32_t *p) {
   return InterlockedIncrement((long volatile *)p);
 }
@@ -44,6 +52,18 @@ static inline size_t atomic_load(const volatile size_t *p) {
   return __atomic_load_n(p, __ATOMIC_RELAXED);
 #else
   return __sync_fetch_and_add((volatile size_t *)p, 0);
+#endif
+}
+
+// A reference count read to decide whether its holder is the only one,
+// and may change the subtree in place. Acquire, so that a release of the
+// other reference on another thread (atomic_dec) happens before the change.
+// On x86 a plain load.
+static inline uint32_t atomic_load_count(const volatile uint32_t *p) {
+#ifdef __ATOMIC_ACQUIRE
+  return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#else
+  return __sync_fetch_and_add((volatile uint32_t *)p, 0);
 #endif
 }
 
