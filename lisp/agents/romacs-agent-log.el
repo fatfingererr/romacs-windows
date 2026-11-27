@@ -322,8 +322,10 @@ when a window first shows it.")
   "The sessions this editor runs: their records replayed, their events
 drawn as they are raised, acted on here.")
 
-(defconst romacs-agent-log-local (romacs-agent-log--local-source)
-  "This editor's own sessions, as a chat's source.")
+(defvar romacs-agent-log-local (romacs-agent-log--local-source)
+  "This editor's own sessions, as a chat's source.  One object for the
+editor's life: a `defvar', so a reload of this file keeps the one every
+view already holds.")
 
 (defvar-local romacs-agent-log--source romacs-agent-log-local
   "Where this chat reads its session and acts on it (;;; The source).")
