@@ -166,8 +166,13 @@ impl Vm {
                     self.set_var(slot, self.rooted(frame, 0));
                     return Ok(());
                 };
-                // A global variable's set_internal reports again.
-                if self.forwarding(slot).is_some_and(|fwd| !matches!(fwd, crate::forwarded::Fwd::Buffer(_) | crate::forwarded::Fwd::Tracked(_))) {
+                // A global variable's set_internal reports again; a KBOARD
+                // or Lisp stream cell's does not (its class, pinned GNU).
+                if self.forwarding(slot).is_some_and(|fwd| match fwd {
+                    crate::forwarded::Fwd::Buffer(_) | crate::forwarded::Fwd::Tracked(_) => false,
+                    crate::forwarded::Fwd::Stream(i) => crate::forwarded::stream_class(i) == crate::forwarded::StreamClass::Global,
+                    _ => true,
+                }) {
                     reported(self, self.rooted(frame, 0), "set", Value::NIL)?;
                 }
                 self.set_forwarded_default(slot, fwd, self.rooted(frame, 0), crate::forwarded::SetFlag::Set)

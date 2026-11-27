@@ -527,7 +527,7 @@ impl Vm {
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
         Ok(match self.native_forwarding(slot) {
             Some(fwd @ (Fwd::Obj(_) | Fwd::Bool(_) | Fwd::Int(_))) => local.unwrap_or(Place::Native(fwd)),
-            Some(Fwd::Buffer(_) | Fwd::Tracked(_)) => Place::Each,
+            Some(Fwd::Buffer(_) | Fwd::Stream(_) | Fwd::Tracked(_)) => Place::Each,
             None => local.unwrap_or(Place::Slot(slot)),
         })
     }
@@ -600,7 +600,9 @@ impl Vm {
     }
     /// Declare the forwarded global built-in at SLOT one with buffer-local
     /// values.
+    /// A stream cell has no buffer-local values (`forwarded::not_buffer_local`).
     pub(super) fn promote_forwarded_local(&mut self, slot: usize, explicit: bool) -> Result<()> {
+        if matches!(self.forwarding(slot), Some(forwarded::Fwd::Stream(_))) { return Err(forwarded::not_buffer_local(self, slot)); }
         if matches!(self.forwarding(slot), Some(forwarded::Fwd::Bool(_)))
             // HOST(dynamic:saved): reads saved values of a localized Boolean, which the tracking never
             // holds

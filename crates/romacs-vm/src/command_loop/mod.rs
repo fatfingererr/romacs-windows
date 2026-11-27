@@ -38,6 +38,7 @@ use stream::Act;
 
 impl Vm {
     /// The input streams.
+    #[inline]
     pub(crate) fn streams(&self) -> &Streams {
         &self.streams
     }
@@ -47,6 +48,7 @@ impl Vm {
     }
     /// The stream current on this mutator: the one its step reads, and the
     /// one Lisp outside a step reads (GNU's `current_kboard`).
+    #[inline]
     pub(crate) fn stream(&self) -> StreamId {
         self.mutator.current_stream
     }
@@ -69,6 +71,9 @@ impl Vm {
     /// command step runs, whose later writes would go to the other stream.
     /// No boundary settles the old stream yet (DESIGN §2.7: the switch's
     /// boundary lands with its consumer).
+    ///
+    /// # Errors
+    /// No stream numbered N, a read in progress or a command step running.
     pub fn input_stream_select(&mut self, n: usize) -> std::result::Result<usize, String> {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
         if !self.reads.idle() || self.typing_running() {
@@ -177,18 +182,35 @@ fn slot_of(vm: &mut Vm, name: Name) -> usize {
 fn symbol(vm: &mut Vm, name: Name) -> Value {
     Value::reference(slot_of(vm, name) + 1, 7)
 }
-/// The current value of the variable NAME, nil when void.
+/// The input-stream cell NAME's variable is, when its redirect is that
+/// cell's: not while a world build tracks it, nor before its first access
+/// resolves it, when the variable's own path reaches the same cell.
+fn stream_cell(vm: &Vm, slot: usize) -> Option<u16> {
+    match vm.variable_redirects.get(slot) {
+        Some(Some(crate::VariableRedirect::Forwarded(crate::forwarded::Fwd::Stream(i)))) => Some(*i),
+        _ => None,
+    }
+}
+/// The current value of the variable NAME, nil when void: a context cell
+/// read from the current stream.
 fn get(vm: &mut Vm, name: Name) -> Value {
     let slot = slot_of(vm, name);
+    if let Some(i) = stream_cell(vm, slot) { return vm.streams().cell(vm.stream(), i); }
     match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
     }
 }
 /// Set the variable NAME as GNU's C assigns it, telling no watcher: the
-/// command loop's own writes (DESIGN §2.3, the interim writer until C1b).
+/// command loop's own writes (DESIGN §2.3). A context cell is written in
+/// the current stream through `Streams::store`, as GNU's `kset_*` and
+/// `Vthis_command =` assign the KBOARD and the global.
 fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
     let slot = slot_of(vm, name);
+    if let Some(i) = stream_cell(vm, slot) {
+        vm.store_stream(Store::Cell(i, value));
+        return Ok(());
+    }
     vm.assign_variable(slot, value).map_err(|error| escape(vm, error))
 }
 /// Whether NAME is a function, as `fboundp` answers.

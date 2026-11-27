@@ -29,8 +29,9 @@ fn reset_locals(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// GNU's DEFVAR_KBOARD variables, whose binding belongs to the selected
-/// frame's terminal (VM2 models them as ordinary variables).
-const KBOARD_VARIABLES: [&str; 14] = ["default-minibuffer-frame", "defining-kbd-macro", "input-decode-map",
+/// frame's terminal. Five are input-stream cells (`Fwd::Stream`); the rest
+/// VM2 models as ordinary variables.
+pub(crate) const KBOARD_VARIABLES: [&str; 14] = ["default-minibuffer-frame", "defining-kbd-macro", "input-decode-map",
     "keyboard-translate-table", "last-command", "last-kbd-macro", "last-prefix-arg", "last-repeatable-command",
     "local-function-key-map", "overriding-terminal-local-map", "prefix-arg", "real-last-command", "system-key-alist",
     "window-system"];

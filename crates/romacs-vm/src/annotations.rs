@@ -506,7 +506,7 @@ impl Vm {
                     );
                 }
                 if let Some(command) = fields.get(4).filter(|v| **v != Value::NIL) {
-                    self.annotation_set_variable("this-command", *command);
+                    let slot = self.slot("this-command"); self.assign_variable(slot, *command)?; // a stream cell: no raw slot write
                 }
                 Ok(Value::NIL)
             }

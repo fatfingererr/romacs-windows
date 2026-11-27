@@ -230,7 +230,7 @@ impl Mutator {
         Mutator {
             replaying: false,
             l1_ordered: Default::default(),
-            current_stream: Default::default(),
+            current_stream: crate::command_loop::MAIN,
             regexp: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),

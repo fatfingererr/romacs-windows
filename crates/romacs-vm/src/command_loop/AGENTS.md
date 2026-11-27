@@ -5,12 +5,11 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
 (`turn.rs`).
 
 ## Boundary
-- Owns the reader, the step, the loop's prologue, the turn pair and the
-  stream's command keys, single-command start and raw keys. The hooks
-  (`romacs--safe-run-hooks`), `command-execute`, input methods, filters,
-  translation functions, the host and batch waits, the echo and the error
-  shells stay Lisp (`lisp/vm/keyboard.el`): Rust calls them, never
-  reimplements them.
+- Owns the reader, the step, the prologue, the turn pair and the input
+  streams: keys, single-command start, raw keys and context cells (set A,
+  Lisp-visible as `Fwd::Stream`; `forwarded.rs` owns their watcher classes).
+  Hooks, `command-execute`, input methods, filters, translations, the waits,
+  the echo and the error shells stay Lisp (`lisp/vm/keyboard.el`).
 - Keymap lookups go through C1w's walk (`crates/romacs-vm/src/keymap/walk.rs`)
   and the active maps through `crates/romacs-vm/src/active_keymaps.rs`.
 
@@ -29,10 +28,13 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
   returned (a hook that is still `ignore` is skipped, a void one starts
   nothing), then the step's typing end, then `boundary()`. Typing begins
   once per step and ends once, in the command's turn or else in the step.
-- The step's and the prologue's own variable writes tell no watcher
-  (`put`), as GNU's C assigns them.
-- `Streams::store` is the only writer of a stream's fields (Rust privacy is
-  the census of DESIGN §2.1).
+- The step's and the prologue's own writes (`put`) tell no watcher, as
+  GNU's C assigns them; a cell's go straight to the stream unless a world
+  build tracks it.
+- `Streams::store` is a stream's only writer (Rust privacy is the census).
+  Everything goes to the mutator's current stream (`Vm::stream`); a cell's
+  `let` restores the stream it was made on. Switching
+  (`Vm::input_stream_select`) is refused while a read or a step runs.
 - Follow maps are taken at GNU's three points only. `test_undefined` and the
   final remap reuse them only while no Lisp ran since and the first event
   had no position.
@@ -41,10 +43,9 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
 
 ## Tests
 - `cargo test --profile gate --locked --offline -p romacs-vm --lib command_loop::`
-- `python3 tools/test-ert --file test/romacs/lisp/command-loop-tests.el`, and
-  the same file on the pinned GNU.
-- The `gnu` target's `command_turn::` and `typing_receipts::` rows, run
-  with nextest (a process a test).
+- `tools/test-ert --file test/romacs/lisp/command-loop-tests.el`, and on GNU.
+- The `gnu` target's `command_turn::`, `typing_receipts::`, `stream_cells::`
+  and `set_a_variables::` rows, with nextest (a process a test).
 
 ## Traps
 - `(t . E)` and `(no-record . E)` are decoded twice: by `read_char` for the

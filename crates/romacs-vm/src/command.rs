@@ -372,17 +372,6 @@ impl Vm {
             let command = self.intern(name);
             self.keymap_store(global, event, command, false).unwrap();
         }
-        for name in [
-            "last-command-event",
-            "this-command",
-            "last-command",
-            "current-prefix-arg",
-            "prefix-arg",
-        ] {
-            if !self.names.contains_key(name) {
-                self.declare_special_raw(name, Value::NIL);
-            }
-        }
     }
     /// Execute one complete, owned event. Recoverable Lisp signals are returned
     /// structurally, not inferred from error text; every outcome requests redraw.

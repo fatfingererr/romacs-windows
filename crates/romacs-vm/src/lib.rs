@@ -2131,16 +2131,9 @@ impl Vm {
             "kill-buffer-query-functions",
             "kill-ring-yank-pointer",
             "yank-undo-function",
-            // keyboard.c / minibuf.c DEFVARs that call-interactively reads,
-            // saves and restores (callint.c:282-299, 792-795).
-            "this-command",
-            "this-original-command",
-            "real-this-command",
-            "real-last-command",
-            "last-command",
-            "prefix-arg",
-            "current-prefix-arg",
-            "last-command-event",
+            // minibuf.c's DEFVAR that call-interactively adds to
+            // (callint.c:792-795). The command variables it saves and
+            // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
             // add-to-history fallback and `*' code. GNU's buffer-read-only
@@ -2294,10 +2287,6 @@ impl Vm {
             self.obarray_slot = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
-            self.specials.insert(name.to_owned());
-        }
-        if name == "current-prefix-arg" {
-            self.set_var(i, Value::NIL);
             self.specials.insert(name.to_owned());
         }
         i

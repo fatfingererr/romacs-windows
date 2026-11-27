@@ -294,9 +294,7 @@ Romacs walks the string as one event (ledger/divergences/VM2-KEYSEQ-TEXT1.md)."
   (push (list symbol value operation locus) command-loop-tests--log))
 
 (ert-deftest command-loop-tests-kboard-watcher ()
-  "GNU restores a KBOARD let with set.
-Beta's restore_binding emits unlet."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "A KBOARD variable's let is restored with one set."
   (command-loop-tests--with-input nil
     (add-variable-watcher 'last-command #'command-loop-tests--watch)
     (unwind-protect
@@ -316,9 +314,7 @@ Beta's restore_binding emits unlet."
       (remove-variable-watcher 'last-command #'command-loop-tests--watch))))
 
 (ert-deftest command-loop-tests-kboard-watcher-nonlocal ()
-  "GNU restores a KBOARD let with set on throw.
-Beta's restore_binding emits unlet."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "A KBOARD variable's let is restored with one set on a throw."
   (command-loop-tests--with-input nil
     (add-variable-watcher 'last-command #'command-loop-tests--watch)
     (unwind-protect
@@ -330,9 +326,7 @@ Beta's restore_binding emits unlet."
       (remove-variable-watcher 'last-command #'command-loop-tests--watch))))
 
 (ert-deftest command-loop-tests-global-watcher ()
-  "GNU gives two sets on set-default and set then unlet on restore.
-Beta's set_default and restore_binding emit one each."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "A DEFVAR_LISP global reports two sets on set-default, and set then unlet on restore."
   (command-loop-tests--with-input nil
     (add-variable-watcher 'this-command #'command-loop-tests--watch)
     (unwind-protect

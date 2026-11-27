@@ -64,7 +64,7 @@ fn rust_definitions_name_their_files_and_a_missing_tree_says_so() {
                      (mapcar (lambda (x) (xref-location-group (xref-item-location x))) (elisp--xref-find-definitions 'definition-files-car))
                      (mapcar (lambda (v) (car (romacs--rust-definition v 'defvar))) '(default-text-properties most-positive-fixnum this-command global-map before-change-functions)))))";
     let (_, text) = batch(binary, &dir, &["--eval", forms], Some(&tree.display().to_string()));
-    assert!(text.ends_with("((\"crates/romacs-vm/src/prims/minibuf.rs\") (\"crates/romacs-vm/src/lib.rs\") (\"crates/romacs-vm/src/lib.rs\" \"crates/romacs-vm/src/lib.rs\" \"crates/romacs-vm/src/command.rs\" \"crates/romacs-vm/src/keymap.rs\" \"crates/romacs-vm/src/forwarded.rs\"))"), "{text}");
+    assert!(text.ends_with("((\"crates/romacs-vm/src/prims/minibuf.rs\") (\"crates/romacs-vm/src/lib.rs\") (\"crates/romacs-vm/src/lib.rs\" \"crates/romacs-vm/src/lib.rs\" \"crates/romacs-vm/src/forwarded.rs\" \"crates/romacs-vm/src/keymap.rs\" \"crates/romacs-vm/src/forwarded.rs\"))"), "{text}");
     // A relative tree, named from the tree: absolute, so navigating from a
     // buffer visiting a file elsewhere still finds it.
     let visit = dir.join("elsewhere.el");

@@ -2507,10 +2507,17 @@ fn interrupt_quit(e: &mut Engine<'_>) -> Option<Value> {
     e.escape = Some(escape);
     Some(Value::UNBOUND)
 }
-// Like GNU bytecode.c:638-646, only a plain, bound symbol takes the slot
-// read. Inspect the live set-only redirect on every entry: localization need
-// not publish a function-world epoch, and can happen inside a cached callee.
-// No Value or slot pointer is retained across a safepoint or allocation.
+// Like GNU bytecode.c:638-646, a plain, bound symbol takes the slot read,
+// and a global object or Boolean built-in its storage
+// (`Forwarded::read_now`) or a stream cell its current stream's: GNU's
+// `SYMBOL_FORWARDED` read, `do_symval_forwarding`, is as direct. An
+// integer built-in (a fallible fixnum conversion), a per-buffer one (the
+// buffer to resolve), a localized or tracked one, an alias and a lazily
+// made initial value go cold, by the one cold call a dispatch keeps a jump
+// with. Inspect the live set-only
+// redirect on every entry: localization need not publish a function-world
+// epoch, and can happen inside a cached callee. No Value or slot pointer is
+// retained across a safepoint or allocation.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -2519,10 +2526,12 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let i = &*pc;
-        if e.vm.variable_redirects.get(i.b) != Some(&Some(VariableRedirect::Plain)) {
-            return cold(e, r, pc);
-        }
-        let value = e.vm.var(i.b);
+        let value = match e.vm.variable_redirects.get(i.b) {
+            Some(Some(VariableRedirect::Plain)) => e.vm.var(i.b),
+            Some(Some(VariableRedirect::Forwarded(crate::forwarded::Fwd::Stream(cell)))) => e.vm.streams().cell(e.vm.stream(), *cell),
+            Some(Some(VariableRedirect::Forwarded(fwd))) => e.vm.forwarded.read_now(*fwd),
+            _ => Value::UNBOUND,
+        };
         if value == Value::UNBOUND {
             return cold(e, r, pc);
         }
