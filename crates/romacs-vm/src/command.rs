@@ -1,7 +1,6 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
 use super::*;
 use crate::brand::{Gc, Mx};
-use crate::gc::RootFrame;
 use data::Object;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandEvent {
@@ -37,17 +36,13 @@ fn quote(f: Form) -> Form {
 }
 /// A signal as text: its condition and its data.
 type SignalText = (String, String);
-/// keyboard.c `command_loop_2` for one command (`romacs--run-host-command`),
-/// QUEUED first when given: a `set` of `unread-command-events` rooted as a
-/// call, so a watcher sees the queue change as Lisp's would. The command it
-/// ran and the signal it ended in. It holds the permission and no Value
-/// (`crate::brand`): the value goes straight to a leaf.
-fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, queued: Option<&RootFrame>) -> Result<(Option<String>, Option<SignalText>)> {
-    if let Some(set) = queued {
-        threaded::call_frame(&mut m, gc.by_ref(), set, (), |_, (), value| value.map(|_| ()))?;
-    }
-    let frame = m.leaf((), |vm, ()| {
-        let f = vm.intern("romacs--run-host-command");
+/// keyboard.c `command_loop_2` for one command through ENTRY,
+/// `romacs--run-host-command` or `romacs--run-transport-command`: the
+/// command it ran and the signal it ended in. It holds the permission and
+/// no Value (`crate::brand`): the value goes straight to a leaf.
+fn run_host_command<'b>(mut m: Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: &'static str) -> Result<(Option<String>, Option<SignalText>)> {
+    let frame = m.leaf(entry, |vm, entry| {
+        let f = vm.intern(entry);
         vm.root_frame(&[f])
     });
     let ran = threaded::call_frame(&mut m, gc, &frame, (), host_outcome);
@@ -280,37 +275,38 @@ impl Vm {
     /// requests redraw. The host GUI calls it whenever input waits.
     ///
     /// # Errors
-    /// When the command loop cannot run, or reports in a shape it never gives.
+    /// When the command loop cannot run, and when a signal leaves the loop's
+    /// own error report (a `command-error-function` that signals): the loop's
+    /// top reset is then skipped, as for the live GUI.
     pub fn host_command(&mut self) -> Result<CommandOutcome> {
-        self.run_command(None)
+        self.run_command("romacs--run-host-command")
     }
-    fn run_command(&mut self, queued: Option<&RootFrame>) -> Result<CommandOutcome> {
-        let ran = threaded::toplevel(self, queued, run_host_command);
+    fn run_command(&mut self, entry: &'static str) -> Result<CommandOutcome> {
+        let ran = threaded::toplevel(self, entry, run_host_command);
         // An embedder's request ends as `eval_source`'s does: a pending escape
         // retired, a collection due served, then what collections left.
-        // REENTRY(finish_request, collector): the outcome is owned text; QUEUED is rooted
+        // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
         self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
         let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
         let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
         Ok(CommandOutcome { command, bell: signal.is_some(), signal, message, redisplay: true })
     }
-    /// One complete key sequence, EVENTS, run as a command (`host_command`):
-    /// queued as host keys, (t . EVENT), ahead of `unread-command-events`.
-    /// The loop reads one sequence: a lone prefix reads on past them, and
-    /// with no host keyboard ends at the end of input, as a batch read does.
+    /// One complete key sequence, EVENTS, run as a command for an embedder
+    /// with no host keyboard: queued as host keys, (t . EVENT), ahead of
+    /// `unread-command-events`, and read by the command loop
+    /// (`romacs--run-transport-command`). A read past them ends input at once
+    /// (`romacs--queue-transport`): a lone prefix ends so, as a batch read
+    /// with nothing left does, and so does a recursive edit a command enters.
     ///
     /// # Errors
     /// For an event no key can be (a negative character, an empty name), and
     /// as `host_command`.
     pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
-        let set = self.intern("set");
         let unread = self.slot("unread-command-events");
-        let mut queue = match self.variable_value(unread) {
-            Ok(value) if value != Value::UNBOUND => value,
-            _ => Value::NIL,
-        };
-        // Nothing is queued until the `set` below, so a bad event leaves no trace.
+        let mut queue = self.variable_value(unread)?;
+        if queue == Value::UNBOUND { queue = Value::NIL; }
+        // Nothing is queued until the write below, so a bad event leaves no trace.
         for event in events.iter().rev() {
             let event = match event {
                 CommandEvent::Character(c) if *c < 0 => return Err("invalid event".into()),
@@ -321,14 +317,11 @@ impl Vm {
             let key = self.alloc_cons(Value::TRUE, event);
             queue = self.alloc_cons(key, queue);
         }
-        let name = self.intern("unread-command-events");
-        let set = self.root_frame(&[set, name, queue]);
-        let outcome = self.run_command(Some(&set));
-        self.drop_frame(set);
-        outcome
+        // A native write, telling no watcher, as GNU's C stores unread events.
+        self.assign_variable(unread, queue)?;
+        self.run_command("romacs--run-transport-command")
     }
-    /// EVENT as one complete key sequence (`command_keys`): a prefix key
-    /// alone is not one.
+    /// EVENT as one complete key sequence (`command_keys`).
     ///
     /// # Errors
     /// As `command_keys`.

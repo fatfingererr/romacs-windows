@@ -1749,7 +1749,6 @@ fn evaluate(
     let initial = frame(&mut vm, g1, width, height)?;
     startup::mark_phase("initial-frame");
     let mut paint_timings = None;
-    let mut commands = command::Commands::default();
     host.borrow_mut().trace = tracing().then(latency::Trace::default);
     let first_submitted = Instant::now();
     // A window asked for at the server's start is the session's first: it
@@ -1919,9 +1918,10 @@ fn evaluate(
                     }
                     outcome
                 } else {
-                    // No host keyboard here: a prefix waits for the next
-                    // delivered key (`Commands`), then its sequence runs.
-                    commands.dispatch(&mut vm, first.expect("a host key"))
+                    // No host keyboard here: each key is one complete
+                    // sequence, whose read ends at once past it.
+                    vm.eval_source("(set-buffer (window-buffer (selected-window)))")?;
+                    vm.command_event(first.expect("a host key")).map(Some)
                 };
                 if live && vm.eval_source("romacs-gui-quit-requested")? != romacs_vm::Fixed::NIL {
                     return shutdown_editor(&mut vm, sender, exit::Exit::new("gui-quit", "", 0));

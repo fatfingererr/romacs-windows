@@ -21,9 +21,12 @@ pub fn unread_pending(vm: &mut Vm) -> Result<bool, String> {
     Ok(!vm.eval_source("(or unread-post-input-method-events unread-command-events unread-input-method-events)")?.is_nil())
 }
 
-/// Keys one at a time, for tests and the GUI's non-live loop, which have no
-/// host keyboard: a prefix waits for the rest of its sequence, which then
-/// runs as one command (`Vm::command_keys`).
+/// Keys one at a time, for tests without a host keyboard: a prefix waits
+/// for the rest of its sequence, which then runs as one command
+/// (`Vm::command_keys`). Whether a sequence is a prefix is its raw binding's
+/// answer, not the reader's: a key the translation maps would make a prefix
+/// (`C-x 8` under iso-transl) runs alone, and its read ends at once at the
+/// end of the queue.
 #[derive(Default)]
 pub struct Commands { pending: Vec<CommandEvent> }
 impl Commands {
@@ -31,14 +34,12 @@ impl Commands {
     pub fn in_prefix(&self) -> bool { !self.pending.is_empty() }
     pub fn dispatch(&mut self, vm: &mut Vm, event: CommandEvent) -> Result<Option<CommandOutcome>, String> {
         if event == CommandEvent::Character(7) { self.pending.clear(); }
-        if let CommandEvent::Named(name) = &event
-            && !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) { return Err("invalid native event name".into()); }
         self.pending.push(event);
-        let sequence: Vec<String> = self.pending.iter().map(|event| match event {
+        let keys: Vec<String> = self.pending.iter().map(|event| match event {
             CommandEvent::Character(code) => code.to_string(),
-            CommandEvent::Named(name) => name.clone(),
+            CommandEvent::Named(name) => format!("(intern {})", crate::startup::lisp_string(name)),
         }).collect();
-        if !vm.eval_source(&format!("(keymapp (key-binding [{}]))", sequence.join(" ")))?.is_nil() { return Ok(None); }
+        if !vm.eval_source(&format!("(keymapp (key-binding (vector {})))", keys.join(" ")))?.is_nil() { return Ok(None); }
         let events = std::mem::take(&mut self.pending);
         vm.command_keys(&events).map(Some)
     }
