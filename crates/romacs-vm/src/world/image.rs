@@ -38,6 +38,11 @@ impl Vm {
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
         self.slots.clear_written_since_restore();
+        // A leaf read kept for a list scan's rerun belongs to one live
+        // stop for Lisp, whose id means nothing after a restore.
+        self.forget_kept_reads();
+        // Keyed by objects' bits, which a compaction may change.
+        self.flight_texts.clear();
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.

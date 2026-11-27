@@ -225,6 +225,7 @@ impl Vm {
     /// there is nothing outside the VM to root or rewrite.
     pub fn collect_garbage(&mut self) {
         self.collection_log.explicit = true;
+        // REENTRY(collect, collector): embedder API: no engine runs and handles are rooted
         self.collect(&mut []);
     }
     /// Collect now and compact the tables: every live entry moves down and
@@ -233,6 +234,7 @@ impl Vm {
     /// `compacts').
     pub fn collect_compacting(&mut self) {
         self.allocation.compact = true;
+        // REENTRY(collect, collector): embedder API: no engine runs and handles are rooted
         self.collect(&mut []);
     }
     /// The command loop's idle collection: as `collect_garbage`, but
@@ -241,6 +243,7 @@ impl Vm {
     /// caches: the key waits for no collection that has not begun moving
     /// the heap. Whether it collected.
     pub fn collect_garbage_until_key(&mut self) -> bool {
+        // REENTRY(collect_until_key, collector): embedder API: no engine runs and handles are rooted
         self.collect_until_key(&mut [], true)
     }
     /// The calls entered so far: one for every Lisp function called and for
@@ -260,10 +263,12 @@ impl Vm {
     /// Evaluate a UTF-8 source file sequentially in this persistent strand.
     /// This call may mark and compact; the result borrows the VM.
     pub fn eval_source(&mut self, source: &str) -> Result<Local<'_>> {
+        // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_source_raw(source)?;
         Ok(Local::new(self, value))
     }
     pub fn eval_form(&mut self, form: &crate::Form) -> Result<Local<'_>> {
+        // REENTRY(eval_form_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_form_raw(form)?;
         Ok(Local::new(self, value))
     }
@@ -272,11 +277,14 @@ impl Vm {
     /// end is a request's (`finish_request`): a collection due runs, then what
     /// collections left pending (VM2-GC-FINALIZER).
     pub fn execute(&mut self, function: usize) -> Result<Local<'_>> {
+        // REENTRY(execute_raw, boundary): embedder API: the result is a Local borrowing the VM
         let outcome = self.execute_raw(function);
+        // REENTRY(finish_request, collector): the outcome is its root, rewritten in place
         let value = self.finish_request(outcome)?;
         Ok(Local::new(self, value))
     }
     pub fn load_file(&mut self, path: &std::path::Path) -> Result<Local<'_>> {
+        // REENTRY(load_file_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.load_file_raw(path)?;
         Ok(Local::new(self, value))
     }
@@ -296,12 +304,14 @@ impl Vm {
                 Arg::Rooted(r) => r.get(self).map(|l| l.value),
             })
             .collect::<Result<Vec<Value>>>()?;
+        // REENTRY(invoke_prepared_raw, boundary): embedder API: arguments come from Rooted handles
         let value = self.invoke_prepared_raw(handle, &args)?;
         Ok(Local::new(self, value))
     }
     /// Read one datum, returning its UTF-8 byte end offset. Comments and
     /// whitespace alone return None.
     pub fn read_source(&mut self, source: &str) -> Result<Option<(Local<'_>, usize)>> {
+        // REENTRY(read_source_raw, boundary): the embedder's read: its caller holds no Value
         let read = self.read_source_raw(source)?;
         Ok(read.map(|(value, end)| (Local::new(self, value), end)))
     }
@@ -389,6 +399,7 @@ impl Vm {
     /// Every collection, automatic or explicit, enters here. Live `Rooted`
     /// slots are appended to the caller's roots and written back forwarded.
     pub(crate) fn collect(&mut self, roots: &mut [Value]) {
+        // REENTRY(collect_until_key, collector): every collection: the caller's roots are traced and forwarded
         self.collect_until_key(roots, false);
     }
     /// Collect, or with `until_key` stop while marking once the host has a key

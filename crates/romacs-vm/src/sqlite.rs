@@ -41,7 +41,7 @@ impl Watch<'_> {
     /// function can return SQLITE_INTERRUPT itself in a later step.
     fn step(&self, statement: &mut Statement) -> Step {
         self.stopped.set(false);
-        self.statement.set(statement.stmt);
+        self.statement.set(statement.raw());
         let outcome = statement.step_unwatched();
         self.statement.set(std::ptr::null_mut());
         match outcome {
@@ -155,15 +155,24 @@ impl Drop for Connection {
 
 /// A prepared statement, finalized when dropped.
 pub(crate) struct Statement {
-    stmt: *mut ffi::sqlite3_stmt,
+    /// The prepared statement, null for SQL that prepared to nothing. Set
+    /// once, at prepare; finalized only on drop, while `connection` keeps the
+    /// database open. In an atomic pointer to be `Send` and `Sync` with no
+    /// unsafe impl, which holds because a shared borrow reaches nothing of
+    /// the statement but the pointer's value (`raw`, `address`): every call
+    /// into SQLite with it takes `&mut self` (step, bind, reset, a row's or
+    /// the column names' copy, the read-only flags, the step count), so
+    /// SQLite's pointers into the statement live only while no other thread
+    /// can touch it. The database itself is serialized (SQLITE_OPEN_FULLMUTEX).
+    stmt: std::sync::atomic::AtomicPtr<ffi::sqlite3_stmt>,
     connection: Arc<Connection>,
 }
-// SAFETY: a statement is used by one VM at a time; its database is serialized.
-unsafe impl Send for Statement {}
+// A handle in the arena is read through a shared borrow from other threads.
+const _: fn() = || { fn shared<T: Send + Sync>() {} shared::<Statement>(); shared::<Handle>(); };
 impl Drop for Statement {
     fn drop(&mut self) {
         // SAFETY: `stmt` came from sqlite3_prepare_v2 and is finalized only here.
-        unsafe { ffi::sqlite3_finalize(self.stmt) };
+        unsafe { ffi::sqlite3_finalize(self.raw()) };
     }
 }
 
@@ -288,7 +297,7 @@ impl Connection {
                 if used == 0 { break; }
                 rest = &rest[used..];
                 // Only blanks or a comment: nothing to run.
-                if statement.stmt.is_null() { continue; }
+                if statement.raw().is_null() { continue; }
                 let outcome = loop {
                     match watch.step(&mut statement) {
                         Step::Row => {}
@@ -378,31 +387,36 @@ impl Connection {
         }
         // SQLite left TAIL within SQL, at or past its start.
         let used = tail.addr().saturating_sub(sql.as_ptr().addr()).min(sql.len());
-        Ok((Statement { stmt, connection: self.clone() }, used))
+        Ok((Statement { stmt: std::sync::atomic::AtomicPtr::new(stmt), connection: self.clone() }, used))
     }
 }
 
 impl Statement {
+    /// The prepared statement's pointer.
+    #[inline]
+    fn raw(&self) -> *mut ffi::sqlite3_stmt {
+        self.stmt.load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Whether the statement writes nothing (`sqlite3_stmt_readonly`), or
     /// only explains one that would (`sqlite3_stmt_isexplain`). A writing
     /// statement (INSERT ... RETURNING) quits only through the library's own
     /// interrupt, which rolls it back, never between its rows, where
     /// finalizing it would commit its write.
-    pub(crate) fn readonly(&self) -> bool {
+    pub(crate) fn readonly(&mut self) -> bool {
         // UNSAFE(this module is libsqlite3-sys's one boundary: the statement's flags are SQLite's)
         // SAFETY: `stmt` is a live statement, or null for blank SQL, which
         // both calls answer for; they only read it.
-        unsafe { ffi::sqlite3_stmt_readonly(self.stmt) != 0 || ffi::sqlite3_stmt_isexplain(self.stmt) != 0 }
+        unsafe { ffi::sqlite3_stmt_readonly(self.raw()) != 0 || ffi::sqlite3_stmt_isexplain(self.raw()) != 0 }
     }
     pub(crate) fn address(&self) -> usize {
-        self.stmt as usize
+        self.raw() as usize
     }
     pub(crate) fn connection(&self) -> &Arc<Connection> {
         &self.connection
     }
     pub(crate) fn reset(&mut self) {
         // SAFETY: `stmt` is a live statement.
-        unsafe { ffi::sqlite3_reset(self.stmt) };
+        unsafe { ffi::sqlite3_reset(self.raw()) };
     }
     /// Bind VALUE to parameter INDEX (from 1); the database's message when
     /// SQLite refuses it.
@@ -413,11 +427,11 @@ impl Statement {
         // the call returns.
         let result = unsafe {
             match value {
-                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.stmt, index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8),
-                Bind::Blob(bytes) => ffi::sqlite3_bind_blob64(self.stmt, index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT()),
-                Bind::Integer(n) => ffi::sqlite3_bind_int64(self.stmt, index, *n),
-                Bind::Float(x) => ffi::sqlite3_bind_double(self.stmt, index, *x),
-                Bind::Null => ffi::sqlite3_bind_null(self.stmt, index),
+                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8),
+                Bind::Blob(bytes) => ffi::sqlite3_bind_blob64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT()),
+                Bind::Integer(n) => ffi::sqlite3_bind_int64(self.raw(), index, *n),
+                Bind::Float(x) => ffi::sqlite3_bind_double(self.raw(), index, *x),
+                Bind::Null => ffi::sqlite3_bind_null(self.raw(), index),
             }
         };
         if result == ffi::SQLITE_OK { Ok(()) } else { Err(self.connection.errmsg()) }
@@ -430,7 +444,7 @@ impl Statement {
     /// and builds VM values without calling Lisp or starting another query.
     /// SQLite may still mark the statement busy between rows, so the watch
     /// names it only during the step. A visitor error also ends the watch.
-    pub(crate) fn visit_rows<E>(&mut self, stop: &crate::quit::NativeStop, mut visit: impl FnMut(&Self) -> Result<(), E>) -> Result<Step, E> {
+    pub(crate) fn visit_rows<E>(&mut self, stop: &crate::quit::NativeStop, mut visit: impl FnMut(&mut Self) -> Result<(), E>) -> Result<Step, E> {
         watching(self.connection.db, stop, |watch| loop {
             match watch.step(self) {
                 Step::Row => visit(self)?,
@@ -441,45 +455,45 @@ impl Statement {
     /// The statement's virtual machine instructions so far
     /// (`SQLITE_STMTSTATUS_VM_STEP`).
     #[cfg(test)]
-    pub(crate) fn instructions(&self) -> i64 {
+    pub(crate) fn instructions(&mut self) -> i64 {
         // UNSAFE(this module is libsqlite3-sys's one boundary: the counter is SQLite's)
         // SAFETY: `stmt` is a live statement; the counter is only read.
-        i64::from(unsafe { ffi::sqlite3_stmt_status(self.stmt, ffi::SQLITE_STMTSTATUS_VM_STEP, 0) })
+        i64::from(unsafe { ffi::sqlite3_stmt_status(self.raw(), ffi::SQLITE_STMTSTATUS_VM_STEP, 0) })
     }
     fn step_unwatched(&mut self) -> Step {
         // SAFETY: `stmt` is a live statement.
-        match unsafe { ffi::sqlite3_step(self.stmt) } {
+        match unsafe { ffi::sqlite3_step(self.raw()) } {
             ffi::SQLITE_ROW => Step::Row,
             ffi::SQLITE_DONE | ffi::SQLITE_OK => Step::Done,
             code => Step::Error(code),
         }
     }
     /// row_to_value's columns of the current row.
-    pub(crate) fn row(&self) -> Vec<Column> {
+    pub(crate) fn row(&mut self) -> Vec<Column> {
         // SAFETY: called after sqlite3_step returned SQLITE_ROW; column
         // buffers are copied before the next SQLite call.
         unsafe {
-            let count = ffi::sqlite3_column_count(self.stmt);
+            let count = ffi::sqlite3_column_count(self.raw());
             (0..count).map(|i| {
                 let bytes = |pointer: *const u8| {
-                    let length = ffi::sqlite3_column_bytes(self.stmt, i) as usize;
+                    let length = ffi::sqlite3_column_bytes(self.raw(), i) as usize;
                     if pointer.is_null() { Vec::new() } else { std::slice::from_raw_parts(pointer, length).to_vec() }
                 };
-                match ffi::sqlite3_column_type(self.stmt, i) {
-                    ffi::SQLITE_INTEGER => Column::Integer(ffi::sqlite3_column_int64(self.stmt, i)),
-                    ffi::SQLITE_FLOAT => Column::Float(ffi::sqlite3_column_double(self.stmt, i)),
-                    ffi::SQLITE_BLOB => Column::Blob(bytes(ffi::sqlite3_column_blob(self.stmt, i).cast())),
-                    ffi::SQLITE_TEXT => Column::Text(bytes(ffi::sqlite3_column_text(self.stmt, i))),
+                match ffi::sqlite3_column_type(self.raw(), i) {
+                    ffi::SQLITE_INTEGER => Column::Integer(ffi::sqlite3_column_int64(self.raw(), i)),
+                    ffi::SQLITE_FLOAT => Column::Float(ffi::sqlite3_column_double(self.raw(), i)),
+                    ffi::SQLITE_BLOB => Column::Blob(bytes(ffi::sqlite3_column_blob(self.raw(), i).cast())),
+                    ffi::SQLITE_TEXT => Column::Text(bytes(ffi::sqlite3_column_text(self.raw(), i))),
                     _ => Column::Null,
                 }
             }).collect()
         }
     }
-    pub(crate) fn column_names(&self) -> Vec<String> {
+    pub(crate) fn column_names(&mut self) -> Vec<String> {
         // SAFETY: `stmt` is a live statement.
         unsafe {
-            let count = ffi::sqlite3_column_count(self.stmt);
-            (0..count).map(|i| text(ffi::sqlite3_column_name(self.stmt, i)).unwrap_or_default()).collect()
+            let count = ffi::sqlite3_column_count(self.raw());
+            (0..count).map(|i| text(ffi::sqlite3_column_name(self.raw(), i)).unwrap_or_default()).collect()
         }
     }
 }
@@ -542,6 +556,7 @@ impl Connection {
 }
 
 /// The Lisp `sqlite` object: a database or a result set (`set` mode).
+// GC_PUBLIC: sqlite handle accessors
 pub(crate) struct Handle {
     /// The database's file or `:memory:N` name; a set shares its database's.
     pub(crate) name: String,

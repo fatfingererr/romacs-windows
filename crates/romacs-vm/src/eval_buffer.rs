@@ -108,6 +108,7 @@ impl Vm {
                 self.make_local_variable(slot)?;
                 let mode = self.intern("emacs-lisp-mode");
                 // As `set` writes: a watcher runs at the engine's drain.
+                // REENTRY(write_from_native, held): the bootstrap's emacs-lisp-mode and menu-bar-mode, as set writes: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
                 self.write_from_native(crate::watchers::NativeWrite::set(slot, mode)).map_err(crate::watchers::fault_text)?;
                 Ok(Value::NIL)
             }
@@ -122,6 +123,7 @@ impl Vm {
                     true
                 };
                 let value = if enabled { Value::TRUE } else { Value::NIL };
+                // REENTRY(write_from_native, held): the bootstrap's emacs-lisp-mode and menu-bar-mode, as set writes: queued for the legacy call's engine, which always runs here, so the watchers run at the drain; with no engine, at once with collection held (rooted_write unset)
                 self.write_from_native(crate::watchers::NativeWrite::set(slot, value)).map_err(crate::watchers::fault_text)?;
                 Ok(value)
             }

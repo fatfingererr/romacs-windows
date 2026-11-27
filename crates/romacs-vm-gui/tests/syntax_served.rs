@@ -2,9 +2,10 @@
 //! buffer, in the real `emacs-lisp-mode' with `elisp-mode-syntax-propertize'
 //! (MEASURE.md F1, keys-el-default): the edit leaves the propertize
 //! frontier at the edit, and electric-pair scans forward from each
-//! enclosing opener in turn. The text the key leaves is pinned GNU's; and
-//! once the first scans have propertized what they read, the later ones
-//! fold over it, which `romacs-syntax-summaries-stats' counts.
+//! enclosing opener in turn. The text each key leaves is pinned GNU's; and
+//! once the first key's scans have read and propertized the text, the
+//! second key's scans fold over it, which `romacs-syntax-summaries-stats'
+//! counts.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;
@@ -24,9 +25,14 @@ const PROBE: &str = r#";;; -*- lexical-binding: t -*-
   (syntax-ppss (point-max))
   (goto-char (point-min))
   (search-forward "(list a b x 'c" nil nil 3)
-  (let ((before (ss-counts)) (done-before syntax-propertize--done))
+  (let ((done-before syntax-propertize--done))
     (let ((last-command-event ?\()) (self-insert-command 1))
     (prin1 (list 'value (point) (buffer-size) (< done-before (point-max))
+                 (buffer-substring (- (point) 40) (+ (point) 40))))
+    (terpri))
+  (let ((before (ss-counts)))
+    (let ((last-command-event ?\()) (self-insert-command 1))
+    (prin1 (list 'again (point) (buffer-size)
                  (buffer-substring (- (point) 40) (+ (point) 40))))
     (terpri)
     (prin1 (cons 'folded (cl-mapcar #'- (ss-counts) before)))
@@ -43,7 +49,7 @@ fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String, String) {
 }
 
 #[test]
-fn electric_pair_scans_fold_what_the_first_ones_propertized() {
+fn electric_pair_scans_fold_what_the_first_key_propertized() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let root = std::env::temp_dir().join(format!("romacs-syntax-served-{}", std::process::id()));
     let run_in = |binary: &str, name: &str| {
@@ -57,11 +63,13 @@ fn electric_pair_scans_fold_what_the_first_ones_propertized() {
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(expected.0, Some(0), "GNU: {}", expected.2);
     assert_eq!(actual.0, Some(0), "Romacs: {}", actual.2);
-    let value = |out: &str| out.lines().find(|line| line.starts_with("(value")).map(str::to_owned);
-    assert_eq!(value(&actual.1), value(&expected.1), "the key's result");
+    let line = |out: &str, head: &str| out.lines().find(|line| line.starts_with(head)).map(str::to_owned)
+        .unwrap_or_else(|| panic!("no {head} line in {out}"));
+    assert_eq!(line(&actual.1, "(value"), line(&expected.1, "(value"), "the first key's result");
+    assert_eq!(line(&actual.1, "(again"), line(&expected.1, "(again"), "the second key's result");
     let folded = actual.1.lines().find(|line| line.starts_with("(folded")).expect("a count line");
     let counts: Vec<i64> = folded.trim_matches(['(', ')']).split(' ').skip(1).map(|n| n.parse().unwrap()).collect();
     // electric-pair's scans run at depth 0 past whole forms: exact entries.
-    assert!(counts[0] + counts[1] >= 10 && counts[2] >= 100_000,
-            "one key's scans folded (excursion exact skipped) {counts:?}: the later scans fold what the first propertized");
+    assert!(counts[1] >= 131 && counts[2] >= 100_000,
+            "the second key's scans folded (excursion exact skipped) {counts:?}: they fold what the first key read");
 }

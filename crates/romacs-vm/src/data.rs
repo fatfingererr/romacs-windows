@@ -66,50 +66,85 @@ impl super::gc::Consed {
 // CELL(Held)
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(super) enum Object {
+    // GC_CLASS(Free)
     SyntaxTable(std::collections::BTreeMap<u32, romacs_regex::SyntaxClass>),
+    // GC_CLASS(Free)
     Float(f64),
+    // GC_CLASS(Free)
     Bignum(Box<num_bigint::BigInt>),
+    // GC_CLASS(Barrier)
     Window(Box<window::Window>),
+    // GC_CLASS(Barrier)
     Frame(Box<frame::Frame>),
+    // GC_CLASS(Barrier)
     Terminal(Box<frame::Terminal>),
+    // GC_CLASS(Barrier)
     WindowConfiguration(Box<crate::window::WindowConfiguration>),
     /// At rest in an image: `foreign_resource` refuses a live connection or
     /// statement, whose handles are SQLite's, in its own heap.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     Sqlite(Box<crate::sqlite::Handle>),
     /// At rest in an image: `foreign_resource` refuses every live treesit
     /// object.
     #[snapshot(at_rest)]
+    // GC_CLASS(Barrier)
     Treesit(Box<crate::treesit::Object>),
+    // GC_CLASS(Barrier)
     Process(Box<crate::subprocess::Process>),
+    // GC_CLASS(Barrier)
     Finalizer(Value), // alloc.c's: its function, nil once called (gc.rs dooms it)
     /// The main thread's object, the only one a threadless build has
     /// (VM2-THREAD1): what `process-thread' answers.
+    // GC_CLASS(Free)
     Thread,
+    // GC_CLASS(Barrier)
     String(Box<LispString>),
+    // GC_CLASS(Barrier)
     RawString(Box<LispString>),
+    // GC_CLASS(Barrier)
     Vector(Vec<Value>),
+    // GC_CLASS(Free)
     BoolVector(Box<BoolVector>),
+    // GC_CLASS(Barrier)
     Record(Vec<Value>),
+    // Their nodes are shared and locked, so a node's store hooks no one entry:
+    // their contents are written only through char_table.rs's funnel (`wrote`),
+    // which every write method passes and the collector's barrier will hook.
+    // Past it only the collector's own visits write (PAST_THE_BARRIER).
+    // GC_CLASS(Barrier)
     CharTable(Box<char_table::CharTable>),
+    // GC_CLASS(Barrier)
     SubCharTable(char_table::CharTableNodeHandle),
+    // GC_CLASS(Barrier)
     MapKeymapCursor(Box<crate::map_keymap::Cursor>),
+    // Text shared by indirect buffers is traced from the base alone.
+    // GC_CLASS(Barrier)
     Buffer(Box<annotations::AnnotatedBuffer>),
+    // GC_CLASS(Barrier)
     Marker(Box<annotations::Marker>),
+    // GC_CLASS(Barrier)
     Overlay(Box<annotations::Overlay>),
+    // GC_CLASS(Free)
     Bytes(Vec<u8>),
+    // GC_CLASS(Barrier)
     ByteBuffer(Box<bytes::ByteBuffer>),
+    // Stores go through its setters (`Table::hash_mut`, hash.rs alone), weak ones' too.
+    // GC_CLASS(Barrier)
     HashTable(Box<hash::HashTable>),
+    // GC_CLASS(Barrier)
     Obarray(Box<obarray::Obarray>),
     /// An encoded value graph held whole, never placed in this VM: a seed
     /// `romacs--seed-build` made, which a send forwards as it is
     /// (`frozen/seed.rs`). At rest in an image: `foreign_resource` refuses
     /// it, its sealed memfd being this process's.
     #[snapshot(at_rest)]
+    // GC_CLASS(Free)
     Backing(crate::frozen::Backing),
     /// A free table entry (table.rs `sweep`): no Value names it but a
     /// stale one, which finds no object here. Never in an image, whose
     /// tables are dense (gc.rs `collect_compacting`).
+    // GC_CLASS(Free)
     Free,
 }
 const _: [(); 32] = [(); size_of::<Object>()];
@@ -138,6 +173,7 @@ impl Object {
 }
 /// String slots contain valid UTF-8; RawString slots contain all other bytes.
 #[derive(Clone, romacs_snapshot::Snapshot)]
+// GC_PUBLIC: string accessors
 pub(super) struct LispString {
     bytes: Vec<u8>,
     chars: usize,

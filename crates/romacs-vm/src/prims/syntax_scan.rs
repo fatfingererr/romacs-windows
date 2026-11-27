@@ -60,7 +60,8 @@ fn parse_partial_sexp(cx, from: Value, to: Value; optional targetdepth: Value, s
 // those folded by kind (excursion, exact), `:skipped', the characters they held, and
 // `:reused', those folded on summaries made before the call.  Declines are alists
 // of reasons and counts.  The plist also has `:leaves', `:leaf-scans', `:plain-leaves',
-// `:composed', `:evictions' (entries given up for a slot, by kind), `:context-switches',
+// `:composed', `:joins' (leaf reads a forward list scan carried across a stop for
+// Lisp), `:evictions' (entries given up for a slot, by kind), `:context-switches',
 // `:context-evictions', `:context-invalidations' (contexts whose char-table write
 // count moved), `:unsafe-cuts' (for each context slot, the leaf ends it found unsafe,
 // nil for a free slot), `:log-overflows' and `:bytes'; and `:char-table-writes', the
