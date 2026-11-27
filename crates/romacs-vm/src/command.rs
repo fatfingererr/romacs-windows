@@ -285,7 +285,12 @@ impl Vm {
         self.run_command(None)
     }
     fn run_command(&mut self, queued: Option<&RootFrame>) -> Result<CommandOutcome> {
-        let (command, signal) = threaded::toplevel(self, queued, run_host_command)?;
+        let ran = threaded::toplevel(self, queued, run_host_command);
+        // An embedder's request ends as `eval_source`'s does: a pending escape
+        // retired, a collection due served, then what collections left.
+        // REENTRY(finish_request, collector): the outcome is owned text; QUEUED is rooted
+        self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
+        let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
         let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
         Ok(CommandOutcome { command, bell: signal.is_some(), signal, message, redisplay: true })

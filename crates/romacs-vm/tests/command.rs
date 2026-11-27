@@ -311,3 +311,19 @@ fn a_lone_prefix_command_event_ends_at_the_end_of_input() {
     assert!(out.signal.is_none(), "{out:?}");
     assert_eq!(text(&mut vm, "(list (buffer-string) unread-command-events)"), "(\"a\" nil)");
 }
+
+/// A command whose error reporter signals again: that signal leaves the
+/// host shell, and `command_event` returns it as its error. Its request is
+/// finished there, as `eval_source` finishes one, so no escape is left
+/// pending (a world capture would refuse it) before any other Lisp runs.
+#[test]
+fn a_reporter_signal_leaves_no_escape_pending() {
+    let mut vm = Vm::new();
+    vm.eval_source("(progn (defun boom () (interactive) (error \"boom\")) (global-set-key [f8] 'boom)
+        (setq command-error-function (lambda (_data _context _signal) (error \"reporter\"))))")
+        .unwrap();
+    let out = vm.command_event(CommandEvent::Named("f8".into()));
+    assert!(out.is_err(), "the reporter's signal is the event's error: {out:?}");
+    let quiescent = vm.world_quiescent();
+    assert!(!format!("{quiescent:?}").contains("propagated_escape"), "{quiescent:?}");
+}
