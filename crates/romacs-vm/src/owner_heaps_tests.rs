@@ -70,6 +70,23 @@ fn buffers_are_handles_and_a_buffer_keeps_its_heap() {
     close(&mut vm);
 }
 
+/// Before any owner's heap a buffer is the world's (a world build's VM),
+/// and once the VM is restored it is an `H_BUF` handle, outside a turn too.
+#[test]
+fn a_restored_vm_makes_buffers_handles_before_any_turn() {
+    let mut vm = Vm::new();
+    let index = |vm: &mut Vm, name: &str| {
+        let b = vm.eval_source_raw(&format!("(get-buffer-create \"{name}\")")).expect("a buffer");
+        b.index_if(0).expect("an object") - 1
+    };
+    let built = index(&mut vm, "owner-heaps-built");
+    assert_eq!(vm.objects.heap_of(built), WORLD_HEAP, "a world build's buffer");
+    vm.owner_heaps_restored();
+    let made = index(&mut vm, "owner-heaps-restored");
+    assert_eq!(vm.objects.heap_of(made), H_BUF, "a restored VM's buffer");
+    assert_eq!(vm.owner_open_heap(), None, "no turn opened");
+}
+
 /// Live owner entries survive a full, stay where they are, and no
 /// compaction runs once an owner's card exists.
 #[test]
