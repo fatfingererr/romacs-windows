@@ -97,19 +97,21 @@ impl Vm {
         let band = self.status_bar_band(owner, columns)?;
         // Kept for a click, which reads it as a string (`status_bar_target').
         self.status_bar_line = band.clone().map(super::BarLine);
-        let base_name = if self.named(&table, "mode-line-active").is_some() { "mode-line-active" } else { "mode-line" };
-        let base = self.named(&table, base_name).ok_or("mode-line face required")?;
+        let ft = self.face_table(&table);
+        let base_name = if self.named(ft, "mode-line-active").is_some() { "mode-line-active" } else { "mode-line" };
+        let base = self.named(ft, base_name).ok_or("mode-line face required")?;
         let (text, runs, props, segments) = band.map_or_else(Default::default, |band| (band.text, band.runs, band.props, band.segments));
         // Its pills read whether its buffer is modified (`romacs-pill-modified').
         let marks = self.band_marks(&text, &props, &segments, &table, base_name, if modified { text.len() } else { 0 })?;
         // The bar's faces: its base face first, then those its runs use.
-        let mut faces = vec![table.face(base)];
+        let ft = self.face_table(&table);
+        let mut faces = vec![ft.face(base)];
         let mut local: std::collections::HashMap<u32, FaceHandle> = std::collections::HashMap::new();
         let mut face_runs = vec![];
         for (bytes, name) in runs {
-            let Some(handle) = self.band_face(&table, &name, base_name) else { continue };
+            let Some(handle) = self.band_face(ft, &name, base_name) else { continue };
             let face = *local.entry(handle.0).or_insert_with(|| {
-                faces.push(table.face(handle));
+                faces.push(ft.face(handle));
                 FaceHandle(faces.len() as u32 - 1)
             });
             face_runs.push(FaceRun { bytes, face });
@@ -177,7 +179,7 @@ impl Vm {
         Ok(BarKey {
             epoch: self.display_state.mode_line_epoch, collections: self.gc_stats.collections,
             // The owner's table changes with its buffer's remapping too.
-            faces: (self.display_state.face_revision, self.window_faces(owner)?.id), columns, focused,
+            faces: (self.display_state.face_revision, self.window_faces(owner)?.id()), columns, focused,
             minibuffer: (self.variable_value(level)?.0, self.variable_value(origin)?.0, self.selected_window_value()?.0),
             line,
         })
@@ -208,9 +210,12 @@ impl Vm {
     /// `romacs-pill-modified' face where it names one: the bar's own
     /// line, whose buffer is modified.
     pub(super) fn band_marks(&mut self, text: &str, props: &[(std::ops::Range<usize>, mode_line::Projected)],
-                  segments: &[(std::ops::Range<usize>, mode_line::Projected)], table: &super::FaceTable, base: &str, modified: usize) -> Result<BandMarks> {
+                  segments: &[(std::ops::Range<usize>, mode_line::Projected)], table: &super::TableRef, base: &str, modified: usize) -> Result<BandMarks> {
         let mut marks = BandMarks::default();
-        let structural: Vec<Segment> = segments.iter().filter_map(|(bytes, projected)| self.segment_of(bytes, projected, table, base, bytes.start < modified)).collect();
+        // Every segment's faces under one table, before the icon work.
+        let ft = self.face_table(table);
+        let structural: Vec<Segment> = segments.iter().filter_map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
+        let found: Vec<Option<Segment>> = props.iter().map(|(bytes, projected)| self.segment_of(bytes, projected, ft, base, bytes.start < modified)).collect();
         // A string's segment inside a construct of the same name is that
         // construct's: each name's ranges, ordered, searched per run.
         let mut by_name: std::collections::HashMap<&str, Vec<std::ops::Range<usize>>> = std::collections::HashMap::new();
@@ -221,8 +226,8 @@ impl Vm {
             at > 0 && ranges[at - 1].end >= bytes.end
         });
         let mut icons: Option<std::collections::HashMap<u64, char>> = None;
-        for (bytes, projected) in props {
-            if let Some(segment) = self.segment_of(bytes, projected, table, base, bytes.start < modified) && !contained(&segment.name, bytes) {
+        for ((bytes, projected), segment) in props.iter().zip(found) {
+            if let Some(segment) = segment && !contained(&segment.name, bytes) {
                 match marks.segments.last_mut() {
                     // One segment's pieces are adjacent runs of its name.
                     Some(last) if last.name == segment.name && last.bytes.end == segment.bytes.start && last.pill == segment.pill => {

@@ -40,16 +40,17 @@ impl Vm {
                 named.push((byte, self.ml_face_name(value)));
             }
         }
-        let base_name = if self.named(&table, "tab-bar").is_some() { "tab-bar" } else { "default" };
-        let base = self.named(&table, base_name).ok_or("tab-bar face required")?;
-        let mut faces = vec![table.face(base)];
+        let ft = self.face_table(&table);
+        let base_name = if self.named(ft, "tab-bar").is_some() { "tab-bar" } else { "default" };
+        let base = self.named(ft, base_name).ok_or("tab-bar face required")?;
+        let mut faces = vec![ft.face(base)];
         let mut handles = std::collections::HashMap::new();
         let mut face_runs = vec![];
         for (i, (start, name)) in named.iter().enumerate() {
             let end = named.get(i + 1).map_or(text.len(), |next| next.0);
-            let Some(handle) = name.as_deref().and_then(|name| self.band_face(&table, name, base_name)) else { continue };
+            let Some(handle) = name.as_deref().and_then(|name| self.band_face(ft, name, base_name)) else { continue };
             let local = *handles.entry(handle.0).or_insert_with(|| {
-                faces.push(table.face(handle));
+                faces.push(ft.face(handle));
                 FaceHandle(faces.len() as u32 - 1)
             });
             if *start < end { face_runs.push(FaceRun { bytes: *start..end, face: local }); }
