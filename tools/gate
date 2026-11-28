@@ -1131,7 +1131,7 @@ def inner(args):
     except (OSError, ValueError, KeyError, TypeError):
         failed, reason = None, 'invalid test events'
     complete = failed is not None
-    full = args.mode == 'full' and args.expr == 'all()'
+    full = args.mode == 'full'
     # Completed suites account for every match, including cases moved to the sibling build.
     nonempty = any(selected.values())
     routed_packages = set(suites.get('nonincremental', ()))
@@ -1139,7 +1139,7 @@ def inner(args):
         reason = 'no tests matched the filter'
     elif complete and full and any(count == 0 and routed_packages.isdisjoint(suites[suite])
                                    for suite, count in selected.items()):
-        reason = 'an unfiltered workspace suite selected no tests'
+        reason = 'a workspace suite selected no tests'
     if complete and not set(args.require) <= passed:
         reason = 'required tests did not pass'
     green = complete and not failed and not reason and (build_only or nonempty)
@@ -1148,7 +1148,7 @@ def inner(args):
                    oracle_sha=digest(ORACLE), oracle_source='override' if args.oracle else 'pin',
                    env_fp=fingerprint, env_hashes=env_hashes,
                    tool_hashes=tool_hashes, suites=suites,
-                   tier=2 if full else 1, reason=reason, mode=args.mode,
+                   tier=2 if full and args.expr == 'all()' else 1, reason=reason, mode=args.mode,
                    expr=args.expr, repeat=args.repeat, outcomes=outcomes,
                    selected=selected, passed=sorted(passed))
     data = json.dumps(receipt, sort_keys=True) + '\n'
