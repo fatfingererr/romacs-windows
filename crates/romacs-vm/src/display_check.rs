@@ -105,12 +105,12 @@ impl Vm {
             self.display_diagnostic(format!("display-check: window {} {place}: {}: {detail}", reused.id, CAUSES[cause]));
         }
     }
-    /// WINDOW's text as a full snapshot publishes it: the mini-window's
-    /// with its overlay strings.
+    /// WINDOW's text as a full snapshot publishes it, converted afresh:
+    /// the mini-window's with its overlay strings.
     fn full_text(&mut self, window: Value, height: u32) -> Result<ShownText> {
         let w = self.window(window)?;
         let (buffer, mini) = (w.buffer, w.mini);
-        let mut shown = self.window_text(window, height, None)?;
+        let mut shown = self.window_text_kept(window, height, None, false)?;
         if mini { self.splice_mini_window(window, buffer, &mut shown)?; }
         Ok(shown)
     }
