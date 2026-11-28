@@ -1,4 +1,4 @@
-"""Feature suites use Cargo's feature resolution and exact Nextest binaries."""
+"""Separate gate suites use their own builds and exact Nextest selections."""
 from argparse import Namespace
 import json
 import os
@@ -130,7 +130,7 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(len(set(paths.values())), len(paths))
 
 
-class FeatureGate(unittest.TestCase):
+class GateFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.src = self.root / 'source'
@@ -177,7 +177,7 @@ class FeatureGate(unittest.TestCase):
                                         '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', *args],
                                        cwd=self.src, text=True).strip()
 
-    def run_gate(self, body, expr=None):
+    def run_gate(self, body, expr=None, mode='focused'):
         self.write('vm/tests/substrate.rs',
                    f'#[test] fn feature_only() {{ {body} }}\n'
                    '#[test] fn excluded() { panic!("excluded test ran"); }\n')
@@ -186,11 +186,13 @@ class FeatureGate(unittest.TestCase):
         expr = expr or ('(binary_id(=romacs-vm::substrate) | binary_id(=romacs-vm::sibling))'
                         ' & not (test(=excluded) | binary_id(=romacs-vm::sibling))')
         args = Namespace(worktree=str(self.src), run_dir=str(self.run_dir), group='fixture',
-                         tree=self.git('rev-parse', 'HEAD^{tree}'), mode='focused',
+                         tree=self.git('rev-parse', 'HEAD^{tree}'), mode=mode,
                          expr=expr, oracle='/bin/true', threads=1, display_threads=1, repeat=1, require=[])
         rc = GATE['inner'](args)
         return rc, json.loads((self.run_dir / 'receipt.json').read_text())
 
+
+class FeatureGate(GateFixture):
     def test_feature_only_body_is_selected_and_leaves_shared_executable_intact(self):
         rc, receipt = self.run_gate('')
         self.assertEqual(rc, 0, receipt)
@@ -215,6 +217,60 @@ class FeatureGate(unittest.TestCase):
         self.assertEqual(rc, 0, receipt)
         self.assertEqual(receipt['selected'], {'vm2': 1})
         self.assertFalse((self.run_dir / 'feature-romacs-vm+l1-check.log').exists())
+
+
+class NonincrementalGate(GateFixture):
+    def setUp(self):
+        super().setUp()
+        tools = Path(__file__).resolve().parents[1]
+        self.write('tools/lib/impact.py', (tools / 'lib/impact.py').read_text())
+        self.write('tools/lib/test_modules.py', 'if __name__ == "__main__": print("romacs-vm folded")\n')
+        self.write('tools/lib/nonincremental_tests.txt',
+                   'romacs-vm::default cost # instruction budget\n')
+        self.write('vm/tests/default.rs',
+                   '#[test] fn default_test() {}\n'
+                   '#[test] fn cost() {\n'
+                   '    assert_eq!(option_env!("CARGO_INCREMENTAL"), Some("0"));\n'
+                   '    assert!(std::env::current_exe().unwrap().to_str().unwrap()\n'
+                   '            .contains("/target-nonincremental/gate/"));\n'
+                   '}\n')
+        self.write('helper/src/lib.rs',
+                   '#[test] fn cost() { assert_eq!(option_env!("CARGO_INCREMENTAL"), None); }\n')
+
+    def test_exact_case_moves_to_the_nonincremental_target_once(self):
+        rc, receipt = self.run_gate('', 'test(=default_test) | test(=cost)')
+        self.assertEqual(rc, 0, receipt)
+        self.assertEqual(receipt['selected'], {'vm2': 2, 'nonincremental': 1})
+        self.assertEqual(receipt['passed'], ['helper::helper$cost', 'romacs-vm::default$cost',
+                                             'romacs-vm::default$default_test'])
+
+    def assert_no_nonincremental_build(self, expr, mode='focused'):
+        rc, receipt = self.run_gate('', expr, mode)
+        self.assertEqual(rc, 0, receipt)
+        self.assertNotIn('nonincremental', receipt['suites'])
+        self.assertFalse(self.target.with_name('target-nonincremental').exists())
+
+    def test_focused_filter_can_miss_every_listed_test(self):
+        self.assert_no_nonincremental_build('test(=default_test)')
+
+    def test_an_opt_in_build_does_not_repeat_a_moved_test(self):
+        self.write('tools/lib/feature_tests.txt', 'romacs-vm/l1 romacs-vm::default # shared binary\n')
+        rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default) & test(=cost)')
+        self.assertEqual(rc, 0, receipt)
+        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
+
+    def test_nightly_exact_exclusion_skips_the_nonincremental_build(self):
+        self.write('tools/lib/feature_tests.txt', '')
+        self.assert_no_nonincremental_build(
+            'all() & not (binary_id(=romacs-vm::default) & test(=cost))', 'full')
+
+    def test_failing_nonincremental_case_turns_the_gate_red(self):
+        self.write('vm/tests/default.rs', '#[test] fn cost() { panic!("measured regression"); }\n')
+        rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default)')
+        self.assertEqual(rc, 1)
+        self.assertTrue(receipt['complete'], receipt)
+        self.assertEqual(receipt['outcomes']['nonincremental']['failed'], 1)
+        self.assertEqual((self.run_dir / 'failures.txt').read_text(), 'romacs-vm::default$cost\n')
 
 
 if __name__ == '__main__':

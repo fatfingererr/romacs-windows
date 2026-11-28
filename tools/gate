@@ -12,6 +12,7 @@ Full covers surviving workspace test targets and the declared feature suites.
 Declare a feature-dependent test binary in tools/lib/feature_tests.txt as
 PKG/FEATURE BINARY_ID  # reason, using the exact Nextest binary ID.
 Feature suites keep the run's filter and build in a sibling target directory.
+Declared cost and codegen tests use a separate nonincremental build.
 All workspace suites, including VM2 oracle tests, remain included.
 A gate-owned nextest config avoids retired editor filters and setup scripts.
 VM2 and support tests run beside a disjoint display suite. No editor binary,
@@ -91,7 +92,8 @@ DISPLAY_PACKAGES = {
     'romacs-layout', 'romacs-vm-gui',
 }
 GATE_PROFILE = ['--config', 'profile.gate.inherits="release"', '--config', 'profile.gate.lto="off"',
-                '--config', 'profile.gate.codegen-units=256', '--config', 'profile.gate.incremental=true']
+                '--config', 'profile.gate.codegen-units=256']
+GATE_INCREMENTAL = ['--config', 'profile.gate.incremental=true']
 
 
 def sh(*cmd, **kw):
@@ -394,9 +396,10 @@ def group_lease(group):
     return stream
 
 
-def cargo_flags(src):
+def cargo_flags(src, *, nonincremental=False):
     has_profile = '[profile.gate]' in (src / 'Cargo.toml').read_text()
-    return ['--locked', '--offline'] + ([] if has_profile else GATE_PROFILE)
+    fallback = GATE_PROFILE + ([] if nonincremental else GATE_INCREMENTAL)
+    return ['--locked', '--offline'] + ([] if has_profile else fallback)
 
 
 def run_env(root, home):
@@ -563,10 +566,7 @@ def nextest_run_command(nextest, options, expr, threads, repeat, no_tests='pass'
     return cmd
 
 
-def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
-    """Commands for the workspace check and filtered test inventory and run."""
-    check = ['cargo', 'check', '--workspace', '--all-targets', '--profile', 'gate',
-             *flags, '--features', feature]
+def test_binary_args(binaries):
     packages, targets = {}, []
     for binary in binaries:
         package, _, target = binary.partition('::')
@@ -578,8 +578,14 @@ def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
             targets.extend(['--test', target])
         elif '--lib' not in targets:
             targets.append('--lib')
-    pkgs = [word for package in packages for word in ('-p', package)]
-    options = ['--cargo-profile', 'gate', *flags, '--features', feature, *pkgs, *targets]
+    return [word for package in packages for word in ('-p', package)] + targets
+
+
+def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
+    """Commands for the workspace check and filtered test inventory and run."""
+    check = ['cargo', 'check', '--workspace', '--all-targets', '--profile', 'gate',
+             *flags, '--features', feature]
+    options = ['--cargo-profile', 'gate', *flags, '--features', feature, *test_binary_args(binaries)]
     ids = ' | '.join(f'binary_id(={binary})' for binary in binaries)
     selected = f'({expr}) & ({ids})'
     listing = [*nextest, 'list', *options, '-E', selected, '--message-format', 'json']
@@ -641,6 +647,12 @@ def list_suite(src, run_dir, suite, command, environment):
     if rc:
         raise SuiteFailure(f'{suite} test inventory failed (exit {rc})')
     return json.loads(path.read_text())['rust-suites']
+
+
+def inventory_matches(inventory):
+    return {(binary, name) for binary, record in inventory.items()
+            for name, case in record['testcases'].items()
+            if not case['ignored'] and case['filter-match']['status'] == 'matches'}
 
 
 def start_suite(src, run_dir, suite, command, environment):
@@ -734,6 +746,72 @@ def run_feature_suite(src, run_dir, home, suite, binaries, commands, build_envir
         process.wait()
 
 
+def nonincremental_tests(src):
+    # Read the frozen tree's list with the parser shared by dev-check.
+    if not (src / 'tools/lib/nonincremental_tests.txt').exists():
+        return set()
+    parsed = subprocess.run([sys.executable, '-B', 'tools/lib/impact.py', 'nonincremental-tests'],
+                            cwd=src, env=env(src), text=True, capture_output=True)
+    if parsed.returncode:
+        raise SuiteFailure(parsed.stderr.strip())
+    return {tuple(entry) for entry in json.loads(parsed.stdout)}
+
+
+def exact_tests(entries):
+    return ' | '.join(f'(binary_id(={binary}) & test(={name}))' for binary, name in sorted(entries))
+
+
+def select_nonincremental(src, run_dir, scratch, entries, binaries, nextest, expr):
+    candidates = {(binary, name) for binary, name in entries if binary in binaries}
+    if not candidates:
+        return set()
+    # Let Nextest apply the caller's complete filter before building a second target.
+    listing = [*nextest, 'list', '--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
+               '--binaries-metadata', str(run_dir / 'all-binaries.json'),
+               '-E', f'({expr}) & ({exact_tests(candidates)})', '--message-format', 'json']
+    inventory = list_suite(src, run_dir, 'nonincremental-selection', listing,
+                           suite_environment(src, run_dir, scratch / 'n0'))
+    return inventory_matches(inventory)
+
+
+def build_nonincremental_companions(src, run_dir, flags, environment):
+    # The batch scaling test starts an editor that looks for these next to itself.
+    command = ['cargo', 'build', '--profile', 'gate', *flags,
+               '-p', 'romacs-mcp', '--bin', 'romacs-mcp', '--bin', 'romacs-agent-host',
+               '-p', 'romacs-keeper', '--bin', 'romacs-keeper']
+    with (run_dir / 'nonincremental-build.log').open('w') as log:
+        rc = subprocess.call(command, cwd=src, env=environment, stdout=log, stderr=subprocess.STDOUT)
+    if rc:
+        raise SuiteFailure(f'nonincremental editor companion build failed (exit {rc})')
+
+
+def run_nonincremental_suite(src, run_dir, scratch, entries, target, nextest, threads, suites, repeat, t0):
+    binaries = sorted({binary for binary, _ in entries})
+    packages = sorted({binary.split('::', 1)[0] for binary in binaries})
+    flags = cargo_flags(src, nonincremental=True)
+    environment = suite_environment(src, run_dir, scratch / 'n1')
+    environment.update(CARGO_HOME=env(src)['CARGO_HOME'],
+                       CARGO_INCREMENTAL='0', CARGO_TARGET_DIR=f'{target}-nonincremental')
+    if 'romacs-vm-gui' in packages:
+        build_nonincremental_companions(src, run_dir, flags, environment)
+    options = ['--cargo-profile', 'gate', *flags, *test_binary_args(binaries)]
+    expr = exact_tests(entries)
+    listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']
+    suite = 'nonincremental'
+    inventory = list_suite(src, run_dir, suite, listing, environment)
+    if inventory_matches(inventory) != entries:
+        raise SuiteFailure(f'{suite} build changed the selected test identities')
+    suites[suite] = packages
+    workers = min(threads['display' if package in DISPLAY_PACKAGES else 'vm2'] for package in packages)
+    command = nextest_run_command(nextest, options, expr, workers, repeat, 'fail')
+    process = start_suite(src, run_dir, suite, command, environment)
+    try:
+        return suite_results(run_dir, suite, process, inventory, repeat, t0)
+    finally:
+        process.terminate()
+        process.wait()
+
+
 def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run):
     pkgs = [a for packages in suites.values() for p in packages for a in ('-p', p)]
     folded = folded_tests(src)
@@ -751,14 +829,15 @@ def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run
         sh(sys.executable, '-B', str(subject_tool), 'prepare', '--run-dir', str(run_dir),
            '--source', subject_source, '--command', json.dumps(command), cwd=src, env=env(src))
     built = json.loads(path.read_text())
+    binaries = {k: b for k, b in built['rust-binaries'].items()
+                if tuple(b['binary-id'].split('::', 1)) not in folded}
     for suite, packages in suites.items():
-        selected = {k: b for k, b in built['rust-binaries'].items()
-                    if b['binary-id'].split('::', 1)[0] in packages
-                    and tuple(b['binary-id'].split('::', 1)) not in folded}
+        selected = {k: b for k, b in binaries.items() if b['binary-id'].split('::', 1)[0] in packages}
         if {b['binary-id'].split('::', 1)[0] for b in selected.values()} != set(packages):
             raise ValueError(f'gate: missing binaries for {suite}')
         (run_dir / f'{suite}-binaries.json').write_text(json.dumps(dict(built, **{'rust-binaries': selected})))
         print(f'gate: built {suite} ({time.monotonic() - t0:.0f}s)', flush=True)
+    return binaries.keys()
 
 
 def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0):
@@ -782,7 +861,7 @@ def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, re
 
 
 def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
-    """Build and run the default workspace suites, then the selected feature suites."""
+    """Build and run the default, nonincremental and feature suites."""
     SHORT.mkdir(parents=True, exist_ok=True)
     scratch = pathlib.Path(tempfile.mkdtemp(dir=SHORT))  # short: Unix socket names are <= 108 bytes
     for name in ('failure-reason.txt', NOTICES, EVIDENCE):
@@ -797,16 +876,25 @@ def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
             plan = feature_plan(feature_tests(src), metadata) if run else {}
         except ValueError as error:
             raise SuiteFailure(str(error)) from error
+        entries = nonincremental_tests(src) if run else set()
         suites.update(workspace_suites(metadata))
-        build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run)
+        binaries = build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run)
         if not run:
             return []
-        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
+        selected = select_nonincremental(src, run_dir, scratch, entries, binaries, nextest, expr)
+        incremental_expr = f'({expr}) & not ({exact_tests(selected)})' if selected else expr
+        failed = run_default_suites(src, run_dir, scratch, suites, nextest, incremental_expr, threads, repeat, t0)
         if failed is None:
             return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
+        if selected:
+            cost_failures = run_nonincremental_suite(src, run_dir, scratch, selected, metadata['target_directory'],
+                                                     nextest, threads, suites, repeat, t0)
+            if cost_failures is None:
+                return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
+            failed += cost_failures
         if plan:
-            features_failed = run_feature_suites(src, run_dir, scratch, plan, expr, metadata['target_directory'],
-                                                 threads, suites, repeat, t0)
+            features_failed = run_feature_suites(src, run_dir, scratch, plan, incremental_expr,
+                                                 metadata['target_directory'], threads, suites, repeat, t0)
             if features_failed is None:
                 return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
             failed += features_failed
