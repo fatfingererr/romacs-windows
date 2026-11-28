@@ -247,7 +247,7 @@ def chain_consensus(rows):
     return json.loads(chains.pop())
 
 
-def run_file(path, oracle, binary, load_paths, timeout, preload=(), eager_target=False):
+def run_file(path, oracle, binary, load_paths, timeout, preload=(), eager_target=False, *, env=None):
     started = time.monotonic()
     row = {'file': os.path.relpath(path, ROOT), 'total_forms': oracle['form_count'], 'gnu_reader_status': oracle['status'], 'gnu_reader_error': oracle.get('error'), 'forms_evaluated': None, 'loaded': False}
     warm = [arg for link in preload for arg in
@@ -256,7 +256,7 @@ def run_file(path, oracle, binary, load_paths, timeout, preload=(), eager_target
         warm.append('--eager-target')
     # Keep the reaped native status even when our supervisor kills the child.
     timed_out = False
-    with subprocess.Popen([str(binary), *warm, *(['--'] if warm else []), str(path), *map(str, load_paths)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT) as p:
+    with subprocess.Popen([str(binary), *warm, *(['--'] if warm else []), str(path), *map(str, load_paths)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env) as p:
         try:
             stdout, stderr = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:

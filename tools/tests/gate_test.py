@@ -71,6 +71,20 @@ class GraphicalOracleEnvironment(unittest.TestCase):
         environment = gate.test_env(pathlib.Path('/source'), pathlib.Path('/private'), names=set())
         self.assertEqual(environment.get('ROMACS_TEST_LABWC'), gate.LABWC)
 
+    def test_mailbox_is_private_even_if_source_declares_mail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / 'source'
+            root.mkdir()
+            (root / 'input.rs').write_text('const MAIL: Option<&str> = option_env!("MAIL");')
+            home = pathlib.Path(tmp) / 'private'
+            mailbox = home / 'home' / 'mail'
+            for caller in ({}, {'MAIL': '/caller/mail'}):
+                with self.subTest(caller=caller), mock.patch.dict(os.environ, caller, clear=True):
+                    self.assertNotIn('MAIL', gate.env(root))
+                    self.assertEqual(gate.test_env(root, home)['MAIL'], str(mailbox))
+                    self.assertEqual(gate.run_env(root, home)['MAIL'], str(mailbox))
+                    self.assertEqual(mailbox.read_bytes(), b'')
+
     def test_no_running_editors_launch_variable_reaches_the_tests(self):
         saved = {k: os.environ.get(k) for k in gate.EDITOR_LAUNCH}
         try:
