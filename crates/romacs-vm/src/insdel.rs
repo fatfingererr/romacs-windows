@@ -201,6 +201,13 @@ impl Vm {
         Ok(false)
     }
 
+    /// Whether a change of BUFFER, which keeps undo, calls
+    /// `undo-auto--undoable-change`: it is defined, and the call would change
+    /// something.
+    fn undo_notice_due(&mut self, buffer: Value) -> Faulty<bool> {
+        Ok(self.undo_auto_bound() && !self.undo_auto_quiet(buffer)?)
+    }
+
     /// The value KEY has on the property list PLIST, read without a write;
     /// None for a malformed list.
     fn plist_read(&self, mut plist: Value, key: Value) -> Option<Value> {
@@ -263,8 +270,7 @@ impl Vm {
             return Err(self.text_property_signal("buffer-read-only", &[buffer]));
         }
         let undo = self.undo_list_of(index) != Value::TRUE;
-        // The notice is made unless it would change nothing.
-        let undoable = undo && self.undo_auto_bound() && !self.undo_auto_quiet(buffer)?;
+        let undoable = undo && self.undo_notice_due(buffer)?;
         let inhibited = self.change_value(slots.inhibit_hooks)? != Value::NIL;
         let (mut behind, mut in_front, mut modification_hooks) = (Value::NIL, Value::NIL, Vec::new());
         if let Some((start_byte, end_byte)) = bytes.filter(|_| intervals) {
@@ -504,9 +510,12 @@ impl Vm {
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
         let interior = b.point.0 != b.len_bytes();
-        // An insertion inside the buffer with undo on still calls Lisp for
-        // its notice: it goes to the general call before preparing here.
-        if interior && self.undo_list_of(index) != Value::TRUE { return None; }
+        // An insertion whose undo notice is due calls Lisp: it goes to the
+        // general call before preparing here.
+        if self.undo_list_of(index) != Value::TRUE {
+            let buffer = self.current_buffer_value().ok()?;
+            if self.undo_notice_due(buffer).ok()? { return None; }
+        }
         let Object::Buffer(b) = &self.objects[index] else { return None };
         let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
         let unmodified = !b.state.modified();
