@@ -4231,6 +4231,14 @@ command in most circumstances."
             (setcdr bufs (cdr next))))))
     (push (current-buffer) undo-auto--undoably-changed-buffers))
   (undo-auto--boundary-ensure-timer))
+;; Romacs: the edit funnel skips the call while it would change nothing
+;; (the buffer already listed, the timer set) and both functions are still
+;; these definitions; advice or a redefinition replaces the function cell,
+;; and the call is made again (insdel.rs `undo_auto_quiet').
+(put 'undo-auto--undoable-change 'romacs--undo-auto-definition
+     (symbol-function 'undo-auto--undoable-change))
+(put 'undo-auto--boundary-ensure-timer 'romacs--undo-auto-definition
+     (symbol-function 'undo-auto--boundary-ensure-timer))
 ;; End auto-boundary section
 
 (defun undo-amalgamate-change-group (handle)

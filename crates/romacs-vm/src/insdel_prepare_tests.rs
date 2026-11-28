@@ -54,17 +54,6 @@ fn a_quiet_interior_insertion_equals_the_general_call() {
 }
 
 #[test]
-fn an_interior_insertion_with_undo_on_takes_the_general_call() {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.eval_source(r#"(progn (set-buffer (get-buffer-create "q")) (setq buffer-undo-list nil) (insert "abcd") (goto-char 2))"#).unwrap();
-    let before = quiet_interiors();
-    vm.eval_source(r#"(insert "x")"#).unwrap();
-    assert_eq!(quiet_interiors() - before, 0);
-    assert_eq!(vm.eval_source("(buffer-string)").unwrap().display().unwrap(), "\"axbcd\"");
-}
-
-#[test]
 fn a_read_only_buffer_refuses_an_interior_insertion() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
