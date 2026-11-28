@@ -4595,6 +4595,15 @@ fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc
     value
 }
 
+/// `leaf_call`'s check, out of the dispatch's frame (`every_dispatch_is_a_jump`):
+/// a site leaf issued an escape, which its skipped drain would miss.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[cold]
+#[inline(never)]
+fn leaf_issued_an_escape() -> ! {
+    panic!("a site leaf issued an escape")
+}
+
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
 // helper, so no escaped native stack address prevents the next tail dispatch.
 #[inline(never)]
@@ -4732,7 +4741,7 @@ unsafe fn leaf_call(
         // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves
         // no escape for a drain it skips (SPEC §3.2; the bypass census is L1b-3's).
         #[cfg(any(debug_assertions, feature = "test-hooks"))]
-        assert_eq!(en.vm.attention & crate::ATTEND_ESCAPE, 0, "a site leaf issued an escape");
+        if en.vm.attention & crate::ATTEND_ESCAPE != 0 { leaf_issued_an_escape() }
         if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
             en.budget = 0;
         }
