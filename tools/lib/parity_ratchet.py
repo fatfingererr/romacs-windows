@@ -164,7 +164,7 @@ def file_abort_details(out: pathlib.Path, summary: dict) -> dict:
     return details
 
 
-def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) -> dict:
+def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int, *, env=None) -> dict:
     """Run run.py on FILES; return members (passing deftests) per file.
 
     run.py exits 1 whenever any test does not pass, so its status says only
@@ -182,7 +182,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) ->
             p = subprocess.run([sys.executable, str(root / 'test/gnu' / 'run.py'), 'run',
                                 '--harness', 'mini', '--bootstrap', 'ert', '--bin', binary,
                                 '--jobs', str(jobs), '--out', str(out), *files],
-                               cwd=root, capture_output=True, text=True)
+                               cwd=root, env=env, capture_output=True, text=True)
             # Killed by a signal from outside (seen in the gate: exit -9 with no
             # OOM): no measurement happened, so measuring again is not a retry
             # of a verdict. Any other refusal is final.
@@ -226,7 +226,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int) ->
             'seconds': round(seconds, 1), 'abort_details': abort_details}
 
 
-def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: str, jobs: int) -> dict:
+def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: str, jobs: int, *, env=None) -> dict:
     """How many reduced-harness passes also pass under GNU's real ert.el.
 
     Runs GNU ert.el with the explicit Romacs batch adapter and the pinned oracle
@@ -236,7 +236,7 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
     """
     files = sorted(f for f, v in members.items() if v)
     of = sum(len(members[f]) for f in files)
-    if not os.environ.get('ROMACS_GNU_ORACLE'):
+    if not (os.environ if env is None else env).get('ROMACS_GNU_ORACLE'):
         raise Refusal(EXIT_NOT_MEASURED, 'the real-ERT number needs the pinned GNU as $ROMACS_GNU_ORACLE '
                       '(tools/lib/gnu_oracle.py); it is never recorded as a guess')
     with tempfile.TemporaryDirectory(prefix='parity-real-ert-') as tmp:
@@ -245,7 +245,7 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
                             '--bootstrap', 'ert',
                             '--ert-adapter', 'romacs-batch',
                             '--bin', binary, '--jobs', str(jobs), '--out', str(out), *files],
-                           cwd=root, capture_output=True, text=True)
+                           cwd=root, env=env, capture_output=True, text=True)
         if p.returncode not in (0, 1, 4) or not (out / 'summary.json').is_file():
             raise Refusal(EXIT_NOT_MEASURED, f'the real-ERT run did not measure (exit {p.returncode}):\n'
                           + (p.stderr or p.stdout)[-2000:])
@@ -297,7 +297,8 @@ def census_population(root: pathlib.Path) -> tuple[set[str], set[str]]:
     return census - support, support
 
 
-def measure_census(root: pathlib.Path, mode: str, binary: str, workers: int, timeout: float = CENSUS_TIMEOUT) -> dict:
+def measure_census(root: pathlib.Path, mode: str, binary: str, workers: int,
+                   timeout: float = CENSUS_TIMEOUT, *, env=None) -> dict:
     """The census of tools/lisp-census, through its own per-file runner.
 
     Its main() needs our git repository (the gate's mirror has none) and always
@@ -317,7 +318,7 @@ def measure_census(root: pathlib.Path, mode: str, binary: str, workers: int, tim
         manifest = pathlib.Path(tmp) / 'manifest.json'
         manifest.write_text(json.dumps(list(map(str, files))))
         p = subprocess.run([emacs(), '-Q', '--batch', '--script', str(root / 'tools/lib/lisp-census-oracle.el'),
-                            '--manifest', str(manifest)], capture_output=True, text=True, timeout=600)
+                            '--manifest', str(manifest)], env=env, capture_output=True, text=True, timeout=600)
         if p.returncode:
             raise Refusal(EXIT_NOT_MEASURED, f'GNU form-count oracle failed (exit {p.returncode}): {p.stderr[-800:]}')
         oracle = json.loads(p.stdout.splitlines()[-1])['files']
@@ -331,7 +332,7 @@ def measure_census(root: pathlib.Path, mode: str, binary: str, workers: int, tim
         load_paths = lc.load_path(root)
         preload = lc.bootstrap_chain(root) if mode == 'warm' else ()
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            rows = list(pool.map(lambda pair: lc.run_file(pair[0], pair[1], copy, load_paths, timeout, preload),
+            rows = list(pool.map(lambda pair: lc.run_file(pair[0], pair[1], copy, load_paths, timeout, preload, env=env),
                                  zip(files, oracle)))
         if hashlib.sha256(copy.read_bytes()).hexdigest() != digest:
             raise Refusal(EXIT_NOT_MEASURED, 'census binary changed during measurement')
@@ -1491,15 +1492,18 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
     old = json.loads(old_text) if old_text is not None else None
     previous = (old or {}).get('gnu_suite', {})
     files = suite_files(root)
+    gate = load_module(DEFAULT_ROOT / 'tools/gate', 'romacs_gate')
+    gate.ORACLE = emacs()
+    env = gate.run_env(root, frozen / 'test')
     runs = []
     load_before = loadavg()
     started = time.monotonic()
     for attempt in range(args.repeat):
-        gnu = measure_gnu(root, files, gnu_ert, args.jobs)
+        gnu = measure_gnu(root, files, gnu_ert, args.jobs, env=env)
         gnu_count = sum(map(len, gnu['members'].values()))
         gnu_proof = {'passed': gnu_count, 'abort_details': gnu.get('abort_details', {})}
         proof['gnu_runs'].append(gnu_proof)
-        cen = {mode: measure_census(root, mode, census, args.jobs) for mode in CENSUS_MODES}
+        cen = {mode: measure_census(root, mode, census, args.jobs, env=env) for mode in CENSUS_MODES}
         for mode, c in cen.items():
             if c['unreported']:
                 raise Refusal(EXIT_NOT_MEASURED, f'census-{mode}: {len(c["unreported"])} GNU files produced no report '
@@ -1522,7 +1526,7 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
         print(f'{PREFIX} {action} unstable GNU pass {member}: {" / ".join(verdicts)}', flush=True)
     real_runs = []
     for attempt in range(args.repeat):
-        measured = measure_real_ert(root, gnu['members'], gnu_ert, args.jobs)
+        measured = measure_real_ert(root, gnu['members'], gnu_ert, args.jobs, env=env)
         real_runs.append(measured)
         proof['real_ert_runs'].append({key: measured[key] for key in ('passed', 'files', 'abort_details')})
         print(f"{PREFIX} real-ERT run {attempt + 1}/{args.repeat} ({measured['harness']}): "

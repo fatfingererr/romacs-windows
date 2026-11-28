@@ -274,13 +274,27 @@ class Record(unittest.TestCase):
             write_ratchet(root, ratchet(passing={'test.el': ['first', 'stable', 'sixth']},
                                         warm=('lisp/a.el',)))
             target, proof = directory / 'proposal.json', directory / 'proof.json'
+            def using_private_env(result):
+                def measure(*args, env):
+                    home = pathlib.Path(env['HOME'])
+                    self.assertEqual(pathlib.Path(env['MAIL']), home / 'mail')
+                    self.assertEqual((home / 'mail').read_bytes(), b'')
+                    self.assertNotIn('MAILDIR', env)
+                    self.assertNotIn('NNTPSERVER', env)
+                    return next(result)
+                return measure
+
             with (patch.object(pr, 'git', return_value='base'),
                   patch.object(pr, 'contamination', return_value=[]),
                   patch.object(pr, 'binaries', return_value=('/bin/true', '/bin/true')),
                   patch.object(pr, 'suite_files', return_value=['test.el']),
-                  patch.object(pr, 'measure_gnu', side_effect=[first, second]),
-                  patch.object(pr, 'measure_census', side_effect=[warm, cold, warm, cold]),
-                  patch.object(pr, 'measure_real_ert', side_effect=[self.real_run([], abort), self.real_run(['stable'])]),
+                  patch.object(pr, 'emacs', return_value='/fixture/oracle'),
+                  patch.dict(os.environ, {'MAIL': '/caller/mail', 'MAILDIR': '/caller/maildir',
+                                          'NNTPSERVER': 'caller.example'}),
+                  patch.object(pr, 'measure_gnu', side_effect=using_private_env(iter([first, second]))),
+                  patch.object(pr, 'measure_census', side_effect=using_private_env(iter([warm, cold, warm, cold]))),
+                  patch.object(pr, 'measure_real_ert', side_effect=using_private_env(iter([
+                      self.real_run([], abort), self.real_run(['stable'])]))),
                   contextlib.redirect_stdout(io.StringIO()) as stdout,
                   contextlib.redirect_stderr(io.StringIO())):
                 status = pr.main(['record', '--root', str(root), '--out', str(target), '--proof', str(proof)])
@@ -1210,7 +1224,7 @@ class CensusPopulation(unittest.TestCase):
         files = sorted(self.root / rel for rel in libraries | support)
         oracle = oracle_edit([{'path': str(p), 'form_count': 1, 'status': 'ok'} for p in files])
         self.executed = []
-        def run_file(path, entry, *args):
+        def run_file(path, entry, *args, **kwargs):
             self.executed.append(path.relative_to(self.root).as_posix())
             return row_edit(dict(file=path.relative_to(self.root).as_posix(), forms_evaluated=1,
                                  total_forms=1, loaded=True, mode='cold'))
