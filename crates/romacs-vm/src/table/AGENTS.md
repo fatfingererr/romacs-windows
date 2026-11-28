@@ -30,6 +30,18 @@ its elements, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heap
 - A card byte is set through `Storage::dirty`: shared, a set one is only
   read, so no card byte is written while a view lives.
 
+## Hot paths (owner-heaps)
+- A hot handler, or a `Table` helper a handler inlines, never makes a cold
+  call that returns a value: the call makes the compiler save registers on
+  every run of the handler, the cold path's or not (P1 F: `setcar` went from
+  1 push to 6 and a 0x28 frame). A miss leaves by tail call for the slow
+  handler the path already has (`sealed_call`, a `*_flagged` handler,
+  `store_at_flagged`), as beta's bounds checks do; inline tests read
+  `Table::inline_len`, `store_flags_inline`, `Storage::exclusive_len` and
+  `exclusive_get`. A bounds panic is fine: it never returns.
+- Check a new hot path on release binaries: its pushes, frame and calls in
+  the disassembly, against the default build's.
+
 ## Unsafe sites (P1 of the owner-heaps first build)
 No floor is recorded in the tree: `tools/lib/smells.py` holds undeclared
 and undocumented sites to the merge-base, and `tools/lib/unsafe_census.py`
