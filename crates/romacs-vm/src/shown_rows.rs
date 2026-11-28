@@ -468,6 +468,10 @@ impl Rows<'_> {
         // buffer bytes their first elements show, past any text hidden.
         let mut pending = Some(0);
         for e in elements {
+            if let crate::prim::ShownKind::Run { byte, len } = e.kind {
+                self.run(&mut walk, e.charpos, byte..byte + len, sources, &mut pending)?;
+                continue;
+            }
             let at = self.b.byte_of_char(crate::coordinates::CharOffset((e.charpos - 1).max(0) as usize))?.0;
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let own = e.kind == crate::prim::ShownKind::Buffer;
@@ -480,6 +484,37 @@ impl Rows<'_> {
         // A walk that ends after a newline shown as itself ends at a row start.
         walk.open = walk.marks.last().is_some_and(|m| m.flags & (OWN | NEWLINE) == OWN | NEWLINE) && walk.rows.last().is_some_and(|r| r.1 == shown.end);
         Ok(walk)
+    }
+
+    /// Add to WALK the buffer's characters at BYTES from position CHARPOS,
+    /// each an element that shows as itself (`ShownKind::Run'), as one
+    /// element each would add; PENDING, a line's first display byte
+    /// waiting for its first element.
+    fn run(&mut self, walk: &mut Walk, charpos: i64, bytes: std::ops::Range<usize>, sources: &mut ElementFaces, pending: &mut Option<usize>) -> Result<()> {
+        let text = self.b.slice(ByteOffset(bytes.start)..ByteOffset(bytes.end))?;
+        for (offset, ch) in text.char_indices() {
+            let at = bytes.start + offset;
+            if let Some(display) = pending.take() { walk.starts.push((display, at)); }
+            let display = walk.text.utf8.len();
+            let (face, extend) = self.buffer_face(sources, at, ch)?;
+            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display as u32, face }); }
+            walk.text.utf8.push(ch);
+            match walk.text.face_runs.last_mut() {
+                Some(last) if last.face == face => last.bytes.end = display + 1,
+                _ => walk.text.face_runs.push(FaceRun { bytes: display..display + 1, face }),
+            }
+            match walk.segments.last_mut() {
+                Some(s) if !s.string && s.buffer + s.len == at && s.display + s.len == display => s.len += 1,
+                _ => walk.segments.push(mini_window::Segment { display, buffer: at, len: 1, string: false }),
+            }
+            let newline = ch == '\n';
+            walk.marks.push(Mark { display, charpos: charpos + offset as i64, flags: OWN | REPLACES | u8::from(newline) * NEWLINE });
+            if newline {
+                *pending = Some(display + 1);
+                walk.rows.push((display + 1, at + 1));
+            }
+        }
+        Ok(())
     }
 
     /// Add element E, at buffer byte AT, to WALK.
@@ -522,5 +557,48 @@ impl Rows<'_> {
         let flags = u8::from(own) * OWN | u8::from(e.replaces) * REPLACES | u8::from(cursor) * CURSOR | u8::from(e.c == '\n') * NEWLINE;
         walk.marks.push(Mark { display, charpos: e.charpos, flags });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    /// Lines with hidden delimiters, a face, an overlay's strings and
+    /// face, a display string, TABs, a control character, multibyte text
+    /// and a joined emoji: the forms that make them, positions counted
+    /// in characters from 1.
+    fn forms() -> Vec<String> {
+        let line = "line NN with **bold**\tand\u{1} caf\u{e9} \u{2764}\u{200d}\u{1F525} words\n";
+        let text: String = (0..12).map(|i| line.replace("NN", &format!("{i:02}"))).collect();
+        let quoted = text.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut forms = vec![format!("(insert \"{quoted}\")")];
+        let chars: Vec<char> = text.chars().collect();
+        for at in (0..chars.len() - 1).filter(|&i| chars[i] == '*' && chars[i + 1] == '*') {
+            forms.push(format!("(put-text-property {} {} 'invisible t)", at + 1, at + 3));
+        }
+        forms.extend(["(put-text-property 30 40 'face 'bold)".into(), "(setq ov (make-overlay 60 75))".into(),
+            "(overlay-put ov 'before-string \"<<\")".into(), "(overlay-put ov 'after-string \">>\")".into(),
+            "(overlay-put ov 'face 'italic)".into(), "(put-text-property 100 104 'display \"DISPLAYED\")".into(), "(goto-char 120)".into()]);
+        forms
+    }
+
+    fn snapshot(runs: bool) -> romacs_layout_input::WindowSnapshot {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 280, 20, 10).unwrap();
+        for form in forms() { vm.eval_source(&form).unwrap(); }
+        crate::prim::NO_RUNS.set(!runs);
+        let snapshot = vm.frame_snapshot(800, 280);
+        crate::prim::NO_RUNS.set(false);
+        snapshot.unwrap().windows[0].snapshot.clone()
+    }
+
+    /// Plain characters taken as runs show as the same characters taken one
+    /// element each: text, faces, line ends, start, point, stretches and wraps.
+    #[test]
+    fn plain_runs_publish_what_one_element_each_does() {
+        let (runs, elements) = (snapshot(true), snapshot(false));
+        assert!(!runs.text.utf8.contains("**") && runs.text.utf8.contains("DISPLAYED"), "the elements were shown: {:?}", runs.text.utf8);
+        assert_eq!(runs, elements);
     }
 }

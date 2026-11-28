@@ -80,6 +80,10 @@ pub(crate) enum ShownKind {
     Relative { factor: f64, c: char },
     /// An image a placeholder space stands for: the elements' image AT.
     Image(u32),
+    /// LEN of the buffer's characters from CHARPOS, at BYTE, each shown as
+    /// itself in the buffer's face (`Source::plain_run'): printable ASCII,
+    /// TABs and newlines.
+    Run { byte: usize, len: usize },
 }
 
 /// How the host shows ELEM: None where it shows nothing of it (outside
@@ -162,8 +166,14 @@ impl<'a> Leaf<'a> {
         let cursor = self.intern("cursor");
         let mut source = Source::new(self, view, from)?;
         let (mut out, mut images) = (vec![], vec![]);
-        for index in 0.. {
+        let mut index = 0;
+        loop {
+            if runs_allowed() && let Some((charpos, byte, len)) = source.plain_run(index, to)? {
+                out.push(Shown { c: ' ', face: FaceKey::Buffer(charpos), charpos, kind: ShownKind::Run { byte, len }, replaces: true, whitespace: false });
+                continue;
+            }
             let Some(e) = source.slot(index)?.elem else { break };
+            index += 1;
             if e.charpos > to || e.charpos == to && (to < zv || e.method == Method::Buffer) { break; }
             let Some(Some(c)) = host_char(&mut source, &e)? else { continue };
             // A space replaces when the buffer's display made it, not a string's.
@@ -192,6 +202,20 @@ impl<'a> Leaf<'a> {
         }
         Ok((out, images))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Deliver no runs (`ShownKind::Run'): every character an element,
+    /// for comparing the two.
+    pub(crate) static NO_RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether runs of plain characters may be delivered at once.
+fn runs_allowed() -> bool {
+    #[cfg(test)]
+    return !NO_RUNS.get();
+    #[cfg(not(test))]
+    true
 }
 
 pub(super) struct Hosted<'l, 'a> {

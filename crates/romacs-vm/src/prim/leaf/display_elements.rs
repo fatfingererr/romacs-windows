@@ -72,6 +72,8 @@ pub(super) struct Source<'l, 'a> {
     images: Vec<(romacs_layout_input::InlineImage, Value)>,
     /// Steps taken, for `poll'.
     polls: u32,
+    /// Which ASCII characters show as themselves (`plain_run'), once asked.
+    plain: Option<[bool; 128]>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,7 +109,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let byte = leaf.buffer_byte(view.buffer, start)?;
         let rule = leaf.vm.width_rule().map_err(Fault::Error)?;
         Ok(Source { leaf, view, look, syms, slots: vec![], next: start, byte, run_end: start, stop_due: true,
-            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0 })
+            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None })
     }
 
     /// Between steps of generating elements, which can walk far inside one
@@ -115,6 +117,47 @@ impl<'l, 'a> Source<'l, 'a> {
     fn step(&mut self) -> R<()> {
         self.polls = self.polls.wrapping_add(1);
         if self.polls % POLL_STEPS == 0 { self.leaf.vm.native_poll() } else { Ok(()) }
+    }
+
+    /// The buffer's characters from the next one on, before TO and the
+    /// next stop, that show as themselves, one glyph each in the buffer's
+    /// face: printable ASCII, TAB and newline with no display table or
+    /// glyphless method for them. Taken at once, as GNU's iterator would
+    /// deliver them one by one, once every element generated was asked for
+    /// (DELIVERED of them): their position, byte and number. The last such
+    /// character before another is left to the iterator, which reads it as
+    /// the one before (a joiner's). None where fewer than two would be taken.
+    pub(super) fn plain_run(&mut self, delivered: usize, to: i64) -> R<Option<(i64, usize, usize)>> {
+        if delivered != self.slots.len() || self.ended || self.stop_due || self.look.display_table.is_some() { return Ok(None); }
+        let limit = self.run_end.min(to) - 1;
+        if limit - self.next < 2 { return Ok(None); }
+        let plain = self.plain_ascii()?;
+        let (start, byte) = (self.next, self.byte);
+        let mut len = 0;
+        let wanted = usize::try_from(limit - start).unwrap_or(0);
+        while len < wanted {
+            let chunk = self.text().chunk_from(byte + len);
+            let taken = chunk.iter().take(wanted - len).take_while(|&&c| c < 0x80 && plain[usize::from(c)]).count();
+            len += taken;
+            if taken == 0 || len < wanted && taken < chunk.len() { break; }
+        }
+        // Stopped by another character: the one before it is the iterator's.
+        if len < wanted { len = len.saturating_sub(1); }
+        if len < 2 { return Ok(None); }
+        (self.next, self.byte) = (start + i64::try_from(len).unwrap_or(i64::MAX), byte + len);
+        let before = self.polls;
+        self.polls = self.polls.wrapping_add(u32::try_from(len).unwrap_or(u32::MAX));
+        if before / POLL_STEPS != self.polls / POLL_STEPS { self.leaf.vm.native_poll()?; }
+        Ok(Some((start, byte, len)))
+    }
+    /// Which ASCII characters show as themselves: printable ones, TAB and
+    /// newline, but those `glyphless-char-display' gives a method.
+    fn plain_ascii(&mut self) -> R<[bool; 128]> {
+        if let Some(plain) = self.plain { return Ok(plain); }
+        let mut plain = [false; 128];
+        for c in (0x20..0x7f).chain([0x09, 0x0a]) { plain[c as usize] = self.glyphless(c)?.is_none(); }
+        self.plain = Some(plain);
+        Ok(plain)
     }
 
     pub(super) fn begv(&self) -> i64 { self.view.begv }
