@@ -251,6 +251,17 @@ fn a_native_sort_quits_and_leaves_its_list() {
     reaches("sort", strings, "(list v #'string-lessp)", "(equal v copy)");
 }
 
+/// The line plans read the buffer and change nothing, so a quit there
+/// leaves it whole.
+#[test]
+fn line_plans_quit_at_their_poll() {
+    let lines = "(dotimes (_ 40000) (insert \"ab\\n\"))";
+    let check = "(= (buffer-size) 120000)";
+    reaches("romacs--line-events", lines, "(list \"[a-z]\" 'keep 1 1 (point-max))", check);
+    reaches("romacs--line-events", lines, "(list \"^$\" 'flush 1 nil (point-max))", check);
+    reaches("romacs--duplicate-line-events", lines, "(list 1 (point-max) nil nil nil)", check);
+}
+
 /// Comparing 5 and 4 occurs only when the two runs merge.
 #[test]
 fn a_native_sort_quits_in_its_merge() {

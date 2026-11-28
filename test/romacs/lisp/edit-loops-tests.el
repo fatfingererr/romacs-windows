@@ -21,18 +21,51 @@
     (sort-hook-quits "The quit requested during sort does not signal after the three edits."))
   "Failed cases with a reason and optional `shared' flag for a GNU failure too.")
 
+;; The line commands' native path certifies only patterns that read no
+;; syntax, and makes its first deletion as its own change, so a hook that
+;; edits or protects text after it gets GNU's outcome. The symbol and
+;; word joins run the Lisp loop and are checked against GNU's record; a rewritten next match and a
+;; newly protected span get GNU's outcome (`:gnu-outcome').
 (defconst edit-loops--transaction-cases
-  '((flush-symbol-join :return 1 :text "stay\nfoo\n")
-    (flush-word-join :return 1 :text "stay\nfoo\n")
-    (flush-rewrite-next-match :return 2 :text "")
-    (flush-hook-read-only :return 2 :text "")
+  '((flush-rewrite-next-match :gnu-outcome t)
+    (flush-hook-read-only :gnu-outcome t)
     (flush-text-read-only :error text-read-only :unchanged t)
+    (keep-text-read-only :error text-read-only :unchanged t)
+    (dedup-text-read-only :error text-read-only :unchanged t)
     (flush-quit-during-plan :error quit :unchanged t :needs-plan-quit t)
+    (keep-quit-during-plan :error quit :unchanged t :needs-plan-quit t)
+    (dedup-quit-during-plan :error quit :unchanged t :needs-plan-quit t)
+    (flush-cover-clears-modified :return 3 :text "" :first-change 2)
+    (flush-cover-uninhibits :error text-read-only :text "x\n")
     (sort-hook-widens :return nil :text "prefix\na\nb\nsuffix\n"))
-  "Contracts whose transaction results deliberately differ from the GNU trace.")
+  "Contracts whose transaction results deliberately differ from the GNU trace.
+A `:gnu-outcome' row ends as GNU's record does, before and after one
+undo; its hook edits the buffer while modification hooks are inhibited,
+which no change notice reports, so GNU's trace fails the coverage check
+too. A hook that clears the modified flag or lifts an inhibition in the
+covering notice sends the rest to the Lisp loop, which runs
+`first-change-hook' again or meets the protection one edit earlier.")
 
-(defvar edit-loops--transaction-commands nil
+(defvar edit-loops--transaction-commands
+  (when (fboundp 'romacs-instructions)
+    '(keep-lines flush-lines delete-duplicate-lines))
   "Commands whose native transaction implementation is available to test.")
+
+(defconst edit-loops--native-planners
+  '(romacs--line-events romacs--duplicate-line-events)
+  "The natives that plan the line commands' deletions.")
+
+(defun edit-loops--native-plan-quit (run)
+  "Call RUN with a quit requested as each native line plan starts."
+  (let ((request (lambda (&rest _) (setq quit-flag t))))
+    (dolist (planner edit-loops--native-planners)
+      (advice-add planner :before request))
+    (unwind-protect (funcall run)
+      (dolist (planner edit-loops--native-planners)
+        (advice-remove planner request)))))
+
+(when (fboundp 'romacs-instructions)
+  (setq edit-loops--plan-quit-driver #'edit-loops--native-plan-quit))
 
 (defun edit-loops--project (state)
   (let* ((result (plist-get state :result))
@@ -107,13 +140,30 @@
     (ert-skip "Native transaction command is pending"))
   (when (and (plist-get contract :needs-plan-quit) (not edit-loops--plan-quit-driver))
     (ert-skip "Native plan cancellation driver is pending"))
+  (if (plist-get contract :gnu-outcome)
+      (edit-loops--check-gnu-outcome case (cdr (assq (car case) edit-loops--gnu-record)))
+    (edit-loops--check-contract case contract)))
+
+(defun edit-loops--check-gnu-outcome (case recorded)
+  "Check that CASE ends as RECORDED, GNU's run of it, and after one undo."
+  (let ((state (edit-loops--run case)))
+    (should (equal (edit-loops--project state) (edit-loops--project recorded)))
+    (dolist (key '(:after-undo :undo-markers :undo-error))
+      (should (equal (plist-get state key) (plist-get recorded key))))))
+
+(defun edit-loops--check-contract (case contract)
+  "Check CASE against CONTRACT, its change notices and one undo."
   (let ((state (edit-loops--run case))
-        (error (plist-get contract :error)))
+        (error (plist-get contract :error))
+        (first-change (plist-get contract :first-change)))
     (if error
         (should (eq (car (plist-get (plist-get state :result) :error)) error))
-      (should (equal (plist-get state :result) (list :return (plist-get contract :return))))
-      (should (equal (nth 1 (edit-loops--state-text state))
-                     (append (plist-get contract :text) nil))))
+      (should (equal (plist-get state :result) (list :return (plist-get contract :return)))))
+    (when-let* ((text (plist-get contract :text)))
+      (should (equal (nth 1 (edit-loops--state-text state)) (append text nil))))
+    (when first-change
+      (should (= first-change (cl-count '(first-change) (plist-get state :hooks)
+                                        :test #'equal))))
     (when (plist-get contract :unchanged)
       (dolist (key '(:buffer :markers :overlays))
         (should (equal (plist-get state key)
@@ -468,5 +518,113 @@
       (edit-loops--check-oracle 'replace-string-in-region text (list needle "YZ")))
     (dolist (reverse '(nil t))
       (edit-loops--check-oracle 'sort-lines text (list reverse :beg :end)))))
+
+;; The native line plans against the Lisp loops: every position carries a
+;; marker of each insertion type and every character its own property.
+(defconst edit-loops--certified-patterns
+  '("[a-z]" "^[ \t]*$" "\\`a" "\\`" "\\'" "^" "$" "^$" "x*" "a?" "B$"
+    "a\\|B" "é" "[^x\n]" "\\(a\\)\\|\\(B\\)" "!\\|\\'")
+  "Patterns the native line plan accepts: nothing in them reads syntax
+or point, and none can match a newline.")
+
+(defconst edit-loops--uncertified-patterns
+  '("x\n" "[^x]*" "\\<a" "\\_<a" "\\ba" "a\\=" "\\(a\\)\\1" "[[:space:]]" "\\sw" "\\ca")
+  "Patterns the native line plan declines, which run the Lisp loop.")
+
+(defun edit-loops--annotated-case (command text args &rest options)
+  "A case running COMMAND on TEXT with ARGS, case folded, with markers of
+both insertion types at every position, a property on every character,
+and OPTIONS."
+  (let ((end (1+ (length text))))
+    (append (list 'differential command text args :case-fold t
+          :markers (cl-loop for at from 1 to end
+                            append (list (list (intern (format "left-%d" at)) at nil)
+                                         (list (intern (format "right-%d" at)) at t)))
+          :props (cl-loop for at from 1 below end
+                          collect (list at (1+ at) 'origin at)))
+            options)))
+
+(defun edit-loops--check-differential (command text args &rest options)
+  "Check COMMAND on TEXT with ARGS and OPTIONS against its copied GNU loop.
+Without a hook in OPTIONS, check one undo and the change notices too."
+  (let* ((case (apply #'edit-loops--annotated-case command text args options))
+         (oracle (intern (format "edit-loops--gnu-%s" command))))
+    (ert-info ((format "%s on %S with %S %S" command text args options))
+      (let ((expected (edit-loops--run case oracle))
+            (actual (edit-loops--run case)))
+        (should (equal (edit-loops--project actual) (edit-loops--project expected)))
+        (unless (plist-get options :hooks)
+          (dolist (key '(:after-undo :undo-markers :undo-error))
+            (should (equal (plist-get actual key) (plist-get expected key))))
+          (edit-loops--check-coverage actual))))))
+
+(defun edit-loops--native-plan (command text pattern)
+  "The native plan of COMMAND for PATTERN over all of TEXT, or nil."
+  (with-temp-buffer
+    (insert text)
+    (let ((case-fold-search t))
+      (if (eq command 'keep-lines)
+          (romacs--line-events pattern 'keep 1 1 (point-max))
+        (romacs--line-events pattern 'flush 1 nil (point-max))))))
+
+(ert-deftest edit-loops-native-plan-certifies ()
+  (skip-unless (fboundp 'romacs-instructions))
+  (dolist (command '(keep-lines flush-lines))
+    (dolist (pattern edit-loops--certified-patterns)
+      (ert-info ((format "%s %S" command pattern))
+        (should (vectorp (edit-loops--native-plan command "ab\n\nx\n" pattern)))))
+    (dolist (pattern edit-loops--uncertified-patterns)
+      (ert-info ((format "%s %S" command pattern))
+        (should-not (edit-loops--native-plan command "ab\n\nx\n" pattern))))))
+
+(ert-deftest edit-loops-native-regexp-differential ()
+  (skip-unless (fboundp 'romacs-instructions))
+  (dolist (text (edit-loops--random-texts))
+    (dolist (pattern edit-loops--certified-patterns)
+      (dolist (command '(keep-lines flush-lines))
+        (should (vectorp (edit-loops--native-plan command text pattern)))
+        (dolist (args (list (list pattern) (list pattern 2 (max 2 (1- (length text))))))
+          (edit-loops--check-differential command text args))
+        (when (> (length text) 3)
+          (edit-loops--check-differential command text (list pattern)
+                                          :narrow (list 2 (1- (length text)))))))))
+
+;; The hooks send the rest of the command through each way the native
+;; path can go on from its first deletion: a second plan, or the Lisp loop.
+(defconst edit-loops--resuming-hooks
+  '(clear-modified clear-modified-after retouch-cover retouch-after))
+
+(ert-deftest edit-loops-native-resume-differential ()
+  (skip-unless (fboundp 'romacs-instructions))
+  (dolist (text (edit-loops--random-texts))
+    (dolist (hooks edit-loops--resuming-hooks)
+      (dolist (pattern '("[a-z]" "^[ \t]*$" "\\`a" "\\`" "\\'" "x*" "a\\|B"))
+        (dolist (command '(keep-lines flush-lines))
+          (edit-loops--check-differential command text (list pattern) :hooks hooks)))
+      (dolist (options edit-loops--dedup-options)
+        (edit-loops--check-differential 'delete-duplicate-lines text
+                                        (append '(:beg :end) options) :hooks hooks)))))
+
+(defconst edit-loops--dedup-options
+  '((nil nil nil) (t nil nil) (nil t nil) (t t nil) (nil nil t) (nil t t))
+  "REVERSE, ADJACENT and KEEP-BLANKS: GNU loops forever on blank lines
+going backward with KEEP-BLANKS, so that pair is left out.")
+
+(defun edit-loops--single-line-reverse-p (text)
+  "Whether a backward dedup of all of TEXT starts on its first line, a
+region the native plan leaves to the Lisp loop."
+  (let ((last (if (string-suffix-p "\n" text) (1- (length text)) (length text))))
+    (not (string-search "\n" (substring text 0 (max 0 (1- last)))))))
+
+(ert-deftest edit-loops-native-dedup-differential ()
+  (skip-unless (fboundp 'romacs-instructions))
+  (dolist (text (edit-loops--random-texts))
+    (dolist (options edit-loops--dedup-options)
+      (unless (and (car options) (edit-loops--single-line-reverse-p text))
+        (with-temp-buffer
+          (insert text)
+          (should (vectorp (apply #'romacs--duplicate-line-events 1 (point-max) options)))))
+      (edit-loops--check-differential 'delete-duplicate-lines text
+                                      (append '(:beg :end) options)))))
 
 ;;; edit-loops-tests.el ends here

@@ -1,0 +1,94 @@
+//! The native line plans (`romacs--line-events`,
+//! `romacs--duplicate-line-events`) and their protection check, on the
+//! cases where GNU's loops feed on their own deletions. A plan is
+//! `[SPANS COUNT FIRST FINAL LATE RESUME]`: the deletions in the order and
+//! the coordinates `delete-region` applies them, with point where GNU's
+//! loop has it, the command's count, the match data in force at the first
+//! deletion and at the end, whether the last search came after the last
+//! deletion, and the loop's state after the first deletion.
+use romacs_vm::Vm;
+
+/// FORM's printed value in a fresh VM whose buffer holds TEXT, with
+/// `case-fold-search' as GNU's default.
+fn run(text: &str, form: &str) -> String {
+    let mut vm = Vm::new();
+    let source = format!("(progn (setq case-fold-search t) (insert {text:?}) {form})");
+    vm.eval_source(&source).and_then(|v| v.display()).unwrap_or_else(|e| format!("error: {e}"))
+}
+
+fn flush(text: &str, pattern: &str) -> String {
+    run(text, &format!("(romacs--line-events {pattern:?} 'flush 1 nil (point-max))"))
+}
+
+fn keep(text: &str, pattern: &str) -> String {
+    run(text, &format!("(romacs--line-events {pattern:?} 'keep 1 1 (point-max))"))
+}
+
+#[test]
+fn flush_searches_after_its_own_deletions() {
+    // Pinned GNU flushes `\`a' from a\na\nz\n twice: the second line
+    // starts the accessible text once the first is gone.
+    assert_eq!(flush("a\na\nz\n", "\\`a"), "[[1 3 3 1 3 3] 2 (1 2) (1 2) nil (1)]");
+    assert_eq!(flush("a\n\n \t\nb\n\n", "^[ \t]*$"), "[[3 4 4 3 6 6 5 6 6] 3 (3 3) (5 5) nil (3)]");
+}
+
+#[test]
+fn flush_counts_an_empty_hit_at_the_end() {
+    // GNU's delete-region of an empty span runs nothing, but counts.
+    assert_eq!(flush("x\n", "\\'"), "[[] 1 nil (3 3) t nil]");
+}
+
+#[test]
+fn keep_resumes_at_the_match_end() {
+    assert_eq!(keep("a\nx\nb\nx\nc\n", "x"), "[[1 3 4 3 5 6 5 7 7] 0 (3 4) (5 6) nil (2 3)]");
+    // Folded `[a-z]': each kept line's later matches are skipped, the
+    // match data still that of GNU's last search.
+    assert_eq!(keep("ab\n\nCD\n!\nx", "[a-z]"), "[[4 5 6 7 9 10] 0 (5 6) (9 10) nil (5 7)]");
+}
+
+#[test]
+fn keep_steps_past_empty_matches() {
+    assert_eq!(keep("ab\n\ncd", "^"), "[[] 0 nil (5 5) t nil]");
+    assert_eq!(keep("ab\n", "[a-z]"), "[[] 0 nil (2 3) t nil]");
+}
+
+#[test]
+fn searches_read_past_a_window() {
+    // A search reads 64 KiB at a time, so that a quit reaches it.
+    let text = format!("{}x\nab\n", "ab\n".repeat(30000));
+    assert_eq!(keep(&text, "x"), "[[1 90001 90002 3 6 6] 0 (90001 90002) (90001 90002) nil (2 3)]");
+    assert_eq!(flush(&text, "x"), "[[90001 90003 90003] 1 (90001 90002) (90001 90002) nil (90001)]");
+    assert_eq!(flush(&text, "\\'"), "[[] 1 nil (90006 90006) t nil]");
+}
+
+#[test]
+fn uncertified_patterns_decline() {
+    for pattern in ["x\n", "[^x]*", "\\<x", "\\_<x", "x\\=", "\\(x\\)\\1", "[[:space:]]", "\\sw"] {
+        assert_eq!(flush("x\nx\n", pattern), "nil", "flush {pattern:?}");
+        assert_eq!(keep("x\nx\n", pattern), "nil", "keep {pattern:?}");
+    }
+}
+
+#[test]
+fn modification_hooks_decline() {
+    let hooked = "(put-text-property 1 2 'modification-hooks '(ignore))";
+    assert_eq!(run("x\nx\n", &format!("{hooked} (romacs--line-events \"x\" 'flush 1 nil (point-max))")), "nil");
+}
+
+#[test]
+fn duplicate_lines_forward_and_backward() {
+    assert_eq!(run("a\na\nb\nb\n", "(romacs--duplicate-line-events 1 (point-max) nil nil nil)"),
+               "[[3 5 5 5 7 7] 2 nil nil nil (3)]");
+    assert_eq!(run("c\nd\nc\n", "(romacs--duplicate-line-events 1 (point-max) t nil nil)"),
+               "[[1 3 3] 1 nil nil nil nil]");
+}
+
+#[test]
+fn protection_check_reads_each_span_where_it_will_lie() {
+    let text = "a\na\nb\nb\n";
+    assert_eq!(run(text, "(romacs--line-events-check [3 5 5 5 7 7] 0 nil)"), "(3 . 9)");
+    assert_eq!(run(text, "(romacs--line-events-check [3 5 5 5 7 7] 1 nil)"), "(5 . 7)");
+    let protected = "(put-text-property 7 8 'read-only t)";
+    assert_eq!(run(text, &format!("{protected} (romacs--line-events-check [3 5 5 5 7 7] 0 nil)")), "protected");
+    assert!(run(text, &format!("{protected} (romacs--line-events-check [3 5 5 5 7 7] 0 t)")).contains("text-read-only"));
+}
