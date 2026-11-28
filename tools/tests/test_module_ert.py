@@ -336,20 +336,27 @@ signal.pause()
 
     def test_socket_fixture_uses_runner_root_or_tmp(self):
         support = ROOT / 'test/romacs/lisp/romacs-test-socket.el'
-        env = dict(os.environ, XDG_RUNTIME_DIR=str(self.home))
+        env = os.environ.copy()
+        env.pop('XDG_RUNTIME_DIR', None)
         env.pop('ROMACS_TEST_RUNTIME_ROOT', None)
-        owned = self.home / 'owned'
-        owned.mkdir()
+        owned = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='rte-', dir='/tmp')))
         form = '''(let ((directory (romacs-test-socket-directory "rte-direct-")))
                      (unwind-protect
                          (princ (file-name-directory directory))
                        (delete-directory directory)))'''
         command = [self.binary, '-Q', '--batch', '-l', str(support), '--eval', form]
-        for expected, environment in ((Path('/tmp'), env), (owned, dict(env, ROMACS_TEST_RUNTIME_ROOT=str(owned)))):
-            with self.subTest(root=expected):
-                result = subprocess.run(command, env=environment, capture_output=True, text=True,
-                                        timeout=20, check=True)
-                self.assertEqual(Path(result.stdout), expected)
+        roots = ((Path('/tmp'), {}), (owned, {'ROMACS_TEST_RUNTIME_ROOT': str(owned)}))
+        for xdg in ({}, {'XDG_RUNTIME_DIR': str(self.home)}):
+            for expected, runtime in roots:
+                with self.subTest(root=expected, xdg=bool(xdg)):
+                    try:
+                        result = subprocess.run(command, env=env | xdg | runtime, capture_output=True,
+                                                text=True, timeout=20)
+                    except subprocess.TimeoutExpired as error:
+                        self.fail(f'{error}\nstdout:\n{error.stdout!r}\nstderr:\n{error.stderr!r}')
+                    output = f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}'
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertEqual(Path(result.stdout), expected, output)
 
     def test_a_selector_that_empties_one_file_is_not_a_failure(self):
         other = self.home / 'other.el'
