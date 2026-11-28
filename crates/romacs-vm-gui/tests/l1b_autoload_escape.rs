@@ -1,25 +1,42 @@
-//! L1b SPEC §3.2, Sol S36: an implicit autoload whose file fails to compile
-//! issues the compiler's diagnostic, an escape, and then fails reading the
-//! source before any Lisp runs. The autoload's resume commits that escape
-//! before it routes the error: the handler's first form finds its segment
-//! opened by the escape, and a site leaf after it runs.
+//! L1b SPEC §3.2, Sol S36: a load whose file fails to compile issues the
+//! compiler's diagnostic, an escape, and then fails reading the source
+//! before any Lisp runs. The nested run's resume commits that escape before
+//! it routes the error: the handler's first form finds its segment opened by
+//! the escape, and a site leaf after it runs.
 use std::path::Path;
 use std::process::Command;
 
 #[test]
 fn an_implicit_autoload_commits_its_compile_report_before_the_handler() {
-    let root = &std::env::temp_dir().join(format!("romacs-l1b-autoload-{}", std::process::id()));
+    handler_finds_the_escape("call", "(progn (autoload 'l1b-broken-fn \"l1b-broken\")
+        (condition-case nil (l1b-broken-fn) (error HANDLER)))");
+}
+
+#[test]
+fn a_debugger_helper_whose_compile_fails_commits_its_report_before_the_handler() {
+    // The signal path compiles a call of the debugger's Lisp test
+    // (`run_in_signal`): here an autoloaded macro, so the load fails while
+    // that form compiles. The inner clause alone asks for the debugger, so
+    // the error that replaces its own asks for none.
+    handler_finds_the_escape("signal", "(progn (fmakunbound 'romacs--call-debugger-p)
+        (autoload 'romacs--call-debugger-p \"l1b-broken\" nil nil 'macro)
+        (let ((debug-on-error t))
+          (condition-case nil (condition-case nil (car 1) ((debug wrong-type-argument) 'inner))
+            (error HANDLER))))");
+}
+
+/// FORM, which loads `l1b-broken` in a session NAMEd so, reaches its HANDLER
+/// in the segment the compile report's escape opened.
+fn handler_finds_the_escape(name: &str, form: &str) {
+    let root = &std::env::temp_dir().join(format!("romacs-l1b-autoload-{name}-{}", std::process::id()));
     let lib = root.join("lib");
     for dir in [lib.as_path(), &root.join("config"), &root.join("cache/romacs/worlds"), &root.join("tmp")] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let broken = lib.join("l1b-broken.el");
     std::fs::write(&broken, ";;; -*- lexical-binding: t -*-\n(defun l1b-broken-fn (\n").unwrap();
-    let probe = "(progn (autoload 'l1b-broken-fn \"l1b-broken\")
-                   (prin1 (condition-case nil (l1b-broken-fn)
-                            (error (list (plist-get (plist-get (romacs-turn-log-summary) :start) :kind)
-                                         (symbol-name 'ok))))))";
-    let output = session(root, &lib, probe);
+    let handler = "(list (plist-get (plist-get (romacs-turn-log-summary) :start) :kind) (symbol-name 'ok))";
+    let output = session(root, &lib, &format!("(prin1 {})", form.replace("HANDLER", handler)));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     // The compile ran and its diagnostic was issued: else this proves nothing.
