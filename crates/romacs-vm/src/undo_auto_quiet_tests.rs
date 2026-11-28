@@ -91,3 +91,48 @@ fn a_quiet_notice_writes_no_world_slot() {
     let undo_auto: Vec<&&str> = names.iter().filter(|n| n.starts_with("undo-auto") || n.starts_with("n1-")).collect();
     assert!(undo_auto.is_empty(), "undo-auto slots written: {undo_auto:?} (all written: {names:?})");
 }
+
+fn quiet_interiors() -> usize {
+    crate::annotations::QUIET_INTERIOR.with(std::cell::Cell::get)
+}
+
+/// With undo on, an insertion inside the buffer whose notice would change
+/// nothing takes the quiet path, and leaves what the general call leaves:
+/// text, point, markers, undo list, modified flag. `insert-and-inherit`
+/// takes the general call.
+#[test]
+fn a_quiet_notice_lets_an_interior_insertion_take_the_quiet_path() {
+    let state = r#"(list (buffer-string) (point) (marker-position m-at) (marker-position m-at-t)
+                         buffer-undo-list (buffer-modified-p) n1-calls)"#;
+    let run = |edit: &str| {
+        let mut vm = vm();
+        vm.eval_source(r#"(progn (insert "aé€bcd") (undo-boundary) (goto-char 3)
+                                 (setq m-at (copy-marker 3) m-at-t (copy-marker 3 t)))"#).unwrap();
+        let before = quiet_interiors();
+        vm.eval_source(edit).unwrap();
+        let quiet = quiet_interiors() - before;
+        (vm.eval_source(state).unwrap().display().unwrap(), quiet)
+    };
+    let (quiet, taken) = run(r#"(insert "xy")"#);
+    let (general, untaken) = run(r#"(insert-and-inherit "xy")"#);
+    assert_eq!((taken, untaken), (1, 0), "the quiet path took the first and not the second");
+    assert_eq!(quiet, general);
+}
+
+/// An insertion with undo on, inside the buffer or at its end, prepares
+/// once, whether its notice is due (the general call makes it) or would
+/// change nothing.
+#[test]
+fn an_insertion_with_undo_on_prepares_once() {
+    for (at, interior) in [("(goto-char 2)", 1), ("(goto-char (point-max))", 0)] {
+        let mut vm = vm();
+        vm.eval_source(&format!(r#"(progn (insert "abcd") {at})"#)).unwrap();
+        for (setup, quiet) in [("(setq undo-auto--undoably-changed-buffers nil)", 0), ("nil", interior)] {
+            vm.eval_source(setup).unwrap();
+            let (prepares, quiets) = (crate::insdel::prepares(), quiet_interiors());
+            vm.eval_source(r#"(insert "x")"#).unwrap();
+            assert_eq!((crate::insdel::prepares() - prepares, quiet_interiors() - quiets), (1, quiet), "{at} after {setup}");
+        }
+        assert_eq!(vm.eval_source("n1-calls").unwrap().as_integer().unwrap(), 2, "{at}: the due notice was made");
+    }
+}
