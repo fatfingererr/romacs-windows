@@ -5544,7 +5544,7 @@ unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
         }
     }
 }
-/// `insert_string''s insertion of string S at the end of the current
+/// `insert_string''s insertion of string S at point in the current
 /// buffer when it runs no Lisp: None for the general call, Some(false) if
 /// its undo record or mark deactivation failed. Kept out of line, as
 /// `buffer_read_value' is, so the handler's dispatch stays a tail call.
@@ -5642,7 +5642,7 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
         return None;
     }
     let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.append_utf8(chars.as_str()) {
+    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
         return None;
     }
     Some(length)
@@ -5672,7 +5672,7 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     let data::Object::Buffer(text) = vm.objects.entry_mut(b) else {
         return None;
     };
-    if text.base != Value::NIL || !text.indirect.is_empty() || !text.append_utf8(inserted) {
+    if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(inserted) {
         return None;
     }
     Some(length)

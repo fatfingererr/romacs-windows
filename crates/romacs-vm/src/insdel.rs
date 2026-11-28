@@ -52,12 +52,18 @@ pub(crate) struct ChangeSlots {
     select_regions: usize,
     deactivate: usize,
     undoable: usize,
+    /// `undo-auto--undoable-change`'s helper, the two variables it reads, and
+    /// the property recording both functions as simple.el defined them.
+    undo_timer_helper: usize,
+    undo_changed_buffers: usize,
+    undo_boundary_timer: usize,
+    undo_quiet_key: usize,
     pub(crate) inhibit_record_point: usize,
     /// `overriding-plist-environment', which textget reads for a `category'.
     pub(crate) environment: usize,
 }
 
-/// An insertion that may skip the bracket (`Vm::quiet_insertion'): whether
+/// An insertion at point that may skip the bracket (`Vm::quiet_insertion'): whether
 /// modification hooks are inhibited, and buffer, point and modified state
 /// for its undo record when undo is on.
 pub(crate) struct QuietInsertion {
@@ -140,6 +146,10 @@ impl Vm {
             select_regions: self.slot("select-active-regions"),
             deactivate: self.slot("deactivate-mark"),
             undoable: self.slot("undo-auto--undoable-change"),
+            undo_timer_helper: self.slot("undo-auto--boundary-ensure-timer"),
+            undo_changed_buffers: self.slot("undo-auto--undoably-changed-buffers"),
+            undo_boundary_timer: self.slot("undo-auto-current-boundary-timer"),
+            undo_quiet_key: self.slot("romacs--undo-auto-definition"),
             inhibit_record_point: self.slot("undo-inhibit-record-point"),
             environment: self.slot("overriding-plist-environment"),
         };
@@ -156,6 +166,59 @@ impl Vm {
     fn undo_auto_bound(&mut self) -> bool {
         let slot = self.change_slots().undoable;
         !matches!(self.slots[slot].function, Value::UNBOUND | Value::NIL)
+    }
+
+    /// Whether `undo-auto--undoable-change` (simple.el) would read BUFFER's
+    /// state and change nothing: BUFFER is already on
+    /// `undo-auto--undoably-changed-buffers` and
+    /// `undo-auto-current-boundary-timer` is set, so its `memq` finds the
+    /// buffer and `undo-auto--boundary-ensure-timer` finds the timer. Only
+    /// while both functions are the ones simple.el defined, which it records
+    /// on their plists as `romacs--undo-auto-definition`: advice, tracing,
+    /// `debug-on-entry` or a redefinition replaces the function cell, and the
+    /// call is made. Reads only, through the value-cell funnel, so a change
+    /// in this state hands out no slot for writing.
+    fn undo_auto_quiet(&mut self, buffer: Value) -> Faulty<bool> {
+        let slots = self.change_slots();
+        let key = Value::reference(slots.undo_quiet_key + 1, 7);
+        let as_defined = |vm: &Self, function: usize| {
+            let slot = &vm.slots[function];
+            slot.function != Value::NIL && vm.plist_read(slot.plist, key) == Some(slot.function)
+        };
+        if !as_defined(self, slots.undoable) || !as_defined(self, slots.undo_timer_helper) {
+            return Ok(false);
+        }
+        if self.change_value(slots.undo_boundary_timer)? == Value::NIL {
+            return Ok(false);
+        }
+        let mut tail = self.change_value(slots.undo_changed_buffers)?;
+        let limit = self.list_limit();
+        for _ in 0..limit {
+            let Ok((item, next)) = self.cons_pair(tail) else { return Ok(false) };
+            if item == buffer { return Ok(true); }
+            tail = next;
+        }
+        Ok(false)
+    }
+
+    /// Whether a change of BUFFER, which keeps undo, calls
+    /// `undo-auto--undoable-change`: it is defined, and the call would change
+    /// something.
+    fn undo_notice_due(&mut self, buffer: Value) -> Faulty<bool> {
+        Ok(self.undo_auto_bound() && !self.undo_auto_quiet(buffer)?)
+    }
+
+    /// The value KEY has on the property list PLIST, read without a write;
+    /// None for a malformed list.
+    fn plist_read(&self, mut plist: Value, key: Value) -> Option<Value> {
+        for _ in 0..self.list_limit() {
+            if plist == Value::NIL { return Some(Value::NIL); }
+            let (item, rest) = self.cons_pair(plist).ok()?;
+            let (value, next) = self.cons_pair(rest).ok()?;
+            if item == key { return Some(value); }
+            plist = next;
+        }
+        None
     }
 
     /// prepare_to_modify_buffer_1 for a change of START..END of the current
@@ -188,6 +251,8 @@ impl Vm {
     /// `prepare_change` of BUFFER, the current one, given the change's BYTES
     /// when the text has INTERVALS or OVERLAYS.
     fn prepare_change_at(&mut self, buffer: Value, start: i64, end: i64, bytes: Option<(ByteOffset, ByteOffset)>, intervals: bool, overlays: bool) -> Faulty<Prepared> {
+        #[cfg(test)]
+        PREPARES.with(|n| n.set(n.get() + 1));
         let slots = self.change_slots();
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         // Fbarf_if_buffer_read_only (START).
@@ -205,7 +270,7 @@ impl Vm {
             return Err(self.text_property_signal("buffer-read-only", &[buffer]));
         }
         let undo = self.undo_list_of(index) != Value::TRUE;
-        let undoable = undo && self.undo_auto_bound();
+        let undoable = undo && self.undo_notice_due(buffer)?;
         let inhibited = self.change_value(slots.inhibit_hooks)? != Value::NIL;
         let (mut behind, mut in_front, mut modification_hooks) = (Value::NIL, Value::NIL, Vec::new());
         if let Some((start_byte, end_byte)) = bytes.filter(|_| intervals) {
@@ -444,11 +509,19 @@ impl Vm {
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
-        let end = b.len_chars() as i64 + 1;
+        let interior = b.point.0 != b.len_bytes();
+        // An insertion whose undo notice is due calls Lisp: it goes to the
+        // general call before preparing here.
+        if self.undo_list_of(index) != Value::TRUE {
+            let buffer = self.current_buffer_value().ok()?;
+            if self.undo_notice_due(buffer).ok()? { return None; }
+        }
+        let Object::Buffer(b) = &self.objects[index] else { return None };
+        let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
         let unmodified = !b.state.modified();
-        let prepared = self.prepare_change(end, end).ok()?;
+        let prepared = self.prepare_change(at, at).ok()?;
         if prepared.before || prepared.after { return None; }
-        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, end, unmodified));
+        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
     }
 
@@ -705,4 +778,15 @@ mod kernel_tests {
         assert_eq!(vm.mutator.stack.test_vec().pop(), Some(held));
         assert!(!vm.conses.is_free(held.index(3).unwrap()), "the engine's register lost what it held");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The edit preparations this thread has made (`prepare_change_at`).
+    static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The edit preparations this thread has made so far.
+#[cfg(test)]
+pub(crate) fn prepares() -> usize {
+    PREPARES.with(std::cell::Cell::get)
 }

@@ -16,6 +16,14 @@ its elements, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heap
 - A view lives no longer than its master: the two count the views alive,
   `unshare` panics under a live one, and dropping the master ends the
   process.
+- An exclusive storage, neither shared nor a view, is its `Vec` and one
+  null pointer (`Storage::share`, out of line), with no `Drop` of its own:
+  every accessor indexes the `Vec` as without the feature, and
+  `store_parts` takes beta's block. Shared, the master's `Vec` is parked in
+  the `Share` (`Storage::park`; the header moves, the buffer stays), so its
+  own `vec`, like a view's, is empty and every access takes the cold path,
+  where a table's reader check goes. A table's three storages park and
+  unshare together; leaving shared mode needs zero live views.
 - While a view lives, every element index is on one side, the master's,
   one view's, or nobody's to write, decided before any reference is formed
   (`view`'s `# Safety`). The caller assigns sides by the entry's heap.
@@ -27,17 +35,19 @@ No floor is recorded in the tree: `tools/lib/smells.py` holds undeclared
 and undocumented sites to the merge-base, and `tools/lib/unsafe_census.py`
 counts them. The module holds 16 against beta's 13. The new sites are
 only these three, each declared with `UNSAFE(reason)` beside its `SAFETY:`:
-- `Storage::at`, one block: element I through a raw pointer, its side the
-  master's or nobody's to write by `view`'s contract.
-- `Storage::at_mut`, one block: element I, its side this storage's.
+- `Storage::at`, one block on its cold path: element I of the parked
+  elements or a view through a raw pointer, its side the master's or
+  nobody's to write by `view`'s contract.
+- `Storage::at_mut`, one block on its cold path: element I, its side this
+  storage's.
 - `Storage::view`, an `unsafe fn`: its `# Safety` is the three-side split.
 
 The 16th is beta's own `store_parts` block (unchecked card and colour),
-kept in the default build for cost: the checked path measured +0.35% on
-keys-c. One assert of both bounds before checked accesses still costs
+kept for cost: the checked path measured +0.35% on keys-c. Both builds
+take it while the table is exclusive; a shared one takes the checked path
+(`store_parts_shared`). One assert of both bounds before checked accesses still costs
 three compares a store to beta's one (+0.23% keys-c, +0.23% self-insert,
-`entry_mut` 129 bytes to 86), so it was dropped. The owner-heaps build
-takes the checked path. P1's later slices
+`entry_mut` 129 bytes to 86), so it was dropped. P1's later slices
 add the twin's one call of `view` and the vouched `unsafe impl Sync`.
 **All retire when the movable-Vm track lands** (s2-send's S5 and its
 follow-ons), which makes the arena's payloads `Sync` by type: a twin then

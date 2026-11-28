@@ -9,6 +9,10 @@ mod callint_tests;
 #[cfg(test)]
 mod search_scaling_tests;
 #[cfg(test)]
+mod insdel_prepare_tests;
+#[cfg(test)]
+mod undo_auto_quiet_tests;
+#[cfg(test)]
 mod file_name_handler_tests;
 #[cfg(test)]
 mod keymap_tests;
