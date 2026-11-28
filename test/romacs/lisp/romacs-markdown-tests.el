@@ -266,6 +266,20 @@ Each entry in CHANGES is (START END VALUE), with nil to remove invisibility."
       (should (equal (buffer-substring-no-properties (point-min) (point-max)) text))
       (should (equal (romacs-markdown-tests--properties (point-min) (point-max)) whole)))))
 
+;; A fence's colours are many runs, none with a mark: the pass over them
+;; is most of what a chunk of a streamed fence costs.
+(ert-deftest romacs-markdown-hide-markup-passes-over-runs-without-marks ()
+  "Only runs with a mark to hide or to show are gone into."
+  (with-temp-buffer
+    (insert "```\nlet a = f(1);\nlet b = g(2);\n```\n\nSome **bold** words.\n")
+    (romacs-markdown-fontify-region (point-min) (point-max))
+    (let* ((calls 0)
+           (count (lambda (&rest _) (setq calls (1+ calls)))))
+      (advice-add 'romacs-markdown--hide-run :before count)
+      (unwind-protect (romacs-markdown-hide-markup (point-min) (point-max))
+        (advice-remove 'romacs-markdown--hide-run count))
+      (should (= calls 2)))))
+
 (defun romacs-markdown-tests--property-writes (body)
   "Count (CHANGED REDUNDANT) property calls BODY makes on the current buffer.
 A call is redundant if it changes nothing immediately or if its whole
