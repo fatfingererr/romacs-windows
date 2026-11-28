@@ -654,6 +654,27 @@ impl<T> Table<T> {
     /// belongs to, beside the colour's `FROZEN`. Non-zero sends the store to
     /// the slow path.
     #[inline(always)]
+    /// How many entries a handler's hot path may reach inline: all of them
+    /// while the table is exclusive, none while shared (its storage parked),
+    /// so a handler whose index is past it leaves for its general path by
+    /// tail call, making no cold call that returns.
+    #[inline(always)]
+    pub(crate) fn inline_len(&self) -> usize {
+        #[cfg(feature = "owner-heaps")]
+        return self.entries.exclusive_len();
+        #[cfg(not(feature = "owner-heaps"))]
+        self.entries.len()
+    }
+    /// `store_flags` for a handler's hot path: nonzero, so the handler
+    /// leaves for its flagged path by tail call, unless entry I's colour is
+    /// inline.
+    #[inline(always)]
+    pub(crate) fn store_flags_inline(&self, i: usize) -> u8 {
+        #[cfg(feature = "owner-heaps")]
+        return self.holder_flags_inline(i);
+        #[cfg(not(feature = "owner-heaps"))]
+        self.store_flags(i)
+    }
     pub(crate) fn store_flags(&self, i: usize) -> u8 {
         #[cfg(feature = "owner-heaps")]
         return self.holder_flags(i);
@@ -795,10 +816,24 @@ impl<T: Fill> Table<T> {
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards.dirty(i / CARD);
-        self.colors[i] = IN_USE;
-        if stamp { self.stamps.born_at(i); }
-        self.entries[i] = value;
+        // With owner heaps a world allocation runs only on an exclusive table
+        // (shared mode allocates into its home heap): its elements are
+        // indexed whole, so each store's only call is a bounds panic, which
+        // returns to nothing.
+        #[cfg(feature = "owner-heaps")]
+        {
+            self.cards.exclusive_slice_mut()[i / CARD] = 1;
+            self.colors.exclusive_slice_mut()[i] = IN_USE;
+            if stamp { self.stamps.born_at(i); }
+            self.entries.exclusive_slice_mut()[i] = value;
+        }
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            self.cards.dirty(i / CARD);
+            self.colors[i] = IN_USE;
+            if stamp { self.stamps.born_at(i); }
+            self.entries[i] = value;
+        }
         i
     }
     /// A new entry at the end, whatever is free below it. Its index.
