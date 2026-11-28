@@ -159,6 +159,9 @@ operation beyond that, so operations share their setup-only runs."
 
 (defconst perfbench-workloads
   `((startup . ,(lambda () (lambda () nil)))
+    (headline . ,(lambda ()
+                   (load (getenv "PERFBENCH_HEADLINE_LISP") nil t t)
+                   (perfbench-headline-setup)))
     (syntax . ,#'perfbench--syntax)
     (font-lock-org-news . ,(lambda () (require 'org)
                              (funcall (perfbench--fontify "emacs-45b0f769/etc/ORG-NEWS" #'org-mode))))

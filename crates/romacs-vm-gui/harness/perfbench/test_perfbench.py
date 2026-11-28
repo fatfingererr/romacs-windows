@@ -16,6 +16,7 @@ from unittest import mock
 from pathlib import Path
 
 import perfbench as pb
+import headline
 import readme
 
 
@@ -33,6 +34,114 @@ def results(rows, native=True):
     meta = {'started': '20261105T180000Z', 'commit': 'a' * 40, 'fixtures': {'commit': 'b' * 40}, 'runs': 3,
             'max_load': 8.0, 'elb_native': native}
     return {'meta': meta, 'skipped': [], 'rows': pb.with_ratios(rows, None)}
+
+
+class Headline(unittest.TestCase):
+    def test_area_and_individual_rows_reach_the_runner(self):
+        names = [case.name for case in headline.ROWS]
+        self.assertEqual(len(names), 16)
+        self.assertEqual(len(set(names)), len(names))
+        self.assertEqual(pb.selection(['headline'], pb.catalogue()), (names, False))
+        self.assertEqual(pb.selection([names[-1]], pb.catalogue()), ([names[-1]], False))
+        self.assertEqual([group for group, _ in pb.plan(None, set(names), False)], [[name] for name in names])
+
+    def test_corpus_order_ascii_newlines_and_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for name, data in [('src/z.h', b'z\n'), ('src/a.c', b'a\n'), ('src/b.c', b'b'),
+                               ('lisp/sub/bad.el', b'\xc3\xa9\n'), ('lisp/sub/x.el', b'x\n'),
+                               ('lisp/sub.el', b's\n'), ('lisp/y.el', b'y\n'),
+                               ('lib-src/a.c', b'c\n'), ('test/z.el', b'last\n')]:
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            want = b'a\nz\ns\nx\ny\nc\n'
+            got = headline.corpus(tree, minimum=11)
+            self.assertEqual(got, want)
+            self.assertEqual(headline.corpus(tree, minimum=11), got)
+            digest = headline.sha256(want).hexdigest()
+            self.assertEqual(headline.verify_corpus(got, digest), digest)
+            with self.assertRaisesRegex(ValueError, 'pinned SHA-256'):
+                headline.verify_corpus(got + b'!', digest)
+
+    def test_row_reports_medians_raw_samples_and_an_independent_refusal(self):
+        case = headline.ROWS[-1]
+        gnu = [{'wall': .1, 'instructions': 123, 'block': .1, 'key_p99': .01,
+                'key_latencies': [.005, .01], 'check': 23}]
+        romacs = [{'wall': .2, 'instructions': 100, 'block': .05, 'key_p99': .02,
+                   'key_latencies': [.02], 'check': 23}]
+        made = pb.headline_row(case, 1, {'gnu': headline.figures(gnu), 'romacs': headline.figures(romacs)})
+        made = pb.with_ratios([made], None)[0]
+        self.assertEqual(made['wall_ratio'], 2)
+        self.assertEqual(made['instructions_ratio'], 100 / 123)
+        self.assertEqual(made['gnu']['samples'], gnu)
+        self.assertEqual(made['romacs']['key_p99'], .02)
+        table = '\n'.join(pb.headline_table({'rows': [made], 'meta': {}}))
+        for field in ('GNU', 'Romacs', '123', '2.00x', '0.1', 'p99', 'raw'):
+            self.assertIn(field, table)
+        refused = headline.figures([], 'owner cannot start')
+        made = pb.headline_row(case, 1, {'gnu': headline.figures(gnu), 'romacs': refused})
+        self.assertIsNone(pb.with_ratios([made], None)[0]['wall_ratio'])
+        self.assertIsNone(made['romacs']['instructions'])
+        self.assertEqual(made['romacs']['samples'], [])
+        self.assertIn('owner cannot start', made['note'])
+
+    def test_a_failed_round_keeps_the_other_engines_measurement(self):
+        ctx = mock.Mock(runs=2)
+        case = headline.ROWS[-1]
+
+        def sample(engine):
+            if engine == 'romacs':
+                raise pb.Refused('owner cannot start')
+            return {'wall': 1, 'instructions': 10, 'check': 20}
+
+        made = pb.headline_rounds(ctx, case, sample)
+        self.assertEqual(len(made['gnu']['samples']), 2)
+        self.assertEqual(made['gnu']['instructions'], 10)
+        self.assertEqual(made['romacs']['failed'], 'owner cannot start')
+        self.assertIsNone(made['romacs']['wall'])
+
+    def test_peak_rss_survives_the_wall_load_gate(self):
+        case = next(case for case in headline.ROWS if case.size)
+        data = headline.figures([{'wall': 1, 'instructions': 10, 'peak_rss_kib': 70, 'check': 20}])
+        made = pb.headline_row(case, 1, {'gnu': data, 'romacs': dict(data)}) | {'load': 10}
+        pb.gate_walls([made], 8)
+        self.assertIsNone(made['gnu']['wall'])
+        self.assertEqual(made['gnu']['samples'][0]['wall'], 1)
+        self.assertEqual(made['gnu']['peak_rss_kib'], 70)
+
+    def test_stream_totals_become_cost_per_real_chunk(self):
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        durations = [.01] * 8
+        report = [[0, 2, .02, 8, None], None, durations, [case.size + 50], [1280, 900]]
+        got = pb.headline_gui_figures(case, report, [], 1000, 200)
+        self.assertEqual(got['instructions'], 100)
+        self.assertAlmostEqual(got['wall'], .01)
+        self.assertEqual(got['chunk_wall'], durations)
+        report[0][3] = 7
+        with self.assertRaisesRegex(pb.Refused, 'expected 8 measured chunks'):
+            pb.headline_gui_figures(case, report, [], 1000, 200)
+
+    def test_only_release_headline_wins_can_be_promoted(self):
+        case = headline.ROWS[0]
+        gnu, romacs = [headline.figures([{'wall': wall, 'instructions': count, 'check': 20}])
+                       for wall, count in ((1, 100), (.1, 10))]
+        made = results([pb.headline_row(case, 1, {'gnu': gnu, 'romacs': romacs})])
+        made['meta']['romacs_profile'] = 'gate'
+        self.assertEqual(list(readme.wins(made)), [])
+        made['meta']['romacs_profile'] = 'release'
+        self.assertEqual(len(list(readme.wins(made))), 1)
+
+    def test_gui_cleanup_escalates_promptly_on_a_stuck_editor(self):
+        session = mock.Mock()
+        editor = session.engine.process
+        editor.poll.return_value = None
+        editor.wait.side_effect = subprocess.TimeoutExpired('editor', 3)
+        pb.headline_stop(session)
+        editor.terminate.assert_called_once_with()
+        editor.wait.assert_called_once_with(timeout=3)
+        editor.kill.assert_called_once_with()
+        session.stop.assert_called_once_with()
 
 
 class Members(unittest.TestCase):
@@ -354,7 +463,7 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(len(steps), 2)
         self.assertTrue(all(any(n in ('prim gethash', 'key C-f text') for n in names) for names, _ in steps))
         self.assertEqual(len(pb.plan(None, set(self.NAMES), False)),
-                         len(pb.BATCH) + len(pb.syntax_rows()) + 6)
+                         len(pb.BATCH) + len(pb.syntax_rows()) + len(headline.ROWS) + 6)
 
 
 class Change(unittest.TestCase):

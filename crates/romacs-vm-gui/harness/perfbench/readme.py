@@ -315,6 +315,8 @@ def wins(results):
     for made in results['rows']:
         if made['row'] in SUMMARIES:
             continue
+        if made['group'] == 'headline' and results['meta'].get('romacs_profile') not in ('release', 'release-pgo'):
+            continue
         for name, column, prefix in RIVALS:
             metrics = ('wall', 'block') if made['group'] == 'session' else ('instructions', 'wall')
             figures = [(made.get(c) or {}).get(metric) for c in (column, 'romacs') for metric in metrics]

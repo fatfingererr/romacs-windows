@@ -1,0 +1,98 @@
+;;; perfbench-headline-gui.el --- typing during a corpus filter  -*- lexical-binding: t -*-
+
+(defvar perfbench-headline-gui--owner nil)
+(defvar perfbench-headline-gui--buffer nil)
+(defvar perfbench-headline-gui--done nil)
+(defvar perfbench-headline-gui--start nil)
+(defvar perfbench-headline-gui--result nil)
+(defvar perfbench-headline-gui--keys nil)
+
+(defun perfbench-headline-gui--finish (check failure &optional synchronous)
+  "Publish CHECK or FAILURE outside the job's timed interval."
+  (let* ((now (float-time))
+         (seconds (- now perfbench-headline-gui--start))
+         (stall (if synchronous seconds
+                  (max perfbench-session-worst-gap (- now perfbench-session--last)))))
+    (setq perfbench-headline-gui--result (list perfbench-headline-gui--start now stall check failure))
+    (with-temp-file perfbench-headline-gui--done)
+    (run-with-timer 0.6 nil #'perfbench-gui-resume)))
+
+(defun perfbench-headline-gui--owner-result (future)
+  "Finish with the result of the owner's completed FUTURE."
+  (condition-case err
+      (perfbench-headline-gui--finish (isolate-await future) nil)
+    (error (perfbench-headline-gui--finish nil (error-message-string err)))))
+
+(defun perfbench-headline-gui--run ()
+  "Run keep-lines on the job buffer, with input going to the typing buffer."
+  (interactive)
+  (perfbench-session-reset)
+  (setq perfbench-headline-gui--start (float-time))
+  (condition-case err
+      (if perfbench-headline-gui--owner
+          (isolate-on-done
+           (owner-call perfbench-headline-gui--owner
+                       '(lambda ()
+                          (with-current-buffer " *perfbench-headline*"
+                            (perfbench-headline--edit "keep-lines"))))
+           #'perfbench-headline-gui--owner-result)
+        (perfbench-headline-gui--finish
+         (with-current-buffer perfbench-headline-gui--buffer
+           (perfbench-headline--edit "keep-lines"))
+         nil t))
+    (error (perfbench-headline-gui--finish nil (error-message-string err)))))
+
+(defun perfbench-headline-gui--key ()
+  (when (eq this-command 'self-insert-command)
+    (redisplay t)
+    (push (float-time) perfbench-headline-gui--keys)))
+
+(defun perfbench-headline-gui--last-key ()
+  "Acknowledge every native key ahead of this fence in the input queue."
+  (interactive)
+  (with-temp-file (concat perfbench-headline-gui--done "-keys")))
+
+(defun perfbench-headline-gui--arm-keys (command done)
+  "Bind COMMAND and the input fence in the selected typing buffer."
+  (add-hook 'post-command-hook #'perfbench-headline-gui--key nil t)
+  (global-set-key [f5] command)
+  (global-set-key [f8] #'perfbench-headline-gui--last-key)
+  (setq perfbench-headline-gui--done done
+        perfbench-headline-gui--keys nil
+        perfbench-headline-gui--result nil)
+  t)
+
+(defun perfbench-headline-gui-start (romacs driver)
+  "Prepare the Romacs owner, returning its PID for the counter."
+  (when romacs
+    (unless (and (require 'isolate nil t) (require 'owner nil t) (fboundp 'owner--spawn))
+      (error "This build has no owner-isolate API for background keep-lines"))
+    (setq perfbench-headline-gui--owner (owner--spawn '(replace)))
+    (isolate-await
+     (owner-call perfbench-headline-gui--owner '(lambda (file) (load file nil t t) t) driver) 60)
+    (or (plist-get (owner-describe perfbench-headline-gui--owner) :pid)
+        (error "The background keep-lines owner has no live PID"))))
+
+(defun perfbench-headline-gui-arm (file done)
+  "Read FILE outside measurement and publish the next job's result at DONE."
+  (if perfbench-headline-gui--owner
+      (isolate-await
+       (owner-call perfbench-headline-gui--owner
+                   '(lambda (path)
+                      (when (get-buffer " *perfbench-headline*") (kill-buffer " *perfbench-headline*"))
+                      (perfbench-headline--buffer path)
+                      t)
+                   file) 60)
+    (when (buffer-live-p perfbench-headline-gui--buffer)
+      (kill-buffer perfbench-headline-gui--buffer))
+    (setq perfbench-headline-gui--buffer (perfbench-headline--buffer file)))
+  (switch-to-buffer (get-buffer-create "*perfbench typing*"))
+  (erase-buffer)
+  (fundamental-mode)
+  (perfbench-headline-gui--arm-keys #'perfbench-headline-gui--run done))
+
+(defun perfbench-headline-gui-result ()
+  "Return the job result and key completion times in arrival order."
+  (list perfbench-headline-gui--result (reverse perfbench-headline-gui--keys)))
+
+;;; perfbench-headline-gui.el ends here
