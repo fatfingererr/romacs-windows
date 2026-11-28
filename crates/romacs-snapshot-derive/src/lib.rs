@@ -13,6 +13,9 @@
 //!   `world::image::capture`), so it is not made SnapshotSafe. Only a root
 //!   may have at-rest fields (`#[snapshot(at_rest)]` on a field): the
 //!   restoring process remakes them as their defaults (`Schema::renew`).
+//! - `#[snapshot(check = "PATH")]` on a type: `PATH(&self)` runs first in
+//!   its walk and its settling, so a type can refuse to be walked in a state
+//!   it forbids (romacs-vm's table `Storage` while another thread shares it).
 //!
 //! A type parameter is required SnapshotSafe and Schema itself.
 use proc_macro::TokenStream;
@@ -31,6 +34,9 @@ pub fn derive_snapshot(input: TokenStream) -> TokenStream {
 struct Marks {
     root: bool,
     at_rest: bool,
+    /// A struct's `check = "PATH"`: PATH(&self) runs before its walk and its
+    /// settling, so a type can refuse to be walked in a state it forbids.
+    check: Option<syn::Path>,
 }
 
 fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
@@ -41,8 +47,10 @@ fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
                 marks.root = true;
             } else if meta.path.is_ident("at_rest") {
                 marks.at_rest = true;
+            } else if meta.path.is_ident("check") {
+                marks.check = Some(meta.value()?.parse::<syn::LitStr>()?.parse()?);
             } else {
-                return Err(meta.error("expected `root` or `at_rest`"));
+                return Err(meta.error("expected `root`, `at_rest` or `check`"));
             }
             Ok(())
         })?;
@@ -77,7 +85,9 @@ fn fields(fields: &Fields) -> syn::Result<Vec<Field<'_>>> {
 
 fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let name = &input.ident;
-    let root = marks(&input.attrs)?.root;
+    let item = marks(&input.attrs)?;
+    let root = item.root;
+    let check = item.check.map(|path| quote! { #path(&*self); });
     if let Some(lifetime) = input.generics.lifetimes().next() {
         return Err(Error::new_spanned(lifetime, "an image holds no borrow: a Snapshot type has no lifetime"));
     }
@@ -114,9 +124,9 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     Ok(quote! {
         #safe
         impl #impl_generics ::romacs_snapshot::Schema for #name #type_generics #where_clause {
-            fn walk(&self, w: &mut ::romacs_snapshot::Walk<'_>) { let _ = &w; #walk }
+            fn walk(&self, w: &mut ::romacs_snapshot::Walk<'_>) { let _ = &w; #check #walk }
             fn any(&self) -> ::std::option::Option<&dyn ::std::any::Any> { ::std::option::Option::Some(self) }
-            fn settle(&mut self, s: &mut ::romacs_snapshot::Settle) { let _ = &s; #settle }
+            fn settle(&mut self, s: &mut ::romacs_snapshot::Settle) { let _ = &s; #check #settle }
             #renew
         }
     })

@@ -789,6 +789,10 @@ impl<T: Fill> Table<T> {
     /// `push`, writing `B` to the entry's stamp when STAMP.
     #[inline(always)]
     fn push_stamped(&mut self, value: T, stamp: bool) -> usize {
+        // A push changes the elements' length: never while shared, refused
+        // before the card below is touched.
+        #[cfg(feature = "owner-heaps")]
+        assert!(self.is_exclusive(), "a shared table's elements changed length");
         if self.entries.len() == self.entries.capacity() {
             self.grow();
         }

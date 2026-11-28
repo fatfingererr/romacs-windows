@@ -20,6 +20,7 @@ use std::ops::{Deref, DerefMut, Index, IndexMut};
 
 /// A table's elements.
 #[derive(romacs_snapshot::Snapshot)]
+#[snapshot(check = "Storage::exclusive")]
 pub(crate) struct Storage<T> {
     vec: Vec<T>,
     /// The master's elements, when this is a twin's view of them: `vec` is
@@ -250,13 +251,20 @@ impl<T> Storage<T> {
     /// - **nobody's to write**: read through `self` or any view, written by
     ///   none of them.
     ///
+    /// No `&mut` is ever formed for an index on the nobody's-to-write side,
+    /// even to read through it: only `at` reaches such an index.
+    ///
     /// The side is decided before the first reference to the element is
     /// formed, from data that no other side writes, and never changes while a
     /// view lives. For a table's entries and colours, owner_thread.rs gives
     /// it by the entry's heap: the master's home heap to the master, the
     /// twin's home heap to the twin's view, the world's and frozen entries
     /// to nobody's to write, and every other heap to no side at all (no
-    /// reference is formed). For its cards, every index is nobody's to write:
+    /// reference is formed). An `H_BUF` entry (a buffer handle) and its
+    /// colour go to the side of the handle's owner instead, read before
+    /// either is borrowed from metadata no mutator writes while a view lives
+    /// (the buffer's heap, fixed at its first turn, in each mutator's own
+    /// copy of its owner turns); a handle owned by neither home is no side. For its cards, every index is nobody's to write:
     /// the phase's cards are set before it, and `dirty` only reads a set one.
     /// A payload read on the nobody's-to-write side must have no state its
     /// shared reference writes (a `Cell`, a cache, a backing allocation

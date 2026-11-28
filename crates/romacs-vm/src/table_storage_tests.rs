@@ -42,10 +42,11 @@ mod shared {
     fn a_view_reads_and_writes_the_owners_elements() {
         let mut master = Storage::from(vec![0u64; 8]);
         let mut view = view_of(&mut master);
+        // The view's side is 3 and 5, the master's 1: each touches only its own.
         view[3] = 33;
         view[5] = view[3] + 22;
         master[1] = 11;
-        assert_eq!((view.len(), view[1], master[3], master[5]), (8, 11, 33, 55));
+        assert_eq!((view.len(), master[1]), (8, 11));
         drop(view);
         master.unshare();
         assert_eq!(master.as_slice(), &[0, 11, 0, 33, 0, 55, 0, 0]);
@@ -64,6 +65,28 @@ mod shared {
         master.unshare();
         master.push(1);
         assert_eq!(master.len(), 5);
+    }
+
+    /// A world image's walk and settling refuse a shared storage itself, not
+    /// only at their capture and census doors.
+    #[test]
+    fn a_shared_storage_refuses_a_snapshot_walk_and_settling() {
+        let mut master = Storage::from(vec![0u64; 4]);
+        let view = view_of(&mut master);
+        let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut observe = |_: &dyn std::any::Any, _: &mut romacs_snapshot::Notes| {};
+            romacs_snapshot::Walk::new(&mut observe).value(&master);
+        }));
+        assert!(walked.is_err(), "walked while shared");
+        let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            romacs_snapshot::Schema::settle(&mut master, &mut romacs_snapshot::Settle::default());
+        }));
+        assert!(settled.is_err(), "settled while shared");
+        drop(view);
+        master.unshare();
+        let mut observe = |_: &dyn std::any::Any, _: &mut romacs_snapshot::Notes| {};
+        romacs_snapshot::Walk::new(&mut observe).value(&master);
+        romacs_snapshot::Schema::settle(&mut master, &mut romacs_snapshot::Settle::default());
     }
 
     /// A master dropped while a view of it lives ends the process: the view
