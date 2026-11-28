@@ -1,0 +1,8 @@
+# Live harness name without _live.py, then the reason. Use a CARGO_INCREMENTAL=0
+# editor build when the verdict holds instruction counts or slopes to a limit.
+display_stages  # instruction bars for the steps and their redisplays
+images_typing  # evaluator instructions per key versus the span without images
+render_stages  # instruction bars for scene ingestion and rendering
+scaling  # instruction slopes and scaling exponents for probes
+theme  # instruction budgets for theme loads and switches
+theme_preview  # instruction budget per preview candidate
