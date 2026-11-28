@@ -111,7 +111,8 @@ impl Vm {
             b.late_takes += 1;
         }
         b.take_pending = false;
-        if let Some(i) = Kind::ALL.iter().position(|&k| k == kind) {
+        // `Kind::ALL`'s order is the enum's, past `None`.
+        if let Some(i) = (kind as usize).checked_sub(1) {
             b.counts[i] += 1;
         }
         b.start = kind;
@@ -138,9 +139,14 @@ impl Vm {
             b.wait.clear();
             b.wait.push_str(what);
         }
-        let waiting = host::Flagged::waiting(&b.tally);
-        let result = self.in_scope(|_| f());
-        drop(waiting);
+        // No guards: after a caught panic `Vm::catching` ends the entry and
+        // the wait (`host::restore_entries`), as it puts `eval_depth` back.
+        b.tally.set_waiting(true);
+        let entry = host::begin(&b.tally);
+        let result = f();
+        let b = &self.mutator.boundaries;
+        host::end(&b.tally, entry);
+        b.tally.set_waiting(false);
         self.boundary(Kind::WaitReturn);
         result
     }

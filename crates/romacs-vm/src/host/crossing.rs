@@ -109,6 +109,11 @@ impl Tally {
         self.span.get()
     }
 
+    /// Mark the mutator inside `Vm::wait`, or out of it.
+    pub fn set_waiting(&self, waiting: bool) {
+        self.waiting.set(waiting);
+    }
+
     /// Set the span: `Vm::issue`'s arming and return, and the boundary's.
     pub fn set_span(&self, span: Span) {
         self.span.set(span);
@@ -246,6 +251,8 @@ pub fn entries(tally: &Tally) -> u32 {
 /// After a caught panic (`Vm::catching`), TALLY runs RUNNING entries
 /// again, and its mutator, the one that caught it, is the installed one.
 pub fn restore_entries(tally: &Rc<Tally>, running: u32) {
+    // No wait holds a catch inside it, so a caught panic ended any wait.
+    tally.waiting.set(false);
     if !tally.installed.get() {
         let previous = INSTALLED.with(|installed| installed.replace(Some(Rc::clone(tally))));
         if let Some(previous) = previous { previous.installed.set(false); }
@@ -284,48 +291,32 @@ fn active() -> Option<Rc<Tally>> {
     INSTALLED.with(|installed| installed.borrow().as_ref().filter(|tally| tally.running.get() > 0).cloned())
 }
 
-/// A flag of a tally set for an extent, and put back on every exit, a
-/// caught panic's included: a VM used again after one finds its scope as
-/// it was (`Vm::catching`).
+/// An issuance's armed span, put back on every exit but its close, a
+/// caught panic's included: a VM used again after one finds its span as it
+/// was (`Vm::catching`).
 pub struct Flagged {
     tally: Rc<Tally>,
-    flag: Option<Flag>,
-}
-
-/// Which flag `Flagged` holds, with the value it puts back.
-enum Flag {
-    Waiting,
-    Span(Span),
+    /// The span to put back, until the issuance closes.
+    outer: Option<Span>,
 }
 
 impl Flagged {
-    /// TALLY inside a wait until dropped.
-    #[must_use]
-    pub fn waiting(tally: &Rc<Tally>) -> Self {
-        tally.waiting.set(true);
-        Self { tally: Rc::clone(tally), flag: Some(Flag::Waiting) }
-    }
-
     /// TALLY's span, armed by an issuance, put back to OUTER if the
     /// issuance unwinds before it closes (`closed`).
     #[must_use]
     pub fn armed(tally: &Rc<Tally>, outer: Span) -> Self {
-        Self { tally: Rc::clone(tally), flag: Some(Flag::Span(outer)) }
+        Self { tally: Rc::clone(tally), outer: Some(outer) }
     }
 
     /// The issuance closed normally: nothing to put back.
     pub fn closed(mut self) {
-        self.flag = None;
+        self.outer = None;
     }
 }
 
 impl Drop for Flagged {
     fn drop(&mut self) {
-        match self.flag.take() {
-            Some(Flag::Waiting) => self.tally.waiting.set(false),
-            Some(Flag::Span(span)) => self.tally.span.set(span),
-            None => {}
-        }
+        if let Some(span) = self.outer.take() { self.tally.span.set(span); }
     }
 }
 

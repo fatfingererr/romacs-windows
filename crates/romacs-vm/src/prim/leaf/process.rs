@@ -379,6 +379,9 @@ impl Leaf<'_> {
 
     /// handle_child_signal, polled: record every live child's status change.
     pub(crate) fn reap_children(&mut self) {
+        // With no deleted child and no process, there is nothing to reap, and
+        // nothing issued: every wait for input comes here.
+        if !self.vm.subprocesses.has_deleted() && self.hidden_value(ALIST) == Value::NIL { return }
         // Children reaped, deleted ones' files unlinked and each one's report
         // to an isolate's spawner retired: an issuance whose progress is
         // each of those.
