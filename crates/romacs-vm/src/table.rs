@@ -674,6 +674,14 @@ impl<T> Table<T> {
         #[cfg(not(feature = "owner-heaps"))]
         self.entries.len()
     }
+    /// Entry I if a handler's hot path may reach it inline (`inline_len`).
+    #[inline(always)]
+    pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
+        #[cfg(feature = "owner-heaps")]
+        return self.entries.exclusive_get(i);
+        #[cfg(not(feature = "owner-heaps"))]
+        self.entries.get(i)
+    }
     /// `store_flags` for a handler's hot path: nonzero, so the handler
     /// leaves for its flagged path by tail call, unless entry I's colour is
     /// inline.
