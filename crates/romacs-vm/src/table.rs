@@ -672,29 +672,45 @@ impl<T> Table<T> {
         // the entries first, and `dense` makes them equal; `push`,
         // `collector_prepend` and `dense` lengthen the cards before the
         // colours, and `cut` shortens them after.
-        #[cfg(not(feature = "owner-heaps"))]
+        // With owner heaps a shared table's three storages are parked together
+        // (`Storage::park`): every element is then reached one at a time, a
+        // set card byte only read, and no slice of them is formed. An entry
+        // indexed inline means the table is exclusive: beta's path below.
+        #[cfg(feature = "owner-heaps")]
+        if i >= self.entries.exclusive_len() {
+            return self.store_parts_shared(i);
+        }
         {
             let entry = &mut self.entries[i];
+            #[cfg(feature = "owner-heaps")]
+            debug_assert!(self.colors.is_exclusive() && self.cards.is_exclusive(), "a table's storages share together");
+            #[cfg(not(feature = "owner-heaps"))]
+            let (cards, colors) = (&mut self.cards, &mut self.colors);
+            #[cfg(feature = "owner-heaps")]
+            let (cards, colors) = (self.cards.exclusive_slice_mut(), self.colors.exclusive_slice_mut());
             // SAFETY: I is within `entries` (just indexed), and `colors` is
             // never the shorter, at any instruction, so that a panic part way
             // leaves it so; `cards` covers every colour the same way (above).
+            // With owner heaps, I was indexed inline, so the table is
+            // exclusive and none of its storages is parked: CARDS and COLORS
+            // are every card and colour.
             // (No bounds check on the card: this is every store's path.)
-            // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c; beta's own block, kept, P1 S1)
+            // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c; beta's own block, kept, both builds while exclusive, P1 S1b)
             let color = unsafe {
-                *self.cards.get_unchecked_mut(i / CARD) = 1;
-                self.colors.get_unchecked_mut(i)
+                *cards.get_unchecked_mut(i / CARD) = 1;
+                colors.get_unchecked_mut(i)
             };
             (entry, color, &mut self.barrier, &mut self.image)
         }
-        // With owner heaps every element is reached one at a time, checked,
-        // and a set card byte only read (`Storage::dirty`): no slice of a
-        // shared storage is formed.
-        #[cfg(feature = "owner-heaps")]
-        {
-            let entry = self.entries.at_mut(i);
-            self.cards.dirty(i / CARD);
-            (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
-        }
+    }
+    /// `store_parts` of a shared table.
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    fn store_parts_shared(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier, &mut ImageSet) {
+        let entry = self.entries.at_mut(i);
+        self.cards.dirty(i / CARD);
+        (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
     }
     #[inline]
     pub(crate) fn len(&self) -> usize {
