@@ -261,7 +261,7 @@ pub fn restore_entries(tally: &Rc<Tally>, running: u32) {
     tally.running.set(running);
 }
 
-/// An entry's scope as a guard (`Vm::in_scope`): `begin`, and `end` when
+/// An entry's scope as a guard (`boundary::in_scope_of`): `begin`, and `end` when
 /// dropped, a caught panic's included.
 pub struct Entered {
     tally: Rc<Tally>,

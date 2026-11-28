@@ -128,7 +128,7 @@ fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
     let tally = vm.mutator.boundaries.tally.clone();
     // A panic inside a kept disposition inside an issuance inside an
     // entry, caught outside all three: each flag goes back.
-    let caught = catch_unwind(AssertUnwindSafe(|| vm.in_scope(|vm| {
+    let caught = catch_unwind(AssertUnwindSafe(|| crate::boundary::in_scope_of(&mut vm, |vm| vm, |vm| {
         vm.issue(Class::Escape, || host::kept(Class::Cache, || -> Result<(), ()> { panic!("caught") }))
     })));
     assert!(caught.is_err());
@@ -142,7 +142,7 @@ fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
     // A crossing counts in the segment it falls in, under its armed span.
     let escape = Class::ALL.iter().position(|c| *c == Class::Escape).unwrap();
     let late = tally.crossings().late_escapes;
-    let counted = vm.in_scope(|vm| vm.issue_marked(Class::Escape, || {
+    let counted = crate::boundary::in_scope_of(&mut vm, |vm| vm, |vm| vm.issue_marked(Class::Escape, || {
         let before = tally.crossings().effects[escape];
         host::crossing(Class::Escape);
         Ok::<_, ()>(tally.crossings().effects[escape] - before)

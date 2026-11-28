@@ -151,13 +151,6 @@ impl Vm {
         result
     }
 
-    /// F with this mutator's tally in this thread's scope, which host
-    /// crossings reach: at once when an outer entry put it there (one test
-    /// on the entry path), else installed for F's extent.
-    pub(crate) fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        in_scope_of(self, |vm| vm, f)
-    }
-
     /// Issue F, an escaping operation of CLASS (SPEC §3.2), host or
     /// VM-native: its pre-issue point arms the span, F runs, and the span is
     /// `Out` for the drain in `take_step` to commit once F succeeded or
