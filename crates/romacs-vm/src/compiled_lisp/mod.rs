@@ -369,13 +369,16 @@ fn start_compile(configured: &Configured, program: OsString, args: Vec<OsString>
     crate::host::assert_wrapped(crate::host::Class::Escape);
     let store = &configured.config.store;
     let log = store::generation(store).join("compile.log");
+    // Each effect before the spawn marks its progress, so a spawn that then
+    // fails leaves them committed (`Vm::issue`'s close).
     // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
-    let _ = host::create_dir_all(store::generation(store));
+    if host::create_dir_all(store::generation(store)).is_ok() { host::crossing(host::Class::Acquisition); }
     // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
     let stderr = host::open_output(&log, host::OpenOptions::new().append(true).create(true))
-        .map(std::process::Stdio::from)
+        .map(|file| { host::crossing(host::Class::Acquisition); std::process::Stdio::from(file) })
         .unwrap_or_else(|_| std::process::Stdio::null());
     let record = record_file(configured)?;
+    host::crossing(host::Class::Acquisition);
     environment.push((RECORD.into(), record.0.clone().into()));
     // HOST(via compile_now): the loader's compile issues the start (Vm::issue)
     let mut command = host::command(program).ok()?;

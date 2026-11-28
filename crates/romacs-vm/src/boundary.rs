@@ -156,6 +156,11 @@ impl Vm {
     /// A panic out of F leaves the pair for `Vm::catching` to complete, the
     /// supported way to catch one (`recover_boundaries`).
     pub fn wait<R>(&mut self, what: &'static str, f: impl FnOnce() -> R) -> R {
+        // A wait ends any span (its entry is a boundary): one inside an open
+        // issuance would end it unseen; a resumed issuance opens a fresh one
+        // (SPEC §3.1).
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        assert_ne!(self.mutator.boundaries.tally.span(), Span::Armed, "a wait inside an armed issuance");
         self.boundary(Kind::WaitEntry);
         let b = &mut self.mutator.boundaries;
         if b.wait != what {

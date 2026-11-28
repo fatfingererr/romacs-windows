@@ -185,11 +185,31 @@ fn run(_: Request, _: std::process::Command, _: Arc<AtomicBool>) -> Output {
     }
 }
 
-// SMELL(long-function): the job watcher's one loop over its child's whole life; L1b-0a adds only the off-mutator
-// check its thread tags need
+/// Write what is left of INPUT, from WRITTEN, to STDIN, as a nonblocking
+/// pipe takes it; STDIN closed once all of it is written or its reader
+/// went. An error ends the job.
+#[cfg(target_os = "linux")]
+fn feed(stdin: &mut Option<std::process::ChildStdin>, input: &[u8], written: &mut usize) -> Result<(), String> {
+    use std::io::Write;
+    if *written == input.len() {
+        stdin.take();
+    } else if let Some(pipe) = stdin.as_mut() {
+        match pipe.write(&input[*written..]) {
+            Ok(count) => *written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                stdin.take();
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicBool>) -> Output {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::process::CommandExt;
 
@@ -276,21 +296,9 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
                 break;
             }
         };
-        if written == request.input.len() {
-            stdin.take();
-        } else if let Some(pipe) = stdin.as_mut() {
-            match pipe.write(&request.input[written..]) {
-                Ok(count) => written += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                    stdin.take();
-                }
-                Err(error) => {
-                    output.error = Some(error.to_string());
-                    break;
-                }
-            }
+        if let Err(error) = feed(&mut stdin, &request.input, &mut written) {
+            output.error = Some(error);
+            break;
         }
         match crate::subprocess::child_exited(pid) {
             Ok(true) => break,

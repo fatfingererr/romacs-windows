@@ -48,15 +48,19 @@ fn l1b_wait_pairs_entry_and_error_return() {
 #[test]
 fn l1b_user_database_and_zone_reads_are_waits() {
     // NSS can ask a remote directory and TZ can name a FIFO: each lookup
-    // is a wait, so none is unpaired.
+    // is a wait, so none is unpaired. The waits are there: the owner's and
+    // group's names, a group's, and the zone's file are three at least.
     check(
         &mut bare(),
         r#"
-      (let ((before (plist-get (romacs-turn-log-summary) :unpaired-waits)))
+      (let* ((entries (lambda () (cdr (assq 'wait-entry (plist-get (romacs-turn-log-summary) :boundaries)))))
+             (before (plist-get (romacs-turn-log-summary) :unpaired-waits))
+             (waits (funcall entries)))
         (file-attributes "/etc/passwd" 'string)
         (group-name 0)
         (format-time-string "%Z" nil "Europe/Athens")
-        (- (plist-get (romacs-turn-log-summary) :unpaired-waits) before))"#,
-        "0",
+        (list (- (plist-get (romacs-turn-log-summary) :unpaired-waits) before)
+              (>= (- (funcall entries) waits) 3)))"#,
+        "(0 t)",
     );
 }

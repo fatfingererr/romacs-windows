@@ -221,3 +221,14 @@ fn a_poll_outside_a_wait_is_an_unpaired_wait() {
     host::scoped(&tally, || crate::subprocess::poll(&[], tick)).unwrap();
     assert_eq!(unpaired(), before + 1, "on a mutator outside any wait: unpaired");
 }
+
+#[test]
+fn a_collection_on_workers_counts_no_escape() {
+    // Opus 5: the collection the escapes fixture runs does run on a worker
+    // (`gc_mark::threads`), and its spawn counts no escape or acquisition.
+    let mut vm = Vm::new();
+    vm.set_gc_threads(2);
+    assert_eq!(crate::gc_mark::threads(2), 2, "the mark runs on a worker as well");
+    let counted = eval(&mut vm, "(progn (garbage-collect) (let ((e (plist-get (romacs-turn-log-summary) :effects))) (list (cdr (assq 'escape e)) (cdr (assq 'acquisition e)))))");
+    assert_eq!(counted, "(0 0)");
+}

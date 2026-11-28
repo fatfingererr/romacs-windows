@@ -4729,6 +4729,10 @@ unsafe fn leaf_call(
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             return leaf_failed(e, r, pc, target, start, argc);
         }
+        // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves
+        // no escape for a drain it skips (SPEC §3.2; the bypass census is L1b-3's).
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        assert_eq!(en.vm.attention & crate::ATTEND_ESCAPE, 0, "a site leaf issued an escape");
         if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
             en.budget = 0;
         }
