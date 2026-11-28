@@ -150,3 +150,17 @@ fn a_panic_caught_under_an_entry_leaves_the_vm_issuing() {
     assert_eq!(counted, Ok(1), "its crossing counted");
     assert_eq!(tally.crossings().late_escapes, late, "under its armed span");
 }
+
+#[test]
+fn native_reentry_commits_an_issued_escape_before_its_lisp() {
+    // SPEC §3.2: an escape issued from Rust (a compile's report in a load)
+    // commits before Lisp entered from Rust runs, not at that Lisp's first
+    // primitive exit.
+    use crate::host::Class;
+    let mut vm = Vm::new();
+    let escapes = "(cdr (assq 'escape (plist-get (romacs-turn-log-summary) :boundaries)))";
+    let before = eval(&mut vm, escapes).parse::<u64>().unwrap();
+    assert_eq!(vm.issue(Class::Escape, || Ok::<_, ()>(())), Ok(()));
+    // The form's own read of the count already sees the escape committed.
+    assert_eq!(eval(&mut vm, escapes).parse::<u64>().unwrap(), before + 1);
+}

@@ -1833,6 +1833,9 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
+        // Native re-entry runs Lisp: an escape issued before it (a compile's
+        // report in a load, say) commits first (SPEC §3.2).
+        vm.drain_escape();
         // Host crossings in the run reach this mutator's tally (L1b §3.2):
         // a test and a count while its tally is the installed one; a caught
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
