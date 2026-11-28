@@ -191,3 +191,18 @@ fn backtrace_eval_keeps_the_binding_in_the_cell() {
     assert!(names.is_empty(), "world slots written in the turn: {names:?}");
     assert_eq!(eval(&mut vm, "r3b-b"), "outer");
 }
+
+/// A native world's capture writes both permanent cells back to their
+/// slots (`Vm::at_rest_for_image`): the image's slots hold what the cells do.
+#[test]
+fn a_world_capture_writes_the_permanent_cells_back() {
+    // Set from Rust: an evaluation would leave execution not at rest.
+    let mut vm = Vm::new();
+    let matched = vm.slot("#:vm2-match-buffer");
+    vm.set_var(matched, Value::TRUE);
+    vm.set_buffer_cell(Value::TRUE);
+    assert_eq!(vm.slots[vm.buffer_slot].raw_value(), Value::NIL, "the cell holds the value, not the slot");
+    let vm = crate::world::image::at_rest_for_test(vm).expect("at rest");
+    assert_eq!(vm.slots[vm.buffer_slot].raw_value(), vm.buffer_cell(), "the current buffer written back");
+    assert_eq!(vm.slots[matched].raw_value(), Value::TRUE, "the match buffer written back");
+}

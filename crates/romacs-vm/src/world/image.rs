@@ -22,6 +22,13 @@ use std::sync::atomic::Ordering;
 /// would not compile.
 struct AtRest(Vm);
 
+/// VM as a capture writes it (`Vm::at_rest_for_image`), for a test of what
+/// the capture asks of it.
+#[cfg(all(test, feature = "owner-heaps"))]
+pub(crate) fn at_rest_for_test(vm: Vm) -> Result<Vm, String> {
+    vm.at_rest_for_image().map(|at_rest| at_rest.0)
+}
+
 /// The boxed root an image is written for: VM and what the embedder carries.
 fn image_root<T>(vm: AtRest, carry: T) -> usize {
     Box::into_raw(Box::new((vm.0, carry))) as usize
