@@ -446,6 +446,9 @@ impl Vm {
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
+        // Only an append can take this path (`Text::append_utf8'): an
+        // insertion elsewhere goes to the general call before preparing.
+        if b.point.0 != b.len_bytes() { return None; }
         let end = b.len_chars() as i64 + 1;
         let unmodified = !b.state.modified();
         let prepared = self.prepare_change(end, end).ok()?;
