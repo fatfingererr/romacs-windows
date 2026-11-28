@@ -67,6 +67,7 @@ impl Drop for Pending {
         if !self.reaped {
             // TODO(#436): the GC twin's cleanup, outside the write log's accounting, until the twin slice
             let _ = crate::host::kill(self.child, libc::SIGKILL);
+            // TODO(#436): the GC twin's cleanup reap, unpaired, until the twin slice
             let _ = crate::subprocess::wait_blocking(self.child);
         }
     }

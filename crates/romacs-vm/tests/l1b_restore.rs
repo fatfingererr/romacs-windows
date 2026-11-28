@@ -10,6 +10,9 @@ mod gnu_lisp;
 #[test]
 fn l1b_a_restored_world_commits_its_escapes() {
     let mut vm = gnu_lisp::gnu_lisp(&["lisp/vm/process.el"]);
+    // Only a restored VM tests the restore: a process that boots from source
+    // (not one test a process, `support/gnu_lisp.rs`) proves nothing here.
+    assert!(!romacs_vm::world::arena::serves_heap() || romacs_vm::world::arena::mapped_image().is_some(), "restored from a world");
     let file = std::env::temp_dir().join(format!("l1b-restore-{}.txt", std::process::id()));
     let form = format!(r#"(let* ((escapes (lambda () (cdr (assq 'escape (plist-get (romacs-turn-log-summary) :boundaries)))))
              (late (lambda () (plist-get (romacs-turn-log-summary) :late-escapes)))

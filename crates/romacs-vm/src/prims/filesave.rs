@@ -536,23 +536,28 @@ fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host
     }
 }
 
-/// `write_all` of BYTES to OUTPUT, each write that took bytes a mark of
-/// progress (`host::crossing`), so a prefix written before an error commits.
-fn write_marked(output: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
+/// `write_all` of BYTES to OUTPUT, its errors `write_all`'s own, each write
+/// that took bytes a mark of progress (`host::crossing`), so a prefix
+/// written before an error commits.
+fn write_marked(output: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     host::assert_wrapped(host::Class::Escape);
-    while !bytes.is_empty() {
-        // HOST(escape, via copy_contents): writes `copy-file`'s bytes, inside its marked issuance
-        match rustix::io::write(&*output, bytes) {
-            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
-            Ok(n) => {
-                host::crossing(host::Class::Escape);
-                bytes = &bytes[n..];
-            }
-            Err(rustix::io::Errno::INTR) => {}
-            Err(e) => return Err(e.into()),
-        }
+    // HOST(escape, via copy_contents): writes `copy-file`'s bytes, inside its marked issuance
+    Marked(output).write_all(bytes)
+}
+
+/// A file whose writes mark their progress, for `write_all` to drive.
+struct Marked<'a>(&'a mut std::fs::File);
+
+impl std::io::Write for Marked<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(bytes)?;
+        if n > 0 { host::crossing(host::Class::Escape); }
+        Ok(n)
     }
-    Ok(())
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Create a name with CREATE; over an existing PATH, unlink it and try
@@ -1037,5 +1042,19 @@ mod copy_progress_tests {
         let _ = std::fs::remove_file(&dir);
         assert!(written.is_ok());
         assert_eq!(vm.mutator.boundaries.tally.span(), Span::Out, "bytes written, out to commit");
+    }
+
+    /// S31: a write that took a prefix and then failed (a full pipe, here)
+    /// errs as `write_all` does, and the prefix it wrote is out to commit.
+    #[test]
+    fn a_copys_prefix_before_an_error_commits() {
+        let mut vm = Vm::new();
+        let (_reader, writer) = rustix::pipe::pipe().unwrap();
+        rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
+        let mut pipe = std::fs::File::from(writer);
+        let bytes = vec![b'x'; 1 << 20];
+        let failed = vm.issue_marked(Class::Escape, || super::write_marked(&mut pipe, &bytes));
+        assert_eq!(failed.map_err(|e| e.kind()), Err(std::io::ErrorKind::WouldBlock));
+        assert_eq!(vm.mutator.boundaries.tally.span(), Span::Out, "the prefix written is out to commit");
     }
 }

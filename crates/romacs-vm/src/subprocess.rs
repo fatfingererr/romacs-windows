@@ -508,8 +508,8 @@ pub(crate) fn exited(pid: i32) -> bool {
 /// wait_for_termination: block until PID ends; its wait status.
 pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
-    crate::host::crossing(crate::host::Class::Block);
     loop {
+        crate::host::crossing(crate::host::Class::Block);
         // HOST(block): waits for the child to end (`call-process`), paired by its callers; one that is not is tagged at its call
         match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()) {
             Ok(Some((_, status))) => {

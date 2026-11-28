@@ -232,3 +232,14 @@ fn a_collection_on_workers_counts_no_escape() {
     let counted = eval(&mut vm, "(progn (garbage-collect) (let ((e (plist-get (romacs-turn-log-summary) :effects))) (list (cdr (assq 'escape e)) (cdr (assq 'acquisition e)))))");
     assert_eq!(counted, "(0 0)");
 }
+
+#[test]
+fn a_legacy_primitive_that_issues_drains_before_the_next_step() {
+    // Sol S36: the legacy `process-lines` issues its child's spawn; its
+    // escape commits as it returns, on success and on a failed child, so
+    // the site leaf after it (`symbol-name`) finds none pending.
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, r#"(progn (process-lines "/bin/true") (symbol-name 'ok))"#), r#""ok""#);
+    assert_eq!(eval(&mut vm, r#"(progn (condition-case nil (process-lines "/bin/false") (error nil)) (symbol-name 'ok))"#), r#""ok""#);
+    assert_eq!(vm.attention & crate::ATTEND_ESCAPE, 0);
+}

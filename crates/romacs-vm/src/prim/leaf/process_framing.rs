@@ -87,11 +87,6 @@ impl Leaf<'_> {
     /// carryover, so a wait sees output; the end itself is the next read's.
     pub(super) fn process_read_framed(&mut self, proc: Value, buf: &[u8]) -> Out {
         let eof = buf.is_empty();
-        // The bytes are taken: they commit at the read's completion, before
-        // any filter's dispatch, as an unframed read's (L1b §3.3).
-        if !eof {
-            self.vm.take_settled();
-        }
         let mut frames = Vec::new();
         if let Some(channel) = self.channel_mut(proc)
             && !(eof && channel.last_block)
@@ -105,6 +100,12 @@ impl Leaf<'_> {
             }
         }
         self.process_mut(proc).nbytes_read += buf.len() as u64;
+        // The bytes are taken, in the framer and counted: they commit at the
+        // read's completion, before Lisp sees a frame, as an unframed read's
+        // (L1b §3.3).
+        if !eof {
+            self.vm.take_settled();
+        }
         // At the end, any frame delivered is output, an empty line or an
         // `over' too: at least a byte's worth.
         let delivered: usize = if eof {

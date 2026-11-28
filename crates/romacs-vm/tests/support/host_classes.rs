@@ -523,22 +523,31 @@ fn host_call_faults(rel: &str, source: &str, classes: &BTreeMap<&str, &str>) -> 
 
 /// The blocking helpers whose callers pair them, each one's own site
 /// excused, by file and function, with why: the helper marks `Class::Block`
-/// in its body, so a caller that leaves it unpaired raises
-/// `:unpaired-waits` at run time, and is tagged `TODO(#436)` at its call.
+/// in its body. A caller of `poll` or `wait_blocking` that leaves it
+/// unwrapped is caught at run time, as `:unpaired-waits` (L1c's gate), not
+/// by this census, which cannot see such calls; a known one is tagged
+/// `TODO(#436)` at its call.
 const PAIRED_BY_CALLERS: &[(&str, &str, &str)] = &[
     ("subprocess.rs", "poll_millis", "the process wait under `poll`, which `Vm::wait` wraps at the paired callers"),
     ("subprocess.rs", "wait_blocking", "a child's reap, which call-process runs in `Vm::wait`"),
 ];
 
-/// Whether SITE, a blocking site in REL, is a `PAIRED_BY_CALLERS` helper's
-/// whose body marks `Class::Block`.
+/// Whether SITE, a blocking site in REL, is a `PAIRED_BY_CALLERS` helper's,
+/// marked for itself: the code line just before it, comments aside, marks
+/// `Class::Block`. A mark commented out is no mark, and one mark excuses
+/// only the site it stands beside.
 fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
     let functions = functions(source);
-    let Some((name, from, to)) = functions.iter().filter(|(_, from, to)| (*from..=*to).contains(&site))
+    let Some((name, from, _)) = functions.iter().filter(|(_, from, to)| (*from..=*to).contains(&site))
         .min_by_key(|(_, from, to)| to - from) else { return false };
-    let listed = PAIRED_BY_CALLERS.iter().any(|(file, function, _)| rel == format!("crates/romacs-vm/src/{file}") && function == name);
-    let lines: Vec<&str> = source.lines().collect();
-    listed && lines.get(from - 1..*to).is_some_and(|body| body.iter().any(|l| l.contains("crossing(") && l.contains("Class::Block")))
+    if !PAIRED_BY_CALLERS.iter().any(|(file, function, _)| rel == format!("crates/romacs-vm/src/{file}") && function == name) {
+        return false;
+    }
+    let code = views(source).code;
+    let lines: Vec<&str> = std::str::from_utf8(&code).unwrap_or("").lines().collect();
+    (*from..site).rev().map(|n| lines.get(n - 1).copied().unwrap_or("").trim())
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| line.contains("crossing(") && line.contains("Class::Block"))
 }
 
 /// An exception or descriptor operation runs in the wrapper its class needs
@@ -897,15 +906,34 @@ fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
     let newlines: Vec<usize> = source.match_indices('\n').map(|(offset, _)| offset).collect();
     let row = |i: usize, what: &str| Row { path: rel.to_owned(), line: newlines.partition_point(|&offset| offset < code.toks[i].0) + 1,
                                            what: what.to_owned(), effect: false };
-    let mut faults: Vec<(String, Row)> = (3..code.toks.len())
-        .filter(|&i| code.word(i) == "gap" && matches!(code.word(i - 3), "host" | "crossing") && code.punct(i + 1, b'('))
-        .map(|i| (FAULT.to_owned(), row(i, "host::gap"))).collect();
+    // `use` statements: the token ranges, and the names `host` and
+    // `crossing` are imported as (`use crate::host as h`).
+    let uses: Vec<(usize, usize)> = (0..code.toks.len()).filter(|&i| code.word(i) == "use")
+        .map(|i| (i, (i..code.toks.len()).find(|&j| code.punct(j, b';')).unwrap_or(code.toks.len()))).collect();
+    let mut modules = vec!["host", "crossing"];
+    for &(from, to) in &uses {
+        for j in from..to.saturating_sub(2) {
+            if matches!(code.word(j), "host" | "crossing") && code.word(j + 1) == "as" && !code.word(j + 2).is_empty() {
+                modules.push(code.word(j + 2));
+            }
+        }
+    }
+    let in_use = |i: usize| uses.iter().any(|&(from, to)| (from..to).contains(&i));
+    let mut faults = Vec::new();
+    for i in 3..code.toks.len() {
+        if code.word(i) != "gap" || !modules.contains(&code.word(i - 3)) || in_use(i) { continue }
+        if code.punct(i + 1, b'(') {
+            faults.push((FAULT.to_owned(), row(i, "host::gap")));
+        } else {
+            // A reference, to be called later: no tag would sit by its call.
+            faults.push(("host::gap referenced, not called: call it as host::gap(".to_owned(), row(i, "host::gap")));
+        }
+    }
     if rel != "crates/romacs-vm/src/host.rs" {
-        for i in (0..code.toks.len()).filter(|&i| code.word(i) == "use") {
-            let end = (i..code.toks.len()).find(|&j| code.punct(j, b';')).unwrap_or(code.toks.len());
-            let words: Vec<&str> = (i..end).map(|j| code.word(j)).collect();
+        for &(from, to) in &uses {
+            let words: Vec<&str> = (from..to).map(|j| code.word(j)).collect();
             if words.contains(&"gap") && (words.contains(&"host") || words.contains(&"crossing")) {
-                faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(i, "use host::gap")));
+                faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(from, "use host::gap")));
             }
         }
     }
@@ -921,7 +949,10 @@ const GAP: &str = "TODO(#436)";
 /// connect that blocks inside its issuance) carries the tag too.
 fn declared(faults: Vec<(String, Row)>, sources: &[(String, String)]) -> Vec<(String, Row)> {
     let comment = |line: &str| line.trim_start().starts_with("//");
-    faults.into_iter().filter(|(_, row)| {
+    faults.into_iter().filter(|(fault, row)| {
+        // The gap helper imported or taken as a value: no tag can sit by
+        // the call it makes later, so none declares it.
+        if fault.starts_with("host::gap imported") || fault.starts_with("host::gap referenced") { return true }
         let Some((_, source)) = sources.iter().find(|(rel, _)| *rel == row.path) else { return true };
         let lines: Vec<&str> = source.lines().collect();
         !(0..row.line.saturating_sub(1)).rev().take_while(|&i| comment(lines[i])).any(|i| lines[i].contains(GAP))
@@ -976,6 +1007,13 @@ fn only_a_listed_helper_that_marks_its_block_is_paired_by_its_callers() {
     assert!(!paired_by_callers(rel, unmarked, 2));
     assert!(!paired_by_callers(rel, unlisted, 3));
     assert!(!paired_by_callers("crates/romacs-vm/src/twin.rs", marked, 3));
+    // S34: a mark commented out is none, and a mark beside one site
+    // excuses no second site in the same body.
+    let commented = "fn poll_millis() {\n    // crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(!paired_by_callers(rel, commented, 3));
+    let second = "fn poll_millis() {\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n    let m = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(paired_by_callers(rel, second, 3));
+    assert!(!paired_by_callers(rel, second, 4));
 }
 
 #[test]
@@ -995,6 +1033,26 @@ fn a() {
     let sources = [(rel.to_owned(), source.to_owned())];
     let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
     assert_eq!(open, [("host::gap( without a TODO(#436) tag".to_owned(), 4), ("host::gap imported: call it as host::gap(".to_owned(), 1)]);
+}
+
+#[test]
+fn a_gap_scope_through_a_module_alias_or_a_value_needs_its_tag() {
+    // S33: `host` imported under another name still names the helper, and
+    // the helper taken as a value is refused, tagged or not.
+    let rel = "crates/romacs-vm/src/lib.rs";
+    let source = "\
+use crate::host as h;
+fn a() {
+    h::gap(|| make());
+    // TODO(#436): a value of it, tagged
+    let hush = crate::host::gap;
+    hush(|| make());
+}
+";
+    let sources = [(rel.to_owned(), source.to_owned())];
+    let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
+    assert_eq!(open, [("host::gap( without a TODO(#436) tag".to_owned(), 3),
+                      ("host::gap referenced, not called: call it as host::gap(".to_owned(), 5)]);
 }
 
 #[test]

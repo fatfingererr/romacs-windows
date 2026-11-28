@@ -74,6 +74,7 @@ impl Link {
         let fd = self.slot(handle, slot)?;
         // TODO(#436): the keeper's write path, unissued and unpaired, until the keeper slice
         crate::host::set_nonblocking(fd.as_fd()).map_err(|e| e.to_string())?;
+        // TODO(#436): the keeper's write wait, unpaired, until the keeper slice
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLOUT)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(0); }
         // HOST(acquisition): duplicates a kept descriptor to write it, an escape (rule 1: acquisition first)

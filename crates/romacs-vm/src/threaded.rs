@@ -4592,6 +4592,10 @@ fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc
     let target = cached.unwrap_or_else(|| primitive_target(p));
     let value = primitive_value(e, p, start, argc, target);
     crate::gap_probe::exit(e.vm);
+    // A legacy primitive may issue (`process-lines`'s child): its escape
+    // commits before the step advances or routes its error (SPEC §3.2), so
+    // no later step, a site leaf's included, finds it pending.
+    e.vm.drain_escape();
     value
 }
 
@@ -5311,6 +5315,9 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
     });
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
+        // What the load or eval issued after its last Lisp (a store's prune,
+        // its event) commits before the step goes on (SPEC §3.2).
+        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
