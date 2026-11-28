@@ -581,6 +581,15 @@ impl<T: HeapEntry + Fill> Table<T> {
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
         #[cfg(feature = "owner-heaps-count")]
         self.census_holder(i);
+        // With owner heaps, an entry not inline (a shared table's, parked)
+        // takes the flagged path too, so this inlined store makes no cold
+        // call that returns, and `store_parts`' own inline test folds into
+        // this one.
+        #[cfg(feature = "owner-heaps")]
+        if i >= self.inline_len() || self.store_flags_inline(i) != 0 {
+            return self.store_at_flagged(i);
+        }
+        #[cfg(not(feature = "owner-heaps"))]
         if self.store_flags(i) != 0 {
             return self.store_at_flagged(i);
         }
