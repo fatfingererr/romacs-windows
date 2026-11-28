@@ -600,6 +600,7 @@ impl Vm {
         self.mutator.signal_handlers.truncate(mark.handlers);
         self.mutator.backtrace.leave(mark.backtrace);
         self.mutator.eval_depth = mark.eval_depth;
+        self.recover_boundaries();
         crate::host::restore_entries(&self.mutator.boundaries.tally, mark.entries);
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.

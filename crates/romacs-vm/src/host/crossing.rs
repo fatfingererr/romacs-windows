@@ -120,6 +120,12 @@ impl Tally {
         self.span.set(Span::Idle);
     }
 
+    /// Whether the mutator is inside `Vm::wait`.
+    #[must_use]
+    pub fn waiting(&self) -> bool {
+        self.waiting.get()
+    }
+
     /// Mark the mutator inside `Vm::wait`, or out of it.
     pub fn set_waiting(&self, waiting: bool) {
         self.waiting.set(waiting);

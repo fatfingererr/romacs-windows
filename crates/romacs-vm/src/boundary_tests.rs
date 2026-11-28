@@ -184,3 +184,24 @@ fn a_take_an_unrelated_boundary_finds_is_late_once() {
     assert_eq!(vm.mutator.boundaries.late_takes, late + 1);
     assert!(!vm.mutator.boundaries.take_pending);
 }
+
+#[test]
+fn a_panic_out_of_a_wait_ends_its_pair_when_caught() {
+    // Sol S35: a host closure that panics inside `Vm::wait` leaves its
+    // return boundary to `Vm::catching`, which runs it before the entries
+    // go back; the VM then waits and evaluates as before.
+    use super::Kind;
+    use crate::host;
+    let mut vm = Vm::new();
+    let at = |kind: Kind| Kind::ALL.iter().position(|&k| k == kind).unwrap();
+    let returns = |vm: &Vm| vm.mutator.boundaries.counts[at(Kind::WaitReturn)];
+    let before = returns(&vm);
+    let caught = vm.catching(|vm| vm.wait("test", || panic!("caught")));
+    assert!(caught.is_err());
+    assert_eq!(returns(&vm), before + 1, "the caught wait's return boundary ran");
+    assert_eq!(vm.mutator.boundaries.start, Kind::WaitReturn);
+    assert!(!vm.mutator.boundaries.tally.waiting() && !host::in_scope());
+    vm.wait("again", || ());
+    assert_eq!(returns(&vm), before + 2);
+    assert_eq!(eval(&mut vm, "(+ 1 2)"), "3");
+}

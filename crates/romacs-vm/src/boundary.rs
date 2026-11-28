@@ -128,6 +128,15 @@ impl Vm {
         self.segment_boundary();
     }
 
+    /// After a caught panic (`Vm::catching`): a wait the panic left ends
+    /// with its return boundary, so the pair is whole, before the entries
+    /// are put back (`host::restore_entries`).
+    pub(crate) fn recover_boundaries(&mut self) {
+        if self.mutator.boundaries.tally.waiting() {
+            self.boundary(Kind::WaitReturn);
+        }
+    }
+
     /// A world image's restore (`world::image::restore`): the tally's
     /// scope made this process's, and the attention byte to agree.
     pub(crate) fn restore_boundaries(&mut self) {
@@ -142,8 +151,10 @@ impl Vm {
 
     /// The wait pair (SPEC §3.1) around F, the blocking host work a wait
     /// primitive does, named WHAT in its start record: a full boundary at
-    /// entry and at return, on every exit F has. F holds no `Vm`. An escape
+    /// entry and at F's return, its value or its error. F holds no `Vm`. An escape
     /// issued before the wait (a write's prefix) commits first (`boundary`).
+    /// A panic out of F leaves the pair for `Vm::catching` to complete, the
+    /// supported way to catch one (`recover_boundaries`).
     pub fn wait<R>(&mut self, what: &'static str, f: impl FnOnce() -> R) -> R {
         self.boundary(Kind::WaitEntry);
         let b = &mut self.mutator.boundaries;
