@@ -47,15 +47,13 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 44] = [
+        let checks: [(&str, bool); 43] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
-            // No entry runs and no issuance is open (`boundary.rs`).
-            ("entries", crate::host::entries(&self.mutator.boundaries.tally) == 0),
-            ("span", self.mutator.boundaries.tally.span() == crate::host::Span::Idle),
+            ("boundaries", self.boundaries_at_rest()),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
@@ -105,6 +103,11 @@ impl Vm {
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no world captured: {field} is not at rest"));
         }
+        self.no_foreign_resource()
+    }
+    /// Why an object of this VM cannot be captured: a resource of this
+    /// process (`Object::foreign_resource`).
+    fn no_foreign_resource(&self) -> Result<(), String> {
         match self.objects.iter().enumerate().find_map(|(at, object)| Some((at, object.foreign_resource()?))) {
             Some((at, what)) => Err(format!("no world captured: object {at} is {what}, a resource of this process")),
             None => Ok(()),

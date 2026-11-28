@@ -128,6 +128,13 @@ impl Vm {
         self.segment_boundary();
     }
 
+    /// Whether no entry runs and no issuance is open: a capture's check
+    /// (`world_quiescent`).
+    pub(crate) fn boundaries_at_rest(&self) -> bool {
+        let tally = &self.mutator.boundaries.tally;
+        host::entries(tally) == 0 && tally.span() == Span::Idle
+    }
+
     /// After a caught panic (`Vm::catching`): a wait the panic left ends
     /// with its return boundary, so the pair is whole, before the entries
     /// are put back (`host::restore_entries`).
@@ -155,6 +162,10 @@ impl Vm {
     /// issued before the wait (a write's prefix) commits first (`boundary`).
     /// A panic out of F leaves the pair for `Vm::catching` to complete, the
     /// supported way to catch one (`recover_boundaries`).
+    ///
+    /// # Panics
+    /// In a debug or test-hooks build, when entered inside an armed
+    /// issuance, whose span the wait would end unseen.
     pub fn wait<R>(&mut self, what: &'static str, f: impl FnOnce() -> R) -> R {
         // A wait ends any span (its entry is a boundary): one inside an open
         // issuance would end it unseen; a resumed issuance opens a fresh one

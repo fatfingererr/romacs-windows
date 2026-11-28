@@ -1017,9 +1017,9 @@ pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// `read_file` past its count: for a host function that counts its own.
 fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     credential_in_build(path)?;
-    let result = crate::flight::checked("read-file", || bytes(path.as_ref()), || std::fs::read(&path), |r| crate::flight::outcome(r, |b| crate::flight::digest(b)));
+    let result = crate::flight::checked("read-file", || bytes(path), || std::fs::read(path), |r| crate::flight::outcome(r, |b| crate::flight::digest(b)));
     if building() {
-        file_read(path.as_ref(), &result);
+        file_read(path, &result);
     }
     result
 }
