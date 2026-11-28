@@ -8,7 +8,10 @@
     tools/gate build
     tools/gate reuse RUN_DIR [full|focused|changed [EXPR]]
 
-Full covers surviving workspace test targets with one feature resolution.
+Full covers surviving workspace test targets and the declared feature suites.
+Declare a feature-dependent test binary in tools/lib/feature_tests.txt as
+PKG/FEATURE BINARY_ID  # reason, using the exact Nextest binary ID.
+Feature suites keep the run's filter and build in a sibling target directory.
 All workspace suites, including VM2 oracle tests, remain included.
 A gate-owned nextest config avoids retired editor filters and setup scripts.
 VM2 and support tests run beside a disjoint display suite. No editor binary,
@@ -504,153 +507,310 @@ def test_targets(metadata, packages, folded):
     still built; the caller keeps it out of the run."""
     if not folded:
         return []
+    enabled = {node['id']: set(node['features'])
+               for node in (metadata.get('resolve') or {}).get('nodes', ())}
     names = {target['name'] for package in metadata['packages'] if package['name'] in packages
              for target in package['targets']
-             if 'test' in target['kind'] and (package['name'], target['name']) not in folded}
+             if 'test' in target['kind'] and (package['name'], target['name']) not in folded
+             and set(target.get('required-features', ())) <= enabled.get(package['id'], set())}
     return ['--lib', '--bins'] + [arg for name in sorted(names) for arg in ('--test', name)]
 
 
+FEATURE_TESTS = 'tools/lib/feature_tests.txt'
+
+
+def feature_tests(src):
+    """Exact (package/feature, binary ID) pairs from the frozen source."""
+    path = src / FEATURE_TESTS
+    if not path.exists():
+        return ()
+    entries = {}
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        names, _, reason = line.partition('#')
+        if not names.strip():
+            continue
+        match = re.fullmatch(r'([\w-]+/[\w+.-]+)\s+([\w-]+(?:::(?:(?:bin|example|bench)/)?[\w-]+)?)',
+                             names.strip(), re.ASCII)
+        if not match or not reason.strip() or match.groups() in entries:
+            raise ValueError(f'{FEATURE_TESTS}:{number}: expected a unique PKG/FEATURE BINARY_ID # reason')
+        entries[match.groups()] = None
+    return tuple(entries)
+
+
+def feature_plan(entries, metadata):
+    """Validate workspace feature declarations and group their test binaries."""
+    members = set(metadata['workspace_members'])
+    declared = {f'{package["name"]}/{feature}' for package in metadata['packages']
+                if package['id'] in members for feature in package.get('features', {})}
+    plan = {}
+    for feature, binary in sorted(entries):
+        if feature not in declared:
+            raise ValueError(f'{FEATURE_TESTS}: workspace does not declare {feature}')
+        plan.setdefault(feature, []).append(binary)
+    return {feature: tuple(binaries) for feature, binaries in plan.items()}
+
+
+def nextest_run_command(nextest, options, expr, threads, repeat, no_tests='pass'):
+    cmd = [*nextest, 'run', *options, '-E', expr, '--no-fail-fast', f'--no-tests={no_tests}',
+           '--test-threads', str(threads), '--message-format', 'libtest-json-plus',
+           '--status-level', 'fail', '--final-status-level', 'fail']
+    if repeat > 1:
+        cmd += ['--stress-count', str(repeat), '--retries', '0']
+    return cmd
+
+
+def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
+    """Commands for the workspace check and filtered test inventory and run."""
+    check = ['cargo', 'check', '--workspace', '--all-targets', '--profile', 'gate',
+             *flags, '--features', feature]
+    packages, targets = {}, []
+    for binary in binaries:
+        package, _, target = binary.partition('::')
+        kind, slash, name = target.partition('/')
+        packages[package] = None
+        if slash:
+            targets.extend([f'--{kind}', name])
+        elif target:
+            targets.extend(['--test', target])
+        elif '--lib' not in targets:
+            targets.append('--lib')
+    pkgs = [word for package in packages for word in ('-p', package)]
+    options = ['--cargo-profile', 'gate', *flags, '--features', feature, *pkgs, *targets]
+    ids = ' | '.join(f'binary_id(={binary})' for binary in binaries)
+    selected = f'({expr}) & ({ids})'
+    listing = [*nextest, 'list', *options, '-E', selected, '--message-format', 'json']
+    return check, listing, nextest_run_command(nextest, options, selected, threads, repeat, 'fail')
+
+
+def nextest_options(run_dir):
+    config = run_dir / 'nextest.toml'
+    # One explicit config for build, inventory and execution, apart from
+    # the workspace's; slot admission supplies the memory limit, and this
+    # bounds test hangs.
+    # The warm census loads GNU's loadup chain through abbrev.el into a
+    # fresh VM per file: about 275s per pass alone in the gate, and over
+    # 600s beside the display suite, so it gets a longer bound. The batch
+    # scaling probes bound each session by its CPU (scaling_live.py), which
+    # load does not stretch: their test ends on those bounds.
+    config.write_text('[profile.default]\n'
+                      'slow-timeout = { period = "600s", terminate-after = 1, grace-period = "0s" }\n'
+                      '[[profile.default.overrides]]\n'
+                      "filter = 'test(/(^|::)parity_ratchet_census_warm$/)'\n"
+                      'slow-timeout = { period = "1200s", terminate-after = 1, grace-period = "0s" }\n'
+                      '[[profile.default.overrides]]\n'
+                      "filter = 'test(=batch_probes_scale_within_their_budgets)'\n"
+                      'slow-timeout = { period = "3600s", terminate-after = 1, grace-period = "0s" }\n'
+                      # The Lisp tree's compile and an installer's, four compile
+                      # processes, cold for each new build (.config/nextest.toml
+                      # says more).
+                      '[[profile.default.overrides]]\n'
+                      "filter = 'test(/(^|::)(every_file_of_the_lisp_tree_compiles_but_the_known_failures"
+                      "|an_installers_tree_compile_keys_by_the_world_its_first_compile_built)$/)'\n"
+                      'slow-timeout = { period = "1800s", terminate-after = 1, grace-period = "0s" }\n'
+                      'threads-required = 4\n'
+                      '[[profile.default.overrides]]\n'
+                      "filter = 'test(/(^|::)every_file_of_the_lisp_tree_compiles_but_the_known_failures$/)'\n"
+                      'success-output = "final"\n')
+    return ['cargo', 'nextest', '--config-file', str(config), '--user-config-file', 'none']
+
+
+def incomplete_run(run_dir, reason):
+    (run_dir / 'failure-reason.txt').write_text(reason + '\n')
+    print(f'gate: {reason}', flush=True)
+    return None
+
+
+def suite_environment(src, run_dir, home):
+    environment = run_env(src, home)
+    # Preserve outputs Nextest would otherwise discard on passing tests.
+    environment['ROMACS_GATE_NOTICES'] = str(run_dir / NOTICES)
+    environment['ROMACS_GATE_EVIDENCE'] = str(run_dir / EVIDENCE)
+    environment['ROMACS_VACUITY_RECEIPT'] = str(run_dir / 'VACUITY-VERDICT.json')
+    environment['ROMACS_MEMBER_EVIDENCE'] = str(run_dir / 'MEMBER-EVIDENCE.json')
+    return environment
+
+
+def list_suite(src, run_dir, suite, command, environment):
+    path = run_dir / f'{suite}-tests.json'
+    with path.open('w') as inventory:
+        rc = subprocess.call(command, stdout=inventory, env=environment, cwd=src)
+    if rc:
+        raise SuiteFailure(f'{suite} test inventory failed (exit {rc})')
+    return json.loads(path.read_text())['rust-suites']
+
+
+def start_suite(src, run_dir, suite, command, environment):
+    with open(run_dir / f'{suite}.jsonl', 'w') as o, open(run_dir / f'{suite}.log', 'w') as e:
+        return subprocess.Popen(command, env=environment, cwd=src, stdout=o, stderr=e)
+
+
+class SuiteFailure(ValueError):
+    pass
+
+
+def suite_results(run_dir, suite, process, inventory, repeat, t0):
+    rc = process.wait()
+    log = (run_dir / f'{suite}.log').read_text(errors='replace')
+    summary = [line.strip() for line in log.splitlines() if line.strip().startswith('Summary [')]
+    print(f'gate: {suite} exit={rc} {summary[-1] if summary else "(no summary)"} '
+          f'({time.monotonic() - t0:.0f}s)', flush=True)
+    events = [json.loads(line) for line in (run_dir / f'{suite}.jsonl').read_text(errors='replace').splitlines()
+              if line.startswith('{')]
+    failed = [canonical_test_name(event['name']) for event in events
+              if event.get('type') == 'test' and event.get('event') in ('failed', 'timeout')]
+    ignored, selected = set(), set()
+    for binary in inventory.values():
+        for name, test in binary['testcases'].items():
+            identity = f"{binary['package-name']}::{binary['binary-name']}${name}"
+            if test['ignored']:
+                ignored.add(identity)
+            elif test['filter-match']['status'] == 'matches':
+                selected.add(identity)
+    errors = test_completion_errors(events, ignored, selected, repeat)
+    for error in errors:
+        print(f'gate: incomplete {suite}: {error}', flush=True)
+    if (errors or not summary or rc not in (0, 100) or (rc == 100 and not failed)
+            or not stress_complete(events, repeat)
+            or re.search(r'^\s*Cancelling due to|^warning: .*not run', log, re.M)):
+        return None
+    return failed
+
+
+def run_feature_suites(src, run_dir, scratch, plan, expr, target, threads, suites, repeat, t0):
+    if not plan:
+        return []
+    nextest = nextest_options(run_dir)
+    flags = cargo_flags(src)
+    build_environment = dict(env(src), CARGO_TARGET_DIR=f'{target}-features')
+    failed, broken = [], False
+    for index, (feature, binaries) in enumerate(plan.items(), start=1):
+        suite = 'feature-' + feature.replace('/', '+', 1)
+        home = scratch / f'f{index}'  # Leave room for Unix socket paths under TMPDIR.
+        workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm2']
+                      for binary in binaries)
+        commands = feature_commands(feature, binaries, expr, flags, nextest, workers, repeat)
+        result = run_feature_suite(src, run_dir, home, suite, binaries, commands,
+                                   build_environment, suites, repeat, t0)
+        broken |= result is None
+        failed.extend(result or ())
+    return None if broken else failed
+
+
+def feature_inventory_packages(suite, binaries, inventory):
+    missing = set(binaries) - inventory.keys()
+    if missing:
+        raise SuiteFailure(f'{suite} is missing declared binaries: {", ".join(sorted(missing))}')
+    return sorted({inventory[binary]['package-name'] for binary in binaries
+                   if any(not case['ignored'] and case['filter-match']['status'] == 'matches'
+                          for case in inventory[binary]['testcases'].values())})
+
+
+def run_feature_suite(src, run_dir, home, suite, binaries, commands, build_environment, suites, repeat, t0):
+    check, listing, command = commands
+    environment = suite_environment(src, run_dir, home)
+    environment.update(CARGO_HOME=build_environment['CARGO_HOME'],
+                       CARGO_TARGET_DIR=build_environment['CARGO_TARGET_DIR'])
+    # A case can exist only with the feature enabled. Ask Nextest to apply
+    # the caller's filter to the feature build before deciding what to run.
+    inventory = list_suite(src, run_dir, suite, listing, environment)
+    packages = feature_inventory_packages(suite, binaries, inventory)
+    if not packages:
+        return []
+    suites[suite] = packages
+    print(f'gate: checking {suite}', flush=True)
+    with (run_dir / f'{suite}-check.log').open('w') as log:
+        rc = subprocess.call(check, cwd=src, env=build_environment, stdout=log, stderr=subprocess.STDOUT)
+    if rc:
+        raise SuiteFailure(f'{suite} workspace check failed (exit {rc})')
+    process = start_suite(src, run_dir, suite, command, environment)
+    try:
+        return suite_results(run_dir, suite, process, inventory, repeat, t0)
+    finally:
+        process.terminate()
+        process.wait()
+
+
+def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run):
+    pkgs = [a for packages in suites.values() for p in packages for a in ('-p', p)]
+    folded = folded_tests(src)
+    targets = test_targets(metadata, {p for packages in suites.values() for p in packages}, folded)
+    subject_tool = src / 'test/gnu/tools/gate_vacuity.py'
+    subject_source = out(sys.executable, '-B', str(subject_tool), 'source', cwd=src, env=env(src))
+    command = [*nextest, 'list', '--cargo-profile', 'gate', *flags, *pkgs, *targets,
+               '--list-type', 'binaries-only', '--message-format', 'json']
+    path = run_dir / 'all-binaries.json'
+    with path.open('w') as f:
+        rc = subprocess.call(command, stdout=f, env=env(src), cwd=src)
+    if rc:
+        raise SuiteFailure(f'combined build failed (exit {rc})')
+    if run:
+        sh(sys.executable, '-B', str(subject_tool), 'prepare', '--run-dir', str(run_dir),
+           '--source', subject_source, '--command', json.dumps(command), cwd=src, env=env(src))
+    built = json.loads(path.read_text())
+    for suite, packages in suites.items():
+        selected = {k: b for k, b in built['rust-binaries'].items()
+                    if b['binary-id'].split('::', 1)[0] in packages
+                    and tuple(b['binary-id'].split('::', 1)) not in folded}
+        if {b['binary-id'].split('::', 1)[0] for b in selected.values()} != set(packages):
+            raise ValueError(f'gate: missing binaries for {suite}')
+        (run_dir / f'{suite}-binaries.json').write_text(json.dumps(dict(built, **{'rust-binaries': selected})))
+        print(f'gate: built {suite} ({time.monotonic() - t0:.0f}s)', flush=True)
+
+
+def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0):
+    procs, inventories = {}, {}
+    try:
+        for suite in suites:
+            environment = suite_environment(src, run_dir, scratch / suite)
+            options = ['--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
+                       '--binaries-metadata', str(run_dir / f'{suite}-binaries.json')]
+            listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']
+            inventories[suite] = list_suite(src, run_dir, suite, listing, environment)
+            command = nextest_run_command(nextest, options, expr, threads[suite], repeat)
+            procs[suite] = start_suite(src, run_dir, suite, command, environment)
+        results = [suite_results(run_dir, suite, process, inventories[suite], repeat, t0)
+                   for suite, process in procs.items()]
+        return None if None in results else [test for failed in results for test in failed]
+    finally:
+        for process in procs.values():
+            process.terminate()
+            process.wait()
+
+
 def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
-    """Build every workspace test target once, then run disjoint suites."""
+    """Build and run the default workspace suites, then the selected feature suites."""
     SHORT.mkdir(parents=True, exist_ok=True)
     scratch = pathlib.Path(tempfile.mkdtemp(dir=SHORT))  # short: Unix socket names are <= 108 bytes
-    procs, inventories = {}, {}
-    failure_path = run_dir / 'failure-reason.txt'
-    failure_path.unlink(missing_ok=True)
-    (run_dir / NOTICES).unlink(missing_ok=True)
-    (run_dir / EVIDENCE).unlink(missing_ok=True)
-    def incomplete(reason):
-        failure_path.write_text(reason + '\n')
-        print(f'gate: {reason}', flush=True)
-        return None
+    for name in ('failure-reason.txt', NOTICES, EVIDENCE):
+        (run_dir / name).unlink(missing_ok=True)
     try:
-        # One explicit config for build, inventory and execution, apart from
-        # the workspace's; slot admission supplies the memory limit, and this
-        # bounds test hangs.
-        config = run_dir / 'nextest.toml'
-        # The warm census loads GNU's loadup chain through abbrev.el into a
-        # fresh VM per file: about 275s per pass alone in the gate, and over
-        # 600s beside the display suite, so it gets a longer bound. The batch
-        # scaling probes bound each session by its CPU (scaling_live.py), which
-        # load does not stretch: their test ends on those bounds.
-        config.write_text('[profile.default]\n'
-                          'slow-timeout = { period = "600s", terminate-after = 1, grace-period = "0s" }\n'
-                          '[[profile.default.overrides]]\n'
-                          "filter = 'test(/(^|::)parity_ratchet_census_warm$/)'\n"
-                          'slow-timeout = { period = "1200s", terminate-after = 1, grace-period = "0s" }\n'
-                          '[[profile.default.overrides]]\n'
-                          "filter = 'test(=batch_probes_scale_within_their_budgets)'\n"
-                          'slow-timeout = { period = "3600s", terminate-after = 1, grace-period = "0s" }\n'
-                          # The Lisp tree's compile and an installer's, four compile
-                          # processes, cold for each new build (.config/nextest.toml
-                          # says more).
-                          '[[profile.default.overrides]]\n'
-                          "filter = 'test(/(^|::)(every_file_of_the_lisp_tree_compiles_but_the_known_failures"
-                          "|an_installers_tree_compile_keys_by_the_world_its_first_compile_built)$/)'\n"
-                          'slow-timeout = { period = "1800s", terminate-after = 1, grace-period = "0s" }\n'
-                          'threads-required = 4\n'
-                          '[[profile.default.overrides]]\n'
-                          "filter = 'test(/(^|::)every_file_of_the_lisp_tree_compiles_but_the_known_failures$/)'\n"
-                          'success-output = "final"\n')
-        nextest = ['cargo', 'nextest']
-        config_flags = ['--config-file', str(config), '--user-config-file', 'none']
-        flags = cargo_flags(src)
-        with open(run_dir / 'cargo-metadata.json', 'w') as f:
+        nextest, flags = nextest_options(run_dir), cargo_flags(src)
+        metadata_path = run_dir / 'cargo-metadata.json'
+        with metadata_path.open('w') as f:
             sh('cargo', 'metadata', '--format-version', '1', *flags, stdout=f, env=env(src), cwd=src)
-        suites.update(workspace_suites(json.loads((run_dir / 'cargo-metadata.json').read_text())))
-        pkgs = [a for packages in suites.values() for p in packages for a in ('-p', p)]
-        folded = folded_tests(src)
-        targets = test_targets(json.loads((run_dir / 'cargo-metadata.json').read_text()),
-                               {p for packages in suites.values() for p in packages}, folded)
-        subject_tool = src / 'test/gnu/tools/gate_vacuity.py'
-        subject_source = out(sys.executable, '-B', str(subject_tool), 'source', cwd=src, env=env(src))
-        build_command = [*nextest, 'list', *config_flags, '--cargo-profile', 'gate', *flags, *pkgs, *targets,
-                         '--list-type', 'binaries-only', '--message-format', 'json']
-        with open(run_dir / 'all-binaries.json', 'w') as f:
-            rc = subprocess.call(build_command, stdout=f, env=env(src), cwd=src)
-        if rc:
-            return incomplete(f'combined build failed (exit {rc})')
-        if run:
-            sh(sys.executable, '-B', str(subject_tool), 'prepare', '--run-dir', str(run_dir),
-               '--source', subject_source, '--command', json.dumps(build_command), cwd=src, env=env(src))
-        built = json.loads((run_dir / 'all-binaries.json').read_text())
-        for suite, packages in suites.items():
-            binaries = run_dir / f'{suite}-binaries.json'
-            # Nextest IDs are PACKAGE for a lib and PACKAGE::TARGET otherwise.
-            selected = {k: b for k, b in built['rust-binaries'].items()
-                        if b['binary-id'].split('::', 1)[0] in packages
-                        and tuple(b['binary-id'].split('::', 1)) not in folded}
-            if {b['binary-id'].split('::', 1)[0] for b in selected.values()} != set(packages):
-                raise ValueError(f'gate: missing binaries for {suite}')
-            binaries.write_text(json.dumps(dict(built, **{'rust-binaries': selected})))
-            print(f'gate: built {suite} ({time.monotonic() - t0:.0f}s)', flush=True)
-            if run:                                 # runs from the listed binaries: no cargo, no build lock
-                inventory_path = run_dir / f'{suite}-tests.json'
-                test_environment = run_env(src, scratch / suite)
-                # Tests that pass but must still reach a human (the parity
-                # ratchet's UNCONFIRMED forgiveness) append lines here.
-                test_environment['ROMACS_GATE_NOTICES'] = str(run_dir / NOTICES)
-                # ...and tests whose PASS must stay auditable keep their
-                # verdicts here (nextest drops a passing test's output).
-                test_environment['ROMACS_GATE_EVIDENCE'] = str(run_dir / EVIDENCE)
-                test_environment['ROMACS_VACUITY_RECEIPT'] = str(run_dir / 'VACUITY-VERDICT.json')
-                test_environment['ROMACS_MEMBER_EVIDENCE'] = str(run_dir / 'MEMBER-EVIDENCE.json')
-                with open(inventory_path, 'w') as inventory:
-                    sh_args = [*nextest, 'list', *config_flags, '--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
-                               '--binaries-metadata', str(binaries), '-E', expr, '--message-format', 'json']
-                    rc = subprocess.call(sh_args, stdout=inventory, env=test_environment, cwd=src)
-                    if rc:
-                        return incomplete(f'{suite} test inventory failed (exit {rc})')
-                inventories[suite] = json.loads(inventory_path.read_text())['rust-suites']
-                cmd = [*nextest, 'run', *config_flags, '--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
-                       '--binaries-metadata', str(binaries), '-E', expr, '--no-fail-fast', '--no-tests=pass',
-                       '--test-threads', str(threads[suite]), '--message-format', 'libtest-json-plus',
-                       '--status-level', 'fail', '--final-status-level', 'fail']
-                if repeat > 1:
-                    cmd += ['--stress-count', str(repeat), '--retries', '0']
-                with open(run_dir / f'{suite}.jsonl', 'w') as o, open(run_dir / f'{suite}.log', 'w') as e:
-                    procs[suite] = subprocess.Popen(cmd, env=test_environment, cwd=src, stdout=o, stderr=e)
-        failed, broken = [], False
-        for suite, p in procs.items():
-            rc = p.wait()
-            summary = [l.strip() for l in (run_dir / f'{suite}.log').read_text(errors='replace').splitlines()
-                       if l.strip().startswith('Summary [')]
-            print(f'gate: {suite} exit={rc} {summary[-1] if summary else "(no summary)"} '
-                  f'({time.monotonic() - t0:.0f}s)', flush=True)
-            ids, events = [], []
-            for line in (run_dir / f'{suite}.jsonl').read_text(errors='replace').splitlines():
-                if line.startswith('{'):
-                    x = json.loads(line)
-                    events.append(x)
-                    if x.get('type') == 'test' and x.get('event') in ('failed', 'timeout'):
-                        ids.append(canonical_test_name(x['name']))
-            failed += ids
-            ignored, selected_tests = set(), set()
-            for binary in inventories[suite].values():
-                for name, test in binary['testcases'].items():
-                    identity = f"{binary['package-name']}::{binary['binary-name']}${name}"
-                    if test['ignored']:
-                        ignored.add(identity)
-                    elif test['filter-match']['status'] == 'matches':
-                        selected_tests.add(identity)
-            errors = test_completion_errors(events, ignored, selected_tests, repeat)
-            for error in errors:
-                print(f'gate: incomplete {suite}: {error}', flush=True)
-            broken |= bool(errors)
-            log = (run_dir / f'{suite}.log').read_text(errors='replace')
-            # Complete: a summary, exit 0 or 100 (tests failed) with the failures
-            # recorded, and no tests left unrun by a signal or a crash.
-            broken |= (not summary or rc not in (0, 100) or (rc == 100 and not ids)
-                       or not stress_complete(events, repeat)
-                       or re.search(r'^\s*Cancelling due to|^warning: .*not run', log, re.M) is not None)
-        if broken:
-            return incomplete('test execution incomplete (see suite logs)')
-        (run_dir / 'failures.txt').write_text(''.join(f'{i}\n' for i in sorted(failed)))
+        metadata = json.loads(metadata_path.read_text())
+        try:
+            plan = feature_plan(feature_tests(src), metadata) if run else {}
+        except ValueError as error:
+            raise SuiteFailure(str(error)) from error
+        suites.update(workspace_suites(metadata))
+        build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run)
+        if not run:
+            return []
+        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
+        if failed is None:
+            return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
+        if plan:
+            features_failed = run_feature_suites(src, run_dir, scratch, plan, expr, metadata['target_directory'],
+                                                 threads, suites, repeat, t0)
+            if features_failed is None:
+                return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
+            failed += features_failed
+        (run_dir / 'failures.txt').write_text(''.join(f'{name}\n' for name in sorted(failed)))
         return failed
-    finally:                                    # however the run ends, nothing outlives it
-        for p in procs.values():
-            p.terminate()                       # a no-op once the suite has been waited for
-            p.wait()
+    except SuiteFailure as error:
+        return incomplete_run(run_dir, str(error))
+    finally:
         remove_scratch(scratch)
 
 
@@ -946,7 +1106,9 @@ def gate_main():
         ORACLE = _override_oracle(args.oracle) if args.oracle else _pinned_oracle(wt)
         return reuse(wt, args, group)
     tree = freeze(wt, staged=args.staged)
-    expr = args.rest[0] if args.mode == 'focused' else changed_filter(wt, *args.rest[:1]) or 'all()' if args.mode == 'changed' else 'all()'
+    expr = args.rest[0] if args.mode == 'focused' else 'all()'
+    if args.mode == 'changed':
+        expr = changed_filter(wt, *args.rest[:1]) or 'all()'
     (CACHE / 'runs').mkdir(parents=True, exist_ok=True)
     run_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'{lane}-{time.strftime("%Y%m%d-%H%M%S")}-', dir=CACHE / 'runs'))
     frozen = out('git', 'show', f'{tree}:tools/gate', cwd=wt)

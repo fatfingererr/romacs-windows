@@ -366,7 +366,7 @@ impl Vm {
     }
     /// Whether the host shows more top-level frames than the first.
     pub(crate) fn host_top_level_frames(&mut self) -> bool {
-        self.host_input.as_mut().is_some_and(|host| host.top_level_frames())
+        self.with_host_input(|host| host.top_level_frames()).unwrap_or(false)
     }
     /// frame.el `frame-use-time': the highest `window-use-time' of any
     /// window in FRAME's window tree, 0 for none.
@@ -764,7 +764,7 @@ impl crate::window::Windows<'_> {
         let frame = self.decode_live_frame(frame)?;
         let top = self.vm.top_frame(frame);
         let id = self.vm.frame(top).map_err(internal)?.id;
-        if let Some(host) = self.vm.host_input.as_mut() { host.focus_frame(id); }
+        self.vm.with_host_input(|host| host.focus_frame(id));
         Ok(())
     }
     /// A live child frame, or GNU's error for the top-level frame CALLER cannot

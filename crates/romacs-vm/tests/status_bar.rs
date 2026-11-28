@@ -731,3 +731,50 @@ fn a_display_change_forgets_the_bars_click_target() {
     bar(&mut vm);
     assert_eq!(eval(&mut vm, target), "t", "painted again, found again");
 }
+
+/// A face the bar's own Lisp changes (a mode-line `:eval') lets the face
+/// tables go while the bar still uses the one it selected before that Lisp
+/// ran: that frame keeps the table's faces, the next shows the change. So
+/// does the tab bar's Lisp, even when it builds the status bar's line
+/// inside it, which selects a table of its own (lanes/s2-send S8d).
+#[test]
+fn a_face_the_bars_own_lisp_changes_paints_once_it_ran() {
+    let mut vm = session();
+    let z_face = |shown: &romacs_layout_input::StatusBarSnapshot| {
+        let at = shown.text.utf8.find('z').expect("z shown");
+        let run = shown.text.face_runs.iter().find(|run| run.bytes.contains(&at)).expect("a run for the coloured face");
+        shown.faces[run.face.0 as usize].foreground
+    };
+    eval(&mut vm, r##"(progn (defface coloured-face '((t :foreground "#0000ff")) "c")
+                             (set-face-attribute 'mode-line-active nil :background "#111111")
+                             (setq mode-line-format (list (propertize "z" 'face 'coloured-face))))"##);
+    // The table the bar selects has both faces realized.
+    bar(&mut vm);
+    eval(&mut vm, r##"(setq mode-line-format
+                            '(:eval (progn (set-face-attribute 'mode-line-active nil :background "#abcdef")
+                                           (propertize "z" 'face 'coloured-face))))"##);
+    let changing = bar(&mut vm);
+    assert_eq!(changing.faces[changing.face.0 as usize].background, [0x11, 0x11, 0x11], "the frame whose Lisp changed it");
+    assert_eq!(z_face(&changing), [0, 0, 255]);
+    let next = bar(&mut vm);
+    assert_eq!(next.faces[next.face.0 as usize].background, [0xab, 0xcd, 0xef], "the next frame");
+    assert_eq!(z_face(&next), [0, 0, 255]);
+
+    eval(&mut vm, r##"(progn (setq mode-line-format "x")
+                             (defface tab-face '((t :foreground "#010101")) "t")
+                             (setq tab-row (propertize "tab" 'face 'tab-face))
+                             (defalias 'romacs--tab-bar-string (lambda () tab-row))
+                             (modify-frame-parameters nil '((tab-bar-lines . 1))))"##);
+    let tab_face = |vm: &mut Vm| {
+        let tabs = snapshot(vm).tab_bar.expect("a tab bar");
+        let run = tabs.text.face_runs.first().expect("a run for the tab's face");
+        tabs.faces[run.face.0 as usize].foreground
+    };
+    assert_eq!(tab_face(&mut vm), [1, 1, 1]);
+    eval(&mut vm, r##"(defalias 'romacs--tab-bar-string
+                        (lambda () (set-face-attribute 'tab-face nil :foreground "#030303")
+                                   (romacs--status-bar-text)
+                                   tab-row))"##);
+    assert_eq!(tab_face(&mut vm), [1, 1, 1], "the frame whose Lisp changed it");
+    assert_eq!(tab_face(&mut vm), [3, 3, 3], "the next frame");
+}

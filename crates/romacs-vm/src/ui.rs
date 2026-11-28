@@ -11,6 +11,7 @@
 //! VM's entry.
 use crate::Vm;
 use crate::display_host::{Display, DisplayHost};
+use crate::host_input::{HostInput, HostWait};
 use crate::layout_host::LayoutHost;
 use crate::owner::display::OwnerUi;
 use crate::session_host::SessionHost;
@@ -30,13 +31,17 @@ pub(crate) struct Ui {
     pub(crate) terminal_host: Option<Box<dyn TerminalHost>>,
     /// An owner's display and the windows it laid out (owner/display.rs).
     pub(crate) owner: Option<OwnerUi>,
+    /// The embedder's keyboard while one is attached (host_input.rs).
+    pub(crate) host_input: Option<Box<dyn HostInput>>,
+    /// A host wait in progress, its host moved out of `host_input`.
+    pub(crate) host_wait: Option<HostWait>,
 }
 
 impl Ui {
     /// Whether no host is attached.
     fn is_empty(&self) -> bool {
         self.layout_host.is_none() && self.session_host.is_none() && self.display.is_none() && self.terminal_host.is_none()
-            && self.owner.is_none()
+            && self.owner.is_none() && self.host_input.is_none() && self.host_wait.is_none()
     }
 }
 
@@ -159,6 +164,17 @@ impl Vm {
         self.ui(|ui| ui.display.as_mut().map(f)).flatten()
     }
 
+    /// F on the attached keyboard, None with none (or during a host wait,
+    /// which holds it).
+    pub(crate) fn with_host_input<R>(&mut self, f: impl FnOnce(&mut (dyn HostInput + 'static)) -> R) -> Option<R> {
+        self.ui(|ui| ui.host_input.as_mut().map(|host| f(host.as_mut()))).flatten()
+    }
+
+    /// Whether a keyboard is attached and not in a host wait.
+    pub(crate) fn has_host_input(&self) -> bool {
+        self.ui_ref(|ui| ui.host_input.is_some()).unwrap_or(false)
+    }
+
     /// F on the terminal service, or the error a terminal command gives
     /// without one.
     pub(crate) fn with_terminal_host<R>(&mut self, f: impl FnOnce(&mut (dyn TerminalHost + 'static)) -> R) -> Result<R, String> {
@@ -175,6 +191,13 @@ mod tests {
     impl LayoutHost for NoLayout {
         fn measure(&mut self, _: &MeasureInput) -> Result<Measured, String> { Err("none".into()) }
         fn lay_out(&mut self, _: &FrameSnapshot) -> Result<Vec<WindowEnd>, String> { Err("none".into()) }
+    }
+
+    struct NoKeys;
+    impl HostInput for NoKeys {
+        fn input_pending(&mut self) -> bool { false }
+        fn redisplay(&mut self, _: crate::HostFrame) -> Result<Vec<crate::WindowEnd>, String> { Ok(vec![]) }
+        fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<crate::HostEvent, String> { Err("none".into()) }
     }
 
     fn entries() -> usize {
@@ -206,6 +229,21 @@ mod tests {
         assert!(a.has_layout_host(), "B's detach leaves A's host");
         assert!(!b.has_layout_host() && b.ui_key.is_none());
         assert!(!c.has_layout_host() && c.ui_key.is_none());
+    }
+
+    #[test]
+    fn a_keyboard_is_a_host_of_the_ui() {
+        let (mut a, mut b) = (Vm::new(), Vm::new());
+        a.set_host_input(Some(Box::new(NoKeys)));
+        assert!(a.has_host_input() && a.ui_key.is_some());
+        assert_eq!(a.with_host_input(|host| host.input_pending()), Some(false));
+        assert!(!b.has_host_input() && b.with_host_input(|host| host.input_pending()).is_none(), "B has no keyboard of A's");
+        a.set_layout_host(Some(Box::new(NoLayout)));
+        a.set_host_input(None);
+        assert!(!a.has_host_input() && a.ui_key.is_some(), "the layout host keeps the entry");
+        a.set_layout_host(None);
+        assert!(a.ui_key.is_none(), "the last detach removes the key");
+        b.set_host_input(None);
     }
 
     #[test]

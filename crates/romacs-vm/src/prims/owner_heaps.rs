@@ -18,3 +18,11 @@ defsubr! { name = "romacs--owner-heaps-totals", gnu = "romacs:owner-heaps", effe
 fn romacs_owner_heaps_totals(cx) {
     cx.owner_heaps_totals()
 }}
+
+// (romacs--owner-heap-of OBJECT): (HEAP . INDEX), the heap OBJECT's card
+// belongs to (0 the world's, 255 a buffer handle's, else an owner's) and its
+// index in the objects table, or nil for anything else.
+defsubr! { name = "romacs--owner-heap-of", gnu = "romacs:owner-heaps", effect = Reads,
+fn romacs_owner_heap_of(cx, object: Value) {
+    cx.owner_heap_of(object)
+}}

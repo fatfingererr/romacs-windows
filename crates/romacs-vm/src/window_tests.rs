@@ -933,8 +933,9 @@ fn a_remapping_added_after_a_paint_makes_a_band_new() {
     let window = vm.selected_window_value().unwrap();
     let (band, face, _) = vm.painted_band(window, false).unwrap();
     let table = vm.window_faces(window).unwrap();
-    assert!((face.0 as usize) < table.len(), "the handle indexes the table a layout will read");
-    assert!(band.is_some_and(|band| band.face_runs.iter().all(|run| (run.face.0 as usize) < table.len())), "so do its runs");
+    let len = vm.face_table(&table).len();
+    assert!((face.0 as usize) < len, "the handle indexes the table a layout will read");
+    assert!(band.is_some_and(|band| band.face_runs.iter().all(|run| (run.face.0 as usize) < len)), "so do its runs");
     let changed = vm.frame_snapshot(800, 576).unwrap().windows[0].snapshot.clone();
     assert_eq!(changed.faces[0].foreground, [0, 255, 0], "the window shows the new table");
 }

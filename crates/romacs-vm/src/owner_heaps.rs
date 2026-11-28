@@ -10,7 +10,10 @@
 //! first turn and kept for life; past `H_BUF - 1` owners, a turn allocates in
 //! the world. Buffer handles live in `H_BUF` cards (§7), so a handout of a
 //! buffer passes the holder test; windows, frames, terminals and window
-//! configurations stay the world's.
+//! configurations stay the world's. Handles take those cards from the first
+//! owner's heap on, or from a world's restore on: a restored VM is never a
+//! world build's, which compacts and captures the VM it builds. The image's
+//! own buffers stay in the world's cards.
 use crate::data::Object;
 use crate::table::{H_BUF, WORLD_HEAP};
 use crate::{Result, Vm};
@@ -33,6 +36,9 @@ pub(crate) struct Turns {
     outer: Vec<Option<u8>>,
     /// Turns closed.
     turns: u64,
+    /// Whether a handle takes its kind's cards (`Vm::allocate_handle`): once
+    /// an owner's heap is made, or the VM is restored from an image.
+    handles: bool,
 }
 
 impl Turns {
@@ -46,6 +52,7 @@ impl Turns {
             return WORLD_HEAP;
         }
         self.next += 1;
+        self.handles = true;
         self.by_buffer.insert(buffer, self.next);
         self.next
     }
@@ -146,12 +153,19 @@ impl Vm {
         self.conses.has_owned_cards() || self.cells.has_owned_cards() || self.closures.has_owned_cards()
             || self.objects.has_owned_cards()
     }
+    /// A world's image is restored into this VM (`world::image::restore`):
+    /// from now on a buffer takes an `H_BUF` card, in a turn or not. No world
+    /// build compacts or captures a restored VM.
+    pub(crate) fn owner_heaps_restored(&mut self) {
+        self.owner_turns.handles = true;
+    }
     /// OBJECT in a new entry: a buffer in an `H_BUF` card, another handle in
     /// the world's, or None for the ordinary path (`allocate_object`). Only
-    /// once an owner's turn has opened: until then the VM is beta's, and a
-    /// world build compacts (the image's buffers stay in the world's cards).
+    /// once an owner's heap is made or the VM restored (`Turns::handles`):
+    /// until then the VM may be a world build's, which compacts and captures
+    /// it (the image's buffers stay in the world's cards).
     pub(crate) fn allocate_handle(&mut self, object: Object) -> std::result::Result<usize, Object> {
-        if self.owner_turns.next == 0 {
+        if !self.owner_turns.handles {
             return Err(object);
         }
         let stamp = self.objects.flags() & crate::table::L1 != 0;

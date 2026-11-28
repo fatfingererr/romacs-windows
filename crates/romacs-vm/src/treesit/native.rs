@@ -393,9 +393,13 @@ impl Parser {
 }
 
 /// A node of a live tree generation. Copy, as the runtime's TSNode is; the
-/// caller keeps its `Tree` alive (`TreeOwner` in `treesit::Node`).
+/// caller keeps its generation alive (`treesit::Node::tree`). `Send`, as the
+/// crate's node is: a generation is a frozen tree.
 #[derive(Clone, Copy)]
-pub(crate) struct Node(TSNode);
+pub(crate) struct Node(tree_sitter::Node<'static>);
+
+/// `Send`, as a `Vm` moving to another thread needs its Lisp nodes to be.
+const _: fn() = || { fn send<T: Send>() {} send::<Node>(); };
 
 macro_rules! node_flag {
     ($($name:ident),* $(,)?) => {$(
@@ -404,30 +408,27 @@ macro_rules! node_flag {
 }
 macro_rules! node_step {
     ($($name:ident),* $(,)?) => {$(
-        pub(crate) fn $name(self) -> Option<Node> { self.ts().$name().map(Node::from) }
+        pub(crate) fn $name(self) -> Option<Node> { self.0.$name().map(Node) }
     )*};
 }
 
 impl From<tree_sitter::Node<'_>> for Node {
+    /// NODE, kept past its borrow of the tree: its lifetime is the owner's,
+    /// which the type cannot name.
     fn from(node: tree_sitter::Node<'_>) -> Self {
-        Node(node.into_raw())
+        // SAFETY: a node of a tree its owner keeps alive (see the type),
+        // read only while the caller holds the node.
+        Node(unsafe { tree_sitter::Node::from_raw(node.into_raw()) })
     }
 }
 
 impl Node {
     pub(super) fn raw(self) -> TSNode {
+        self.0.into_raw()
+    }
+    /// The crate's view of this node; nodes it reaches share its lifetime.
+    pub(super) fn ts(self) -> tree_sitter::Node<'static> {
         self.0
-    }
-    /// The crate's view of this node. Its lifetime is the owner's, which
-    /// the type cannot name: the view never leaves the method that asks.
-    fn ts(self) -> tree_sitter::Node<'static> {
-        // SAFETY: a node of a tree its owner keeps alive (see the type),
-        // read only while the caller holds the node.
-        unsafe { tree_sitter::Node::from_raw(self.0) }
-    }
-    /// ts_node_is_null: no node, as a step past the last sibling gives.
-    pub(crate) fn is_null(self) -> bool {
-        self.0.id.is_null()
     }
     node_flag! { is_named, is_missing, is_extra, has_error }
     node_step! { next_sibling, prev_sibling, next_named_sibling, prev_named_sibling }
@@ -436,7 +437,7 @@ impl Node {
         // SAFETY: the node's tree is live (see the type); a non-null name is
         // the grammar's static NUL-terminated string.
         unsafe {
-            let name = ffi::ts_node_type(self.0);
+            let name = ffi::ts_node_type(self.raw());
             (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())
         }
     }
@@ -450,17 +451,17 @@ impl Node {
         if named { self.ts().named_child_count() as u32 } else { self.ts().child_count() as u32 }
     }
     pub(crate) fn child(self, index: u32, named: bool) -> Option<Node> {
-        if named { self.ts().named_child(index) } else { self.ts().child(index) }.map(Node::from)
+        if named { self.0.named_child(index) } else { self.0.child(index) }.map(Node)
     }
     pub(crate) fn field_name_for_child(self, index: u32) -> Option<&'static [u8]> {
         self.ts().field_name_for_child(index).map(str::as_bytes)
     }
     pub(crate) fn child_by_field_name(self, name: &[u8]) -> Option<Node> {
-        self.ts().child_by_field_name(name).map(Node::from)
+        self.0.child_by_field_name(name).map(Node)
     }
     pub(crate) fn descendant_for_range(self, start: u32, end: u32, named: bool) -> Option<Node> {
         let (start, end) = (start as usize, end as usize);
-        if named { self.ts().named_descendant_for_byte_range(start, end) } else { self.ts().descendant_for_byte_range(start, end) }.map(Node::from)
+        if named { self.0.named_descendant_for_byte_range(start, end) } else { self.0.descendant_for_byte_range(start, end) }.map(Node)
     }
     /// ts_node_string: the S-expression of the subtree.
     pub(crate) fn sexp(self) -> Vec<u8> {
@@ -472,7 +473,8 @@ impl Node {
     }
     /// The identity `ts_node_eq` compares, for `sxhash-equal`.
     pub(crate) fn identity(self) -> (usize, usize) {
-        (self.0.tree as usize, self.0.id as usize)
+        let raw = self.raw();
+        (raw.tree as usize, raw.id as usize)
     }
 }
 
@@ -485,7 +487,7 @@ impl Cursor {
         Self(node.ts().walk())
     }
     pub(crate) fn node(&self) -> Node {
-        Node::from(self.0.node())
+        Node(self.0.node())
     }
     pub(crate) fn parent(&mut self) -> bool {
         self.0.goto_parent()

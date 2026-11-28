@@ -1528,14 +1528,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     profiler: profiler::Profiler,
-    /// The embedder's keyboard while one is attached (host_input.rs).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    host_input: Option<Box<dyn host_input::HostInput>>,
-    /// A host wait in progress, its host moved out of `host_input`.
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    host_wait: Option<host_input::HostWait>,
     /// A host event a `switch-frame' event went before, and the id of the
     /// top-level frame it came from: the next read's (host_input.rs).
     #[snapshot(at_rest)]
@@ -1991,8 +1983,6 @@ impl Vm {
             source_cache: source_cache::SourceCache::default(),
             macros: HashSet::default(),
             profiler: profiler::Profiler::default(),
-            host_input: None,
-            host_wait: None,
             deferred_event: None,
             typing: typing::Typing::default(),
             ui_key: None,

@@ -497,6 +497,8 @@ impl Table<Object> {
     /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
+        #[cfg(feature = "owner-heaps-count")]
+        self.census_holder(i);
         #[cfg(feature = "owner-heaps")]
         let flagged = i < self.entries.len() && self.store_flags(i) != 0;
         #[cfg(not(feature = "owner-heaps"))]
@@ -568,6 +570,8 @@ impl<T: HeapEntry + Fill> Table<T> {
     /// registers: a handler that inlines a store keeps its dispatch a jump.
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
+        #[cfg(feature = "owner-heaps-count")]
+        self.census_holder(i);
         if self.store_flags(i) != 0 {
             return self.store_at_flagged(i);
         }
@@ -699,6 +703,12 @@ impl<T: Fill> Table<T> {
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> usize {
         if self.flags != 0 {
+            // An owner's turn alone (no `L1`) bumps its cursor here; the rest,
+            // a new card included, goes out of line.
+            #[cfg(feature = "owner-heaps")]
+            if self.flags == owner::OWNER && let Some(i) = self.owner_bump() {
+                return self.owner_place(i, value);
+            }
             return self.alloc_flagged(value);
         }
         self.alloc_stamped(value, false)
