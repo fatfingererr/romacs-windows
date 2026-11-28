@@ -188,6 +188,8 @@ impl Vm {
     /// `prepare_change` of BUFFER, the current one, given the change's BYTES
     /// when the text has INTERVALS or OVERLAYS.
     fn prepare_change_at(&mut self, buffer: Value, start: i64, end: i64, bytes: Option<(ByteOffset, ByteOffset)>, intervals: bool, overlays: bool) -> Faulty<Prepared> {
+        #[cfg(test)]
+        PREPARES.with(|n| n.set(n.get() + 1));
         let slots = self.change_slots();
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         // Fbarf_if_buffer_read_only (START).
@@ -705,4 +707,15 @@ mod kernel_tests {
         assert_eq!(vm.mutator.stack.test_vec().pop(), Some(held));
         assert!(!vm.conses.is_free(held.index(3).unwrap()), "the engine's register lost what it held");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The edit preparations this thread has made (`prepare_change_at`).
+    static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The edit preparations this thread has made so far.
+#[cfg(test)]
+pub(crate) fn prepares() -> usize {
+    PREPARES.with(std::cell::Cell::get)
 }
