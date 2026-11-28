@@ -19,9 +19,8 @@ Checks and runners for branches and the merge queue.
   tree, so that half imports nothing from `tools/lib/`.
 
 ## Contracts
-- A finding is one line that says where, what, and after `; fix:` how.
-  `tools/romacs-lint` compares findings without their line number and fix, so
-  a finding that only moved is not new.
+- A finding gives where, what and after `; fix:` how, on one line.
+  `tools/romacs-lint` ignores line numbers and fixes when comparing findings.
 - A stage that could not run leaves its check incomplete, never passed:
   `tools/dev-check` exits 2 for it, 1 for a failure.
 - A check holds a branch to its merge-base with the trunk. The epoch stage
@@ -45,8 +44,7 @@ Checks and runners for branches and the merge queue.
 - Nextest refuses a whole filter over one `binary_id` no package has. Only a
   package with folded test targets (`all`, `gnu`) is asked for them
   (`impact.test_file`).
-- Git quotes a path that has a quote, a backslash or a byte past ASCII. Read
-  its NUL-delimited output (`-z`) wherever a path is used again.
+- Use Git's NUL-delimited output (`-z`) when reusing paths to avoid Git quoting.
 - Two checkouts sharing a `CARGO_TARGET_DIR` can build one's folded tests
   with the other's file list (`crates/romacs-vm-test-build/list.rs` reruns on
   newer mtimes only): give each its own target, or touch both tests dirs first.
@@ -57,4 +55,6 @@ Checks and runners for branches and the merge queue.
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
   Forge reads it from the merged tree and runs them on a `CARGO_INCREMENTAL=0` editor build.
+- `tools/lib/nonincremental_ert.txt` lists ERT cases with instruction or runtime budgets.
+  Judge those cases on an editor built with `CARGO_INCREMENTAL=0`.
 - Prefer work (instructions, paints) in live harness verdicts because load stretches wall time.

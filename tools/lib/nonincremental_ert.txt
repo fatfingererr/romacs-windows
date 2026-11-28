@@ -1,0 +1,5 @@
+# Repository-relative suite file and exact ERT test name, then the reason.
+test/packages/gnosis/gnosis-test-weak.el gnosis-weak-collection-scale-refresh-is-bounded  # elapsed-time budgets for settling and refreshing at scale
+test/romacs/lisp/romacs-agent-log-queue-tests.el romacs-agent-log-queue-rows-scale  # elapsed-time ratio across queue sizes
+test/romacs/lisp/romacs-json-tests.el romacs-json-read-cost  # instruction budget per JSON character
+test/romacs/lisp/romacs-mule-tests.el romacs-mule-translation-table-cost  # instruction budget per translation mapping
