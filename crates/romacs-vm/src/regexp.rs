@@ -12,6 +12,9 @@ pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 mod entry_tests;
 #[path = "regexp_plain.rs"]
 mod plain;
+#[path = "regexp_lines.rs"]
+mod lines;
+pub(crate) use lines::{LineKind, LineScan};
 #[cfg(test)]
 #[path = "regexp_cache_tests.rs"]
 mod cache_tests;

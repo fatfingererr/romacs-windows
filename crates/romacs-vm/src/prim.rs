@@ -2206,6 +2206,7 @@ mod leaf {
     #[cfg(feature = "owner-heaps")]
     mod owner_heaps;
     mod fontify_stops;
+    mod line_events;
     mod markdown;
     mod compiled_lisp;
     mod casetab;

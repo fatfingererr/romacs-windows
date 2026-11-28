@@ -614,30 +614,11 @@ is non-nil, it also prints a message describing the number of deletions."
 	   (equal current-prefix-arg '(16))
 	   (equal current-prefix-arg '(64))
 	   t)))
-  (let ((lines (unless adjacent (make-hash-table :test 'equal)))
-	line prev-line first-line
-	(count 0)
+  (let ((count 0)
 	(beg (copy-marker beg))
 	(end (copy-marker end)))
     (save-excursion
-      (goto-char (if reverse end beg))
-      (if (and reverse (bolp)) (forward-char -1))
-      (while (if reverse
-		 (not first-line)
-	       (and (< (point) end) (not (eobp))))
-	(setq first-line (and reverse (or (<= (point) beg) (bobp))))
-	(setq line (buffer-substring-no-properties
-		    (line-beginning-position) (line-end-position)))
-        (if (and keep-blanks (string= "" line))
-            (forward-line 1)
-          (if (if adjacent (equal line prev-line) (gethash line lines))
-              (progn
-                (delete-region (progn (forward-line 0) (point))
-                               (progn (forward-line 1) (point)))
-                (if reverse (forward-line -1))
-                (setq count (1+ count)))
-            (if adjacent (setq prev-line line) (puthash line t lines))
-            (forward-line (if reverse -1 1))))))
+      (setq count (sort--delete-duplicate-lines beg end reverse adjacent keep-blanks)))
     (set-marker beg nil)
     (set-marker end nil)
     (when interactive
@@ -647,6 +628,84 @@ is non-nil, it also prints a message describing the number of deletions."
 	       (if (= count 1) "" "s")
 	       (if reverse " backward" "")))
     count))
+
+(defun sort--duplicate-lines-loop (beg end reverse adjacent keep-blanks seen count)
+  "Run `delete-duplicate-lines'' loop from point over BEG to END.
+REVERSE, ADJACENT and KEEP-BLANKS are its arguments; SEEN, (LINES
+. PREVIOUS), holds the lines read so far, and COUNT the deletions."
+  (let ((lines (car seen)) (prev-line (cdr seen)) line first-line)
+    (while (if reverse
+	       (not first-line)
+	     (and (< (point) end) (not (eobp))))
+      (setq first-line (and reverse (or (<= (point) beg) (bobp))))
+      (setq line (buffer-substring-no-properties
+		  (line-beginning-position) (line-end-position)))
+      (if (and keep-blanks (string= "" line))
+          (forward-line 1)
+        (if (if adjacent (equal line prev-line) (gethash line lines))
+            (progn
+              (delete-region (progn (forward-line 0) (point))
+                             (progn (forward-line 1) (point)))
+              (if reverse (forward-line -1))
+              (setq count (1+ count)))
+          (if adjacent (setq prev-line line) (puthash line t lines))
+          (forward-line (if reverse -1 1)))))
+    count))
+
+(defun sort--seen-lines (from to adjacent keep-blanks backward)
+  "The lines from FROM to TO a resumed `delete-duplicate-lines' has read.
+Return (LINES . PREVIOUS): a table of them, or with ADJACENT the one
+read last, the first when BACKWARD.  KEEP-BLANKS leaves out empty ones."
+  (let ((lines (unless adjacent (make-hash-table :test 'equal)))
+        previous)
+    (save-excursion
+      (goto-char from)
+      (while (< (point) to)
+        (let ((line (buffer-substring-no-properties (pos-bol) (pos-eol))))
+          (cond ((and keep-blanks (string= line "")))
+                ((not adjacent) (puthash line t lines))
+                ((not (and backward previous)) (setq previous line))))
+        (forward-line 1)))
+    (cons lines previous)))
+
+(defun sort--line-fields-p (beg end)
+  "Whether a `field' could stop `line-beginning-position' in BEG..END's lines."
+  (and (not inhibit-field-text-motion)
+       (let ((from (save-excursion (goto-char beg) (pos-bol)))
+             (to (save-excursion (goto-char end) (pos-eol))))
+         (or (plist-get default-text-properties 'field)
+             (assq 'field char-property-alias-alist)
+             (text-property-not-all from to 'field nil)
+             (let (field)
+               (dolist (overlay (overlays-in from to) field)
+                 (when (overlay-get overlay 'field) (setq field t))))))))
+
+(defun sort--delete-duplicate-lines (beg end reverse adjacent keep-blanks)
+  "Delete the duplicate lines from BEG to END, markers; count them.
+Apply the native plan where there is one, else run the Lisp loop, and
+the Lisp loop from where the plan stops.  REVERSE, ADJACENT and
+KEEP-BLANKS are `delete-duplicate-lines''s."
+  (let* ((plan (lambda (&optional from)
+                 (romacs--duplicate-line-events (marker-position beg) (marker-position end)
+                                                reverse adjacent keep-blanks from)))
+         (first (unless (sort--line-fields-p beg end) (funcall plan)))
+         (result (and first (replace--apply-line-plan
+                             first (lambda (state) (funcall plan (car state)))))))
+    (cond ((and result (null (cdr result))) (car result))
+          (result
+           (goto-char (cadr result))
+           (sort--duplicate-lines-loop
+            beg end reverse adjacent keep-blanks
+            (if reverse
+                (sort--seen-lines (save-excursion (forward-line 1) (point)) end adjacent nil t)
+              (sort--seen-lines (save-excursion (goto-char beg) (pos-bol)) (point)
+                                adjacent keep-blanks nil))
+            1))
+          (t (goto-char (if reverse end beg))
+             (if (and reverse (bolp)) (forward-char -1))
+             (sort--duplicate-lines-loop beg end reverse adjacent keep-blanks
+                                         (cons (unless adjacent (make-hash-table :test 'equal)) nil)
+                                         0)))))
 
 (provide 'sort)
 
