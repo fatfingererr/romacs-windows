@@ -3,10 +3,10 @@
   "rows_tessellated": 1,
   "rows_reused": 27,
   "cursor_rows": 1,
-  "glyphs_walked": 68,
-  "font_identities": 62,
-  "bytes_uploaded": 33700,
-  "own_instructions": 3320000,
+  "glyphs_walked": 61,
+  "font_identities": 55,
+  "bytes_uploaded": 30800,
+  "own_instructions": 3270000,
   "extra_frames": 0
  },
  "chat-cursor": {
@@ -66,7 +66,7 @@
   "glyphs_walked": 127,
   "font_identities": 119,
   "bytes_uploaded": 59700,
-  "own_instructions": 4670000,
+  "own_instructions": 4660000,
   "extra_frames": 0
  },
  "fontify-open-org-folded": {
@@ -86,7 +86,7 @@
   "glyphs_walked": 92,
   "font_identities": 81,
   "bytes_uploaded": 54000,
-  "own_instructions": 2320000,
+  "own_instructions": 2310000,
   "extra_frames": 0
  },
  "fontify-unfold-org": {
@@ -106,7 +106,7 @@
   "glyphs_walked": 319,
   "font_identities": 308,
   "bytes_uploaded": 130000,
-  "own_instructions": 6380000,
+  "own_instructions": 6370000,
   "extra_frames": 0
  },
  "overlay-toggle": {
@@ -116,7 +116,7 @@
   "glyphs_walked": 217,
   "font_identities": 206,
   "bytes_uploaded": 78800,
-  "own_instructions": 4060000,
+  "own_instructions": 4050000,
   "extra_frames": 0
  },
  "property-toggle": {
@@ -126,7 +126,7 @@
   "glyphs_walked": 217,
   "font_identities": 206,
   "bytes_uploaded": 78800,
-  "own_instructions": 4060000,
+  "own_instructions": 4040000,
   "extra_frames": 0
  },
  "indirect-property-toggle": {
@@ -156,7 +156,7 @@
   "glyphs_walked": 72,
   "font_identities": 66,
   "bytes_uploaded": 24500,
-  "own_instructions": 2820000,
+  "own_instructions": 2810000,
   "extra_frames": 0
  },
  "mode-line-eval": {
@@ -196,7 +196,7 @@
   "glyphs_walked": 72,
   "font_identities": 64,
   "bytes_uploaded": 36400,
-  "own_instructions": 1140000,
+  "own_instructions": 1130000,
   "extra_frames": 0
  },
  "window-resize": {
@@ -216,7 +216,7 @@
   "glyphs_walked": 201,
   "font_identities": 185,
   "bytes_uploaded": 108000,
-  "own_instructions": 4840000,
+  "own_instructions": 4820000,
   "extra_frames": 0
  },
  "scroll-line": {

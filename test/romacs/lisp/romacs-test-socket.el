@@ -4,10 +4,10 @@
 
 ;;; Commentary:
 
-;; A local socket's path is capped at 108 bytes (`sun_path').  A test's
-;; temporary directory sits under TMPDIR, which a test runner or a check
-;; may make long, and a socket inside it then cannot be bound.  Tests put
-;; their sockets in a directory under XDG_RUNTIME_DIR, short by design.
+;; A local socket's path is capped at 107 bytes (`sun_path' minus its NUL).
+;; A test's temporary directory sits under TMPDIR, which a runner or a
+;; check may make too long for a socket.  Tests put their sockets under
+;; the runner's private root or directly under /tmp.
 
 ;;; Code:
 
@@ -16,11 +16,11 @@
 
 (defun romacs-test-socket-directory (prefix)
   "A new private directory for local sockets, named PREFIX and a random suffix.
-It is under XDG_RUNTIME_DIR when that is set, else under /tmp; an error
-if it is still too long to hold a socket."
-  (let* ((runtime (getenv "XDG_RUNTIME_DIR"))
+It is under ROMACS_TEST_RUNTIME_ROOT when the runner supplied one, else
+under /tmp.  Signal an error if it is still too long to hold a socket."
+  (let* ((runtime (or (getenv "ROMACS_TEST_RUNTIME_ROOT") "/tmp"))
          (temporary-file-directory
-          (file-name-as-directory (if (and runtime (file-directory-p runtime)) runtime "/tmp")))
+          (file-name-as-directory runtime))
          (directory (make-temp-file prefix t)))
     (when (> (string-bytes directory) romacs-test-socket-room)
       (delete-directory directory)

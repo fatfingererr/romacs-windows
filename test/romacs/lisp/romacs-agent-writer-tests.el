@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 (require 'romacs-test-notes)
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
@@ -594,7 +595,7 @@ due at once."
   ;; The editor's connection only reads; a launch on a session whose
   ;; journal is imported by the writer waits for it, and finds it imported.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-writer-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-writer-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-store--readonly nil) (romacs-agent-store--making nil)

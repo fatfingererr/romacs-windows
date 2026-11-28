@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
@@ -16,7 +17,7 @@
 \(ID STATE &rest FIELDS), a service on a socket of its own (`socket'),
 and `wait' waiting until its form holds (5 s at most)."
   (declare (indent 0))
-  `(let* ((root (make-temp-file "rsv" t))
+  `(let* ((root (romacs-test-socket-directory "rsv"))
           (socket (expand-file-name "s.sock" root))
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent--children (make-hash-table :test #'equal))
@@ -338,7 +339,7 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
 (ert-deftest romacs-agent-service-starts-beside-agents-already-running ()
   ;; The agents' runtime directory made by others with the usual umask:
   ;; the service's socket is in a directory of its own.
-  (let* ((root (make-temp-file "rsv-run" t))
+  (let* ((root (romacs-test-socket-directory "rsv-run"))
          (process-environment (cons (concat "XDG_RUNTIME_DIR=" root) process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal)))
     (unwind-protect
@@ -348,6 +349,24 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))
           (should (file-exists-p (romacs-agent-service-socket))))
       (romacs-agent-service-stop)
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-service-long-bind-path-reports-its-byte-length ()
+  (let* ((root (romacs-test-socket-directory "rsv"))
+         (dir (expand-file-name (make-string 50 ?é) root))
+         (socket (expand-file-name "s.sock" dir)))
+    (unwind-protect
+        (progn
+          (make-directory dir)
+          (dolist (address (list (list :family 'local :service socket) (list :local socket)))
+            (let* ((err (should-error (apply #'make-network-process
+                                            :name "rsv-long" :server t :noquery t address)))
+                   (message (cadr err)))
+              (should (eq (car err) 'error))
+              (should (null (cddr err)))
+              (should (string-prefix-p "Service name too long" message))
+              (should (string-search socket message))
+              (should (string-search (format "%d bytes" (string-bytes socket)) message)))))
       (delete-directory root t))))
 
 (defun romacs-agent-service-tests--log (client)
@@ -553,7 +572,7 @@ the whole reply, its result."
   "BODY with `session', a Claude session of three turns kept in SQLite, in
 a state root of its own, and a service of its own on `socket'."
   (declare (indent 0))
-  `(let* ((root (make-temp-file "rsv-store" t))
+  `(let* ((root (romacs-test-socket-directory "rsv-store"))
           (socket (expand-file-name "s.sock" root))
           (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
                                              (concat "XDG_RUNTIME_DIR=" root "/run"))

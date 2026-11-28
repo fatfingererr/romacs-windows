@@ -1,0 +1,5 @@
+error: `check` belongs on a type, which runs it before its walk: not on a field or a variant
+ --> tests/snapshot_safe/fail/check_on_variant.rs:5:24
+  |
+5 |     #[snapshot(check = "Guarded::refuse")]
+  |                        ^^^^^^^^^^^^^^^^^

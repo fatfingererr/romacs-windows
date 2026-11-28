@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
@@ -33,7 +34,7 @@
 (defun romacs-agent-events-tests--with-session (turns body)
   "Call BODY with a session whose journal holds a run note and TURNS
 turns, and its journal's file; a state root of its own."
-  (let* ((root (make-temp-file "romacs-events-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-events-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
                                             (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))

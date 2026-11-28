@@ -19,7 +19,7 @@ def main():
     import gnu_oracle
     gnu_pin = subprocess.run([sys.executable, '-B', 'test/gnu/run.py', 'verify-pin', '--gnu', gnu_oracle.GNU_SOURCE], cwd=root)
     ratchet = subprocess.run([sys.executable, 'tools/lib/parity_ratchet.py', 'verify', '--candidate', '--root', str(root)], cwd=root)
-    arity = subprocess.run([sys.executable, 'tools/lib/gnu_arity.py', 'check', '--root', str(root)], cwd=root)
+    arity = subprocess.run([sys.executable, '-B', 'tools/lib/gnu_arity.py', 'check', '--root', str(root)], cwd=root)
     defvars = subprocess.run([sys.executable, '-B', 'tools/lib/gnu_defvars.py', 'check', '--root', str(root)], cwd=root)
     fonts = subprocess.run([sys.executable, '-B', 'tools/lib/bundled_fonts.py', 'check', '--root', str(root)], cwd=root)
     grammars = subprocess.run([sys.executable, '-B', 'tools/lib/treesit_grammars.py', 'check', '--root', str(root)], cwd=root)

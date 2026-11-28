@@ -22,6 +22,13 @@ use std::sync::atomic::Ordering;
 /// would not compile.
 struct AtRest(Vm);
 
+/// VM as a capture writes it (`Vm::at_rest_for_image`), for a test of what
+/// the capture asks of it.
+#[cfg(all(test, feature = "owner-heaps"))]
+pub(crate) fn at_rest_for_test(vm: Vm) -> Result<Vm, String> {
+    vm.at_rest_for_image().map(|at_rest| at_rest.0)
+}
+
 /// The boxed root an image is written for: VM and what the embedder carries.
 fn image_root<T>(vm: AtRest, carry: T) -> usize {
     Box::into_raw(Box::new((vm.0, carry))) as usize
@@ -34,6 +41,9 @@ impl Vm {
     /// the process that restores the image all of it is old.
     fn at_rest_for_image(mut self) -> Result<AtRest, String> {
         self.world_quiescent()?;
+        // The slots hold what the permanent cells do (`value_cells.rs`).
+        #[cfg(feature = "owner-heaps")]
+        self.write_back_permanent_cells();
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
@@ -46,6 +56,12 @@ impl Vm {
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
+    /// Whether every table's storage is its own alone: no twin shares it and
+    /// no view of it lives (`Table::is_exclusive`). A capture's settle and an
+    /// image census walk the tables whole, so both require it first.
+    pub(crate) fn tables_exclusive(&self) -> bool {
+        self.conses.is_exclusive() && self.cells.is_exclusive() && self.closures.is_exclusive() && self.objects.is_exclusive()
+    }
     pub fn world_quiescent(&self) -> Result<(), String> {
         let checks: [(&str, bool); 43] = [
             ("stack", self.mutator.stack.is_empty()),
@@ -153,6 +169,10 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut c
     // L1's first-store images, which a world must never publish: a builder
     // settles the heap first (`World::publish_world`). A capture cannot
     // itself, as it needs the tables dense.
+    // A table shared with a twin, or viewed, is walked by nothing whole.
+    if !vm.tables_exclusive() {
+        return Err("world image: a table's elements are shared with a twin".into());
+    }
     vm.require_no_l1_images()?;
     #[cfg(feature = "owner-heaps")]
     vm.require_no_owner_heaps()?;
@@ -223,6 +243,7 @@ fn settle<T: super::safe::Schema>(vm: &mut Vm, carry: &mut T) -> Result<(), Stri
 /// comes to hold another is noted when it is added there.
 #[must_use]
 pub fn census<T: super::safe::Schema>(vm: &Vm, carry: &T) -> serde_json::Value {
+    assert!(vm.tables_exclusive(), "an image census of tables shared with a twin");
     let mut observe = |value: &dyn std::any::Any, notes: &mut romacs_snapshot::Notes| ordinals(value, notes);
     let mut walk = romacs_snapshot::Walk::new(&mut observe);
     walk.value(vm);

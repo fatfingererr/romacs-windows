@@ -64,9 +64,26 @@ Hovering over it lists each account, its status, how much of its window
 it has used and when it resets.  Agents read the same through the
 ~romacs_orchestrator_capabilities~ tool.
 
+~M-x romacs-agent-limits~ shows the same in =*Limits*=: a section per harness
+with its pool's room, then each account in pool order (the one new work goes
+to marked) and a bar per window.  A bar fills solid cells of the window's use,
+short of the row's top, over a light track; a tick marks how much of the window's time has passed, so a
+bar past its tick is running ahead of its pace (a high dot, ⠉), one behind it under
+(a low dot, ⣀).  A full window's stroke runs end to end.  A paused account's bars dim:
+they are as last checked.  As a report arrives, the changed bars ease to their
+new use and a light sweeps over the account.  ~g~ asks every account now,
+~RET~ opens a session of the account at point, and ~s~ starts one there,
+which renews a lapsed sign-in.  Every mark is a role of
+~romacs-agent-glyph-alist~.
+
 An agent placing work reads ~romacs_limits~: for each harness, its accounts
-in pool order, each limit window (five-hour, weekly) with how much is used,
-its status and when it resets, how many sessions run on the account, which
-account new work goes to, and one line saying so.  It reads the reports the
-harnesses last made, and asks no provider: an account that has not run for a
-while shows its last report.
+in pool order, each usage window known (Session, Weekly, Weekly · /model/,
+Monthly spend) with how much is used and when it resets, the account's plan,
+when its limits were last checked, how many sessions run on the account,
+which account new work goes to, and one line saying so.  A window the
+provider does not report is left out, never shown as 0%.  Turns report
+usage; an account at its limit is asked again every ten minutes, of one of
+its running sessions when it has one, else of its harness's usage endpoint.
+Romacs never renews a sign-in to ask: an account whose sign-in lapsed with
+no session to ask is marked paused, its windows as last checked, until a
+session on it renews the sign-in.

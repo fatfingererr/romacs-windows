@@ -212,7 +212,9 @@ executable there running the shell SCRIPT; BINDINGS, of `let*', see them."
           ;; Claude, its sign-in due to renew: neither asked, both say why.
           (should (equal (plist-get claude :usage) (list :error (romacs-agent--claude-renew-due (romacs-agent--claude-token home)))))
           (should (equal (plist-get claude :models) (list :error (romacs-agent--claude-renew-due (romacs-agent--claude-token home)))))
-          (should-not noted)
+          ;; Its limits kept as last checked, marked paused, and why.
+          (should (equal (mapcar (lambda (n) (list (car n) (plist-get (cdr n) :paused))) noted)
+                         (list (list "claude" (romacs-agent--claude-renew-due (romacs-agent--claude-token home))))))
           (should (string-match-p "codex: no usage to ask; 2 models" (car said))))
       (delete-directory home t))))
 

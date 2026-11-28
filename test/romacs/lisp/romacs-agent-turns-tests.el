@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent)
@@ -38,7 +39,7 @@ call and result, an answer and a result a turn."
   ;; begin comes from them, the place the scan of its journal finds; its
   ;; replies are searched.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -140,7 +141,7 @@ call and result, an answer and a result a turn."
 ;; a redraw draws what has no form of this version.
 (ert-deftest romacs-agent-turns-a-fill-writes-its-rows-off-the-editor ()
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -282,7 +283,7 @@ call and result, an answer and a result a turn."
   ;; A tool's output over the inline size is not in its row: read from
   ;; its records, by its id.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)
@@ -329,7 +330,7 @@ call and result, an answer and a result a turn."
   ;; prompt: one row, its reply the end's, written once it ended; its
   ;; search text there once.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let* ((root (make-temp-file "romacs-turns-" t))
+  (let* ((root (romacs-test-socket-directory "romacs-turns-"))
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state") (concat "XDG_RUNTIME_DIR=" root "/run"))
                                       process-environment))
          (romacs-agent-store--db nil) (romacs-agent-turns--made nil)

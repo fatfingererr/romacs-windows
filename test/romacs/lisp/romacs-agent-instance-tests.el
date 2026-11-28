@@ -135,7 +135,7 @@ conversation is in `one'; `told' collects what a task is told."
       (romacs-agent--raise session (append (car limit) (list :time 100.0)))
       (romacs-agent--raise session (append (car refused) (list :seq 9))))
     ;; An older report replayed does not undo it.
-    (romacs-agent--raise session (list :type 'rate-limit :status 'allowed :time 50.0))
+    (romacs-agent--raise session (list :type 'rate-limit :time 50.0 :windows (list (romacs-agent-usage-window "seven_day" 0.1 nil))))
     (should-not (romacs-agent-room "claude"))
     (should (romacs-agent-room "claude2"))
     ;; Where it could go on: its harness's instances first.
@@ -225,16 +225,28 @@ conversation is in `one'; `told' collects what a task is told."
                   (car (romacs-agent--decode-driver-record
                         codex 'out (romacs-mcp--object "method" "account/rateLimits/updated"
                                                       "params" (romacs-mcp--object "rateLimits" limits))))))
-        ;; The fuller window binds: a spent weekly one under a light primary.
-        (let ((event (event (romacs-mcp--object "primary" (romacs-mcp--object "usedPercent" 20 "resetsAt" 100)
-                                               "secondary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 200
-                                                                               "windowDurationMins" 10080)))))
-          (should (eq (plist-get event :status) 'rejected))
-          (should (= (plist-get event :resets) 200)))
-        ;; Both spent: no room until the later of them resets.
-        (let ((event (event (romacs-mcp--object "primary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 1000)
-                                               "secondary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 3000)))))
-          (should (= (plist-get event :resets) 3000)))
+        (cl-flet ((summary (limits)
+                    (romacs-agent-usage-summary (romacs-agent-usage-apply nil (event limits) 1.0) 0)))
+          ;; Each window by its length: a spent weekly one under a light
+          ;; primary binds.
+          (let ((event (event (romacs-mcp--object "primary" (romacs-mcp--object "usedPercent" 20 "resetsAt" 100)
+                                                 "secondary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 200
+                                                                                 "windowDurationMins" 10080)
+                                                 "planType" "plus"))))
+            (should (equal (mapcar #'car (plist-get event :windows)) '("five_hour" "seven_day")))
+            (should (equal (plist-get event :plan) "plus"))
+            (should (eq (plist-get (summary (romacs-mcp--object "primary" (romacs-mcp--object "usedPercent" 20 "resetsAt" 100)
+                                                               "secondary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 200)))
+                                   :status)
+                        'rejected)))
+          ;; Both spent: no room until the later of them resets.
+          (should (= (plist-get (summary (romacs-mcp--object "primary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 1000)
+                                                             "secondary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 3000)))
+                                :resets)
+                     3000))
+          ;; A model's own limit is no window of the account's.
+          (should-not (event (romacs-mcp--object "limitId" "codex_other"
+                                                 "primary" (romacs-mcp--object "usedPercent" 100 "resetsAt" 1000)))))
         ;; A turn refused at the limit, in Codex's own words.
         (should (plist-get (romacs-agent--codex-done
                             (romacs-mcp--object "status" "failed"
@@ -259,7 +271,8 @@ conversation is in `one'; `told' collects what a task is told."
         (romacs-agent--raise session (list :type 'done :error t :limit t :text "old limit" :seq 5))
         (should (equal (romacs-agent-provider session) "claude"))
         (setf (romacs-agent-caught-up session) t)
-        (romacs-agent--raise session (list :type 'rate-limit :status 'rejected :time 1.0))
+        (romacs-agent--raise session (list :type 'rate-limit :status 'rejected :window "five_hour" :time 1.0
+                                                   :windows (list (romacs-agent-usage-window "five_hour" 1.0 (+ (float-time) 600)))))
         (romacs-agent--raise session (list :type 'done :error t :limit t :text "You've hit your weekly limit" :seq 9))
         ;; While it waits nothing goes to its harness.
         (should (eql (plist-get (romacs-agent-limited session) :moving) 9))
@@ -286,7 +299,8 @@ conversation is in `one'; `told' collects what a task is told."
           (cl-letf (((symbol-function 'copy-file) (lambda (&rest _) (error "Disk full")))
                     ((symbol-function 'copy-directory) (lambda (&rest _) (error "Disk full"))))
             ;; Now claude2 is spent, and claude has room again.
-            (romacs-agent--raise session (list :type 'rate-limit :status 'rejected :time 2.0))
+            (romacs-agent--raise session (list :type 'rate-limit :status 'rejected :window "five_hour" :time 2.0
+                                                     :windows (list (romacs-agent-usage-window "five_hour" 1.0 (+ (float-time) 600)))))
             (puthash "claude" (list :status 'allowed :time 3.0) romacs-agent--room)
             (romacs-agent--raise session (list :type 'done :error t :limit t :text "limit again" :seq 12))
             (waited))
