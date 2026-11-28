@@ -175,7 +175,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int, *,
     if not binary or not pathlib.Path(binary).is_file():
         raise Refusal(EXIT_NOT_MEASURED, f'romacs-gnu-ert binary {binary!r} does not exist')
     digest = sha256_file(binary)
-    with tempfile.TemporaryDirectory(prefix='parity-gnu-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='parity-gnu-', dir=env.get('TMPDIR') if env else None) as tmp:
         out = pathlib.Path(tmp) / 'out'
         started = time.monotonic()
         for attempt in (1, 2):
@@ -239,7 +239,7 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
     if not (os.environ if env is None else env).get('ROMACS_GNU_ORACLE'):
         raise Refusal(EXIT_NOT_MEASURED, 'the real-ERT number needs the pinned GNU as $ROMACS_GNU_ORACLE '
                       '(tools/lib/gnu_oracle.py); it is never recorded as a guess')
-    with tempfile.TemporaryDirectory(prefix='parity-real-ert-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='parity-real-ert-', dir=env.get('TMPDIR') if env else None) as tmp:
         out = pathlib.Path(tmp) / 'out'
         p = subprocess.run([sys.executable, '-B', str(root / 'test/gnu' / 'run.py'), 'run', '--harness', 'real',
                             '--bootstrap', 'ert',
@@ -314,7 +314,7 @@ def measure_census(root: pathlib.Path, mode: str, binary: str, workers: int,
     if not files:
         raise Refusal(EXIT_NOT_MEASURED, f'no Lisp files under {root / "lisp"}')
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix='parity-census-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='parity-census-', dir=env.get('TMPDIR') if env else None) as tmp:
         manifest = pathlib.Path(tmp) / 'manifest.json'
         manifest.write_text(json.dumps(list(map(str, files))))
         p = subprocess.run([emacs(), '-Q', '--batch', '--script', str(root / 'tools/lib/lisp-census-oracle.el'),
@@ -1434,8 +1434,12 @@ def cmd_record(args) -> int:
         raise Refusal(EXIT_INVALID, '--proof needs its own path outside the source tree')
     proof = {'gnu_runs': [], 'real_ert_runs': []}
     try:
-        with tempfile.TemporaryDirectory(prefix='parity-record-bin-') as frozen:
-            status = record(args, proof, pathlib.Path(frozen))
+        gate = load_module(DEFAULT_ROOT / 'tools/gate', 'romacs_gate')
+        if gate.SHORT.resolve().is_relative_to(root):
+            raise Refusal(EXIT_INVALID, 'ROMACS_GATE_SCRATCH must be outside the source tree')
+        gate.SHORT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=gate.SHORT, prefix='') as frozen:
+            status = record(args, proof, pathlib.Path(frozen), gate)
     except Refusal as error:
         proof.update(status=error.status, refusal=str(error))
         raise
@@ -1465,7 +1469,7 @@ def save_record_proof(path: pathlib.Path | None, proof: dict) -> None:
         print(f'{PREFIX} proof saved to {path}', flush=True)
 
 
-def record(args, proof: dict, frozen: pathlib.Path) -> int:
+def record(args, proof: dict, frozen: pathlib.Path, gate) -> int:
     root = pathlib.Path(args.root).resolve()
     floor = ratchet_path(root).resolve()
     path = pathlib.Path(args.out).resolve() if args.out else floor
@@ -1492,7 +1496,6 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
     old = json.loads(old_text) if old_text is not None else None
     previous = (old or {}).get('gnu_suite', {})
     files = suite_files(root)
-    gate = load_module(DEFAULT_ROOT / 'tools/gate', 'romacs_gate')
     gate.ORACLE = emacs()
     env = gate.run_env(root, frozen / 'test')
     env['PYTHONDONTWRITEBYTECODE'] = '1'

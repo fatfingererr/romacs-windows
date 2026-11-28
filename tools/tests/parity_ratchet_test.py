@@ -183,10 +183,13 @@ class Record(unittest.TestCase):
 
     def test_topic_cannot_record_the_tracked_floor_even_with_out(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+            home = pathlib.Path(tmp)
+            root = home / 'source'
+            root.mkdir()
             floor = root / pr.RATCHET_NAME
             result = io.StringIO()
-            with (patch.dict(os.environ, FORGE_TRUNK_JOB='0', HOME=str(root)),
+            with (patch.dict(os.environ, FORGE_TRUNK_JOB='0', HOME=str(home),
+                             ROMACS_GATE_SCRATCH=str(home / 'ng')),
                   patch.object(pr, 'git', return_value='topic\n'),
                   patch.object(pr, 'contamination', return_value=[]),
                   patch.object(pr, 'binaries', side_effect=AssertionError('trunk guard did not run')),
@@ -194,7 +197,7 @@ class Record(unittest.TestCase):
                 status = pr.main(['record', '--root', str(root), '--out', str(floor)])
             self.assertEqual(status, pr.EXIT_INVALID)
             self.assertIn('requires beta or FORGE_TRUNK_JOB=1', result.getvalue())
-            artifacts = list((root / '.cache/romacs/parity-proofs').glob('record-*.json'))
+            artifacts = list((home / '.cache/romacs/parity-proofs').glob('record-*.json'))
             self.assertEqual(len(artifacts), 1)
             self.assertEqual(json.loads(artifacts[0].read_text())['status'], pr.EXIT_INVALID)
 
@@ -290,9 +293,16 @@ class Record(unittest.TestCase):
             write_ratchet(root, ratchet(passing={'test.el': ['first', 'stable', 'sixth']},
                                         warm=('lisp/a.el',)))
             target, proof = directory / 'proposal.json', directory / 'proof.json'
+            short = directory / 'ng'
+            caller_tmp = directory / ('deep-' + 'x' * 80)
+            caller_tmp.mkdir()
+
             def using_private_env(result):
                 def measure(*args, env):
                     home = pathlib.Path(env['HOME'])
+                    self.assertEqual(home.parent.parent.parent, short)
+                    self.assertEqual(len(home.parent.parent.name), 8)
+                    self.assertEqual(pathlib.Path(env['TMPDIR']), home.parent / 'tmp')
                     self.assertEqual(pathlib.Path(env['MAIL']), home / 'mail')
                     self.assertEqual((home / 'mail').read_bytes(), b'')
                     self.assertNotIn('MAILDIR', env)
@@ -307,7 +317,8 @@ class Record(unittest.TestCase):
                   patch.object(pr, 'suite_files', return_value=['test.el']),
                   patch.object(pr, 'emacs', return_value='/fixture/oracle'),
                   patch.dict(os.environ, {'MAIL': '/caller/mail', 'MAILDIR': '/caller/maildir',
-                                          'NNTPSERVER': 'caller.example', 'PYTHONDONTWRITEBYTECODE': '0'}),
+                                          'NNTPSERVER': 'caller.example', 'PYTHONDONTWRITEBYTECODE': '0',
+                                          'TMPDIR': str(caller_tmp), 'ROMACS_GATE_SCRATCH': str(short)}),
                   patch.object(pr, 'measure_gnu', side_effect=using_private_env(iter([first, second]))),
                   patch.object(pr, 'measure_census', side_effect=using_private_env(iter([warm, cold, warm, cold]))),
                   patch.object(pr, 'measure_real_ert', side_effect=using_private_env(iter([
@@ -317,6 +328,8 @@ class Record(unittest.TestCase):
                 status = pr.main(['record', '--root', str(root), '--out', str(target), '--proof', str(proof)])
             self.assertEqual(status, pr.EXIT_LOWER)
             self.assertFalse(target.exists())
+            self.assertEqual(list(short.iterdir()), [])
+            self.assertEqual(list(caller_tmp.iterdir()), [])
             self.assertIn(f'proof saved to {proof}', stdout.getvalue())
             report = json.loads(proof.read_text())
             self.assertEqual(report['status'], pr.EXIT_LOWER)
