@@ -4595,19 +4595,31 @@ fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc
     value
 }
 
-/// `leaf_call`'s check, out of the dispatch's frame (`every_dispatch_is_a_jump`):
-/// a site leaf issued an escape, which its skipped drain would miss.
+/// `primitive_value`'s check: legacy primitive P issued an escape and left
+/// it pending, past the drain its own exits owe (SPEC §3.2).
 #[cfg(any(debug_assertions, feature = "test-hooks"))]
 #[cold]
 #[inline(never)]
-fn leaf_issued_an_escape() -> ! {
-    panic!("a site leaf issued an escape")
+fn primitive_left_an_escape(p: Primitive) -> ! {
+    panic!("legacy primitive {} left an issued escape pending", crate::legacy_primitive_name(p))
 }
 
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
 // helper, so no escaped native stack address prevents the next tail dispatch.
 #[inline(never)]
-fn primitive_value(
+fn primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, call: PrimitiveCall) -> Option<Value> {
+    // Only what this primitive did: an escape another route left pending is
+    // an accounting gap (`:late-escapes`), not its fault.
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    let before = e.vm.attention & crate::ATTEND_ESCAPE;
+    let value = primitive_body(e, p, start, argc, call);
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    if before == 0 && e.vm.attention & crate::ATTEND_ESCAPE != 0 { primitive_left_an_escape(p) }
+    value
+}
+
+#[inline(always)]
+fn primitive_body(
     e: &mut Engine<'_>,
     p: Primitive,
     start: usize,
@@ -4738,10 +4750,6 @@ unsafe fn leaf_call(
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
             return leaf_failed(e, r, pc, target, start, argc);
         }
-        // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves
-        // no escape for a drain it skips (SPEC §3.2; the bypass census is L1b-3's).
-        #[cfg(any(debug_assertions, feature = "test-hooks"))]
-        if en.vm.attention & crate::ATTEND_ESCAPE != 0 { leaf_issued_an_escape() }
         if en.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (en.vm.poll_requested() && en.vm.may_collect(1)) {
             en.budget = 0;
         }
@@ -5182,6 +5190,10 @@ fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call:
         std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
     });
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
+        // What the nested run issued after its last Lisp (an implicit
+        // autoload's compile report, say) commits before the retry or the
+        // error's routing (SPEC §3.2).
+        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;

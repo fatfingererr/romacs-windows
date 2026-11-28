@@ -2761,13 +2761,22 @@ impl Vm {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
         let mut small = [Value::NIL; LEAF_ARGUMENTS];
         unsafe { std::ptr::copy_nonoverlapping(args, small.as_mut_ptr(), argc) };
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves no
+        // escape for the drain `leaf_call` skips (SPEC §3.2; the bypass census
+        // is L1b-3's). Only what the leaf did: an escape another route left
+        // pending is an accounting gap (`:late-escapes`), not the leaf's.
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        let before = self.attention & crate::ATTEND_ESCAPE;
+        let value = match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
                 Value::UNBOUND
             }
-        }
+        };
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        if before == 0 && self.attention & crate::ATTEND_ESCAPE != 0 { leaf_issued_an_escape() }
+        value
     }
     /// A leaf's fault, as `call_generated' reports one.
     pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
@@ -2856,6 +2865,15 @@ impl Vm {
         }
         Ok(value)
     }
+}
+
+/// `Vm::leaf_value`'s check, cold and out of the dispatch's frame
+/// (`every_dispatch_is_a_jump`): a site leaf issued an escape.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[cold]
+#[inline(never)]
+fn leaf_issued_an_escape() -> ! {
+    panic!("a site leaf issued an escape")
 }
 
 #[cfg(test)]

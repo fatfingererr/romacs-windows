@@ -532,11 +532,15 @@ const PAIRED_BY_CALLERS: &[(&str, &str, &str)] = &[
     ("subprocess.rs", "wait_blocking", "a child's reap, which call-process runs in `Vm::wait`"),
 ];
 
+/// The block mark's one spelling a `PAIRED_BY_CALLERS` helper uses.
+const BLOCK_MARK: &str = "crate::host::crossing(crate::host::Class::Block);";
+
 /// Whether SITE, a blocking site in REL, is a `PAIRED_BY_CALLERS` helper's,
-/// marked for itself: the code line just before it, comments aside, is the
-/// mark as a statement of its own, unconditional at the site's depth. A
-/// mark commented out, inside an `if` or any other condition, or beside
-/// another site excuses nothing.
+/// marked for itself: the code line just before it, comments aside, is
+/// exactly `BLOCK_MARK`, a statement of its own, unconditional at the site's
+/// depth, with no attribute above it. A mark commented out, inside an `if`
+/// or any other condition, under an attribute (a `cfg` compiles it out),
+/// or beside another site excuses nothing.
 fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
     let functions = functions(source);
     let Some((name, from, _)) = functions.iter().filter(|(_, from, to)| (*from..=*to).contains(&site))
@@ -546,10 +550,8 @@ fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
     }
     let code = views(source).code;
     let lines: Vec<&str> = std::str::from_utf8(&code).unwrap_or("").lines().collect();
-    (*from..site).rev().map(|n| lines.get(n - 1).copied().unwrap_or("").trim())
-        .find(|line| !line.is_empty())
-        .is_some_and(|line| (line.starts_with("crate::host::crossing(") || line.starts_with("host::crossing("))
-            && line.contains("Class::Block") && line.ends_with(");"))
+    let mut above = (*from..site).rev().map(|n| lines.get(n - 1).copied().unwrap_or("").trim()).filter(|line| !line.is_empty());
+    above.next() == Some(BLOCK_MARK) && !above.next().is_some_and(|line| line.starts_with("#["))
 }
 
 /// An exception or descriptor operation runs in the wrapper its class needs
@@ -837,14 +839,32 @@ fn callees(code: &Code<'_>, (rel, aliases, types): (&str, &BTreeMap<String, Stri
 /// CODE's module aliases: `use PATH::{self as ALIAS}` and `use PATH::MODULE
 /// as ALIAS`, each ALIAS to the module it names.
 fn aliases(code: &Code<'_>) -> BTreeMap<String, String> {
+    alias_sites(code).into_iter().map(|(_, alias, module)| (alias, module)).collect()
+}
+
+/// `aliases`, each with its `as` token's index.
+fn alias_sites(code: &Code<'_>) -> Vec<(usize, String, String)> {
     (2..code.toks.len()).filter(|&i| code.word(i) == "as" && code.punct(i + 2, b'}') | code.punct(i + 2, b';') | code.punct(i + 2, b','))
         .filter_map(|i| {
             let named = code.word(i - 1);
             let module = if named == "self" {
                 (0..i).rev().find(|&k| code.punct(k, b'{')).and_then(|k| (k >= 3).then(|| code.word(k - 3)))?
             } else { named };
-            Some((code.word(i + 1).to_owned(), module.to_owned()))
-        }).filter(|(alias, module)| !alias.is_empty() && !module.is_empty()).collect()
+            Some((i, code.word(i + 1).to_owned(), module.to_owned()))
+        }).filter(|(_, alias, module)| !alias.is_empty() && !module.is_empty()).collect()
+}
+
+/// Whether the `use` in tokens FROM..TO globs module J's group, `J::{..., *}`,
+/// at the group's own level.
+fn globs_group(code: &Code<'_>, j: usize, to: usize) -> bool {
+    if !(code.punct(j + 1, b':') && code.punct(j + 2, b':') && code.punct(j + 3, b'{')) { return false }
+    let mut depth = 0usize;
+    for k in j + 3..to {
+        if code.punct(k, b'{') { depth += 1 }
+        if code.punct(k, b'}') { depth -= 1; if depth == 0 { return false } }
+        if depth == 1 && code.punct(k, b'*') { return true }
+    }
+    false
 }
 
 /// The files whose code never runs on a mutator inside a segment (L1b
@@ -925,11 +945,15 @@ fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
         }
     }
     if rel != "crates/romacs-vm/src/host.rs" {
+        // An alias by the import parser's own reading (`aliases`), grouped
+        // `{self as x}` included, and a glob plain or grouped.
+        let alias_sites = alias_sites(&code);
         for &(from, to) in &uses {
             let module = |j: usize| matches!(code.word(j), "host" | "crossing");
             let names_gap = (from..to).any(|j| code.word(j) == "gap");
-            let aliased = (from..to).any(|j| module(j) && code.word(j + 1) == "as");
-            let globbed = (from..to).any(|j| module(j) && code.punct(j + 1, b':') && code.punct(j + 2, b':') && code.punct(j + 3, b'*'));
+            let aliased = alias_sites.iter().any(|(i, _, m)| (from..to).contains(i) && matches!(m.as_str(), "host" | "crossing"));
+            let globbed = (from..to).any(|j| module(j) && (code.punct(j + 1, b':') && code.punct(j + 2, b':') && code.punct(j + 3, b'*')
+                || globs_group(&code, j, to)));
             if names_gap || aliased || globbed {
                 faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(from, "use host::gap")));
             }
@@ -1020,6 +1044,14 @@ fn only_a_listed_helper_that_marks_its_block_is_paired_by_its_callers() {
     // The site under its own condition, the mark unconditional before it.
     let branch = "fn poll_millis() {\n    let n = if millis != 0 {\n        crate::host::crossing(crate::host::Class::Block);\n        unsafe { libc::poll(p, 1, millis) }\n    } else { 0 };\n}\n";
     assert!(paired_by_callers(rel, branch, 4));
+    // S34: a mark under any attribute, a `cfg` that compiles it out
+    // included, or in another spelling, excuses nothing.
+    let gated = "fn poll_millis() {\n    #[cfg(any(debug_assertions, feature = \"test-hooks\"))]\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(!paired_by_callers(rel, gated, 4));
+    let attributed = "fn poll_millis() {\n    #[allow(unused)]\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(!paired_by_callers(rel, attributed, 4));
+    let spelled = "fn poll_millis() {\n    crate::host::crossing(if on { crate::host::Class::Block } else { crate::host::Class::Pure });\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(!paired_by_callers(rel, spelled, 3));
 }
 
 #[test]
@@ -1060,6 +1092,27 @@ fn a() {
                       ("host::gap imported: call it as host::gap(".to_owned(), 1),
                       ("host::gap imported: call it as host::gap(".to_owned(), 2),
                       ("host::gap imported: call it as host::gap(".to_owned(), 3)]);
+}
+
+#[test]
+fn a_gap_scope_through_a_grouped_alias_or_glob_needs_its_tag() {
+    // S33: `host` aliased or globbed inside a group, beside other names,
+    // is refused at its `use` as the plain forms are.
+    let rel = "crates/romacs-vm/src/lib.rs";
+    let source = "\
+use crate::host::{self as effects, Class};
+use crate::host::{*, Class};
+use crate::host::crossing::{Class, *};
+use crate::host::{Class, crossing::{self as c}};
+use crate::host::{Class, Policy};
+fn a() {
+    effects::gap(|| make());
+}
+";
+    let sources = [(rel.to_owned(), source.to_owned())];
+    let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
+    let imported = |line| ("host::gap imported: call it as host::gap(".to_owned(), line);
+    assert_eq!(open, [imported(1), imported(2), imported(3), imported(4)]);
 }
 
 #[test]
