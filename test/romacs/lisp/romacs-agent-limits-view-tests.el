@@ -49,36 +49,37 @@ in a private state root: claude2 spent with its token lapsed, claude at
 (defun romacs-agent-limits-view-tests--text (string)
   (substring-no-properties string))
 
-(ert-deftest romacs-agent-limits-view-bar-draws-eighths-in-its-width ()
+(ert-deftest romacs-agent-limits-view-bar-is-a-stroke-in-its-width ()
   (dolist (used '(0.0 0.03 0.3 0.5 0.55 0.999 1.0 1.4))
     (should (= (string-width (romacs-agent-limits-bar used 20 0.4)) 20)))
-  ;; Half of ten cells: five filled solid, the rest the slack thread.
+  ;; Half of ten cells: five of heavy rule, the rest the light track.
   (let ((half (romacs-agent-limits-bar 0.5 10)))
-    (should (equal (romacs-agent-limits-view-tests--text half) "     ⠤⠤⠤⠤⠤"))
-    (should (equal (get-text-property 0 'face half) '(:inherit romacs-agent-limits-ok :inverse-video t))))
-  ;; Five eighths of a cell.
-  (should (equal (romacs-agent-limits-view-tests--text (romacs-agent-limits-bar 0.0625 10)) "▋⠤⠤⠤⠤⠤⠤⠤⠤⠤"))
-  ;; Full: solid, the taut thread its texture.
+    (should (equal (romacs-agent-limits-view-tests--text half) "▅▅▅▅▅╌╌╌╌╌"))
+    (should (eq (get-text-property 0 'face half) 'romacs-agent-limits-ok))
+    (should (eq (get-text-property 5 'face half) 'romacs-agent-limits-track)))
+  ;; Whole cells only.
+  (should (equal (romacs-agent-limits-view-tests--text (romacs-agent-limits-bar 0.26 10)) "▅▅▅╌╌╌╌╌╌╌"))
+  ;; Full: taut end to end, in the full face.
   (let ((full (romacs-agent-limits-bar 1.0 6)))
-    (should (equal (romacs-agent-limits-view-tests--text full) "⠿⠿⠿⠿⠿⠿"))
-    (should (equal (get-text-property 0 'face full) '(:inherit romacs-agent-limits-full :inverse-video t))))
-  ;; A tick in the fill is a notch in it, not a gap.
-  (let ((notched (romacs-agent-limits-bar 0.6 10 0.3)))
-    (should (equal (romacs-agent-limits-view-tests--text notched) "   │  ⠤⠤⠤⠤"))
-    (should (equal (get-text-property 3 'face notched) '(:inherit romacs-agent-limits-ok :inverse-video t))))
-  ;; The tick where the window's time is.
-  (should (equal (romacs-agent-limits-view-tests--text (romacs-agent-limits-bar 0.2 10 0.5)) "  ⠤⠤⠤│⠤⠤⠤⠤"))
+    (should (equal (romacs-agent-limits-view-tests--text full) "▅▅▅▅▅▅"))
+    (should (eq (get-text-property 0 'face full) 'romacs-agent-limits-full)))
+  ;; A tick on the stroke takes its colour; on the track, its own.
+  (let ((on (romacs-agent-limits-bar 0.6 10 0.3)))
+    (should (equal (romacs-agent-limits-view-tests--text on) "▅▅▅⡇▅▅╌╌╌╌"))
+    (should (eq (get-text-property 3 'face on) 'romacs-agent-limits-ok)))
+  (let ((past (romacs-agent-limits-bar 0.2 10 0.5)))
+    (should (equal (romacs-agent-limits-view-tests--text past) "▅▅╌╌╌⡇╌╌╌╌"))
+    (should (eq (get-text-property 5 'face past) 'romacs-agent-limits-tick)))
   ;; Thresholds: room, nearly used, used up.
-  (should (eq (get-text-property 0 'face (romacs-agent-limits-bar 0.0125 10)) 'romacs-agent-limits-ok))
   (should (equal (mapcar #'romacs-agent-limits--level-face '(0.5 0.8 1.0))
                  '(romacs-agent-limits-ok romacs-agent-limits-warn romacs-agent-limits-full))))
 
 (ert-deftest romacs-agent-limits-view-marks-are-the-users ()
   ;; A user's marks, two columns wide too: the bar keeps its width.
-  (let ((romacs-agent-glyph-alist (append '((limits-bar . "🟨🟧🟥🟪🟦🟫🟩") (limits-slack . "⬜")) romacs-agent-glyph-alist)))
+  (let ((romacs-agent-glyph-alist (append '((limits-bar . "🟩") (limits-slack . "⬜")) romacs-agent-glyph-alist)))
     (let ((bar (romacs-agent-limits-bar 0.55 10)))
       (should (= (string-width bar) 10))
-      (should (string-match-p "🟫" bar))
+      (should (string-match-p "🟩" bar))
       (should (string-match-p "⬜" bar)))))
 
 (ert-deftest romacs-agent-limits-view-rows-and-lines ()
@@ -98,16 +99,15 @@ in a private state root: claude2 spent with its token lapsed, claude at
                                 (line '(account "claude2"))))
         (let ((spent (line '(window "claude2" "seven_day"))))
           ;; As last checked: dim, no tick, no pace.
-          (should (string-match-p "Weekly +⠿+ 100%     1d1h · " spent))
-          (should (equal (get-text-property (string-match "⠿" spent) 'face spent)
-                         '(:inherit romacs-agent-limits-track :inverse-video t))))
+          (should (string-match-p "Weekly +▅+ 100%     1d1h · " spent))
+          (should (eq (get-text-property (string-match "▅" spent) 'face spent) 'romacs-agent-limits-track)))
         ;; 95% of its session, its time a fifth gone: ahead of its pace.
         (let ((hot (line '(window "claude" "five_hour"))))
-          (should (string-match-p "Session +[ ▏▎▍▌▋▊▉⠤│]+  95%  ⠉  1h · [0-9:]+\\'" hot))
+          (should (string-match-p "Session +[▅╌⡇]+  95%  ⠉  1h · [0-9:]+\\'" hot))
           (should (equal (get-text-property (+ 6 romacs-agent-limits--label-width 2) 'face hot)
-                         '(:inherit romacs-agent-limits-warn :inverse-video t))))
-        (should (string-match-p "Codex   1/1 with room   mean  Weekly [ ▏▎▍▌▋▊▉⠤]+ 41%" (line '(harness codex))))
-        (should (string-match-p "Claude Code   2/3 with room   mean  Session [ ▏▎▍▌▋▊▉⠤]+ 48%   Weekly [ ▏▎▍▌▋▊▉⠤]+ 40%" (line '(harness claude))))
+                         'romacs-agent-limits-warn)))
+        (should (string-match-p "Codex   1/1 with room   mean  Weekly [▅╌]+ 41%" (line '(harness codex))))
+        (should (string-match-p "Claude Code   2/3 with room   mean  Session [▅╌]+ 48%   Weekly [▅╌]+ 40%" (line '(harness claude))))
         ;; Narrow: the pool said compactly.
         (should (string-match-p "mean  S 48%   W 40%" (romacs-agent-limits--line (car rows) 80)))
         ;; Every line within its width, wide or narrow.
@@ -176,7 +176,7 @@ in a private state root: claude2 spent with its token lapsed, claude at
                 (should (timerp romacs-agent-limits--soon))
                 (timer-event-handler romacs-agent-limits--soon)
                 (should (= drawn 1))
-                (should (string-match-p "Session +[ ▏▎▍▌▋▊▉⠤│]+  40%" (buffer-string))))
+                (should (string-match-p "Session +[▅╌⡇]+  40%" (buffer-string))))
             (advice-remove 'romacs-agent-limits--redraw 'count))
           ;; Point on an account: its sessions, or how to start one.
           (goto-char (point-min))

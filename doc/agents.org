@@ -66,10 +66,10 @@ it has used and when it resets.  Agents read the same through the
 
 ~M-x romacs-agent-limits~ shows the same in =*Limits*=: a section per harness
 with its pool's room, then each account in pool order (the one new work goes
-to marked) and a bar per window.  A bar fills with the window's use, to an
-eighth of a cell; a tick marks how much of the window's time has passed, so a
+to marked) and a bar per window.  A bar fills solid cells of the window's use,
+short of the row's top, over a light track; a tick marks how much of the window's time has passed, so a
 bar past its tick is running ahead of its pace (a high dot, ⠉), one behind it under
-(a low dot, ⣀).  A full window is drawn solid, the taut thread its texture.  A paused account's bars dim:
+(a low dot, ⣀).  A full window's stroke runs end to end.  A paused account's bars dim:
 they are as last checked.  As a report arrives, the changed bars ease to their
 new use and a light sweeps over the account.  ~g~ asks every account now,
 ~RET~ opens a session of the account at point, and ~s~ starts one there,

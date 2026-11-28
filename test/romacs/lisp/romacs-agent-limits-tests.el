@@ -77,17 +77,16 @@ root, their limits in a fresh table; `kept' counts writes to disk."
     (should (equal (romacs-agent-limits-tests--ids (car overage)) '(("seven_day_overage_included" 1.0))))
     (should-not (romacs-agent-refuses-account-p (car overage)))
     (should-not (cdr overage))
-    ;; A model's own window in a turn's report is not the account's: it
-    ;; refuses that model alone, as the account keeps its room.
-    (let ((opus (romacs-agent-limits-tests--line
-                 "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"rateLimitType\":\"seven_day_opus\",\"status\":\"rejected\",\"resetsAt\":1794801600,\"unifiedWindows\":{\"seven_day_opus\":{\"status\":\"rejected\",\"utilization\":1}}}}")))
-      (should-not (plist-get (car opus) :windows))
-      (should-not (romacs-agent-refuses-account-p (car opus)))
-      (should (equal (cadr opus) '(:type handshake :state (:refused model))))
-      (should (eq (plist-get (car (romacs-agent--claude-result-events
-                                   (romacs-mcp--object "type" "result" "is_error" t "result" "limit") nil 'model))
-                             :limit)
-                  'model)))
+    ;; The account's Opus week, rejected: full, named so, and it refuses
+    ;; the account, as the pool then says too (no room).
+    (let* ((opus (romacs-agent-limits-tests--line
+                  "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"rateLimitType\":\"seven_day_opus\",\"status\":\"rejected\",\"resetsAt\":9999999999,\"unifiedWindows\":{\"seven_day_opus\":{\"status\":\"rejected\",\"utilization\":1}}}}"))
+           (window (cdr (assoc "seven_day_opus" (plist-get (car opus) :windows)))))
+      (should (equal (plist-get window :label) "Weekly · Opus"))
+      (should (= (plist-get window :used) 1.0))
+      (should (equal (cadr opus) '(:type handshake :state (:refused t))))
+      (should (eq (plist-get (romacs-agent-usage-summary (romacs-agent-usage-apply nil (car opus) 1.0) 2.0) :status)
+                  'rejected)))
     ;; Rejected at its own window: full, whatever its use said.
     (let ((spent (romacs-agent-limits-tests--line
                   "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"rateLimitType\":\"five_hour\",\"status\":\"rejected\",\"resetsAt\":1794801600}}")))
@@ -184,7 +183,7 @@ root, their limits in a fresh table; `kept' counts writes to disk."
       (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude2"))
       ;; A full window of one model's binds no account.
       (romacs-agent-note-room "claude2" (list :snapshot t :time now
-                                              :windows (list (romacs-agent-usage-window "seven_day_opus" 1.0 nil :scope "Opus"))))
+                                              :windows (list (romacs-agent-usage-window "seven_day_fable" 1.0 nil :scope "Fable"))))
       (should (romacs-agent-room "claude2"))
       ;; A full window whose reset is not known binds, a full one reset
       ;; since does not hide it.
