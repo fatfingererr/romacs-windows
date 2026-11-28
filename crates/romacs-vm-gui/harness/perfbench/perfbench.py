@@ -12,8 +12,8 @@ runs serially once the build is staged.
 
 Rows are picked by area or name: `--only syntax,typing' or `--only "key
 self-insert text"'; a name may be a glob (`--only "*c-ts-mode"').  `--list'
-prints every row and its areas.  Without --only, every row but the whole
-elisp-benchmarks suite runs.
+prints every row and its areas.  Without --only, perfbench omits the headline
+area and runs only the default members of elisp-benchmarks.
 
 Areas:
   startup     -Q --batch to exit; GUI launch to first paint (Romacs only) and
@@ -41,7 +41,7 @@ Areas:
   vc          vc-print-root-log over upstream master's whole history.
   theme       a theme switch, cycled and on first visit.
   commands    describe-function, 20 shell-command-to-string.
-  headline    bulk filters and undo on 23.4 MB with and without 20K Occur
+  headline    by name only: bulk filters and undo on 23.4 MB with and without 20K Occur
               markers, cold syntax at the end of 8.13 MB of Elisp, visit/edit/
               save on 100 MB and 1 GB, typing during an owned keep-lines,
               streaming 100-byte chunks into visible chats, and typing during
@@ -79,6 +79,7 @@ How rows count:
               rows deliver identical synthetic model output to the normal
               Romacs delta handler and the pinned gptel insertion callback in
               markdown-mode. They use no provider or network during measurement.
+              The 100 MB chat has ten minutes per engine for untimed setup.
 
 Romacs runs as an installation runs it.  Before anything is measured its
 binary is staged beside its Lisp trees and those are compiled ahead of use
@@ -154,6 +155,7 @@ HEADLINE_GUI = HERE / 'perfbench-headline-gui.el'
 HEADLINE_STREAM = HERE / 'perfbench-headline-stream.el'
 HEADLINE_TIMEOUT = 90
 HEADLINE_BATCH_TIMEOUT = 45
+HEADLINE_LARGE_STREAM_SETUP_TIMEOUT = 600
 
 # (row, batch workload, areas)
 BATCH = [('startup -Q --batch', 'startup', ('startup',)),
@@ -311,9 +313,9 @@ def catalogue():
 def selection(only, rows):
     """The rows ONLY (a list of comma-separated areas, row names and globs)
     selects from ROWS, catalogue()'s, and whether it asks for every elb
-    member.  None selects every row.  A word that matches nothing stops the run."""
+    member.  None omits the headline area.  An unknown word stops the run."""
     if not only:
-        return [name for name, _ in rows], False
+        return [name for name, areas in rows if 'headline' not in areas], False
     words = [word.strip() for item in only for word in item.split(',') if word.strip()]
     areas = {area for _, row_areas in rows for area in row_areas}
     unknown = [w for w in words if w not in areas and not any(fnmatch.fnmatchcase(name, w) for name, _ in rows)
@@ -1590,8 +1592,9 @@ def headline_arm(ctx, session, case, done):
         session.ask(f'(perfbench-headline-gui-arm {path} {done_name})', HEADLINE_TIMEOUT)
         return '(perfbench-headline-gui-result)'
     chats = 2 if case.operation == 'stream-typing' else 1
+    timeout = HEADLINE_LARGE_STREAM_SETUP_TIMEOUT if case.size >= 100_000_000 else HEADLINE_TIMEOUT
     session.ask(f'(perfbench-headline-stream-arm {case.size} {chats} {headline.STREAM_STEPS} {done_name})',
-                HEADLINE_TIMEOUT)
+                timeout)
     return '(perfbench-headline-stream-result)'
 
 

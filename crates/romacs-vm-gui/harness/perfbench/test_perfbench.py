@@ -43,7 +43,20 @@ class Headline(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(pb.selection(['headline'], pb.catalogue()), (names, False))
         self.assertEqual(pb.selection([names[-1]], pb.catalogue()), ([names[-1]], False))
+        self.assertEqual(pb.selection(['stream 100-byte chunk into * MB chat'], pb.catalogue()),
+                         ([case.name for case in headline.ROWS if case.operation == 'stream'], False))
         self.assertEqual([group for group, _ in pb.plan(None, set(names), False)], [[name] for name in names])
+
+    def test_large_transcript_has_its_own_setup_deadline(self):
+        for case in headline.ROWS:
+            if case.operation == 'stream':
+                session = mock.Mock()
+                pb.headline_arm(None, session, case, Path('/tmp/done'))
+                timeout = session.ask.call_args.args[1]
+                if case.size == 100_000_000:
+                    self.assertGreater(timeout, pb.HEADLINE_TIMEOUT)
+                else:
+                    self.assertEqual(timeout, pb.HEADLINE_TIMEOUT)
 
     def test_corpus_order_ascii_newlines_and_checksum(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -420,8 +433,10 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(len(self.NAMES), len(set(self.NAMES)))
         self.assertEqual([n for n in self.NAMES if ',' in n], [])
 
-    def test_no_selection_is_every_row_but_the_whole_elb_suite(self):
-        self.assertEqual(pb.selection(None, pb.catalogue()), (self.NAMES, False))
+    def test_no_selection_excludes_headline_and_the_whole_elb_suite(self):
+        headline_names = {case.name for case in headline.ROWS}
+        self.assertEqual(pb.selection(None, pb.catalogue()),
+                         ([name for name in self.NAMES if name not in headline_names], False))
 
     def test_areas_pick_their_rows_and_no_others(self):
         chosen, every = pb.selection(['syntax,typing'], pb.catalogue())
