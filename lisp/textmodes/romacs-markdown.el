@@ -220,7 +220,7 @@ them while its `buffer-invisibility-spec' has `romacs-markdown-markup'."
                  (faces (ensure-list (get-text-property at 'face)))
                  (invisible (get-text-property at 'invisible))
                  (hide (and markup (eq (car faces) markup) (seq-some (lambda (face) (memq face hidden)) (cdr faces)))))
-            (when (memq invisible '(nil romacs-markdown-markup))
+            (when (if invisible (eq invisible 'romacs-markdown-markup) hide)
               (romacs-markdown--hide-run at next hide invisible))
             (setq at next)))))))
 
