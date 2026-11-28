@@ -258,7 +258,7 @@ impl Vm {
         let adhoc = value(self, "redisplay-adhoc-scroll-in-resize-mini-windows")? != Value::NIL;
         let (buffer, marker, width) = { let w = self.window(mini)?; (w.buffer, w.start, w.width) };
         let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
-        let (text, empty) = (b.as_str().to_owned(), b.accessible().is_empty());
+        let (text, empty) = (b.slice(coordinates::ByteOffset(0)..coordinates::ByteOffset(b.len_bytes()))?.into_owned(), b.accessible().is_empty());
         let begv = b.char_of_byte(b.accessible().start)?.0 as i64 + 1;
         if adhoc { self.set_window_start_if_moved(marker, buffer, begv)?; }
         if mode == Value::NIL || mode == Value::UNBOUND { return Ok(false); }

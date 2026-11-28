@@ -185,12 +185,12 @@ impl<'l, 'a> Source<'l, 'a> {
     /// FETCH_BYTE's character at POS, which may lie past a narrowing.
     pub(super) fn char_after(&self, pos: i64) -> R<Option<u32>> {
         let byte = self.leaf.buffer_byte(self.view.buffer, pos)?;
-        Ok((byte < self.text().as_str().len()).then(|| self.char_at(byte)))
+        Ok((byte < self.text().len_bytes()).then(|| self.char_at(byte)))
     }
     /// The character before POS is a newline.
     pub(super) fn after_newline(&self, pos: i64) -> R<bool> {
         let byte = self.leaf.buffer_byte(self.view.buffer, pos)?;
-        Ok(byte > 0 && self.text().as_str().as_bytes()[byte - 1] == b'\n')
+        Ok(byte > 0 && self.text().byte_at(byte - 1) == Some(b'\n'))
     }
 
     /// back_to_previous_visible_line_start: the start of the line holding
@@ -256,8 +256,7 @@ impl<'l, 'a> Source<'l, 'a> {
     /// find_newline_no_quit backward from POS - 1: the line start before it.
     fn line_start_before(&self, pos: i64) -> R<i64> {
         let (low, at) = (self.leaf.buffer_byte(self.view.buffer, self.view.begv)?, self.leaf.buffer_byte(self.view.buffer, pos - 1)?);
-        let bytes = self.text().as_str().as_bytes();
-        let start = bytes[low..at].iter().rposition(|&b| b == b'\n').map_or(low, |i| low + i + 1);
+        let start = crate::text::Newlines::previous_newline(self.text().body(), at, low).map_or(low, |newline| newline + 1);
         Ok(self.text().char_of_byte(ByteOffset(start)).map_err(Fault::Error)?.0 as i64 + 1)
     }
 
@@ -265,10 +264,9 @@ impl<'l, 'a> Source<'l, 'a> {
         match self.leaf.vm.shown_text(self.view.buffer) { Ok(b) => b, _ => unreachable!("checked text buffer") }
     }
     fn char_at(&self, byte: usize) -> u32 {
-        // The flat text's scalar, then the raw-byte listing (empty for
-        // pure Unicode text) decides its code.
-        let text = self.text();
-        text.as_str()[byte..].chars().next().map_or(0, |c| text.code_at(byte, c))
+        // The text's scalar where it lies, then the raw-byte listing (empty
+        // for pure Unicode text) decides its code.
+        self.text().character_at(ByteOffset(byte)).ok().flatten().and_then(|code| u32::try_from(code).ok()).unwrap_or(0)
     }
     fn buffer_whitespace(&self, pos: i64) -> R<bool> {
         if pos >= self.view.zv { return Ok(false); }
@@ -1100,7 +1098,8 @@ impl Leaf<'_> {
         }
         let glyphless = match self.vm.object_if(look.glyphless) { Some(Object::CharTable(t)) if !t.extras().is_empty() => Some(look.glyphless), _ => None };
         let Ok(b) = self.vm.shown_text(self.vm.buffer_cell()) else { return Ok(false) };
-        let text = &b.as_str()[from.min(b.as_str().len())..to.min(b.as_str().len())];
+        let len = b.len_bytes();
+        let text = b.slice(ByteOffset(from.min(len))..ByteOffset(to.min(len))).map_err(Fault::Error)?;
         let mut special = vec![];
         for (at, ch) in text.char_indices() {
             let c = ch as u32;
