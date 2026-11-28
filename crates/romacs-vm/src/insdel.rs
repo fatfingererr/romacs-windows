@@ -57,7 +57,7 @@ pub(crate) struct ChangeSlots {
     pub(crate) environment: usize,
 }
 
-/// An insertion that may skip the bracket (`Vm::quiet_insertion'): whether
+/// An insertion at point that may skip the bracket (`Vm::quiet_insertion'): whether
 /// modification hooks are inhibited, and buffer, point and modified state
 /// for its undo record when undo is on.
 pub(crate) struct QuietInsertion {
@@ -446,14 +446,16 @@ impl Vm {
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
-        // Only an append can take this path (`Text::append_utf8'): an
-        // insertion elsewhere goes to the general call before preparing.
-        if b.point.0 != b.len_bytes() { return None; }
-        let end = b.len_chars() as i64 + 1;
+        let interior = b.point.0 != b.len_bytes();
+        // An insertion inside the buffer with undo on still calls Lisp for
+        // its notice: it goes to the general call before preparing here.
+        if interior && self.undo_list_of(index) != Value::TRUE { return None; }
+        let Object::Buffer(b) = &self.objects[index] else { return None };
+        let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
         let unmodified = !b.state.modified();
-        let prepared = self.prepare_change(end, end).ok()?;
+        let prepared = self.prepare_change(at, at).ok()?;
         if prepared.before || prepared.after { return None; }
-        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, end, unmodified));
+        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
     }
 
