@@ -7,15 +7,17 @@
 //! `Deref` or the `Vec` methods this type forwards.
 //!
 //! With `owner-heaps`, two mutators on two threads may share one table's
-//! storage (the twin, P2-BUILD-PLAN §3 P1): the master owns the `Vec`, and
-//! the twin's table holds a view of it (`View`: the master's address and
-//! length), never a `Vec` of its own. Neither may then make a reference to
-//! the elements whole, since the other thread writes elements beside them,
-//! so the single-element accessors reach their element through a raw
-//! pointer, one element at a time, and every whole-elements or length path
-//! asserts the storage is not shared. Each mutator writes only the entries
-//! of its own heap (`owner_thread.rs` refuses the rest). Without the
-//! feature the accessors index the `Vec`, as before.
+//! storage (the twin, P2-BUILD-PLAN §3 P1). Exclusive, a storage is its
+//! `Vec`, and every accessor indexes it as without the feature, beta's code
+//! exactly. Shared, the master parks its `Vec` in the storage's `Share`
+//! (`park`: the header moves, the buffer stays) and the twin's table holds a
+//! view of it (`View`: the buffer's address and length): both own `vec`s
+//! are then empty, so every access of either takes the cold path, which
+//! reaches its element through a raw pointer, one element at a time, and
+//! where a table's reader check runs. No reference to the elements whole is
+//! formed while shared: every whole-elements or length path asserts the
+//! storage is not shared. Each mutator writes only the entries of its own
+//! heap (`owner_thread.rs` refuses the rest).
 use std::ops::{Deref, DerefMut, Index, IndexMut};
 
 /// A table's elements.
@@ -23,19 +25,31 @@ use std::ops::{Deref, DerefMut, Index, IndexMut};
 #[snapshot(check = "Storage::exclusive")]
 pub(crate) struct Storage<T> {
     vec: Vec<T>,
+    /// Another mutator shares these elements, or this is a twin's view of
+    /// the master's: nothing changes their length or address, or reads them
+    /// whole. Out of line, so an exclusive storage is its `Vec` and one null
+    /// pointer, and every accessor's hot path is the `Vec`'s.
+    #[cfg(feature = "owner-heaps")]
+    share: Option<Box<Share<T>>>,
+}
+
+/// What a shared storage, or a view, keeps beside its `Vec`, which is then
+/// empty: a shared master's elements are parked here, so its own `vec`
+/// indexes nothing and every access, the master's too, takes the cold path.
+#[cfg(feature = "owner-heaps")]
+#[derive(romacs_snapshot::Snapshot)]
+struct Share<T> {
+    /// A shared master's elements. Moving a `Vec` moves only its header
+    /// (pointer, length, capacity): the buffer, and so every view's
+    /// address, stays where it was.
+    parked: Vec<T>,
     /// The master's elements, when this is a twin's view of them: `vec` is
     /// then empty.
-    #[cfg(feature = "owner-heaps")]
     view: Option<View>,
-    /// Another mutator shares these elements: nothing changes their length or
-    /// address, or reads them whole.
-    #[cfg(feature = "owner-heaps")]
-    shared: bool,
     /// How many views of the master's elements live: kept by the master and
     /// each of its views, so neither its drop nor `unshare` can happen while
     /// one does.
-    #[cfg(feature = "owner-heaps")]
-    views: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    views: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Another table's elements: the address of the first, its provenance
@@ -58,11 +72,7 @@ impl<T> From<Vec<T>> for Storage<T> {
         Self {
             vec,
             #[cfg(feature = "owner-heaps")]
-            view: None,
-            #[cfg(feature = "owner-heaps")]
-            shared: false,
-            #[cfg(feature = "owner-heaps")]
-            views: None,
+            share: None,
         }
     }
 }
@@ -71,9 +81,10 @@ impl<T> Storage<T> {
     /// How many elements there are.
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
+        // A view's `vec` is empty: only then is its length elsewhere.
         #[cfg(feature = "owner-heaps")]
-        if let Some(view) = self.view {
-            return view.len;
+        if self.vec.is_empty() {
+            return self.viewed_len();
         }
         self.vec.len()
     }
@@ -88,10 +99,14 @@ impl<T> Storage<T> {
         return &self.vec[i];
         #[cfg(feature = "owner-heaps")]
         {
-            let element = if i < self.vec.len() { self.vec.as_ptr().wrapping_add(i) } else { self.viewed(i).cast_const() };
+            // Exclusive (a shared or viewing storage's `vec` is empty): beta's indexing.
+            if i < self.vec.len() {
+                return &self.vec[i];
+            }
+            let element = self.parked_or_viewed(i);
             // SAFETY: ELEMENT is element I of a live allocation, in bounds
             // (checked against `vec`'s length, or the view's in `viewed`);
-            // the master outlives every view (`views`). No reference to the
+            // the master outlives every view (`Share::views`). No reference to the
             // elements whole exists while they are shared (`exclusive`). By
             // `view`'s contract element I is on this storage's side or on the
             // nobody's-to-write side, decided before this call, so no other
@@ -107,10 +122,13 @@ impl<T> Storage<T> {
         return &mut self.vec[i];
         #[cfg(feature = "owner-heaps")]
         {
-            let element = if i < self.vec.len() { self.vec.as_mut_ptr().wrapping_add(i) } else { self.viewed(i) };
+            if i < self.vec.len() {
+                return &mut self.vec[i];
+            }
+            let element = self.viewed_mut(i);
             // SAFETY: ELEMENT is element I of a live allocation, in bounds,
             // its pointer taken from `&mut self` (or the view's exposed
-            // address); the master outlives every view (`views`). No
+            // address); the master outlives every view (`Share::views`). No
             // reference to the elements whole exists while they are shared.
             // By `view`'s contract element I is on this storage's side,
             // decided before this call, so no other storage forms any
@@ -140,14 +158,56 @@ impl<T> Storage<T> {
     #[inline(never)]
     #[track_caller]
     fn viewed(&self, i: usize) -> *mut T {
-        match self.view {
-            Some(view) if i < view.len => std::ptr::with_exposed_provenance_mut::<T>(view.address).wrapping_add(i),
+        match self.share.as_deref().map(|share| share.view) {
+            Some(Some(view)) if i < view.len => std::ptr::with_exposed_provenance_mut::<T>(view.address).wrapping_add(i),
             _ => panic!("index out of bounds: the len is {} but the index is {i}", self.len()),
         }
+    }
+    /// Element I of a view or of a shared master's parked elements, to read:
+    /// a pointer only.
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn parked_or_viewed(&self, i: usize) -> *const T {
+        match self.share.as_deref() {
+            Some(share) if share.view.is_none() && i < share.parked.len() => share.parked.as_ptr().wrapping_add(i),
+            _ => self.viewed(i).cast_const(),
+        }
+    }
+    /// As `parked_or_viewed`, to change: a parked element's pointer taken
+    /// from `&mut self` (`Vec::as_mut_ptr`, no reference to the elements).
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn viewed_mut(&mut self, i: usize) -> *mut T {
+        match self.share.as_deref_mut() {
+            Some(share) if share.view.is_none() && i < share.parked.len() => return share.parked.as_mut_ptr().wrapping_add(i),
+            _ => {}
+        }
+        self.viewed(i)
+    }
+    /// The view's length, or an empty storage's 0.
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    fn viewed_len(&self) -> usize {
+        self.share.as_deref().map_or(0, |share| share.view.map_or(share.parked.len(), |view| view.len))
     }
     /// Element I, if there is one.
     #[inline(always)]
     pub(crate) fn get(&self, i: usize) -> Option<&T> {
+        #[cfg(not(feature = "owner-heaps"))]
+        return (i < self.len()).then(|| self.at(i));
+        #[cfg(feature = "owner-heaps")]
+        if i < self.vec.len() { Some(&self.vec[i]) } else { self.viewed_get(i) }
+    }
+    /// A view's element I, if there is one.
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    fn viewed_get(&self, i: usize) -> Option<&T> {
         (i < self.len()).then(|| self.at(i))
     }
     /// The elements may change length or be read whole: the storage is
@@ -156,14 +216,14 @@ impl<T> Storage<T> {
     #[track_caller]
     fn exclusive(&self) {
         #[cfg(feature = "owner-heaps")]
-        assert!(!self.shared && self.view.is_none(), "a shared table's elements changed length or were read whole");
+        assert!(self.share.is_none(), "a shared table's elements changed length or were read whole");
     }
     /// Whether the elements are this storage's alone: neither shared nor a
     /// view, with no view of them living. What a world image's capture and
     /// census require before they walk a table (`Vm::tables_exclusive`).
     pub(crate) fn is_exclusive(&self) -> bool {
         #[cfg(feature = "owner-heaps")]
-        return !self.shared && self.view.is_none() && self.live_views() == 0;
+        return self.share.is_none();
         #[cfg(not(feature = "owner-heaps"))]
         true
     }
@@ -171,6 +231,13 @@ impl<T> Storage<T> {
     #[track_caller]
     fn vec_mut(&mut self) -> &mut Vec<T> {
         self.exclusive();
+        &mut self.vec
+    }
+    /// The elements this storage indexes inline, as a slice, with no check:
+    /// all of them while exclusive, none while shared or a view.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    pub(crate) fn exclusive_slice_mut(&mut self) -> &mut [T] {
         &mut self.vec
     }
     /// The elements whole, as a slice: never while shared.
@@ -220,10 +287,19 @@ impl Storage<u8> {
     #[inline(always)]
     pub(crate) fn dirty(&mut self, i: usize) {
         #[cfg(feature = "owner-heaps")]
-        if *self.at(i) != 0 {
-            return;
+        if i >= self.vec.len() {
+            return self.dirty_shared(i);
         }
         *self.at_mut(i) = 1;
+    }
+    /// `dirty`, shared: a set byte is only read.
+    #[cfg(feature = "owner-heaps")]
+    #[cold]
+    #[inline(never)]
+    fn dirty_shared(&mut self, i: usize) {
+        if *self.at(i) == 0 {
+            *self.at_mut(i) = 1;
+        }
     }
 }
 
@@ -238,7 +314,7 @@ impl<T> Storage<T> {
     /// A view of these elements for a twin mutator's table: shared from now
     /// until `unshare`, so neither side changes their length or address, and
     /// the master can be neither dropped nor unshared while the view lives
-    /// (both abort or panic: `views`).
+    /// (both abort or panic: `Share::views`).
     ///
     /// # Safety
     /// From this call until the last view of these elements is dropped, the
@@ -271,31 +347,54 @@ impl<T> Storage<T> {
     /// another entry shares): PLAN §5.3's census proves each, or guards it.
     // UNSAFE(raw element access: a view shares another table's elements, and its safety is the caller's partition of them, which no type here can state)
     pub(crate) unsafe fn view(&mut self) -> Self {
-        self.shared = true;
-        let views = self.views.get_or_insert_with(Default::default).clone();
+        let share = self.parked_share();
+        assert!(share.view.is_none(), "a view of a view");
+        let views = share.views.clone();
         views.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let view = View { address: self.vec.as_mut_ptr().expose_provenance(), len: self.vec.len() };
-        Self { vec: Vec::new(), view: Some(view), shared: true, views: Some(views) }
+        let view = View { address: share.parked.as_mut_ptr().expose_provenance(), len: share.parked.len() };
+        Self { vec: Vec::new(), share: Some(Box::new(Share { parked: Vec::new(), view: Some(view), views })) }
+    }
+    /// Park the elements: shared from now until `unshare`, this storage's
+    /// own `vec` empty, so every access takes the cold path. The `Vec`'s
+    /// header moves into the `Share`; its buffer does not.
+    pub(crate) fn park(&mut self) {
+        self.parked_share();
+    }
+    /// `park`, and the `Share` the elements are parked in.
+    fn parked_share(&mut self) -> &mut Share<T> {
+        let vec = &mut self.vec;
+        self.share.get_or_insert_with(|| Box::new(Share { parked: std::mem::take(vec), view: None, views: Default::default() }))
     }
     /// Every view is gone: the elements are this mutator's alone again.
     pub(crate) fn unshare(&mut self) {
-        assert!(self.view.is_none(), "a view is never unshared, only dropped");
+        let Some(share) = &self.share else { return };
+        assert!(share.view.is_none(), "a view is never unshared, only dropped");
+        // Leaving shared mode needs zero live views (`Share::views`): the
+        // parked elements' header moves back, and no view points at them.
         assert_eq!(self.live_views(), 0, "unshared while a view of the elements lives");
-        self.shared = false;
+        if let Some(mut share) = self.share.take() {
+            self.vec = std::mem::take(&mut share.parked);
+        }
+    }
+    /// How many elements this storage indexes inline: all while exclusive,
+    /// none while shared or a view (`vec` is then empty).
+    #[inline(always)]
+    pub(crate) fn exclusive_len(&self) -> usize {
+        self.vec.len()
     }
     /// How many views of these elements live.
     fn live_views(&self) -> usize {
-        self.views.as_ref().map_or(0, |v| v.load(std::sync::atomic::Ordering::Acquire))
+        self.share.as_ref().map_or(0, |share| share.views.load(std::sync::atomic::Ordering::Acquire))
     }
 }
 
 #[cfg(feature = "owner-heaps")]
-impl<T> Drop for Storage<T> {
+impl<T> Drop for Share<T> {
     /// A view going counts itself out. A master going while a view of it lives
     /// would leave the view pointing at freed elements, so the process ends
-    /// instead.
+    /// instead. (On `Share`, not `Storage`: an exclusive storage has none.)
     fn drop(&mut self) {
-        let Some(views) = &self.views else { return };
+        let views = &self.views;
         if self.view.is_some() {
             views.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         } else if views.load(std::sync::atomic::Ordering::Acquire) != 0 {

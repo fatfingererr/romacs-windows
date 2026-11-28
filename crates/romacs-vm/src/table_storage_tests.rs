@@ -52,6 +52,32 @@ mod shared {
         assert_eq!(master.as_slice(), &[0, 11, 0, 33, 0, 55, 0, 0]);
     }
 
+    /// A parked master indexes nothing inline: every element is reached on
+    /// the cold path, and its buffer is where it was when it comes back.
+    #[test]
+    fn a_parked_master_reaches_its_elements_cold_and_keeps_its_buffer() {
+        let mut master = Storage::from(vec![1u64, 2, 3, 4]);
+        let address = master.as_ptr();
+        master.park();
+        assert_eq!((master.exclusive_len(), master.len(), master.is_exclusive()), (0, 4, false));
+        master[2] = 30;
+        assert_eq!((master[0], master.get(2).copied(), master.get(4)), (1, Some(30), None));
+        master.unshare();
+        assert_eq!((master.as_ptr(), master.exclusive_len()), (address, 4));
+        assert_eq!(master.as_slice(), &[1, 2, 30, 4]);
+    }
+
+    /// Parked, a set card byte is only read and an unset one is set.
+    #[test]
+    fn a_parked_card_byte_is_set_through_the_cold_path() {
+        let mut cards = Storage::from(vec![1u8, 0]);
+        cards.park();
+        cards.dirty(0);
+        cards.dirty(1);
+        cards.unshare();
+        assert_eq!(cards.as_slice(), &[1, 1]);
+    }
+
     #[test]
     fn a_shared_storage_is_never_read_whole_nor_changes_length() {
         let mut master = Storage::from(vec![0u8; 4]);
