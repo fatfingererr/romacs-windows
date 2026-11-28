@@ -176,19 +176,24 @@ text has changed from since it was last coloured."
 
 ;;; Fontifying and structure
 
-(defun romacs-markdown-fontify-region (beg end &optional from)
+(defun romacs-markdown-fontify-region (beg end &optional from hide)
   "Face BEG..END of the current buffer as one Markdown document, in place.
 Only `face' changes, and no undo is recorded.  With FROM, a position or
 a marker, the text before FROM has not changed since the last call on
 this region: the blocks from the one before FROM's are refaced, the
 others are left as they are.  Code blocks are coloured as their
-language.  Return the position the faces were rewritten from: the start
-of a top-level block, from which the region may be read again as a
-document of its own."
+language.  With HIDE, `romacs-markdown-hide-markup' hides the marks, in
+what FROM or a changed face leaves to hide or show.  Return the position
+the faces were rewritten from: the start of a top-level block, from
+which the region may be read again as a document of its own."
   (with-silent-modifications
-    (pcase-let ((`(,start . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces
-                                                            (if (markerp from) (marker-position from) from))))
+    (pcase-let* ((from (if (markerp from) (marker-position from) from))
+                 (`(,start ,changed . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces from)))
       (romacs-markdown--colour-codes codes)
+      ;; What hides a character is its face and itself: those before are as
+      ;; they were.  A language's colours are no marks.
+      (when hide
+        (romacs-markdown-hide-markup (if from (max start (min from (or changed from))) start) end))
       start)))
 
 (defun romacs-markdown--hidden-faces ()
