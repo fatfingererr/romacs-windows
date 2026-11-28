@@ -8201,6 +8201,7 @@ Return non-nil if there is an attachment connection after the attempt."
 (require 'romacs-agent-codex)
 (require 'romacs-agent-ui)
 (require 'romacs-agent-tools)
+(require 'romacs-agent-limits-view)
 (require 'romacs-agent-watch)
 (require 'romacs-agent-store)
 (require 'romacs-agent-events)

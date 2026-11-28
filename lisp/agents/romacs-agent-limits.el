@@ -21,9 +21,11 @@
 (require 'romacs-agent-usage)
 
 (defun romacs-agent-limits--in (seconds)
-  "SECONDS from now, compactly: 2d4h, 1h12m, 9m."
+  "SECONDS from now, compactly: 2d4h, 2d, 1h12m, 1h, 9m."
   (let* ((s (max 0 (round seconds))) (d (/ s 86400)) (h (/ (% s 86400) 3600)) (m (/ (% s 3600) 60)))
-    (cond ((> d 0) (format "%dd%dh" d h)) ((> h 0) (format "%dh%02dm" h m)) (t (format "%dm" m)))))
+    (cond ((> d 0) (if (> h 0) (format "%dd%dh" d h) (format "%dd" d)))
+          ((> h 0) (if (> m 0) (format "%dh%02dm" h m) (format "%dh" h)))
+          (t (format "%dm" m)))))
 
 (defun romacs-agent-limits--reset (resets now)
   "When RESETS (seconds since the epoch) is, from NOW: its local time and
@@ -46,10 +48,10 @@ of them are in a turn."
 
 (defun romacs-agent-limits--window (window now)
   "WINDOW, an (ID . WINDOW) of an account's limits, as a row as of NOW:
-its :id, :label, :used, :resets, :scope, :past (reset since, its use no
+its :id, :label, :kind, :used, :resets, :scope, :past (reset since, its use no
 longer known) and :pace (`romacs-agent-usage-pace')."
   (let ((props (cdr window)))
-    (list :id (car window) :label (or (plist-get props :label) (car window))
+    (list :id (car window) :label (or (plist-get props :label) (car window)) :kind (plist-get props :kind)
           :used (plist-get props :used) :resets (plist-get props :resets) :scope (plist-get props :scope)
           :past (romacs-agent-usage-past-p props now)
           :pace (romacs-agent-usage-pace props now))))
@@ -80,7 +82,7 @@ and :busy (its sessions), :plan, :time (last checked, nil for never),
   "Every harness with an enabled account, in the order they were defined."
   (let ((enabled (mapcar (lambda (i) (plist-get i :harness))
                          (cl-remove-if-not (lambda (i) (plist-get i :enabled)) (romacs-agent-instances)))))
-    (cl-remove-if-not (lambda (h) (memq h enabled)) (mapcar #'car romacs-agent--drivers))))
+    (cl-remove-if-not (lambda (h) (memq h enabled)) (reverse (mapcar #'car romacs-agent--drivers)))))
 
 (defun romacs-agent-limits--fullest (account)
   "ACCOUNT's fullest window that can refuse it, not past its reset, or nil."
@@ -147,7 +149,7 @@ and :busy (its sessions), :plan, :time (last checked, nil for never),
    "checked" (if (plist-get account :time) (format-time-string "%FT%T%z" (plist-get account :time)) :null)
    "paused" (or (plist-get account :paused) :null)))
 
-(defun romacs-agent-limits (&optional harnesses)
+(defun romacs-agent-limits-report (&optional harnesses)
   "Each harness's accounts and their limits, of HARNESSES (symbols;
 default every harness with an enabled account): a list of tables, one a
 harness."
@@ -165,7 +167,7 @@ harness."
   (let ((harness (gethash "harness" arguments)))
     (when (and harness (not (gethash (intern-soft harness) romacs-agent--driver-table)))
       (user-error "No harness %s" harness))
-    (romacs-mcp--object "harnesses" (vconcat (romacs-agent-limits (and harness (list (intern harness))))))))
+    (romacs-mcp--object "harnesses" (vconcat (romacs-agent-limits-report (and harness (list (intern harness))))))))
 
 (romacs-mcp-register-tool
  "romacs_limits"

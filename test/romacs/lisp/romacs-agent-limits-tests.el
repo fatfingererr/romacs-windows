@@ -220,10 +220,10 @@ root, their limits in a fresh table; `kept' counts writes to disk."
            (romacs-agent-limits-functions (list (lambda (name) (push name changed)))))
       (romacs-agent-note-room "claude" (list :snapshot t :time 5.0 :windows (list (romacs-agent-usage-window "seven_day" 1.0 9e9))))
       ;; Its sign-in lapsed: its windows as last checked, marked paused.
-      (romacs-agent--note-paused "claude" "its sign-in is due to renew: its next session renews it")
+      (romacs-agent--note-paused "claude" "token lapsed, start a session to refresh")
       (let ((room (romacs-agent-room-of "claude")))
         (should (= (plist-get room :time) 5.0))
-        (should (string-match-p "due to renew" (plist-get room :paused)))
+        (should (string-match-p "token lapsed" (plist-get room :paused)))
         (should (eq (plist-get room :status) 'rejected)))
       ;; Its next report is current again.
       (romacs-agent-note-room "claude" (list :time 9.0 :windows (list (romacs-agent-usage-window "seven_day" 0.1 nil))))
@@ -307,14 +307,14 @@ root, their limits in a fresh table; `kept' counts writes to disk."
                     ((symbol-function 'run-at-time) (lambda (_delay _repeat function &rest _) (push function later)))
                     ((symbol-function 'romacs-agent--claude-usage)
                      (lambda (home callback) (push (file-name-nondirectory home) asked)
-                       (funcall callback nil "its sign-in is due to renew: its next session renews it"))))
+                       (funcall callback nil "token lapsed, start a session to refresh"))))
             (puthash "lane" session romacs-agent--sessions)
             (dolist (name '("claude" "claude2"))
               (romacs-agent--ask-usage (cl-find name (romacs-agent-instances) :key (lambda (i) (plist-get i :name)) :test #'equal) (lambda (outcome) (push outcome outcomes))))
             (should (equal (gethash "subtype" (gethash "request" (car lines))) "get_usage"))
             (should (equal asked '("two")))
             (should (equal (reverse outcomes)
-                           '((:asked "lane") (:error "its sign-in is due to renew: its next session renews it"))))
+                           '((:asked "lane") (:error "token lapsed, start a session to refresh"))))
             (should (plist-get (romacs-agent-room-of "claude2") :paused))
             (should-not (romacs-agent-room-of "claude"))
             ;; Its session never answered (it ended, say): its harness is asked after all.
@@ -342,7 +342,7 @@ root, their limits in a fresh table; `kept' counts writes to disk."
       (unwind-protect
           (progn
             (puthash "lane" lane romacs-agent--sessions)
-            (should (equal (gethash "suggestion" (car (romacs-agent-limits '(claude))))
+            (should (equal (gethash "suggestion" (car (romacs-agent-limits-report '(claude))))
                            "No limit reported yet: new work goes to claude."))
             (romacs-agent-note-room "claude" (list :snapshot t :time now :plan "max"
                                                    :windows (list (romacs-agent-usage-window "five_hour" 0.85 (+ now 4320))
@@ -350,11 +350,11 @@ root, their limits in a fresh table; `kept' counts writes to disk."
                                                                   (romacs-agent-usage-window romacs-agent-usage-overage 0.1 nil
                                                                                              :label "Weekly · Fable" :scope "Fable"))))
             (romacs-agent-note-room "claude2" (list :time now :windows (list (romacs-agent-usage-window "five_hour" 1.0 (+ now 600)))))
-            (romacs-agent--note-paused "claude2" "its sign-in is due to renew: its next session renews it")
-            (let* ((row (car (romacs-agent-limits '(claude))))
+            (romacs-agent--note-paused "claude2" "token lapsed, start a session to refresh")
+            (let* ((row (car (romacs-agent-limits-report '(claude))))
                    (accounts (append (gethash "accounts" row) nil))
                    (claude (car accounts)) (claude2 (cadr accounts)))
-              (should (string-match-p "\\`New work goes to claude (Session at 85%, resets in 1h1[12]m); claude2 at the limit; claude2 not asked now (its sign-in is due to renew: its next session renews it)\\.\\'"
+              (should (string-match-p "\\`New work goes to claude (Session at 85%, resets in 1h1[12]m); claude2 at the limit; claude2 not asked now (token lapsed, start a session to refresh)\\.\\'"
                                       (gethash "suggestion" row)))
               (should (eq (gethash "pick" claude) t))
               (should (eq (gethash "pick" claude2) :false))
@@ -367,15 +367,15 @@ root, their limits in a fresh table; `kept' counts writes to disk."
                              '(("Session" 85 :null) ("Weekly" 40 :null) ("Weekly · Fable" 10 "Fable"))))
               (should (string-match-p "(in 1h1[12]m)\\'" (gethash "resets" (aref (gethash "windows" claude) 0))))
               (should (eq (gethash "paused" claude) :null))
-              (should (string-match-p "due to renew" (gethash "paused" claude2)))
+              (should (string-match-p "token lapsed" (gethash "paused" claude2)))
               (should (= (length (gethash "windows" claude2)) 1)))
             ;; Both spent: who is back first.
             (romacs-agent-note-room "claude" (list :time (1+ now) :windows (list (romacs-agent-usage-window "five_hour" 1.0 (+ now 4320)))))
             (should (string-match-p "\\`Every claude account is at its limit: claude2 is back first, in [0-9]+m\\.\\'"
-                                    (gethash "suggestion" (car (romacs-agent-limits '(claude))))))
+                                    (gethash "suggestion" (car (romacs-agent-limits-report '(claude))))))
             ;; A window past its reset: said to be, its use no longer told.
             (romacs-agent-note-room "claude2" (list :time (+ now 2) :windows (list (romacs-agent-usage-window "five_hour" 1.0 (- now 5)))))
-            (let ((window (aref (gethash "windows" (aref (gethash "accounts" (car (romacs-agent-limits '(claude)))) 1)) 0)))
+            (let ((window (aref (gethash "windows" (aref (gethash "accounts" (car (romacs-agent-limits-report '(claude)))) 1)) 0)))
               (should (equal (gethash "resets" window) "reset since"))
               (should (eq (gethash "used" window) :null))))
         (delete-process live)))))

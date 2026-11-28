@@ -95,7 +95,16 @@
     (unchecked "☐" "A choice not picked, any of several")
     (own "✎" "Before the user's own answer")
     (send "↵" "Before the key that sends the answers")
-    (attachment "▫" "An attachment, where its icon cannot be drawn"))
+    (attachment "▫" "An attachment, where its icon cannot be drawn")
+    ;; The *Limits* view
+    (limits-bar "▏▎▍▌▋▊▉" "A usage bar's last cell: one eighth of it filled to seven")
+    (limits-slack "⠤" "The unused rest of a usage bar: the working thread, slack")
+    (limits-taut "⠿" "A usage bar used up: the working thread, taut")
+    (limits-tick "│" "Where a usage window's time is, on its bar")
+    (limits-ahead "⠉" "A window used faster than its time runs: a dot high")
+    (limits-on "⠤" "A window used as fast as its time runs: a dot level")
+    (limits-under "⣀" "A window used slower than its time runs: a dot low")
+    (limits-paused "⏸" "Before an account whose limits cannot be asked now"))
   "Each mark's role, its default and what it marks: (ROLE DEFAULT DOC).")
 
 (defvar romacs-agent-glyph-alist-changed-hook nil

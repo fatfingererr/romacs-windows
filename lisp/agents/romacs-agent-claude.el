@@ -732,7 +732,7 @@ renews minutes ahead, so one with less left is not touched.")
 renewal due (`romacs-agent--claude-renew-margin'), or nil: none, or a
 fresh one."
   (when (and sign-in (<= (cdr sign-in) (+ (float-time) romacs-agent--claude-renew-margin)))
-    "its sign-in is due to renew: its next session renews it"))
+    "token lapsed, start a session to refresh"))
 
 (defun romacs-agent--claude-credentials-stamp (home)
   "The stamp of the sign-in kept at HOME (`:credentials-stamp' of
