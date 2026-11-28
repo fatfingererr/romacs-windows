@@ -156,3 +156,21 @@ fn warm_flat_search_copies_only_after_edit_budget_expires() {
     vm.eval_source(r#"(goto-char (point-min)) (looking-at "a")"#).unwrap();
     assert_eq!(crate::text::copied_bytes() - before, 4094);
 }
+
+/// Typing after a whole-text read: keys at the top of the buffer, each
+/// followed by a search at point (a per-key reader, as font-lock and
+/// `looking-at` in post-command code are), copy a small multiple of the
+/// text in all, not the text after point once per key.
+#[test]
+fn keys_at_the_top_after_a_whole_text_read_copy_linearly() {
+    assert_linear(
+        "keys at the top + looking-at",
+        r#"(buffer-hash)
+           (goto-char (point-min))
+           (let ((i 0))
+             (while (< i 200)
+               (insert "k")
+               (looking-at "word")
+               (setq i (1+ i))))"#,
+    );
+}
