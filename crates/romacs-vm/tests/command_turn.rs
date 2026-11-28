@@ -137,6 +137,10 @@ fn an_embedders_recursive_edit_reads_the_queued_keys() {
     let out = vm.command_keys(&[Named("f9".into()), Character('a' as i64), Character(134_217_731)]).unwrap();
     assert_eq!((out.command.as_deref(), out.signal), (Some("exit-recursive-edit"), None));
     assert_eq!(eval(&mut vm, "(list (buffer-string) (recursion-depth) unread-command-events)"), "(\"a\" 0 nil)");
+    // The outer turn opens on f9; the inner C-M-c's turn closes by its throw
+    // to `exit`; the outer turn then closes normally, last.
+    assert_eq!(eval(&mut vm, "(let ((l (reverse ct-log))) (list (car l) (and (member '(end command (throw exit nil)) l) t) (car (last l))))"),
+               "((start command [f9]) t (end command (normal nil)))");
 }
 
 /// The same command with nothing queued after it: its recursive edit's read
@@ -154,6 +158,10 @@ fn an_embedders_recursive_edit_with_no_more_keys_ends_in_end_of_file() {
     assert!(start.elapsed() < std::time::Duration::from_secs(1), "waited {:?}", start.elapsed());
     assert_eq!((out.command.as_deref(), out.signal.map(|s| s.condition).as_deref()), (None, Some("end-of-file")));
     assert_eq!(eval(&mut vm, "(recursion-depth)"), "0");
+    // The outer turn closes with the end-of-file, then the loop's prologue
+    // turn reports it.
+    assert_eq!(eval(&mut vm, "(last (reverse ct-log) 4)"),
+               "((end command (error (end-of-file \"Error reading from stdin\"))) (start command nil) (report end-of-file) (end command (normal nil)))");
     vm.command_event(romacs_vm::CommandEvent::Character('a' as i64)).unwrap();
     assert_eq!(eval(&mut vm, "(buffer-string)"), "\"a\"");
 }

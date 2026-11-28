@@ -107,9 +107,6 @@ mod tests {
         assert_eq!((out.command.as_deref(), printed(&mut vm, "last-command-event")), (Some("self-insert-command"), "10".into()));
     }
 
-    /// A command the active selection's deletion supersedes still consumes
-    /// the prefix argument (delsel.el makes it `ignore'). Pinned GNU, batch,
-    /// delete-selection-mode, "hello" with 2..4 selected, C-u C-d a: "halo".
     /// Ctrl+[ is the symbol event `C-[` (native.rs): the adapter hands it
     /// to the reader as it is, which runs its binding.
     #[test]
@@ -121,6 +118,9 @@ mod tests {
         assert_eq!(printed(&mut vm, "ctrl-bracket"), "t");
     }
 
+    /// A command the active selection's deletion supersedes still consumes
+    /// the prefix argument (delsel.el makes it `ignore'). Pinned GNU, batch,
+    /// delete-selection-mode, "hello" with 2..4 selected, C-u C-d a: "halo".
     #[test]
     fn a_superseded_command_consumes_the_prefix_argument() {
         let mut vm = logged();
