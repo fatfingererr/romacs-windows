@@ -5,9 +5,9 @@
 ;;; Commentary:
 ;; `romacs-agent-limits' shows *Limits*: a section per harness, its
 ;; accounts in pool order, as T3 Code's usage page.  Under each account a
-;; line per window it knows: a bar of its use, drawn to an eighth of a
-;; cell, the rest of it the slack thread of the house's working thread
-;; (crates/romacs-logo/src/working.rs) and a full window taut; a tick
+;; line per window it knows: a bar of its use, solid cells short of the
+;; row's top over a light track, so each row's bar stands apart, a full
+;; window taut end to end; a tick
 ;; where the window's time is, so a bar past it runs ahead of its pace;
 ;; its use, a pace mark and its reset.  An account whose limits cannot be
 ;; asked now says so, and its bars dim: they are as last checked.
@@ -143,39 +143,34 @@ theme's or the user's own spec still wins."
   (let ((w (max 1 (string-width glyph))))
     (concat (apply #'concat (make-list (/ width w) glyph)) (make-string (% width w) ?\s))))
 
-(defun romacs-agent-limits--tick (bar at fill)
-  "BAR with the `limits-tick' mark at column AT: a notch cut in the fill
-within FILL columns, a mark on the thread past them."
+(defun romacs-agent-limits--tick (bar at fill face)
+  "BAR with the `limits-tick' mark at column AT: on the stroke within FILL
+columns, in its FACE; past them, on the track."
   (concat (substring bar 0 at)
-          (propertize (romacs-agent-glyph 'limits-tick)
-                      'face (if (< at fill) (get-text-property at 'face bar) 'romacs-agent-limits-tick))
+          (propertize (romacs-agent-glyph 'limits-tick) 'face (if (< at fill) face 'romacs-agent-limits-tick))
           (substring bar (1+ at))))
 
 (defun romacs-agent-limits-bar (used width &optional tick face)
-  "A bar WIDTH columns of USED (a fraction): whole cells filled solid,
-then the eighths of a cell the rest makes (`romacs-agent-glyph'
-`limits-bar', one eighth to seven), the unused rest the slack thread
-\(`limits-slack'); a full bar is solid, the taut thread (`limits-taut')
-its texture.  TICK (a fraction) puts the `limits-tick' mark where it
-falls.  FACE, when given, draws the bar's use in it, not its level's."
+  "A bar WIDTH columns of USED (a fraction): whole cells of a solid block
+short of the cell's top (`romacs-agent-glyph' `limits-bar'), so each
+row keeps a gap above its bar, the unused rest the light track
+\(`limits-slack'); a full bar is taut (`limits-taut') end to end.  TICK
+\(a fraction) puts the `limits-tick' mark where it falls.  FACE, when
+given, draws the bar's use in it, not its level's."
   (let* ((used (min 1.0 (max 0.0 used)))
          (face (or face (romacs-agent-limits--level-face used)))
-         (solid (list :inherit face :inverse-video t))
-         (eighths (romacs-agent-glyph 'limits-bar))
-         (cell (max 1 (string-width (substring eighths 0 1))))
+         (cell (max 1 (string-width (romacs-agent-glyph 'limits-bar))))
          (cells (/ width cell))
-         (filled (round (* used cells 8)))
-         (part (and (< 0 (% filled 8)) (<= (% filled 8) (length eighths)) (aref eighths (1- (% filled 8)))))
+         (whole (round (* used cells)))
          (bar (if (>= used 1.0)
-                  (propertize (romacs-agent-limits--cells (romacs-agent-glyph 'limits-taut) (* cells cell)) 'face solid)
-                (concat (propertize (make-string (* cell (/ filled 8)) ?\s) 'face solid)
-                        (if part (propertize (romacs-list-cell (string part) cell) 'face face) "")
-                        (propertize (romacs-agent-limits--cells (romacs-agent-glyph 'limits-slack)
-                                                                (* cell (- cells (/ filled 8) (if part 1 0))))
+                  (propertize (romacs-agent-limits--cells (romacs-agent-glyph 'limits-taut) (* cells cell)) 'face face)
+                (concat (propertize (romacs-agent-limits--cells (romacs-agent-glyph 'limits-bar) (* cell whole)) 'face face)
+                        (propertize (romacs-agent-limits--cells (romacs-agent-glyph 'limits-slack) (* cell (- cells whole)))
                                     'face 'romacs-agent-limits-track)))))
     (romacs-list-cell (if (and tick (< tick 1.0) (> cells 2))
                           (romacs-agent-limits--tick bar (min (1- (length bar)) (floor (* tick (length bar))))
-                                                     (if (>= used 1.0) (length bar) (* cell (/ filled 8))))
+                                                     (if (>= used 1.0) (length bar) (* cell whole))
+                                                     face)
                         bar)
                       width)))
 
