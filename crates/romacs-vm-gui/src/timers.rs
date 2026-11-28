@@ -242,7 +242,7 @@ mod tests {
         assert!(idle(&mut vm, true).unwrap().ran);
         assert_eq!(printed(&mut vm, "(list probe unread-command-events)"), "(nil ((t . 120)))");
         assert!(crate::command::unread_pending(&mut vm).unwrap());
-        let outcome = crate::command::run(&mut vm).unwrap();
+        let outcome = vm.host_command().unwrap();
         assert_eq!(outcome.command.as_deref(), Some("self-insert-command"));
         assert_eq!(printed(&mut vm, "(list (buffer-string) unread-command-events)"), "(\"x\" nil)");
         assert!(!crate::command::unread_pending(&mut vm).unwrap());
@@ -452,7 +452,7 @@ mod tests {
         vm.set_host_input(Some(Box::new(Paced([Step::Key('\u{18}'), Step::Completed(Duration::from_millis(800)),
             Step::Pause(Duration::from_secs(2)), Step::Key('h')].into()))));
         vm.timer_stop_idle();
-        assert_eq!(crate::command::run(&mut vm).unwrap().command.as_deref(), Some("mark-whole-buffer"));
+        assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("mark-whole-buffer"));
         let fired = printed(&mut vm, "(list (reverse (mapcar (lambda (e) (if (consp e) (car e) e)) log)) (let ((timer (assq 'timer log))) (and timer (< (cadr timer) 1.8))))");
         assert_eq!(fired, "((callback timer) t)", "a callback's timer");
         // A mode-line :eval schedules it in the redisplay of the wait for
@@ -461,7 +461,7 @@ mod tests {
             (setq mode-line-format (list (list :eval (quote (progn (when (and (null start) (equal (this-command-keys-vector) [24]))
               (setq start (float-time) log (cons 'eval log)) {schedule}) \"\")))))"));
         vm.set_host_input(Some(Box::new(Paced([Step::Key('\u{18}'), Step::Pause(Duration::from_secs(2)), Step::Key('h')].into()))));
-        assert_eq!(crate::command::run(&mut vm).unwrap().command.as_deref(), Some("mark-whole-buffer"));
+        assert_eq!(vm.host_command().unwrap().command.as_deref(), Some("mark-whole-buffer"));
         let fired = printed(&mut vm, "(list (reverse (mapcar (lambda (e) (if (consp e) (car e) e)) log)) (let ((timer (assq 'timer log))) (and timer (< (cadr timer) 1.8))))");
         assert_eq!(fired, "((eval timer) t)", "a redisplay's timer");
     }

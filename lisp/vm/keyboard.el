@@ -375,16 +375,24 @@ none."
             ((and (consp c) (eq (car c) 'no-record)) (setq c (cdr c) recorded t))))
     (and c (list c recorded quit))))
 
+(defvar romacs--queue-transport nil
+  "Non-nil while an embedder's transport runs a command from the events it
+queued (`romacs--transport-command'): with no host keyboard, a read that
+finds the queues empty ends input at once, as if no more could come.")
+
 (defun romacs--read-batch-input (seconds)
   "read_char's sources without a host keyboard, for the Rust reader: a user
 signal is an event (kbd_buffer_get_event), a special one running its
 binding; else batch GNU's wait in kbd_buffer_get_event, which runs
 timers, process output and file notification events until SECONDS pass
 or, without SECONDS, for as long as one of them could queue input
-\=(`romacs--read-batch-wait'), then ends input.  Value: the event, t to
-read the queues again, or nil when SECONDS passed."
+\=(`romacs--read-batch-wait'), then ends input.  Under an embedder's
+transport (`romacs--queue-transport') there is no wait: SECONDS have
+passed, or input ends.  Value: the event, t to read the queues again, or
+nil when SECONDS passed."
   (let ((c (romacs--take-user-signal)))
     (cond (c (if (romacs--special-event c) t c))
+          (romacs--queue-transport (unless seconds (romacs--batch-end-of-input)))
           ((fboundp 'romacs--wait-reading-process-output)
            (romacs--read-batch-wait seconds)
            (cond ((romacs--unread-p) t)
@@ -458,6 +466,13 @@ host waits for the next input at the top of the loop
     (when thrown (romacs--command-loop-prologue 'top-level))
     (prog1 (cons this-command error)
       (romacs--command-loop-top))))
+
+(defun romacs--transport-command ()
+  "`romacs--host-command' for an embedder with no host keyboard, whose
+command's keys it queued (Vm::command_keys): a read past them ends input
+at once (`romacs--queue-transport')."
+  (let ((romacs--queue-transport t))
+    (romacs--host-command)))
 
 (defun romacs--command-execute ()
   "keyboard.c command_loop_1's dispatch of `this-command', one request

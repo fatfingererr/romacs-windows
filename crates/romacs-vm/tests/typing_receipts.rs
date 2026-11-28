@@ -297,6 +297,19 @@ fn keys_a_command_reads_are_its_own() {
     s.expect(&[(7, "outside-command")]);
 }
 
+/// An embedder's event (`Vm::command_event`) runs a command step as any
+/// command does: holding no native key, it names the key the step before
+/// it held, which the next frame no longer shows alone.
+#[test]
+fn a_command_event_is_a_step() {
+    let mut s = Session::new();
+    s.press(character('a'));
+    s.command();
+    s.vm.command_event(character('b')).unwrap();
+    s.redisplay();
+    s.expect(&[(0, "unread")]);
+}
+
 /// The key that opens a prompt is charged the prompt's first frame
 /// (`opened`), not the prompt: M-x's minibuffer, C-x C-f's after a prefix
 /// with no echo. A prefix typed with a pause, whose read's redisplay finds

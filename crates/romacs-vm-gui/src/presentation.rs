@@ -73,12 +73,12 @@ impl Presentation {
         self.around(vm, in_prefix, Some(&first), crate::echo::clear, |vm| commands.dispatch(vm, event))
     }
 
-    /// One command whose keys the Lisp command loop reads (`command::run'),
+    /// One command whose keys the Lisp command loop reads (`Vm::host_command`),
     /// FIRST being the host key that starts it, if one does.
     pub fn host_command(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         // read_char ends the message when it reads the key, once an input
         // method can still refer to it.
-        self.around(vm, false, first, crate::echo::hide, |vm| crate::command::run(vm).map(Some))
+        self.around(vm, false, first, crate::echo::hide, |vm| vm.host_command().map(Some))
     }
 
     fn around(
