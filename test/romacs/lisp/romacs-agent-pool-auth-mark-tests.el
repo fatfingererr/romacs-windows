@@ -108,8 +108,8 @@ kept from call to call."
     (let ((session (romacs-agent-pool-auth-tests--session root "claude"))
           (resets (+ (float-time) 3600)))
       (romacs-agent-pool-auth-tests--fail session)
-      (romacs-agent-note-room "claude" (list :status 'rejected :used 1.0 :resets resets :window "five_hour"
-                                             :time (- (float-time) 5)))
+      (romacs-agent-note-room "claude" (list :type 'rate-limit :time (- (float-time) 5)
+                                             :windows (list (romacs-agent-usage-window "five_hour" 1.0 resets))))
       (romacs-agent-pool-auth-tests--unavailable "claude")
       (romacs-agent-pool-auth-tests--succeed session)
       (let ((room (romacs-agent-room-of "claude")))

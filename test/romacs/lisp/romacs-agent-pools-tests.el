@@ -37,10 +37,12 @@ a time, `allow' marks it allowed."
      (cl-letf (((symbol-function 'romacs-agent--check-companions) #'ignore))
        (cl-flet ((spend (name resets &optional time)
                    (romacs-agent--note-room (romacs-agent--make :provider name)
-                                            (list :status 'rejected :resets resets :window "five_hour" :time (or time 1.0))))
+                                            (list :type 'rate-limit :time (or time 1.0)
+                                                  :windows (list (romacs-agent-usage-window "five_hour" 1.0 resets)))))
                  (allow (name &optional time)
                    (romacs-agent--note-room (romacs-agent--make :provider name)
-                                            (list :status 'allowed :used 0.2 :window "five_hour" :time (or time 2.0))))
+                                            (list :type 'rate-limit :time (or time 2.0)
+                                                  :windows (list (romacs-agent-usage-window "five_hour" 0.2 nil)))))
                  (names (instances) (mapcar (lambda (i) (plist-get i :name)) instances)))
          (unwind-protect (progn ,@body) (delete-directory root t))))))
 
@@ -91,22 +93,22 @@ a time, `allow' marks it allowed."
 
 (ert-deftest romacs-agent-pools-limits-are-kept-across-a-restart ()
   (romacs-agent-pools-tests--with
-    (let ((writes 0))
+    (let ((writes 0) (later (+ (float-time) 3600)))
       (cl-letf* ((keep (symbol-function 'romacs-agent--keep-room))
                  ((symbol-function 'romacs-agent--keep-room) (lambda () (cl-incf writes) (funcall keep))))
-        (spend "claude" 5000.0 1.0)
+        (spend "claude" later 1.0)
         (allow "claude2" 2.0)
-        ;; Each request's use alone is not written, only a 5% step of it.
+        ;; Each request's use alone is not written: a new window, or a change of status, is.
         (romacs-agent--note-room (romacs-agent--make :provider "claude2")
-                                 (list :status 'allowed :used 0.21 :window "five_hour" :time 3.0))
+                                 (list :type 'rate-limit :time 3.0 :windows (list (romacs-agent-usage-window "five_hour" 0.21 nil))))
         (should (= writes 2))
         (romacs-agent--note-room (romacs-agent--make :provider "claude2")
-                                 (list :status 'allowed :used 0.4 :window "five_hour" :time 4.0))
-        (should (= writes 3))))
-    ;; A new server reads what was kept.
-    (let ((romacs-agent--room (make-hash-table :test #'equal)) (romacs-agent--room-loaded nil))
-      (should (eq (plist-get (romacs-agent-room-of "claude") :status) 'rejected))
-      (should (= (plist-get (romacs-agent-room-of "claude") :resets) 5000.0)))))
+                                 (list :type 'rate-limit :time 4.0 :windows (list (romacs-agent-usage-window "seven_day" 0.4 nil))))
+        (should (= writes 3)))
+      ;; A new server reads what was kept.
+      (let ((romacs-agent--room (make-hash-table :test #'equal)) (romacs-agent--room-loaded nil))
+        (should (eq (plist-get (romacs-agent-room-of "claude") :status) 'rejected))
+        (should (= (plist-get (romacs-agent-room-of "claude") :resets) later))))))
 
 (ert-deftest romacs-agent-pools-move-on-to-the-next-account ()
   (romacs-agent-pools-tests--with
@@ -658,26 +660,6 @@ a time, `allow' marks it allowed."
 
 ;;; Asking spent accounts again
 
-(ert-deftest romacs-agent-pools-claude-usage-as-a-report ()
-  (let* ((object (json-parse-string
-                  "{\"five_hour\":null,\"seven_day\":{\"utilization\":1.0,\"resets_at\":\"2026-11-23T05:59:59.888143+00:00\"},\"seven_day_opus\":{\"utilization\":100.0,\"resets_at\":null}}"
-                  :object-type 'hash-table :null-object nil :false-object nil))
-         (report (romacs-agent--claude-usage-report object 5.0)))
-    ;; Percentages there, fractions here; null unused; one not named, not said.
-    (should (eq (plist-get report :status) 'rejected))
-    (should (equal (mapcar (lambda (w) (list (plist-get w :name) (plist-get w :used))) (plist-get report :windows))
-                   '(("five_hour" 0.0) ("seven_day" 0.01) ("seven_day_opus" 1.0))))
-    (remhash "seven_day_opus" object)
-    (setq report (romacs-agent--claude-usage-report object 5.0))
-    (should (eq (plist-get report :status) 'allowed))
-    (should (= (plist-get report :used) 0.01))
-    ;; Its fraction of a second may be dropped.
-    (should (<= (abs (- (plist-get report :resets) 1795413600)) 1))
-    (should (= (plist-get report :time) 5.0))
-    (puthash "five_hour" (json-parse-string "{\"utilization\":100.0,\"resets_at\":null}" :object-type 'hash-table) object)
-    (should (eq (plist-get (romacs-agent--claude-usage-report object 6.0) :status) 'rejected))
-    (should-not (romacs-agent--claude-usage-report (make-hash-table :test #'equal) 7.0))))
-
 (ert-deftest romacs-agent-pools-claude-usage-keeps-its-token-off-the-command-line ()
   (let* ((home (make-temp-file "claude-home" t)) (runs nil) (sent nil) (got 'none)
          (keep (lambda (expires)
@@ -696,7 +678,8 @@ a time, `allow' marks it allowed."
           (should-not (cl-find "sekrit" (car (car runs)) :test #'string-search))
           (should (equal sent '("Authorization: Bearer sekrit\n")))
           (funcall (cdr (car runs)) "{\"seven_day\":{\"utilization\":40.0,\"resets_at\":null}}\n200" 0)
-          (should (= (plist-get got :used) 0.4))
+          (should (equal (mapcar (lambda (w) (list (car w) (plist-get (cdr w) :used))) (plist-get got :windows))
+                         '(("seven_day" 0.4))))
           ;; Refused: not known, and why.
           (funcall (cdr (car runs)) "{}\n401" 0)
           (should-not got)
@@ -740,12 +723,13 @@ a time, `allow' marks it allowed."
                    ;; The others' usage not known now.
                    (funcall callback
                             (and (equal (file-name-nondirectory home) "claude")
-                                 (list :type 'rate-limit :status 'allowed :used 0.01 :window "seven_day"
-                                       :windows (list (list :name "five_hour" :status 'allowed :used 0.0)
-                                                      (list :name "seven_day" :status 'allowed :used 0.01))
+                                 (list :type 'rate-limit :snapshot t
+                                       :windows (list (romacs-agent-usage-window "five_hour" 0.0 nil)
+                                                      (romacs-agent-usage-window "seven_day" 0.01 nil))
                                        :time (float-time)))))))
         (dolist (spent `(("claude" . ,later) ("claude2" . ,(+ later 600)) ("claude3" . ,(+ later 900))))
-          (romacs-agent-note-room (car spent) (list :status 'rejected :resets (cdr spent) :window "seven_day" :time 1.0)))
+          (romacs-agent-note-room (car spent) (list :type 'rate-limit :time 1.0
+                                                    :windows (list (romacs-agent-usage-window "seven_day" 1.0 (cdr spent))))))
         ;; Spent: asked again every interval.
         (should (cl-find #'romacs-agent-check-room timers :key #'caddr))
         (romacs-agent-tools--switch-on-limit session '(:limit t))
@@ -758,7 +742,8 @@ a time, `allow' marks it allowed."
         (should (equal moved '("limit reset")))
         ;; Its next turn stops at a limit again, the same resets ahead:
         ;; it waits for them again.
-        (romacs-agent-note-room "claude" (list :status 'rejected :resets later :window "seven_day" :time (float-time)))
+        (romacs-agent-note-room "claude" (list :type 'rate-limit :time (float-time)
+                                               :windows (list (romacs-agent-usage-window "seven_day" 1.0 later))))
         (romacs-agent-tools--switch-on-limit session '(:limit t))
         (should (romacs-agent-resume-time session))
         ;; An answer not known changes nothing; none asked twice at once.
@@ -768,7 +753,8 @@ a time, `allow' marks it allowed."
         (should (equal (sort asked #'string<) '("claude" "claude3")))
         ;; None spent: asked no longer.
         (dolist (name '("claude" "claude2" "claude3"))
-          (romacs-agent-note-room name (list :status 'allowed :used 0.2 :window "seven_day" :time (float-time))))
+          (romacs-agent-note-room name (list :type 'rate-limit :time (float-time)
+                                             :windows (list (romacs-agent-usage-window "seven_day" 0.2 nil)))))
         (should-not (cl-find #'romacs-agent-check-room timers :key #'caddr))))))
 
 ;;; romacs-agent-pools-tests.el ends here

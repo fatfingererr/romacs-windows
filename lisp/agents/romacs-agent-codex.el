@@ -68,16 +68,17 @@ a thread is its startup's to say."
 run: its own is not named yet (Codex writes it when it forks)."
   (and (plist-get (romacs-agent-options session) :fork) (not (romacs-agent-harness-session session))))
 
-(defun romacs-agent--codex-window (window place)
-  "A limit WINDOW Codex reports at PLACE (primary, secondary), as a
-rate-limit event's, or nil: :name by its length (five_hour, seven_day,
-N_minutes), else PLACE, :status, :used and :resets."
+(defun romacs-agent--codex-window (window place monthly)
+  "A limit WINDOW Codex reports at PLACE (primary, secondary), as a usage
+window (`romacs-agent-usage'), or nil: named by its length (five_hour,
+seven_day, N_minutes), one that says none as its place's on Codex's
+plans, MONTHLY the plans whose first is a month."
   (when (and (hash-table-p window) (numberp (gethash "usedPercent" window)))
-    (let ((used (gethash "usedPercent" window))
-          (mins (romacs-agent--value (gethash "windowDurationMins" window))))
-      (list :name (romacs-agent--codex-window-name mins place)
-            :status (if (>= used 100) 'rejected 'allowed) :used (/ used 100.0)
-            :resets (romacs-agent--value (gethash "resetsAt" window))))))
+    (let ((mins (or (romacs-agent--value (gethash "windowDurationMins" window))
+                    (pcase place ("primary" (if monthly 43200 300)) (_ 10080))))
+          (resets (romacs-agent--value (gethash "resetsAt" window))))
+      (romacs-agent-usage-window (romacs-agent--codex-window-name mins place) (/ (gethash "usedPercent" window) 100.0)
+                                 (and (numberp resets) resets) :minutes mins))))
 
 (defun romacs-agent--codex-window-name (mins place)
   "A window MINS long, at PLACE: five_hour, seven_day, N_minutes, else PLACE."
@@ -711,28 +712,18 @@ Nil with none."
           (romacs-agent--codex-done turn reply (plist-get state :window)))))
 
 (defun romacs-agent--codex-rate-limits-events (params)
-  "Decode Codex account usage PARAMS into a rate-limit event."
+  "Decode Codex account usage PARAMS into a `rate-limit' patch of its
+account's limits (`romacs-agent-usage'): its main allowance's windows,
+not a model's own."
   (let* ((limits (gethash "rateLimits" params))
-         (windows (and (hash-table-p limits)
-                       (cl-remove-if-not (lambda (w) (and (hash-table-p w) (numberp (gethash "usedPercent" w))))
-                                         (list (gethash "primary" limits) (gethash "secondary" limits)))))
-         ;; Spent windows bind until the last of them resets; else the fullest tells.
-         (spent (cl-remove-if-not (lambda (w) (>= (gethash "usedPercent" w) 100)) windows))
-         (fullest (car (sort (or spent windows)
-                             (if spent
-                                 (lambda (a b) (> (or (romacs-agent--value (gethash "resetsAt" a)) 0)
-                                                  (or (romacs-agent--value (gethash "resetsAt" b)) 0)))
-                               (lambda (a b) (> (gethash "usedPercent" a) (gethash "usedPercent" b))))))))
-    (when fullest
-      (let ((used (gethash "usedPercent" fullest)))
-        (list (list :type 'rate-limit
-                    :status (if (>= used 100) 'rejected 'allowed)
-                    :used (/ used 100.0)
-                    :resets (romacs-agent--value (gethash "resetsAt" fullest))
-                    :window (let ((mins (romacs-agent--value (gethash "windowDurationMins" fullest))))
-                              (and (numberp mins) (format "%d minutes" mins)))
-                    :windows (delq nil (list (romacs-agent--codex-window (gethash "primary" limits) "primary")
-                                             (romacs-agent--codex-window (gethash "secondary" limits) "secondary")))))))))
+         (id (and (hash-table-p limits) (romacs-agent--value (gethash "limitId" limits))))
+         (plan (and (hash-table-p limits) (romacs-agent--value (gethash "planType" limits))))
+         (monthly (member plan '("free" "go")))
+         (windows (and (hash-table-p limits) (member id '(nil "codex"))
+                       (delq nil (list (romacs-agent--codex-window (gethash "primary" limits) "primary" monthly)
+                                       (romacs-agent--codex-window (gethash "secondary" limits) "secondary" monthly))))))
+    (when windows
+      (list (append (list :type 'rate-limit :windows windows) (and (stringp plan) (list :plan plan)))))))
 
 (defun romacs-agent--codex-token-usage-events (state params)
   "Decode context usage PARAMS with the previous window in STATE."
@@ -769,7 +760,7 @@ Nil with none."
       ("item/reasoning/summaryPartAdded"
        (when (> (gethash "summaryIndex" params 0) 0) (list (list :type 'thinking :text "\n\n"))))
       ("turn/plan/updated" (list (list :type 'status :text (romacs-agent--codex-plan params (plist-get context :marks)))))
-      ;; Its account's usage: the fuller of its windows, which binds first.
+      ;; Its account's usage, the windows it names.
       ("account/rateLimits/updated" (romacs-agent--codex-rate-limits-events params))
       ("thread/tokenUsage/updated" (romacs-agent--codex-token-usage-events state params))
       ("error"

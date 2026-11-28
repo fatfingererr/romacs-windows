@@ -28,6 +28,7 @@
 (require 'json)
 (require 'romacs-mcp)
 (require 'romacs-agent-record)
+(require 'romacs-agent-usage)
 (declare-function romacs-agent-show "romacs-agent-ui")
 (declare-function romacs-agent-turns-fold-put "romacs-agent-turns" (id text))
 (declare-function romacs-agent-turns-fold "romacs-agent-turns" (id))
@@ -1034,12 +1035,16 @@ instances) is derived again when it changes.")
   :usage (HOME CALLBACK)   optional: ask, asynchronously, the usage of
       the account configured at HOME (its configuration directory,
       absolute), without a turn: CALLBACK is called once with a
-      `rate-limit' event naming every window that binds the account,
-      or with nil and a string saying why it is not known now.  It
-      reads the sign-in its harness keeps and never renews it: only the
-      harness's own sessions do, or a renewal rotates the tokens under
-      them.  An account at its limit is asked again and again
+      `rate-limit' snapshot (`romacs-agent-usage'), or with nil and a
+      string saying why it is not known now.  It reads the sign-in its
+      harness keeps and never renews it: only the harness's own
+      sessions do, or a renewal rotates the tokens under them.  An
+      account at its limit is asked again and again
       (`romacs-agent-room-check-interval'), any by `romacs-agent-refresh';
+  :usage-request (SESSION)   optional: the line asking SESSION's live
+      harness for its account's usage, its answer decoded as a
+      `rate-limit' snapshot; nil when it cannot be asked yet.  Asked in
+      place of :usage while the account has such a session;
   :credentials-stamp (HOME)   optional: the stamp of the account's
       sign-in configured at HOME, its credentials file's
       (`romacs-agent--file-stamp'), which changes as it signs in again:
@@ -2350,8 +2355,12 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
     ('exit (romacs-agent--apply-exit-event session event))))
 
 (defun romacs-agent--raise (session event)
-  "Apply EVENT to SESSION's state and give it to the event functions."
-  (when-let* ((time (plist-get event :time)))
+  "Apply EVENT to SESSION's state and give it to the event functions.
+A usage report is no activity of SESSION's: a session asked its
+account's usage while idle stays as idle (its reaper, its place on the
+board)."
+  (when-let* ((time (plist-get event :time))
+              ((not (eq (plist-get event :type) 'rate-limit))))
     (setf (romacs-agent-last-time session) time))
   (romacs-agent--apply-event session event)
   (romacs-agent--summary-stale (romacs-agent-id session))
@@ -3782,14 +3791,11 @@ directory removed since it started: it runs again first, elsewhere."
 ;;; Room on an instance, and pools of them
 
 (defvar romacs-agent--room (make-hash-table :test #'equal)
-  "An instance's name to the last of its harness's reports of its usage
-limit: a plist of :status (allowed, warning or rejected), :used (a
-fraction), :resets (seconds since the epoch), :window and :time, and
-:windows, each limit window's last report by its name (five_hour,
-seven_day...): (NAME :status :used :resets :time).  Kept on disk
-\(`romacs-agent--room-file') as a status, reset or window changes: a
-restarted server knows which accounts are spent, and how full each
-window was.")
+  "An instance's name to what is known of its account's usage limits
+\(`romacs-agent-usage': its windows, when they were checked, whether
+they can be asked now).  Kept on disk (`romacs-agent--room-file') as
+what a restart needs changes (`romacs-agent-usage-gist'): a restarted
+server knows which accounts are spent, and how full each window was.")
 
 (defvar romacs-agent--room-loaded nil
   "Whether `romacs-agent--room' holds what was kept on disk.")
@@ -3798,21 +3804,24 @@ window was.")
   (expand-file-name "room.eld" (romacs-agent--state-root)))
 
 (defun romacs-agent--room-entry-p (entry)
-  "Whether ENTRY, of the kept room file, is an instance's report: its name
+  "Whether ENTRY, of the kept room file, is an instance's limits: its name
 and a plist whose :time is a number, its :resets one or none."
   (and (consp entry) (stringp (car entry)) (proper-list-p (cdr entry))
        (numberp (plist-get (cdr entry) :time))
        (let ((resets (plist-get (cdr entry) :resets))) (or (null resets) (numberp resets)))))
 
 (defun romacs-agent--room-kept ()
-  "The reports kept in the room file, (NAME . REPORT) each: what is not
-one (`romacs-agent--room-entry-p') is not known, skipped."
+  "The limits kept in the room file, (NAME . LIMITS) each, those an older
+Romacs kept in the shape of now (`romacs-agent-usage-upgrade'): what is
+not an entry (`romacs-agent--room-entry-p') is not known, skipped."
   (let ((kept (ignore-errors (with-temp-buffer (insert-file-contents (romacs-agent--room-file))
                                                (read (current-buffer))))))
-    (and (proper-list-p kept) (cl-remove-if-not #'romacs-agent--room-entry-p kept))))
+    (and (proper-list-p kept)
+         (mapcar (lambda (entry) (cons (car entry) (romacs-agent-usage-upgrade (cdr entry))))
+                 (cl-remove-if-not #'romacs-agent--room-entry-p kept)))))
 
 (defun romacs-agent--room-table ()
-  "`romacs-agent--room', its kept reports read once."
+  "`romacs-agent--room', its kept limits read once."
   (unless romacs-agent--room-loaded
     (setq romacs-agent--room-loaded t)
     (pcase-dolist (`(,name . ,room) (romacs-agent--room-kept))
@@ -3820,6 +3829,12 @@ one (`romacs-agent--room-entry-p') is not known, skipped."
     ;; Kept spent: they may have room by now, asked soon.
     (romacs-agent--room-watch 10))
   romacs-agent--room)
+
+(defun romacs-agent--room-get (provider)
+  "What `romacs-agent--room' knows of instance PROVIDER's limits, in the
+shape of now: one an older Romacs left in this editor's table, its Lisp
+loaded again since, too (`romacs-agent-usage-upgrade')."
+  (romacs-agent-usage-upgrade (gethash provider (romacs-agent--room-table))))
 
 (defun romacs-agent--with-lock (file function)
   "Call FUNCTION holding FILE's lock, a directory FILE.lock made atomically,
@@ -3840,40 +3855,21 @@ older than 10 s is a crashed writer's, taken over.  Whether it was got."
     (when (and made (> (float-time (time-since made)) 10)) (ignore-errors (delete-directory lock))))
   (condition-case nil (progn (make-directory lock) t) (file-already-exists nil)))
 
-(defun romacs-agent--room-summary (windows time fallback)
-  "Summarize WINDOWS at TIME, using FALLBACK when no window binds."
-  (append (or (romacs-agent--room-binding windows time)
-              (list :status (plist-get fallback :status) :used (plist-get fallback :used)
-                    :resets (plist-get fallback :resets) :window (plist-get fallback :window)))
-          (list :time time :windows windows)))
-
 (defun romacs-agent--room-merged (mine theirs)
-  "An account's report MINE (this server's) and THEIRS (another's, read
-from disk) as one: each window its newer report, the account bound as
-those say (`romacs-agent--room-binding'); with no windows, the newer."
-  (cond
-   ((null mine) theirs)
-   ((null theirs) mine)
-   (t
-    (let* ((windows (copy-alist (romacs-agent--room-kept-windows mine)))
-           (time (max (or (plist-get mine :time) 0) (or (plist-get theirs :time) 0))))
-      (pcase-dolist (`(,window . ,report) (romacs-agent--room-kept-windows theirs))
-        (let ((own (cdr (assoc window windows))))
-          (when (or (null own) (> (or (plist-get report :time) 0) (or (plist-get own :time) 0)))
-            (setf (alist-get window windows nil nil #'equal) report))))
-      (romacs-agent--room-summary
-       windows time (if (> (or (plist-get theirs :time) 0) (or (plist-get mine :time) 0))
-                        theirs mine))))))
+  "An account's limits MINE (this server's) and THEIRS (another's, read
+from disk) as one: the newer checked, mine when as new."
+  (if (and theirs (or (null mine) (> (plist-get theirs :time) (plist-get mine :time)))) theirs mine))
 
 (defun romacs-agent--keep-room ()
   "Write `romacs-agent--room' to its file, merged with what another server
-wrote there meanwhile, under its lock: each account's newer report wins."
+wrote there meanwhile, under its lock: each account's newer limits win."
   (romacs-agent--with-lock (romacs-agent--room-file) #'romacs-agent--merge-room))
 
 (defun romacs-agent--merge-room ()
   (let ((file (romacs-agent--room-file)) (rows nil))
     (pcase-dolist (`(,name . ,room) (romacs-agent--room-kept))
-      (puthash name (romacs-agent--room-merged (gethash name romacs-agent--room) room) romacs-agent--room))
+      (puthash name (romacs-agent--room-merged (romacs-agent-usage-upgrade (gethash name romacs-agent--room)) room)
+               romacs-agent--room))
     (maphash (lambda (name room) (push (cons name room) rows)) romacs-agent--room)
     (make-directory (file-name-directory file) t)
     (let ((temporary (make-temp-file (expand-file-name "room-" (file-name-directory file)) nil ".tmp")))
@@ -3884,69 +3880,61 @@ wrote there meanwhile, under its lock: each account's newer report wins."
   "Functions called with an instance's name once a report gives it room
 again, after it was at its limit: what waits for its reset goes on.")
 
+(defvar romacs-agent-limits-functions nil
+  "Functions called with an instance's name once what is known of its
+account's limits changes (`romacs-agent-note-room'): a view of them
+draws again.")
+
 (defun romacs-agent--note-room (session event)
   "Keep EVENT, a `rate-limit' report of SESSION's harness, as its
 instance's (`romacs-agent-note-room')."
   (romacs-agent-note-room (romacs-agent-provider session) event))
 
-(defun romacs-agent--overage-refused-p (event)
-  "Whether EVENT, a `rate-limit' report, refuses only its account's
-overage: no instance's limit, the models that need usage credits alone
-are refused."
-  (and (eq (plist-get event :status) 'rejected)
-       (string-match-p "overage" (format "%s" (plist-get event :window)))))
-
 (defun romacs-agent-refuses-account-p (event)
-  "Whether EVENT, a `rate-limit' report, says its account refuses requests:
-at its usage limit, not its overage's alone."
-  (and (eq (plist-get event :status) 'rejected) (not (romacs-agent--overage-refused-p event))))
-
-(defun romacs-agent--room-report (known event time)
-  "Compute the next usage report from KNOWN and EVENT at TIME, or nil."
-  (unless (or (and known (> (plist-get known :time) time))
-              (romacs-agent--overage-refused-p event))
-    (let* ((reported (or (plist-get event :windows)
-                         (and (plist-get event :window)
-                              (list (list :name (romacs-agent--room-window-name (plist-get event :window))
-                                          :status (plist-get event :status) :used (plist-get event :used)
-                                          :resets (plist-get event :resets))))))
-           (windows (romacs-agent--room-windows (romacs-agent--room-kept-windows known) reported time)))
-      (romacs-agent--room-summary windows time event))))
-
-(defun romacs-agent--room-durable-change-p (known room)
-  "Whether ROOM changes any part of KNOWN that a restart needs."
-  (or (not known)
-      (cl-some (lambda (key) (not (equal (plist-get known key) (plist-get room key))))
-               '(:status :resets :window))
-      (not (equal (romacs-agent--room-gist (plist-get known :windows))
-                  (romacs-agent--room-gist (plist-get room :windows))))))
+  "Whether EVENT, a turn's `rate-limit' report, says its account refuses
+requests: rejected at a window of the account's own, one it reports
+\(its :windows), as what is kept of it then has no room
+\(`romacs-agent-room'); not at its overage's, nor a model's own window,
+which refuse only the models they limit."
+  (and (eq (plist-get event :status) 'rejected)
+       (not (string-match-p "overage" (format "%s" (plist-get event :window))))
+       (assoc (plist-get event :window) (plist-get event :windows))
+       t))
 
 (defun romacs-agent-note-room (provider event)
-  "Keep EVENT, a `rate-limit' report of instance PROVIDER's usage, as its
-own, unless an older one: a replay reports the past too.  Its overage
-spent is no instance's limit: only the models that need usage credits
-are refused, and the others run.  An instance it gives room again runs
-`romacs-agent-room-functions'."
+  "Fold EVENT, a `rate-limit' report of instance PROVIDER's usage, into
+what is known of its limits (`romacs-agent-usage-apply'), unless it is
+older: a replay reports the past too.  An instance it gives room again
+runs `romacs-agent-room-functions'; any change runs
+`romacs-agent-limits-functions'."
   (let* ((table (romacs-agent--room-table))
-         (known (gethash provider table))
+         (known (romacs-agent--room-get provider))
          (spent (not (romacs-agent-room provider)))
          (time (or (plist-get event :time) (float-time))))
-    (when-let* ((room (romacs-agent--room-report known event time)))
+    (when-let* ((room (romacs-agent-usage-apply known event time)))
       (puthash provider room table)
-      (when (romacs-agent--room-durable-change-p known room)
+      (when (or (plist-get event :snapshot)
+                (not (equal (romacs-agent-usage-gist known (float-time)) (romacs-agent-usage-gist room (float-time)))))
         (romacs-agent--keep-room))
-      ;; Keeping can merge a newer report from disk before we wake waiters.
+      ;; Keeping can merge newer limits from disk before waiters wake.
       (unless (eq spent (not (romacs-agent-room provider)))
         (romacs-agent--room-watch)
-        (when spent (romacs-agent--run-hook 'romacs-agent-room-functions provider))))))
+        (when spent (romacs-agent--run-hook 'romacs-agent-room-functions provider)))
+      (romacs-agent--run-hook 'romacs-agent-limits-functions provider))))
+
+(defun romacs-agent--note-paused (provider why &optional asked)
+  "Mark instance PROVIDER's limits as not askable now, WHY: they stay as
+last checked.  ASKED, when the failed ask began (now by default): limits
+checked since then are not marked."
+  (romacs-agent-note-room provider (list :type 'rate-limit :paused why :time (or asked (float-time)))))
 
 ;;; Asking spent accounts again
 
 (defcustom romacs-agent-room-check-interval 600
-  "Seconds between asks of each account at its limit for its usage, by
-its harness's driver (its :usage), while one is: an account whose limit
-reset early, or was lifted, gets room again without a turn on it.  nil
-never asks; the reports turns make are then all that is known."
+  "Seconds between asks of each account at its limit for its usage
+\(`romacs-agent--ask-usage'), while one is: an account whose limit reset
+early, or was lifted, gets room again without a turn on it.  nil never
+asks; the reports turns make are then all that is known."
   :type '(choice (number :tag "Seconds") (const :tag "Never" nil))
   :group 'romacs-agent)
 
@@ -3957,9 +3945,10 @@ never asks; the reports turns make are then all that is known."
   "The instances whose usage is being asked now, each to t.")
 
 (defun romacs-agent--room-spent-instances ()
-  "The enabled instances at their limit whose driver can ask their usage."
+  "The enabled instances at their limit whose usage can be asked."
   (cl-remove-if-not (lambda (i) (and (plist-get i :enabled) (not (romacs-agent-room (plist-get i :name)))
-                                     (plist-get (romacs-agent--driver-of (plist-get i :harness)) :usage)))
+                                     (let ((driver (romacs-agent--driver-of (plist-get i :harness))))
+                                       (or (plist-get driver :usage) (plist-get driver :usage-request)))))
                     (romacs-agent-instances)))
 
 (defun romacs-agent--room-watch (&optional first)
@@ -3976,41 +3965,83 @@ interval); with none, stop."
            (setq romacs-agent--room-timer nil)))))
 
 (defun romacs-agent-check-room ()
-  "Ask each account at its limit for its usage now, without a turn: each
-answer is kept as its report (`romacs-agent-note-room'), so one with room
-again draws new work, and what waited for its reset goes on."
+  "Ask each account at its limit for its usage now, without a turn
+\(`romacs-agent--ask-usage'), so one with room again draws new work, and
+what waited for its reset goes on."
   (interactive)
   (dolist (instance (romacs-agent--room-spent-instances))
-    (let ((name (plist-get instance :name)) (harness (plist-get instance :harness)))
+    (let ((name (plist-get instance :name)))
       (unless (gethash name romacs-agent--room-asking)
         (puthash name t romacs-agent--room-asking)
-        (condition-case err
-            (funcall (plist-get (romacs-agent--driver-of harness) :usage)
-                     (romacs-agent--home harness (plist-get instance :config-dir))
-                     (lambda (report &optional _why)
-                       (remhash name romacs-agent--room-asking)
-                       (when report (romacs-agent-note-room name report))))
-          (error (remhash name romacs-agent--room-asking)
-                 (message "Asking %s's usage: %s" name (error-message-string err)))))))
+        (romacs-agent--ask-usage instance (lambda (_outcome) (remhash name romacs-agent--room-asking))))))
   (romacs-agent--room-watch))
 
-;;; Asking every account again
+;;; Asking an account's usage
 
-(defun romacs-agent--refresh-usage (instance answer)
-  "Ask INSTANCE's usage by its harness's :usage, kept as its limit report
-\(`romacs-agent-note-room'); ANSWER with (:report EVENT), (:error TEXT),
-or nil when its harness cannot say."
-  (let ((name (plist-get instance :name)) (harness (plist-get instance :harness)))
-    (if-let* ((usage (plist-get (romacs-agent--driver-of harness) :usage)))
-        (condition-case err
-            (funcall usage (romacs-agent--home harness (plist-get instance :config-dir))
-                     (lambda (report &optional why)
-                       (when report
-                         (with-demoted-errors "romacs-agent: keeping usage: %S"
-                           (romacs-agent-note-room name report)))
-                       (funcall answer (if report (list :report report) (list :error (or why "not known"))))))
-          (error (funcall answer (list :error (error-message-string err)))))
-      (funcall answer nil))))
+(defun romacs-agent--usage-session (name)
+  "A session of instance NAME its harness can be asked its account's
+usage by: attached already (a timer attaches none), its replay over, an
+idle one first; nil with none."
+  (let ((ready (cl-remove-if-not
+                (lambda (s) (and (equal (romacs-agent-provider s) name) (romacs-agent--live-p s)
+                                 (process-live-p (romacs-agent-connection s))
+                                 (romacs-agent--harness-get s :usage-request)))
+                (romacs-agent-sessions))))
+    (or (cl-find 'idle ready :key #'romacs-agent-state) (car ready))))
+
+(defun romacs-agent--ask-session-usage (name)
+  "Ask a session of instance NAME (`romacs-agent--usage-session') for its
+account's usage, by its driver's :usage-request: its answer comes as its
+`rate-limit' report.  The session asked, or nil when none could be."
+  (when-let* ((session (romacs-agent--usage-session name))
+              (line (funcall (romacs-agent--harness-get session :usage-request) session)))
+    (romacs-agent--line session line)
+    session))
+
+(defconst romacs-agent--usage-answer-seconds 30
+  "Seconds a session asked for its account's usage has to answer before
+the account is asked by its harness's :usage instead.")
+
+(defun romacs-agent--ask-harness-usage (instance answer)
+  "Ask INSTANCE's usage by its harness's :usage, kept as its report
+\(`romacs-agent-note-room'), or its limits marked paused with why
+\(`romacs-agent--note-paused'); ANSWER as `romacs-agent--ask-usage'."
+  (let* ((name (plist-get instance :name)) (harness (plist-get instance :harness))
+         (usage (plist-get (romacs-agent--driver-of harness) :usage))
+         (asked (float-time))
+         (failed (lambda (why)
+                   (with-demoted-errors "romacs-agent: marking usage paused: %S" (romacs-agent--note-paused name why asked))
+                   (funcall answer (list :error why)))))
+    (if (not usage)
+        (funcall answer nil)
+      (condition-case err
+          (funcall usage (romacs-agent--home harness (plist-get instance :config-dir))
+                   (lambda (report &optional why)
+                     (if (not report)
+                         (funcall failed (or why "not known"))
+                       (with-demoted-errors "romacs-agent: keeping usage: %S" (romacs-agent-note-room name report))
+                       (funcall answer (list :report report)))))
+        (error (funcall failed (error-message-string err)))))))
+
+(defun romacs-agent--ask-usage (instance answer)
+  "Ask INSTANCE's usage, without a turn: of a session of it when one can
+say, which needs no sign-in of Romacs's, else by its harness's :usage
+\(`romacs-agent--ask-harness-usage').  ANSWER with (:asked SESSION-ID),
+its report to come, the harness asked after all when none came in
+`romacs-agent--usage-answer-seconds' (its session ended, say);
+\(:report EVENT), kept; (:error WHY), its limits then marked paused; or
+nil when its harness cannot say."
+  (let ((name (plist-get instance :name)) (asked (float-time)))
+    (if-let* ((session (condition-case nil (romacs-agent--ask-session-usage name) (error nil))))
+        (progn
+          (run-at-time romacs-agent--usage-answer-seconds nil
+                       (lambda ()
+                         (unless (> (or (plist-get (romacs-agent--room-get name) :time) 0) asked)
+                           (romacs-agent--ask-harness-usage instance #'ignore))))
+          (funcall answer (list :asked (romacs-agent-id session))))
+      (romacs-agent--ask-harness-usage instance answer))))
+
+;;; Asking every account again
 
 (defun romacs-agent--refresh-models (instance answer)
   "Ask INSTANCE's harness for its models (`romacs-agent--probe-models');
@@ -4028,8 +4059,11 @@ ANSWER with its outcome, or nil when it cannot be asked now."
     (format "%s: %s; %s" (propertize name 'face 'bold)
             (pcase usage
               (`(:report ,report)
-               (format "usage %d%% (%s)" (round (* 100 (or (plist-get report :used) 0)))
-                       (or (plist-get report :window) "limit")))
+               (let ((summary (romacs-agent-usage-summary (romacs-agent-usage-apply nil report 0) (float-time))))
+                 (if (plist-get summary :window)
+                     (format "usage %d%% (%s)" (round (* 100 (plist-get summary :used))) (plist-get summary :window))
+                   "usage checked")))
+              (`(:asked ,session) (format "usage asked of session %s" session))
               (`(:error ,why) (format "usage not known: %s" why))
               (_ "no usage to ask"))
             (pcase models
@@ -4045,7 +4079,7 @@ ANSWER with its outcome, or nil when it cannot be asked now."
 ;;;###autoload
 (defun romacs-agent-refresh (&optional done)
   "Ask every enabled account, now, what Romacs otherwise learns only from
-its sessions: its usage, kept as its limit report, and its models, kept
+its sessions: its usage (`romacs-agent--ask-usage'), and its models, kept
 for the pickers.  For a change Romacs is not told of: a usage limit
 reset or lifted, a new model.  Neither is asked on a timer.
 
@@ -4053,8 +4087,9 @@ Each harness asks without renewing the account's sign-in (its :usage and
 :models-probe): one whose sign-in is due to renew says so, and its next
 session renews it.  DONE, when given, is called once every answer is
 in, with a list of (NAME :usage OUTCOME :models OUTCOME), an outcome
-being (:report EVENT), (:models ROWS), (:error TEXT), or nil when the
-harness cannot be asked; interactively, each account's is said."
+being (:report EVENT), (:asked SESSION-ID), (:models ROWS), (:error
+TEXT), or nil when the harness cannot be asked; interactively, each
+account's is said."
   (interactive (list #'romacs-agent--refresh-say))
   (let* ((instances (romacs-agent--enabled-instances))
          (results (mapcar (lambda (i) (list (plist-get i :name) :usage nil :models nil)) instances))
@@ -4073,93 +4108,30 @@ harness cannot be asked; interactively, each account's is said."
       (message "Asking %d agent accounts..." (length instances)))
     (dolist (instance instances)
       (let ((name (plist-get instance :name)))
-        (romacs-agent--refresh-usage instance (funcall answer name :usage))
+        (romacs-agent--ask-usage instance (funcall answer name :usage))
         (romacs-agent--refresh-models instance (funcall answer name :models))))
     (funcall settle)
     results))
 
-(defun romacs-agent--room-window-name (name)
-  "NAME, a window's as reports of before named it, as windows are now."
-  (pcase name ("300 minutes" "five_hour") ("10080 minutes" "seven_day") (_ name)))
-
-(defun romacs-agent--room-kept-windows (room)
-  "ROOM's windows (an instance's kept report); one kept before windows
-were, its one report as its window's."
-  (or (plist-get room :windows)
-      (and (plist-get room :window)
-           (list (cons (romacs-agent--room-window-name (plist-get room :window))
-                       (list :status (plist-get room :status) :used (plist-get room :used)
-                             :resets (plist-get room :resets) :time (plist-get room :time)))))))
-
-(defun romacs-agent--room-windows (known reported time)
-  "KNOWN windows (an instance's :windows) with REPORTED ones (a rate-limit
-event's :windows, plists of :name :status :used :resets) as of TIME:
-each window's latest report; what it does not say (status, use, reset)
-is its last report's while that is still the window's period."
-  ;; Its own cells: the known report stays as it was.
-  (let ((windows (copy-alist known)))
-    (dolist (window reported windows)
-      (when-let* ((name (plist-get window :name)))
-        (let* ((before (cdr (assoc name windows)))
-               (resets (plist-get window :resets))
-               ;; Its last report still the window's period: not reset by
-               ;; TIME, and naming the same reset when this one names any.
-               (same (and before (not (and (numberp (plist-get before :resets)) (<= (plist-get before :resets) time)))
-                          (or (null resets) (equal resets (plist-get before :resets))))))
-          (setf (alist-get name windows nil nil #'equal)
-                (list :status (or (plist-get window :status) (and same (plist-get before :status)))
-                      :used (or (plist-get window :used) (and same (plist-get before :used)))
-                      :resets (or resets (and same (plist-get before :resets)))
-                      :time time)))))))
-
-(defun romacs-agent--room-binding (windows now)
-  "The limit WINDOWS (an instance's :windows) bind it by as of NOW: spent,
-until the last of its spent windows resets; else the fullest, its status
-the worst of theirs.  A plist of :status :used :resets :window, or nil
-with no window known."
-  (let* ((live (cl-remove-if (lambda (w) (let ((resets (plist-get (cdr w) :resets)))
-                                           (or (and (numberp resets) (<= resets now))
-                                               ;; Usage credits: only the models needing them.
-                                               (string-match-p "overage" (car w)))))
-                             windows))
-         (spent (cl-remove-if-not (lambda (w) (or (eq (plist-get (cdr w) :status) 'rejected)
-                                                  ;; Its status not said, its use full.
-                                                  (and (null (plist-get (cdr w) :status))
-                                                       (numberp (plist-get (cdr w) :used)) (>= (plist-get (cdr w) :used) 1.0))))
-                                  live))
-         (pick (car (if spent
-                        (sort (copy-sequence spent) (lambda (a b) (> (or (plist-get (cdr a) :resets) 0)
-                                                                     (or (plist-get (cdr b) :resets) 0))))
-                      (sort (copy-sequence live) (lambda (a b) (> (or (plist-get (cdr a) :used) 0)
-                                                                  (or (plist-get (cdr b) :used) 0))))))))
-    (when pick
-      (list :status (cond (spent 'rejected)
-                          ((cl-some (lambda (w) (eq (plist-get (cdr w) :status) 'warning)) live) 'warning)
-                          (t 'allowed))
-            :used (plist-get (cdr pick) :used) :resets (plist-get (cdr pick) :resets) :window (car pick)))))
-
-(defun romacs-agent--room-gist (windows)
-  "What of WINDOWS a restart needs kept: each one's status, reset, and use
-to the nearest 5%."
-  (mapcar (lambda (w) (list (car w) (plist-get (cdr w) :status) (plist-get (cdr w) :resets)
-                            (and (numberp (plist-get (cdr w) :used)) (round (* 20 (plist-get (cdr w) :used))))))
-          windows))
-
 (defun romacs-agent-room-of (provider)
-  "Instance PROVIDER's last usage-limit report (`romacs-agent--room'), or
-nil.  While its sign-in is refused (`romacs-agent-sign-in-refused'), its
-status reads `unavailable', with the :reason, and no reset brings it
-back; the report itself is as its usage left it."
-  (let ((room (gethash provider (romacs-agent--room-table))))
-    (if-let* ((reason (romacs-agent-sign-in-refused provider)))
-        (append (list :status 'unavailable :reason reason :resets nil)
-                (romacs-agent--without room '(:status :resets)))
-      room)))
+  "What is known of instance PROVIDER's account's limits
+\(`romacs-agent-usage'), with what they say of it now
+\(`romacs-agent-usage-summary': :status, :window, :used, :resets), or nil
+with nothing known.  While its sign-in is refused
+\(`romacs-agent-sign-in-refused'), its :status is `unavailable', with
+the :reason, and no reset brings it back."
+  (let* ((room (romacs-agent--room-get provider))
+         (summary (and room (romacs-agent-usage-summary room (float-time))))
+         (reason (romacs-agent-sign-in-refused provider)))
+    (when (or room reason)
+      (append (if reason (list :status 'unavailable :reason reason :resets nil) summary)
+              (romacs-agent--without summary '(:status :resets))
+              room))))
 
 (defun romacs-agent-room (provider)
-  "Whether instance PROVIDER has room: no report of its limit, or one
-not rejected, or one whose window has reset since; none while its
-sign-in is refused (status `unavailable')."
+  "Whether instance PROVIDER has room: nothing known of its limits, no
+window of them full (`romacs-agent-usage-summary'), or the last of those
+reset since; none while its sign-in is refused (status `unavailable')."
   (let ((room (romacs-agent-room-of provider)))
     (pcase (plist-get room :status)
       ('unavailable nil)
@@ -8229,6 +8201,7 @@ Return non-nil if there is an attachment connection after the attempt."
 (require 'romacs-agent-codex)
 (require 'romacs-agent-ui)
 (require 'romacs-agent-tools)
+(require 'romacs-agent-limits-view)
 (require 'romacs-agent-watch)
 (require 'romacs-agent-store)
 (require 'romacs-agent-events)
