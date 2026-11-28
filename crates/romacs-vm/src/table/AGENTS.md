@@ -34,7 +34,10 @@ only these three, each declared with `UNSAFE(reason)` beside its `SAFETY:`:
 
 The 16th is beta's own `store_parts` block (unchecked card and colour),
 kept in the default build for cost: the checked path measured +0.35% on
-keys-c. The owner-heaps build takes the checked path. P1's later slices
+keys-c. One assert of both bounds before checked accesses still costs
+three compares a store to beta's one (+0.23% keys-c, +0.23% self-insert,
+`entry_mut` 129 bytes to 86), so it was dropped. The owner-heaps build
+takes the checked path. P1's later slices
 add the twin's one call of `view` and the vouched `unsafe impl Sync`.
 **All retire when the movable-Vm track lands** (s2-send's S5 and its
 follow-ons), which makes the arena's payloads `Sync` by type: a twin then
