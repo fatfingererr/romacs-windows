@@ -70,6 +70,23 @@ fn buffers_are_handles_and_a_buffer_keeps_its_heap() {
     close(&mut vm);
 }
 
+/// Before any owner's heap a buffer is the world's (a world build's VM),
+/// and once the VM is restored it is an `H_BUF` handle, outside a turn too.
+#[test]
+fn a_restored_vm_makes_buffers_handles_before_any_turn() {
+    let mut vm = Vm::new();
+    let index = |vm: &mut Vm, name: &str| {
+        let b = vm.eval_source_raw(&format!("(get-buffer-create \"{name}\")")).expect("a buffer");
+        b.index_if(0).expect("an object") - 1
+    };
+    let built = index(&mut vm, "owner-heaps-built");
+    assert_eq!(vm.objects.heap_of(built), WORLD_HEAP, "a world build's buffer");
+    vm.owner_heaps_restored();
+    let made = index(&mut vm, "owner-heaps-restored");
+    assert_eq!(vm.objects.heap_of(made), H_BUF, "a restored VM's buffer");
+    assert_eq!(vm.owner_open_heap(), None, "no turn opened");
+}
+
 /// Live owner entries survive a full, stay where they are, and no
 /// compaction runs once an owner's card exists.
 #[test]
@@ -84,6 +101,47 @@ fn owner_entries_never_move() {
     let after = vm.eval_source_raw("owner-heaps-kept").expect("kept");
     assert_eq!(before, after, "not moved");
     assert_eq!(vm.eval_source("(length owner-heaps-kept)").expect("a length").display().unwrap(), "300");
+}
+
+/// A sweep while a turn is open and its card is partly filled frees the
+/// dead behind the bump cursor and leaves the live where they are; the
+/// turn's allocation goes on past the card's end, takes the freed entries
+/// back, and writes over no live one.
+#[test]
+fn a_sweep_in_a_turn_keeps_the_live_under_the_cursor() {
+    use crate::table::CARD;
+    let mut vm = vm_in("owner-heaps-sweep");
+    // Freed entries reusable at once, never quarantined (`ROMACS_GC_VERIFY`).
+    vm.set_gc_verify(false);
+    let heap = open(&mut vm);
+    let list = vm.eval_source_raw("(setq owner-heaps-live (list 1 2 3 4 5 6 7 8 9 10))").expect("a list");
+    let mut live = Vec::new();
+    let mut at = list;
+    while let Some(i) = at.index_if(3) {
+        live.push(i);
+        at = vm.conses[i].1;
+    }
+    assert!(live.iter().all(|&i| vm.conses.heap_of(i) == heap), "the live list is the owner's");
+    // Dead conses, to halfway through the owner's current card.
+    let mut dead = Vec::new();
+    loop {
+        let i = cons(vm.alloc_cons(Value::NIL, Value::NIL));
+        dead.push(i);
+        if (i + 1) % CARD == CARD / 2 { break; }
+    }
+    vm.collect_garbage();
+    assert_eq!(vm.owner_open_heap(), Some(heap), "the turn stays open");
+    let made: Vec<usize> = (0..3 * CARD as i64).map(|n| cons(vm.alloc_cons(Value::integer(n).unwrap(), Value::NIL))).collect();
+    assert!(made.iter().all(|&i| vm.conses.heap_of(i) == heap), "every new cons the owner's");
+    assert!(made.iter().all(|i| !live.contains(i)), "no live entry handed out again");
+    assert!(made.iter().any(|i| dead.contains(i)), "the swept dead taken back");
+    assert!(made.iter().any(|&i| i / CARD != dead[dead.len() - 1] / CARD), "past the card's end");
+    for (n, &i) in made.iter().enumerate() {
+        assert_eq!(vm.conses[i].0, Value::integer(n as i64).unwrap(), "each new cons keeps its value");
+    }
+    close(&mut vm);
+    let kept = vm.eval_source("owner-heaps-live").expect("kept").display().unwrap();
+    assert_eq!(kept, "(1 2 3 4 5 6 7 8 9 10)");
 }
 
 /// A turn's begin makes no buffer: with none current the segment is the

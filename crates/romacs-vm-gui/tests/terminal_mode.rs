@@ -67,7 +67,7 @@ fn named(name: &str) -> CommandEvent { CommandEvent::Named(name.into()) }
 /// return what each command signalled.
 fn type_keys(vm: &mut Vm, state: &Shared, keys: Vec<(CommandEvent, Before)>, commands: usize) -> Vec<Option<String>> {
     vm.set_host_input(Some(Box::new(Keyboard(keys.into(), state.clone()))));
-    let out = (0..commands).map(|_| command::run(vm).unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
+    let out = (0..commands).map(|_| vm.host_command().unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
     vm.set_host_input(None);
     out
 }

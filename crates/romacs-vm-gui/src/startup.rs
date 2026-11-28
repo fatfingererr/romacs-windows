@@ -1407,13 +1407,10 @@ mod tests {
         let outcome = vm.command_event(CommandEvent::Character(code)).unwrap();
         assert!(outcome.signal.is_none(), "{outcome:?}");
     }
+    /// C-x CODE as one key sequence, through the command loop.
     fn chord(vm: &mut Vm, code: i64) {
-        // Test the installed complete key sequence. Native prefix accumulation
-        // belongs to the host/command loop, not this startup module.
-        printed(
-            vm,
-            &format!("(call-interactively (key-binding [24 {code}]))"),
-        );
+        let outcome = vm.command_keys(&[CommandEvent::Character(24), CommandEvent::Character(code)]).unwrap();
+        assert!(outcome.signal.is_none(), "{outcome:?}");
     }
 
     fn fileio_fixture(case: &str) -> (Vm, std::path::PathBuf) {

@@ -178,6 +178,7 @@ def env(src=None, names=None):
         names = source_env_names(src) if src is not None else set()
     e = {k: v for k, v in os.environ.items()
          if k in BUILD_NAMES or k in names or k.startswith(BUILD_PREFIXES)}
+    e.pop('MAIL', None)  # Test runs supply their own mailbox.
     e['ROMACS_TEST_FONTS_DIR'] = os.environ.get(
         'ROMACS_TEST_FONTS_DIR', str(HOME / '.cache/romacs-test-fonts'))
     e.update(HOME=str(HOME), PATH=gate_path(),
@@ -399,11 +400,13 @@ def cargo_flags(src):
 
 
 def run_env(root, home):
-    """Test environment: private HOME/XDG/TMPDIR, no display or session bus."""
+    """Create the private directories and mailbox used by the test environment."""
     for d in ('home/.config', 'home/.local/share', 'home/.local/state', 'home/.cache', 'run', 'tmp'):
         (home / d).mkdir(parents=True, exist_ok=True)
     (home / 'run').chmod(0o700)
-    return test_env(root, home)
+    environment = test_env(root, home)
+    pathlib.Path(environment['MAIL']).write_bytes(b'')
+    return environment
 
 
 def test_env(root, home, names=None):
@@ -414,6 +417,7 @@ def test_env(root, home, names=None):
     e.update(HOME=f'{home}/home', XDG_CONFIG_HOME=f'{home}/home/.config',
              XDG_DATA_HOME=f'{home}/home/.local/share', XDG_STATE_HOME=f'{home}/home/.local/state',
              XDG_CACHE_HOME=f'{home}/home/.cache', XDG_RUNTIME_DIR=f'{home}/run', TMPDIR=f'{home}/tmp',
+             MAIL=f'{home}/home/mail',  # mspools.el needs a spool path before startup.
              CARGO_HOME=str(HOME / '.cargo'), CARGO_NET_OFFLINE='true', CARGO_WORKSPACE_DIR=str(root),
              RUST_MIN_STACK='134217728', ROMACS_FORCE_ORACLE_PATH=ORACLE,
              ROMACS_TEST_LABWC=LABWC, ROMACS_GNU_GUI_BINARY=GNU_GUI,
@@ -620,8 +624,8 @@ def incomplete_run(run_dir, reason):
     return None
 
 
-def suite_environment(src, run_dir, scratch, suite):
-    environment = run_env(src, scratch / suite)
+def suite_environment(src, run_dir, home):
+    environment = run_env(src, home)
     # Preserve outputs Nextest would otherwise discard on passing tests.
     environment['ROMACS_GATE_NOTICES'] = str(run_dir / NOTICES)
     environment['ROMACS_GATE_EVIDENCE'] = str(run_dir / EVIDENCE)
@@ -683,12 +687,13 @@ def run_feature_suites(src, run_dir, scratch, plan, expr, target, threads, suite
     flags = cargo_flags(src)
     build_environment = dict(env(src), CARGO_TARGET_DIR=f'{target}-features')
     failed, broken = [], False
-    for feature, binaries in plan.items():
+    for index, (feature, binaries) in enumerate(plan.items(), start=1):
         suite = 'feature-' + feature.replace('/', '+', 1)
+        home = scratch / f'f{index}'  # Leave room for Unix socket paths under TMPDIR.
         workers = min(threads['display' if binary.split('::', 1)[0] in DISPLAY_PACKAGES else 'vm2']
                       for binary in binaries)
         commands = feature_commands(feature, binaries, expr, flags, nextest, workers, repeat)
-        result = run_feature_suite(src, run_dir, scratch, suite, binaries, commands,
+        result = run_feature_suite(src, run_dir, home, suite, binaries, commands,
                                    build_environment, suites, repeat, t0)
         broken |= result is None
         failed.extend(result or ())
@@ -704,9 +709,9 @@ def feature_inventory_packages(suite, binaries, inventory):
                           for case in inventory[binary]['testcases'].values())})
 
 
-def run_feature_suite(src, run_dir, scratch, suite, binaries, commands, build_environment, suites, repeat, t0):
+def run_feature_suite(src, run_dir, home, suite, binaries, commands, build_environment, suites, repeat, t0):
     check, listing, command = commands
-    environment = suite_environment(src, run_dir, scratch, suite)
+    environment = suite_environment(src, run_dir, home)
     environment.update(CARGO_HOME=build_environment['CARGO_HOME'],
                        CARGO_TARGET_DIR=build_environment['CARGO_TARGET_DIR'])
     # A case can exist only with the feature enabled. Ask Nextest to apply
@@ -760,7 +765,7 @@ def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, re
     procs, inventories = {}, {}
     try:
         for suite in suites:
-            environment = suite_environment(src, run_dir, scratch, suite)
+            environment = suite_environment(src, run_dir, scratch / suite)
             options = ['--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
                        '--binaries-metadata', str(run_dir / f'{suite}-binaries.json')]
             listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']

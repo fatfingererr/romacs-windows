@@ -1,6 +1,6 @@
 //! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
-use romacs_vm_gui::{command, startup};
+use romacs_vm_gui::startup;
 use romacs_vm::{CommandEvent, TerminalHost, TerminalSnapshot, Vm};
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
@@ -39,7 +39,7 @@ fn chars(text: &str) -> Vec<CommandEvent> { text.chars().map(|c| CommandEvent::C
 /// Type KEYS through the command loop, COMMANDS commands of them.
 fn type_keys(vm: &mut Vm, keys: Vec<CommandEvent>, commands: usize) -> Vec<Option<String>> {
     vm.set_host_input(Some(Box::new(Keyboard(keys.into()))));
-    let out = (0..commands).map(|_| command::run(vm).unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
+    let out = (0..commands).map(|_| vm.host_command().unwrap().signal.map(|s| format!("{} {}", s.condition, s.data))).collect();
     vm.set_host_input(None);
     out
 }

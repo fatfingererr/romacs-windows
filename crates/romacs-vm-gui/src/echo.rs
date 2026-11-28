@@ -228,7 +228,7 @@ mod tests {
                   (lambda () (when quail-translating
                     (setq romacs-test-quail-waits (1+ romacs-test-quail-waits)))))
                 (message nil)").unwrap();
-            let command = crate::command::run(&mut vm).unwrap();
+            let command = vm.host_command().unwrap();
             assert_eq!((command.command.as_deref(), command.signal), (Some("self-insert-command"), None));
             assert_eq!(vm.eval_source("(list (buffer-string) romacs-test-quail-waits)").unwrap().display().unwrap(), "(\"é\" 2)");
             assert_eq!(paints.borrow().len(), 1);

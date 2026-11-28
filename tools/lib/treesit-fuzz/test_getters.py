@@ -31,7 +31,7 @@ BOUNDARY_EXEMPT = {
 }
 # Each public method of native.rs's Node and Cursor, and the binding getters its body calls.
 WRAPPERS = {
-    'Node.is_null': (), 'Node.same': (), 'Node.identity': (),
+    'Node.same': (), 'Node.identity': (),
     'Node.is_named': ('is_named',), 'Node.is_missing': ('is_missing',), 'Node.is_extra': ('is_extra',),
     'Node.has_error': ('has_error',), 'Node.next_sibling': ('next_sibling',), 'Node.prev_sibling': ('prev_sibling',),
     'Node.next_named_sibling': ('next_named_sibling',), 'Node.prev_named_sibling': ('prev_named_sibling',),

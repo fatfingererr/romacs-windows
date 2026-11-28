@@ -100,7 +100,7 @@ def run(args, variant, flags, metrics, gnu=False):
                 if not gnu:
                     byphase={p['phase']:p['events'] for p in outcomes}
                     unbound=byphase['unbound'];assert len(unbound)==1,unbound
-                    assert unbound[0].get('bell') is True and unbound[0].get('message') and unbound[0].get('signal') is None,unbound
+                    assert unbound[0].get('native_command') is None and unbound[0].get('signal') is None,unbound  # `undefined' ran: GNU's echo, no signal
                     signal=byphase['signal'];assert len(signal)==1 and (signal[0].get('signal') or {}).get('condition')=='end-of-buffer',signal
                     assert byphase['recovery'][-1]['signal'] is None,byphase
                     assert proc.poll() is None,'signalling command killed loop'

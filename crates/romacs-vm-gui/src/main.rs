@@ -1918,6 +1918,8 @@ fn evaluate(
                     }
                     outcome
                 } else {
+                    // No host keyboard here: each key is one complete
+                    // sequence, whose read ends at once past it.
                     vm.eval_source("(set-buffer (window-buffer (selected-window)))")?;
                     vm.command_event(first.expect("a host key")).map(Some)
                 };

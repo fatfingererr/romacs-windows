@@ -112,6 +112,12 @@ fn recursive_edit(cx) -> Step { enter(cx, "romacs--recursive-edit", vec![]) }}
 defsubr! { name = "romacs--run-host-command", gnu = "keyboard.c:1158", effect = Global,
 fn run_host_command(cx) -> Step { enter(cx, "romacs--host-command", vec![]) }}
 
+// command_loop_2 one command for an embedder with no host keyboard, whose
+// keys it queued: `romacs--transport-command' of the Lisp half, which ends
+// input at once where a read finds the queues empty.
+defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effect = Global,
+fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
+
 // read_char's special events (focus-in, focus-out), for an embedder's loop:
 // `romacs--special-event' of the Lisp half runs the event's binding.
 defsubr! { name = "romacs--run-special-event", gnu = "keyboard.c:3113", effect = Global,

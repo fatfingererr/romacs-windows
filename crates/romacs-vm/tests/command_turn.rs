@@ -77,6 +77,95 @@ fn a_throw_to_top_level_reenters_by_the_prologue_turn() {
         (start command nil) top-level-form (end command (normal nil))))");
 }
 
+/// An embedder's event (`Vm::command_event`) runs its command as a turn,
+/// closed on every exit; an error is reported by the prologue turn.
+#[test]
+fn a_command_event_runs_as_a_turn() {
+    let mut vm = logged();
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f5".into())).unwrap();
+    assert!(out.signal.is_none(), "{out:?}");
+    assert_eq!(eval(&mut vm, "(prog1 (reverse ct-log) (setq ct-log nil))"), "((start command [f5]) ok (end command (normal nil)))");
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f6".into())).unwrap();
+    assert_eq!((out.command.as_deref(), out.signal.map(|s| s.condition)), (Some("ct-bad"), Some("error".to_owned())));
+    assert_eq!(eval(&mut vm, "(reverse ct-log)"), "((start command [f6]) bad (end command (error (error \"boom\"))) \
+        (start command nil) (report error) (end command (normal nil)))");
+}
+
+/// An embedder's read past the events it queued, with no host keyboard,
+/// ends input at once: no wait for a timer or process to queue more
+/// (`romacs--read-batch-wait`), which a timer due soon prolongs and a live
+/// process prolongs for as long as it lives. A lone prefix and a key the
+/// maps translate into a prefix (Escape, ESC) end so.
+#[test]
+fn an_embedders_read_past_its_events_ends_at_once() {
+    let mut vm = logged();
+    eval(&mut vm, "(progn (setq romacs-batch-read-horizon 5) (run-with-timer 4 nil #'ignore)
+        (define-key function-key-map [escape] [27]) (global-set-key [27 ?x] 'ct-ok))");
+    let ends_at_once = |vm: &mut Vm, event: romacs_vm::CommandEvent| {
+        let start = std::time::Instant::now();
+        let out = vm.command_event(event.clone()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{event:?} waited {:?}", start.elapsed());
+        assert_eq!(out.signal.map(|s| s.condition).as_deref(), Some("end-of-file"), "{event:?}");
+    };
+    ends_at_once(&mut vm, romacs_vm::CommandEvent::Character(24));
+    ends_at_once(&mut vm, romacs_vm::CommandEvent::Named("escape".into()));
+}
+
+/// The same with a live process and no timer: the batch read would wait
+/// for as long as the process lives.
+#[test]
+fn an_embedders_read_past_its_events_ends_at_once_under_a_live_process() {
+    let mut vm = logged();
+    assert_eq!(eval(&mut vm, "(progn (setq ct-proc (start-process \"ct-sleep\" nil \"sleep\" \"8\")) (and (process-live-p ct-proc) t))"), "t");
+    let start = std::time::Instant::now();
+    let out = vm.command_event(romacs_vm::CommandEvent::Character(24)).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "waited {:?}", start.elapsed());
+    assert_eq!(out.signal.map(|s| s.condition).as_deref(), Some("end-of-file"));
+    eval(&mut vm, "(delete-process ct-proc)");
+}
+
+/// A command that enters a recursive edit reads its keys from the events
+/// queued after its own; C-M-c leaves it, and the command ends normally.
+/// `this-command` is then the inner command, as in pinned GNU, whose outer
+/// command sees `my-inner` (command-loop probes/exits.gnu.out).
+#[test]
+fn an_embedders_recursive_edit_reads_the_queued_keys() {
+    use romacs_vm::CommandEvent::{Character, Named};
+    let mut vm = logged();
+    eval(&mut vm, "(progn (defun ct-edit () (interactive) (recursive-edit)) (global-set-key [f9] 'ct-edit)
+        (global-set-key [134217731] 'exit-recursive-edit) (erase-buffer) (setq ct-log nil))");
+    let out = vm.command_keys(&[Named("f9".into()), Character('a' as i64), Character(134_217_731)]).unwrap();
+    assert_eq!((out.command.as_deref(), out.signal), (Some("exit-recursive-edit"), None));
+    assert_eq!(eval(&mut vm, "(list (buffer-string) (recursion-depth) unread-command-events)"), "(\"a\" 0 nil)");
+    // The outer turn opens on f9; the inner C-M-c's turn closes by its throw
+    // to `exit`; the outer turn then closes normally, last.
+    assert_eq!(eval(&mut vm, "(let ((l (reverse ct-log))) (list (car l) (and (member '(end command (throw exit nil)) l) t) (car (last l))))"),
+               "((start command [f9]) t (end command (normal nil)))");
+}
+
+/// The same command with nothing queued after it: its recursive edit's read
+/// ends input at once, which leaves the edit as a batch read does
+/// (`romacs--batch-end-of-input`), and the command ends in that signal.
+/// The edit's loop reset `this-command` at its top before that read, so the
+/// outcome names no command.
+#[test]
+fn an_embedders_recursive_edit_with_no_more_keys_ends_in_end_of_file() {
+    let mut vm = logged();
+    eval(&mut vm, "(progn (setq romacs-batch-read-horizon 5) (run-with-timer 4 nil #'ignore)
+        (defun ct-edit () (interactive) (recursive-edit)) (global-set-key [f9] 'ct-edit) (erase-buffer) (setq ct-log nil))");
+    let start = std::time::Instant::now();
+    let out = vm.command_event(romacs_vm::CommandEvent::Named("f9".into())).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "waited {:?}", start.elapsed());
+    assert_eq!((out.command.as_deref(), out.signal.map(|s| s.condition).as_deref()), (None, Some("end-of-file")));
+    assert_eq!(eval(&mut vm, "(recursion-depth)"), "0");
+    // The outer turn closes with the end-of-file, then the loop's prologue
+    // turn reports it.
+    assert_eq!(eval(&mut vm, "(last (reverse ct-log) 4)"),
+               "((end command (error (end-of-file \"Error reading from stdin\"))) (start command nil) (report end-of-file) (end command (normal nil)))");
+    vm.command_event(romacs_vm::CommandEvent::Character('a' as i64)).unwrap();
+    assert_eq!(eval(&mut vm, "(buffer-string)"), "\"a\"");
+}
+
 /// A keyboard macro's command that signals: its turn closes, and the error
 /// leaves the macro with no prologue turn after it.
 #[test]
