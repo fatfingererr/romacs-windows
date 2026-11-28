@@ -103,7 +103,12 @@ impl Vm {
     /// commits it first, in its own boundary, so no boundary erases it.
     pub(crate) fn boundary(&mut self, kind: Kind) {
         if kind != Kind::Escape && self.mutator.boundaries.tally.span() == Span::Out {
+            // The escape's boundary is this one's first step, at this one's
+            // point: a take pending is this boundary's to settle, not late
+            // to the escape's (SPEC §3.3).
+            let pending = std::mem::take(&mut self.mutator.boundaries.take_pending);
             self.boundary(Kind::Escape);
+            self.mutator.boundaries.take_pending = pending;
         }
         self.l1_settle();
         let b = &mut self.mutator.boundaries;

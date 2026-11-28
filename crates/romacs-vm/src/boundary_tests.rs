@@ -90,6 +90,7 @@ fn a_take_commits_a_pending_escape_before_it() {
     let at = |kind: Kind| Kind::ALL.iter().position(|&k| k == kind).unwrap();
     let counts = |vm: &Vm| (vm.mutator.boundaries.counts[at(Kind::Escape)], vm.mutator.boundaries.counts[at(Kind::Take)]);
     let (escapes, takes) = counts(&vm);
+    let late = vm.mutator.boundaries.late_takes;
     let _ = vm.issue_marked(Class::Escape, || {
         host::crossing(Class::Escape);
         Ok::<(), ()>(())
@@ -97,6 +98,7 @@ fn a_take_commits_a_pending_escape_before_it() {
     assert_eq!(vm.mutator.boundaries.tally.span(), Span::Out);
     vm.take_settled();
     assert_eq!(counts(&vm), (escapes + 1, takes + 1), "the escape's boundary, then the take's");
+    assert_eq!(vm.mutator.boundaries.late_takes, late, "the take settled at its own point, not late");
     assert_eq!(vm.mutator.boundaries.start, Kind::Take);
     assert_eq!(vm.mutator.boundaries.tally.span(), Span::Idle);
     assert_eq!(vm.attention & crate::ATTEND_ESCAPE, 0);
@@ -163,4 +165,22 @@ fn native_reentry_commits_an_issued_escape_before_its_lisp() {
     assert_eq!(vm.issue(Class::Escape, || Ok::<_, ()>(())), Ok(()));
     // The form's own read of the count already sees the escape committed.
     assert_eq!(eval(&mut vm, escapes).parse::<u64>().unwrap(), before + 1);
+}
+
+#[test]
+fn a_take_an_unrelated_boundary_finds_is_late_once() {
+    // S26's control: with an issued escape out, a wait's boundary that
+    // finds a take pending counts it late, once, and the escape commits
+    // first in its own boundary.
+    use crate::host::{self, Class};
+    let mut vm = Vm::new();
+    let late = vm.mutator.boundaries.late_takes;
+    let _ = vm.issue_marked(Class::Escape, || {
+        host::crossing(Class::Escape);
+        Ok::<(), ()>(())
+    });
+    vm.note_take();
+    vm.wait("test", || ());
+    assert_eq!(vm.mutator.boundaries.late_takes, late + 1);
+    assert!(!vm.mutator.boundaries.take_pending);
 }
