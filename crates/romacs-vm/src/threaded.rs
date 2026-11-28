@@ -184,7 +184,7 @@ mod control_tests {
         let mut vm = Vm::new();
         let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
         let p = Primitive::Consp;
-        let run = |vm: &mut Vm| primitive_value(&mut empty_engine(vm), p, 0, 0, |_, _, _, _| Ok(Value::NIL));
+        let run = |vm: &mut Vm| measured_primitive_value(&mut empty_engine(vm), p, 0, 0, Some(|_, _, _, _| Ok(Value::NIL)));
         let before = late(&vm);
         assert_eq!(run(&mut vm), Some(Value::NIL));
         assert_eq!(late(&vm), before);
@@ -4615,12 +4615,18 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, cached: Option<PrimitiveCall>) -> Option<Value> {
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
     let target = cached.unwrap_or_else(|| primitive_target(p));
+    // Only what this primitive did: an escape already pending is counted
+    // late (`Vm::left_an_escape`).
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    let before = e.vm.attention & crate::ATTEND_ESCAPE;
     let value = primitive_value(e, p, start, argc, target);
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
     crate::gap_probe::exit(e.vm);
     value
 }
 
-/// `primitive_value`'s check: legacy primitive P issued an escape and left
+/// `measured_primitive_value`'s check: legacy primitive P issued an escape and left
 /// it pending, past the drain its own exits owe (SPEC §3.2).
 #[cfg(any(debug_assertions, feature = "test-hooks"))]
 #[cold]
@@ -4632,19 +4638,7 @@ fn primitive_left_an_escape(p: Primitive) -> ! {
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
 // helper, so no escaped native stack address prevents the next tail dispatch.
 #[inline(never)]
-fn primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, call: PrimitiveCall) -> Option<Value> {
-    // Only what this primitive did: an escape already pending is counted
-    // late (`Vm::left_an_escape`).
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    let before = e.vm.attention & crate::ATTEND_ESCAPE;
-    let value = primitive_body(e, p, start, argc, call);
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
-    value
-}
-
-#[inline(always)]
-fn primitive_body(
+fn primitive_value(
     e: &mut Engine<'_>,
     p: Primitive,
     start: usize,

@@ -519,7 +519,7 @@ fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> st
 
 /// INPUT's contents into OUTPUT, FILE's and NEWNAME's: a clone where the
 /// file system has one, else the rest read and written, whatever
-/// copy_file_range did, as GNU does; the clone and each write issued.
+/// `copy_file_range` did, as GNU does; the clone and each write issued.
 fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host::Input, file: Value, newname: Value) -> std::result::Result<(), Fault> {
     // Its progress is what it marks: a shared extent, each range copied.
     let Ok(cloned) = cx.issue_marked(host::Class::Escape, || Ok::<_, std::convert::Infallible>(host::clone_file(output, input)));
