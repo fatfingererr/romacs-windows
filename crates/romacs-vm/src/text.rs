@@ -10,22 +10,23 @@ use unicode_segmentation::UnicodeSegmentation;
 #[path = "text_gap.rs"]
 mod gap;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     /// Bytes this thread's texts copied whole or moved: flattenings,
     /// search views built and their gap moves (the scaling probes).
     static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-/// Count N bytes copied (test builds only).
+/// Count N bytes copied (test builds and the `test-hooks` feature only).
 pub(crate) fn count_copied(n: usize) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     COPIED.with(|c| c.set(c.get() + n));
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-hooks")))]
     let _ = n;
 }
-/// The bytes this thread's texts have copied so far.
-#[cfg(test)]
-pub(crate) fn copied_bytes() -> usize {
+/// The bytes this thread's texts have copied so far. Only under the
+/// `test-hooks` feature, which only test targets enable.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn copied_bytes() -> usize {
     COPIED.with(|c| c.get())
 }
 #[cfg(test)]

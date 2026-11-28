@@ -111,3 +111,23 @@ fn reused_rows_publish_what_a_fresh_conversion_does() {
         assert_eq!(s.count("check-mismatches"), 0, "hidden {hidden}: {:?}", s.vm.take_display_diagnostics());
     }
 }
+
+/// A redisplay after edits early in a large buffer, which leave its flat
+/// copy behind, reads the rows it shows where they lie: point visibility,
+/// the window's text and its mode line copy what the window shows, not
+/// the buffer.
+#[test]
+fn a_redisplay_after_early_edits_copies_no_whole_text() {
+    let mut s = session();
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "large"))
+                (dotimes (i 20000) (insert (format "line %05d of a large buffer with **some** words\n" i)))
+                (goto-char (point-max)))"#);
+    for _ in 0..2 { s.paint(); }
+    for step in 0..3 {
+        s.eval("(save-excursion (goto-char 100) (delete-char 4) (insert \"edit\") (goto-char 200) (insert \"more\"))");
+        let before = romacs_vm::text::copied_bytes();
+        s.paint();
+        let copied = romacs_vm::text::copied_bytes() - before;
+        assert!(copied < 64 * 1024, "step {step}: a redisplay copied {copied} bytes of a {} byte buffer", s.eval("(buffer-size)"));
+    }
+}
