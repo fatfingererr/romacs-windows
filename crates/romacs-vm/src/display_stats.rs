@@ -63,10 +63,10 @@ pub(crate) struct DisplayStats {
     pub(crate) bands: u64,
     /// Reused windows the reuse check found different (`Vm::check_reuse`).
     pub(crate) mismatches: u64,
-    /// Window texts converted from their buffers (`Vm::window_text`),
-    /// each walk from its first row: what a redisplay's point visibility,
-    /// scroll measurement and publication read, and the buffer bytes those
-    /// walks read.
+    /// Conversions of a window's text begun afresh (`Vm::window_text`): one
+    /// a later question of its redisplay extends is not another. And the
+    /// buffer bytes every conversion asked for, the extending ones' and
+    /// those of spans the display iterator refused included.
     pub(crate) texts: u64,
     pub(crate) text_bytes: u64,
     /// The redisplay trigger's checks (`Vm::display_stale`), and how many
