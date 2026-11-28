@@ -1372,14 +1372,15 @@ newest first."
              (list (lambda (_)
                      (setq seen (if (romacs-agent-submit-admission-tests--pending-p (plist-get intent :draft-id))
                                     'pending 'answered))))))
-       (puthash "room-test" (list :status 'rejected :time (1- now) :resets (+ now 600)) romacs-agent--room)
+       (puthash "room-test" (list :time (1- now) :windows (list (romacs-agent-usage-window "five_hour" 1.0 (+ now 600))))
+                romacs-agent--room)
        (cl-letf (((symbol-function 'romacs-agent--keep-room) #'ignore))
          (romacs-agent-submit-admission-tests--on-write
           (lambda (_)
             (unless noted
               (setq noted t)
-              (romacs-agent-note-room "room-test" (list :type 'rate-limit :status 'allowed :window "five_hour"
-                                                         :used 0.3 :resets (+ now 600) :time now))))
+              (romacs-agent-note-room "room-test" (list :type 'rate-limit :time now
+                                                         :windows (list (romacs-agent-usage-window "five_hour" 0.3 (+ now 600)))))))
           (lambda ()
             (let ((answers (romacs-agent-submit-admission-tests--submit session intent)))
               (romacs-agent-submit-admission-tests--await (lambda () (car answers))))

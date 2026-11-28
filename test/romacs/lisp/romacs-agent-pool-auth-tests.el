@@ -157,9 +157,9 @@ OTHER-ERROR replaces the structured code while keeping the error wording."
       (romacs-agent-pool-auth-tests--unavailable "claude")
       (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude2"))
       (romacs-agent-note-room "claude"
-                              '(:status allowed
-                                :windows ((:name "five_hour" :status allowed :used 0.25)
-                                          (:name "seven_day" :status allowed :used 0.50))))
+                              (list :type 'rate-limit :snapshot t
+                                    :windows (list (romacs-agent-usage-window "five_hour" 0.25 nil)
+                                                   (romacs-agent-usage-window "seven_day" 0.50 nil))))
       (romacs-agent-pool-auth-tests--unavailable "claude")
       (let ((windows (plist-get (romacs-agent-room-of "claude") :windows)))
         (should (equal (plist-get (cdr (assoc "five_hour" windows)) :used) 0.25))

@@ -371,6 +371,7 @@ cache, it reports none) or does not say."
                   '((:type handshake :state (:initialized t))))))
        (approval
         (list (list :type 'approval-withdrawn :request-id id)))
+       ((string-prefix-p "romacs-usage-" id) (list (romacs-agent--claude-usage-answer response)))
        ((and (string-prefix-p "romacs-mode-" id) (equal subtype "error"))
         (romacs-agent--claude-mode-refused state id response))))))
 
@@ -489,7 +490,7 @@ its account refused a request of the turn
               ;; at the limit its account's report said it was refused at.
               :limit (pcase (romacs-agent--value (gethash "api_error" line))
                        ("usage_limit_reached" t) ("model_requires_usage_credits" 'model)
-                       ('nil (and refused (not api-error) t)))
+                       ('nil (and refused (not api-error) (if (eq refused 'model) 'model t))))
               :reason (romacs-agent--claude-reason line)
               :duration (let ((ms (gethash "duration_ms" line))) (and (numberp ms) (/ ms 1000.0)))
               :context-window (let ((usage (gethash "modelUsage" line)) (window nil))
@@ -501,19 +502,22 @@ its account refused a request of the turn
                                 window))))
 
 (defun romacs-agent--claude-rate-limit-event (line)
-  "Decode the usage window reported in Claude Code LINE.  One that refuses
-its account is kept for the turn's end (`romacs-agent--claude-result-events'):
-a failed compaction's end says no API error of its own."
+  "Decode the usage window reported in Claude Code LINE, a patch of its
+account's limits (`romacs-agent-usage').  One that refuses its account
+is kept for the turn's end (`romacs-agent--claude-result-events'): a
+failed compaction's end says no API error of its own."
   (let ((info (gethash "rate_limit_info" line)))
     (when (hash-table-p info)
       (let ((event (list :type 'rate-limit
                          :status (romacs-agent--claude-limit-status (gethash "status" info))
-                         :used (romacs-agent--value (gethash "utilization" info))
-                         :resets (romacs-agent--value (gethash "resetsAt" info))
                          :window (romacs-agent--value (gethash "rateLimitType" info))
                          :windows (romacs-agent--claude-windows info))))
-        (cons event (and (romacs-agent-refuses-account-p event)
-                         (list (list :type 'handshake :state (list :refused t)))))))))
+        (cons event (let ((refused (cond ((romacs-agent-refuses-account-p event) t)
+                                         ;; A model's own window: that model alone.
+                                         ((and (eq (plist-get event :status) 'rejected) (plist-get event :window)
+                                               (not (string-match-p "overage" (plist-get event :window))))
+                                          'model))))
+                      (and refused (list (list :type 'handshake :state (list :refused refused))))))))))
 
 (defun romacs-agent--claude-events (session line)
   "Decode a Claude Code output LINE using SESSION's context."
@@ -589,8 +593,120 @@ a failed compaction's end says no API error of its own."
   "Where Claude Code itself reads its account's usage (its /usage view):
 every window's, nothing spent asking.")
 
-(defconst romacs-agent--claude-usage-windows '("five_hour" "seven_day" "seven_day_opus" "seven_day_sonnet")
-  "The windows asked, those turns report too (`romacs-agent--claude-windows').")
+(defun romacs-agent--claude-iso (text)
+  "TEXT, an ISO 8601 time, in seconds since the epoch; nil for no time."
+  (and (stringp text) (float-time (parse-iso8601-time-string text))))
+
+(defun romacs-agent--claude-percent (table key)
+  "TABLE's KEY, a percentage, or nil when it is not a number."
+  (let ((value (and (hash-table-p table) (gethash key table))))
+    (and (numberp value) value)))
+
+(defun romacs-agent--claude-rows (limits)
+  "The usage windows LIMITS name, as (ID PERCENT RESETS LABEL) each:
+five_hour and seven_day as themselves, and those of one model
+(model_scoped, as `get_usage' says them, or the endpoint's `limits')."
+  (let ((all (gethash "limits" limits)))
+    (cl-flet ((kind (name) (seq-filter (lambda (l) (and (hash-table-p l) (equal (gethash "kind" l) name)))
+                                       (if (vectorp all) all []))))
+      (append
+       (cl-loop for (id . also) in '(("five_hour" . "session") ("seven_day" . "weekly_all"))
+                for window = (gethash id limits)
+                for other = (car (kind also))
+                for percents = (delq nil (list (romacs-agent--claude-percent window "utilization")
+                                               (romacs-agent--claude-percent other "percent")))
+                when percents
+                collect (list id (apply #'max percents)
+                              (romacs-agent--claude-iso (or (and (hash-table-p window) (gethash "resets_at" window))
+                                                            (and other (gethash "resets_at" other))))))
+       (cl-loop for row across (let ((rows (gethash "model_scoped" limits))) (if (vectorp rows) rows []))
+                for percent = (romacs-agent--claude-percent row "utilization")
+                when (and percent (stringp (gethash "display_name" row)))
+                collect (list nil percent (romacs-agent--claude-iso (gethash "resets_at" row)) (gethash "display_name" row)))
+       (cl-loop for row in (kind "weekly_scoped")
+                for model = (let ((scope (gethash "scope" row)))
+                              (and (hash-table-p scope) (hash-table-p (gethash "model" scope))
+                                   (gethash "display_name" (gethash "model" scope))))
+                for percent = (romacs-agent--claude-percent row "percent")
+                when (and percent (stringp model))
+                collect (list nil percent (romacs-agent--claude-iso (gethash "resets_at" row)) model))
+       (cl-loop for (id . model) in '(("seven_day_opus" . "Opus") ("seven_day_sonnet" . "Sonnet"))
+                for percent = (romacs-agent--claude-percent (gethash id limits) "utilization")
+                when percent
+                collect (list id percent (romacs-agent--claude-iso (gethash "resets_at" (gethash id limits))) model))))))
+
+(defun romacs-agent--claude-spend (limits)
+  "The share of its monthly spending limit LIMITS say the account has
+spent, a percentage, or nil when it has none: its spend when that is in
+one currency and scale, else its extra usage's."
+  (let* ((spend (gethash "spend" limits)) (extra (gethash "extra_usage" limits)))
+    (cl-flet ((share (used limit) (and (numberp used) (numberp limit) (> limit 0) (* 100.0 (/ (float used) limit)))))
+      (or (when (and (hash-table-p spend) (eq (gethash "enabled" spend) t))
+            (let ((used (gethash "used" spend)) (limit (gethash "limit" spend)))
+              (and (hash-table-p used) (hash-table-p limit)
+                   (equal (gethash "currency" used) (gethash "currency" limit))
+                   (equal (gethash "exponent" used) (gethash "exponent" limit))
+                   (share (gethash "amount_minor" used) (gethash "amount_minor" limit)))))
+          (when (and (hash-table-p extra) (eq (gethash "is_enabled" extra) t))
+            (or (share (gethash "used_credits" extra) (gethash "monthly_limit" extra))
+                (romacs-agent--claude-percent extra "utilization")))))))
+
+(defun romacs-agent--claude-scoped-id (model first)
+  "The id of MODEL's own weekly window: `romacs-agent-usage-overage' for
+the FIRST, the one a turn's overage report names."
+  (if first romacs-agent-usage-overage
+    (concat "seven_day_" (replace-regexp-in-string "[^a-z0-9]+" "_" (downcase model)))))
+
+(defun romacs-agent--claude-limits (limits)
+  "LIMITS, the rate_limits `get_usage' answers or the usage endpoint's
+answer (the same keys), as usage windows (`romacs-agent-usage'): a
+window it names as null, or with no number, is not known, never 0%."
+  (let ((first t) (windows nil))
+    (pcase-dolist (`(,id ,percent ,resets ,model) (romacs-agent--claude-rows limits))
+      (let ((id (or id (prog1 (romacs-agent--claude-scoped-id model first) (setq first nil)))))
+        (unless (assoc id windows)
+          (push (if model
+                    (romacs-agent-usage-window id (/ percent 100.0) resets :minutes 10080 :scope model
+                                               :label (concat "Weekly · " model))
+                  (romacs-agent-usage-window id (/ percent 100.0) resets))
+                windows))))
+    (when-let* ((spend (romacs-agent--claude-spend limits)))
+      (push (romacs-agent-usage-window "monthly_spend" (/ spend 100.0) nil :kind 'monthly :label "Monthly spend"
+                                       :scope 'credits)
+            windows))
+    (nreverse windows)))
+
+(defun romacs-agent--claude-snapshot (limits time &optional plan)
+  "A `rate-limit' snapshot of LIMITS (`romacs-agent--claude-limits') as of
+TIME, the account's PLAN when known: one naming no window says none
+applies.  Nil when LIMITS is no answer."
+  (when (hash-table-p limits)
+    (append (list :type 'rate-limit :snapshot t :windows (romacs-agent--claude-limits limits))
+            (and time (list :time time))
+            (and (stringp plan) (list :plan plan)))))
+
+(defun romacs-agent--claude-usage-request (session)
+  "The control request asking SESSION's Claude Code for its account's
+usage (`:usage-request'), once it is initialized: its plan limits alone,
+not the scan of its transcripts, and answered beside its turns."
+  (when (plist-get (romacs-agent-driver-state session) :initialized)
+    (romacs-mcp--object "type" "control_request"
+                        "request_id" (format "romacs-usage-%d" (romacs-agent-request-id session))
+                        "request" (romacs-mcp--object "subtype" "get_usage" "skip_behaviors" t "detached" t))))
+
+(defun romacs-agent--claude-usage-answer (response)
+  "What Claude Code's RESPONSE to `get_usage' says of its account: a
+`rate-limit' snapshot, else its limits marked paused, and why."
+  (let* ((answer (gethash "response" response))
+         (snapshot (and (equal (gethash "subtype" response) "success") (hash-table-p answer)
+                        (eq (gethash "rate_limits_available" answer) t)
+                        (romacs-agent--claude-snapshot (gethash "rate_limits" answer) nil
+                                                       (romacs-agent--value (gethash "subscription_type" answer))))))
+    (or snapshot
+        (list :type 'rate-limit
+              :paused (cond ((not (equal (gethash "subtype" response) "success"))
+                             (format "its session could not say: %s" (or (romacs-agent--value (gethash "error" response)) "refused")))
+                            (t "its sign-in has no plan limits"))))))
 
 (defun romacs-agent--claude-token (home)
   "The Claude.ai sign-in kept at HOME: (TOKEN . EXPIRES), EXPIRES in
@@ -626,29 +742,9 @@ signs in or it renews the sign-in.  Nil with none."
   (romacs-agent--file-stamp (expand-file-name ".credentials.json" home)))
 
 (defun romacs-agent--claude-usage-report (object time)
-  "OBJECT, what Claude's usage endpoint answered, as a `rate-limit' event
-as of TIME: each window binding the account, its use (a percentage
-there) as a fraction, refused once full, one it names as null unused;
-nil when it names none."
-  (let ((windows
-         (delq nil (mapcar (lambda (name)
-                             (when-let* ((window (pcase (gethash name object 'absent)
-                                                   ('absent nil)
-                                                   ((and found (pred hash-table-p)) found)
-                                                   (_ (make-hash-table :test #'equal))))
-                                         (percent (gethash "utilization" window 0))
-                                         ((numberp percent)))
-                               (let ((used (/ percent 100.0)) (resets (gethash "resets_at" window)))
-                                 (list :name name :status (if (>= used 1.0) 'rejected 'allowed) :used used
-                                       :resets (and (stringp resets)
-                                                    (float-time (parse-iso8601-time-string resets)))))))
-                           romacs-agent--claude-usage-windows))))
-    (when windows
-      (let ((fullest (car (sort (copy-sequence windows) (lambda (a b) (> (plist-get a :used) (plist-get b :used)))))))
-        (list :type 'rate-limit :time time
-              :status (if (cl-find 'rejected windows :key (lambda (w) (plist-get w :status))) 'rejected 'allowed)
-              :used (plist-get fullest :used) :resets (plist-get fullest :resets) :window (plist-get fullest :name)
-              :windows windows)))))
+  "OBJECT, what Claude's usage endpoint answered, as a `rate-limit'
+snapshot as of TIME (`romacs-agent--claude-snapshot'), or nil."
+  (romacs-agent--claude-snapshot object time))
 
 (defun romacs-agent--claude-run (name command environment then)
   "Run COMMAND in ENVIRONMENT, its stdout kept; THEN is called with it and
@@ -708,34 +804,30 @@ no answer."
 (defun romacs-agent--claude-limit-status (status)
   (pcase status ("rejected" 'rejected) ("allowed_warning" 'warning) (_ 'allowed)))
 
+(defconst romacs-agent--claude-stream-ids (list "five_hour" "seven_day" romacs-agent-usage-overage)
+  "The windows a turn's report may patch: the account's own, and the
+overage's, which a snapshot names (T3 Code's rule): a model's own window
+is known from snapshots alone, never taken as the account's.")
+
+(defun romacs-agent--claude-stream-window (id status used resets)
+  "Window ID a turn's report says is USED (a fraction) until RESETS
+\(seconds since the epoch), STATUS its word: full once rejected, but for
+the overage's; nil when its use is not known or ID is no window a turn
+patches (`romacs-agent--claude-stream-ids')."
+  (let ((used (if (and (equal status "rejected") (not (equal id romacs-agent-usage-overage))) 1.0 used)))
+    (and (numberp used) (member id romacs-agent--claude-stream-ids)
+         (romacs-agent-usage-window id used (and (numberp resets) resets)))))
+
 (defun romacs-agent--claude-windows (info)
-  "Each limit window INFO, a rate_limit_info, reports: plists of :name
-\(five_hour, seven_day...), :status (nil when not said), :used (a
-fraction) and :resets.  The report's own window (its rateLimitType) is
-its top level's, what a unified row of it does not say taken from there."
-  (let* ((windows (gethash "unifiedWindows" info))
-         (top (romacs-agent--value (gethash "rateLimitType" info)))
-         (rows nil))
-    (when (hash-table-p windows)
-      (maphash (lambda (name window)
-                 (when (hash-table-p window)
-                   (let ((own (equal name top)))
-                     (push (list :name name
-                                 :status (let ((status (or (romacs-agent--value (gethash "status" window))
-                                                           (and own (romacs-agent--value (gethash "status" info))))))
-                                           (and status (romacs-agent--claude-limit-status status)))
-                                 :used (romacs-agent--value (or (gethash "utilization" window)
-                                                                (and own (gethash "utilization" info))))
-                                 :resets (romacs-agent--value (or (gethash "resetsAt" window)
-                                                                  (and own (gethash "resetsAt" info)))))
-                           rows))))
-               windows))
-    (when (and top (not (cl-find top rows :key (lambda (w) (plist-get w :name)) :test #'equal)))
-      (push (list :name top :status (romacs-agent--claude-limit-status (gethash "status" info))
-                  :used (romacs-agent--value (gethash "utilization" info))
-                  :resets (romacs-agent--value (gethash "resetsAt" info)))
-            rows))
-    (nreverse rows)))
+  "The window INFO, a rate_limit_info, reports, as usage windows
+\(`romacs-agent-usage'): its own alone (its rateLimitType), a turn's
+report patching only that, from its unifiedWindows row, else its top
+level."
+  (when-let* ((top (romacs-agent--value (gethash "rateLimitType" info))))
+    (let ((row (let ((windows (gethash "unifiedWindows" info)))
+                 (and (hash-table-p windows) (gethash top windows)))))
+      (cl-flet ((field (key) (romacs-agent--value (or (and (hash-table-p row) (gethash key row)) (gethash key info)))))
+        (delq nil (list (romacs-agent--claude-stream-window top (field "status") (field "utilization") (field "resetsAt"))))))))
 
 (defun romacs-agent--claude-models (answer)
   "The model rows in ANSWER, what Claude Code says to `initialize': each
@@ -1114,6 +1206,7 @@ name is longer than Claude Code keeps."
   :decode #'romacs-agent--claude-decode
   :decode-context #'romacs-agent--claude-decode-context
   :usage #'romacs-agent--claude-usage
+  :usage-request #'romacs-agent--claude-usage-request
   :credentials-stamp #'romacs-agent--claude-credentials-stamp
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
   :resume-environment '("CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1")
