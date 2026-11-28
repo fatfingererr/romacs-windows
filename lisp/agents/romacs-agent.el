@@ -6852,50 +6852,80 @@ many times more over a journal's megabytes), and the line's end
   "How many records before a prompt are looked at to tell whether a turn
 was under way when it came.")
 
-(defun romacs-agent--turn-free-p (session probe from-start)
+(defun romacs-agent--turn-free-p (session probe from-start &optional memo base)
   "Whether the records before point (a line's start in a buffer of
 SESSION's journal, decoded or bytes) leave no turn under way
 \(`romacs-agent--turn-free-records-p'), FROM-START saying the buffer
-starts at the journal's start."
-  (save-excursion
-    (let ((records nil))
-      (while (and (not (bobp)) (< (length records) romacs-agent--turn-free-reach))
-        (romacs-agent--scan-due)
-        (forward-line -1)
-        (push (ignore-errors
-                (json-parse-string (let ((line (buffer-substring (point) (line-end-position))))
-                                     (if enable-multibyte-characters line (decode-coding-string line 'utf-8)))
-                                   :object-type 'hash-table :null-object :null :false-object :false))
-              records))
-      (romacs-agent--turn-free-records-p session probe (nreverse records) (and (bobp) from-start)))))
+starts at the journal's start.  MEMO, a table one scan of the journal
+keeps, holds each record parsed, by the byte of the journal its line
+starts at: point's position byte less one, plus BASE, the byte the
+buffer starts at.  A record is parsed once per scan, however many
+prompts after it are looked at.  Each walk tells it again, in the
+walk's order, since what the harness makes of it depends on what PROBE
+was told before; a driver with only the older callbacks is given it
+parsed anew (`romacs-agent--record-tell').  The walk back ends at the
+first record that tells."
+  (let ((memo (or memo (make-hash-table :test #'eql))) (base (or base 0))
+        (verdict nil) (driver nil) (looked 0))
+    (cl-flet ((driver-at (seq) (or driver (setq driver (romacs-agent--probe-driver session probe seq)))))
+      (save-excursion
+        (while (and (not verdict) (not (bobp)) (< looked romacs-agent--turn-free-reach))
+          (romacs-agent--scan-due)
+          (forward-line -1)
+          (setq looked (1+ looked))
+          (cl-flet ((parse ()
+                      (ignore-errors
+                        (json-parse-string
+                         (let ((line (buffer-substring (point) (line-end-position))))
+                           (if enable-multibyte-characters line (decode-coding-string line 'utf-8)))
+                         :object-type 'hash-table :null-object :null :false-object :false))))
+            (let* ((at (+ base (1- (position-bytes (point)))))
+                   (record (gethash at memo :unread)))
+              (when (eq record :unread)
+                (setq record (puthash at (parse) memo)))
+              (setq verdict (romacs-agent--record-tell probe record #'driver-at #'parse)))))
+        (eq (or verdict (if (and (bobp) from-start) 'free 'busy)) 'free)))))
+
+(defun romacs-agent--record-tell (probe record driver-at &optional fresh)
+  "What RECORD, one before a prompt, tells of a turn under way: `free'
+when it ends a turn or its harness, `busy' when it is another prompt or
+part of a turn, nil when it tells neither.  PROBE, a scratch copy of the
+session (`romacs-agent--scratch'), is what the harness parses it in, by
+the driver DRIVER-AT gives for a seq: the run's, the same for every
+record after the last renewal, since a walk back stops at that renewal.
+FRESH, when given, parses RECORD's line again: a driver's :decode reads
+a record and never changes it, but a driver with only the older
+callbacks may, so it is given a record of its own when RECORD is shared."
+  (when (hash-table-p record)
+    (let ((out (gethash "out" record)) (in (gethash "in" record)))
+      (cond ((gethash "exit" record) 'free)
+            ;; A renewal, a switch to another harness too, begins anew.
+            ((romacs-agent--note-p record "renew") 'free)
+            ;; Another prompt and no end between: this one came into its turn.
+            ((and (hash-table-p in) (gethash "romacsRequest" in)) 'busy)
+            ((hash-table-p out)
+             (let ((types (mapcar (lambda (event) (plist-get event :type))
+                                  (ignore-errors
+                                    (let ((driver (funcall driver-at (gethash "seq" record))))
+                                      (romacs-agent--decode-driver-record
+                                       probe 'out
+                                       (if (and fresh (not (plist-get driver :decode)))
+                                           (gethash "out" (funcall fresh))
+                                         out)
+                                       driver))))))
+               (cond ((memq 'done types) 'free)
+                     ((seq-intersection types '(delta thinking tool message-end approval)) 'busy))))))))
 
 (defun romacs-agent--turn-free-records-p (session probe records all)
   "Whether RECORDS, those before a prompt in SESSION's records, the latest
 first, leave no turn under way: the last one telling either ends a turn
-or its harness, or none tells and ALL says they are all there are.
-PROBE, a scratch copy of SESSION (`romacs-agent--scratch'), is what the
-harness parses them in."
+or its harness, or none tells and ALL says they are all there are
+\(`romacs-agent--record-tell').  PROBE, a scratch copy of SESSION
+\(`romacs-agent--scratch'), is what the harness parses them in."
   (let ((verdict nil) (driver nil))
     (cl-flet ((driver-at (seq) (or driver (setq driver (romacs-agent--probe-driver session probe seq)))))
       (while (and (not verdict) records)
-        (let* ((record (pop records)) (out (and (hash-table-p record) (gethash "out" record)))
-               (in (and (hash-table-p record) (gethash "in" record))))
-          (when (hash-table-p record)
-            (cond ((gethash "exit" record) (setq verdict 'free))
-                  ;; A renewal, a switch to another harness too, begins anew.
-                  ((romacs-agent--note-p record "renew") (setq verdict 'free))
-                  ;; Another prompt and no end between: this one came into its turn.
-                  ((and (hash-table-p in) (gethash "romacsRequest" in)) (setq verdict 'busy))
-                  ((hash-table-p out)
-                   (let ((types (mapcar (lambda (event) (plist-get event :type))
-                                        (ignore-errors
-                                          (romacs-agent--decode-driver-record
-                                           probe 'out out
-                                           ;; The run these records are of: none of them before a renewal.
-                                           (driver-at (gethash "seq" record)))))))
-                     (cond ((memq 'done types) (setq verdict 'free))
-                           ((seq-intersection types '(delta thinking tool message-end approval))
-                            (setq verdict 'busy)))))))))
+        (setq verdict (romacs-agent--record-tell probe (pop records) #'driver-at)))
       (eq (or verdict (if all 'free 'busy)) 'free))))
 
 (defun romacs-agent--probe-driver (session probe seq)
@@ -7004,8 +7034,9 @@ view that must not wait (a chat's preview).")
   "Where to replay SESSION's journal from to draw its last TURNS prompts
 between bytes BEGIN and END (its start and end by default): (FROM .
 PROMPTS), FROM the byte of a prompt that started its turn with none
-under way, at least TURNS back, or nil to replay all of it, which then
-holds PROMPTS prompts.  Within BUDGET bytes of END (by default
+under way, at least TURNS back, or nil to replay all of it, PROMPTS
+then the prompts in the bytes read (all of them when those reach its
+start).  Within BUDGET bytes of END (by default
 `romacs-agent-journal-tail-bytes'; `none', no bound, for turns asked
 for by hand): further back, the earliest such prompt within them, fewer
 turns; none within them (one turn longer than that), all of it.
@@ -7018,7 +7049,9 @@ go."
          (probe (romacs-agent--scratch session))
          (begin (or begin 0))
          (budget (cond ((eq budget 'none) most-positive-fixnum) (budget) (t romacs-agent-journal-tail-bytes)))
-         (span 262144) (found nil))
+         (span 262144) (found nil)
+         ;; Each record parsed, by its byte: one parse a record, across the spans.
+         (memo (make-hash-table :test #'eql)))
     (if (not (and end (file-readable-p journal))) (cons nil 0)
       (with-temp-buffer
         (while (not found)
@@ -7038,10 +7071,10 @@ go."
                 (romacs-agent--scan-due)
                 (goto-char (pop prompts))
                 (setq seen (1+ seen))
-                (when (and (not cut) (>= seen turns) (romacs-agent--turn-free-p session probe (= start begin)))
+                (when (and (not cut) (>= seen turns) (romacs-agent--turn-free-p session probe (= start begin) memo start))
                   (setq cut seen at (+ start (1- (position-bytes (point))))))
                 ;; At the budget, the earliest such prompt within it will do.
-                (when (and last (not cut) (> start begin) (romacs-agent--turn-free-p session probe nil))
+                (when (and last (not cut) (> start begin) (romacs-agent--turn-free-p session probe nil memo start))
                   (setq earliest (cons (+ start (1- (position-bytes (point)))) seen)))))
             (setq found (cond ((and cut (> seen cut)) (cons at cut))
                               ((= start begin) (cons nil seen))
