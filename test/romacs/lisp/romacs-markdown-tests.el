@@ -280,6 +280,84 @@ Each entry in CHANGES is (START END VALUE), with nil to remove invisibility."
         (advice-remove 'romacs-markdown--hide-run count))
       (should (= calls 2)))))
 
+;; What a chunk of a stream costs is what it changed, not its block.
+(defun romacs-markdown-tests--hidden-from (seed chunk)
+  "Stream SEED, then CHUNK, as a reply's chunks are faced: where in the
+text the pass that hides marks began for CHUNK."
+  (with-temp-buffer
+    (insert seed)
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (let* ((from (point-max)) (began nil)
+           (note (lambda (beg &rest _) (setq began beg))))
+      (goto-char from)
+      (insert chunk)
+      (advice-add 'romacs-markdown-hide-markup :before note)
+      (unwind-protect (romacs-markdown-fontify-region (point-min) (point-max) from t)
+        (advice-remove 'romacs-markdown-hide-markup note))
+      (let ((streamed (buffer-string)))
+        (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+        (should (equal-including-properties streamed (buffer-string))))
+      began)))
+
+(ert-deftest romacs-markdown-hides-from-the-first-change ()
+  (dolist (size '(200 20000))
+    (let ((words (concat "Some **bold** " (make-string size ?x))))
+      ;; Plain growth: nothing before the chunk.
+      (should (= (romacs-markdown-tests--hidden-from words " and more") (1+ (length words))))
+      ;; A fence's growth likewise.
+      (let ((fence (concat "```text\n" (make-string size ?x) "\n")))
+        (should (= (romacs-markdown-tests--hidden-from fence "y\n") (1+ (length fence)))))))
+  ;; A delimiter that closes: back to the one that opened.
+  (should (= (romacs-markdown-tests--hidden-from "Some **bold" "** word") 6))
+  ;; A line that makes the one before it a heading.
+  (should (= (romacs-markdown-tests--hidden-from "Some *em*\n" "===\n") 1)))
+
+(ert-deftest romacs-markdown-fontify-writes-only-what-differs ()
+  (with-temp-buffer
+    (insert "# Head *em*\n\nSome **bold** `c` words.\n\n> ```\n> let a;\n> ```\n")
+    (with-silent-modifications
+      (should (= (cadr (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces)) 1))
+      (let ((tick (buffer-modified-tick)))
+        (should-not (cadr (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces)))
+        (should (= tick (buffer-modified-tick))))
+      ;; One character's face undone: that is the first difference.
+      (goto-char (point-min))
+      (search-forward "bold")
+      (remove-text-properties (1- (point)) (point) '(face nil))
+      (should (= (cadr (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces))
+                 (1- (point)))))))
+
+;; A body its language's colours are in front of is given its own face in
+;; one write, however many the colours: a fence coloured whole (a reply
+;; read whole for a link definition, Emacs Lisp) pays that at every chunk.
+(ert-deftest romacs-markdown-fontify-writes-a-coloured-body-once ()
+  (let ((ticks (mapcar
+                (lambda (lines)
+                  (with-temp-buffer
+                    (insert "```elisp\n")
+                    (dotimes (_ lines) (insert "(message \"hi\") ; note\n"))
+                    (insert "```\n")
+                    (with-silent-modifications
+                      (romacs-markdown-fontify-region (point-min) (point-max))
+                      (let ((tick (buffer-modified-tick)))
+                        (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces)
+                        (- (buffer-modified-tick) tick)))))
+                '(4 64))))
+    (should (> (car ticks) 0))
+    (should (= (car ticks) (cadr ticks)))))
+
+(ert-deftest romacs-markdown-fontify-keeps-a-grown-run-one ()
+  "Text in the same faces as the text before it is in the same run."
+  (with-temp-buffer
+    (insert "> ```\n> let a")
+    (romacs-markdown-fontify-region (point-min) (point-max))
+    (let ((from (point-max)))
+      (goto-char from)
+      (insert "bc")
+      (romacs-markdown-fontify-region (point-min) (point-max) from)
+      (should (consp (get-text-property from 'face)))
+      (should (eq (get-text-property (1- from) 'face) (get-text-property from 'face))))))
+
 (defun romacs-markdown-tests--property-writes (body)
   "Count (CHANGED REDUNDANT) property calls BODY makes on the current buffer.
 A call is redundant if it changes nothing immediately or if its whole
