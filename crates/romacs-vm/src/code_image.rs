@@ -72,6 +72,8 @@ impl Vm {
     /// alive by an L1 image may remain: the heap is settled first.
     fn ready_for_code_image(&mut self, entry: usize) -> Result<()> {
         self.settle_l1_for_export()?;
+        #[cfg(feature = "owner-heaps")]
+        self.write_back_permanent_cells();
         self.require_live_function(entry)?;
         if self.image.is_some()
             || !self.regions_empty()
@@ -413,7 +415,11 @@ impl Vm {
     }
     // Every reachable Lisp object is strand-owned; only encoded bytes stay
     // shared. One memo covers data roots and the generated cold-literal roots.
+    /// The restored image's private roots made, and its slots' permanent
+    /// cells again, seeded from them (`value_cells.rs`).
     fn restore_private_image_roots(&mut self) -> Result<()> {
+        #[cfg(feature = "owner-heaps")]
+        self.make_permanent_cells();
         let mut copies = HashMap::default();
         let mut pending = Vec::new();
         for slot in 0..self.slots.len() {

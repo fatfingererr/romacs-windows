@@ -164,6 +164,9 @@ impl Vm {
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
+        // The running mutator's value cells (`value_cells.rs`).
+        #[cfg(feature = "owner-heaps")]
+        self.visit_cells(&mut |v| values.push(*v));
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
