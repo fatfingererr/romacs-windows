@@ -37,11 +37,14 @@ fn session() -> Session {
 impl Session {
     fn eval(&mut self, form: &str) -> String { gui_probe::printed(&mut self.vm, form) }
     /// Paint the frame as the GUI does.
-    fn paint(&mut self) {
+    fn paint(&mut self) { self.paint_text(); }
+    /// Paint, and the text the first window published.
+    fn paint_text(&mut self) -> String {
         let snapshot = self.vm.frame_snapshot(self.width, self.height).unwrap();
         self.presentation += 1;
         let (_, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
+        snapshot.windows[0].snapshot.text.utf8.clone()
     }
     fn count(&mut self, name: &str) -> u64 {
         self.eval(&format!("(cdr (assq '{name} (romacs--display-stats)))")).parse().unwrap()
@@ -130,4 +133,84 @@ fn a_redisplay_after_early_edits_copies_no_whole_text() {
         let copied = romacs_vm::text::copied_bytes() - before;
         assert!(copied < 64 * 1024, "step {step}: a redisplay copied {copied} bytes of a {} byte buffer", s.eval("(buffer-size)"));
     }
+}
+
+/// Rows are kept for one redisplay: what conversion reads that no key
+/// holds (here `ctl-arrow') shows at the next one, which scrolls and so
+/// asks for rows the last converted.
+#[test]
+fn a_scroll_after_a_display_variable_changes_shows_the_change() {
+    let mut s = session();
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "control")) (setq romacs-display-check t)
+                (dotimes (i 200) (insert (format "line %03d with a %c control character\n" i 1))) (goto-char 1))"#);
+    for _ in 0..2 { s.paint(); }
+    s.eval("(setq ctl-arrow nil)");
+    s.eval("(progn (set-window-start nil (progn (goto-char 1) (forward-line 5) (point))) (forward-line 3))");
+    let text = s.paint_text();
+    assert!(text.contains("\\001") && !text.contains("^A"), "the escapes follow `ctl-arrow': {:?}", &text[..text.len().min(80)]);
+    assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
+}
+
+/// Scrolling far converts what each window shows: no redisplay reads
+/// rows the last one kept, however far it came.
+#[test]
+fn scrolling_far_converts_a_window_a_redisplay() {
+    let mut s = session();
+    chat(&mut s, true);
+    s.eval("(goto-char 1)");
+    s.paint();
+    for page in 0..8 {
+        s.eval("(romacs--display-stats t)");
+        s.eval("(forward-line 30)");
+        s.paint();
+        let (texts, bytes) = (s.count("window-texts"), s.count("window-text-bytes"));
+        assert!(texts >= 1 && bytes <= 4 * 24 * 64, "page {page}: {texts} conversions of {bytes} bytes");
+    }
+}
+
+/// A buffer of 200 lines holding a z, its display table showing z as Q once
+/// TABLE runs: a char-table changed in place moves no tick and no variable.
+fn tabled(s: &mut Session, table: &str) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "table")) (setq romacs-display-check t)
+                (setq-local buffer-display-table (make-display-table)) (aset buffer-display-table ?w [?W])
+                (dotimes (i 200) (insert (format "line %03d: zzz www\n" i))) (goto-char 1))"#);
+    for _ in 0..2 { s.paint(); }
+    s.eval(table);
+}
+
+/// Changed in place between redisplays, a display table shows at the next,
+/// which only scrolls.
+#[test]
+fn a_scroll_after_a_display_table_changes_in_place_shows_the_change() {
+    let mut s = session();
+    tabled(&mut s, "(aset buffer-display-table ?z [?Q])");
+    s.eval("(progn (set-window-start nil (progn (goto-char 1) (forward-line 5) (point))) (forward-line 3))");
+    let text = s.paint_text();
+    assert!(text.contains("QQQ") && !text.contains("zzz"), "{:?}", &text[..text.len().min(80)]);
+    assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
+}
+
+/// Changed in place by the redisplay's own fontification, after point's
+/// visibility converted the rows and with no property put, a display table
+/// shows in that redisplay's publication.
+#[test]
+fn fontification_changing_a_display_table_in_place_shows_in_its_redisplay() {
+    let mut s = session();
+    tabled(&mut s, "(setq-local fontification-functions (list (lambda (_) (aset buffer-display-table ?z [?Q]))))");
+    s.eval("(progn (goto-char (point-min)) (insert \"new \"))");
+    let text = s.paint_text();
+    assert!(text.contains("QQQ") && !text.contains("zzz"), "{:?}", &text[..text.len().min(80)]);
+    assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
+}
+
+/// `glyphless-char-display' changed in place, as the display table is.
+#[test]
+fn a_scroll_after_glyphless_display_changes_in_place_shows_the_change() {
+    let mut s = session();
+    tabled(&mut s, "(aset glyphless-char-display ?z 'zero-width)");
+    s.eval("(progn (set-window-start nil (progn (goto-char 1) (forward-line 5) (point))) (forward-line 3))");
+    let text = s.paint_text();
+    s.eval("(aset glyphless-char-display ?z nil)");
+    assert!(!text.contains("zzz") && text.contains("WWW"), "{:?}", &text[..text.len().min(80)]);
+    assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
 }
