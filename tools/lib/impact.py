@@ -3,6 +3,7 @@
 
   python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [PATH...]
   python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [PATH...]
+  python3 -B tools/lib/impact.py nonincremental-tests [--root ROOT]
 
 The one map from changed paths to what must run, for the small gate, the
 train's tier 1 and dev-check (they import `select`; the command prints its
@@ -414,11 +415,17 @@ def metadata_of(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('select', 'plan'))
+    parser.add_argument('command', choices=('select', 'plan', 'nonincremental-tests'))
     parser.add_argument('paths', nargs='*')
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     parser.add_argument('--base', default='beta')
     args = parser.parse_args()
+    if args.command == 'nonincremental-tests':
+        try:
+            print(json.dumps(nonincremental_tests(args.root)))
+        except (OSError, ValueError) as error:
+            parser.exit(1, f'{error}\n')
+        return 0
     paths = args.paths or changed(args.root, args.base)
     answer = select(paths, args.root, metadata_of(args.root))
     print(json.dumps(answer if args.command == 'select' else runs(answer, args.root), indent=1))

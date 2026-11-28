@@ -1330,6 +1330,17 @@ sys.exit(g['main']())
                 self.events = events
                 self.assertEqual(self.submit('full', *options), 1)
 
+    def test_nightly_filter_requires_a_selection_in_each_workspace_suite(self):
+        expr = 'all() & not (binary_id(=romacs-vm::all) & test(=scanner::cost))'
+        for empty in ('vm2', 'display'):
+            with self.subTest(empty=empty):
+                self.events = {'vm2': ['ok'], 'display': ['ok']} | {empty: []}
+                self.assertEqual(self.submit('full', '--expr', expr), 1)
+                receipt = json.loads((self.run_dir / 'receipt.json').read_text())
+                self.assertTrue(receipt['complete'])
+                self.assertEqual(receipt['selected'][empty], 0)
+                self.assertEqual(receipt['reason'], 'a workspace suite selected no tests')
+
     def test_focused_zero_tests_are_red_but_one_suite_is_enough(self):
         for events, expected in (({'vm2': [], 'display': []}, 1),
                                  ({'vm2': ['ok'], 'display': []}, 0)):
@@ -1728,6 +1739,11 @@ fn main() { tool("CUSTOM_TOOL"); }
         self.assertEqual(self.reuse('focused', 'test(other)'), 1)
         self.assertEqual(self.reuse(), 1)
         self.assertEqual(self.submit('build'), 0)
+        self.assertEqual(self.reuse(), 1)
+
+    def test_filtered_full_receipt_only_reuses_its_exact_filter(self):
+        self.assertEqual(self.submit('full', '--expr', 'test(selected)'), 0)
+        self.assertEqual(self.reuse('full', 'test(selected)'), 0)
         self.assertEqual(self.reuse(), 1)
 
 
