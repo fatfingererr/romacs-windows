@@ -870,22 +870,47 @@ impl<T: Fill> Table<T> {
         self.refuse_if_shared(|| "push".to_owned());
         #[cfg(feature = "owner-heaps")]
         assert!(self.is_exclusive(), "a shared table's elements changed length");
-        if self.entries.len() == self.entries.capacity() {
+        #[cfg(feature = "owner-heaps")]
+        return self.push_exclusive(value, stamp);
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            if self.entries.len() == self.entries.capacity() {
+                self.grow();
+            }
+            // The card and the colour first: no entry is ever without them (`store_at`).
+            let i = self.colors.len();
+            if i / CARD == self.cards.len() {
+                self.cards.push(1);
+            } else {
+                self.cards[i / CARD] = 1;
+            }
+            self.colors.push(IN_USE);
+            if stamp { self.stamps.pushed(); }
+            self.entries.push(value);
+            self.entries.len() - 1
+        }
+    }
+    /// `push_stamped` on a table asserted exclusive: its lengths and its card
+    /// read inline (`Storage::exclusive_len`, `exclusive_slice_mut`), so the
+    /// push makes no cold call that returns.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    fn push_exclusive(&mut self, value: T, stamp: bool) -> usize {
+        if self.entries.exclusive_len() == self.entries.capacity() {
             self.grow();
         }
         // The card and the colour first: no entry is ever without them (`store_at`).
-        let i = self.colors.len();
-        if i / CARD == self.cards.len() {
+        let i = self.colors.exclusive_len();
+        if i / CARD == self.cards.exclusive_len() {
             self.cards.push(1);
-            #[cfg(feature = "owner-heaps")]
             self.heaps_follow_cards();
         } else {
-            self.cards[i / CARD] = 1;
+            self.cards.exclusive_slice_mut()[i / CARD] = 1;
         }
         self.colors.push(IN_USE);
         if stamp { self.stamps.pushed(); }
         self.entries.push(value);
-        self.entries.len() - 1
+        self.entries.exclusive_len() - 1
     }
     pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = T>) {
         for value in values {
