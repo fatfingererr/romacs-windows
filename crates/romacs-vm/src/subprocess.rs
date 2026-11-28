@@ -645,13 +645,20 @@ pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -
 /// query that never waits and crosses nothing).
 fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
     let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
-    if millis != 0 { crate::host::crossing(crate::host::Class::Block); }
-    // HOST(block): the process wait, marked above; with no timeout a query
-    // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
-    // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns. A
-    // descriptor is only a number to it: one closed meanwhile answers
-    // POLLNVAL, and no memory is reached through it.
-    let n = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, millis) };
+    let n = if millis != 0 {
+        crate::host::crossing(crate::host::Class::Block);
+        // HOST(block): the process wait, marked just above
+        // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
+        // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns. A
+        // descriptor is only a number to it: one closed meanwhile answers
+        // POLLNVAL, and no memory is reached through it.
+        unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, millis) }
+    } else {
+        // HOST(pure): a poll with no timeout, which never waits: a query
+        // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
+        // SAFETY: as the wait's, returning at once.
+        unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, 0) }
+    };
     if n < 0 {
         return Err(last_error());
     }

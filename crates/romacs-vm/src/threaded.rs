@@ -4592,10 +4592,6 @@ fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc
     let target = cached.unwrap_or_else(|| primitive_target(p));
     let value = primitive_value(e, p, start, argc, target);
     crate::gap_probe::exit(e.vm);
-    // A legacy primitive may issue (`process-lines`'s child): its escape
-    // commits before the step advances or routes its error (SPEC §3.2), so
-    // no later step, a site leaf's included, finds it pending.
-    e.vm.drain_escape();
     value
 }
 
