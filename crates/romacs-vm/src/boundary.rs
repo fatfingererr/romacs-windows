@@ -123,6 +123,13 @@ impl Vm {
         self.segment_boundary();
     }
 
+    /// A world image's restore (`world::image::restore`): the tally's
+    /// scope made this process's, and the attention byte to agree.
+    pub(crate) fn restore_boundaries(&mut self) {
+        self.mutator.boundaries.tally.restored();
+        self.sync_escape();
+    }
+
     /// L1's settle (SPEC §4): read-only, reading both receivers. L1b-1
     /// gives it its body; until then there is nothing to read.
     #[expect(clippy::unused_self, reason = "the settle's call point; L1b-1 gives it its body")]

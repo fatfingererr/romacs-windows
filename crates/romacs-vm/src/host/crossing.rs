@@ -109,6 +109,17 @@ impl Tally {
         self.span.get()
     }
 
+    /// After a world image's restore: the scope state is the builder
+    /// process's, which kept it in the image. No tally is installed in this
+    /// process, no entry runs, no wait or kept scope is open, and no span.
+    pub fn restored(&self) {
+        self.installed.set(false);
+        self.running.set(0);
+        self.waiting.set(false);
+        self.kept.set(None);
+        self.span.set(Span::Idle);
+    }
+
     /// Mark the mutator inside `Vm::wait`, or out of it.
     pub fn set_waiting(&self, waiting: bool) {
         self.waiting.set(waiting);
