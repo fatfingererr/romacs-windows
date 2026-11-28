@@ -2,9 +2,10 @@
 """Run bundled Lisp packages' ERT suites on a prebuilt host, without Cargo.
 
 As GNU's test/Makefile.in runs its own: each test file in a fresh process with
-a private HOME, under SELECTOR, the default leaving out expensive and unstable
-tests.  With neither --module nor --file, every bundled package with suites
-runs.  A suite is a file under test/packages (the bundled packages') or
+a private HOME and the run's short, private XDG_RUNTIME_DIR, under SELECTOR,
+the default leaving out expensive and unstable tests.  With neither --module
+nor --file, every bundled package with suites runs.  A suite is a file under
+test/packages (the bundled packages') or
 test/romacs/lisp (Romacs's own Lisp's) that defines a test; the rest are
 support files its suites require.  The run first prepares one batch world in a
 store, which every file then restores rather than booting GNU's Lisp from
@@ -104,14 +105,15 @@ def driver(path, selector):
             f"(setq ert-scoreboard-selector '{selector})\n(kill-emacs (progn {reporter}))\n")
 
 
-def host_environment(home, binary, store, compiled=False):
+def host_environment(home, runtime_dir, binary, store, compiled=False):
     """A file's private HOME, with worlds off unless the run has a world STORE: a
     throwaway HOME would only start a world builder of its own.  COMPILED loads
     libraries compiled, through the store's compiled-Lisp store."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
-    env.update(HOME=str(home), TMPDIR=str(home), ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
+    env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
+               ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
     if store is None:
         env['ROMACS_WORLD'] = 'off'
     else:
@@ -127,7 +129,7 @@ def host_command(binary, store):
     return [str(binary), *(['--world-store', str(store)] if store else []), '-Q', '--batch']
 
 
-def prepared_store(binary, persistent, directory, timeout):
+def prepared_store(binary, persistent, directory, runtime_dir, timeout):
     """The batch world store in PERSISTENT, its world built for this host once
     (`--world-build --batch`, a no-op when an earlier run built it) for every file
     to restore, or None and why: a host that cannot build one runs each file
@@ -137,7 +139,7 @@ def prepared_store(binary, persistent, directory, timeout):
     store, home = persistent / 'worlds', directory / 'home'
     store.mkdir(parents=True, exist_ok=True)
     home.mkdir()
-    env = host_environment(home, binary, store)
+    env = host_environment(home, runtime_dir, binary, store)
     status = run_host([str(binary), '--world-store', str(store), '--world-build', '--batch'],
                       env, home, directory / 'prepare.log', timeout)
     if status == 0 and any(store.glob('**/*.rwi')):
@@ -186,12 +188,12 @@ def verdict(output, status):
                 failed=counts['failed'], skipped=counts['skipped'])
 
 
-def run_suite(path, selector, binary, timeout, load_paths, store, compiled=False):
+def run_suite(path, selector, binary, timeout, load_paths, store, runtime_dir, compiled=False):
     with tempfile.TemporaryDirectory(prefix='romacs-ert-') as temp:
         home = Path(temp)
         script = home / 'driver.el'
         script.write_text(driver(path, selector))
-        env = host_environment(home, binary, store, compiled)
+        env = host_environment(home, runtime_dir, binary, store, compiled)
         command = host_command(binary, store)
         for directory in load_paths + [path.parent]:
             command += ['-L', str(directory)]
@@ -273,14 +275,18 @@ def main():
     print(f'ERT module={args.module or "all"} files={len(files)} selector={args.selector} '
           f'jobs={args.jobs} timeout={args.timeout:g}s host={binary}', flush=True)
     load_paths = directories(ROOT)
-    with tempfile.TemporaryDirectory(prefix='romacs-ert-world-') as world:
+    runtime_parent = Path(f'/run/user/{os.getuid()}')
+    if not runtime_parent.is_dir():
+        runtime_parent = Path('/tmp')
+    with (tempfile.TemporaryDirectory(prefix='rte-', dir=runtime_parent) as runtime_dir,
+          tempfile.TemporaryDirectory(prefix='romacs-ert-world-') as world):
         before = time.monotonic()
-        store, why = prepared_store(binary, Path(args.store).expanduser(), Path(world), args.timeout)
+        store, why = prepared_store(binary, Path(args.store).expanduser(), Path(world), runtime_dir, args.timeout)
         print(f'ERT batch world: prepared in {time.monotonic() - before:.2f}s' if store else
               f'ERT batch world: none ({why}); each file boots from source', flush=True)
         with ThreadPoolExecutor(args.jobs) as pool:
             futures = [pool.submit(run_suite, p, args.selector, binary, args.timeout, load_paths, store,
-                                   args.compiled) for p in files]
+                                   runtime_dir, args.compiled) for p in files]
             results = []
             for future in futures:
                 results.append(future.result())

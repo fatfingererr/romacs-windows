@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -237,6 +238,32 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
         result = self.invoke('--file', str(first))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('files=2 selected=2 started=2 completed=2 passed=2', result.stdout)
+
+    def test_run_has_a_short_private_runtime_directory_even_on_failure(self):
+        deep = self.home / ('deep-' * 16)
+        deep.mkdir()
+        record = self.home / 'runtime'
+        fake = self.home / 'runtime-host'
+        fake.write_text(f'''#!{sys.executable}
+import json, os, pathlib, stat
+runtime = pathlib.Path(os.environ['XDG_RUNTIME_DIR'])
+with open({str(record)!r}, 'a') as runs:
+    runs.write(json.dumps([str(runtime), stat.S_IMODE(runtime.stat().st_mode)]) + '\\n')
+raise SystemExit(1)
+''')
+        fake.chmod(0o700)
+        with patch.dict(os.environ, TMPDIR=str(deep), XDG_RUNTIME_DIR=str(deep)):
+            result = self.invoke(binary=fake)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('incomplete=1', result.stdout)
+        world, suite = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual(world, suite)
+        runtime, mode = Path(suite[0]), suite[1]
+        parent = Path(f'/run/user/{os.getuid()}')
+        self.assertEqual(runtime.parent, parent if parent.is_dir() else Path('/tmp'))
+        self.assertTrue(runtime.name.startswith('rte-'))
+        self.assertEqual(mode, 0o700)
+        self.assertFalse(runtime.exists())
 
     def test_a_selector_that_empties_one_file_is_not_a_failure(self):
         other = self.home / 'other.el'

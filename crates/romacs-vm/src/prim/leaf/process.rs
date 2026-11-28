@@ -1120,8 +1120,14 @@ impl Leaf<'_> {
     /// A local (Unix domain) socket at PATH: the socket, the remote address
     /// a client connects to, and no further addresses.
     fn local_socket(&mut self, server: bool, nowait: bool, path: &[u8], contact: Value) -> Result<Made> {
+        use crate::host::LOCAL_SOCKET_PATH_MAX;
         use std::os::unix::ffi::OsStrExt;
         let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+        if server && path.len() > LOCAL_SOCKET_PATH_MAX {
+            let message = format!("Cannot bind server socket {}: path is {} bytes (maximum {LOCAL_SOCKET_PATH_MAX})",
+                                  file.display(), path.len());
+            return Err(self.file_errno(&message, &std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
+        }
         let remote = sp::Address::Local(path.to_vec());
         let result = if server {
             crate::host::listen_local(file).map(|l| (OwnedFd::from(l), None))

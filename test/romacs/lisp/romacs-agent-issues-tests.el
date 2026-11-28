@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-test-socket)
 (require 'romacs-test-notes)
 
 ;; Loading romacs-agent installs romacs-agent-tools: the endpoint's
@@ -17,7 +18,7 @@
   "BODY with a private state root, no sessions, and `task', a live
 delegated review task of a registered parent."
   (declare (indent 0))
-  `(let* ((root (make-temp-file "romacs-issues-" t))
+  `(let* ((root (romacs-test-socket-directory "romacs-issues-"))
           (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
                                              (concat "XDG_RUNTIME_DIR=" root "/run"))
                                        process-environment))
