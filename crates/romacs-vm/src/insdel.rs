@@ -57,7 +57,7 @@ pub(crate) struct ChangeSlots {
     pub(crate) environment: usize,
 }
 
-/// An insertion that may skip the bracket (`Vm::quiet_insertion'): whether
+/// An insertion at point that may skip the bracket (`Vm::quiet_insertion'): whether
 /// modification hooks are inhibited, and buffer, point and modified state
 /// for its undo record when undo is on.
 pub(crate) struct QuietInsertion {
@@ -188,6 +188,8 @@ impl Vm {
     /// `prepare_change` of BUFFER, the current one, given the change's BYTES
     /// when the text has INTERVALS or OVERLAYS.
     fn prepare_change_at(&mut self, buffer: Value, start: i64, end: i64, bytes: Option<(ByteOffset, ByteOffset)>, intervals: bool, overlays: bool) -> Faulty<Prepared> {
+        #[cfg(test)]
+        PREPARES.with(|n| n.set(n.get() + 1));
         let slots = self.change_slots();
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         // Fbarf_if_buffer_read_only (START).
@@ -444,11 +446,16 @@ impl Vm {
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
         if b.properties.has_intervals() || !b.intervals.is_empty() { return None; }
-        let end = b.len_chars() as i64 + 1;
+        let interior = b.point.0 != b.len_bytes();
+        // An insertion inside the buffer with undo on still calls Lisp for
+        // its notice: it goes to the general call before preparing here.
+        if interior && self.undo_list_of(index) != Value::TRUE { return None; }
+        let Object::Buffer(b) = &self.objects[index] else { return None };
+        let at = if interior { b.char_of_byte(b.point).ok()?.0 as i64 + 1 } else { b.len_chars() as i64 + 1 };
         let unmodified = !b.state.modified();
-        let prepared = self.prepare_change(end, end).ok()?;
+        let prepared = self.prepare_change(at, at).ok()?;
         if prepared.before || prepared.after { return None; }
-        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, end, unmodified));
+        let undo = (self.undo_list_of(index) != Value::TRUE).then_some((index, at, unmodified));
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
     }
 
@@ -705,4 +712,15 @@ mod kernel_tests {
         assert_eq!(vm.mutator.stack.test_vec().pop(), Some(held));
         assert!(!vm.conses.is_free(held.index(3).unwrap()), "the engine's register lost what it held");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The edit preparations this thread has made (`prepare_change_at`).
+    static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The edit preparations this thread has made so far.
+#[cfg(test)]
+pub(crate) fn prepares() -> usize {
+    PREPARES.with(std::cell::Cell::get)
 }

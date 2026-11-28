@@ -1388,6 +1388,20 @@ impl AnnotatedBuffer {
             }
         }
     }
+    /// The quiet insertion of S at point (`threaded::quiet_insert`): an
+    /// append at the end, else the general kernel's replacement of the
+    /// empty range at point, markers following by their insertion types.
+    /// False for the general call.
+    pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
+        if !self.state.live { return false; }
+        if self.text.point.0 == self.text.len_bytes() {
+            return self.append_utf8(s);
+        }
+        #[cfg(test)]
+        QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
+        let at = self.text.point;
+        self.replace(at..at, s.as_bytes()).is_ok()
+    }
     pub fn append_utf8(&mut self, s: &str) -> bool {
         if !self.state.live { return false; }
         let pos = self.anchors.extent();
@@ -1532,4 +1546,10 @@ impl TailWalk {
         }
         false
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The insertions inside a buffer that took the quiet path.
+    pub(crate) static QUIET_INTERIOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
