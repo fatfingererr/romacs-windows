@@ -4,8 +4,10 @@
 //! visibility lays the window out from its old start, a scroll measures
 //! the rows above point, and the publication converts it from its new
 //! start. Each asks for rows the others converted. The rows the first
-//! question needs are converted and kept, by window, under what the
-//! conversion read (`WalkKey`). A later question whose text starts where
+//! question needs are converted and kept while the window is redisplayed,
+//! and no longer, under what the conversion read (`WalkKey`), and dropped
+//! when redisplay's own Lisp runs, whatever that touched: an iterator reads
+//! variables and tables no key holds. A later question whose text starts where
 //! the walk started or at one of its row starts reads its rows from the
 //! walk, and only what lies past the walk's end is converted, and added;
 //! one that starts above it, at a row start, converts only the rows above.
@@ -33,6 +35,9 @@ pub(super) struct WalkKey {
     shown: ShownKey,
     region: Option<(usize, usize)>,
     elements: bool,
+    /// The evaluator entries the bands made: no row outlives Lisp that
+    /// redisplay runs, as fontification's drops them (`fontify_range').
+    evals: u64,
 }
 
 /// One display element of an element walk: the display byte it starts
@@ -200,7 +205,7 @@ impl Vm {
         let width = self.window_body_size(window)?.0;
         let mut shown = self.shown_key(window, width, 0)?;
         (shown.start, shown.geometry, shown.min_hscroll, shown.suspended) = (0, (0, width, 0, 0, 0), 0, false);
-        Ok(WalkKey { shown, region: region.map(|r| (r.start, r.end)), elements })
+        Ok(WalkKey { shown, region: region.map(|r| (r.start, r.end)), elements, evals: self.display_state.mode_line_evals })
     }
 
     /// WINDOW's rows over buffer bytes SHOWN of BUFFER as one walk: kept
@@ -237,9 +242,11 @@ impl Vm {
         Ok(walk.map(|walk| Walk { key, ..walk }))
     }
 
-    /// Keep WALK for its window's next question, under the key it holds.
+    /// Keep WALK for its window's next question, under the key it holds,
+    /// while that window is redisplayed.
     pub(super) fn keep_walk(&mut self, window: Value, walk: Walk) -> Result<()> {
-        if walk.key.is_some() && self.has_layout_host() { self.display_state.walks.insert(self.window(window)?.id, walk); }
+        let id = self.window(window)?.id;
+        if walk.key.is_some() && self.display_state.converting == Some(id) { self.display_state.walks.insert(id, walk); }
         Ok(())
     }
 

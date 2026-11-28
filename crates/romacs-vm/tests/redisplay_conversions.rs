@@ -67,8 +67,11 @@ fn stream(s: &mut Session, hidden: bool) {
     if hidden { s.eval(r#"(save-excursion (forward-line -1) (while (search-forward "**" (line-end-position) t) (put-text-property (- (point) 2) (point) 'invisible t)))"#); }
 }
 
-fn converts_once(hidden: bool) {
+/// Streams into a window whose mode line is BAND: the conversions each
+/// redisplay makes.
+fn converts(hidden: bool, band: &str, conversions: u64) {
     let mut s = session();
+    s.eval(&format!("(setq-default mode-line-format {band})"));
     chat(&mut s, hidden);
     for step in 0..4 {
         stream(&mut s, hidden);
@@ -78,20 +81,28 @@ fn converts_once(hidden: bool) {
         // The rows shown, the row under the mode line a window's height
         // reaches, and the lines the scroll brought in.
         let shown: u64 = s.eval("(- (window-end nil t) (window-start))").parse().unwrap();
-        assert_eq!(texts, 1, "step {step}: one conversion of the window, not one per question ({bytes} bytes for {shown} shown)");
-        assert!(bytes <= shown + 4 * 64, "step {step}: {bytes} bytes converted for {shown} shown");
+        assert_eq!(s.count("band-evals") > 0, conversions > 1, "step {step}: the band's Lisp is what costs the second");
+        assert_eq!(texts, conversions, "step {step}: one conversion of the window, not one per question ({bytes} bytes for {shown} shown)");
+        assert!(bytes <= conversions * (shown + 4 * 64), "step {step}: {bytes} bytes converted for {shown} shown");
         assert_eq!(s.eval("(pos-visible-in-window-p (point-max))"), "t", "step {step}: point stays visible");
     }
 }
 
 #[test]
 fn streaming_above_point_converts_the_window_once() {
-    converts_once(false);
+    converts(false, "\"band\"", 1);
 }
 
 #[test]
 fn streaming_above_point_over_hidden_delimiters_converts_the_window_once() {
-    converts_once(true);
+    converts(true, "\"band\"", 1);
+}
+
+/// A band's Lisp runs between point's visibility and the publication, and
+/// may change what conversion reads: the publication converts again.
+#[test]
+fn a_band_running_lisp_converts_the_window_again() {
+    converts(true, "'(:eval (format \"%d\" (point)))", 2);
 }
 
 /// What the rows a redisplay reuses publish is what converting the window
@@ -185,6 +196,18 @@ fn a_scroll_after_a_display_table_changes_in_place_shows_the_change() {
     let mut s = session();
     tabled(&mut s, "(aset buffer-display-table ?z [?Q])");
     s.eval("(progn (set-window-start nil (progn (goto-char 1) (forward-line 5) (point))) (forward-line 3))");
+    let text = s.paint_text();
+    assert!(text.contains("QQQ") && !text.contains("zzz"), "{:?}", &text[..text.len().min(80)]);
+    assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
+}
+
+/// The same from a band's Lisp.
+#[test]
+fn a_band_changing_a_display_table_in_place_shows_in_its_redisplay() {
+    let mut s = session();
+    s.eval("(setq-default mode-line-format '(:eval (progn (when (bound-and-true-p table-on) (aset buffer-display-table ?z [?Q])) \"band\")))");
+    tabled(&mut s, "(setq table-on t)");
+    s.eval("(progn (goto-char (point-min)) (insert \"new \"))");
     let text = s.paint_text();
     assert!(text.contains("QQQ") && !text.contains("zzz"), "{:?}", &text[..text.len().min(80)]);
     assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());

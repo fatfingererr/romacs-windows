@@ -313,9 +313,10 @@ pub(super) struct DisplayState {
     /// revision; dropped when the window publishes again, as what its bands
     /// then paint may change the layout under the same key.
     laid: std::collections::BTreeMap<u64, (ShownKey, Laid)>,
-    /// Per window id, the rows its text was last converted in, under what
-    /// the conversion read (`shown_rows`): the questions of one redisplay
-    /// read them again. Kept only over a layout host.
+    /// The window being redisplayed in full, and the rows its text was
+    /// converted in so far, by id, under what the conversion read
+    /// (`shown_rows`): its next question reads them again. Empty outside.
+    converting: Option<u64>,
     walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
     /// `shown' when a frame last skipped the hooks (`Vm::defer_parse'), until
     /// the hooks run: they are told what changed since they last ran.
@@ -466,7 +467,6 @@ impl DisplayState {
     /// Republish window ID in full next time (force-window-update).
     pub(super) fn repaint_window(&mut self, id: u64) {
         self.previous.remove(&id);
-        self.walks.remove(&id);
         self.invalidate();
     }
     /// The id of the window whose line holds the status bar's shown
@@ -558,6 +558,7 @@ impl DisplayState {
             previous: std::collections::BTreeMap::new(),
             shown: std::collections::BTreeMap::new(),
             laid: std::collections::BTreeMap::new(),
+            converting: None,
             walks: std::collections::BTreeMap::new(),
             hooked: None,
             overlays: 0,
@@ -1873,8 +1874,19 @@ impl Vm {
                 self.check_reuse(self.var(root), height, &snapshot);
                 Ok(self.publish_window(snapshot))
             }
-            None => self.rebuild_window(root, slot, width, height),
+            None => self.rebuild_keeping_rows(root, slot, width, height),
         }
+    }
+    /// The window in ROOT redisplayed in full (`rebuild_window`), the rows
+    /// its questions convert kept while it runs and no longer (`shown_rows`).
+    fn rebuild_keeping_rows(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<WindowSnapshot> {
+        let id = self.window(self.var(root))?.id;
+        let outer = self.display_state.converting.replace(id);
+        self.display_state.walks.remove(&id);
+        let built = self.rebuild_window(root, slot, width, height);
+        self.display_state.walks.remove(&id);
+        self.display_state.converting = outer;
+        built
     }
     /// The window in ROOT redisplayed in full: its point kept visible, its
     /// text fontified and read, its bands expanded, and the record made
@@ -2903,6 +2915,8 @@ impl Vm {
         if let Err(error) = self.call_prepared_source_raw(call, &args) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
+        // Lisp ran: no row converted before it stands, whatever it touched.
+        self.display_state.walks.clear();
         Ok(true)
     }
     /// Fontify the rows the window shows, then re-derive what that Lisp may
