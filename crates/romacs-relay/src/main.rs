@@ -645,6 +645,11 @@ fn private_dir_in(runtime: PathBuf, socket: &Path, uid: u32) -> Result<PathBuf, 
 /// for the life of the process: one relay a socket, and a stale socket of
 /// the user's that refuses connections replaced only under it.
 fn listen(socket: &Path) -> Result<(UnixListener, std::fs::File), String> {
+    const PATH_MAX: usize = 107;
+    let len = socket.as_os_str().len();
+    if len > PATH_MAX {
+        return Err(format!("{}: Unix socket path is {len} bytes (maximum {PATH_MAX})", socket.display()));
+    }
     private_dir(socket)?;
     let lock_path = { let mut path = socket.as_os_str().to_owned(); path.push(".lock"); PathBuf::from(path) };
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)
@@ -829,6 +834,13 @@ mod tests {
         assert_eq!(runtime_dir_of(Some("/run/user/1000/".into())).unwrap().as_os_str(), "/run/user/1000");
         assert!(runtime_dir_of(Some("relative".into())).is_err());
         assert!(runtime_dir_of(None).is_err());
+    }
+
+    #[test]
+    fn a_long_listener_path_reports_its_byte_length() {
+        let socket = PathBuf::from(format!("/tmp/{}/socket", "é".repeat(48)));
+        assert_eq!(listen(&socket).unwrap_err(),
+                   format!("{}: Unix socket path is 108 bytes (maximum 107)", socket.display()));
     }
 
     #[test]

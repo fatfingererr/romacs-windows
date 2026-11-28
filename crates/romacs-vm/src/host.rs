@@ -3415,6 +3415,9 @@ pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
     effect(|| format!("open sqlite database {}", String::from_utf8_lossy(name)))
 }
 
+// sockaddr_un's sun_path holds the name and its NUL.
+pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
+
 /// A listening local (Unix domain) stream socket bound to PATH.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn listen_local(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
@@ -3433,9 +3436,7 @@ pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> 
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
     effect(|| format!("connect {}", bytes(path)))?;
-    // sockaddr_un's sun_path holds the name and its NUL.
-    const SUN_PATH: usize = 108;
-    if path.as_os_str().len() >= SUN_PATH {
+    if path.as_os_str().len() > LOCAL_SOCKET_PATH_MAX {
         return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
     }
     let address = rustix::net::SocketAddrUnix::new(path).map_err(os)?;
