@@ -672,10 +672,29 @@ impl<T> Table<T> {
         // the entries first, and `dense` makes them equal; `push`,
         // `collector_prepend` and `dense` lengthen the cards before the
         // colours, and `cut` shortens them after.
-        // The entry first, as before: a bad index panics before the card is set.
-        let entry = self.entries.at_mut(i);
-        self.cards.dirty(i / CARD);
-        (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            let entry = &mut self.entries[i];
+            // SAFETY: I is within `entries` (just indexed), and `colors` is
+            // never the shorter, at any instruction, so that a panic part way
+            // leaves it so; `cards` covers every colour the same way (above).
+            // (No bounds check on the card: this is every store's path.)
+            // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c; beta's own block, kept, P1 S1)
+            let color = unsafe {
+                *self.cards.get_unchecked_mut(i / CARD) = 1;
+                self.colors.get_unchecked_mut(i)
+            };
+            (entry, color, &mut self.barrier, &mut self.image)
+        }
+        // With owner heaps every element is reached one at a time, checked,
+        // and a set card byte only read (`Storage::dirty`): no slice of a
+        // shared storage is formed.
+        #[cfg(feature = "owner-heaps")]
+        {
+            let entry = self.entries.at_mut(i);
+            self.cards.dirty(i / CARD);
+            (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
+        }
     }
     #[inline]
     pub(crate) fn len(&self) -> usize {

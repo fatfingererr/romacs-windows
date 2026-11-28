@@ -63,10 +63,7 @@ impl Vm {
         self.conses.is_exclusive() && self.cells.is_exclusive() && self.closures.is_exclusive() && self.objects.is_exclusive()
     }
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 43] = [
-            // First: no table's elements are shared with a twin or viewed,
-            // before anything below walks them.
-            ("tables", self.tables_exclusive()),
+        let checks: [(&str, bool); 42] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),

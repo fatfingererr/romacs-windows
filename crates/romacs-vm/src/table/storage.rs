@@ -291,6 +291,7 @@ impl<T> Drop for Storage<T> {
         if self.view.is_some() {
             views.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         } else if views.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            // HOST(escape): stderr is a send another process reads, the process's last word
             let _ = std::io::Write::write_all(&mut std::io::stderr(), b"a table's storage dropped while a view of it lives\n");
             std::process::abort();
         }
