@@ -2361,6 +2361,7 @@ impl Vm {
                 let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
                 let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
                 let (from, to) = (pos(shown.start)?, pos(shown.end)?);
+                self.count_window_text(shown.len());
                 let Ok((elements, element_images)) = crate::prim::window_shown_elements(self, window, from, to) else { break None };
                 // Hidden and replaced newlines end no row: publish lines
                 // until as many show as the window has rows.
@@ -2372,6 +2373,7 @@ impl Vm {
                 at_zv = shown.end >= accessible.end.0;
             }
         };
+        if elements.is_none() { self.count_window_text(shown.len()); }
         // Labelled as from START, a span's too: GNU's iterator sizes them
         // from the line it starts on, not from the window's start.
         let labels = if mini { None } else { crate::prim::window_line_numbers(self, window, start).ok().flatten() };
@@ -2550,6 +2552,11 @@ impl Vm {
         }
         Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw: vec![] }, start_byte: start_at.unwrap_or(len), point_byte: cursor_at.or(point_at).unwrap_or(len),
             faces, base: 0, at_zv, table: table.clone(), merged, segments: Some(segments), stretches, images, wrap_flips, line_numbers })
+    }
+    /// Count a window text converted from its first row, BYTES of buffer.
+    fn count_window_text(&mut self, bytes: usize) {
+        self.display_state.stats.texts += 1;
+        self.display_state.stats.text_bytes += bytes as u64;
     }
     /// produce_stretch_glyph: each RELATIVE space FACTOR times the pixel
     /// width of its glyph C in FACES, among STRETCHES by byte.

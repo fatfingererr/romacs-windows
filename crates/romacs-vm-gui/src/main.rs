@@ -43,6 +43,7 @@ mod exit;
 mod quit;
 mod client;
 mod restart;
+mod snapshot_dump;
 #[cfg(test)]
 #[path = "../tests/support/home.rs"]
 mod test_home;
@@ -629,6 +630,7 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
 
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
     let snapshot = snapshot(vm, g1, width, height)?;
+    snapshot_dump::dump(&snapshot);
     let selected = selected_window(vm, &snapshot)?;
     let animations = if g1 { vec![] } else { vm.text_animations()? };
     Ok(Frame { snapshot: std::rc::Rc::new(snapshot), selected, animations })
@@ -688,6 +690,8 @@ usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE..
                         artifacts (default: on in a live session, off in --batch)
   ROMACS_DIAGNOSTICS=1  print each paint, message, the render thread's frame counters
                         and the loadup tables on stderr (harnesses)
+  ROMACS_SNAPSHOT_DUMP=FILE  append each frame redisplay publishes to FILE, one
+                        line, face handles resolved (harnesses comparing builds)
   ROMACS_RENDER_STALL_MS=N  call a paint the window has not drawn in N ms
                         stalled (default 2000): editing goes on, once told
 ";

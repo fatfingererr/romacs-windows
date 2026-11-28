@@ -12,9 +12,12 @@ use crate::Value;
 // header lines, the status bar) and the evaluator entries they made
 // (`band-evals'); `layouts' and `measures' this evaluator's thread asked
 // of the layout host besides each paint's own layout, redisplay's and
-// Lisp's (`window-text-pixel-size'); `frames-submitted' to the renderer; and
-// `check-mismatches', the reused windows `romacs-display-check' found to
-// differ from a full build.  That check's own builds are in every count
+// Lisp's (`window-text-pixel-size'); `frames-submitted' to the renderer;
+// `window-texts', the window texts converted from their buffers (point
+// visibility's, scrolling's and publication's) and the `window-text-bytes'
+// those conversions read; and `check-mismatches',
+// the reused windows `romacs-display-check' found to differ from a full
+// build.  That check's own builds are in every count
 // they add to.  RESET non-nil starts every count over after reading it.
 defsubr! { name = "romacs--display-stats", gnu = "romacs:display", effect = Global,
 fn display_stats(cx; optional reset: Value) {
