@@ -179,7 +179,7 @@ def measure_gnu(root: pathlib.Path, files: list[str], binary: str, jobs: int, *,
         out = pathlib.Path(tmp) / 'out'
         started = time.monotonic()
         for attempt in (1, 2):
-            p = subprocess.run([sys.executable, str(root / 'test/gnu' / 'run.py'), 'run',
+            p = subprocess.run([sys.executable, '-B', str(root / 'test/gnu' / 'run.py'), 'run',
                                 '--harness', 'mini', '--bootstrap', 'ert', '--bin', binary,
                                 '--jobs', str(jobs), '--out', str(out), *files],
                                cwd=root, env=env, capture_output=True, text=True)
@@ -241,7 +241,7 @@ def measure_real_ert(root: pathlib.Path, members: dict[str, list[str]], binary: 
                       '(tools/lib/gnu_oracle.py); it is never recorded as a guess')
     with tempfile.TemporaryDirectory(prefix='parity-real-ert-') as tmp:
         out = pathlib.Path(tmp) / 'out'
-        p = subprocess.run([sys.executable, str(root / 'test/gnu' / 'run.py'), 'run', '--harness', 'real',
+        p = subprocess.run([sys.executable, '-B', str(root / 'test/gnu' / 'run.py'), 'run', '--harness', 'real',
                             '--bootstrap', 'ert',
                             '--ert-adapter', 'romacs-batch',
                             '--bin', binary, '--jobs', str(jobs), '--out', str(out), *files],
@@ -1495,6 +1495,7 @@ def record(args, proof: dict, frozen: pathlib.Path) -> int:
     gate = load_module(DEFAULT_ROOT / 'tools/gate', 'romacs_gate')
     gate.ORACLE = emacs()
     env = gate.run_env(root, frozen / 'test')
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
     runs = []
     load_before = loadavg()
     started = time.monotonic()

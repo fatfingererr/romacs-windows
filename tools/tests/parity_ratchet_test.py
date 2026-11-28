@@ -165,6 +165,22 @@ class Compare(unittest.TestCase):
 class Record(unittest.TestCase):
     """record's lowering decision (apply_lowerings) and its argument guards."""
 
+    def test_gnu_runner_commands_disable_bytecode(self):
+        files = ['test.el']
+        members = {'test.el': ['test']}
+        env = {'ROMACS_GNU_ORACLE': '/fixture/oracle'}
+        result = subprocess.CompletedProcess([], 2, '', '')
+        for harness, measure, selection in (('mini', pr.measure_gnu, files),
+                                             ('real', pr.measure_real_ert, members)):
+            with self.subTest(harness=harness):
+                with patch.object(pr.subprocess, 'run', return_value=result) as run:
+                    with self.assertRaisesRegex(pr.Refusal, 'did not measure'):
+                        measure(ROOT, selection, '/bin/true', 1, env=env)
+                run.assert_called_once()
+                command = run.call_args.args[0]
+                self.assertEqual(command[:3], [sys.executable, '-B', str(ROOT / 'test/gnu/run.py')])
+                self.assertEqual(command[command.index('--harness') + 1], harness)
+
     def test_topic_cannot_record_the_tracked_floor_even_with_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -281,6 +297,7 @@ class Record(unittest.TestCase):
                     self.assertEqual((home / 'mail').read_bytes(), b'')
                     self.assertNotIn('MAILDIR', env)
                     self.assertNotIn('NNTPSERVER', env)
+                    self.assertEqual(env.get('PYTHONDONTWRITEBYTECODE'), '1')
                     return next(result)
                 return measure
 
@@ -290,7 +307,7 @@ class Record(unittest.TestCase):
                   patch.object(pr, 'suite_files', return_value=['test.el']),
                   patch.object(pr, 'emacs', return_value='/fixture/oracle'),
                   patch.dict(os.environ, {'MAIL': '/caller/mail', 'MAILDIR': '/caller/maildir',
-                                          'NNTPSERVER': 'caller.example'}),
+                                          'NNTPSERVER': 'caller.example', 'PYTHONDONTWRITEBYTECODE': '0'}),
                   patch.object(pr, 'measure_gnu', side_effect=using_private_env(iter([first, second]))),
                   patch.object(pr, 'measure_census', side_effect=using_private_env(iter([warm, cold, warm, cold]))),
                   patch.object(pr, 'measure_real_ert', side_effect=using_private_env(iter([
@@ -1299,7 +1316,7 @@ class NothingMeasured(unittest.TestCase):
         self.assertEqual(e.exception.status, pr.EXIT_NOT_MEASURED)
 
     def test_refusal_exits_nonzero_and_never_prints_pass(self):
-        p = subprocess.run([sys.executable, str(pathlib.Path(pr.__file__)), 'check', '--unit',
+        p = subprocess.run([sys.executable, '-B', str(pathlib.Path(pr.__file__)), 'check', '--unit',
                             'gnu-files:src/fns-tests.el', '--gnu-ert', '/bin/true'],
                            capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(p.returncode, pr.EXIT_NOT_MEASURED, p.stdout + p.stderr)
