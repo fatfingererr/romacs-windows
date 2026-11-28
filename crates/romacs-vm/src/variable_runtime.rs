@@ -635,20 +635,7 @@ impl Vm {
         let binding = match (forwarded, local) {
             (Some(fwd), _) => self.forwarded_binding(base, fwd).map_err(forwarded::fault_text)?,
             (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
-            (None, Binding::Default) => {
-                let kind = if self.localized(base) { Let::Default } else { Let::Plain };
-                let saved = self.var(base);
-                // A plain `let` binds the running mutator's cell, turned on
-                // here unless an outer `let` did (`value_cells.rs`).
-                #[cfg(feature = "owner-heaps")]
-                let kind = if kind == Let::Plain && let Some(cell) = self.cell_to_turn_on(base) {
-                    self.turn_cell_on(base, cell);
-                    Let::Cell
-                } else {
-                    kind
-                };
-                (base, saved, self.buffer_cell(), kind)
-            }
+            (None, Binding::Default) => self.default_binding(base),
         };
         if base != self.buffer_slot {
             self.mutator.backtrace.bind(self.mutator.dynamic.len(), Value::reference(base + 1, 7));
@@ -683,6 +670,21 @@ impl Vm {
             Binding::Default => self.set_var(base, value),
         }
         Ok(())
+    }
+    /// The binding a `let` of the default value of the variable at BASE
+    /// saves. A plain `let` binds the running mutator's cell, turned on here
+    /// unless an outer `let` did (`value_cells.rs`).
+    fn default_binding(&mut self, base: usize) -> (usize, Value, Value, Let) {
+        let kind = if self.localized(base) { Let::Default } else { Let::Plain };
+        let saved = self.var(base);
+        #[cfg(feature = "owner-heaps")]
+        let kind = if kind == Let::Plain && let Some(cell) = self.cell_to_turn_on(base) {
+            self.turn_cell_on(base, cell);
+            Let::Cell
+        } else {
+            kind
+        };
+        (base, saved, self.buffer_cell(), kind)
     }
     pub(super) fn make_local_variable(&mut self, slot: usize) -> Result<()> {
         if self.protected_variable_slot(slot) || self.interned_keyword_slot(slot) { return Err("setting constant".into()); }

@@ -42,7 +42,7 @@ impl Vm {
     pub(crate) fn cell_to_turn_on(&mut self, slot: usize) -> Option<u32> {
         let cell = match self.slots[slot].cell() {
             0 => {
-                let cell = u32::try_from(self.mutator.value_cells.len()).expect("cell indices");
+                let cell = u32::try_from(self.mutator.value_cells.len()).ok()?;
                 self.mutator.value_cells.push(NO_CELL);
                 self.slots.set_cell(slot, cell);
                 cell
@@ -51,9 +51,13 @@ impl Vm {
         };
         (self.mutator.value_cells[cell as usize] == NO_CELL).then_some(cell)
     }
-    /// Turn SLOT's cell CELL on, holding the value the world has now.
+    /// Turn SLOT's cell CELL on, holding the value the world has now. The
+    /// slot counts as written since the restore, as a `let` of it did
+    /// without cells (O7m §2.6: a seed then crosses it by value), though its
+    /// value is not written.
     pub(crate) fn turn_cell_on(&mut self, slot: usize, cell: u32) {
         self.mutator.value_cells[cell as usize] = self.slots[slot].raw_value();
+        self.slots.mark_written_since_restore(slot);
     }
     /// End the `let` that turned SLOT's cell on: the cell goes off, and the
     /// world's value becomes SAVED, written only if it is not that already.

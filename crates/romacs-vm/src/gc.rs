@@ -1557,14 +1557,7 @@ impl Vm {
         rewrite(&mut self.command_point.1);
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
-        // HOST(dynamic:saved): collector: marks the saved values
-        for (_, v, buffer, _) in &mut self.mutator.dynamic {
-            rewrite(v);
-            rewrite(buffer);
-        }
-        // The running mutator's value cells (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(&mut |v| rewrite(v));
+        self.rewrite_bindings(&mut |v| rewrite(v));
         for c in &mut self.caches {
             rewrite(&mut c.target);
         }
@@ -2013,16 +2006,7 @@ impl Vm {
         self.undo_list_index();
         let undo_limits = self.undo_view();
         let mut pending = self.mark_roots(roots, in_obarray, matches!(r#for, MarkFor::Minor));
-        // HOST(dynamic:saved): collector: forwards the saved values
-        for &(slot, old, buffer, _) in &self.mutator.dynamic {
-            // Both saved and active values stay roots even if Lisp switches
-            // away from their buffer during the dynamic extent.
-            pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
-        }
-        // The running mutator's value cells (`value_cells.rs`): roots of
-        // every collection, a minor's too, as no card records their writes.
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(&mut |v| if keep(v) { pending.push(*v) });
+        self.binding_roots(&mut pending, &keep);
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
@@ -3374,6 +3358,36 @@ mod tests {
         assert_eq!((vm.conses.unused(), vm.cells.unused(), vm.closures.unused(), vm.objects.unused(), vm.heap_objects()), (1, 1, 1, 1, 1), "counted free");
         assert_eq!((vm.conses.len(), vm.cells.len(), vm.objects.len()), (2, 1, 1), "never cut");
         assert_eq!(vm.alloc_cons(Value::NIL, Value::NIL), Value::reference(2, 3), "never reused");
+    }
+}
+
+impl Vm {
+    /// The running mutator's bindings, to rewrite: the saved values and
+    /// their buffers, and its value cells (`value_cells.rs`).
+    fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
+        // HOST(dynamic:saved): collector: marks the saved values
+        for (_, v, buffer, _) in &mut self.mutator.dynamic {
+            rewrite(v);
+            rewrite(buffer);
+        }
+        #[cfg(feature = "owner-heaps")]
+        self.visit_cells(rewrite);
+    }
+    /// The running mutator's bindings as roots onto PENDING, those KEEP
+    /// takes: each binding's saved and active values, buffer and symbol,
+    /// and its value cells, roots of every collection, a minor's too, as no
+    /// card records their writes (`value_cells.rs`).
+    fn binding_roots(&mut self, pending: &mut Vec<Value>, keep: &impl Fn(&Value) -> bool) {
+        // HOST(dynamic:saved): collector: forwards the saved values
+        for &(slot, old, buffer, _) in &self.mutator.dynamic {
+            // Both saved and active values stay roots even if Lisp switches
+            // away from their buffer during the dynamic extent.
+            pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
+        }
+        #[cfg(feature = "owner-heaps")]
+        self.visit_cells(&mut |v| if keep(v) { pending.push(*v) });
+        #[cfg(not(feature = "owner-heaps"))]
+        let _ = keep;
     }
 }
 
