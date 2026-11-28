@@ -36,6 +36,8 @@ pub(crate) struct Parsed {
 pub(crate) struct Code {
     pub language: Option<String>,
     pub body: Range<usize>,
+    /// Whether a fence opens it: neither indented nor front matter.
+    pub fenced: bool,
 }
 
 /// Markup's depth: above every element's.
@@ -94,7 +96,7 @@ pub(crate) fn spans_with(text: &str, document_start: bool, known: &dyn Fn(&str) 
             out.tops.push(0);
             markup(&mut out.spans, 0, body.start);
             markup(&mut out.spans, body.end, end);
-            out.codes.push(Code { language: Some("yaml".into()), body });
+            out.codes.push(Code { language: Some("yaml".into()), body, fenced: false });
         }
         FrontMatter::Unclosed => out.body_start = None,
         FrontMatter::Absent => {}
@@ -272,7 +274,7 @@ fn close(text: &str, element: &Open, out: &mut Parsed) {
             markup(spans, body_end.max(body_start), end);
             let language = fence_info(&text[start..first_line])
                 .and_then(|info| text[start..first_line][info].split_whitespace().next().map(str::to_owned));
-            out.codes.push(Code { language, body: body_start..body_end.max(body_start) });
+            out.codes.push(Code { language, body: body_start..body_end.max(body_start), fenced: true });
         }
         Frame::Table => {
             let inside = |at: usize| element.cells.iter().any(|cell| cell.contains(&at));
@@ -286,7 +288,7 @@ fn close(text: &str, element: &Open, out: &mut Parsed) {
                 markup(spans, head_end, rows);
             }
         }
-        Frame::Indented => out.codes.push(Code { language: None, body: start..end }),
+        Frame::Indented => out.codes.push(Code { language: None, body: start..end, fenced: false }),
         Frame::Quote | Frame::Plain => {}
     }
 }
