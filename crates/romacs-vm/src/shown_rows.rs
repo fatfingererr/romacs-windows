@@ -71,6 +71,9 @@ struct Relative {
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct Walk {
     key: Option<WalkKey>,
+    /// The table its faces' handles index, which filling starts over: a
+    /// publication goes through this one, as the conversion did.
+    table: TableRef,
     elements: bool,
     from: usize,
     to: usize,
@@ -215,13 +218,14 @@ impl Vm {
     /// GNU's iterator refuses them. The walk is the caller's to keep.
     pub(super) fn walk_over(&mut self, window: Value, shown: std::ops::Range<usize>, elements: bool, region: Option<&std::ops::Range<usize>>, key: Option<WalkKey>)
         -> Result<Option<Walk>> {
-        let id = self.window(window)?.id;
+        let w = self.window(window)?;
+        let (id, buffer) = (w.id, w.buffer);
         let kept = key.as_ref().and_then(|key| self.display_state.walks.remove(&id).filter(|walk| walk.key.as_ref() == Some(key)));
         // Rows above the walk's, as a scroll measures them: converted, and
         // the walk added after them where they end at its start's row.
         let kept = match kept {
             Some(walk) if shown.start < walk.from && shown.end >= walk.from => {
-                match self.convert_rows(window, shown.start..walk.from, elements, region)? {
+                match self.convert_rows(window, shown.start..walk.from, elements, region, &walk.table)? {
                     Some(mut above) if above.open => { above.extend(walk); Some(above) }
                     _ => None,
                 }
@@ -231,12 +235,13 @@ impl Vm {
         let walk = match kept {
             Some(walk) if walk.starts_row(shown.start) && walk.to >= shown.end => Some(walk),
             Some(mut walk) if walk.starts_row(shown.start) && walk.open => {
-                let more = self.convert_rows(window, walk.to..shown.end, elements, region)?;
+                let more = self.convert_rows(window, walk.to..shown.end, elements, region, &walk.table)?;
                 more.map(|more| { walk.extend(more); walk })
             }
             _ => {
                 self.display_state.stats.texts += 1;
-                self.convert_rows(window, shown, elements, region)?
+                let table = self.display_faces_for(window, buffer)?;
+                self.convert_rows(window, shown, elements, region, &table)?
             }
         };
         Ok(walk.map(|walk| Walk { key, ..walk }))
@@ -251,8 +256,9 @@ impl Vm {
     }
 
     /// WINDOW's rows over buffer bytes SHOWN converted: its elements when
-    /// ELEMENTS (none when the iterator refuses them), else its characters.
-    fn convert_rows(&mut self, window: Value, shown: std::ops::Range<usize>, elements: bool, region: Option<&std::ops::Range<usize>>) -> Result<Option<Walk>> {
+    /// ELEMENTS (none when the iterator refuses them), else its characters;
+    /// in TABLE's faces.
+    fn convert_rows(&mut self, window: Value, shown: std::ops::Range<usize>, elements: bool, region: Option<&std::ops::Range<usize>>, table: &TableRef) -> Result<Option<Walk>> {
         self.display_state.stats.text_bytes += shown.len() as u64;
         let buffer = self.window(window)?.buffer;
         let elements = if elements {
@@ -262,11 +268,10 @@ impl Vm {
             let Ok(elements) = crate::prim::window_shown_elements(self, window, from, to) else { return Ok(None) };
             Some(elements)
         } else { None };
-        let table = self.display_faces_for(window, buffer)?;
         let region_face = self.intern("region");
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
         if let Some(range) = region { sources.add_region(range.clone(), region_face); }
-        self.rows_in(buffer, &table, shown, elements, region, sources).map(Some)
+        self.rows_in(buffer, table, shown, elements, region, sources).map(Some)
     }
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,
@@ -278,7 +283,7 @@ impl Vm {
         let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer);
         let styles = terminal.map_or(&[][..], |binding| binding.styles.as_ref());
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-        let mut rows = Rows { vm: self, b, ft, region, styles, style_index: styles.partition_point(|run| run.bytes.end <= shown.start),
+        let mut rows = Rows { vm: self, b, table, ft, region, styles, style_index: styles.partition_point(|run| run.bytes.end <= shown.start),
             ansi: if styles.is_empty() { crate::terminal_host::DEFAULT_ANSI } else { self.terminal_ansi() },
             region_background: self.named(ft, "region").map(|i| faces.get(ft, i).background),
             // A control character other than TAB and newline shows as an escape.
@@ -295,7 +300,7 @@ impl Vm {
     /// its end, in the form a snapshot publishes.
     pub(super) fn shown_from(&mut self, window: Value, walk: &Walk, question: Question) -> Result<ShownText> {
         let buffer = self.window(window)?.buffer;
-        let table = self.display_faces_for(window, buffer)?;
+        let table = walk.table.clone();
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
         let to = b.char_of_byte(ByteOffset(question.shown.end))?.0 as i64 + 1;
         let (first, last, from, end) = walk.span_of(&question, to, question.shown.end >= b.accessible().end.0);
@@ -376,6 +381,7 @@ impl Vm {
 struct Rows<'v> {
     vm: &'v Vm,
     b: &'v crate::annotations::AnnotatedBuffer,
+    table: &'v TableRef,
     ft: &'v FaceTable,
     faces: WindowFaces,
     region: Option<&'v std::ops::Range<usize>>,
@@ -459,7 +465,7 @@ impl Rows<'_> {
             if ch == '\n' { rows.push((end, base + end)); }
         }
         let open = utf8.ends_with('\n');
-        Ok(Walk { key: None, elements: false, from: shown.start, to: shown.end, open, text: TextSlice { utf8, face_runs, raw, extends },
+        Ok(Walk { key: None, table: self.table.clone(), elements: false, from: shown.start, to: shown.end, open, text: TextSlice { utf8, face_runs, raw, extends },
             segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows, starts: vec![], merged: vec![] })
     }
 
@@ -468,7 +474,7 @@ impl Rows<'_> {
     /// face, and the buffer byte it shows, its own for the buffer's
     /// character, its position's for the rest; and its relative spaces.
     fn elements(&mut self, shown: std::ops::Range<usize>, elements: &[crate::prim::Shown], images: &[InlineImage], sources: &mut ElementFaces) -> Result<Walk> {
-        let mut walk = Walk { key: None, elements: true, from: shown.start, to: shown.end, open: false,
+        let mut walk = Walk { key: None, table: self.table.clone(), elements: true, from: shown.start, to: shown.end, open: false,
             text: TextSlice { utf8: String::new(), face_runs: vec![], raw: vec![], extends: vec![] },
             segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![] };
         // The display bytes rows of a new buffer line start at, and the
