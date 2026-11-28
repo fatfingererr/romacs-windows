@@ -3,6 +3,7 @@
 //! thread writes through beside the owner.
 use super::storage::Storage;
 
+#[cfg(not(feature = "owner-heaps"))]
 #[test]
 fn a_pair_is_two_different_elements() {
     let mut s = Storage::from(vec![10u64, 20, 30, 40]);
@@ -42,8 +43,7 @@ mod shared {
         let mut master = Storage::from(vec![0u64; 8]);
         let mut view = view_of(&mut master);
         view[3] = 33;
-        let (target, source) = view.pair_mut(5, 3);
-        *target = *source + 22;
+        view[5] = view[3] + 22;
         master[1] = 11;
         assert_eq!((view.len(), view[1], master[3], master[5]), (8, 11, 33, 55));
         drop(view);
@@ -87,9 +87,9 @@ mod shared {
         assert!(String::from_utf8_lossy(&out.stderr).contains("dropped while a view of it lives"));
     }
 
-    /// Two threads, each writing only its own elements, one through the
-    /// owner and one through a view, borrowing two of its own at once: the
-    /// case ThreadSanitizer checks (S6).
+    /// Two threads, each reaching only its own elements, one through the
+    /// owner and one through a view, which reads one of its own and writes
+    /// another: the case ThreadSanitizer checks before S4.
     #[test]
     fn two_threads_write_disjoint_elements_and_pairs_never_alias() {
         const N: usize = 4096;
@@ -99,8 +99,8 @@ mod shared {
             scope.spawn(move || {
                 for round in 1..=64u64 {
                     for i in (1..N - 2).step_by(2) {
-                        let (target, source) = view.pair_mut(i, i + 2);
-                        *target = source.wrapping_add(round);
+                        let next = view[i + 2];
+                        *view.at_mut(i) = next.wrapping_add(round);
                     }
                 }
             });

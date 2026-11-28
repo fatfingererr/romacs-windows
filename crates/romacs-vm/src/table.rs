@@ -532,6 +532,9 @@ impl Table<Object> {
         self.entries.swap(a, b);
     }
     /// Entry TARGET to change, beside entry SOURCE to read, a different one.
+    /// Not with owner heaps, whose callers copy the source first: their storage
+    /// borrows one element at a time.
+    #[cfg(not(feature = "owner-heaps"))]
     pub(crate) fn entry_mut_with(&mut self, target: usize, source: usize) -> (&mut Object, &Object) {
         *self.store_at(target).1 |= DIRTY;
         self.entries.pair_mut(target, source)

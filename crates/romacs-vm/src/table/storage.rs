@@ -1,7 +1,8 @@
 //! A table's storage: its entries, colours or cards, in one `Vec`.
 //!
-//! Everything that reads or writes one element goes through `at`, `at_mut` or
-//! `pair_mut` (and the `Index` impls built on them); everything that reads
+//! Everything that reads or writes one element goes through `at` or `at_mut`
+//! (and the `Index` impls built on them; without owner heaps, also
+//! `pair_mut`); everything that reads
 //! the elements whole, or changes their number or address, goes through
 //! `Deref` or the `Vec` methods this type forwards.
 //!
@@ -90,12 +91,10 @@ impl<T> Storage<T> {
             // SAFETY: ELEMENT is element I of a live allocation, in bounds
             // (checked against `vec`'s length, or the view's in `viewed`);
             // the master outlives every view (`views`). No reference to the
-            // elements whole exists while they are shared (`exclusive`). And
-            // by `view`'s contract the caller formed no reference to an
-            // element the other mutator writes: element I's entry is this
-            // mutator's, or a world or frozen entry no mutator writes, checked
-            // before this call (the reader rule), so the shared borrow aliases
-            // no `&mut`.
+            // elements whole exists while they are shared (`exclusive`). By
+            // `view`'s contract element I is on this storage's side or on the
+            // nobody's-to-write side, decided before this call, so no other
+            // storage forms a `&mut` to it: the shared borrow aliases none.
             // UNSAFE(raw element access: two threads share one table's elements, and no crate in Cargo.lock reaches one element of a Vec another thread writes beside without a whole-slice reference)
             unsafe { &*element }
         }
@@ -112,39 +111,25 @@ impl<T> Storage<T> {
             // its pointer taken from `&mut self` (or the view's exposed
             // address); the master outlives every view (`views`). No
             // reference to the elements whole exists while they are shared.
-            // By `view`'s contract element I's entry is this mutator's,
-            // checked before this call, and no other thread forms any
-            // reference to it, so this is the only one.
+            // By `view`'s contract element I is on this storage's side,
+            // decided before this call, so no other storage forms any
+            // reference to it, and `&mut self` makes this the only one here.
             // UNSAFE(raw element access: two threads share one table's elements, and no crate in Cargo.lock reaches one element of a Vec another thread writes beside without a whole-slice reference)
             unsafe { &mut *element }
         }
     }
     /// Element TARGET to change, beside element SOURCE to read: two
-    /// different elements.
+    /// different elements. Without owner heaps only: with them, no two
+    /// elements are borrowed at once (callers copy the source first).
+    #[cfg(not(feature = "owner-heaps"))]
     pub(crate) fn pair_mut(&mut self, target: usize, source: usize) -> (&mut T, &T) {
         assert_ne!(target, source, "two different elements");
-        #[cfg(not(feature = "owner-heaps"))]
         if source < target {
             let (low, high) = self.vec.split_at_mut(target);
-            return (&mut high[0], &low[source]);
+            (&mut high[0], &low[source])
         } else {
             let (low, high) = self.vec.split_at_mut(source);
-            return (&mut low[target], &high[0]);
-        }
-        #[cfg(feature = "owner-heaps")]
-        {
-            let len = self.len();
-            assert!(target < len && source < len, "elements past the storage");
-            let base = if self.vec.is_empty() { self.viewed(0) } else { self.vec.as_mut_ptr() };
-            let (target, source) = (base.wrapping_add(target), base.wrapping_add(source).cast_const());
-            // SAFETY: TARGET and SOURCE are two different elements (asserted)
-            // of one live allocation, both in bounds (asserted), so the two
-            // borrows do not overlap. As in `at_mut` and `at`, by `view`'s
-            // contract the caller checked TARGET's entry is this mutator's
-            // and SOURCE's this mutator's or an unwritten world or frozen one
-            // before this call, so neither borrow aliases another thread's.
-            // UNSAFE(raw element access: two threads share one table's elements, and no crate in Cargo.lock reaches one element of a Vec another thread writes beside without a whole-slice reference)
-            unsafe { (&mut *target, &*source) }
+            (&mut low[target], &high[0])
         }
     }
     /// The view's element I, or a panic past it: a pointer only, with the
@@ -255,15 +240,27 @@ impl<T> Storage<T> {
     /// (both abort or panic: `views`).
     ///
     /// # Safety
-    /// The caller partitions the elements between the master and its views
-    /// for as long as any view lives (owner_thread.rs's contract, PLAN §3 and
-    /// §5): an element is reached, by a shared or a mutable reference, only
-    /// by the one mutator whose heap holds its entry, or, read only, by any
-    /// when its entry is the world's or frozen and no mutator writes it. That
-    /// check precedes every reference the accessors form: the holder test's
-    /// colour read, `pair_mut`'s source, and any read of a payload whose
-    /// interior state (a `Cell`, a cache, a backing allocation another entry
-    /// shares) is written through a shared reference.
+    /// From this call until the last view of these elements is dropped, the
+    /// caller gives every element index exactly one of three sides, and keeps
+    /// to it:
+    /// - **the master's**: reached, by any reference, only through this
+    ///   `Storage` (`self`), never through a view;
+    /// - **one view's**: reached, by any reference, only through that one
+    ///   view, never through `self` or another view;
+    /// - **nobody's to write**: read through `self` or any view, written by
+    ///   none of them.
+    ///
+    /// The side is decided before the first reference to the element is
+    /// formed, from data that no other side writes, and never changes while a
+    /// view lives. For a table's entries and colours, owner_thread.rs gives
+    /// it by the entry's heap: the master's home heap to the master, the
+    /// twin's home heap to the twin's view, the world's and frozen entries
+    /// to nobody's to write, and every other heap to no side at all (no
+    /// reference is formed). For its cards, every index is nobody's to write:
+    /// the phase's cards are set before it, and `dirty` only reads a set one.
+    /// A payload read on the nobody's-to-write side must have no state its
+    /// shared reference writes (a `Cell`, a cache, a backing allocation
+    /// another entry shares): PLAN §5.3's census proves each, or guards it.
     // UNSAFE(raw element access: a view shares another table's elements, and its safety is the caller's partition of them, which no type here can state)
     pub(crate) unsafe fn view(&mut self) -> Self {
         self.shared = true;

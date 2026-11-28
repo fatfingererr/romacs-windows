@@ -5510,19 +5510,54 @@ fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     }
     // Only an insertion that runs no Lisp skips the general bracket.
     let quiet = vm.quiet_insertion()?;
-    let (target, source) = vm.objects.entry_mut_with(b, a);
-    // An edit of shared text moves the other buffers' positions: the
-    // general path does that.
-    let (data::Object::String(chars), data::Object::Buffer(text)) = (source, target) else {
-        return None;
+    #[cfg(not(feature = "owner-heaps"))]
+    let length = {
+        let (target, source) = vm.objects.entry_mut_with(b, a);
+        // An edit of shared text moves the other buffers' positions: the
+        // general path does that.
+        let (data::Object::String(chars), data::Object::Buffer(text)) = (source, target) else {
+            return None;
+        };
+        if text.base != Value::NIL || !text.indirect.is_empty() {
+            return None;
+        }
+        let length = chars.len();
+        if !chars.is_utf8() || !chars.properties.is_empty() || !text.append_utf8(chars.as_str()) {
+            return None;
+        }
+        length
     };
-    if text.base != Value::NIL || !text.indirect.is_empty() {
-        return None;
-    }
-    let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.append_utf8(chars.as_str()) {
-        return None;
-    }
+    // With owner heaps, the string's text is copied out before the buffer is
+    // borrowed, so no two entries are borrowed at once and the storage needs
+    // no two-element borrow (`Storage::pair_mut`).
+    #[cfg(feature = "owner-heaps")]
+    let length = {
+        let mut short = [0u8; 64];
+        let long: String;
+        let (length, inserted) = match vm.objects.get(a) {
+            Some(data::Object::String(chars)) if chars.is_utf8() && chars.properties.is_empty() => {
+                let s = chars.as_str();
+                let inserted = if let Some(copy) = short.get_mut(..s.len()) {
+                    copy.copy_from_slice(s.as_bytes());
+                    std::str::from_utf8(copy).expect("a copy of UTF-8 text")
+                } else {
+                    long = s.to_owned();
+                    long.as_str()
+                };
+                (chars.len(), inserted)
+            }
+            _ => return None,
+        };
+        // An edit of shared text moves the other buffers' positions: the
+        // general path does that.
+        let data::Object::Buffer(text) = vm.objects.entry_mut(b) else {
+            return None;
+        };
+        if text.base != Value::NIL || !text.indirect.is_empty() || !text.append_utf8(inserted) {
+            return None;
+        }
+        length
+    };
     if vm.quiet_inserted(quiet, length).is_err() {
         return Some(false);
     }
