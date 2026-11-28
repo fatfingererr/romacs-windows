@@ -74,7 +74,8 @@ pub enum Span {
 pub struct Crossings {
     /// This segment's crossings, by `Class::ALL`'s order.
     pub effects: [u64; 8],
-    /// Escaping crossings that found no armed span (`:late-escapes`).
+    /// Escaping crossings that found no armed span, and, in checked builds,
+    /// call exits that found an earlier escape undrained (`:late-escapes`).
     pub late_escapes: u64,
     /// Blocking crossings that found no open wait (`:unpaired-waits`).
     pub unpaired_waits: u64,
@@ -177,6 +178,12 @@ impl Tally {
         if class == Class::Block && !self.waiting.get() {
             bump(&self.unpaired_waits);
         }
+    }
+
+    /// A call began with an issued escape a drain before it missed: late.
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    pub fn undrained(&self) {
+        bump(&self.late_escapes);
     }
 
     /// Progress of CLASS, counted: an armed span is `Out`. A crossing that

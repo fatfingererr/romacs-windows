@@ -2763,8 +2763,7 @@ impl Vm {
         unsafe { std::ptr::copy_nonoverlapping(args, small.as_mut_ptr(), argc) };
         // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves no
         // escape for the drain `leaf_call` skips (SPEC §3.2; the bypass census
-        // is L1b-3's). Only what the leaf did: an escape another route left
-        // pending is an accounting gap (`:late-escapes`), not the leaf's.
+        // is L1b-3's). One already pending is counted late (`left_an_escape`).
         #[cfg(any(debug_assertions, feature = "test-hooks"))]
         let before = self.attention & crate::ATTEND_ESCAPE;
         let value = match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
@@ -2775,7 +2774,7 @@ impl Vm {
             }
         };
         #[cfg(any(debug_assertions, feature = "test-hooks"))]
-        if before == 0 && self.attention & crate::ATTEND_ESCAPE != 0 { leaf_issued_an_escape() }
+        if self.left_an_escape(before) { leaf_issued_an_escape() }
         value
     }
     /// A leaf's fault, as `call_generated' reports one.

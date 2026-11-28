@@ -538,9 +538,10 @@ const BLOCK_MARK: &str = "crate::host::crossing(crate::host::Class::Block);";
 /// Whether SITE, a blocking site in REL, is a `PAIRED_BY_CALLERS` helper's,
 /// marked for itself: the code line just before it, comments aside, is
 /// exactly `BLOCK_MARK`, a statement of its own, unconditional at the site's
-/// depth, with no attribute above it. A mark commented out, inside an `if`
-/// or any other condition, under an attribute (a `cfg` compiles it out),
-/// or beside another site excuses nothing.
+/// depth, after a line that ends a statement or opens or closes a block: so
+/// no attribute, on one line or several, ends above it. A mark commented
+/// out, inside an `if` or any other condition, under an attribute (a `cfg`
+/// compiles it out), or beside another site excuses nothing.
 fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
     let functions = functions(source);
     let Some((name, from, _)) = functions.iter().filter(|(_, from, to)| (*from..=*to).contains(&site))
@@ -551,7 +552,7 @@ fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
     let code = views(source).code;
     let lines: Vec<&str> = std::str::from_utf8(&code).unwrap_or("").lines().collect();
     let mut above = (*from..site).rev().map(|n| lines.get(n - 1).copied().unwrap_or("").trim()).filter(|line| !line.is_empty());
-    above.next() == Some(BLOCK_MARK) && !above.next().is_some_and(|line| line.starts_with("#["))
+    above.next() == Some(BLOCK_MARK) && above.next().is_some_and(|line| line.ends_with(['{', '}', ';']))
 }
 
 /// An exception or descriptor operation runs in the wrapper its class needs
@@ -920,7 +921,9 @@ fn kept_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
 /// SOURCE's `host::gap(` and `crossing::gap(` calls, each a fault until
 /// `declared` finds its `GAP` tag: the runtime asserts permit exactly the
 /// tagged gaps. A `use` of the helper is a fault of its own, so no bare or
-/// renamed call escapes the tag (`host.rs`'s re-export aside).
+/// renamed call escapes the tag; `host.rs`'s re-export is the one `use` of
+/// it, and inside the host modules, where its bare name resolves, a bare
+/// call is refused too.
 fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
     const FAULT: &str = "host::gap( without a TODO(#436) tag";
     let view = views(source);
@@ -944,19 +947,27 @@ fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
             faults.push(("host::gap referenced, not called: call it as host::gap(".to_owned(), row(i, "host::gap")));
         }
     }
-    if rel != "crates/romacs-vm/src/host.rs" {
-        // An alias by the import parser's own reading (`aliases`), grouped
-        // `{self as x}` included, and a glob plain or grouped.
-        let alias_sites = alias_sites(&code);
-        for &(from, to) in &uses {
-            let module = |j: usize| matches!(code.word(j), "host" | "crossing");
-            let names_gap = (from..to).any(|j| code.word(j) == "gap");
-            let aliased = alias_sites.iter().any(|(i, _, m)| (from..to).contains(i) && matches!(m.as_str(), "host" | "crossing"));
-            let globbed = (from..to).any(|j| module(j) && (code.punct(j + 1, b':') && code.punct(j + 2, b':') && code.punct(j + 3, b'*')
-                || globs_group(&code, j, to)));
-            if names_gap || aliased || globbed {
-                faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(from, "use host::gap")));
+    if rel == BOUNDARY || rel.starts_with("crates/romacs-vm/src/host/") {
+        for i in 1..code.toks.len() {
+            let qualified = i >= 3 && code.punct(i - 1, b':') && matches!(code.word(i - 3), "host" | "crossing");
+            if code.word(i) == "gap" && !qualified && code.word(i - 1) != "fn" && !in_use(i) {
+                faults.push(("host::gap unqualified: call it as host::gap(".to_owned(), row(i, "host::gap")));
             }
+        }
+    }
+    // An alias by the import parser's own reading (`aliases`), grouped
+    // `{self as x}` included, and a glob plain or grouped.
+    let alias_sites = alias_sites(&code);
+    for &(from, to) in &uses {
+        // The re-export: `host.rs`'s own `pub use crossing::{..., gap, ...}`.
+        let reexport = rel == BOUNDARY && from > 0 && code.word(from - 1) == "pub" && code.word(from + 1) == "crossing";
+        let module = |j: usize| matches!(code.word(j), "host" | "crossing");
+        let names_gap = !reexport && (from..to).any(|j| code.word(j) == "gap");
+        let aliased = alias_sites.iter().any(|(i, _, m)| (from..to).contains(i) && matches!(m.as_str(), "host" | "crossing"));
+        let globbed = (from..to).any(|j| module(j) && (code.punct(j + 1, b':') && code.punct(j + 2, b':') && code.punct(j + 3, b'*')
+            || globs_group(&code, j, to)));
+        if names_gap || aliased || globbed {
+            faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(from, "use host::gap")));
         }
     }
     faults
@@ -974,7 +985,7 @@ fn declared(faults: Vec<(String, Row)>, sources: &[(String, String)]) -> Vec<(St
     faults.into_iter().filter(|(fault, row)| {
         // The gap helper imported or taken as a value: no tag can sit by
         // the call it makes later, so none declares it.
-        if fault.starts_with("host::gap imported") || fault.starts_with("host::gap referenced") { return true }
+        if ["host::gap imported", "host::gap referenced", "host::gap unqualified"].iter().any(|f| fault.starts_with(f)) { return true }
         let Some((_, source)) = sources.iter().find(|(rel, _)| *rel == row.path) else { return true };
         let lines: Vec<&str> = source.lines().collect();
         !(0..row.line.saturating_sub(1)).rev().take_while(|&i| comment(lines[i])).any(|i| lines[i].contains(GAP))
@@ -1050,6 +1061,8 @@ fn only_a_listed_helper_that_marks_its_block_is_paired_by_its_callers() {
     assert!(!paired_by_callers(rel, gated, 4));
     let attributed = "fn poll_millis() {\n    #[allow(unused)]\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
     assert!(!paired_by_callers(rel, attributed, 4));
+    let lines = "fn poll_millis() {\n    #[cfg(any(\n        debug_assertions,\n        feature = \"test-hooks\",\n    ))]\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(!paired_by_callers(rel, lines, 7));
     let spelled = "fn poll_millis() {\n    crate::host::crossing(if on { crate::host::Class::Block } else { crate::host::Class::Pure });\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
     assert!(!paired_by_callers(rel, spelled, 3));
 }
@@ -1092,6 +1105,32 @@ fn a() {
                       ("host::gap imported: call it as host::gap(".to_owned(), 1),
                       ("host::gap imported: call it as host::gap(".to_owned(), 2),
                       ("host::gap imported: call it as host::gap(".to_owned(), 3)]);
+}
+
+#[test]
+fn a_bare_gap_call_in_the_host_modules_is_refused() {
+    // S33: `gap` resolves bare in `host.rs` (its re-export) and in
+    // `crossing.rs` (its definition); a call there is qualified and tagged
+    // as anywhere else, and no `use` but the re-export names it.
+    let source = "\
+pub use crossing::{Class, gap};
+use crossing::gap as hush;
+pub fn gap<R>(f: impl FnOnce() -> R) -> R { f() }
+fn a() {
+    // TODO(#436): tagged, and still bare
+    gap(|| make());
+    // TODO(#436): qualified and tagged
+    crossing::gap(|| make());
+}
+";
+    let faults = |rel: &str| -> Vec<(String, usize)> {
+        let sources = [(rel.to_owned(), source.to_owned())];
+        declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect()
+    };
+    let bare = ("host::gap unqualified: call it as host::gap(".to_owned(), 6);
+    let imported = |line| ("host::gap imported: call it as host::gap(".to_owned(), line);
+    assert_eq!(faults(BOUNDARY), [bare.clone(), imported(2)]);
+    assert_eq!(faults("crates/romacs-vm/src/host/crossing.rs"), [bare, imported(1), imported(2)]);
 }
 
 #[test]

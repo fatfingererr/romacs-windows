@@ -269,6 +269,20 @@ impl Vm {
         }
     }
 
+    /// Whether a call that must leave no escape pending (a site leaf, a
+    /// legacy primitive) left one, BEFORE being `attention`'s escape bit at
+    /// its entry. An escape already pending there is the missed drain of the
+    /// route before it: counted late, not this call's.
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    #[inline]
+    pub(crate) fn left_an_escape(&self, before: u8) -> bool {
+        if before != 0 {
+            self.mutator.boundaries.tally.undrained();
+            return false;
+        }
+        self.attention & crate::ATTEND_ESCAPE != 0
+    }
+
     #[cold]
     #[inline(never)]
     fn commit_escape(&mut self) {

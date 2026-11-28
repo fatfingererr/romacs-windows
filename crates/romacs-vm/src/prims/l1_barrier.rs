@@ -19,7 +19,8 @@ fn romacs_l1(cx; optional set: Value, on: Value) {
 // collect, or none); :boundaries, ((KIND . N)...), the boundaries run;
 // :effects, ((CLASS . N)...), the host crossings of the open segment by class;
 // :unpaired-waits, the blocking crossings outside a wait; :late-escapes, the
-// escaping crossings outside an issuance; :late-takes, the boundaries that
+// escaping crossings outside an issuance and, in checked builds, the calls
+// that found an issued escape undrained; :late-takes, the boundaries that
 // found a consumed take unsettled. With RESET non-nil, the counts start again.
 defsubr! { name = "romacs-turn-log-summary", gnu = "romacs:l1", effect = Global,
 #[expect(clippy::unnecessary_wraps, reason = "a primitive's body returns Out; the summary cannot fail")]

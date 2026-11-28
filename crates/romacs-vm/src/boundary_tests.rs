@@ -243,3 +243,27 @@ fn a_legacy_primitive_that_issues_drains_before_the_next_step() {
     assert_eq!(eval(&mut vm, r#"(progn (condition-case nil (process-lines "/bin/false") (error nil)) (symbol-name 'ok))"#), r#""ok""#);
     assert_eq!(vm.attention & crate::ATTEND_ESCAPE, 0);
 }
+
+#[test]
+fn a_site_leaf_that_finds_an_escape_undrained_counts_it_late() {
+    // Opus R5-1: as the legacy primitive's (threaded.rs `control_tests`).
+    use crate::{Value, host::Class};
+    let mut vm = Vm::new();
+    let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
+    let run = |vm: &mut Vm| {
+        let mut fault = None;
+        // UNSAFE(`Vm::leaf_value` is the unsafe entry under test)
+        // SAFETY: a leaf of no arguments reads none.
+        let value = unsafe { vm.leaf_value(|_, _| Ok(Value::NIL), std::ptr::NonNull::dangling().as_ptr(), 0, &mut fault) };
+        assert!(value == Value::NIL && fault.is_none());
+    };
+    let before = late(&vm);
+    run(&mut vm);
+    assert_eq!(late(&vm), before);
+    assert_eq!(vm.issue(Class::Escape, || Ok::<_, ()>(())), Ok(()));
+    run(&mut vm);
+    assert_eq!(late(&vm), before + 1);
+    vm.drain_escape();
+    run(&mut vm);
+    assert_eq!(late(&vm), before + 1);
+}

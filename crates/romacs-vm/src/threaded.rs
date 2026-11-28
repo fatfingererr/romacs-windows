@@ -176,6 +176,27 @@ mod control_tests {
             && program.free_entries.capacity() <= SPARE_SITES);
     }
 
+    #[test]
+    fn a_legacy_primitive_that_finds_an_escape_undrained_counts_it_late() {
+        // Opus R5-1: the escape is properly issued, its drain forgotten.
+        // The next legacy primitive counts it and does not panic; one that
+        // finds none pending counts nothing.
+        let mut vm = Vm::new();
+        let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
+        let p = Primitive::Consp;
+        let run = |vm: &mut Vm| primitive_value(&mut empty_engine(vm), p, 0, 0, |_, _, _, _| Ok(Value::NIL));
+        let before = late(&vm);
+        assert_eq!(run(&mut vm), Some(Value::NIL));
+        assert_eq!(late(&vm), before);
+        assert_eq!(vm.issue(crate::host::Class::Escape, || Ok::<_, ()>(())), Ok(()));
+        assert_ne!(vm.attention & crate::ATTEND_ESCAPE, 0);
+        assert_eq!(run(&mut vm), Some(Value::NIL));
+        assert_eq!(late(&vm), before + 1);
+        vm.drain_escape();
+        assert_eq!(run(&mut vm), Some(Value::NIL));
+        assert_eq!(late(&vm), before + 1);
+    }
+
     fn empty_engine(vm: &mut Vm) -> Engine<'_> {
         Engine {
             vm,
@@ -1181,6 +1202,10 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         (saved_depth, token)
     });
     lend::nested(m, gc, Nested::Form(form), around, |e, (saved_depth, token), result| {
+        // What the run issued after its last Lisp (a form whose compile loads
+        // an autoloaded macro and fails, say) commits before the escape
+        // routes on (SPEC §3.2).
+        e.vm.drain_escape();
         let replacement = e.vm.mutator.propagated_escape.take();
         if let Some(old) = token { e.vm.restore_stack_limits(old); }
         e.vm.mutator.eval_depth = saved_depth;
@@ -4608,13 +4633,13 @@ fn primitive_left_an_escape(p: Primitive) -> ! {
 // helper, so no escaped native stack address prevents the next tail dispatch.
 #[inline(never)]
 fn primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, call: PrimitiveCall) -> Option<Value> {
-    // Only what this primitive did: an escape another route left pending is
-    // an accounting gap (`:late-escapes`), not its fault.
+    // Only what this primitive did: an escape already pending is counted
+    // late (`Vm::left_an_escape`).
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
     let before = e.vm.attention & crate::ATTEND_ESCAPE;
     let value = primitive_body(e, p, start, argc, call);
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    if before == 0 && e.vm.attention & crate::ATTEND_ESCAPE != 0 { primitive_left_an_escape(p) }
+    if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
     value
 }
 
