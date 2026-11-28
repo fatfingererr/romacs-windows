@@ -195,7 +195,7 @@ impl<T> Table<T> {
         loop {
             #[cfg(test)]
             { self.heaps.searched += 1; }
-            let Some(found) = self.colors.get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
+            let Some(found) = self.colors.as_slice().get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
                 self.heaps.world_full = true;
                 return None;
             };
@@ -295,7 +295,7 @@ impl<T: Fill> Table<T> {
     #[inline(always)]
     fn place(&mut self, i: usize, value: T, stamp: bool) -> usize {
         self.free -= 1;
-        self.cards[i / CARD] = 1;
+        self.cards.dirty(i / CARD);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;

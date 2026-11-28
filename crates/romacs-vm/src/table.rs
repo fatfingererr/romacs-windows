@@ -103,6 +103,11 @@ fn unreached(color: u8, sticky: u8) -> bool {
 
 #[path = "table_image.rs"]
 mod image_set;
+mod storage;
+use storage::Storage;
+#[cfg(test)]
+#[path = "table_storage_tests.rs"]
+mod storage_tests;
 use image_set::ImageSet;
 #[path = "table_sweep.rs"]
 mod sweep;
@@ -339,8 +344,8 @@ impl Stores<'_> {
 
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Table<T> {
-    entries: Vec<T>,
-    colors: Vec<u8>,
+    entries: Storage<T>,
+    colors: Storage<u8>,
     /// No free entry lies below this.
     cursor: usize,
     /// Entries FREE.
@@ -366,7 +371,7 @@ pub(crate) struct Table<T> {
     /// and clean (image bits aside), so a minor reads and sweeps the set
     /// cards alone: what changed since the last collection, not the table.
     /// Never shorter than the colours need (`store_parts`).
-    cards: Vec<u8>,
+    cards: Storage<u8>,
     /// The restored image's entries (`ImageSet`).
     image: ImageSet,
     /// This heap's flag byte (`L1`).
@@ -386,7 +391,7 @@ pub(crate) struct Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(), colors: Vec::new(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Vec::new(),
+            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Storage::default(),
             #[cfg(feature = "owner-heaps")]
             heaps: owner::Heaps::default(),
             #[cfg(test)]
@@ -527,15 +532,12 @@ impl Table<Object> {
         self.entries.swap(a, b);
     }
     /// Entry TARGET to change, beside entry SOURCE to read, a different one.
+    /// Not with owner heaps, whose callers copy the source first: their storage
+    /// borrows one element at a time.
+    #[cfg(not(feature = "owner-heaps"))]
     pub(crate) fn entry_mut_with(&mut self, target: usize, source: usize) -> (&mut Object, &Object) {
         *self.store_at(target).1 |= DIRTY;
-        if source < target {
-            let (low, high) = self.entries.split_at_mut(target);
-            (&mut high[0], &low[source])
-        } else {
-            let (low, high) = self.entries.split_at_mut(source);
-            (&mut low[target], &high[0])
-        }
+        self.entries.pair_mut(target, source)
     }
 }
 
@@ -620,6 +622,10 @@ impl<T: HeapEntry + Fill> Table<T> {
 }
 
 impl<T> Table<T> {
+    /// Whether this table's storage is its own alone (`Storage::is_exclusive`).
+    pub(crate) fn is_exclusive(&self) -> bool {
+        self.entries.is_exclusive() && self.colors.is_exclusive() && self.cards.is_exclusive()
+    }
     /// Whether entry I was born in the open segment (`Stamps::born`): L1's
     /// own funnels log nothing for it.
     #[inline]
@@ -660,20 +666,35 @@ impl<T> Table<T> {
     fn store_parts(&mut self, i: usize) -> (&mut T, &mut u8, &mut Barrier, &mut ImageSet) {
         debug_assert!(self.colors.len() >= self.entries.len(), "a colour for every entry");
         debug_assert!(self.cards.len() * CARD >= self.colors.len(), "a card for every colour");
-        let entry = &mut self.entries[i];
-        // SAFETY: I is within `entries` (just indexed), and `colors` is never
-        // the shorter, at any instruction, so that a panic part way leaves it
-        // so: `push` and `collector_prepend` lengthen the colours first, `cut`
-        // and `collector_compact` shorten the entries first, and `dense`
-        // makes them equal. Nothing else changes either length. `cards`
-        // covers every colour the same way: `push`, `collector_prepend` and
-        // `dense` lengthen it before the colours, and `cut` shortens it after.
-        // (No bounds check on the card: this is every store's path.)
-        let color = unsafe {
-            *self.cards.get_unchecked_mut(i / CARD) = 1;
-            self.colors.get_unchecked_mut(i)
-        };
-        (entry, color, &mut self.barrier, &mut self.image)
+        // `colors` is never the shorter than `entries`, and `cards` covers
+        // every colour, at any instruction: `push` and `collector_prepend`
+        // lengthen the colours first, `cut` and `collector_compact` shorten
+        // the entries first, and `dense` makes them equal; `push`,
+        // `collector_prepend` and `dense` lengthen the cards before the
+        // colours, and `cut` shortens them after.
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            let entry = &mut self.entries[i];
+            // SAFETY: I is within `entries` (just indexed), and `colors` is
+            // never the shorter, at any instruction, so that a panic part way
+            // leaves it so; `cards` covers every colour the same way (above).
+            // (No bounds check on the card: this is every store's path.)
+            // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c; beta's own block, kept, P1 S1)
+            let color = unsafe {
+                *self.cards.get_unchecked_mut(i / CARD) = 1;
+                self.colors.get_unchecked_mut(i)
+            };
+            (entry, color, &mut self.barrier, &mut self.image)
+        }
+        // With owner heaps every element is reached one at a time, checked,
+        // and a set card byte only read (`Storage::dirty`): no slice of a
+        // shared storage is formed.
+        #[cfg(feature = "owner-heaps")]
+        {
+            let entry = self.entries.at_mut(i);
+            self.cards.dirty(i / CARD);
+            (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
+        }
     }
     #[inline]
     pub(crate) fn len(&self) -> usize {
@@ -743,7 +764,7 @@ impl<T: Fill> Table<T> {
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards[i / CARD] = 1;
+        self.cards.dirty(i / CARD);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;
@@ -768,6 +789,10 @@ impl<T: Fill> Table<T> {
     /// `push`, writing `B` to the entry's stamp when STAMP.
     #[inline(always)]
     fn push_stamped(&mut self, value: T, stamp: bool) -> usize {
+        // A push changes the elements' length: never while shared, refused
+        // before the card below is touched.
+        #[cfg(feature = "owner-heaps")]
+        assert!(self.is_exclusive(), "a shared table's elements changed length");
         if self.entries.len() == self.entries.capacity() {
             self.grow();
         }
@@ -1276,7 +1301,7 @@ impl<T> Table<T> {
     }
     /// The colours as they are, for the serial re-mark to compare.
     pub(crate) fn colors(&self) -> Vec<u8> {
-        self.colors.clone()
+        self.colors.to_vec()
     }
     /// Whether a mark in progress reached each entry.
     pub(crate) fn marks(&self) -> impl Iterator<Item = bool> + '_ {

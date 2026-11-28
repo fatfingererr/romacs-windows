@@ -398,7 +398,10 @@ fn an_old_entry_handed_out_whole_is_dirty() {
     *t.entry_mut(young) = Object::Float(4.0);
     assert_eq!(dirty(&t), [1, 2]);
     t.swap(0, 3);
+    #[cfg(not(feature = "owner-heaps"))]
     let _ = t.entry_mut_with(4, young);
+    #[cfg(feature = "owner-heaps")]
+    let _ = t.entry_mut(4);
     assert_eq!(dirty(&t), [0, 1, 2, 3, 4]);
     age(&mut t);
     assert!(dirty(&t).is_empty() && t.settled());
