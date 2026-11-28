@@ -58,6 +58,15 @@ fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
     Ok(marks)
 }
 
+/// A `check` on a field or a variant, which would be dropped unread: an
+/// error, since only a type's walk and settling run it.
+fn refuse_check(marks: &Marks) -> syn::Result<()> {
+    match &marks.check {
+        Some(path) => Err(Error::new_spanned(path, "`check` belongs on a type, which runs it before its walk: not on a field or a variant")),
+        None => Ok(()),
+    }
+}
+
 /// The `#[cfg(...)]` attributes of an item, which its generated code keeps.
 fn cfgs(attrs: &[Attribute]) -> Vec<&Attribute> {
     attrs.iter().filter(|attr| attr.path().is_ident("cfg")).collect()
@@ -79,7 +88,9 @@ fn fields(fields: &Fields) -> syn::Result<Vec<Field<'_>>> {
         } else {
             (Member::Unnamed(Index::from(at)), at.to_string())
         };
-        Ok(Field { member, label, cfgs: cfgs(&field.attrs), at_rest: marks(&field.attrs)?.at_rest })
+        let marks = marks(&field.attrs)?;
+        refuse_check(&marks)?;
+        Ok(Field { member, label, cfgs: cfgs(&field.attrs), at_rest: marks.at_rest })
     }).collect()
 }
 
@@ -154,7 +165,9 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
         if let Some(field) = fields.iter().find(|field| field.at_rest) {
             return Err(Error::new_spanned(&field.member, "a variant's payload is at rest whole: mark the variant"));
         }
-        if marks(&variant.attrs)?.at_rest || fields.is_empty() {
+        let marks = marks(&variant.attrs)?;
+        refuse_check(&marks)?;
+        if marks.at_rest || fields.is_empty() {
             let pattern = match &variant.fields {
                 Fields::Named(_) => quote! { Self::#ident { .. } },
                 Fields::Unnamed(_) => quote! { Self::#ident(..) },
@@ -184,4 +197,29 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
         (quote! { match self { #(#walk)* } }, quote! { match self { #(#settle)* } })
     };
     Ok((walk, settle, Tokens::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{marks, refuse_check};
+
+    #[test]
+    fn a_check_is_read_on_a_type_and_refused_elsewhere() {
+        let on_type: syn::DeriveInput = syn::parse_quote! {
+            #[snapshot(check = "Kept::exclusive")]
+            struct Kept { values: Vec<u8> }
+        };
+        let item = marks(&on_type.attrs).expect("parsed");
+        assert!(item.check.is_some() && !item.root && !item.at_rest);
+        let syn::Data::Struct(data) = &on_type.data else { panic!("a struct") };
+        let field = data.fields.iter().next().expect("a field");
+        assert!(refuse_check(&marks(&field.attrs).expect("parsed")).is_ok(), "a field without one");
+        let on_field: syn::DeriveInput = syn::parse_quote! {
+            struct Kept { #[snapshot(check = "Kept::exclusive")] values: Vec<u8> }
+        };
+        let syn::Data::Struct(data) = &on_field.data else { panic!("a struct") };
+        let field = data.fields.iter().next().expect("a field");
+        let refused = refuse_check(&marks(&field.attrs).expect("parsed")).expect_err("refused on a field");
+        assert!(refused.to_string().contains("belongs on a type"));
+    }
 }
