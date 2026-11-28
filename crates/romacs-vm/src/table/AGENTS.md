@@ -1,0 +1,41 @@
+# crates/romacs-vm/src/table
+A table's entries, colours and cards, and the owner heaps over them:
+`crates/romacs-vm/src/table.rs` holds the table, `crates/romacs-vm/src/table/storage.rs`
+its elements, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heaps`).
+
+## Boundary
+- Every element is reached through `Storage`: one at a time by `at` and
+  `at_mut` (and the `Index` impls on them), whole only through its `Deref`
+  and the `Vec` methods it forwards. Nothing else names the `Vec`.
+- With `owner-heaps`, a twin mutator's table holds a view of another
+  table's elements. Whole-elements reads and length or address changes then
+  assert, and a world image's capture and census refuse first
+  (`Vm::tables_exclusive`).
+
+## Contracts
+- A view lives no longer than its master: the two count the views alive,
+  `unshare` panics under a live one, and dropping the master ends the
+  process.
+- While a view lives, every element index is on one side, the master's,
+  one view's, or nobody's to write, decided before any reference is formed
+  (`view`'s `# Safety`). The caller assigns sides by the entry's heap.
+- A card byte is set through `Storage::dirty`: shared, a set one is only
+  read, so no card byte is written while a view lives.
+
+## Unsafe sites (P1 of the owner-heaps first build)
+No floor is recorded in the tree: `tools/lib/smells.py` holds undeclared
+and undocumented sites to the merge-base, and `tools/lib/unsafe_census.py`
+counts them. This is the inventory of the sites P1 added, each declared
+with `UNSAFE(reason)` beside its `SAFETY:` comment:
+- `Storage::at`, one block: element I through a raw pointer, its side the
+  master's or nobody's to write by `view`'s contract.
+- `Storage::at_mut`, one block: element I, its side this storage's.
+- `Storage::view`, an `unsafe fn`: its `# Safety` is the three-side split.
+- (P1's later slices add the twin's one call of `view` and the vouched
+  `unsafe impl Sync` for the shared tables.)
+
+They replace `store_parts`'s unchecked card and colour block, so the
+module holds 15, against beta's 13. **They retire when the movable-Vm track
+lands** (s2-send's S5 and its follow-ons, ownership notes), which makes the
+arena's payloads `Sync` by type: a twin then shares the tables through
+safe references, and `Storage` goes back to indexing its `Vec`.
