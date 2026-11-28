@@ -167,12 +167,6 @@ pub(crate) fn toplevel<A: Plain, N: Plain + 'static>(vm: &mut Vm, a: A, body: fo
 fn over_vm<'g, A: Plain, N: Plain + 'static>(vm: &'g mut Vm, gc: Gc<'g, '_>, a: A, body: for<'m, 'b, 'p> fn(Mx<'m, 'b, Vm>, Gc<'p, 'b>, A) -> N) -> N {
     crate::brand::orchestrate(crate::brand::Eng::lend(vm, gc), a, body, |_, next| next)
 }
-/// Evaluate FORM as a request, THEN consuming its value at once.
-pub(crate) fn eval_form<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, form: &Form, b: B,
-    then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
-    // REENTRY(eval_form_raw, clean): orchestration's request: its caller holds the permission and no Value, and THEN consumes the value at once
-    m.request(&EngineKey, gc, |vm| vm.eval_form_raw(form), b, then)
-}
 /// Evaluate the text SOURCE as a request, THEN consuming its value at once.
 pub(crate) fn eval_text<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, source: &str, b: B,
     then: impl FnOnce(&mut Vm, B, Result<Value>) -> R + Copy + 'static) -> R {
