@@ -127,8 +127,7 @@
 
 (defun perfbench-headline-stream--run ()
   (interactive)
-  (perfbench-session-reset)
-  (setq perfbench-headline-gui--start (float-time))
+  (perfbench-headline-gui--begin)
   (perfbench-headline-stream--step 0))
 
 (defun perfbench-headline-stream-arm (size chats steps done)

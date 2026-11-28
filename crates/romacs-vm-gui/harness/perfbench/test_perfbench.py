@@ -88,9 +88,10 @@ class Headline(unittest.TestCase):
         self.assertEqual(made['wall_ratio'], 2)
         self.assertEqual(made['instructions_ratio'], 100 / 123)
         self.assertEqual(made['gnu']['samples'], gnu)
-        self.assertEqual(made['romacs']['key_p99'], .02)
+        self.assertIsNone(made['romacs']['key_p99'])
+        self.assertEqual(made['romacs']['key_max'], .02)
         table = '\n'.join(pb.headline_table({'rows': [made], 'meta': {}}))
-        for field in ('GNU', 'Romacs', '123', '2.00x', '0.1', 'p99', 'raw'):
+        for field in ('GNU', 'Romacs', '123', '2.00x', '0.1', 'max', 'n=1', 'raw'):
             self.assertIn(field, table)
         refused = headline.figures([], 'owner cannot start')
         made = pb.headline_row(case, 1, {'gnu': headline.figures(gnu), 'romacs': refused})
@@ -127,13 +128,103 @@ class Headline(unittest.TestCase):
         case = next(case for case in headline.ROWS if case.operation == 'stream')
         durations = [.01] * 8
         report = [[0, 2, .02, 8, None], None, durations, [case.size + 50], [1280, 900]]
-        got = pb.headline_gui_figures(case, report, [], 1000, 200)
-        self.assertEqual(got['instructions'], 100)
-        self.assertAlmostEqual(got['wall'], .01)
+        counter = pb.headline_counters
+        measured = counter.Window(2, .8, 1000)
+        idle = counter.Window(1, .1, 100)
+        cost = counter.cost(measured, idle, 8)
+        got = pb.headline_gui_figures(case, report, [], cost)
+        self.assertEqual((got['wall'], got['instructions']), (.1, 125))
+        self.assertEqual((got['idle_task_clock'], got['idle_instructions']), (.2, 200))
+        self.assertAlmostEqual(got['sync_wall'], .01)
         self.assertEqual(got['chunk_wall'], durations)
         report[0][3] = 7
         with self.assertRaisesRegex(pb.Refused, 'expected 8 measured chunks'):
-            pb.headline_gui_figures(case, report, [], 1000, 200)
+            pb.headline_gui_figures(case, report, [], cost)
+
+    def test_paired_counters_refuse_partial_thread_coverage(self):
+        counter = pb.headline_counters
+        pairs = {123: (5, 6), 124: (7, 8), 125: (9, 10)}
+        reads = {5: (40_000_000, 40, 40), 6: (200, 40, 40),
+                 7: (20_000_000, 20, 20), 8: (300, 20, 20),
+                 9: (0, 0, 0), 10: (0, 0, 0)}
+        with mock.patch.object(counter, 'read_event', side_effect=reads.__getitem__):
+            got = counter.read_window(pairs, 123, .5)
+            self.assertEqual((got.elapsed, got.task_clock, got.instructions), (.5, .06, 500))
+            for incomplete in ((300, 20, 19), (300, 19, 19)):
+                reads[8] = incomplete
+                with self.assertRaisesRegex(RuntimeError, 'paired counters on thread 124'):
+                    counter.read_window(pairs, 123, .5)
+            reads[8] = (300, 20, 20)
+            reads[5] = reads[6] = (0, 0, 0)
+            self.assertEqual(counter.read_window(pairs, 123, .5), counter.Window(.5, .02, 300))
+            reads[7] = reads[8] = (0, 0, 0)
+            with self.assertRaisesRegex(RuntimeError, 'live editor process'):
+                counter.read_window(pairs, 123, .5)
+
+    def test_stopped_editor_resumes_on_attach_failure(self):
+        counter = pb.headline_counters
+        with mock.patch.object(counter.os, 'kill') as send, \
+             mock.patch.object(counter.os, 'waitid', return_value=True) as wait:
+            with self.assertRaisesRegex(RuntimeError, 'attachment failed'):
+                with counter.stopped(123):
+                    raise RuntimeError('attachment failed')
+            self.assertEqual(send.call_args_list, [mock.call(123, counter.signal.SIGSTOP),
+                                                   mock.call(123, counter.signal.SIGCONT)])
+            wait.assert_called_once_with(os.P_PID, 123, os.WSTOPPED | os.WNOHANG)
+
+    def test_stream_window_includes_the_settle_after_the_last_chunk(self):
+        counter = pb.headline_counters
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        session = mock.Mock()
+        actions = []
+
+        def counted(_pid, action):
+            actions.append('enable')
+            action()
+            actions.append('disable')
+            return counter.Window(2, .5, 200)
+
+        def settle(_cpu, idle=None, **_options):
+            actions.append('armed settle' if idle is None else 'final settle')
+            return .2
+
+        with mock.patch.object(counter, 'counted', side_effect=counted), \
+             mock.patch.object(counter, 'settle', side_effect=settle), \
+             mock.patch.object(pb.time, 'sleep', side_effect=lambda _: actions.append('idle')):
+            pb.headline_stream_counts(session, case, lambda: actions.append('chunks'))
+        self.assertEqual(actions, ['armed settle', 'enable', 'idle', 'disable',
+                                   'enable', 'chunks', 'final settle', 'disable'])
+        session.engine.keys.assert_called_once_with(['-k', 'F9'])
+
+    def test_armed_settle_waits_for_stability_and_stops_at_its_deadline(self):
+        counter = pb.headline_counters
+        for rates, target, outcome in [([1, .1, .1, .1, .1], None, .1),
+                                       ([2, 2, .2, .2, .2, .2], .2, .2),
+                                       ([2] * 10, .1, None)]:
+            with self.subTest(rates=rates, target=target):
+                clock = [0]
+                cumulative = iter([0] + [sum(rates[:idx]) * .5 for idx in range(1, len(rates) + 1)])
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                with mock.patch.object(counter.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     mock.patch.object(counter.time, 'sleep', side_effect=sleep):
+                    if outcome is None:
+                        with self.assertRaisesRegex(TimeoutError, 'did not settle'):
+                            counter.settle(lambda: next(cumulative), target, timeout=3)
+                        self.assertEqual(clock[0], 3)
+                    else:
+                        got = counter.settle(lambda: next(cumulative), target, timeout=4)
+                        self.assertAlmostEqual(got, outcome)
+                        self.assertGreaterEqual(clock[0], 2.5)
+
+    def test_p99_requires_200_overlapping_keys(self):
+        for n in (199, 200):
+            with self.subTest(n=n):
+                metrics = headline.key_metrics(list(range(1, n + 1)))
+                self.assertEqual((metrics['key_count'], metrics['key_max']), (n, n))
+                self.assertEqual(metrics['key_p99'], 198 if n == 200 else None)
 
     def test_only_release_headline_wins_can_be_promoted(self):
         case = headline.ROWS[0]

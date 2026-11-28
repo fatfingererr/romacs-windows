@@ -6,16 +6,30 @@
 (defvar perfbench-headline-gui--start nil)
 (defvar perfbench-headline-gui--result nil)
 (defvar perfbench-headline-gui--keys nil)
+(defvar perfbench-headline-gui--pending nil)
+(defvar perfbench-headline-gui-external-resume nil)
 
-(defun perfbench-headline-gui--finish (check failure &optional synchronous)
-  "Publish CHECK or FAILURE outside the job's timed interval."
-  (let* ((now (float-time))
-         (seconds (- now perfbench-headline-gui--start))
-         (stall (if synchronous seconds
-                  (max perfbench-session-worst-gap (- now perfbench-session--last)))))
-    (setq perfbench-headline-gui--result (list perfbench-headline-gui--start now stall check failure))
+(defun perfbench-headline-gui--finish (check failure)
+  "Record when the job ended, then wait for an actual main-loop tick."
+  (setq perfbench-headline-gui--pending (list (float-time) check failure)))
+
+(defun perfbench-headline-gui--after-tick ()
+  "Publish the result after the first served tick following the job's end."
+  (when perfbench-headline-gui--pending
+    (pcase-let ((`(,end ,check ,failure) perfbench-headline-gui--pending))
+      (setq perfbench-headline-gui--pending nil
+            perfbench-headline-gui--result
+            (list perfbench-headline-gui--start end perfbench-session-worst-gap check failure)))
     (with-temp-file perfbench-headline-gui--done)
-    (run-with-timer 0.6 nil #'perfbench-gui-resume)))
+    (unless perfbench-headline-gui-external-resume
+      (run-with-timer 0.6 nil #'perfbench-gui-resume))))
+
+(advice-add 'perfbench-session--tick :after #'perfbench-headline-gui--after-tick)
+
+(defun perfbench-headline-gui--begin ()
+  "Start the job while keeping the last actually served tick."
+  (setq perfbench-session-worst-gap 0.0
+        perfbench-headline-gui--start (float-time)))
 
 (defun perfbench-headline-gui--owner-result (future)
   "Finish with the result of the owner's completed FUTURE."
@@ -26,8 +40,7 @@
 (defun perfbench-headline-gui--run ()
   "Run keep-lines on the job buffer, with input going to the typing buffer."
   (interactive)
-  (perfbench-session-reset)
-  (setq perfbench-headline-gui--start (float-time))
+  (perfbench-headline-gui--begin)
   (condition-case err
       (if perfbench-headline-gui--owner
           (isolate-on-done
@@ -39,11 +52,11 @@
         (perfbench-headline-gui--finish
          (with-current-buffer perfbench-headline-gui--buffer
            (perfbench-headline--edit "keep-lines"))
-         nil t))
+         nil))
     (error (perfbench-headline-gui--finish nil (error-message-string err)))))
 
 (defun perfbench-headline-gui--key ()
-  (when (eq this-command 'self-insert-command)
+  (when (memq this-command '(self-insert-command romacs-agent-log-type))
     (redisplay t)
     (push (float-time) perfbench-headline-gui--keys)))
 
@@ -52,11 +65,16 @@
   (interactive)
   (with-temp-file (concat perfbench-headline-gui--done "-keys")))
 
+(defun perfbench-headline-gui--resume ()
+  (interactive)
+  (perfbench-gui-resume))
+
 (defun perfbench-headline-gui--arm-keys (command done)
   "Bind COMMAND and the input fence in the selected typing buffer."
   (add-hook 'post-command-hook #'perfbench-headline-gui--key nil t)
   (global-set-key [f5] command)
   (global-set-key [f8] #'perfbench-headline-gui--last-key)
+  (global-set-key [f9] #'perfbench-headline-gui--resume)
   (setq perfbench-headline-gui--done done
         perfbench-headline-gui--keys nil
         perfbench-headline-gui--result nil)

@@ -80,6 +80,9 @@ How rows count:
               Romacs delta handler and the pinned gptel insertion callback in
               markdown-mode. They use no provider or network during measurement.
               The 100 MB chat has ten minutes per engine for untimed setup.
+              Streaming counts task-clock and instructions together from the
+              first key through settling, with the armed idle rate measured
+              separately. Synchronous chunk latency has its own column.
 
 Romacs runs as an installation runs it.  Before anything is measured its
 binary is staged beside its Lisp trees and those are compiled ahead of use
@@ -133,6 +136,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(HARNESS / 'bench'))
 import headline  # noqa: E402
+import headline_counters  # noqa: E402
 import parity_live  # noqa: E402
 import readme  # noqa: E402
 import real_init  # noqa: E402
@@ -978,14 +982,13 @@ def headline_row(case, runs, engines):
             notes.append(f'{label}: {figures["failed"]} (see logs if attempted)')
         elif figures.get('instructions') is None:
             notes.append(f'{label}: instructions unavailable or not above setup/idle')
-        if not figures.get('failed') and operation in ('typing', 'stream-typing'):
-            key_counts = [len(sample.get('key_latencies', ())) for sample in figures['samples']]
-            notes.append(f'{label}: {sum(key_counts)} overlapping keys across {sum(n > 0 for n in key_counts)} rounds')
         if not figures.get('failed') and operation == 'save' and figures.get('peak_rss_kib') is None:
             notes.append(f'{label}: peak RSS unavailable')
     gnu, romacs = engines['gnu'], engines['romacs']
     note = check_note(engines, '; '.join(notes)) if not (gnu.get('failed') or romacs.get('failed')) else '; '.join(notes)
-    return row(case.name, 'headline', 'chunk' if operation == 'stream' else 'run', gnu, romacs, runs, note) | {
+    streaming = operation in ('stream', 'stream-typing')
+    return row(case.name, 'headline', 'chunk' if streaming else 'run', gnu, romacs, runs, note) | {
+        'timing': 'task-clock' if streaming else None,
         'comparable': not (gnu.get('failed') or romacs.get('failed')) and gnu.get('check') == romacs.get('check')}
 
 
@@ -1565,10 +1568,11 @@ def headline_gui_setup(ctx, engine, case, stack):
     loads = ' '.join(f'(load {parity_live.lisp_string(str(path))} nil t t)' for path in files)
     answer = session.ask(f'(progn {loads} {QUIET} {init})', HEADLINE_TIMEOUT)
     pid = None if streaming else answer
-    return session, pid, session.idle_rate(extra_pids=(pid,) if pid else ())
+    rate = None if streaming else session.idle_rate(extra_pids=(pid,) if pid else ())
+    return session, pid, rate
 
 
-def headline_type_keys(session, done):
+def headline_type_keys(session, done, fence_timeout=10):
     """Queue real keys until the job completes, then wait for the input fence."""
     process = session.engine.process
     sent, deadline = [], time.monotonic() + HEADLINE_TIMEOUT
@@ -1581,7 +1585,7 @@ def headline_type_keys(session, done):
         time.sleep(.01)
     session.engine.keys(['-k', 'F8'])
     fence = done.with_name(done.name + '-keys')
-    parity_live.wait(fence.exists, 10, 'headline input fence', process, .01)
+    parity_live.wait(fence.exists, fence_timeout, 'headline input fence', process, .01)
     return sent
 
 
@@ -1591,35 +1595,56 @@ def headline_arm(ctx, session, case, done):
         path = parity_live.lisp_string(str(ctx.headline['typing']))
         session.ask(f'(perfbench-headline-gui-arm {path} {done_name})', HEADLINE_TIMEOUT)
         return '(perfbench-headline-gui-result)'
-    chats = 2 if case.operation == 'stream-typing' else 1
+    chats, steps = headline.stream_steps(case)
     timeout = HEADLINE_LARGE_STREAM_SETUP_TIMEOUT if case.size >= 100_000_000 else HEADLINE_TIMEOUT
-    session.ask(f'(perfbench-headline-stream-arm {case.size} {chats} {headline.STREAM_STEPS} {done_name})',
-                timeout)
+    pause = 2 * HEADLINE_TIMEOUT + 2 * headline_counters.SETTLE_TIMEOUT + headline_counters.IDLE_SECONDS + 30
+    session.ask(f'(progn (perfbench-headline-stream-arm {case.size} {chats} {steps} {done_name})'
+                f' (setq perfbench-headline-gui-external-resume t) (perfbench-gui-pause {pause}))', timeout)
     return '(perfbench-headline-stream-result)'
 
 
-def headline_gui_figures(case, report, sent, instructions, idle):
+def headline_gui_figures(case, report, sent, counters):
     (start, end, stall, check, failure), received, *extra = report
     if failure:
         raise Refused(f'{case.operation} failed: {failure}')
+    if case.operation in ('stream', 'stream-typing') and len(extra) != 3:
+        raise Refused('missing streamed chunk and transcript measurements')
+    result = {'wall': end - start, 'check': check} | counters
     if extra:
         times, sizes, _ = extra
-        chats = 2 if case.operation == 'stream-typing' else 1
-        if check != chats * headline.STREAM_STEPS or len(times) != check:
-            raise Refused(f'expected {chats * headline.STREAM_STEPS} measured chunks, got {check}')
+        chats, steps = headline.stream_steps(case)
+        if check != chats * steps or len(times) != check:
+            raise Refused(f'expected {chats * steps} measured chunks, got {check}')
         if len(sizes) != chats or any(size < case.size for size in sizes):
             raise Refused(f'chat fixture is too small: {sizes}')
+        result.update(sync_wall=statistics.mean(times), chunk_wall=times, transcript_bytes=sizes,
+                      frame_pixels=extra[2], job_wall=end - start)
+    if case.operation == 'stream':
+        return result
     received = received or []
     if len(received) != len(sent) or any(after < before for before, after in zip(sent, received)):
         raise Refused(f'could not pair keys: {len(sent)} sent, {len(received)} received')
     latencies = [after - before for before, after in zip(sent, received) if start <= before < end]
-    net = instructions - idle if instructions is not None else None
-    per = check if case.operation == 'stream' else 1
-    wall = sum(extra[0]) / per if case.operation == 'stream' else end - start
-    return {'wall': wall, 'instructions': net / per if net and net > 0 else None, 'block': stall if per == 1 else None,
-            'key_p99': headline.p99(latencies), 'key_latencies': latencies, 'check': check,
-            'process_instructions': instructions, 'idle_instructions': idle} | (
-                {'chunk_wall': extra[0], 'transcript_bytes': extra[1], 'frame_pixels': extra[2]} if extra else {})
+    return result | {'block': stall, 'key_latencies': latencies} | headline.key_metrics(latencies)
+
+
+def headline_stream_counts(session, case, act):
+    pid = session.engine.process.pid
+
+    def cpu():
+        return headline_counters.cpu_seconds(pid)
+
+    resting = headline_counters.settle(cpu, minimum=headline_counters.ARM_SETTLE_MIN)
+    idle = headline_counters.counted(pid, lambda: time.sleep(headline_counters.IDLE_SECONDS))
+
+    def through_settle():
+        act()
+        headline_counters.settle(cpu, max(resting, idle.task_clock / idle.elapsed))
+
+    work = headline_counters.counted(pid, through_settle)
+    session.engine.keys(['-k', 'F9'])
+    chats, steps = headline.stream_steps(case)
+    return headline_counters.cost(work, idle, chats * steps)
 
 
 def headline_gui_sample(ctx, case, prepared):
@@ -1633,10 +1658,18 @@ def headline_gui_sample(ctx, case, prepared):
             session.engine.keys(['-k', 'F5'])
             parity_live.wait(done.exists, HEADLINE_TIMEOUT, 'headline stream result', session.engine.process, .01)
         else:
-            sent.extend(headline_type_keys(session, done))
+            fence_timeout = HEADLINE_TIMEOUT if case.operation == 'stream-typing' else 10
+            sent.extend(headline_type_keys(session, done, fence_timeout))
 
-    instructions, elapsed = session.counted(act, HEADLINE_TIMEOUT + 10, extra_pids=(pid,) if pid else ())
-    return headline_gui_figures(case, session.ask(form), sent, instructions, rate * elapsed)
+    if case.operation == 'typing':
+        instructions, elapsed = session.counted(act, HEADLINE_TIMEOUT + 10, extra_pids=(pid,) if pid else ())
+        idle = rate * elapsed
+        net = instructions - idle if instructions is not None else None
+        counters = {'instructions': net if net and net > 0 else None, 'process_instructions': instructions,
+                    'idle_instructions': idle}
+    else:
+        counters = headline_stream_counts(session, case, act)
+    return headline_gui_figures(case, session.ask(form), sent, counters)
 
 
 def headline_gui(ctx, case):
@@ -1793,12 +1826,15 @@ def gate_walls(rows, max_load):
     for r in rows:
         if r.get('load', 0) > max_load:
             for engine in ENGINE_NAMES:
-                for metric in ('wall', 'block', 'first', 'key', 'key_p99'):
+                for metric in ('wall', 'block', 'first', 'key', 'key_p99', 'key_max', 'sync_wall'):
+                    if metric == 'wall' and r.get('timing') == 'task-clock':
+                        continue
                     if r.get(engine) and r[engine].get(metric) is not None:
                         r[engine][f'{metric}_refused'] = r[engine].pop(metric)
                         if r['group'] == 'headline':
                             r[engine][metric] = None
-            r['note'] = f'wall refused: load {r["load"]:.1f} > {max_load}; {r["note"]}'
+            time_kind = 'elapsed latency' if r.get('timing') == 'task-clock' else 'wall'
+            r['note'] = f'{time_kind} refused: load {r["load"]:.1f} > {max_load}; {r["note"]}'
     return rows
 
 
@@ -1811,15 +1847,15 @@ def with_ratios(rows, previous):
         for r in results['rows']:
             for metric, value in (r.get('romacs') or {}).items():
                 if value is not None:
-                    before.setdefault((r['row'], metric), value)
+                    before.setdefault((r['row'], r.get('timing'), metric), value)
     for r in rows:
         metrics = ('instructions', 'wall', 'block')
         if r['group'] == 'headline':
-            metrics += ('key_p99', 'peak_rss_kib')
+            metrics += ('key_p99', 'peak_rss_kib', 'sync_wall')
         for metric in metrics:
             value = (r['romacs'] or {}).get(metric)
             r[f'{metric}_ratio'] = ratio(value, (r['gnu'] or {}).get(metric)) if r.get('comparable', True) else None
-            r[f'{metric}_change'] = change(value, before.get((r['row'], metric)))
+            r[f'{metric}_change'] = change(value, before.get((r['row'], r.get('timing'), metric)))
             if 'gnu_native' in r:
                 r[f'native_{metric}_ratio'] = ratio(value, (r['gnu_native'] or {}).get(metric))
             if 'neomacs' in r:
@@ -1894,14 +1930,33 @@ def session_table(results):
     return lines
 
 
-HEADLINE_COLUMNS = [('wall', 'wall (s)'), ('instructions', 'instr'), ('peak_rss_kib', 'RSS (KiB)'),
-                    ('key_p99', 'key p99 (s)'), ('block', 'stall (s)')]
+HEADLINE_COLUMNS = [('wall', 'wall/CPU (s)'), ('instructions', 'instr'), ('sync_wall', 'sync (s)'),
+                    ('peak_rss_kib', 'RSS (KiB)'), ('key_p99', 'key p99 or max (s)'), ('block', 'stall (s)')]
+
+
+def headline_key_cell(figures):
+    count = figures.get('key_count')
+    if count is None:
+        return '-'
+    if count < headline.MIN_KEYS_FOR_P99:
+        value = figures.get('key_max')
+        if value is not None:
+            maximum = f'max {value:.4g}'
+        elif figures.get('key_max_refused') is not None:
+            maximum = f'max {figures["key_max_refused"]:.4g} raw'
+        else:
+            maximum = '-'
+        return f'{maximum} (n={count}, need {headline.MIN_KEYS_FOR_P99} for p99)'
+    value = figures.get('key_p99')
+    return f'{value if value is not None else "-"} (n={count})'
 
 
 def headline_cells(figures):
-    medians = [str(figures[key]) if figures.get(key) is not None else '-' for key, _ in HEADLINE_COLUMNS]
+    medians = [headline_key_cell(figures) if key == 'key_p99' else str(figures[key]) if figures.get(key) is not None else '-'
+               for key, _ in HEADLINE_COLUMNS]
     fields = [key for key, _ in HEADLINE_COLUMNS] + [
-        'process_instructions', 'setup_instructions', 'idle_instructions', 'chunk_wall']
+        'key_count', 'key_max', 'counted_seconds', 'process_task_clock', 'process_instructions',
+        'setup_instructions', 'armed_idle', 'idle_task_clock', 'idle_instructions']
     raw = [[sample.get(key) for key in fields] for sample in figures['samples']]
     return medians + [json.dumps(raw, separators=(',', ':')) if raw else '-']
 
@@ -1913,13 +1968,22 @@ def headline_table(results):
     profile = results['meta'].get('romacs_profile') or 'unknown'
     labels = ['workload', 'per', *(f'{engine} {label}' for engine in ('GNU', 'Romacs')
                             for label in [*(label for _, label in HEADLINE_COLUMNS), 'raw']),
-              *(f'R/G {label}' for _, label in HEADLINE_COLUMNS), 'note']
+              *(f'R/G {label if key != "key_p99" else "key p99"}' for key, label in HEADLINE_COLUMNS), 'note']
     lines = ['', f'Headline (Romacs profile: {profile}). Release claims require a release build.', '',
-             'Wall and instructions are medians. RSS and stall are maxima over all rounds. '
-             'Key p99 is over all keys sent while the job was running.', '',
-             'Raw rounds list wall seconds, net instructions, peak RSS KiB, key p99 seconds, stall seconds, '
-             'process instructions, setup instructions, idle instructions, and wall seconds for individual chunks, '
-             'in that order. Process and idle counts are round totals.', '',
+             'For streaming, CPU task-clock and instructions cover the same editor threads from the first key '
+             'through settling. They are gross counts. Sync measures only the delta handler and its direct redisplay. '
+             'The raw JSON includes every chunk and estimates above the separately measured armed idle rate.', '',
+             'The private editor is paused briefly to attach perf with a stable thread list. '
+             'It resumes before either counter is enabled.', '',
+             'Settling allows 30 seconds per phase and requires four half-second CPU samples in a common idle band '
+             '(30% or 0.06 cores, whichever is larger). The armed check observes at least six seconds before the baseline. '
+             'The post-stream check uses the armed rate as its ceiling with that margin.', '',
+             'Times and instructions are medians. RSS and stall are maxima. Key p99 needs 200 overlapping keys, '
+             'otherwise the cell gives the maximum.', '',
+             'Raw rounds list wall/CPU seconds, instructions, sync seconds, peak RSS KiB, key p99 seconds, stall seconds, '
+             'key count, key max seconds, counted seconds, process task-clock seconds, process instructions, '
+             'setup instructions, the armed idle control, and idle task-clock and instructions over the counted window. '
+             'Process and idle counts are round totals.', '',
              '| ' + ' | '.join(labels) + ' |', '| ' + ' | '.join(['---'] * len(labels)) + ' |']
     for r in rows:
         values = [r.get(f'{key}_ratio') for key, _ in HEADLINE_COLUMNS]

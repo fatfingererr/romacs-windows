@@ -12,6 +12,8 @@ TYPING_BYTES = 6_500_000
 LISP_COPIES = 24  # 8.13 MB of complete top-level forms from pinned subr.el.
 MARKERS = 20_000
 STREAM_STEPS = 8
+STREAM_TYPING_STEPS = 256
+MIN_KEYS_FOR_P99 = 200
 GUI = ('typing', 'stream', 'stream-typing')
 PACKAGES = {
     'gptel': ('https://github.com/karthink/gptel', '33b7af7113580c32af7a8593766d33f16b926973'),
@@ -46,10 +48,14 @@ NOTES = {
     'end-of-buffer': 'cold end-of-buffer and final-line fontification in batch',
     'key': 'cold self-insert and final-line fontification and paren work in batch',
     'save': 'one character replaced and saved in batch; peak RSS includes editor startup',
-    'typing': 'native keys sent during the job; GNU stall is job wall, Romacs stall is the longest main-VM tick gap',
+    'typing': 'native keys sent during the job; stall is the longest gap between served main-loop ticks',
     'stream': 'eight 100-byte chunks with redisplay after each; bytes of initial response text exclude chat framing',
-    'stream-typing': 'two visible chats with eight 100-byte chunks each, interleaved; keys go to the first chat',
+    'stream-typing': 'two visible chats with 256 interleaved 100-byte chunks each; keys go to the first chat',
 }
+
+
+def stream_steps(case):
+    return (2, STREAM_TYPING_STEPS) if case.operation == 'stream-typing' else (1, STREAM_STEPS)
 
 
 def corpus_paths(tree):
@@ -111,19 +117,23 @@ def restore_large(path, size, first):
         saved.write(first)
 
 
-def p99(values):
-    return sorted(values)[ceil(len(values) * .99) - 1] if values else None
+def key_metrics(values):
+    size = len(values)
+    p99 = sorted(values)[ceil(size * .99) - 1] if size >= MIN_KEYS_FOR_P99 else None
+    return {'key_count': size, 'key_p99': p99, 'key_max': max(values, default=None)}
 
 
 def figures(samples, failed=None):
     """Summarize complete rounds and keep every individual sample."""
-    measures = {'wall': median, 'instructions': median, 'peak_rss_kib': max, 'block': max}
+    measures = {'wall': median, 'instructions': median, 'sync_wall': median, 'peak_rss_kib': max, 'block': max}
     figures = {}
     for metric, summarize in measures.items():
         values = [sample.get(metric) for sample in samples]
         figures[metric] = summarize(values) if values and None not in values and not failed else None
-    latencies = [delay for sample in samples for delay in sample.get('key_latencies', ())]
-    figures['key_p99'] = None if failed else p99(latencies)
+    figures['key_p99'] = None
+    if not failed and any('key_latencies' in sample for sample in samples):
+        latencies = [delay for sample in samples for delay in sample.get('key_latencies', ())]
+        figures.update(key_metrics(latencies))
     if failed:
         return figures | {'samples': samples, 'failed': failed}
     return figures | {'samples': samples, 'check': samples[0]['check']}
