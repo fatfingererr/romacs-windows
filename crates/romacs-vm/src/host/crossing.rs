@@ -171,8 +171,8 @@ impl Tally {
 thread_local! {
     /// The tally of the last mutator that entered on this thread: kept
     /// installed after its entry exits, replaced only when another enters.
-    /// A mutator is in scope while the installed tally runs an entry.
-    // CELL(Plain): the installed tally, which holds no Value
+    /// A mutator is in scope while the installed tally runs an entry. It
+    /// holds no Value.
     static INSTALLED: RefCell<Option<Rc<Tally>>> = const { RefCell::new(None) };
 }
 
