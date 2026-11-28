@@ -917,7 +917,8 @@ impl Plist for RunAt<'_> {
 /// the key's lookup, remembering the run it read last.
 pub(crate) struct KeyReader<'a> {
     root: Option<&'a Tree>,
-    /// The last run read: its start, end and value.
+    /// The last run read: its start, end and value.  The stretch past the
+    /// last run is one without a value, its end `usize::MAX`.
     // CELL(Passing): A reader borrowing its tree, so no collection runs while it holds the run it
     // read.
     run: std::cell::Cell<(usize, usize, Option<Value>)>,
@@ -928,10 +929,13 @@ impl KeyReader<'_> {
         if start <= at.0 && at.0 < end {
             return value;
         }
-        let (start, run) = self.root?.run_at(at.0)?;
-        let value = (run.stamp != 0).then_some(run.value);
-        self.run.set((start, start + run.len as usize, value));
-        value
+        let root = self.root?;
+        let read = match root.run_at(at.0) {
+            Some((start, run)) => (start, start + run.len as usize, run.observed()),
+            None => (root.len(), usize::MAX, None),
+        };
+        self.run.set(read);
+        read.2
     }
     /// The end of a stretch from AT over which the key has no value: AT
     /// itself when it has one there, `usize::MAX` when none follows the
