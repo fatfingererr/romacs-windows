@@ -195,7 +195,7 @@ impl<T> Table<T> {
         loop {
             #[cfg(test)]
             { self.heaps.searched += 1; }
-            let Some(found) = self.colors.get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
+            let Some(found) = self.colors.as_slice().get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
                 self.heaps.world_full = true;
                 return None;
             };
