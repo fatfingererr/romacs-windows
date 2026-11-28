@@ -996,14 +996,24 @@ impl TextBody {
     /// The bytes of WINDOW, a run [`Self::search_window`] gave since the
     /// last edit.
     pub(crate) fn search_bytes(&self, window: Range<usize>) -> &[u8] {
-        match &self.search.0 {
-            Some(view) if !self.flat_current() => view.slice(window),
-            _ => &self.bytes()[window],
+        if let Some(flat) = self.current_flat_bytes() {
+            return &flat[window];
         }
+        match &self.search.0 {
+            Some(view) => view.slice(window),
+            None => &self.bytes()[window],
+        }
+    }
+    /// [`Self::bytes`] while it is built and current, borrowed as it is: a
+    /// search reads it without renewing the flat text's move budget, which
+    /// only whole-text readers renew, so a loop of searches and edits drops
+    /// it once the edits have moved as much as it holds.
+    fn current_flat_bytes(&self) -> Option<&[u8]> {
+        if self.raw.is_empty() { self.flat.get().map(String::as_bytes) } else { self.flat_internal.get().map(Vec::as_slice) }
     }
     /// Whether [`Self::bytes`] is built and current.
     fn flat_current(&self) -> bool {
-        if self.raw.is_empty() { self.flat.get().is_some() } else { self.flat_internal.get().is_some() }
+        self.current_flat_bytes().is_some()
     }
     /// R of the text in GNU's internal form; borrowed unless a raw byte
     /// is in it.
@@ -1227,16 +1237,20 @@ impl TextBody {
     /// `invalidate_reads' for R of the text replaced by S: the flat text
     /// stays, changed in place, for redisplay reads it after every key and
     /// building it costs the whole text. Edits that have moved more of it
-    /// than it holds, with no read between, drop it, as a loop of edits
-    /// would otherwise pay its length each time (text_gap.rs's rule).
+    /// than it holds since a whole-text read (searches borrow it without
+    /// renewing, `search_bytes') drop it, as a loop of edits would
+    /// otherwise pay its length each time (text_gap.rs's rule). An edit
+    /// that keeps the length moves nothing after it, so it costs its own
+    /// bytes only.
     fn invalidate_reads_for(&mut self, r: Range<usize>, s: &str) {
         let flat = self.flat.take().filter(|flat| {
-            self.flat_moved.set(self.flat_moved.get() + flat.len() - r.end);
+            let moved = if s.len() == r.len() { 0 } else { flat.len() - r.end };
+            self.flat_moved.set(self.flat_moved.get() + moved);
             self.flat_moved.get() <= flat.len()
         });
         self.invalidate_reads();
         if let Some(mut flat) = flat {
-            count_copied(flat.len() - r.end);
+            count_copied(if s.len() == r.len() { s.len() } else { flat.len() - r.end });
             flat.replace_range(r, s);
             self.flat = flat.into();
         }
