@@ -11,7 +11,8 @@ CORPUS_SHA = '8ff3d02e0c77035313aab4f14543831feed4694322bf7740962598ef5f915208'
 TYPING_BYTES = 6_500_000
 LISP_COPIES = 24  # 8.13 MB of complete top-level forms from pinned subr.el.
 MARKERS = 20_000
-STREAM_STEPS = 8
+STREAM_STEPS = {1_000_000: 640, 100_000_000: 512}
+STREAM_GAP = .02
 STREAM_TYPING_STEPS = 256
 MIN_KEYS_FOR_P99 = 200
 GUI = ('typing', 'stream', 'stream-typing')
@@ -49,13 +50,13 @@ NOTES = {
     'key': 'cold self-insert and final-line fontification and paren work in batch',
     'save': 'one character replaced and saved in batch; peak RSS includes editor startup',
     'typing': 'native keys sent during the job; stall is the longest gap between served main-loop ticks',
-    'stream': 'eight 100-byte chunks with redisplay after each; bytes of initial response text exclude chat framing',
+    'stream': '100-byte chunks with redisplay after each; initial response bytes exclude chat framing',
     'stream-typing': 'two visible chats with 256 interleaved 100-byte chunks each; keys go to the first chat',
 }
 
 
 def stream_steps(case):
-    return (2, STREAM_TYPING_STEPS) if case.operation == 'stream-typing' else (1, STREAM_STEPS)
+    return (2, STREAM_TYPING_STEPS) if case.operation == 'stream-typing' else (1, STREAM_STEPS[case.size])
 
 
 def corpus_paths(tree):
@@ -125,7 +126,8 @@ def key_metrics(values):
 
 def figures(samples, failed=None):
     """Summarize complete rounds and keep every individual sample."""
-    measures = {'wall': median, 'instructions': median, 'sync_wall': median, 'peak_rss_kib': max, 'block': max}
+    measures = {'wall': median, 'instructions': median, 'sync_wall': median, 'job_chunk_wall': median,
+                'peak_rss_kib': max, 'block': max}
     figures = {}
     for metric, summarize in measures.items():
         values = [sample.get(metric) for sample in samples]
@@ -136,4 +138,8 @@ def figures(samples, failed=None):
         figures.update(key_metrics(latencies))
     if failed:
         return figures | {'samples': samples, 'failed': failed}
+    for sample in samples:
+        for metric, share in sample.get('unresolved', {}).items():
+            unresolved = figures.setdefault('unresolved', {})
+            unresolved[metric] = max(share, unresolved.get(metric, 0))
     return figures | {'samples': samples, 'check': samples[0]['check']}

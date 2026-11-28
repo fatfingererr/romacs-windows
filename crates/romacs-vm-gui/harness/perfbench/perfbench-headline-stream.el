@@ -18,6 +18,7 @@
 (defvar perfbench-headline-stream--chats nil "List of (BUFFER . STREAM) pairs shown in the frame.")
 (defvar perfbench-headline-stream--times nil)
 (defvar perfbench-headline-stream--steps nil)
+(defvar perfbench-headline-stream--gap nil)
 (defvar perfbench-headline-stream--bytes nil)
 
 (defun perfbench-headline-stream-init (romacs packages)
@@ -122,7 +123,7 @@
         (push (- (float-time) start) perfbench-headline-stream--times)
         (if (= (1+ index) (* chats perfbench-headline-stream--steps))
             (perfbench-headline-gui--finish (1+ index) nil)
-          (run-at-time 0.02 nil #'perfbench-headline-stream--step (1+ index))))
+          (run-at-time perfbench-headline-stream--gap nil #'perfbench-headline-stream--step (1+ index))))
     (error (perfbench-headline-gui--finish nil (error-message-string err)))))
 
 (defun perfbench-headline-stream--run ()
@@ -130,8 +131,8 @@
   (perfbench-headline-gui--begin)
   (perfbench-headline-stream--step 0))
 
-(defun perfbench-headline-stream-arm (size chats steps done)
-  "Prepare CHATS visible buffers with SIZE history bytes and STEPS deltas each."
+(defun perfbench-headline-stream-arm (size chats steps gap done)
+  "Prepare CHATS visible buffers with SIZE history bytes and STEPS deltas each, GAP seconds apart."
   (delete-other-windows)
   (dolist (chat perfbench-headline-stream--chats) (kill-buffer (car chat)))
   (let* ((make-chat (if perfbench-headline-stream--romacs
@@ -139,6 +140,7 @@
          (left (selected-window))
          (right (when (= chats 2) (split-window-right))))
     (setq perfbench-headline-stream--steps steps
+          perfbench-headline-stream--gap gap
           perfbench-headline-stream--times nil
           perfbench-headline-stream--chats (mapcar (lambda (id) (funcall make-chat size id)) (number-sequence 1 chats)))
     (cl-mapc #'perfbench-headline-stream--show perfbench-headline-stream--chats (list left right))
@@ -149,7 +151,7 @@
     (redisplay t)
     (unless (cl-every #'perfbench-headline-stream--visible-p perfbench-headline-stream--chats)
       (error "A chat stream is outside its visible window"))
-    (perfbench-headline-gui--arm-keys #'perfbench-headline-stream--run done)))
+    (perfbench-headline-gui--arm #'perfbench-headline-stream--run done (= chats 2))))
 
 (defun perfbench-headline-stream-result ()
   "Return the job result, key and chunk timings, and initial buffer sizes."

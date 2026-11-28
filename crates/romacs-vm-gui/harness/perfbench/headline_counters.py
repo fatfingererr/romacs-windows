@@ -17,6 +17,7 @@ SETTLE_WINDOWS = 4
 SETTLE_TIMEOUT = 30
 ARM_SETTLE_MIN = 6
 IDLE_SECONDS = 2
+MAX_IDLE_SHARE = .25
 
 # Linux perf_event.h. Read each event's fd separately so exited threads can
 # return their own counts even when a group read fails in perf stat.
@@ -117,7 +118,7 @@ def read_event(fd):
     return PERF_VALUE.unpack(data)
 
 
-def read_window(pairs, pid, elapsed):
+def read_window(pairs, pid, elapsed, *, allow_idle=False):
     task_clock = instructions = 0
     for tid, pair in pairs.items():
         clock, cpu_enabled, cpu_running = read_event(pair[0])
@@ -127,7 +128,7 @@ def read_window(pairs, pid, elapsed):
         task_clock += clock
         instructions += ops
     # Romacs runs Lisp on its evaluator thread. The process leader can sleep.
-    if pid not in pairs or not task_clock or not instructions:
+    if pid not in pairs or (not allow_idle and not (task_clock and instructions)):
         raise RuntimeError('perf did not count the live editor process')
     return Window(elapsed, task_clock / 1e9, instructions)
 
@@ -148,7 +149,7 @@ def stopped(pid):
             os.kill(pid, signal.SIGCONT)
 
 
-def counted(pid, action):
+def counted(pid, action, *, allow_idle=False):
     """Enable and disable both events as one group before and after ACTION."""
     with ExitStack() as stack:
         with stopped(pid):
@@ -162,16 +163,26 @@ def counted(pid, action):
         elapsed = time.monotonic() - started
         for clock, _ in pairs.values():
             fcntl.ioctl(clock, PERF_DISABLE, PERF_GROUP)
-        return read_window(pairs, pid, elapsed)
+        return read_window(pairs, pid, elapsed, allow_idle=allow_idle)
 
 
-def cost(work, idle, chunks):
-    """Show the measured pair and keep the armed idle correction as an estimate."""
+def cost(work, idle, chunks, *, net=False):
+    """Keep gross counts and qualify each idle-corrected metric before reporting it."""
     scale = work.elapsed / idle.elapsed
     idle_cpu, idle_ops = idle.task_clock * scale, idle.instructions * scale
-    return {'wall': work.task_clock / chunks, 'instructions': work.instructions / chunks,
-            'counted_seconds': work.elapsed, 'process_task_clock': work.task_clock,
-            'process_instructions': work.instructions,
-            'armed_idle': idle._asdict(), 'idle_task_clock': idle_cpu, 'idle_instructions': idle_ops,
-            'estimated_net_task_clock': (work.task_clock - idle_cpu) / chunks,
-            'estimated_net_instructions': (work.instructions - idle_ops) / chunks}
+    net_cpu = (work.task_clock - idle_cpu) / chunks
+    net_ops = (work.instructions - idle_ops) / chunks
+    figures = {'wall': work.task_clock / chunks, 'instructions': work.instructions / chunks,
+               'counted_seconds': work.elapsed, 'process_task_clock': work.task_clock,
+               'process_instructions': work.instructions,
+               'armed_idle': idle._asdict(), 'idle_task_clock': idle_cpu, 'idle_instructions': idle_ops,
+               'estimated_net_task_clock': net_cpu, 'estimated_net_instructions': net_ops}
+    if net:
+        for metric, gross, idle_count, value in (('wall', work.task_clock, idle_cpu, net_cpu),
+                                                  ('instructions', work.instructions, idle_ops, net_ops)):
+            if value <= 0 or idle_count > gross * MAX_IDLE_SHARE:
+                figures.setdefault('unresolved', {})[metric] = idle_count / gross
+                figures[metric] = None
+            else:
+                figures[metric] = value
+    return figures

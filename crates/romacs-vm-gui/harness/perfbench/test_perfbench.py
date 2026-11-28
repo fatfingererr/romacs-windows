@@ -58,6 +58,16 @@ class Headline(unittest.TestCase):
                 else:
                     self.assertEqual(timeout, pb.HEADLINE_TIMEOUT)
 
+    def test_only_typing_loads_the_headline_stall_timer(self):
+        ctx = mock.Mock(headline={'packages': []})
+        for case in headline.ROWS:
+            if case.operation in headline.GUI:
+                session = mock.Mock()
+                with mock.patch.object(pb, 'Session', return_value=session):
+                    pb.headline_gui_setup(ctx, 'gnu', case, mock.Mock())
+                self.assertEqual(str(pb.SESSION_LISP) in session.ask.call_args.args[0],
+                                 case.operation != 'stream')
+
     def test_corpus_order_ascii_newlines_and_checksum(self):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
@@ -126,20 +136,46 @@ class Headline(unittest.TestCase):
 
     def test_stream_totals_become_cost_per_real_chunk(self):
         case = next(case for case in headline.ROWS if case.operation == 'stream')
-        durations = [.01] * 8
-        report = [[0, 2, .02, 8, None], None, durations, [case.size + 50], [1280, 900]]
+        _, chunks = headline.stream_steps(case)
+        durations = [.01] * chunks
+        job = 2 + (chunks - 1) * headline.STREAM_GAP
+        report = [[0, job, None, chunks, None], None, durations, [case.size + 50], [1280, 900]]
         counter = pb.headline_counters
         measured = counter.Window(2, .8, 1000)
         idle = counter.Window(1, .1, 100)
-        cost = counter.cost(measured, idle, 8)
+        cost = counter.cost(measured, idle, chunks, net=True)
         got = pb.headline_gui_figures(case, report, [], cost)
-        self.assertEqual((got['wall'], got['instructions']), (.1, 125))
+        self.assertAlmostEqual(got['wall'], .6 / chunks)
+        self.assertEqual(got['instructions'], 800 / chunks)
         self.assertEqual((got['idle_task_clock'], got['idle_instructions']), (.2, 200))
         self.assertAlmostEqual(got['sync_wall'], .01)
+        self.assertAlmostEqual(got['job_chunk_wall'], 2 / chunks)
         self.assertEqual(got['chunk_wall'], durations)
-        report[0][3] = 7
-        with self.assertRaisesRegex(pb.Refused, 'expected 8 measured chunks'):
+        report[0][3] -= 1
+        with self.assertRaisesRegex(pb.Refused, f'expected {chunks} measured chunks'):
             pb.headline_gui_figures(case, report, [], cost)
+
+    def test_stream_unresolved_metric_has_no_ratio_or_headline_win(self):
+        case = next(case for case in headline.ROWS if case.operation == 'stream')
+        counter = pb.headline_counters
+        zero = counter.Window(2, 0, 0)
+        gnu = counter.cost(counter.Window(2, 1, 1600), counter.Window(2, .26, 400), 1, net=True)
+        romacs = counter.cost(counter.Window(2, .1, 100), zero, 1, net=True)
+        self.assertIsNone(gnu['wall'])
+        self.assertEqual(gnu['instructions'], 1200)
+        figures = {engine: headline.figures([sample | {'check': 1}])
+                   for engine, sample in (('gnu', gnu), ('romacs', romacs))}
+        made = results([pb.headline_row(case, 1, figures)])
+        made['meta']['romacs_profile'] = 'release'
+        row = made['rows'][0]
+        self.assertIsNone(row['wall_ratio'])
+        self.assertAlmostEqual(row['instructions_ratio'], 100 / 1200)
+        self.assertIn('unresolved (idle 26% of gross)', '\n'.join(pb.headline_table(made)))
+        self.assertEqual(list(readme.wins(made)), [])
+        idle = counter.Window(2, 1, 1750)
+        cost = counter.cost(counter.Window(2, 1, 1600), idle, 1, net=True)
+        self.assertEqual((cost['wall'], cost['instructions']), (None, None))
+        self.assertEqual(cost['process_instructions'], 1600)
 
     def test_paired_counters_refuse_partial_thread_coverage(self):
         counter = pb.headline_counters
@@ -160,6 +196,7 @@ class Headline(unittest.TestCase):
             reads[7] = reads[8] = (0, 0, 0)
             with self.assertRaisesRegex(RuntimeError, 'live editor process'):
                 counter.read_window(pairs, 123, .5)
+            self.assertEqual(counter.read_window(pairs, 123, .5, allow_idle=True), counter.Window(.5, 0, 0))
 
     def test_stopped_editor_resumes_on_attach_failure(self):
         counter = pb.headline_counters
@@ -178,8 +215,8 @@ class Headline(unittest.TestCase):
         session = mock.Mock()
         actions = []
 
-        def counted(_pid, action):
-            actions.append('enable')
+        def counted(_pid, action, *, allow_idle=False):
+            actions.append('enable idle' if allow_idle else 'enable')
             action()
             actions.append('disable')
             return counter.Window(2, .5, 200)
@@ -192,7 +229,7 @@ class Headline(unittest.TestCase):
              mock.patch.object(counter, 'settle', side_effect=settle), \
              mock.patch.object(pb.time, 'sleep', side_effect=lambda _: actions.append('idle')):
             pb.headline_stream_counts(session, case, lambda: actions.append('chunks'))
-        self.assertEqual(actions, ['armed settle', 'enable', 'idle', 'disable',
+        self.assertEqual(actions, ['armed settle', 'enable idle', 'idle', 'disable',
                                    'enable', 'chunks', 'final settle', 'disable'])
         session.engine.keys.assert_called_once_with(['-k', 'F9'])
 

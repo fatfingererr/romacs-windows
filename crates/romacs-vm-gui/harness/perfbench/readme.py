@@ -319,6 +319,8 @@ def wins(results):
             continue
         for name, column, prefix in RIVALS:
             metrics = ('wall', 'block') if made['group'] == 'session' else ('instructions', 'wall')
+            if any((made.get(c) or {}).get('unresolved') for c in (column, 'romacs')):
+                continue
             figures = [(made.get(c) or {}).get(metric) for c in (column, 'romacs') for metric in metrics]
             measured_ = [made[f'{prefix}{metric}_ratio'] for metric in metrics if made.get(f'{prefix}{metric}_ratio') is not None]
             if measured_ and max(measured_) <= MARGIN and all(f is None or f > 0 for f in figures):

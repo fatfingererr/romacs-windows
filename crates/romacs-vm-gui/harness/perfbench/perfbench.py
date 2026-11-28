@@ -82,7 +82,9 @@ How rows count:
               The 100 MB chat has ten minutes per engine for untimed setup.
               Streaming counts task-clock and instructions together from the
               first key through settling, with the armed idle rate measured
-              separately. Synchronous chunk latency has its own column.
+              separately. Stream-only rows omit the stall timer and show
+              only costs that resolve above idle. They show chunk handler
+              latency and job elapsed time less scheduled gaps separately.
 
 Romacs runs as an installation runs it.  Before anything is measured its
 binary is staged beside its Lisp trees and those are compiled ahead of use
@@ -976,11 +978,14 @@ def headline_batch(ctx, batch, case):
 def headline_row(case, runs, engines):
     operation = case.operation.removeprefix('undo ')
     notes = [('one undo after ' if case.operation != operation else '') + headline.NOTES[operation]]
+    if operation == 'stream':
+        _, chunks = headline.stream_steps(case)
+        notes.append(f'{chunks} chunks, {headline.STREAM_GAP * 1000:g} ms scheduled gaps')
     for engine, figures in engines.items():
         label = ENGINE_NAMES[engine]
         if figures.get('failed'):
             notes.append(f'{label}: {figures["failed"]} (see logs if attempted)')
-        elif figures.get('instructions') is None:
+        elif figures.get('instructions') is None and 'instructions' not in figures.get('unresolved', {}):
             notes.append(f'{label}: instructions unavailable or not above setup/idle')
         if not figures.get('failed') and operation == 'save' and figures.get('peak_rss_kib') is None:
             notes.append(f'{label}: peak RSS unavailable')
@@ -988,7 +993,7 @@ def headline_row(case, runs, engines):
     note = check_note(engines, '; '.join(notes)) if not (gnu.get('failed') or romacs.get('failed')) else '; '.join(notes)
     streaming = operation in ('stream', 'stream-typing')
     return row(case.name, 'headline', 'chunk' if streaming else 'run', gnu, romacs, runs, note) | {
-        'timing': 'task-clock' if streaming else None,
+        'timing': 'task-clock-net' if operation == 'stream' else 'task-clock' if streaming else None,
         'comparable': not (gnu.get('failed') or romacs.get('failed')) and gnu.get('check') == romacs.get('check')}
 
 
@@ -1557,7 +1562,9 @@ def headline_gui_setup(ctx, engine, case, stack):
         raise Refused(ctx.headline['packages_error'])
     session = Session(ctx, engine, shipped=True)
     stack.callback(headline_stop, session)
-    files = (SESSION_LISP, HEADLINE_LISP, HEADLINE_GUI)
+    files = (HEADLINE_LISP, HEADLINE_GUI)
+    if case.operation != 'stream':
+        files = (SESSION_LISP, *files)
     romacs = 't' if engine == 'romacs' else 'nil'
     if streaming:
         files += (HEADLINE_STREAM,)
@@ -1598,7 +1605,7 @@ def headline_arm(ctx, session, case, done):
     chats, steps = headline.stream_steps(case)
     timeout = HEADLINE_LARGE_STREAM_SETUP_TIMEOUT if case.size >= 100_000_000 else HEADLINE_TIMEOUT
     pause = 2 * HEADLINE_TIMEOUT + 2 * headline_counters.SETTLE_TIMEOUT + headline_counters.IDLE_SECONDS + 30
-    session.ask(f'(progn (perfbench-headline-stream-arm {case.size} {chats} {steps} {done_name})'
+    session.ask(f'(progn (perfbench-headline-stream-arm {case.size} {chats} {steps} {headline.STREAM_GAP} {done_name})'
                 f' (setq perfbench-headline-gui-external-resume t) (perfbench-gui-pause {pause}))', timeout)
     return '(perfbench-headline-stream-result)'
 
@@ -1620,6 +1627,7 @@ def headline_gui_figures(case, report, sent, counters):
         result.update(sync_wall=statistics.mean(times), chunk_wall=times, transcript_bytes=sizes,
                       frame_pixels=extra[2], job_wall=end - start)
     if case.operation == 'stream':
+        result['job_chunk_wall'] = (end - start - (check - 1) * headline.STREAM_GAP) / check
         return result
     received = received or []
     if len(received) != len(sent) or any(after < before for before, after in zip(sent, received)):
@@ -1635,7 +1643,7 @@ def headline_stream_counts(session, case, act):
         return headline_counters.cpu_seconds(pid)
 
     resting = headline_counters.settle(cpu, minimum=headline_counters.ARM_SETTLE_MIN)
-    idle = headline_counters.counted(pid, lambda: time.sleep(headline_counters.IDLE_SECONDS))
+    idle = headline_counters.counted(pid, lambda: time.sleep(headline_counters.IDLE_SECONDS), allow_idle=True)
 
     def through_settle():
         act()
@@ -1644,7 +1652,7 @@ def headline_stream_counts(session, case, act):
     work = headline_counters.counted(pid, through_settle)
     session.engine.keys(['-k', 'F9'])
     chats, steps = headline.stream_steps(case)
-    return headline_counters.cost(work, idle, chats * steps)
+    return headline_counters.cost(work, idle, chats * steps, net=case.operation == 'stream')
 
 
 def headline_gui_sample(ctx, case, prepared):
@@ -1825,15 +1833,16 @@ def gate_walls(rows, max_load):
     """Clear the wall times of rows measured above MAX_LOAD."""
     for r in rows:
         if r.get('load', 0) > max_load:
+            cpu_time = r.get('timing') in ('task-clock', 'task-clock-net')
             for engine in ENGINE_NAMES:
-                for metric in ('wall', 'block', 'first', 'key', 'key_p99', 'key_max', 'sync_wall'):
-                    if metric == 'wall' and r.get('timing') == 'task-clock':
+                for metric in ('wall', 'block', 'first', 'key', 'key_p99', 'key_max', 'sync_wall', 'job_chunk_wall'):
+                    if metric == 'wall' and cpu_time:
                         continue
                     if r.get(engine) and r[engine].get(metric) is not None:
                         r[engine][f'{metric}_refused'] = r[engine].pop(metric)
                         if r['group'] == 'headline':
                             r[engine][metric] = None
-            time_kind = 'elapsed latency' if r.get('timing') == 'task-clock' else 'wall'
+            time_kind = 'elapsed latency' if cpu_time else 'wall'
             r['note'] = f'{time_kind} refused: load {r["load"]:.1f} > {max_load}; {r["note"]}'
     return rows
 
@@ -1851,7 +1860,7 @@ def with_ratios(rows, previous):
     for r in rows:
         metrics = ('instructions', 'wall', 'block')
         if r['group'] == 'headline':
-            metrics += ('key_p99', 'peak_rss_kib', 'sync_wall')
+            metrics += ('key_p99', 'peak_rss_kib', 'sync_wall', 'job_chunk_wall')
         for metric in metrics:
             value = (r['romacs'] or {}).get(metric)
             r[f'{metric}_ratio'] = ratio(value, (r['gnu'] or {}).get(metric)) if r.get('comparable', True) else None
@@ -1931,6 +1940,7 @@ def session_table(results):
 
 
 HEADLINE_COLUMNS = [('wall', 'wall/CPU (s)'), ('instructions', 'instr'), ('sync_wall', 'sync (s)'),
+                    ('job_chunk_wall', 'job less gaps (s)'),
                     ('peak_rss_kib', 'RSS (KiB)'), ('key_p99', 'key p99 or max (s)'), ('block', 'stall (s)')]
 
 
@@ -1951,9 +1961,22 @@ def headline_key_cell(figures):
     return f'{value if value is not None else "-"} (n={count})'
 
 
+def headline_cell(figures, metric):
+    if metric == 'key_p99':
+        return headline_key_cell(figures)
+    share = figures.get('unresolved', {}).get(metric)
+    if share is not None:
+        return f'unresolved (idle {share:.1%} of gross)'.replace('.0%', '%')
+    value = figures.get(metric)
+    if value is not None:
+        return str(value)
+    if metric in ('sync_wall', 'job_chunk_wall') and (raw := figures.get(f'{metric}_refused')) is not None:
+        return f'{raw:.4g} raw'
+    return '-'
+
+
 def headline_cells(figures):
-    medians = [headline_key_cell(figures) if key == 'key_p99' else str(figures[key]) if figures.get(key) is not None else '-'
-               for key, _ in HEADLINE_COLUMNS]
+    medians = [headline_cell(figures, key) for key, _ in HEADLINE_COLUMNS]
     fields = [key for key, _ in HEADLINE_COLUMNS] + [
         'key_count', 'key_max', 'counted_seconds', 'process_task_clock', 'process_instructions',
         'setup_instructions', 'armed_idle', 'idle_task_clock', 'idle_instructions']
@@ -1971,8 +1994,11 @@ def headline_table(results):
               *(f'R/G {label if key != "key_p99" else "key p99"}' for key, label in HEADLINE_COLUMNS), 'note']
     lines = ['', f'Headline (Romacs profile: {profile}). Release claims require a release build.', '',
              'For streaming, CPU task-clock and instructions cover the same editor threads from the first key '
-             'through settling. They are gross counts. Sync measures only the delta handler and its direct redisplay. '
-             'The raw JSON includes every chunk and estimates above the separately measured armed idle rate.', '',
+             'through settling. Stream-only rows omit the stall timer and subtract the armed idle rate per metric. '
+             'A result is unresolved if idle exceeds 25% of gross or the estimate is nonpositive in any round. '
+             'The two-chat typing row shows gross counters. The raw JSON retains the gross counts and every chunk.', '',
+             'Sync measures the delta handler and its direct redisplay. Job less gaps reports elapsed job time '
+             'per chunk after subtracting the scheduled 20 ms between chunks, so timer delays can still count.', '',
              'The private editor is paused briefly to attach perf with a stable thread list. '
              'It resumes before either counter is enabled.', '',
              'Settling allows 30 seconds per phase and requires four half-second CPU samples in a common idle band '
@@ -1980,7 +2006,8 @@ def headline_table(results):
              'The post-stream check uses the armed rate as its ceiling with that margin.', '',
              'Times and instructions are medians. RSS and stall are maxima. Key p99 needs 200 overlapping keys, '
              'otherwise the cell gives the maximum.', '',
-             'Raw rounds list wall/CPU seconds, instructions, sync seconds, peak RSS KiB, key p99 seconds, stall seconds, '
+             'Raw rounds list wall/CPU seconds, instructions, sync seconds, job seconds less gaps per chunk, '
+             'peak RSS KiB, key p99 seconds, stall seconds, '
              'key count, key max seconds, counted seconds, process task-clock seconds, process instructions, '
              'setup instructions, the armed idle control, and idle task-clock and instructions over the counted window. '
              'Process and idle counts are round totals.', '',
