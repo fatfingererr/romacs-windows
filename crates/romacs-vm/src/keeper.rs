@@ -53,6 +53,7 @@ impl Link {
     /// within TIMEOUT, empty at end of file.
     pub(crate) fn read(&self, handle: u64, slot: usize, max: usize, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, String> {
         let fd = self.slot(handle, slot)?;
+        // TODO(#436): the keeper's read wait, unpaired, until the keeper slice
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLIN)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(None); }
         let mut bytes = vec![0; max.clamp(1, 1 << 20)];

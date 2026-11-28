@@ -205,3 +205,19 @@ fn a_panic_out_of_a_wait_ends_its_pair_when_caught() {
     assert_eq!(returns(&vm), before + 2);
     assert_eq!(eval(&mut vm, "(+ 1 2)"), "3");
 }
+
+#[test]
+fn a_poll_outside_a_wait_is_an_unpaired_wait() {
+    // S34: the shared poll marks its block crossing, so a caller that runs
+    // it in `Vm::wait` pairs it and one that does not shows, at run time.
+    use crate::host;
+    let mut vm = Vm::new();
+    let tally = vm.mutator.boundaries.tally.clone();
+    let unpaired = || tally.crossings().unpaired_waits;
+    let tick = Some(std::time::Duration::from_millis(1));
+    let before = unpaired();
+    vm.wait("test", || crate::subprocess::poll(&[], tick)).unwrap();
+    assert_eq!(unpaired(), before, "paired by its wait");
+    host::scoped(&tally, || crate::subprocess::poll(&[], tick)).unwrap();
+    assert_eq!(unpaired(), before + 1, "on a mutator outside any wait: unpaired");
+}

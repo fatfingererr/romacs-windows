@@ -521,8 +521,8 @@ fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> st
 /// file system has one, else the rest read and written, whatever
 /// copy_file_range did, as GNU does; the clone and each write issued.
 fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host::Input, file: Value, newname: Value) -> std::result::Result<(), Fault> {
-    use std::io::Write;
-    let Ok(cloned) = cx.issue(host::Class::Escape, || Ok::<_, std::convert::Infallible>(host::clone_file(output, input)));
+    // Its progress is what it marks: a shared extent, each range copied.
+    let Ok(cloned) = cx.issue_marked(host::Class::Escape, || Ok::<_, std::convert::Infallible>(host::clone_file(output, input)));
     if cloned { return Ok(()) }
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -532,9 +532,27 @@ fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(errno(cx, "Read error", &[file], e)),
         };
-        // HOST(escape): writes `write-region`'s bytes
-        cx.issue(host::Class::Escape, || output.write_all(&buffer[..count])).map_err(|e| errno(cx, "Write error", &[newname], e))?;
+        cx.issue_marked(host::Class::Escape, || write_marked(output, &buffer[..count])).map_err(|e| errno(cx, "Write error", &[newname], e))?;
     }
+}
+
+/// `write_all` of BYTES to OUTPUT, each write that took bytes a mark of
+/// progress (`host::crossing`), so a prefix written before an error commits.
+fn write_marked(output: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
+    host::assert_wrapped(host::Class::Escape);
+    while !bytes.is_empty() {
+        // HOST(escape, via copy_contents): writes `copy-file`'s bytes, inside its marked issuance
+        match rustix::io::write(&*output, bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                host::crossing(host::Class::Escape);
+                bytes = &bytes[n..];
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Create a name with CREATE; over an existing PATH, unlink it and try
@@ -996,4 +1014,28 @@ fn set_file_selinux_context(cx, filename: Value, context: Value) -> Step {
 fn set_context_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname, "set-file-selinux-context", vec![absname, saved[0]])? { return call; }
     Ok(Step::Done(Value::NIL))
+}
+
+#[cfg(test)]
+mod copy_progress_tests {
+    use crate::Vm;
+    use crate::host::{Class, Span};
+
+    /// S31: a copy's writes commit by what they wrote. A write that took no
+    /// byte (a full device) leaves the span as it was; one that took bytes
+    /// leaves it out, to commit.
+    #[test]
+    fn a_copys_write_commits_by_its_progress() {
+        let mut vm = Vm::new();
+        let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let failed = vm.issue_marked(Class::Escape, || super::write_marked(&mut full, b"bytes"));
+        assert!(failed.is_err());
+        assert_eq!(vm.mutator.boundaries.tally.span(), Span::Idle, "nothing written, nothing out");
+        let dir = std::env::temp_dir().join(format!("romacs-copy-progress-{}", std::process::id()));
+        let mut file = std::fs::File::create(&dir).unwrap();
+        let written = vm.issue_marked(Class::Escape, || super::write_marked(&mut file, b"bytes"));
+        let _ = std::fs::remove_file(&dir);
+        assert!(written.is_ok());
+        assert_eq!(vm.mutator.boundaries.tally.span(), Span::Out, "bytes written, out to commit");
+    }
 }

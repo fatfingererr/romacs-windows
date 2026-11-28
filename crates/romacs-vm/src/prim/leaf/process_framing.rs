@@ -87,6 +87,11 @@ impl Leaf<'_> {
     /// carryover, so a wait sees output; the end itself is the next read's.
     pub(super) fn process_read_framed(&mut self, proc: Value, buf: &[u8]) -> Out {
         let eof = buf.is_empty();
+        // The bytes are taken: they commit at the read's completion, before
+        // any filter's dispatch, as an unframed read's (L1b §3.3).
+        if !eof {
+            self.vm.take_settled();
+        }
         let mut frames = Vec::new();
         if let Some(channel) = self.channel_mut(proc)
             && !(eof && channel.last_block)
@@ -94,6 +99,7 @@ impl Leaf<'_> {
         {
             framer.push(buf, &mut frames);
             if eof {
+                // TODO(#436): the first end of file consumed (and the frames it releases), a take, unsettled, until the process slice
                 framer.finish(&mut frames);
                 channel.last_block = true;
             }

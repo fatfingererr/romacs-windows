@@ -364,6 +364,7 @@ fn collect_report(pending: &mut Pending, deadline: Duration) -> Result<(Vec<u8>,
         if left.is_zero() {
             return Err(format!("no report from the twin's child within {} s", deadline.as_secs_f64()));
         }
+        // TODO(#436): the twin's report wait, on the mutator under twin::check, unpaired, until the twin slice
         let ready = crate::subprocess::poll(&[(pending.report.as_raw_fd(), libc::POLLIN)], Some(left)).map_err(|e| e.to_string())?;
         if ready[0] == 0 {
             continue;
@@ -375,6 +376,7 @@ fn collect_report(pending: &mut Pending, deadline: Duration) -> Result<(Vec<u8>,
             Err(e) => return Err(e.to_string()),
         }
     }
+    // TODO(#436): the twin's reap, on the mutator under twin::check, unpaired, until the twin slice
     let status = crate::subprocess::wait_blocking(pending.child).map_err(|e| e.to_string())?;
     pending.reaped = true;
     Ok((report, status))

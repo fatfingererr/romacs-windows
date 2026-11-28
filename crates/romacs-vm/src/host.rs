@@ -2225,14 +2225,19 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
 /// copy_file_range until it stops. False leaves the rest to read+write.
+/// A shared extent and each range copied mark their progress (`crossing`),
+/// so an issuance that changed nothing commits nothing.
 // HOST(escape): changes an output file's content
 pub fn clone_file(dest: &File, source: &Input) -> bool {
     counted(Class::Escape);
     if rustix::fs::ioctl_ficlone(dest, &source.0).is_ok() {
+        crossing(Class::Escape);
         return true;
     }
     const COPY_MAX: usize = (isize::MAX as usize) >> 30 << 30;
-    while rustix::fs::copy_file_range(&source.0, None, dest, None, COPY_MAX).is_ok_and(|n| n > 0) {}
+    while rustix::fs::copy_file_range(&source.0, None, dest, None, COPY_MAX).is_ok_and(|n| n > 0) {
+        crossing(Class::Escape);
+    }
     false
 }
 

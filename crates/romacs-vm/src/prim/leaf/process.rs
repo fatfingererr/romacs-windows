@@ -399,6 +399,7 @@ impl Leaf<'_> {
             if !p.alive || p.pid <= 0 {
                 continue;
             }
+            // TODO(#436): a live child's status change consumed, a take, unsettled at its record point, until the process slice
             let Some(status) = sp::wait_status(p.pid as i32, rustix::process::WaitOptions::UNTRACED | rustix::process::WaitOptions::CONTINUED) else { continue };
             self.process_tick(proc);
             let p = self.process_mut(proc);
@@ -637,7 +638,7 @@ impl Leaf<'_> {
         let mut buf = vec![0; readmax];
         let read = match channel.tls.as_deref_mut().filter(|s| s.active) {
             // TODO(#436): a TLS read may answer its peer (an alert, a key update), writes outside an issuance
-            Some(session) => session.read(fd, &mut buf),
+            Some(session) => crate::host::gap(|| session.read(fd, &mut buf)),
             None => sp::read(fd, &mut buf),
         };
         let nbytes = match read {
@@ -658,6 +659,7 @@ impl Leaf<'_> {
             if channel.last_block {
                 return Ok(self.cons(fixnum(0), Value::NIL));
             }
+            // TODO(#436): the first end of file consumed (and the carryover it releases), a take, unsettled, until the process slice
             channel.last_block = true;
         }
         let last = channel.last_block;

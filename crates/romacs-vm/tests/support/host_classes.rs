@@ -521,9 +521,29 @@ fn host_call_faults(rel: &str, source: &str, classes: &BTreeMap<&str, &str>) -> 
     }).collect()
 }
 
+/// The blocking helpers whose callers pair them, each one's own site
+/// excused, by file and function, with why: the helper marks `Class::Block`
+/// in its body, so a caller that leaves it unpaired raises
+/// `:unpaired-waits` at run time, and is tagged `TODO(#436)` at its call.
+const PAIRED_BY_CALLERS: &[(&str, &str, &str)] = &[
+    ("subprocess.rs", "poll_millis", "the process wait under `poll`, which `Vm::wait` wraps at the paired callers"),
+    ("subprocess.rs", "wait_blocking", "a child's reap, which call-process runs in `Vm::wait`"),
+];
+
+/// Whether SITE, a blocking site in REL, is a `PAIRED_BY_CALLERS` helper's
+/// whose body marks `Class::Block`.
+fn paired_by_callers(rel: &str, source: &str, site: usize) -> bool {
+    let functions = functions(source);
+    let Some((name, from, to)) = functions.iter().filter(|(_, from, to)| (*from..=*to).contains(&site))
+        .min_by_key(|(_, from, to)| to - from) else { return false };
+    let listed = PAIRED_BY_CALLERS.iter().any(|(file, function, _)| rel == format!("crates/romacs-vm/src/{file}") && function == name);
+    let lines: Vec<&str> = source.lines().collect();
+    listed && lines.get(from - 1..*to).is_some_and(|body| body.iter().any(|l| l.contains("crossing(") && l.contains("Class::Block")))
+}
+
 /// An exception or descriptor operation runs in the wrapper its class needs
 /// (`required_wrappers`): a crossing mark records progress only, it
-/// excuses nothing.
+/// excuses nothing, except a `PAIRED_BY_CALLERS` helper's blocking site.
 fn exception_effect_faults(rel: &str, source: &str, rows: &[Row], comments: &[Tag]) -> Vec<(String, Row)> {
     let view = views(source);
     let code = Code { toks: tokens(&view.code), code: &view.code };
@@ -544,6 +564,9 @@ fn exception_effect_faults(rel: &str, source: &str, rows: &[Row], comments: &[Ta
             if required_wrappers(class).is_none() { continue }
             let (bodies, gate) = if class == "block" { (&wait, "Vm::wait(") } else { (&issue, "Vm::issue(") };
             if bodies.iter().any(|body| line(body.start) <= site && site <= line(body.end)) {
+                continue;
+            }
+            if class == "block" && paired_by_callers(rel, source, site) {
                 continue;
             }
             faults.push((format!("{class} site without {gate}"),
@@ -863,10 +886,30 @@ fn kept_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
     host_calls(rel, source, "kept", "host::kept( outside KEPT")
 }
 
-/// SOURCE's `host::gap(` calls, each a fault until `declared` finds its
-/// `GAP` tag: the runtime asserts permit exactly the tagged gaps.
+/// SOURCE's `host::gap(` and `crossing::gap(` calls, each a fault until
+/// `declared` finds its `GAP` tag: the runtime asserts permit exactly the
+/// tagged gaps. A `use` of the helper is a fault of its own, so no bare or
+/// renamed call escapes the tag (`host.rs`'s re-export aside).
 fn gap_faults(rel: &str, source: &str) -> Vec<(String, Row)> {
-    host_calls(rel, source, "gap", "host::gap( without a TODO(#436) tag")
+    const FAULT: &str = "host::gap( without a TODO(#436) tag";
+    let view = views(source);
+    let code = Code { toks: tokens(&view.code), code: &view.code };
+    let newlines: Vec<usize> = source.match_indices('\n').map(|(offset, _)| offset).collect();
+    let row = |i: usize, what: &str| Row { path: rel.to_owned(), line: newlines.partition_point(|&offset| offset < code.toks[i].0) + 1,
+                                           what: what.to_owned(), effect: false };
+    let mut faults: Vec<(String, Row)> = (3..code.toks.len())
+        .filter(|&i| code.word(i) == "gap" && matches!(code.word(i - 3), "host" | "crossing") && code.punct(i + 1, b'('))
+        .map(|i| (FAULT.to_owned(), row(i, "host::gap"))).collect();
+    if rel != "crates/romacs-vm/src/host.rs" {
+        for i in (0..code.toks.len()).filter(|&i| code.word(i) == "use") {
+            let end = (i..code.toks.len()).find(|&j| code.punct(j, b';')).unwrap_or(code.toks.len());
+            let words: Vec<&str> = (i..end).map(|j| code.word(j)).collect();
+            if words.contains(&"gap") && (words.contains(&"host") || words.contains(&"crossing")) {
+                faults.push(("host::gap imported: call it as host::gap(".to_owned(), row(i, "use host::gap")));
+            }
+        }
+    }
+    faults
 }
 
 /// The tag of a known gap in the write log's accounting, at its site, with
@@ -919,6 +962,39 @@ fn b() {
     let sources = [(rel.to_owned(), source.to_owned())];
     let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
     assert_eq!(open, [("host::gap( without a TODO(#436) tag".to_owned(), 7)]);
+}
+
+#[test]
+fn only_a_listed_helper_that_marks_its_block_is_paired_by_its_callers() {
+    // S34: `poll_millis` is listed and marks its block; the same body
+    // unmarked, or the mark in an unlisted function, excuses nothing.
+    let rel = "crates/romacs-vm/src/subprocess.rs";
+    let marked = "fn poll_millis() {\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    let unmarked = "fn poll_millis() {\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    let unlisted = "fn poll_other() {\n    crate::host::crossing(crate::host::Class::Block);\n    let n = unsafe { libc::poll(p, 1, 5) };\n}\n";
+    assert!(paired_by_callers(rel, marked, 3));
+    assert!(!paired_by_callers(rel, unmarked, 2));
+    assert!(!paired_by_callers(rel, unlisted, 3));
+    assert!(!paired_by_callers("crates/romacs-vm/src/twin.rs", marked, 3));
+}
+
+#[test]
+fn a_gap_scope_by_another_spelling_needs_its_tag_too() {
+    // S33: the helper reached through `crossing`, or imported to be called
+    // bare or renamed, is no way around the tag; the text buffer's `gap`
+    // module is not the helper.
+    let rel = "crates/romacs-vm/src/lib.rs";
+    let source = "\
+use crate::host::crossing::gap as hush;
+use crate::text::gap::GapText;
+fn a() {
+    crate::host::crossing::gap(|| make());
+    hush(|| make());
+}
+";
+    let sources = [(rel.to_owned(), source.to_owned())];
+    let open: Vec<(String, usize)> = declared(gap_faults(rel, source), &sources).into_iter().map(|(f, r)| (f, r.line)).collect();
+    assert_eq!(open, [("host::gap( without a TODO(#436) tag".to_owned(), 4), ("host::gap imported: call it as host::gap(".to_owned(), 1)]);
 }
 
 #[test]

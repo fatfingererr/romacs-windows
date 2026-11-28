@@ -194,6 +194,7 @@ impl Peer {
             match crate::host::send_packet(self.socket.as_fd(), bytes, fd) {
                 Err(e) if wait && e.kind() == std::io::ErrorKind::WouldBlock => {
                     if crate::host::terminate_pending() { return Err(e); }
+                    // TODO(#436): a mandatory send's wait for room, unpaired, until the isolate slice
                     let ready = crate::subprocess::poll(&[(self.socket.as_raw_fd(), libc::POLLOUT)], Some(std::time::Duration::from_millis(200)))?;
                     if ready.first().is_some_and(|r| r & (libc::POLLERR | libc::POLLHUP) != 0) { return Err(e); }
                 }
@@ -485,6 +486,7 @@ fn send_report(socket: BorrowedFd<'_>, bytes: &[u8], pidfd: Option<BorrowedFd<'_
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 let left = deadline.saturating_duration_since(crate::host::monotonic());
                 if left.is_zero() { return Err(e); }
+                // TODO(#436): a worker report's bounded wait for room, unpaired, until the isolate slice
                 crate::subprocess::poll(&[(socket.as_raw_fd(), libc::POLLOUT)], Some(left))?;
             }
             sent => return sent,
@@ -525,7 +527,8 @@ pub(crate) fn child_spawned(pid: i32) {
 /// A child PID was reaped: its report is retired.
 pub(crate) fn child_reaped(pid: i32) {
     if let Some(socket) = parent_socket() {
-        // TODO(#436): a reaped child's report, from wherever its reap is, in no issuance
+        // TODO(#436): a reaped child's report to its spawner, from wherever its reap is: in no issuance, and unmarked inside
+        // the reap's (`reap_children`), which it is no part of, until the isolate slice
         let _ = crate::host::send_packet(socket.as_fd(), &report_frame(Kind::Retire, 0, &[pid]), None);
     }
 }

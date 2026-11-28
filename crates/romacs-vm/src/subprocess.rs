@@ -174,6 +174,7 @@ impl Table {
     pub(crate) fn reap_deleted(&mut self) {
         crate::host::assert_wrapped(crate::host::Class::Escape);
         self.deleted.retain(|(pid, file)| {
+            // TODO(#436): a deleted child's reap consumes its status, a take, unsettled (and with no file, no progress), until the process slice
             let done = reaped(*pid);
             if done && let Some(file) = file {
                 // HOST(via reap_children): the reap's unlink, inside its issuance (Vm::issue)
@@ -507,9 +508,9 @@ pub(crate) fn exited(pid: i32) -> bool {
 /// wait_for_termination: block until PID ends; its wait status.
 pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
+    crate::host::crossing(crate::host::Class::Block);
     loop {
-        // HOST(block): waits for the child to end (`call-process`)
-        // TODO(#436): a child's reap, paired where its caller runs it in Vm::wait (call-process); the twin's is not yet
+        // HOST(block): waits for the child to end (`call-process`), paired by its callers; one that is not is tagged at its call
         match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()) {
             Ok(Some((_, status))) => {
                 crate::isolate::child_reaped(pid);
@@ -618,41 +619,41 @@ impl Drop for ProcessWatch {
 
 /// FDS's events now, without waiting: a query, which any caller may make.
 pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
-    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
-    // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
-    // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns,
-    // returning at once; a descriptor is only a number to it.
-    // HOST(pure): a poll with no timeout, which never waits: a query
-    let n = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, 0) };
-    if n < 0 {
-        let error = last_error();
-        return if error.kind() == io::ErrorKind::Interrupted { Ok(vec![0; fds.len()]) } else { Err(error) };
+    match poll_millis(fds, 0) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; fds.len()]),
+        polled => polled,
     }
-    Ok(set.iter().map(|p| p.revents).collect())
 }
 
 /// FDS polled for at most TIMEOUT: a wait, which its caller runs in
-/// `Vm::wait` (or off the mutator).
+/// `Vm::wait` (or off the mutator). On a mutator it is a blocking crossing,
+/// unpaired outside a wait (`:unpaired-waits`); a caller that leaves it
+/// unpaired is tagged at its call.
 pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -> io::Result<Vec<i16>> {
-    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
     let millis = match timeout {
         None => -1,
         // Round up, so a wait never returns before its deadline.
         Some(d) => i32::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX),
     };
-    // HOST(block): the process wait
+    match poll_millis(fds, millis) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(vec![0; fds.len()]),
+        polled => polled,
+    }
+}
+
+/// FDS's events, polled for at most MILLIS (-1: no bound, 0: none, a
+/// query that never waits and crosses nothing).
+fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
+    let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
+    if millis != 0 { crate::host::crossing(crate::host::Class::Block); }
+    // HOST(block): the process wait, marked above; with no timeout a query
     // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
     // SAFETY: poll reads and writes the `set.len()' pollfds `set' owns. A
     // descriptor is only a number to it: one closed meanwhile answers
     // POLLNVAL, and no memory is reached through it.
-    // TODO(#436): a poll's wait, paired where its caller runs it in Vm::wait; not every caller does yet
     let n = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, millis) };
     if n < 0 {
-        let error = last_error();
-        if error.kind() == io::ErrorKind::Interrupted {
-            return Ok(vec![0; fds.len()]);
-        }
-        return Err(error);
+        return Err(last_error());
     }
     Ok(set.iter().map(|p| p.revents).collect())
 }

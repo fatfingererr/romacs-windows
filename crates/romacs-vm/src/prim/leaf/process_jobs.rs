@@ -32,6 +32,8 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn process_ready(&mut self) -> Out {
+        // TODO(#436): a job batch's acknowledgement (`ready` marks it notified), a take, unsettled before its callbacks, until the
+        // job queue's own slice
         let ids = self.vm.process_jobs.ready();
         let mut list = Value::NIL;
         for id in ids.into_iter().rev() {
