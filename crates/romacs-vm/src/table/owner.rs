@@ -295,7 +295,7 @@ impl<T: Fill> Table<T> {
     #[inline(always)]
     fn place(&mut self, i: usize, value: T, stamp: bool) -> usize {
         self.free -= 1;
-        self.cards[i / CARD] = 1;
+        self.cards.dirty(i / CARD);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;

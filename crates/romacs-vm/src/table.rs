@@ -619,6 +619,10 @@ impl<T: HeapEntry + Fill> Table<T> {
 }
 
 impl<T> Table<T> {
+    /// Whether this table's storage is its own alone (`Storage::is_exclusive`).
+    pub(crate) fn is_exclusive(&self) -> bool {
+        self.entries.is_exclusive() && self.colors.is_exclusive() && self.cards.is_exclusive()
+    }
     /// Whether entry I was born in the open segment (`Stamps::born`): L1's
     /// own funnels log nothing for it.
     #[inline]
@@ -665,8 +669,10 @@ impl<T> Table<T> {
         // the entries first, and `dense` makes them equal; `push`,
         // `collector_prepend` and `dense` lengthen the cards before the
         // colours, and `cut` shortens them after.
-        *self.cards.at_mut(i / CARD) = 1;
-        (self.entries.at_mut(i), self.colors.at_mut(i), &mut self.barrier, &mut self.image)
+        // The entry first, as before: a bad index panics before the card is set.
+        let entry = self.entries.at_mut(i);
+        self.cards.dirty(i / CARD);
+        (entry, self.colors.at_mut(i), &mut self.barrier, &mut self.image)
     }
     #[inline]
     pub(crate) fn len(&self) -> usize {
@@ -736,7 +742,7 @@ impl<T: Fill> Table<T> {
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards[i / CARD] = 1;
+        self.cards.dirty(i / CARD);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;
