@@ -154,12 +154,25 @@ Its faces go in front of those already there."
                    (add-face-text-property (+ beg at) (+ beg next) face))
                  (setq at next)))))))
 
-(defun romacs-markdown--colour-codes (codes)
-  "Colour CODES, each (LANGUAGE BEG END) a code block's text in the current
-buffer, as their languages."
-  (pcase-dolist (`(,name ,beg ,end) codes)
-    (when-let* ((language (romacs-markdown--language name)) ((< beg end)))
+(defun romacs-markdown--colour-grown (language beg end grown)
+  "Colour BEG..END of the current buffer, a fence's text as LANGUAGE, when
+it has changed only from GROWN on and is coloured before that."
+  (require 'romacs-treesit-code)
+  (let ((base (alist-get 'code-block romacs-markdown-faces)))
+    (if (and (romacs-markdown--lasting-buffer-p) (romacs-treesit-code-language-p language))
+        (romacs-treesit-fontify-grown language beg end grown base)
+      ;; Coloured whole, its own face first put back over what was.
+      (put-text-property beg grown 'face base)
       (romacs-markdown--colour-code language beg end))))
+
+(defun romacs-markdown--colour-codes (codes)
+  "Colour CODES, each (LANGUAGE BEG END GROWN) a code block's text in the
+current buffer, as their languages; GROWN, when not nil, is where that
+text has changed from since it was last coloured."
+  (pcase-dolist (`(,name ,beg ,end ,grown) codes)
+    (when-let* ((language (romacs-markdown--language name)) ((< beg end)))
+      (cond ((not grown) (romacs-markdown--colour-code language beg end))
+            ((< grown end) (romacs-markdown--colour-grown language beg end grown))))))
 
 ;;; Fontifying and structure
 

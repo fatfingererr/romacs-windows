@@ -11,7 +11,10 @@ use super::Value;
 // FROM's are written again: the text before FROM has not changed since the
 // last call. Runs inside `with-silent-modifications', else signals. Returns
 // (START . CODES): where the writes start, and the code blocks written,
-// each (LANGUAGE BODY-START BODY-END), LANGUAGE a string or nil.
+// each (LANGUAGE BODY-START BODY-END GROWN-FROM), LANGUAGE a string or nil.
+// GROWN-FROM, when not nil, is where a fence's body has changed from (its
+// end: nowhere): its faces before that, and what its language's colours put
+// in front of them, were left as they are.
 defsubr! { name = "romacs-markdown--fontify", gnu = "romacs:markdown", effect = Global,
 fn markdown_fontify(cx, beg: Value, end: Value, faces: Value; optional from: Value) {
     cx.markdown_fontify(beg, end, faces, from)
@@ -45,7 +48,8 @@ fn markdown_table_grid(cx, source: Value, width: Value, faces: Value) {
 // them and follows its edits: a change is reparsed by the blocks it
 // touched, and text it changed outside them loses its `fontified'. Runs
 // inside `with-silent-modifications'. Returns (START END . CODES), the
-// blocks written and their code blocks, each (LANGUAGE BODY-START BODY-END).
+// blocks written and their code blocks, each (LANGUAGE BODY-START BODY-END
+// nil).
 defsubr! { name = "romacs-markdown--fontify-buffer", gnu = "romacs:markdown", effect = Global,
 fn markdown_fontify_buffer(cx, beg: Value, end: Value, faces: Value) {
     cx.markdown_fontify_buffer(beg, end, faces)
