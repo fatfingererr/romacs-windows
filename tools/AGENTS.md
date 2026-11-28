@@ -1,6 +1,5 @@
 # tools
-The checks and runners of the tree: what a branch runs before it is submitted,
-and what the merge queue holds it to.
+Checks and runners for branches and the merge queue.
 
 ## Boundary
 - A check lives here as a command a person, a lane and the queue run alike; its
@@ -55,5 +54,7 @@ and what the merge queue holds it to.
 ## Decisions
 - The structural rules that run the compiler (`SLOW_RULES`) are the queue's:
   `tools/dev-check` runs the rest of what `impact.py` selects.
-- A live harness's verdict rests on work (instructions, paints), not wall time,
-  which load stretches.
+- `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
+- `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
+  Forge reads it from the merged tree and runs them on a `CARGO_INCREMENTAL=0` editor build.
+- Prefer work (instructions, paints) in live harness verdicts because load stretches wall time.
