@@ -44,3 +44,115 @@ fn search_edit_loops_copy_linearly() {
         assert_linear(name, body);
     }
 }
+
+const FLUSH_LINES: &str = r#"
+    (goto-char (point-min))
+    (while (and (not (eobp)) (re-search-forward "^word[0-9]*[05]/" nil t))
+      (delete-region (save-excursion (goto-char (match-beginning 0))
+                                     (forward-line 0) (point))
+                     (progn (forward-line 1) (point))))"#;
+
+const KEEP_LINES: &str = r#"
+    (goto-char (point-min))
+    (let ((start (point)) (end (point-max-marker)))
+      (while (< (point) end)
+        (if (not (re-search-forward "^word[0-9]*[05]/" end 'move))
+            (delete-region start end)
+          (let ((keep (line-beginning-position)))
+            (when (< start keep) (delete-region start keep))))
+        (setq start (save-excursion (forward-line 1) (point))))
+      (set-marker end nil))"#;
+
+fn assert_file_round_trip(name: &str, body: &str) {
+    let prefix = std::env::temp_dir().join("romacs-search-scaling-");
+    let prefix = prefix.to_string_lossy();
+    let source = format!(
+        r#"(let ((file (make-temp-file-internal {prefix:?} nil "" nil)))
+             (unwind-protect
+                 (progn
+                   (write-region (point-min) (point-max) file nil 'silent)
+                   (erase-buffer)
+                   (insert-file-contents file))
+               (delete-file file)))
+           {body}"#
+    );
+    assert_linear(name, &source);
+}
+
+#[test]
+fn flush_lines_after_buffer_hash_copies_linearly() {
+    assert_linear("flush after buffer-hash", &format!("(buffer-hash) {FLUSH_LINES}"));
+}
+
+#[test]
+fn keep_lines_after_buffer_hash_copies_linearly() {
+    assert_linear("keep after buffer-hash", &format!("(buffer-hash) {KEEP_LINES}"));
+}
+
+#[test]
+fn flush_lines_after_file_round_trip_copies_linearly() {
+    assert_file_round_trip("flush after file round trip", FLUSH_LINES);
+}
+
+#[test]
+fn keep_lines_after_file_round_trip_copies_linearly() {
+    assert_file_round_trip("keep after file round trip", KEEP_LINES);
+}
+
+fn assert_control(name: &str, setup: &str) {
+    assert_linear(&format!("flush: {name}"), &format!("{setup} {FLUSH_LINES}"));
+    assert_linear(&format!("keep: {name}"), &format!("{setup} {KEEP_LINES}"));
+}
+
+#[test]
+fn line_edits_after_buffer_string_copy_linearly() {
+    assert_control("buffer-string", "(buffer-string)");
+}
+
+#[test]
+fn raw_byte_line_edits_copy_linearly() {
+    assert_control(
+        "raw byte",
+        r#"(goto-char (point-max)) (insert (unibyte-string 255)) (buffer-hash)"#,
+    );
+}
+
+#[test]
+fn unibyte_line_edits_copy_linearly() {
+    assert_control("unibyte", "(set-buffer-multibyte nil) (buffer-hash)");
+}
+
+#[test]
+fn midpoint_overwrite_then_looking_at_copies_linearly() {
+    assert_linear(
+        "midpoint overwrite + looking-at",
+        r#"(buffer-hash)
+           (let* ((mid (/ (point-max) 2))
+                  (original (char-after mid))
+                  (other (if (= original ?z) ?y ?z))
+                  (i 0))
+             (goto-char (point-min))
+             (while (< i (/ (point-max) 20))
+               (subst-char-in-region mid (1+ mid) original other)
+               (looking-at "xword")
+               (subst-char-in-region mid (1+ mid) other original)
+               (looking-at "xword")
+               (setq i (1+ i))))"#,
+    );
+}
+
+#[test]
+fn warm_flat_search_copies_only_after_edit_budget_expires() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source(r#"(insert (make-string 4096 ?a)) (buffer-hash)"#).unwrap();
+    vm.eval_source("(delete-region 1 2)").unwrap();
+    let before = crate::text::copied_bytes();
+    vm.eval_source(r#"(goto-char (point-min)) (looking-at "a")"#).unwrap();
+    assert_eq!(crate::text::copied_bytes() - before, 0);
+
+    vm.eval_source("(delete-region 1 2)").unwrap();
+    let before = crate::text::copied_bytes();
+    vm.eval_source(r#"(goto-char (point-min)) (looking-at "a")"#).unwrap();
+    assert_eq!(crate::text::copied_bytes() - before, 4094);
+}
