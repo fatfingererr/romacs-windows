@@ -1124,9 +1124,8 @@ impl Leaf<'_> {
         use std::os::unix::ffi::OsStrExt;
         let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
         if server && path.len() > LOCAL_SOCKET_PATH_MAX {
-            let message = format!("Cannot bind server socket {}: path is {} bytes (maximum {LOCAL_SOCKET_PATH_MAX})",
-                                  file.display(), path.len());
-            return Err(self.file_errno(&message, &std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)));
+            return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
+                                            file.display(), path.len())));
         }
         let remote = sp::Address::Local(path.to_vec());
         let result = if server {

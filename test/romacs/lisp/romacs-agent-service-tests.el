@@ -361,7 +361,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (dolist (address (list (list :family 'local :service socket) (list :local socket)))
             (let* ((err (should-error (apply #'make-network-process
                                             :name "rsv-long" :server t :noquery t address)))
-                   (message (error-message-string err)))
+                   (message (cadr err)))
+              (should (eq (car err) 'error))
+              (should (null (cddr err)))
+              (should (string-prefix-p "Service name too long" message))
               (should (string-search socket message))
               (should (string-search (format "%d bytes" (string-bytes socket)) message)))))
       (delete-directory root t))))
