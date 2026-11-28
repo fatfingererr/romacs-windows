@@ -264,6 +264,60 @@ class NonincrementalGate(GateFixture):
         self.assert_no_nonincremental_build(
             'all() & not (binary_id(=romacs-vm::default) & test(=cost))', 'full')
 
+    def assert_unresolved_entries(self, expr, *entries):
+        rc, receipt = self.run_gate('panic!("feature test must not run");', expr, 'full')
+        self.assertEqual(rc, 1, receipt)
+        self.assertFalse(receipt['complete'], receipt)
+        self.assertIn('tools/lib/nonincremental_tests.txt', receipt['reason'])
+        for entry in entries:
+            self.assertIn(entry, receipt['reason'])
+        self.assertFalse((self.run_dir / 'vm2.jsonl').exists())
+        self.assertFalse(self.target.with_name('target-features').exists())
+
+    def test_stale_entries_are_rejected_even_when_excluded(self):
+        entries = ('romacs-vm::default old_cost', 'romacs-vm::default moved_cost')
+        self.write('tools/lib/nonincremental_tests.txt',
+                   ''.join(f'{entry} # instruction budget\n' for entry in entries))
+        self.assert_unresolved_entries(
+            'all() & not (binary_id(=romacs-vm::default) | binary_id(=romacs-vm::substrate)'
+            ' | binary_id(=romacs-vm::sibling))', *entries)
+
+    def test_a_feature_only_entry_is_rejected_before_any_test_runs(self):
+        entry = 'romacs-vm::substrate feature_only'
+        self.write('tools/lib/nonincremental_tests.txt', f'{entry} # instruction budget\n')
+        self.assert_unresolved_entries('binary_id(=romacs-vm::substrate) & test(=feature_only)', entry)
+        receipt = json.loads((self.run_dir / 'receipt.json').read_text())
+        self.assertIn('feature-only', receipt['reason'].lower())
+
+    def test_filtered_full_can_select_only_cost_tests(self):
+        rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default) & test(=cost)', 'full')
+        self.assertEqual(rc, 0, receipt)
+        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
+        self.assertEqual(receipt['tier'], 1)
+
+    def test_filtered_full_rejects_a_filter_that_selects_nothing(self):
+        rc, receipt = self.run_gate('', 'test(=absent)', 'full')
+        self.assertEqual(rc, 1, receipt)
+        self.assertTrue(receipt['complete'], receipt)
+        self.assertEqual(receipt['reason'], 'no tests matched the filter')
+
+    def test_unfiltered_full_counts_cost_tests_in_their_original_suite(self):
+        self.write('tools/lib/feature_tests.txt', '')
+        self.write('helper/src/lib.rs', '')
+        source = (self.src / 'vm/tests/default.rs').read_text()
+        self.write('vm/tests/default.rs', source.replace('#[test] fn default_test() {}\n', ''))
+        rc, receipt = self.run_gate('', 'all()', 'full')
+        self.assertEqual(rc, 0, receipt)
+        self.assertEqual(receipt['selected'], {'vm2': 0, 'nonincremental': 1})
+        self.assertEqual(receipt['tier'], 2)
+
+    def test_an_ignored_folded_test_resolves_without_being_selected(self):
+        self.write('vm/tests/folded.rs', '#[test] #[ignore] fn ignored_cost() { panic!(); }\n')
+        self.write('vm/tests/all.rs', '#[path = "folded.rs"] mod folded;\n')
+        self.write('tools/lib/nonincremental_tests.txt',
+                   'romacs-vm::all folded::ignored_cost # instruction budget\n')
+        self.assert_no_nonincremental_build('test(=default_test)')
+
     def test_failing_nonincremental_case_turns_the_gate_red(self):
         self.write('vm/tests/default.rs', '#[test] fn cost() { panic!("measured regression"); }\n')
         rc, receipt = self.run_gate('', 'binary_id(=romacs-vm::default)')

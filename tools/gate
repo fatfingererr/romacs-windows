@@ -524,6 +524,7 @@ def test_targets(metadata, packages, folded):
 
 
 FEATURE_TESTS = 'tools/lib/feature_tests.txt'
+NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
 
 
 def feature_tests(src):
@@ -748,7 +749,7 @@ def run_feature_suite(src, run_dir, home, suite, binaries, commands, build_envir
 
 def nonincremental_tests(src):
     # Read the frozen tree's list with the parser shared by dev-check.
-    if not (src / 'tools/lib/nonincremental_tests.txt').exists():
+    if not (src / NONINCREMENTAL_TESTS).exists():
         return set()
     parsed = subprocess.run([sys.executable, '-B', 'tools/lib/impact.py', 'nonincremental-tests'],
                             cwd=src, env=env(src), text=True, capture_output=True)
@@ -761,17 +762,26 @@ def exact_tests(entries):
     return ' | '.join(f'(binary_id(={binary}) & test(={name}))' for binary, name in sorted(entries))
 
 
+def validate_nonincremental(entries, binaries, inventory):
+    missing = sorted((binary, name) for binary, name in entries
+                     if binary not in binaries or name not in inventory.get(binary, {}).get('testcases', {}))
+    if missing:
+        names = ', '.join(f'{binary} {name}' for binary, name in missing)
+        raise SuiteFailure(f'{NONINCREMENTAL_TESTS}: absent from the default test inventory: {names}; '
+                           'fix: update the listed identities. Feature-only tests are unsupported in this list.')
+
+
 def select_nonincremental(src, run_dir, scratch, entries, binaries, nextest, expr):
-    candidates = {(binary, name) for binary, name in entries if binary in binaries}
-    if not candidates:
+    if not entries:
         return set()
-    # Let Nextest apply the caller's complete filter before building a second target.
     listing = [*nextest, 'list', '--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
-               '--binaries-metadata', str(run_dir / 'all-binaries.json'),
-               '-E', f'({expr}) & ({exact_tests(candidates)})', '--message-format', 'json']
-    inventory = list_suite(src, run_dir, 'nonincremental-selection', listing,
-                           suite_environment(src, run_dir, scratch / 'n0'))
-    return inventory_matches(inventory)
+               '--binaries-metadata', str(run_dir / 'all-binaries.json'), '--message-format', 'json']
+    environment = suite_environment(src, run_dir, scratch / 'n0')
+    inventory = list_suite(src, run_dir, 'default-inventory', listing, environment)
+    validate_nonincremental(entries, binaries, inventory)
+    # Let Nextest apply the caller's complete filter before building a second target.
+    filtered = [*listing, '-E', f'({expr}) & ({exact_tests(entries)})']
+    return inventory_matches(list_suite(src, run_dir, 'nonincremental-selection', filtered, environment))
 
 
 def build_nonincremental_companions(src, run_dir, flags, environment):
@@ -1025,7 +1035,7 @@ def reuse(wt, args, group):
             os.environ['ROMACS_VACUITY_GIT_TREE'] = tree
             if receipt['env_fp'] != (current := environment_identity(mirror(group), wt))[0]:
                 reason = 'environment: ' + environment_difference(receipt, current)
-            elif not (receipt['mode'] == 'full' or
+            elif not ((receipt['mode'] == 'full' and receipt['expr'] == 'all()') or
                       (receipt['mode'] == mode and receipt['expr'] == expr)):
                 reason = 'coverage'
             elif not set(args.require) <= set(receipt['passed']):
@@ -1121,10 +1131,15 @@ def inner(args):
     except (OSError, ValueError, KeyError, TypeError):
         failed, reason = None, 'invalid test events'
     complete = failed is not None
-    nonempty = (bool(selected) and all(selected.values()) if args.mode == 'full'
-                else sum(selected.values()) > 0)
+    full = args.mode == 'full' and args.expr == 'all()'
+    # Completed suites account for every match, including cases moved to the sibling build.
+    nonempty = any(selected.values())
+    routed_packages = set(suites.get('nonincremental', ()))
     if complete and not nonempty and not build_only:
         reason = 'no tests matched the filter'
+    elif complete and full and any(count == 0 and routed_packages.isdisjoint(suites[suite])
+                                   for suite, count in selected.items()):
+        reason = 'an unfiltered workspace suite selected no tests'
     if complete and not set(args.require) <= passed:
         reason = 'required tests did not pass'
     green = complete and not failed and not reason and (build_only or nonempty)
@@ -1133,7 +1148,7 @@ def inner(args):
                    oracle_sha=digest(ORACLE), oracle_source='override' if args.oracle else 'pin',
                    env_fp=fingerprint, env_hashes=env_hashes,
                    tool_hashes=tool_hashes, suites=suites,
-                   tier=2 if args.mode == 'full' else 1, reason=reason, mode=args.mode,
+                   tier=2 if full else 1, reason=reason, mode=args.mode,
                    expr=args.expr, repeat=args.repeat, outcomes=outcomes,
                    selected=selected, passed=sorted(passed))
     data = json.dumps(receipt, sort_keys=True) + '\n'
@@ -1198,7 +1213,7 @@ def gate_main():
         ORACLE = _override_oracle(args.oracle) if args.oracle else _pinned_oracle(wt)
         return reuse(wt, args, group)
     tree = freeze(wt, staged=args.staged)
-    expr = args.rest[0] if args.mode == 'focused' else 'all()'
+    expr = args.rest[0] if args.mode == 'focused' else args.expr
     if args.mode == 'changed':
         expr = changed_filter(wt, *args.rest[:1]) or 'all()'
     (CACHE / 'runs').mkdir(parents=True, exist_ok=True)

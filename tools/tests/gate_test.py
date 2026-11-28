@@ -1730,6 +1730,12 @@ fn main() { tool("CUSTOM_TOOL"); }
         self.assertEqual(self.submit('build'), 0)
         self.assertEqual(self.reuse(), 1)
 
+    def test_filtered_full_receipt_only_reuses_its_exact_filter(self):
+        self.events = {'vm2': ['ok'], 'display': []}
+        self.assertEqual(self.submit('full', '--expr', 'test(selected)'), 0)
+        self.assertEqual(self.reuse('full', 'test(selected)'), 0)
+        self.assertEqual(self.reuse(), 1)
+
 
     def test_mismatched_inputs_and_incomplete_never_reuse(self):
         self.assertEqual(self.submit(), 0)
