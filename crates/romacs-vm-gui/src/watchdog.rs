@@ -271,8 +271,51 @@ pub fn start(threshold: Duration) {
 }
 
 #[cfg(test)]
+pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // Adapt the current recorder to the test's clock and input until it
+    // takes the ended span and its key observations.
+    fn record_at(since: u64, end: u64, _first: u64, _later: &[u64]) -> serde_json::Value {
+        serde_json::from_str(&record(&Stall::default(), end - since, false, Some(Meters::default()))).unwrap()
+    }
+
+    #[test]
+    fn a_stall_reports_the_longest_key_wait() {
+        let ms = 1_000_000;
+        let cases = [
+            ("pressed before, taken during", 80, &[][..], 1220, Some("command")),
+            ("pressed and taken during", 200, &[][..], 1100, Some("key")),
+            ("pressed during, taken after", 0, &[300][..], 1000, Some("key")),
+            ("old key taken after", 0, &[80][..], 0, None),
+            ("pressed at the end", 0, &[1300][..], 0, None),
+            ("pressed at the start", 100, &[][..], 1200, Some("key")),
+            ("earlier of two waits", 300, &[200][..], 1100, Some("key")),
+            ("same wait from both observations", 200, &[200][..], 1100, Some("key")),
+            ("command has the longer wait", 80, &[200][..], 1220, Some("command")),
+            ("no keys", 0, &[][..], 0, None),
+        ];
+        for (case, first, later, wait, kind) in cases {
+            let later: Vec<_> = later.iter().map(|ingress| ingress * ms).collect();
+            let line = record_at(100 * ms, 1300 * ms, first * ms, &later);
+            assert_eq!(line["met_ms"].as_u64(), Some(wait), "{case}: {line}");
+            assert_eq!(line.get("met").and_then(serde_json::Value::as_str), kind, "{case}: {line}");
+        }
+    }
+
+    #[test]
+    fn an_ended_stall_says_when_it_ended_even_with_no_key() {
+        let line = record_at(1, 1_200_000_001, 0, &[]);
+        assert_eq!(line["t"].as_f64(), Some(1_800_000_000.25), "{line}");
+        assert_eq!(line["met_ms"].as_u64(), Some(0), "{line}");
+        assert!(line.get("met").is_none(), "{line}");
+    }
 
     #[test]
     fn a_snapshot_names_its_stack_and_buffer() {
@@ -300,7 +343,7 @@ mod tests {
         assert!(line.get("ongoing").is_none());
         let going: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, None)).unwrap();
         assert_eq!(going["ongoing"], true);
-        for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions"] {
+        for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions", "t", "met_ms", "met"] {
             assert!(going.get(meter).is_none(), "the watchdog's thread cannot read the evaluator's meters: {meter}");
         }
         let uncounted = Meters { instructions: None, run_delay: None, ..spent };
@@ -339,16 +382,37 @@ mod tests {
     /// its wait, exactly as long as it ran; a shorter one is not.
     #[test]
     fn a_wait_keeps_a_stall_however_briefly_it_overran() {
+        let _guard = lock_tests();
         THRESHOLD.store(1_000_000, Ordering::Relaxed);
         working();
+        take_key_for_test(Instant::now());
         std::thread::sleep(Duration::from_millis(2));
         waiting();
         working();
         waiting();
         let ended = std::mem::take(&mut *ENDED.lock().unwrap());
+        THRESHOLD.store(u64::MAX, Ordering::Relaxed);
         assert_eq!(ended.len(), 1);
         assert!(ended[0].end - ended[0].since >= 2_000_000);
+        let span = &ended[0];
+        let line: serde_json::Value = serde_json::from_str(&record(&Stall::default(), span.end - span.since, false, Some(span.spent))).unwrap();
+        assert_eq!(line["met"], "key", "{line}");
+        assert!(line["met_ms"].as_u64().unwrap() >= 2, "{line}");
+    }
+
+    // The test supplies a press as soon as the recorder accepts them.
+    fn take_key_for_test(_ingress: Instant) {}
+
+    #[test]
+    fn a_periodic_look_respects_the_hold() {
+        let _guard = lock_tests();
+        THRESHOLD.store(0, Ordering::Relaxed);
+        working();
+        waiting();
         THRESHOLD.store(u64::MAX, Ordering::Relaxed);
+        look(&mut None, 0);
+        let (early, _) = romacs_vm::host::take_stalls(false);
+        assert!(early.is_empty(), "an ended stall is still held: {early:?}");
     }
 
     /// A stall that ended just before the session does, with no look since
@@ -356,6 +420,7 @@ mod tests {
     /// records it as it ended, and says nothing is going.
     #[test]
     fn the_last_take_records_a_stall_that_ended_since_the_last_look() {
+        let _guard = lock_tests();
         THRESHOLD.store(1_000_000, Ordering::Relaxed);
         romacs_vm::host::on_stall_take(look_now);
         working();
