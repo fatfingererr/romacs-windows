@@ -10,8 +10,10 @@
 //!
 //! DIR/journal.jsonl holds every line, one record each: `{"seq":N,"t":SECS,
 //! "out":LINE}` for the harness's output, `"in"` for what was written to it,
-//! and a last `{"seq":N,"t":SECS,"exit":STATUS}`. A line that is JSON is
-//! kept as JSON, any other as a string. A record that ends a turn (a
+//! and a last `{"seq":N,"t":SECS,"exit":STATUS}`. Output JSON is kept
+//! compact with sorted object keys and its scalar spellings. The copy
+//! repairs lone surrogate escapes. A refused line is kept as a string.
+//! A record that ends a turn (a
 //! `result`) is synced to disk. DIR/host.json names the host's and the
 //! harness's pids. One server is attached at a time: another is refused
 //! unless it steals the attachment, which closes the first's connection.
@@ -129,9 +131,45 @@ fn now() -> f64 {
 const OUTPUT_READ: usize = 1 << 16;
 const OUTPUT_BATCH: usize = 4096;
 
-fn record(seq: u64, key: &str, line: &str) -> String {
+/// The same record for the journal, the database and the attached server.
+struct Record {
+    seq: u64,
+    kind: &'static str,
+    time: f64,
+    text: String,
+}
+
+impl Record {
+    fn json(seq: u64, kind: &'static str, time: f64, value: &Json) -> Self {
+        Self { seq, kind, time, text: json!({"seq": seq, "t": time, kind: value}).to_string() }
+    }
+}
+
+fn record(seq: u64, kind: &'static str, line: &str) -> Record {
+    record_at(seq, kind, line, now())
+}
+
+fn record_at(seq: u64, kind: &'static str, line: &str, time: f64) -> Record {
+    if kind == "out" {
+        if let Some(payload) = romacs_json::compact::copy(line.as_bytes()).ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok()) {
+            let text = format!(r#"{{"out":{payload},"seq":{seq},"t":{}}}"#, json!(time));
+            return Record { seq, kind, time, text };
+        }
+        return Record::json(seq, kind, time, &json!(line));
+    }
     let value = serde_json::from_str::<Json>(line).unwrap_or_else(|_| Json::String(line.to_owned()));
-    json!({"seq": seq, "t": now(), key: value}).to_string()
+    Record::json(seq, kind, time, &value)
+}
+
+/// Join whole records for a single write.
+fn record_lines(records: &[Record]) -> String {
+    let mut lines = String::with_capacity(records.iter().map(|record| record.text.len() + 1).sum());
+    for record in records {
+        lines.push_str(&record.text);
+        lines.push('\n');
+    }
+    lines
 }
 
 /// How long a write waits for another's lock before it is busy: longer
@@ -224,10 +262,10 @@ impl Store {
         Ok(db)
     }
 
-    /// Keep RECORDS, each (SEQ, TEXT), in order, all or none: one write of
+    /// Keep RECORDS with their metadata, in order, all or none: one write of
     /// the journal, one transaction of the database; on disk before this
     /// returns when SYNC.
-    fn keep(&mut self, records: &[(u64, String)], sync: bool) -> Result<(), String> {
+    fn keep(&mut self, records: &[Record], sync: bool) -> Result<(), String> {
         match self {
             Store::Journal { file, cut, len, .. } => {
                 // A write that fails part way (a full disk) is undone, so its
@@ -239,7 +277,7 @@ impl Store {
                     *len = start;
                 }
                 let start = *len;
-                let lines: String = records.iter().map(|(_, text)| format!("{text}\n")).collect();
+                let lines = record_lines(records);
                 if let Err(error) = file.write_all(lines.as_bytes()) {
                     if file.set_len(start).is_err() { *cut = Some(start); }
                     return Err(error.to_string());
@@ -258,13 +296,8 @@ impl Store {
                     {
                         let mut insert = transaction.prepare_cached(
                             "insert into events (session, seq, t, kind, record) values (?1, ?2, ?3, ?4, ?5)")?;
-                        for (seq, text) in records {
-                            let parsed = serde_json::from_str::<Json>(text).ok();
-                            let kind = parsed.as_ref().and_then(|record| {
-                                record.as_object()?.keys().find(|k| *k != "seq" && *k != "t").cloned()
-                            });
-                            let time = parsed.as_ref().and_then(|r| r.get("t")?.as_f64());
-                            insert.execute(rusqlite::params![&*session, *seq as i64, time, kind, text])?;
+                        for record in records {
+                            insert.execute(rusqlite::params![&*session, record.seq as i64, record.time, record.kind, &record.text])?;
                         }
                     }
                     transaction.commit()
@@ -324,16 +357,16 @@ impl Store {
 }
 
 impl Shared {
-    /// Keep TEXT (a whole record, its seq the current one) and send it to
-    /// the attached server: kept first (on disk when SYNC), so whatever is
+    /// Keep RECORD and send it to the attached server: kept first (on disk
+    /// when SYNC), so whatever is
     /// sent can be replayed.
-    fn append(&mut self, text: &str, sync: bool) {
-        self.append_all(&[(self.seq, text.to_owned())], sync);
+    fn append(&mut self, record: Record, sync: bool) {
+        self.append_all(&[record], sync);
     }
 
-    /// Keep RECORDS, each (SEQ, TEXT), then send them to the attached server
+    /// Keep RECORDS with their metadata, then send them to the attached server
     /// in one write: kept first, as `append' keeps one.
-    fn append_all(&mut self, records: &[(u64, String)], sync: bool) {
+    fn append_all(&mut self, records: &[Record], sync: bool) {
         if records.is_empty() || self.closed { return; }
         {
             // Timed from the first try: each waits its busy timeout too.
@@ -353,7 +386,7 @@ impl Shared {
                 }
             }
         }
-        self.send_lines(&records.iter().map(|(_, text)| format!("{text}\n")).collect::<String>());
+        if self.attached.is_some() { self.send_lines(&record_lines(records)); }
     }
 
     /// Send TEXT, a line, to the attached server.
@@ -376,9 +409,9 @@ impl Shared {
     fn note(&mut self, id: u64, note: &Json) -> bool {
         if self.attached.as_ref().map(|(attached, _)| *attached) != Some(id) { return false; }
         self.seq += 1;
-        let entry = json!({"seq": self.seq, "t": now(), "note": note}).to_string();
+        let entry = Record::json(self.seq, "note", now(), note);
         // Romacs's own record: as durable as a turn's end.
-        self.append(&entry, true);
+        self.append(entry, true);
         true
     }
 
@@ -395,7 +428,7 @@ impl Shared {
             if matches!(self.store, Store::Sqlite { .. }) && (counter(line) || input_delta(line)) { continue; }
             self.seq += 1;
             sync |= line.contains("\"type\":\"result\"") || line.contains("\"method\":\"turn/completed\"");
-            records.push((self.seq, record(self.seq, "out", line)));
+            records.push(record(self.seq, "out", line));
         }
         self.append_all(&records, sync);
     }
@@ -456,26 +489,26 @@ fn lines_of(request: &Json) -> Option<(String, String)> {
 
 /// The record of a per-turn prompt TEXT, with the IMAGES attached to it
 /// and the request TAG it answers, when given.
-fn input_record(seq: u64, text: &str, images: Option<&Json>, tag: Option<&Json>) -> String {
+fn input_record(seq: u64, text: &str, images: Option<&Json>, tag: Option<&Json>) -> Record {
     let mut input = json!({"prompt": text, "images": images.cloned().unwrap_or_else(|| json!([]))});
     if let Some(tag) = tag { input["romacsRequest"] = tag.clone(); }
-    json!({"seq": seq, "t": now(), "in": input}).to_string()
+    Record::json(seq, "in", now(), &input)
 }
 
 impl Shared {
     /// Journal the harness's exit with CODE, the journal's last record.
     fn exit(&mut self, code: i32) {
         self.seq += 1;
-        let entry = json!({"seq": self.seq, "t": now(), "exit": code}).to_string();
-        self.append(&entry, true);
+        let entry = Record::json(self.seq, "exit", now(), &json!(code));
+        self.append(entry, true);
         self.closed = true;
     }
 
     /// Journal that the line of `"in"` record SEQ reached the harness.
     fn written(&mut self, seq: u64) {
         self.seq += 1;
-        let entry = json!({"seq": self.seq, "t": now(), "written": seq}).to_string();
-        self.append(&entry, false);
+        let entry = Record::json(self.seq, "written", now(), &json!(seq));
+        self.append(entry, false);
     }
 }
 
@@ -509,7 +542,7 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: UnixStream, harness: bool) {
             if shared.closed || shared.attached.as_ref().map(|(attached, _)| *attached) != Some(id) { return; }
             shared.seq += 1;
             let entry = record(shared.seq, "in", &journaled);
-            shared.append(&entry, false);
+            shared.append(entry, false);
             shared.seq
         };
         let written = stdin.as_mut().map(|stdin| writeln!(stdin, "{text}").and_then(|()| stdin.flush()));
@@ -570,6 +603,14 @@ fn lock_session(dir: &Path) -> Result<File, String> {
 /// How long a notes-only host waits for its server to attach.
 const NOTES_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+fn output_line(line: &[u8]) -> String {
+    let text = match std::str::from_utf8(line) {
+        Ok(text) => std::borrow::Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(line),
+    };
+    text.trim_end_matches(['\n', '\r']).to_owned()
+}
+
 fn run(config: Config) -> Result<i32, String> {
     // A notes-only host writes to a session that is there: one whose
     // directory was removed is gone, and is not made again for a note.
@@ -596,15 +637,15 @@ fn run(config: Config) -> Result<i32, String> {
     // The run's first record: its output is read only from here on.
     if let Some(note) = &config.note {
         shared.seq += 1;
-        let entry = json!({"seq": shared.seq, "t": now(), "note": note}).to_string();
-        shared.append(&entry, true);
+        let entry = Record::json(shared.seq, "note", now(), note);
+        shared.append(entry, true);
     }
     let input = match &config.input {
         Some(file) => {
             let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             shared.seq += 1;
             let entry = input_record(shared.seq, &text, config.input_images.as_ref(), config.input_tag.as_ref());
-            shared.append(&entry, true);
+            shared.append(entry, true);
             let _ = std::fs::remove_file(file);
             Some((shared.seq, text, stdin.take()))
         }
@@ -646,7 +687,7 @@ fn run(config: Config) -> Result<i32, String> {
                 line.clear();
                 match reader.read_until(b'\n', &mut line) {
                     Ok(0) | Err(_) => break 'reading,
-                    Ok(_) => batch.push(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_owned()),
+                    Ok(_) => batch.push(output_line(&line)),
                 }
                 if batch.len() >= OUTPUT_BATCH || !reader.buffer().contains(&b'\n') { break; }
             }
@@ -1051,10 +1092,10 @@ mod tests {
         shared.attached = Some((1, server));
         assert!(shared.note(1, &json!({"type":"run","harness":"claude"})));
         shared.seq += 1;
-        shared.append(&record(shared.seq, "in", r#"{"type":"user","romacsRequest":1}"#), false);
+        shared.append(record(shared.seq, "in", r#"{"type":"user","romacsRequest":1}"#), false);
         shared.written(2);
         shared.seq += 1;
-        shared.append(&input_record(shared.seq, "prompt", None, Some(&json!(2))), true);
+        shared.append(input_record(shared.seq, "prompt", None, Some(&json!(2))), true);
         shared.output(&[r#"{"type":"result","result":"done"}"#.to_owned()]);
         shared.exit(0);
         let db = rusqlite::Connection::open(&database).unwrap();
@@ -1093,21 +1134,23 @@ mod tests {
         let dir = test_session("sample");
         let mut store = Store::open(&dir, Some(&dir.join("events.sqlite"))).unwrap();
         let mut old = Vec::new();
+        let mut batch = Vec::new();
         let mut numbered = 0;
         for (i, line) in BufReader::new(File::open(sample).unwrap()).lines().enumerate() {
             let row: Json = serde_json::from_str(&line.unwrap()).unwrap();
             let raw = &row["out"];
             for wire in [raw.to_string(), unsorted(raw)] {
                 numbered += 1;
-                let text = record(numbered, "out", &wire);
-                let actual: Json = serde_json::from_str(&text).unwrap();
-                let legacy = json!({"out":serde_json::from_str::<Json>(&wire).unwrap(),"seq":numbered,"t":actual["t"]}).to_string();
-                assert_eq!(text, legacy, "sample row {}", i+1);
+                let time = row["t"].as_f64().unwrap();
+                let entry = record_at(numbered, "out", &wire, time);
+                let legacy = json!({"out":serde_json::from_str::<Json>(&wire).unwrap(),"seq":numbered,"t":time}).to_string();
+                assert_eq!(entry.text, legacy, "sample row {}", i+1);
                 old.push(legacy);
-                store.keep(&[(numbered, text)], false).unwrap();
+                batch.push(entry);
             }
         }
         assert_eq!(numbered, 40_000);
+        store.keep(&batch, false).unwrap();
         assert_eq!(replayed(&mut store, 1), old);
         let Store::Sqlite { db, .. } = &store else { unreachable!() };
         let mut columns = db.prepare("select kind, t from events order by seq").unwrap();
@@ -1247,9 +1290,9 @@ mod tests {
 
     #[test]
     fn json_lines_are_kept_as_json_and_others_as_strings() {
-        let kept: Json = serde_json::from_str(&record(3, "out", r#"{"type":"result"}"#)).unwrap();
+        let kept: Json = serde_json::from_str(&record(3, "out", r#"{"type":"result"}"#).text).unwrap();
         assert_eq!(kept["out"]["type"], "result");
-        let text: Json = serde_json::from_str(&record(4, "out", "plain text")).unwrap();
+        let text: Json = serde_json::from_str(&record(4, "out", "plain text").text).unwrap();
         assert_eq!((text["seq"].as_u64(), text["out"].as_str()), (Some(4), Some("plain text")));
     }
 
@@ -1258,7 +1301,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-agent-host-test-{}", std::process::id()));
         create_private(&dir).unwrap();
         let path = dir.join("journal.jsonl");
-        std::fs::write(&path, format!("{}\n{}\n", record(1, "out", "a"), record(2, "in", "b"))).unwrap();
+        std::fs::write(&path, format!("{}\n{}\n", record(1, "out", "a").text, record(2, "in", "b").text)).unwrap();
         assert_eq!(last_seq(&path), 2);
         assert_eq!(last_seq(&dir.join("none")), 0);
         let _ = std::fs::remove_file(&path);
@@ -1270,7 +1313,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-agent-host-attach-{}", std::process::id()));
         create_private(&dir).unwrap();
         let path = dir.join("journal.jsonl");
-        std::fs::write(&path, format!("{}\n", record(1, "out", "a"))).unwrap();
+        std::fs::write(&path, format!("{}\n", record(1, "out", "a").text)).unwrap();
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
         let shared = Arc::new(Mutex::new(Shared { seq: 1, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
@@ -1391,19 +1434,19 @@ mod tests {
 
     #[test]
     fn a_turn_s_images_are_journaled_beside_its_text() {
-        let with: Json = serde_json::from_str(&input_record(3, "see", Some(&json!(["/a.png"])), None)).unwrap();
+        let with: Json = serde_json::from_str(&input_record(3, "see", Some(&json!(["/a.png"])), None).text).unwrap();
         assert_eq!(with["in"], json!({"prompt": "see", "images": ["/a.png"]}));
-        let without: Json = serde_json::from_str(&input_record(3, "see", None, None)).unwrap();
+        let without: Json = serde_json::from_str(&input_record(3, "see", None, None).text).unwrap();
         assert_eq!(without["in"], json!({"prompt": "see", "images": []}));
         // The request it answers, kept beside them: what finds it again.
-        let tagged: Json = serde_json::from_str(&input_record(3, "see", None, Some(&json!("c-7")))).unwrap();
+        let tagged: Json = serde_json::from_str(&input_record(3, "see", None, Some(&json!("c-7"))).text).unwrap();
         assert_eq!(tagged["in"], json!({"prompt": "see", "images": [], "romacsRequest": "c-7"}));
     }
 
     #[test]
     fn a_prompt_shaped_like_a_record_stays_its_words() {
         let text = r#"{"text":"quoted","images":["/a.png"]}"#;
-        let kept: Json = serde_json::from_str(&input_record(3, text, None, None)).unwrap();
+        let kept: Json = serde_json::from_str(&input_record(3, text, None, None).text).unwrap();
         assert_eq!(kept["in"]["prompt"], json!(text));
         assert_eq!(kept["in"]["images"], json!([]));
     }
@@ -1647,7 +1690,7 @@ mod tests {
         // pending, and the next keep makes it before it appends.
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"seq\":2,\"out").unwrap();
         let mut store = Store::Journal { file, path: path.clone(), cut: Some(10), len: 0 };
-        store.keep(&[(2, r#"{"seq":2}"#.to_owned())], false).unwrap();
+        store.keep(&[Record { seq: 2, kind: "out", time: 0.0, text: r#"{"seq":2}"#.to_owned() }], false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"seq\":1}\n{\"seq\":2}\n");
         let _ = std::fs::remove_file(&path);
     }
@@ -1700,7 +1743,7 @@ mod tests {
             let ready = ready.clone();
             std::thread::spawn(move || {
                 ready.send(()).unwrap();
-                (1..=50u64).map(|seq| store.keep(&[(seq, format!("{{\"seq\":{seq},\"note\":{{}}}}"))], false))
+                (1..=50u64).map(|seq| store.keep(&[Record::json(seq, "note", 0.0, &json!({}))], false))
                     .filter(|kept| kept.is_err()).count()
             })
         }).collect();

@@ -3450,6 +3450,7 @@ dependencies = [
 name = "romacs-mcp"
 version = "0.0.21"
 dependencies = [
+ "romacs-json",
  "rusqlite",
  "serde_json",
 ]
