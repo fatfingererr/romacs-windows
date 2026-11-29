@@ -169,7 +169,10 @@ position, a function as `fn'."
   (let ((pos (point-min)) (end (marker-position romacs-agent-log--end)) runs)
     (while (< pos end)
       (let ((next (min end (next-property-change pos nil end)))
-            (props (cl-loop for (key value) on (text-properties-at pos) by #'cddr
+            ;; By name: the order a list holds them in is no promise.
+            (props (cl-loop for (key . value) in (sort (cl-loop for (key value) on (text-properties-at pos) by #'cddr
+                                                                collect (cons key value))
+                                                       (lambda (a b) (string< (car a) (car b))))
                             append (list key (romacs-agent-log-golden-tests--plain value)))))
         (when props (push (list pos next props) runs))
         (setq pos next)))
