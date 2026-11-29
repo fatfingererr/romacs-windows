@@ -12,7 +12,7 @@ The crate uses Rust standard-library types and has no evaluator dependency.
   input with optional trailing JSON whitespace.
 - Only nonempty containers spend scanner depth. The first 16 levels fit
   inline and deeper levels use a vector. The compact copy limits total
-  nesting to 128.
+  nesting to 126, so a record around it reads back through serde_json.
 - The scan checks number syntax. The copy refuses numbers outside finite
   f64 range and keeps all other scalar spellings except lone surrogate
   escapes. It sorts by decoded key bytes and keeps the last duplicate.

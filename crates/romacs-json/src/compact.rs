@@ -5,13 +5,15 @@ use std::ops::Range;
 use crate::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, Surrogates};
 use crate::strings::{Rewrite, rewrite};
 
-const MAX_CONTAINERS: usize = 128;
+/// serde_json reads 127 nested containers, and a host's record is one more
+/// around the payload: what is copied can be read back.
+const MAX_CONTAINERS: usize = 126;
 
 /// Copy one JSON value with compact separators and keys sorted by decoded
 /// UTF-8 bytes. The last member of a duplicate key supplies its spelling
 /// and value. Scalar spellings are kept except for lone surrogate escapes.
 ///
-/// Refuse more than 128 nested containers, numbers beyond finite f64 range
+/// Refuse more than 126 nested containers, numbers beyond finite f64 range
 /// and malformed JSON. The caller can keep an entire refused line as a
 /// JSON string.
 pub fn copy(input: &[u8]) -> Result<Vec<u8>, Error> {

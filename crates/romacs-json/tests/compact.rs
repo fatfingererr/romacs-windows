@@ -54,9 +54,13 @@ fn copy_bounds_container_depth_before_writing() {
         input.extend(std::iter::repeat_n(b']', levels));
         input
     };
-    let allowed = nested(128);
-    assert_eq!(copy(&allowed).unwrap(), allowed);
-    assert_eq!(copy(&nested(129)).unwrap_err().kind, ErrorKind::Depth);
+    let allowed = nested(126);
+    let copied = copy(&allowed).unwrap();
+    assert_eq!(copied, allowed);
+    let record = format!("{{\"out\":{}}}", String::from_utf8(copied).unwrap());
+    assert!(serde_json::from_str::<Value>(&record).is_ok());
+    assert_eq!(copy(&nested(127)).unwrap_err().kind, ErrorKind::Depth);
+    assert!(serde_json::from_str::<Value>(&record.replace("[]", "[[]]")).is_err());
 }
 
 fn random(state: &mut u64) -> usize {
