@@ -200,6 +200,11 @@ its windows' buffers and sizes, and the selected window and frame."
          (state (assq window (nth 2 (assq (window-frame window) romacs--window-change-record)))))
     (and state (nth index state))))
 
+(defun romacs--window-old-buffers (frame)
+  "The buffers FRAME's windows showed as the last change was recorded, its
+windows deleted since among them."
+  (mapcar #'cadr (nth 2 (assq frame romacs--window-change-record))))
+
 (defun window-old-buffer (&optional window)
   "Return the old buffer displayed by WINDOW.
 WINDOW must be a live window and defaults to the selected one."
