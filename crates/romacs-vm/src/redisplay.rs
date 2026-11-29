@@ -827,6 +827,7 @@ fn point_line_snapshot(published: &romacs_layout_input::WindowSnapshot, point: u
 #[cfg(test)]
 mod tests {
     use super::rows_end;
+    use crate::coordinates::ByteOffset;
 
     /// The byte after the ROWS-th newline from FROM, or ZV, one byte at a time.
     fn by_bytes(text: &str, from: usize, rows: usize, zv: usize) -> usize {
@@ -857,6 +858,21 @@ mod tests {
         let body = crate::text::Text::new(long.as_bytes()).unwrap();
         for rows in [0, 1, 300, 714, 715, 2000] {
             assert_eq!(rows_end(&body, 11, rows, long.len()), by_bytes(&long, 11, rows, long.len()), "rows {rows}");
+        }
+        // Multibyte text just edited, narrowed and not.
+        let mut text: String = (0..9000).map(|i| if i % 11 == 10 { '\n' } else if i % 5 == 0 { '\u{e9}' } else { 'y' }).collect();
+        let mut body = crate::text::Text::new(text.as_bytes()).unwrap();
+        for typed in ["typed\n", "more\nof it\n", "end"] {
+            let end = text.len();
+            body.set_view(ByteOffset(0)..ByteOffset(end), ByteOffset(end));
+            assert!(body.append_utf8(typed));
+            text.push_str(typed);
+            for (from, zv) in [(0, text.len()), (text.len() / 2 - 1, text.len()), (end, text.len()), (13, end)] {
+                let (from, zv) = (text.floor_char_boundary(from), text.floor_char_boundary(zv));
+                for rows in [1, 2, 40, 410, 411, 820, 3000] {
+                    assert_eq!(rows_end(&body, from, rows, zv), by_bytes(&text, from, rows, zv), "from {from} rows {rows} zv {zv}");
+                }
+            }
         }
     }
 }

@@ -237,3 +237,38 @@ fn a_scroll_after_glyphless_display_changes_in_place_shows_the_change() {
     assert!(!text.contains("zzz") && text.contains("WWW"), "{:?}", &text[..text.len().min(80)]);
     assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
 }
+
+/// A redisplay after an edit converts the text of a window showing FACES
+/// distinct faces once, REMAPPED or not.
+fn faces_convert_once(faces: usize, remapped: bool) {
+    let mut s = session();
+    s.eval("(setq-default mode-line-format \"band\")");
+    s.eval(&format!(r##"(progn (switch-to-buffer (get-buffer-create "faces"))
+                (dotimes (i 5000) (insert (propertize "x" 'face (list :foreground (format "#%06x" (* 3 (1+ (% i {faces}))))))))
+                (goto-char (point-min)))"##));
+    if remapped { s.eval("(setq-local face-remapping-alist '((default :height 1.5)))"); }
+    for _ in 0..3 { s.paint(); }
+    for step in 1..4 {
+        s.eval("(save-excursion (goto-char (point-max)) (insert \"x\"))");
+        s.eval("(romacs--display-stats t)");
+        s.paint();
+        // In bytes: the empty mini-window is converted too where it shows
+        // in the table this one filled.
+        assert_eq!(s.count("window-text-bytes"), 5000 + step, "{faces} faces, remapped {remapped}, step {step}");
+    }
+}
+
+/// A window showing more faces than a table is kept to (4096) converts as
+/// one showing a few does: the table its rows filled serves the redisplay
+/// under way.
+#[test]
+fn a_window_that_fills_its_face_table_converts_once() {
+    faces_convert_once(100, false);
+    faces_convert_once(5000, false);
+}
+
+#[test]
+fn a_remapped_window_that_fills_its_face_table_converts_once() {
+    faces_convert_once(100, true);
+    faces_convert_once(5000, true);
+}
