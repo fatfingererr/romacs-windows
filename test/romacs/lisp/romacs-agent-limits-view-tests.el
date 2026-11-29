@@ -184,4 +184,72 @@ in a private state root: claude2 spent with its token lapsed, claude at
           (should (equal (plist-get (romacs-agent-limits--account-at) :name) "claude2"))
           (should-error (romacs-agent-limits-open) :type 'user-error))))))
 
+(defun romacs-agent-limits-view-tests--animation (disposition)
+  "Open *Limits* with animation, then hide, kill, or keep it shown."
+  (romacs-agent-limits-view-tests--with
+    (save-window-excursion
+      (let ((origin (window-buffer))
+            (clock now)
+            (real-float-time (symbol-function 'float-time))
+            (romacs-agent-limits-animate t)
+            (romacs-animate--animations nil)
+            (romacs-animate--keys 0)
+            (romacs-animate--elements nil)
+            (romacs-animate--statistics (vector 0 0.0 0.0))
+            (romacs-animate--retry nil)
+            (romacs-animate--timer nil)
+            (romacs-animate--interval nil)
+            (post-command-hook nil)
+            (window-size-change-functions nil)
+            (after-focus-change-function nil)
+            (timer-list nil))
+        (cl-letf (((symbol-function 'romacs-animate-motion-p) (lambda () t))
+                  ((symbol-function 'float-time)
+                   (lambda (&optional time) (if time (funcall real-float-time time) clock)))
+                  ((symbol-function 'pop-to-buffer) #'switch-to-buffer))
+          (unwind-protect
+              (progn
+                (romacs-agent-limits)
+                (let ((limits (get-buffer "*Limits*")))
+                  (should (buffer-live-p limits))
+                  (should (eq (romacs-animate-buffer 'romacs-agent-limits) limits))
+                  (should (memq #'romacs-animate--wake (default-value 'post-command-hook)))
+                  (romacs-animate--wake)
+                  (should (timerp romacs-animate--timer))
+                  (setq clock (+ now 0.05))
+                  (timer-event-handler romacs-animate--timer)
+                  (pcase disposition
+                    ('hidden
+                     (switch-to-buffer origin)
+                     (should-not (get-buffer-window limits)))
+                    ('killed
+                     (kill-buffer limits)
+                     (should-not (buffer-live-p limits)))
+                    ('shown
+                     (should (get-buffer-window limits))
+                     (should (romacs-animate-buffer 'romacs-agent-limits))))
+                  (run-hooks 'post-command-hook)
+                  (setq clock (+ now 2))
+                  (let ((deadline (time-add (current-time) 2)))
+                    (dolist (timer (copy-sequence timer-list))
+                      (when (time-less-p (timer--time timer) deadline)
+                        (timer-event-handler timer))))
+                  (run-hooks 'post-command-hook)
+                  ;; Hidden, the motion waits for its buffer to be shown, and
+                  ;; holds no hook on the way.
+                  (should-not (memq #'romacs-animate--wake (default-value 'post-command-hook)))
+                  (should-not (memq #'romacs-animate--wake (default-value 'window-size-change-functions)))
+                  (unless (eq disposition 'hidden)
+                    (should-not romacs-animate--animations))))
+            (romacs-animate-stop 'romacs-agent-limits)))))))
+
+(ert-deftest romacs-agent-limits-view-animation-holds-no-hook-when-hidden ()
+  (romacs-agent-limits-view-tests--animation 'hidden))
+
+(ert-deftest romacs-agent-limits-view-animation-ends-when-killed ()
+  (romacs-agent-limits-view-tests--animation 'killed))
+
+(ert-deftest romacs-agent-limits-view-animation-ends-while-shown ()
+  (romacs-agent-limits-view-tests--animation 'shown))
+
 ;;; romacs-agent-limits-view-tests.el ends here
