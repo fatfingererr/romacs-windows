@@ -3405,6 +3405,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-json"
+version = "0.0.21"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "romacs-keeper"
 version = "0.0.21"
 dependencies = [
