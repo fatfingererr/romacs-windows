@@ -149,11 +149,7 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_close(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
-        if let Some(buffer) = self.vm.terminal_bindings.iter().find(|b| b.session == id).map(|b| b.buffer) {
-            self.vm.with_terminal_host(|host| host.close(id)).and_then(|closed| closed).map_err(Fault::Error)?;
-            self.vm.terminal_bindings.retain(|b| b.session != id);
-            self.vm.terminal_ended(id, buffer);
-        }
+        self.vm.close_terminal_binding(id).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
@@ -206,7 +202,7 @@ impl Leaf<'_> {
         let (buffer, published, cursor, screen) = (binding.buffer, binding.revision.is_some(), binding.cursor_byte, binding.screen_start_byte);
         let following = !binding.away.contains(&selected);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        let mut items = Vec::new();
+        let mut items = vec![self.intern(":buffer"), buffer];
         for (key, on) in [(":running", state.running), (":alternate", state.alternate_screen), (":bracketed-paste", state.bracketed_paste),
                           (":application-cursor", state.application_cursor), (":following", following), (":shell-foreground", state.shell_foreground)] {
             items.push(self.intern(key));

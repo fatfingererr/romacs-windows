@@ -20,15 +20,18 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use romacs_record::{ClassRange, Error, Reader, Writer};
 
+pub mod damage;
+
 pub const CLASS: u16 = 2;
 pub const NAME: &str = "terminal";
 /// The version a helper built from this source speaks.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+pub const IDENTIFIED_VERSION: u16 = 2;
 /// The versions a session built from this source speaks.
-pub const VERSIONS: std::ops::RangeInclusive<u16> = 1..=1;
+pub const VERSIONS: std::ops::RangeInclusive<u16> = 1..=VERSION;
 
 #[must_use]
-pub fn helper_class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
+pub fn helper_class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSIONS) }
 #[must_use]
 pub fn session_class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSIONS) }
 
@@ -44,6 +47,8 @@ pub mod kind {
     pub const ACK: u16 = 3;
     /// Session: hang up the shell and end the helper.
     pub const CLOSE: u16 = 4;
+    /// Session: reject the uncommitted revision and request a fresh screen.
+    pub const REFRESH: u16 = 5;
     /// Helper: a piece of a push too large for one record.
     pub const PART: u16 = 10;
     /// Helper: the last piece of a [`super::Push`].

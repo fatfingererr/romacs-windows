@@ -24,12 +24,13 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use romacs_keeper::spawn::{self, End, Spec};
 use romacs_record::{Decoder, Hello, Writer, channel, record};
-use romacs_vm::{TerminalColor, TerminalHost, TerminalInputState, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+use romacs_vm::{TerminalBatch, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPublication, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 
 use crate::terminal_proto::{self as proto, Cell, Push, Row, default_color, dim, kind};
+use crate::terminal_projection::Projection;
 
 /// The colours a program set, by Alacritty's index.
-type Palette = [Option<[u8; 3]>; proto::COLORS];
+pub(crate) type Palette = [Option<[u8; 3]>; proto::COLORS];
 
 fn terminal_color(color: Color, colors: &Palette) -> TerminalColor {
     match color {
@@ -58,30 +59,87 @@ fn indexed_color(index: usize, colors: &Palette) -> TerminalColor {
     }
 }
 
-fn cell_style(cell: &Cell, colors: &Palette) -> TerminalStyle {
+fn symbolic_color(color: Color) -> TerminalColor {
+    let indexed = |index: usize| {
+        let dims = NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize;
+        let fallback = if index < 16 {
+            TerminalFallback::Ansi(index as u8)
+        } else if dims.contains(&index) {
+            TerminalFallback::DimAnsi((index - NamedColor::DimBlack as usize) as u8)
+        } else {
+            match index {
+                n if n == NamedColor::BrightForeground as usize => TerminalFallback::Foreground,
+                n if n == NamedColor::DimForeground as usize => TerminalFallback::DimForeground,
+                _ => TerminalFallback::Rgb(default_color(index)),
+            }
+        };
+        TerminalColor::Palette { index: index as u16, fallback }
+    };
+    match color {
+        Color::Spec(rgb) => TerminalColor::Rgb([rgb.r, rgb.g, rgb.b]),
+        Color::Named(NamedColor::Foreground) => TerminalColor::Foreground,
+        Color::Named(NamedColor::Background) => TerminalColor::Background,
+        Color::Named(name) => indexed(name as usize),
+        Color::Indexed(index) => indexed(usize::from(index)),
+    }
+}
+
+fn cell_style(cell: &Cell, colors: Option<&Palette>) -> TerminalStyle {
+    let color = |color| colors.map_or_else(|| symbolic_color(color), |palette| terminal_color(color, palette));
     let foreground = match cell.fg {
         Color::Spec(rgb) if cell.flags.contains(Flags::DIM) => TerminalColor::Rgb(dim([rgb.r, rgb.g, rgb.b])),
-        Color::Named(name) if (cell.flags & Flags::DIM_BOLD).intersects(Flags::DIM) => terminal_color(Color::Named(name.to_dim()), colors),
-        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 8 => indexed_color(NamedColor::DimBlack as usize + usize::from(index), colors),
-        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 16 => terminal_color(Color::Indexed(index - 8), colors),
-        color => terminal_color(color, colors),
+        Color::Named(name) if (cell.flags & Flags::DIM_BOLD).intersects(Flags::DIM) => color(Color::Named(name.to_dim())),
+        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 8 => colors.map_or_else(
+            || TerminalColor::Palette { index: (NamedColor::DimBlack as usize + usize::from(index)) as u16,
+                                        fallback: TerminalFallback::DimAnsi(index) },
+            |palette| indexed_color(NamedColor::DimBlack as usize + usize::from(index), palette)),
+        Color::Indexed(index) if cell.flags & Flags::DIM_BOLD == Flags::DIM && index < 16 => color(Color::Indexed(index - 8)),
+        value => color(value),
     };
-    TerminalStyle { foreground, background: terminal_color(cell.bg, colors), inverse: cell.flags.contains(Flags::INVERSE), hidden: cell.flags.contains(Flags::HIDDEN) }
+    TerminalStyle { foreground, background: color(cell.bg), inverse: cell.flags.contains(Flags::INVERSE), hidden: cell.flags.contains(Flags::HIDDEN) }
 }
 
 /// One grid line as text and style runs, the runs' bytes from its start.
 #[derive(Clone, Default)]
-struct Projected {
-    text: String,
-    styles: Vec<TerminalStyleRun>,
+pub(crate) struct Projected {
+    pub(crate) text: String,
+    pub(crate) styles: Vec<TerminalStyleRun>,
     /// Where the cursor falls in `text`, when it is on this line.
-    cursor: Option<usize>,
+    pub(crate) cursor: Option<usize>,
+    /// Column boundaries where the UTF-8 byte offset stops equalling
+    /// the column plus its previous displacement.
+    columns: Vec<(u16, i32)>,
+    cells: usize,
+}
+
+impl Projected {
+    fn record_column(&mut self, column: usize) {
+        let displacement = self.text.len() as i32 - column as i32;
+        if self.columns.last().map_or(0, |&(_, shift)| shift) != displacement {
+            self.columns.push((column as u16, displacement));
+        }
+    }
+
+    fn column_byte(&self, column: usize) -> usize {
+        let column = column.min(self.cells);
+        let at = self.columns.partition_point(|&(cell, _)| usize::from(cell) <= column);
+        let shift = at.checked_sub(1).map_or(0, |i| self.columns[i].1);
+        (column as i32 + shift) as usize
+    }
+
+    pub(crate) fn cells(&self) -> usize {
+        self.cells
+    }
+
+    pub(crate) fn cell_bytes(&self, column: usize) -> std::ops::Range<usize> {
+        self.column_byte(column)..self.column_byte(column + 1)
+    }
 }
 
 /// Project ROW of a grid COLUMNS wide. CURSOR is the cursor's column and
 /// whether its next character wraps, when it is on this line; LAST is
 /// whether this is the grid's bottom line, which ends without a newline.
-fn project(row: &Row, columns: usize, cursor: Option<(usize, bool)>, last: bool, colors: &Palette) -> Projected {
+pub(crate) fn project(row: &Row, columns: usize, cursor: Option<(usize, bool)>, last: bool, colors: Option<&Palette>) -> Projected {
     let blank = Cell::default();
     let cell = |column: usize| row.get(column).unwrap_or(&blank);
     let wrapped = columns > 0 && cell(columns - 1).flags.contains(Flags::WRAPLINE);
@@ -94,14 +152,18 @@ fn project(row: &Row, columns: usize, cursor: Option<(usize, bool)>, last: bool,
         }
         if let Some((column, wraps)) = cursor { end = end.max(column + usize::from(wraps)); }
     }
-    let mut out = Projected::default();
+    let mut out = Projected { cells: end, ..Projected::default() };
     for column in 0..end {
         if cursor.is_some_and(|(at, _)| at == column) { out.cursor = Some(out.text.len()); }
         let c = cell(column);
-        if c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { continue; }
+        if c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            out.record_column(column + 1);
+            continue;
+        }
         let start = out.text.len();
         out.text.push(if c.c == '\t' { ' ' } else { c.c });
         out.text.extend(c.zero_width.iter());
+        out.record_column(column + 1);
         let style = cell_style(c, colors);
         if style != TerminalStyle::default() {
             match out.styles.last_mut() {
@@ -161,7 +223,7 @@ impl Mirror {
             if index == history { screen_start_byte = text.len(); }
             let cursor = (index == cursor_line).then_some((usize::from(self.state.cursor_column), self.state.cursor_wraps));
             // A history line never holds the cursor and never changes.
-            let fresh = (index >= history || cached.is_none()).then(|| project(row, columns, cursor, index == last, &self.colors));
+            let fresh = (index >= history || cached.is_none()).then(|| project(row, columns, cursor, index == last, Some(&self.colors)));
             let line = match (&fresh, &*cached) { (Some(fresh), _) => fresh, (None, Some(cached)) => cached, (None, None) => unreachable!("projected above") };
             if let Some(at) = line.cursor { cursor_byte = text.len() + at; }
             styles.extend(line.styles.iter().map(|run| TerminalStyleRun { bytes: text.len() + run.bytes.start..text.len() + run.bytes.end, style: run.style }));
@@ -194,6 +256,8 @@ struct Shared {
     unacked: Option<u64>,
     /// Whether the mirror changed since the last snapshot.
     dirty: bool,
+    projection: Option<Projection>,
+    pending: Option<TerminalBatch>,
     /// The helper is gone, or stopped making sense.
     gone: bool,
     /// Pushes received that carried every line, and that carried a delta.
@@ -204,12 +268,13 @@ struct Shared {
 }
 
 struct Session {
-    stream: UnixStream,
+    commands: Commands,
     /// Keeps the helper alive when this session spawned it itself.
     _control: UnixStream,
     shared: Arc<Mutex<Shared>>,
     _child: Option<Owned>,
     last: Option<TerminalSnapshot>,
+    vm_consumes: bool,
 }
 
 /// A helper this session spawned itself, seen to its end when let go:
@@ -228,24 +293,106 @@ fn send(mut stream: &UnixStream, kind: u16, payload: &[u8]) -> Result<(), String
     stream.write_all(&wire).map_err(|_| "Terminal session has exited".to_string())
 }
 
+type Command = (u16, Vec<u8>);
+
+#[derive(Clone)]
+struct Commands {
+    input: crossbeam_channel::Sender<Command>,
+    control: crossbeam_channel::Sender<Command>,
+}
+
+impl Commands {
+    fn start(stream: UnixStream, id: u64) -> std::io::Result<Self> {
+        let (input, keys) = crossbeam_channel::bounded::<Command>(64);
+        let (control, updates) = crossbeam_channel::bounded::<Command>(4);
+        std::thread::Builder::new().name(format!("term-send-{id}")).spawn(move || {
+            loop {
+                let next = crossbeam_channel::select_biased! {
+                    recv(updates) -> next => next,
+                    recv(keys) -> next => next,
+                };
+                let Ok((kind, bytes)) = next else { break };
+                if send(&stream, kind, &bytes).is_err() || kind == kind::CLOSE { break; }
+            }
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        })?;
+        Ok(Self { input, control })
+    }
+
+    fn send(&self, kind: u16, bytes: Vec<u8>) -> Result<(), String> {
+        let tx = match kind {
+            kind::ACK if !bytes.is_empty() => &self.control,
+            kind::REFRESH | kind::CLOSE => &self.control,
+            _ => &self.input,
+        };
+        tx.try_send((kind, bytes)).map_err(|error| match error {
+            crossbeam_channel::TrySendError::Full(_) => "Terminal command queue is full".into(),
+            crossbeam_channel::TrySendError::Disconnected(_) => "Terminal session has exited".into(),
+        })
+    }
+}
+
+fn apply_damage(shared: &Mutex<Shared>, bytes: &[u8]) -> Result<(), ()> {
+    let damage = proto::damage::Damage::decode(bytes).map_err(drop)?;
+    let (base, state) = (damage.base, damage.state.clone());
+    let mut projection = {
+        let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.unacked.is_some() { return Err(()); }
+        shared.projection.take().unwrap_or_default()
+    };
+    let result = projection.apply(damage);
+    let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared.projection = Some(projection);
+    let grids = result?;
+    let mode = TermMode::from_bits_truncate(state.mode);
+    let color = |which: NamedColor| state.colors.iter().find_map(|&(index, color)| {
+        (usize::from(index) == which as usize).then_some(color)
+    });
+    shared.pending = Some(TerminalBatch { base, revision: state.revision,
+        alternate_screen: mode.contains(TermMode::ALT_SCREEN),
+        default_colors: [color(NamedColor::Foreground), color(NamedColor::Background)], palette: state.colors.clone().into(), grids });
+    if base == 0 { shared.fulls += 1; } else { shared.deltas += 1; }
+    shared.unacked = Some(state.revision);
+    shared.mirror.state = state;
+    Ok(())
+}
+
 /// Apply the helper's pushes to the mirror until the conversation ends.
-fn listen(id: u64, stream: UnixStream, mut decoder: Decoder, shared: Arc<Mutex<Shared>>, mailbox: crate::terminal_wait::Mailbox) -> std::io::Result<()> {
+fn listen(id: u64, stream: UnixStream, mut decoder: Decoder, shared: Arc<Mutex<Shared>>,
+          mailbox: crate::terminal_wait::Mailbox, commands: Commands)
+    -> std::io::Result<()>
+{
     std::thread::Builder::new().name("term-mirror".into()).spawn(move || {
         let (mut buffer, mut parts) = (vec![0u8; 1 << 16], Vec::new());
+        let identified = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).version >= proto::IDENTIFIED_VERSION;
         'read: loop {
             loop {
                 match decoder.pop() {
-                    Ok(Some(record)) if record.kind == kind::PART => parts.extend_from_slice(&record.payload),
-                    Ok(Some(record)) if record.kind == kind::PUSH => {
+                    Ok(Some(record)) if matches!(record.kind, kind::PART | kind::PUSH) => {
+                        if identified && parts.len() + record.payload.len() > proto::damage::MAX_DAMAGE_BYTES {
+                            break 'read;
+                        }
                         parts.extend_from_slice(&record.payload);
+                        if record.kind == kind::PART { continue; }
+                        if identified {
+                            if apply_damage(&shared, &std::mem::take(&mut parts)).is_err() {
+                                let mut current = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                current.pending = None;
+                                current.unacked = None;
+                                if commands.send(kind::REFRESH, Vec::new()).is_err() { break 'read; }
+                                continue;
+                            }
+                            mailbox.mark(id);
+                            continue;
+                        }
                         let push = Push::decode(&std::mem::take(&mut parts));
-                        let mut shared = shared.lock().unwrap();
+                        let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let Ok(push) = push else { break 'read };
                         let (full, revision) = (push.scrolled.is_none(), push.revision);
                         if shared.mirror.apply(push).is_err() {
                             // Ask again from nothing: an OPEN is answered in full.
                             let size = Writer::default().u16(shared.mirror.state.columns).u16(shared.mirror.state.rows).finish();
-                            if send(&stream, kind::OPEN, &size).is_err() || send(&stream, kind::ACK, &[]).is_err() { break 'read; }
+                            if commands.send(kind::OPEN, size).is_err() || commands.send(kind::ACK, Vec::new()).is_err() { break 'read; }
                             continue;
                         }
                         if full { shared.fulls += 1; } else { shared.deltas += 1; }
@@ -263,7 +410,8 @@ fn listen(id: u64, stream: UnixStream, mut decoder: Decoder, shared: Arc<Mutex<S
                 _ => break,
             }
         }
-        let mut shared = shared.lock().unwrap();
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (shared.gone, shared.dirty) = (true, true);
         shared.mirror.state.running = false;
         drop(shared);
@@ -360,14 +508,30 @@ impl Service {
         let id = self.next_id.checked_add(1).ok_or("Terminal session identifiers exhausted")?;
         let state = Push { columns, rows, running: true, ..Push::default() };
         let mirror = Mirror { lines: VecDeque::from(vec![(Row::new(), None); usize::from(rows)]), state, colors: Box::new([None; proto::COLORS]) };
-        let shared = Arc::new(Mutex::new(Shared { mirror, unacked: None, dirty: true, gone: false, fulls: 0, deltas: 0, version }));
-        listen(id, ours.try_clone().map_err(|e| e.to_string())?, decoder, shared.clone(), self.mailbox.clone()).map_err(|e| e.to_string())?;
-        self.sessions.insert(id, Session { stream: ours, _control: control, shared, _child: child, last: None });
+        let shared = Arc::new(Mutex::new(Shared { mirror, unacked: None, dirty: true,
+            projection: None, pending: None, gone: false, fulls: 0, deltas: 0, version }));
+        let commands = Commands::start(ours.try_clone().map_err(|e| e.to_string())?, id).map_err(|e| e.to_string())?;
+        listen(id, ours, decoder, shared.clone(), self.mailbox.clone(), commands.clone()).map_err(|e| e.to_string())?;
+        self.sessions.insert(id, Session { commands, _control: control, shared, _child: child,
+            last: None, vm_consumes: false });
         self.next_id = id;
         self.mailbox.mark(id);
         Ok(id)
     }
 
+
+    /// Ask the helper to restart publication after the consumer lost its base.
+    pub fn refresh(&mut self, session: u64) -> Result<(), String> {
+        let session = self.session(session)?;
+        let mut shared = session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.version < proto::IDENTIFIED_VERSION {
+            let size = Writer::default().u16(shared.mirror.state.columns).u16(shared.mirror.state.rows).finish();
+            return session.commands.send(kind::OPEN, size);
+        }
+        shared.unacked = None;
+        shared.pending = None;
+        session.commands.send(kind::REFRESH, Vec::new())
+    }
 }
 
 /// See a helper this session spawned itself to its end.
@@ -404,20 +568,20 @@ impl TerminalHost for Service {
 
     fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String> {
         let session = self.session(session)?;
-        if !session.shared.lock().unwrap().mirror.state.running { return Err("Terminal session has exited".into()); }
-        if bytes.is_empty() { Ok(()) } else { send(&session.stream, kind::INPUT, bytes) }
+        if !session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mirror.state.running { return Err("Terminal session has exited".into()); }
+        if bytes.is_empty() { Ok(()) } else { session.commands.send(kind::INPUT, bytes.to_vec()) }
     }
 
     fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String> {
         if columns < 2 || rows == 0 { return Err("Terminal dimensions require at least two columns and one row".into()); }
         let session = self.session(session)?;
-        if !session.shared.lock().unwrap().mirror.state.running { return Ok(()); }
-        let _ = send(&session.stream, kind::OPEN, &Writer::default().u16(columns).u16(rows).finish());
+        if !session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mirror.state.running { return Ok(()); }
+        session.commands.send(kind::OPEN, Writer::default().u16(columns).u16(rows).finish())?;
         Ok(())
     }
 
     fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String> {
-        let shared = self.session(session)?.shared.lock().unwrap();
+        let shared = self.session(session)?.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (state, mode) = (&shared.mirror.state, TermMode::from_bits_truncate(shared.mirror.state.mode));
         Ok(TerminalInputState { running: state.running, application_cursor: mode.contains(TermMode::APP_CURSOR), bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
                                 alternate_screen: mode.contains(TermMode::ALT_SCREEN), shell_foreground: state.running && state.shell_foreground })
@@ -427,13 +591,31 @@ impl TerminalHost for Service {
 
     fn snapshot(&mut self, session: u64) -> Result<TerminalSnapshot, String> {
         let session = self.session(session)?;
-        let mut shared = session.shared.lock().unwrap();
+        let mut shared = session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.version >= proto::IDENTIFIED_VERSION {
+            if shared.unacked.is_none() && let Some(last) = &session.last
+                && last.revision == shared.mirror.state.revision && last.running == shared.mirror.state.running
+            {
+                return Ok(last.clone());
+            }
+            let snapshot = shared.projection.as_ref().map(|p| p.snapshot(&shared.mirror.state));
+            if !session.vm_consumes && let Some(revision) = shared.unacked {
+                session.commands.send(kind::ACK, Writer::default().u64(revision).finish())?;
+                shared.unacked = None;
+                shared.pending = None;
+            }
+            if let Some(snapshot) = snapshot {
+                session.last = Some(snapshot.clone());
+                return Ok(snapshot);
+            }
+            if let Some(last) = &session.last { return Ok(last.clone()); }
+        }
         if let (false, Some(last)) = (shared.dirty, &session.last) { return Ok(last.clone()); }
         shared.dirty = false;
         let revision = session.last.as_ref().map_or(1, |last| last.revision);
         let mut snapshot = shared.mirror.snapshot(revision);
         // The helper may send its next push: this one is on its way to the buffer.
-        if shared.unacked.take().is_some() && !shared.gone { let _ = send(&session.stream, kind::ACK, &[]); }
+        if shared.unacked.take().is_some() && !shared.gone { let _ = session.commands.send(kind::ACK, Vec::new()); }
         drop(shared);
         if let Some(last) = &session.last {
             if *last == snapshot { return Ok(last.clone()); }
@@ -443,18 +625,41 @@ impl TerminalHost for Service {
         Ok(snapshot)
     }
 
+    fn publication(&mut self, session: u64) -> Result<TerminalPublication, String> {
+        let current = self.session(session)?;
+        current.vm_consumes = true;
+        let mut shared = current.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.version >= proto::IDENTIFIED_VERSION {
+            return Ok(shared.pending.take().map_or(TerminalPublication::Pending, TerminalPublication::Delta));
+        }
+        drop(shared);
+        self.snapshot(session).map(TerminalPublication::Snapshot)
+    }
+
+    fn published(&mut self, session: u64, revision: u64, applied: bool) -> Result<(), String> {
+        let session = self.session(session)?;
+        let mut shared = session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.unacked != Some(revision) {
+            return Err("Terminal publication acknowledgment lost its revision".into());
+        }
+        let kind = if applied { kind::ACK } else { kind::REFRESH };
+        session.commands.send(kind, Writer::default().u64(revision).finish())?;
+        shared.unacked = None;
+        Ok(())
+    }
+
     fn transport_counts(&mut self, session: u64) -> Option<(u64, u64)> {
-        let shared = self.sessions.get(&session)?.shared.lock().unwrap();
+        let shared = self.sessions.get(&session)?.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Some((shared.fulls, shared.deltas))
     }
 
     fn helper_version(&mut self, session: u64) -> Option<u16> {
-        Some(self.sessions.get(&session)?.shared.lock().unwrap().version)
+        Some(self.sessions.get(&session)?.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).version)
     }
 
     fn close(&mut self, session: u64) -> Result<(), String> {
         let session = self.sessions.remove(&session).ok_or_else(|| format!("Unknown terminal session {session}"))?;
-        let _ = send(&session.stream, kind::CLOSE, &[]);
+        let _ = session.commands.send(kind::CLOSE, Vec::new());
         Ok(())
     }
 }

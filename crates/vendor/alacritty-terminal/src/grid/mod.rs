@@ -137,6 +137,12 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_clear_revision: u64,
+
+    #[cfg_attr(feature = "serde", serde(skip))]
+    width_revision: u64,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -144,6 +150,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            history_clear_revision: 0,
+            width_revision: 0,
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
@@ -382,8 +390,14 @@ impl<T> Grid<T> {
         }
     }
 
+    /// Revision of the last explicit history clear.
+    pub fn history_clear_revision(&self) -> u64 {
+        self.history_clear_revision
+    }
+
     #[inline]
     pub fn clear_history(&mut self) {
+        self.history_clear_revision += 1;
         // Explicitly purge all lines from history.
         self.raw.shrink_lines(self.history_size());
 

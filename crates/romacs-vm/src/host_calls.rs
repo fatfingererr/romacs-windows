@@ -217,6 +217,8 @@ impl TerminalHost for Counted<Box<dyn TerminalHost>> {
         fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String>;
         fn changed_sessions(&mut self) -> Vec<u64>;
         fn snapshot(&mut self, session: u64) -> Result<TerminalSnapshot, String>;
+        fn publication(&mut self, session: u64) -> Result<crate::TerminalPublication, String>;
+        fn published(&mut self, session: u64, revision: u64, applied: bool) -> Result<(), String>;
         fn close(&mut self, session: u64) -> Result<(), String>;
         fn transport_counts(&mut self, session: u64) -> Option<(u64, u64)>;
         fn helper_version(&mut self, session: u64) -> Option<u16>;

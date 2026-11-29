@@ -114,7 +114,7 @@ pub(super) struct Question {
 /// default colours where its buffer shows a terminal.
 fn window_faces(vm: &Vm, ft: &FaceTable, buffer: Value) -> WindowFaces {
     let mut faces = WindowFaces::new(ft);
-    if let Some(binding) = vm.terminal_bindings.iter().find(|binding| binding.buffer == buffer) {
+    if let Some(binding) = vm.terminal_bindings.iter().find(|binding| binding.contains_buffer(buffer)) {
         if let Some(color) = binding.default_colors[0] { faces.default.foreground = color; }
         if let Some(color) = binding.default_colors[1] { faces.default.background = color; }
     }
@@ -282,10 +282,11 @@ impl Vm {
                region: Option<&std::ops::Range<usize>>, mut sources: ElementFaces) -> Result<Walk> {
         let ft = self.face_table(table);
         let faces = window_faces(self, ft, buffer);
-        let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer);
-        let styles = terminal.map_or(&[][..], |binding| binding.styles.as_ref());
+        let terminal = self.terminal_bindings.iter().find(|binding| binding.contains_buffer(buffer));
+        let visible_styles = terminal.and_then(|binding| binding.styles_for(buffer)).map_or_else(Vec::new, |styles| styles.in_range(shown.clone()));
+        let styles = visible_styles.as_slice();
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-        let mut rows = Rows { vm: self, b, table, ft, region, styles, style_index: styles.partition_point(|run| run.bytes.end <= shown.start),
+        let mut rows = Rows { vm: self, b, table, ft, region, styles, palette: terminal.map_or(&[], |binding| binding.palette.as_ref()), style_index: styles.partition_point(|run| run.bytes.end <= shown.start),
             ansi: if styles.is_empty() { crate::terminal_host::DEFAULT_ANSI } else { self.terminal_ansi() },
             region_background: self.named(ft, "region").map(|i| faces.get(ft, i).background),
             // A control character other than TAB and newline shows as an escape.
@@ -391,6 +392,7 @@ struct Rows<'v> {
     region: Option<&'v std::ops::Range<usize>>,
     styles: &'v [crate::terminal_host::TerminalStyleRun],
     style_index: usize,
+    palette: &'v [(u16, [u8; 3])],
     ansi: [[u8; 3]; 16],
     region_background: Option<[u8; 3]>,
     escape: Option<FaceHandle>,
@@ -414,7 +416,7 @@ impl Rows<'_> {
             layered = false;
             let (default, ansi) = (&self.faces.default, &self.ansi);
             face = *self.terminal_faces.entry(run.style).or_insert_with(|| {
-                let resolved = run.style.face(default, ansi);
+                let resolved = run.style.with_palette(self.palette).face(default, ansi);
                 if resolved == *default { return FaceHandle(0); }
                 ft.add(resolved)
             });

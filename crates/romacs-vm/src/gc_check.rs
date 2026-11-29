@@ -205,9 +205,7 @@ impl Vm {
 
     fn reference_buffer_roots(&self, values: &mut Vec<Value>) {
         for binding in &self.terminal_bindings {
-            values.push(binding.buffer);
-            values.extend_from_slice(&binding.away);
-            values.extend_from_slice(&binding.unremapped_maps);
+            values.extend(binding.values());
         }
         values.extend(self.buffer_order.iter());
     }

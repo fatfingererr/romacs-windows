@@ -141,3 +141,23 @@ fn resizing_alternate_reports_lineage_for_the_inactive_primary_grid() {
     term.swap_alt();
     assert_eq!(term.grid()[Line(0)][Column(0)].c, '界');
 }
+
+#[test]
+fn insert_and_delete_columns_keep_origin_of_the_shifted_cells() {
+    use alacritty_terminal::Term;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::vte::ansi::Handler;
+
+    let size = Grid::<Cell>::new(4, 8, 0);
+    let mut term = Term::new(Default::default(), &size, VoidListener);
+    term.grid_mut().cursor.point.column = Column(2);
+    let id = term.grid()[Line(0)].row_stamp().0;
+    term.insert_blank(2);
+    let inserted = term.grid_mut()[Line(0)].take_column_sources().unwrap();
+    assert_eq!(inserted.iter().map(|span| (span.old_row, span.old_column, span.new_column, span.columns))
+        .collect::<Vec<_>>(), [(id, 0, 0, 2), (id, 2, 4, 4)]);
+    term.delete_chars(2);
+    let deleted = term.grid_mut()[Line(0)].take_column_sources().unwrap();
+    assert_eq!(deleted.iter().map(|span| (span.old_row, span.old_column, span.new_column, span.columns))
+        .collect::<Vec<_>>(), [(id, 0, 0, 2), (id, 4, 2, 4)]);
+}

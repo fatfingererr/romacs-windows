@@ -487,9 +487,12 @@ exited.  Any other buffer of that name is someone's text: a `user-error'."
     (kill-buffer buffer)))
 
 (defun romacs-term--running-buffer (name)
-  "The buffer called NAME, if a terminal runs in it."
-  (let ((buffer (get-buffer name)))
-    (and buffer (with-current-buffer buffer (romacs-term-running-p)) buffer)))
+  "The active screen buffer of the terminal called NAME, if it runs."
+  (when-let* ((buffer (get-buffer name)))
+    (with-current-buffer buffer
+      (when (romacs-term-running-p)
+        (or (plist-get (romacs--term-state (romacs-term--session)) :buffer)
+            buffer)))))
 
 (defun romacs-term (&optional shell arg)
   "Switch to the terminal *romacs-term*, or start it running SHELL in

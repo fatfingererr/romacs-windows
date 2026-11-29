@@ -19,6 +19,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.resize_with_lineage(reflow, lines, columns);
     }
 
+    /// Revision of column changes, including changes back to an earlier width.
+    pub fn width_revision(&self) -> u64 {
+        self.width_revision
+    }
+
     /// Resize and report the old cells carried into new rows on a width change.
     pub fn resize_with_lineage<D>(&mut self, reflow: bool, lines: usize, columns: usize) -> Vec<ReflowedRow>
     where
@@ -34,6 +39,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Ordering::Equal => (),
         }
 
+        if self.columns != columns {
+            self.width_revision += 1;
+        }
         let lineage = match self.columns.cmp(&columns) {
             Ordering::Less => self.grow_columns(reflow, columns),
             Ordering::Greater => self.shrink_columns(reflow, columns),

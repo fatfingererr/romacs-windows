@@ -1,11 +1,29 @@
-use crate::{Value, Vm};
+use crate::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication, Value, Vm};
+use crate::coordinates::ByteOffset;
+use crate::data::Object;
+use crate::terminal_edits::TerminalStyles;
 
 /// Terminal defaults follow the editor theme: the default colours and the
 /// sixteen base colours (`ansi-color-*' faces) a session has not set
 /// itself; a colour the session set, and the 256-colour cube and greys,
 /// remain literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
-pub enum TerminalColor { Foreground, Background, DimForeground, Ansi(u8), DimAnsi(u8), Rgb([u8; 3]) }
+pub enum TerminalColor {
+    Foreground,
+    Background,
+    DimForeground,
+    Ansi(u8),
+    DimAnsi(u8),
+    Rgb([u8; 3]),
+    Palette { index: u16, fallback: TerminalFallback },
+}
+
+/// What a palette entry means before the terminal program sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
+pub enum TerminalFallback { Foreground, DimForeground, Ansi(u8), DimAnsi(u8), Rgb([u8; 3]) }
+
+pub type TerminalPalette = std::sync::Arc<[(u16, [u8; 3])]>;
+
 
 /// The sixteen base colours where no theme gives them: Alacritty's.
 pub const DEFAULT_ANSI: [[u8; 3]; 16] = [
@@ -34,6 +52,26 @@ impl Default for TerminalStyle {
 }
 
 impl TerminalStyle {
+    /// Resolve named and indexed colors against the current terminal palette.
+    pub fn with_palette(self, palette: &[(u16, [u8; 3])]) -> Self {
+        let rgb = |index| palette.iter().find_map(|&(slot, color)| (slot == index).then_some(color));
+        let resolve = |color| {
+            let TerminalColor::Palette { index, fallback } = color else { return color };
+            if let Some(value) = rgb(index) {
+                return TerminalColor::Rgb(value);
+            }
+            match fallback {
+                TerminalFallback::Foreground => TerminalColor::Foreground,
+                TerminalFallback::DimForeground => TerminalColor::DimForeground,
+                TerminalFallback::Ansi(n) => TerminalColor::Ansi(n),
+                TerminalFallback::DimAnsi(n) => rgb(u16::from(n)).map_or(TerminalColor::DimAnsi(n),
+                    |value| TerminalColor::Rgb(dim(value))),
+                TerminalFallback::Rgb(value) => TerminalColor::Rgb(value),
+            }
+        };
+        Self { foreground: resolve(self.foreground), background: resolve(self.background), ..self }
+    }
+
     /// The face this style draws in over DEFAULT, the sixteen base colours
     /// ANSI resolved from the theme.
     pub(crate) fn face(self, default: &romacs_layout_input::Face, ansi: &[[u8; 3]; 16]) -> romacs_layout_input::Face {
@@ -44,6 +82,7 @@ impl TerminalStyle {
             TerminalColor::Ansi(n) => ansi[usize::from(n) % 16],
             TerminalColor::DimAnsi(n) => dim(ansi[usize::from(n) % 16]),
             TerminalColor::Rgb(rgb) => rgb,
+            TerminalColor::Palette { .. } => unreachable!("terminal palette resolved before drawing"),
         };
         let (mut foreground, mut background) = (color(self.foreground), color(self.background));
         if self.inverse { std::mem::swap(&mut foreground, &mut background); }
@@ -87,6 +126,25 @@ pub struct TerminalInputState {
 }
 
 impl TerminalSnapshot {
+    fn validate(&self) -> Result<(), String> {
+        if self.columns == 0 || self.rows == 0 || self.screen_start_byte > self.cursor_byte
+            || !self.text.is_char_boundary(self.cursor_byte)
+            || !self.text.is_char_boundary(self.screen_start_byte)
+        {
+            return Err("Invalid terminal publication".into());
+        }
+        let mut end = 0;
+        for run in self.styles.iter() {
+            if run.bytes.start < end || run.bytes.start >= run.bytes.end
+                || !self.text.is_char_boundary(run.bytes.start) || !self.text.is_char_boundary(run.bytes.end)
+            {
+                return Err("Invalid terminal style range".into());
+            }
+            end = run.bytes.end;
+        }
+        Ok(())
+    }
+
     /// Read protocol flags from an immutable publication.
     pub fn input_state(&self) -> TerminalInputState {
         // A publication does not know the foreground process group.
@@ -114,6 +172,12 @@ pub trait TerminalHost {
     /// Drain identities whose native state changed since the last publication pass.
     fn changed_sessions(&mut self) -> Vec<u64>;
     fn snapshot(&mut self, session: u64) -> Result<TerminalSnapshot, String>;
+    fn publication(&mut self, session: u64) -> Result<TerminalPublication, String> {
+        self.snapshot(session).map(TerminalPublication::Snapshot)
+    }
+    fn published(&mut self, _session: u64, _revision: u64, _applied: bool) -> Result<(), String> {
+        Ok(())
+    }
     fn close(&mut self, session: u64) -> Result<(), String>;
     /// How many of SESSION's updates arrived as the whole grid, and how
     /// many as a change to it; `None` for a host that has no such transport.
@@ -124,10 +188,30 @@ pub trait TerminalHost {
 }
 
 #[derive(romacs_snapshot::Snapshot)]
+struct SavedView {
+    window: Value,
+    point: Value,
+    start: Value,
+}
+
+#[derive(romacs_snapshot::Snapshot)]
+struct DormantScreen {
+    buffer: Value,
+    away: Vec<Value>,
+    views: Vec<SavedView>,
+    styles: TerminalStyles,
+    text_revision: Option<u64>,
+    cursor_byte: usize,
+    screen_start_byte: usize,
+}
+
+#[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct TerminalBinding {
     pub(crate) buffer: Value,
     pub(crate) session: u64,
     pub(crate) revision: Option<u64>,
+    text_revision: Option<u64>,
+    dormant: Option<DormantScreen>,
     /// The windows showing the buffer that do not follow the terminal: a
     /// command moved their point off the cursor or their start off the
     /// grid, or its user freed it (`romacs-term-leave'), on either screen.
@@ -136,8 +220,9 @@ pub(crate) struct TerminalBinding {
     pub(crate) away: Vec<Value>,
     pub(crate) columns: u16,
     pub(crate) rows: u16,
-    pub(crate) styles: std::sync::Arc<[TerminalStyleRun]>,
+    pub(crate) styles: TerminalStyles,
     pub(crate) default_colors: [Option<[u8; 3]>; 2],
+    pub(crate) palette: TerminalPalette,
     /// The last publication's cursor and first grid row, in buffer bytes.
     pub(crate) cursor_byte: usize,
     pub(crate) screen_start_byte: usize,
@@ -153,8 +238,37 @@ pub(crate) struct TerminalBinding {
 
 impl TerminalBinding {
     pub(crate) fn new(buffer: Value, session: u64, columns: u16, rows: u16) -> Self {
-        Self { buffer, session, revision: None, away: Vec::new(), columns, rows, styles: std::sync::Arc::from([]),
-               default_colors: [None; 2], cursor_byte: 0, screen_start_byte: 0, alternate: false, unremapped: None, unremapped_maps: Vec::new() }
+        Self { buffer, session, revision: None, text_revision: None, dormant: None, away: Vec::new(), columns, rows, styles: TerminalStyles::default(),
+               default_colors: [None; 2], palette: std::sync::Arc::from([]), cursor_byte: 0, screen_start_byte: 0, alternate: false, unremapped: None, unremapped_maps: Vec::new() }
+    }
+
+    pub(crate) fn contains_buffer(&self, buffer: Value) -> bool {
+        self.buffer == buffer || self.dormant.as_ref().is_some_and(|screen| screen.buffer == buffer)
+    }
+
+    pub(crate) fn styles_for(&self, buffer: Value) -> Option<&TerminalStyles> {
+        if self.buffer == buffer { return Some(&self.styles); }
+        self.dormant.as_ref().filter(|screen| screen.buffer == buffer).map(|screen| &screen.styles)
+    }
+
+    pub(crate) fn visit_values(&mut self) -> impl Iterator<Item = &mut Value> {
+        std::iter::once(&mut self.buffer)
+            .chain(&mut self.away)
+            .chain(&mut self.unremapped_maps)
+            .chain(self.dormant.iter_mut().flat_map(|screen| {
+                std::iter::once(&mut screen.buffer).chain(&mut screen.away)
+                    .chain(screen.views.iter_mut().flat_map(|view| [&mut view.window, &mut view.point, &mut view.start]))
+            }))
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        std::iter::once(self.buffer)
+            .chain(self.away.iter().copied())
+            .chain(self.unremapped_maps.iter().copied())
+            .chain(self.dormant.iter().flat_map(|screen| {
+                std::iter::once(screen.buffer).chain(screen.away.iter().copied())
+                    .chain(screen.views.iter().flat_map(|view| [view.window, view.point, view.start]))
+            }))
     }
 }
 
@@ -163,6 +277,25 @@ impl TerminalBinding {
 fn viewport_start(text: &str, screen: usize, cursor: usize, rows: usize) -> usize {
     let breaks: Vec<usize> = text[screen..cursor].match_indices('\n').map(|(i, _)| screen + i + 1).collect();
     if breaks.len() < rows { screen } else { breaks[breaks.len() - rows] }
+}
+
+/// The single replacement used by the original, unidentified protocol.
+fn snapshot_edit(old: &str, new: &str) -> TerminalEdit {
+    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
+    TerminalEdit { bytes: prefix..old.len() - suffix, text: new[prefix..new.len() - suffix].to_owned() }
+}
+
+fn edited_point(point: usize, edit: &TerminalEdit) -> usize {
+    if point <= edit.bytes.start {
+        point
+    } else if point >= edit.bytes.end {
+        edit.bytes.start + edit.text.len() + point - edit.bytes.end
+    } else {
+        edit.bytes.start + (point - edit.bytes.start).min(edit.text.len())
+    }
 }
 
 impl Vm {
@@ -212,115 +345,325 @@ impl Vm {
 
     /// Apply publications to their buffers; return whether a displayed buffer changed.
     pub fn poll_terminal_output(&mut self) -> Result<bool, String> {
-        use crate::coordinates::ByteOffset;
-        use crate::data::Object;
         let Ok(ready) = self.with_terminal_host(|host| host.changed_sessions()) else { return Ok(false); };
         if self.terminal_bindings.is_empty() { return Ok(false); }
         self.ensure_windows()?;
         let mut changed = false;
         let mut index = 0;
         while index < self.terminal_bindings.len() {
-            let (buffer, session, revision) = {
-                let binding = &self.terminal_bindings[index];
-                (binding.buffer, binding.session, binding.revision)
-            };
+            let binding = &self.terminal_bindings[index];
+            let (buffer, session, revision) = (binding.buffer, binding.session, binding.revision);
             if !self.live_buffer_value(buffer) {
-                self.with_terminal_host(|host| host.close(session))??;
-                self.terminal_bindings.remove(index);
-                self.terminal_ended(session, buffer);
+                self.close_terminal_binding(session)?;
                 changed |= self.buffer_is_displayed(buffer)?;
                 continue;
             }
-            if revision.is_some() && !ready.contains(&session) { index += 1; continue; }
-            let snapshot = self.terminal_snapshot(session)?;
-            if snapshot.columns == 0 || snapshot.rows == 0
-                || !snapshot.text.is_char_boundary(snapshot.cursor_byte)
-                || !snapshot.text.is_char_boundary(snapshot.screen_start_byte)
-                || snapshot.screen_start_byte > snapshot.cursor_byte
-            {
-                return Err("Invalid terminal publication".into());
-            }
-            let mut previous_end = 0;
-            for run in snapshot.styles.iter() {
-                if run.bytes.start < previous_end || run.bytes.start >= run.bytes.end
-                    || !snapshot.text.is_char_boundary(run.bytes.start) || !snapshot.text.is_char_boundary(run.bytes.end) {
-                    return Err("Invalid terminal style range".into());
-                }
-                previous_end = run.bytes.end;
-            }
-            if revision == Some(snapshot.revision) {
-                index += 1;
-                continue;
-            }
-            // A switch of screens returns free windows to input: the text
-            // they were freed over is gone. Within one screen they stay free.
-            if snapshot.alternate_screen != self.terminal_bindings[index].alternate { self.terminal_bindings[index].away.clear(); }
-            self.prune_away(index)?;
-            // Buffer point is the selected window's when it shows the buffer.
-            let selected = self.selected_window_value()?;
-            let selected_shows = self.window(selected)?.buffer == buffer;
-            let follow = !(selected_shows && self.terminal_bindings[index].away.contains(&selected));
-            // Decided before the new text moves (or, when history rolls
-            // over, collapses) their markers.
-            let following = self.following_windows(index)?;
-            let Object::Buffer(text) = self.object_mut(buffer)? else {
-                return Err("Terminal requires a Unicode buffer".into());
-            };
-            let old = text.as_str();
-            let point = text.point.0;
-            let mut prefix = old.bytes().zip(snapshot.text.bytes()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(prefix) || !snapshot.text.is_char_boundary(prefix) { prefix -= 1; }
-            let mut suffix = old[prefix..].bytes().rev().zip(snapshot.text[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(old.len() - suffix) || !snapshot.text.is_char_boundary(snapshot.text.len() - suffix) { suffix -= 1; }
-            let end = old.len() - suffix;
-            let inserted_end = snapshot.text.len() - suffix;
-            let next_point = if follow {
-                snapshot.cursor_byte
-            } else if point <= prefix {
-                point
-            } else if point >= end {
-                inserted_end + point - end
-            } else {
-                prefix + (point - prefix).min(inserted_end - prefix)
-            };
-            if prefix != end || prefix != inserted_end {
-                let index = buffer.index(0)? - 1;
-                let marks = self.family_record(index);
-                let Object::Buffer(text) = self.objects.entry_mut(index) else { unreachable!("terminal buffer") };
-                let edited = text.replace(ByteOffset(prefix)..ByteOffset(end), &snapshot.text.as_bytes()[prefix..inserted_end]);
-                self.family_fetch(marks);
-                edited?;
-            }
-            let Object::Buffer(text) = self.object_mut(buffer)? else { unreachable!("terminal buffer") };
-            let mut next_point = next_point.min(snapshot.text.len());
-            while !snapshot.text.is_char_boundary(next_point) { next_point -= 1; }
-            let accessible = text.accessible();
-            text.point = ByteOffset(next_point.clamp(accessible.start.0, accessible.end.0));
-            // HOST(pure, internal): the buffer's modified flag, not a file's
-            text.state.set_modified(false);
-            if prefix != end || prefix != inserted_end {
-                self.evaporate_overlays_at(buffer, ByteOffset(prefix)..ByteOffset(inserted_end))?;
-            }
-            if !following.is_empty() {
-                let point = Value::integer(snapshot.text[..snapshot.cursor_byte].chars().count() as i64 + 1)?;
-                let start = Value::integer(snapshot.text[..snapshot.screen_start_byte].chars().count() as i64 + 1)?;
-                for window in following {
-                    let window = self.window(window)?;
-                    let (point_marker, start_marker) = (window.point, window.start);
-                    self.set_marker_object(point_marker, point, buffer)?;
-                    self.set_marker_object(start_marker, start, buffer)?;
+            if revision.is_none() || ready.contains(&session) {
+                let update = self.with_terminal_host(|host| host.publication(session))??;
+                if self.apply_terminal_output(index, update)? {
+                    changed |= self.buffer_is_displayed(self.terminal_bindings[index].buffer)?;
                 }
             }
-            self.terminal_bindings[index].cursor_byte = snapshot.cursor_byte;
-            self.terminal_bindings[index].screen_start_byte = snapshot.screen_start_byte;
-            self.terminal_bindings[index].alternate = snapshot.alternate_screen;
-            self.terminal_bindings[index].default_colors = snapshot.default_colors;
-            self.terminal_bindings[index].styles = snapshot.styles.clone();
-            self.terminal_bindings[index].revision = Some(snapshot.revision);
-            changed |= self.buffer_is_displayed(buffer)?;
             index += 1;
         }
         Ok(changed)
+    }
+
+    pub(crate) fn close_terminal_binding(&mut self, session: u64) -> Result<(), String> {
+        let Some(index) = self.terminal_bindings.iter().position(|binding| binding.session == session)
+            else { return Ok(()) };
+        self.with_terminal_host(|host| host.close(session))??;
+        let binding = &self.terminal_bindings[index];
+        if binding.alternate && self.live_buffer_value(binding.buffer)
+            && binding.dormant.as_ref().is_some_and(|screen| self.live_buffer_value(screen.buffer))
+        {
+            self.switch_terminal_screen(index)?;
+        }
+        let binding = self.terminal_bindings.remove(index);
+        self.terminal_ended(session, binding.buffer);
+        if let Some(screen) = binding.dormant {
+            self.terminal_ended(session, screen.buffer);
+            if !binding.alternate && self.live_buffer_value(screen.buffer) {
+                self.kill_buffer_model(screen.buffer)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_terminal_output(&mut self, index: usize, update: TerminalPublication) -> Result<bool, String> {
+        match update {
+            TerminalPublication::Pending => Ok(false),
+            TerminalPublication::Snapshot(snapshot) => {
+                if self.terminal_bindings[index].revision == Some(snapshot.revision) {
+                    return Ok(false);
+                }
+                self.apply_terminal_snapshot(index, snapshot)?;
+                Ok(true)
+            }
+            TerminalPublication::Delta(batch) => {
+                let session = self.terminal_bindings[index].session;
+                let revision = batch.revision;
+                let result = self.apply_terminal_batch(index, batch);
+                let applied = matches!(result, Ok(true));
+                let acknowledged = self.with_terminal_host(|host| host.published(session, revision, applied));
+                result.and_then(|applied| acknowledged?.map(|()| applied))
+            }
+        }
+    }
+
+    fn apply_terminal_snapshot(&mut self, index: usize, snapshot: TerminalSnapshot) -> Result<(), String> {
+        snapshot.validate()?;
+        let buffer = self.terminal_bindings[index].buffer;
+        let Object::Buffer(text) = self.object(buffer)? else {
+            return Err("Terminal requires a Unicode buffer".into());
+        };
+        let edit = snapshot_edit(text.as_str(), &snapshot.text);
+        let edits = if edit.bytes.is_empty() && edit.text.is_empty() { &[][..] } else { std::slice::from_ref(&edit) };
+        self.update_terminal_buffer(index, edits, snapshot.cursor_byte, snapshot.screen_start_byte,
+                                    snapshot.alternate_screen, false)?;
+        let binding = &mut self.terminal_bindings[index];
+        binding.styles.reset(&snapshot.styles);
+        binding.default_colors = snapshot.default_colors;
+        binding.revision = Some(snapshot.revision);
+        Ok(())
+    }
+
+    fn apply_terminal_batch(&mut self, index: usize, mut batch: TerminalBatch) -> Result<bool, String> {
+        let binding = &self.terminal_bindings[index];
+        if batch.base != 0 && binding.revision != Some(batch.base) {
+            return Ok(false);
+        }
+        if self.terminal_bindings[index].dormant.is_none() &&
+            (batch.alternate_screen || batch.grids.iter().any(|grid| grid.alternate_screen))
+        {
+            self.create_alternate_buffer(index)?;
+        }
+        for grid in &mut batch.grids {
+            if !self.validate_terminal_grid(index, batch.base, grid)? {
+                return Ok(false);
+            }
+        }
+        if batch.alternate_screen != self.terminal_bindings[index].alternate {
+            self.switch_terminal_screen(index)?;
+        }
+        let updated_inactive = batch.grids.iter().any(|grid| grid.alternate_screen != batch.alternate_screen);
+        for grid in batch.grids {
+            if grid.alternate_screen == batch.alternate_screen {
+                self.update_terminal_buffer(index, &grid.edits, grid.cursor_byte, grid.screen_start_byte,
+                                            grid.alternate_screen, true)?;
+                self.terminal_bindings[index].styles.replace(grid.keep_styles, grid.styles);
+            } else {
+                self.update_dormant_grid(index, grid)?;
+            }
+        }
+        let binding = &mut self.terminal_bindings[index];
+        if batch.base == 0 && !updated_inactive && let Some(screen) = &mut binding.dormant {
+            screen.text_revision = None;
+        }
+        binding.default_colors = batch.default_colors;
+        binding.palette = batch.palette;
+        binding.revision = Some(batch.revision);
+        Ok(true)
+    }
+
+    fn validate_terminal_grid(&self, index: usize, base: u64, delta: &mut TerminalDelta) -> Result<bool, String> {
+        let binding = &self.terminal_bindings[index];
+        let (buffer, revision) = if delta.alternate_screen == binding.alternate {
+            (binding.buffer, binding.text_revision)
+        } else {
+            let Some(screen) = &binding.dormant else { return Ok(false) };
+            (screen.buffer, screen.text_revision)
+        };
+        let Object::Buffer(text) = self.object(buffer)? else { return Ok(false) };
+        if base == 0 || revision.is_none() {
+            if delta.edits.len() != 1 || delta.edits[0].bytes != (0..0) { return Ok(false); }
+            delta.edits[0].bytes.end = text.len_bytes();
+            delta.keep_styles = 0..0;
+        } else if revision != Some(text.edits_revision()) {
+            return Ok(false);
+        }
+        Ok(delta.validate(text).is_ok())
+    }
+
+    fn update_dormant_grid(&mut self, index: usize, delta: TerminalDelta) -> Result<(), String> {
+        let inactive = self.terminal_bindings[index].dormant.as_ref().ok_or("Missing terminal screen")?;
+        let buffer = inactive.buffer;
+        let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
+        let point = delta.edits.iter().rev().fold(text.point.0, edited_point);
+        self.apply_terminal_edits(buffer, &delta.edits, true)?;
+        let revision = self.finish_terminal_text(buffer, point)?;
+        let inactive = self.terminal_bindings[index].dormant.as_mut().ok_or("Missing terminal screen")?;
+        inactive.styles.replace(delta.keep_styles, delta.styles);
+        inactive.cursor_byte = delta.cursor_byte;
+        inactive.screen_start_byte = delta.screen_start_byte;
+        inactive.text_revision = Some(revision);
+        Ok(())
+    }
+
+    fn create_alternate_buffer(&mut self, index: usize) -> Result<(), String> {
+        let main = self.terminal_bindings[index].buffer;
+        let Object::Buffer(text) = self.object(main)? else { return Err("Missing terminal buffer".into()) };
+        let name = format!(" {} alternate", text.state.name.as_deref().unwrap_or("terminal"));
+        let session = text.state.terminal;
+        let locals = text.per_buffer.clone();
+        let keymap = text.local_keymap;
+        let buffer = self.create_named_buffer(&name, true)?;
+        let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
+        text.per_buffer = locals;
+        text.local_keymap = keymap;
+        text.state.terminal = session;
+        let saved = self.buffer_cell();
+        self.set_buffer_cell(buffer);
+        let cleared = self.clear_alternate_persistence();
+        self.set_buffer_cell(saved);
+        cleared?;
+        self.terminal_bindings[index].dormant = Some(DormantScreen {
+            buffer, away: Vec::new(), views: Vec::new(), styles: TerminalStyles::default(),
+            text_revision: None, cursor_byte: 0, screen_start_byte: 0,
+        });
+        Ok(())
+    }
+
+    fn clear_alternate_persistence(&mut self) -> Result<(), String> {
+        for variable in ["romacs-term-handle", "desktop-save-buffer"] {
+            let slot = self.slot(variable);
+            self.make_local_variable(slot)?;
+            self.set_variable_value(slot, Value::NIL)?;
+        }
+        Ok(())
+    }
+
+    fn switch_terminal_screen(&mut self, index: usize) -> Result<(), String> {
+        let before = self.terminal_bindings[index].buffer;
+        let selected = self.selected_window_value()?;
+        let windows = self.leaf_windows()?.into_iter().filter(|&window| {
+            self.window(window).is_ok_and(|window| window.buffer == before)
+        }).collect::<Vec<_>>();
+        let saved = self.save_terminal_views(before, &windows, selected)?;
+        let binding = &mut self.terminal_bindings[index];
+        let other = binding.dormant.as_mut().ok_or("Missing terminal screen")?;
+        std::mem::swap(&mut binding.buffer, &mut other.buffer);
+        std::mem::swap(&mut binding.styles, &mut other.styles);
+        std::mem::swap(&mut binding.away, &mut other.away);
+        std::mem::swap(&mut binding.text_revision, &mut other.text_revision);
+        std::mem::swap(&mut binding.cursor_byte, &mut other.cursor_byte);
+        std::mem::swap(&mut binding.screen_start_byte, &mut other.screen_start_byte);
+        binding.alternate = !binding.alternate;
+        let restore = std::mem::replace(&mut other.views, saved);
+        let buffer = binding.buffer;
+        for window in windows {
+            self.set_window_buffer_value(window, buffer, true)?;
+            if let Some(view) = restore.iter().find(|view| view.window == window) {
+                self.restore_terminal_view(buffer, view, selected)?;
+            } else if window == selected {
+                self.set_buffer_cell(buffer);
+            }
+        }
+        Ok(())
+    }
+
+    fn save_terminal_views(&mut self, buffer: Value, windows: &[Value], selected: Value) -> Result<Vec<SavedView>, String> {
+        let mut saved = Vec::with_capacity(windows.len());
+        for &window in windows {
+            let Some((point, start)) = self.window_place(window, buffer, window == selected)? else { continue };
+            let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
+            let position = |at| Value::integer(text.char_of_byte(ByteOffset(at))?.0 as i64 + 1);
+            let (point, start) = (position(point)?, position(start)?);
+            saved.push(SavedView { window, point: self.terminal_anchor(buffer, point)?,
+                                  start: self.terminal_anchor(buffer, start)? });
+        }
+        Ok(saved)
+    }
+
+    fn terminal_anchor(&mut self, buffer: Value, position: Value) -> Result<Value, String> {
+        let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
+            buffer: Value::NIL, anchor: None, bias: crate::anchors::Bias::Left, last_position: 0,
+        })));
+        self.set_marker_object(marker, position, buffer)
+    }
+
+    fn restore_terminal_view(&mut self, buffer: Value, view: &SavedView, selected: Value) -> Result<(), String> {
+        let window = self.window(view.window)?;
+        let (point_marker, start_marker) = (window.point, window.start);
+        let point = self.marker_position_value(view.point)?;
+        let start = self.marker_position_value(view.start)?;
+        self.set_marker_object(point_marker, point, buffer)?;
+        self.set_marker_object(start_marker, start, buffer)?;
+        if view.window == selected {
+            self.set_buffer_cell(buffer);
+            let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
+            text.point = text.byte_of_char(crate::coordinates::CharOffset((point.as_integer()? - 1) as usize))?;
+        }
+        Ok(())
+    }
+
+    fn update_terminal_buffer(&mut self, index: usize, edits: &[TerminalEdit], cursor: usize, screen: usize,
+                              alternate: bool, discard_views: bool) -> Result<(), String> {
+        let buffer = self.terminal_bindings[index].buffer;
+        if alternate != self.terminal_bindings[index].alternate {
+            self.terminal_bindings[index].away.clear();
+        }
+        self.prune_away(index)?;
+        let selected = self.selected_window_value()?;
+        let follow = self.window(selected)?.buffer != buffer
+            || !self.terminal_bindings[index].away.contains(&selected);
+        let following = self.following_windows(index)?;
+        let Object::Buffer(text) = self.object(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
+        let point = if follow { cursor } else { edits.iter().rev().fold(text.point.0, edited_point) };
+        self.apply_terminal_edits(buffer, edits, discard_views)?;
+        let revision = self.finish_terminal_text(buffer, point)?;
+        self.move_terminal_followers(buffer, cursor, screen, &following)?;
+        let binding = &mut self.terminal_bindings[index];
+        binding.cursor_byte = cursor;
+        binding.screen_start_byte = screen;
+        binding.alternate = alternate;
+        binding.text_revision = Some(revision);
+        Ok(())
+    }
+
+    fn finish_terminal_text(&mut self, buffer: Value, point: usize) -> Result<u64, String> {
+        let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
+        let accessible = text.accessible();
+        let mut point = point.clamp(accessible.start.0, accessible.end.0);
+        while text.char_of_byte(ByteOffset(point)).is_err() { point -= 1; }
+        text.point = ByteOffset(point);
+        // HOST(pure, internal): the buffer's modified flag, not a file's
+        text.state.set_modified(false);
+        Ok(text.edits_revision())
+    }
+
+    fn apply_terminal_edits(&mut self, buffer: Value, edits: &[TerminalEdit], discard_views: bool) -> Result<(), String> {
+        if edits.is_empty() { return Ok(()); }
+        let index = buffer.index(0)? - 1;
+        let marks = self.family_record(index);
+        let Object::Buffer(text) = self.objects.entry_mut(index) else { unreachable!("terminal buffer") };
+        if discard_views { text.discard_contiguous_views(); }
+        let applied = edits.iter().rev().try_for_each(|edit| {
+            text.replace(ByteOffset(edit.bytes.start)..ByteOffset(edit.bytes.end), edit.text.as_bytes())
+        });
+        self.family_fetch(marks);
+        applied?;
+        let (mut old, mut new) = (0, 0);
+        for edit in edits {
+            let at = new + edit.bytes.start - old;
+            (old, new) = (edit.bytes.end, at + edit.text.len());
+            self.evaporate_overlays_at(buffer, ByteOffset(at)..ByteOffset(new))?;
+        }
+        Ok(())
+    }
+
+    fn move_terminal_followers(&mut self, buffer: Value, cursor: usize, screen: usize, following: &[Value]) -> Result<(), String> {
+        if following.is_empty() { return Ok(()); }
+        let Object::Buffer(text) = self.object(buffer)? else { unreachable!("terminal buffer") };
+        let position = |byte| Value::integer(text.char_of_byte(ByteOffset(byte))?.0 as i64 + 1);
+        let (point, start) = (position(cursor)?, position(screen)?);
+        for &window in following {
+            let window = self.window(window)?;
+            let (point_marker, start_marker) = (window.point, window.start);
+            self.set_marker_object(point_marker, point, buffer)?;
+            self.set_marker_object(start_marker, start, buffer)?;
+        }
+        Ok(())
     }
 
     /// The window whose size BUFFER's pty follows: the selected window
@@ -409,9 +752,8 @@ impl Vm {
         let start = self.marker_byte(self.marker(start_marker)?)?;
         let point = self.marker_byte(self.marker(point_marker)?)?;
         let crate::data::Object::Buffer(text) = self.object(buffer)? else { return Ok(()) };
-        let all = text.as_str();
-        if screen > cursor || cursor > all.len() || !all.is_char_boundary(screen) || !all.is_char_boundary(cursor) { return Ok(()); }
-        let wanted = viewport_start(all, screen, cursor, rows);
+        let Ok(grid) = text.slice(ByteOffset(screen)..ByteOffset(cursor)) else { return Ok(()) };
+        let wanted = screen + viewport_start(&grid, 0, grid.len(), rows);
         let position = |byte| -> Result<Value, String> { Value::integer(text.char_of_byte(ByteOffset(byte))?.0 as i64 + 1) };
         let (wanted_start, wanted_point) = (position(wanted)?, position(cursor)?);
         if start != Some(wanted) { self.set_marker_object(start_marker, wanted_start, buffer)?; }
@@ -447,7 +789,8 @@ impl Vm {
             if binding.revision.is_none() || binding.alternate { continue; }
             let (buffer, cursor, screen) = (binding.buffer, binding.cursor_byte, binding.screen_start_byte);
             let line = match self.object(buffer)? {
-                crate::data::Object::Buffer(text) if cursor <= text.as_str().len() => text.as_str()[..cursor].rfind('\n').map_or(0, |i| i + 1),
+                Object::Buffer(text) if screen <= cursor && cursor <= text.len_bytes() =>
+                    text.newline_before(cursor, screen).map_or(screen, |i| i + 1),
                 _ => continue,
             };
             for &w in &leaves {
@@ -474,7 +817,7 @@ impl Vm {
         if selected {
             let crate::data::Object::Buffer(text) = self.object_mut(buffer)? else { return Ok(()) };
             let accessible = text.accessible();
-            if text.as_str().is_char_boundary(cursor) {
+            if text.char_of_byte(crate::coordinates::ByteOffset(cursor)).is_ok() {
                 text.point = crate::coordinates::ByteOffset(cursor.clamp(accessible.start.0, accessible.end.0));
             }
         }
@@ -565,7 +908,7 @@ impl Vm {
         // The reader widens before it looks: a
         // narrowed buffer goes through the loop.
         let point = match self.object(buffer)? {
-            crate::data::Object::Buffer(text) if text.accessible() == (crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(text.as_str().len())) =>
+            crate::data::Object::Buffer(text) if text.accessible() == (crate::coordinates::ByteOffset(0)..crate::coordinates::ByteOffset(text.len_bytes())) =>
                 text.char_of_byte(text.point)?.0 as i64 + 1,
             _ => return Ok(false),
         };

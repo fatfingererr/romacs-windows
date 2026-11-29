@@ -9,6 +9,7 @@ use std::{iter, slice};
 use serde::{Deserialize, Serialize};
 
 use crate::grid::GridCell;
+use super::lineage::{SourceSpan, in_columns};
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
 
@@ -34,6 +35,8 @@ pub struct Row<T> {
     inner: Vec<T>,
     #[cfg_attr(feature = "serde", serde(skip))]
     stamp: RowStamp,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    column_sources: Option<Vec<SourceSpan>>,
 
     /// Maximum number of occupied entries.
     ///
@@ -52,7 +55,7 @@ impl<T: Default> Row<T> {
     /// Create a new terminal row.
     pub fn new(columns: usize) -> Row<T> {
         let inner = iter::repeat_with(T::default).take(columns).collect();
-        Row { inner, occ: 0, stamp: RowStamp::default() }
+        Row { inner, occ: 0, stamp: RowStamp::default(), column_sources: None }
     }
 
     /// Increase the number of columns in the row.
@@ -122,6 +125,25 @@ impl<T> Row<T> {
 
     pub(crate) fn reborn(&mut self) {
         self.stamp = RowStamp::default();
+        self.column_sources = None;
+    }
+
+    /// Carry source columns through insert/delete-character operations.
+    pub(crate) fn shift_columns(&mut self, left: usize, moved: Range<usize>, to: usize) {
+        let previous = self.column_sources.take().unwrap_or_else(|| vec![SourceSpan {
+            old_row: self.stamp.id, old_column: 0, new_column: 0, columns: self.len(),
+        }]);
+        let mut sources = in_columns(&previous, 0..left);
+        sources.extend(in_columns(&previous, moved).into_iter().map(|mut source| {
+            source.new_column += to;
+            source
+        }));
+        self.column_sources = Some(sources);
+    }
+
+    /// The change of column coordinates since this row's last publication.
+    pub fn take_column_sources(&mut self) -> Option<Vec<SourceSpan>> {
+        self.column_sources.take()
     }
 
     #[inline]
@@ -131,7 +153,7 @@ impl<T> Row<T> {
 
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ, stamp: RowStamp::default() }
+        Row { inner: vec, occ, stamp: RowStamp::default(), column_sources: None }
     }
 
     #[inline]

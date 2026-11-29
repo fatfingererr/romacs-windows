@@ -19,7 +19,7 @@ pub struct ReflowedRow {
     pub sources: Vec<SourceSpan>,
 }
 
-fn in_columns(sources: &[SourceSpan], columns: Range<usize>) -> Vec<SourceSpan> {
+pub(super) fn in_columns(sources: &[SourceSpan], columns: Range<usize>) -> Vec<SourceSpan> {
     sources
         .iter()
         .filter_map(|source| {
@@ -91,17 +91,14 @@ pub(super) struct ReflowRow<T> {
 }
 
 impl<T: Default + GridCell> ReflowRow<T> {
-    pub(super) fn old(row: Row<T>) -> Self {
-        let source = SourceSpan {
+    pub(super) fn old(mut row: Row<T>) -> Self {
+        let sources = row.take_column_sources().unwrap_or_else(|| vec![SourceSpan {
             old_row: row.row_stamp().0,
             old_column: 0,
             new_column: 0,
             columns: row.len(),
-        };
-        Self {
-            row,
-            sources: vec![source],
-        }
+        }]);
+        Self { row, sources }
     }
 
     pub(super) fn blank(columns: usize) -> Self {

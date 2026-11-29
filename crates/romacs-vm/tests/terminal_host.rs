@@ -1,10 +1,10 @@
-use romacs_vm::{TerminalHost, TerminalSnapshot, Vm};
+use romacs_vm::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalHost, TerminalPublication, TerminalSnapshot, Vm};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 #[derive(Clone)]
 struct Host(Rc<RefCell<State>>);
-struct State { snapshot: TerminalSnapshot, sent: Vec<Vec<u8>>, closed: Vec<u64>, snapshot_reads: usize, pending: bool, resized: Vec<(u16, u16)> }
+struct State { snapshot: TerminalSnapshot, batch: Option<TerminalBatch>, published: Vec<(u64, bool)>, sent: Vec<Vec<u8>>, closed: Vec<u64>, snapshot_reads: usize, pending: bool, resized: Vec<(u16, u16)> }
 impl TerminalHost for Host {
     fn create(&mut self, _: &str, _: &str, _: u16, _: u16) -> Result<u64, String> { Ok(1) }
     fn send(&mut self, _: u64, bytes: &[u8]) -> Result<(), String> { self.0.borrow_mut().sent.push(bytes.to_vec()); Ok(()) }
@@ -12,13 +12,23 @@ impl TerminalHost for Host {
     fn input_state(&mut self, _: u64) -> Result<romacs_vm::TerminalInputState, String> { Ok(self.0.borrow().snapshot.input_state()) }
     fn changed_sessions(&mut self) -> Vec<u64> { if std::mem::take(&mut self.0.borrow_mut().pending) { vec![1] } else { vec![] } }
     fn snapshot(&mut self, _: u64) -> Result<TerminalSnapshot, String> { let mut state = self.0.borrow_mut(); state.snapshot_reads += 1; Ok(state.snapshot.clone()) }
+    fn publication(&mut self, session: u64) -> Result<TerminalPublication, String> {
+        if let Some(batch) = self.0.borrow_mut().batch.take() {
+            return Ok(TerminalPublication::Delta(batch));
+        }
+        self.snapshot(session).map(TerminalPublication::Snapshot)
+    }
+    fn published(&mut self, _: u64, revision: u64, applied: bool) -> Result<(), String> {
+        self.0.borrow_mut().published.push((revision, applied));
+        Ok(())
+    }
     fn close(&mut self, id: u64) -> Result<(), String> { self.0.borrow_mut().closed.push(id); Ok(()) }
 }
 
 fn setup() -> (Vm, Rc<RefCell<State>>) {
     let state = Rc::new(RefCell::new(State {
         snapshot: TerminalSnapshot { revision: 1, text: "one\nλtwo".into(), styles: std::sync::Arc::from([]), default_colors: [None; 2], cursor_byte: 9, screen_start_byte: 0, columns: 80, rows: 24,
-            alternate_screen: false, running: true, application_cursor: false, bracketed_paste: false }, sent: vec![], closed: vec![], snapshot_reads: 0, pending: false, resized: vec![],
+            alternate_screen: false, running: true, application_cursor: false, bracketed_paste: false }, batch: None, published: Vec::new(), sent: vec![], closed: vec![], snapshot_reads: 0, pending: false, resized: vec![],
     }));
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
@@ -43,6 +53,133 @@ fn output_updates_only_owned_buffer_and_survives_moving_gc() {
     let got = vm.eval_source("(list (eq (current-buffer) another) (buffer-string) (with-current-buffer terminal-buffer (list (buffer-string) (point) (marker-position terminal-mark) buffer-read-only (buffer-modified-p))))").unwrap().display().unwrap();
     assert_eq!(got, "(t \"untouched\" (\"one\\nλtwo\\nTAIL\" 2 3 t nil))", "DETACHED_OUTPUT_PRESERVES_POINT_MARK_CURRENT_BUFFER");
     assert!(state.borrow().sent.is_empty(), "OBSERVATION_NEVER_SENDS_PTY_BYTES");
+}
+
+/// Scrollback loses old lines at the front and gains new ones at the end.
+#[test]
+fn full_scrollback_keeps_positions_on_retained_lines() {
+    const HISTORY: usize = 12_000;
+    const RETAINED: usize = 11_500;
+    let line = |i| format!("R{i:05}: 界e\u{301} wrapped text\n");
+    let transcript = |first| (first..first + HISTORY).map(line).collect::<String>();
+    let position = |first, row, column| {
+        (first..row).map(|i| line(i).chars().count()).sum::<usize>() + column + 1
+    };
+
+    for dropped in [1, 10_000] {
+        let (mut vm, state) = setup();
+        {
+            let mut state = state.borrow_mut();
+            state.snapshot.text = transcript(0).into();
+            state.snapshot.screen_start_byte = state.snapshot.text.len();
+            state.snapshot.cursor_byte = state.snapshot.text.len();
+        }
+        assert!(vm.poll_terminal_output().unwrap());
+        let start = position(0, RETAINED, 0);
+        let at = position(0, RETAINED, 8);
+        vm.eval_source(&format!(r#"
+          (setq first-window (selected-window))
+          (setq other-window
+                (let ((h (window-pixel-height first-window)))
+                  (set-window-new-pixel first-window (- h 200))
+                  (split-window-internal first-window 200 nil 0.5)))
+          (set-window-buffer other-window terminal-buffer)
+          (romacs--term-follow terminal-id nil first-window)
+          (romacs--term-follow terminal-id nil other-window)
+          (goto-char {at})
+          (set-window-point other-window (+ {at} 1))
+          (set-window-start first-window {start})
+          (set-window-start other-window {start})
+          (set-marker (mark-marker) (+ {at} 2) terminal-buffer)
+          (setq left-marker (copy-marker {at} nil)
+                right-marker (copy-marker {at} t)
+                term-overlay (make-overlay {at} (+ {at} 3))
+                buffer-undo-list t)
+          (let ((inhibit-read-only t))
+            (put-text-property {at} (+ {at} 3) 'help-echo "terminal link"))
+        "#)).unwrap();
+
+        {
+            let mut state = state.borrow_mut();
+            let trim_bytes = (0..dropped).map(|i| line(i).len()).sum::<usize>();
+            let old_len = state.snapshot.text.len();
+            let appended = (HISTORY..HISTORY + dropped).map(line).collect::<String>();
+            let len = old_len - trim_bytes + appended.len();
+            state.batch = Some(TerminalBatch {
+                base: 1, revision: 2, alternate_screen: false, default_colors: [None; 2], palette: [].into(),
+                grids: vec![TerminalDelta {
+                    alternate_screen: false,
+                    edits: vec![TerminalEdit { bytes: 0..trim_bytes, text: String::new() },
+                                TerminalEdit { bytes: old_len..old_len, text: appended }],
+                    keep_styles: trim_bytes..old_len,
+                    styles: Vec::new(), cursor_byte: len, screen_start_byte: len,
+                }],
+            });
+            state.pending = true;
+        }
+        assert!(vm.poll_terminal_output().unwrap());
+        let got = vm.eval_source(r#"
+          (list (point) (window-point other-window)
+                (window-start first-window) (window-start other-window)
+                (marker-position (mark-marker))
+                (marker-position left-marker) (marker-position right-marker)
+                (overlay-start term-overlay) (overlay-end term-overlay)
+                (get-text-property (marker-position left-marker) 'help-echo)
+                buffer-undo-list (buffer-modified-p))
+        "#).unwrap().display().unwrap();
+        let start = position(dropped, RETAINED, 0);
+        let at = position(dropped, RETAINED, 8);
+        assert_eq!(
+            got,
+            format!("({at} {} {start} {start} {} {at} {at} {at} {} \"terminal link\" t nil)",
+                at + 1, at + 2, at + 3),
+            "retained positions after {dropped} lines of output",
+        );
+        let contents = vm.eval_source("(buffer-string)").unwrap().typed_value().unwrap();
+        assert_eq!(contents["value"].as_str(), Some(transcript(dropped).as_str()));
+        assert_eq!(state.borrow().published, [(2, true)]);
+    }
+}
+
+#[test]
+fn alternate_round_trip_keeps_primary_text_and_view() {
+    let (mut vm, state) = setup();
+    assert!(vm.poll_terminal_output().unwrap());
+    vm.eval_source(r#"
+        (romacs--term-follow terminal-id nil)
+        (goto-char 6)
+        (set-window-start (selected-window) 5)
+        (setq saved (copy-marker 6 t))
+        (set-marker (mark-marker) 7 terminal-buffer)
+    "#).unwrap();
+    let batch = |base, alternate_screen, grids| TerminalBatch {
+        base, revision: base + 1, alternate_screen, default_colors: [None; 2],
+        palette: [].into(), grids,
+    };
+    {
+        let mut state = state.borrow_mut();
+        state.pending = true;
+        state.batch = Some(batch(1, true, vec![TerminalDelta {
+            edits: vec![TerminalEdit { bytes: 0..0, text: "ALT".into() }],
+            keep_styles: 0..0, styles: Vec::new(), cursor_byte: 3,
+            screen_start_byte: 0, alternate_screen: true,
+        }]));
+    }
+    assert!(vm.poll_terminal_output().unwrap());
+    let look = |vm: &mut Vm, form| vm.eval_source(form).unwrap().display().unwrap();
+    assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer)
+        (buffer-string) (with-current-buffer terminal-buffer (buffer-string))
+        (marker-position saved))"#), r#"(nil "ALT" "one\nλtwo" 6)"#);
+    vm.collect_garbage();
+    {
+        let mut state = state.borrow_mut();
+        state.pending = true;
+        state.batch = Some(batch(2, false, vec![]));
+    }
+    assert!(vm.poll_terminal_output().unwrap());
+    assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer) (point)
+        (window-start) (marker-position (mark-marker)) (marker-position saved))"#), "(t 6 5 7 6)");
+    assert_eq!(state.borrow().published, [(2, true), (3, true)]);
 }
 
 #[test]

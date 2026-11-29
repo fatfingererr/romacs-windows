@@ -470,8 +470,8 @@ fn delta_and_full(script: &str, columns: u16, narrower: Option<u16>) -> (String,
     service.send(id, b"echo more; echo SETTLED-3\n").unwrap();
     let by_deltas = settle(&mut service, "SETTLED-3");
     let counts = service.transport_counts(id).unwrap();
-    // The same size again: the helper answers an OPEN with every line.
-    service.resize(id, narrower.unwrap_or(columns), 6).unwrap();
+    // Lose the base explicitly so that both protocols have to send a refresh.
+    service.refresh(id).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while service.transport_counts(id).unwrap().0 == counts.0 {
         assert!(Instant::now() < deadline, "no full push came");

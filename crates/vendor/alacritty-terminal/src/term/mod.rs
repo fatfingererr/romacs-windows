@@ -667,6 +667,15 @@ impl<T> Term<T> {
         }
     }
 
+    /// Borrow both grids in primary, alternate order.
+    pub fn grids_mut(&mut self) -> (&mut Grid<Cell>, &mut Grid<Cell>) {
+        if self.mode.contains(TermMode::ALT_SCREEN) {
+            (&mut self.inactive_grid, &mut self.grid)
+        } else {
+            (&mut self.grid, &mut self.inactive_grid)
+        }
+    }
+
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
         self.resize_with_lineage(size);
@@ -1120,6 +1129,7 @@ impl<T: EventListener> Handler for Term<T> {
         if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < columns {
             let line = self.grid.cursor.point.line;
             let col = self.grid.cursor.point.column;
+            self.grid[line].shift_columns(col.0, col.0..columns - width, col.0 + width);
             let row = &mut self.grid[line][..];
 
             for col in (col.0..(columns - width)).rev() {
@@ -1224,6 +1234,9 @@ impl<T: EventListener> Handler for Term<T> {
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
 
+        if count != 0 {
+            self.grid[line].shift_columns(source.0, source.0..source.0 + num_cells, destination);
+        }
         let row = &mut self.grid[line][..];
 
         for offset in (0..num_cells).rev() {
@@ -1575,6 +1588,10 @@ impl<T: EventListener> Handler for Term<T> {
 
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
+        if count != 0 {
+            let moved = num_cells.min((columns - count).saturating_sub(start));
+            self.grid[line].shift_columns(start, end..end + moved, start);
+        }
         let row = &mut self.grid[line][..];
 
         for offset in 0..num_cells {

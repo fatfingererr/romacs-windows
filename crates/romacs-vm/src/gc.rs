@@ -1393,7 +1393,7 @@ impl Vm {
             .iter_mut()
             .chain(registers.flat_map(|(file, top)| file[..top].iter_mut()))
             .chain(self.mutator.external_roots.iter_mut())
-            .chain(self.terminal_bindings.iter_mut().flat_map(|binding| std::iter::once(&mut binding.buffer).chain(binding.away.iter_mut()).chain(binding.unremapped_maps.iter_mut())))
+            .chain(self.terminal_bindings.iter_mut().flat_map(crate::terminal_host::TerminalBinding::visit_values))
         {
             rewrite(v);
         }
@@ -2161,8 +2161,7 @@ impl Vm {
         } else {
             pending.extend(self.permanent_symbol_names.values().copied());
         }
-        pending.extend(self.terminal_bindings.iter().map(|binding| binding.buffer));
-        pending.extend(self.terminal_bindings.iter().flat_map(|binding| binding.away.iter().chain(&binding.unremapped_maps).copied()));
+        pending.extend(self.terminal_bindings.iter().flat_map(crate::terminal_host::TerminalBinding::values));
         // The order holds its buffers itself: a name slot is a symbol Lisp
         // can set, so it is no root to rely on.
         self.buffer_order.visit_values(&mut |v| pending.push(*v));

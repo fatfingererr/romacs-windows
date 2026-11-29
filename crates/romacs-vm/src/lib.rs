@@ -55,6 +55,7 @@ mod layout_host;
 mod display_host;
 mod session_host;
 mod ui;
+mod terminal_edits;
 mod terminal_host;
 mod terminal_keys;
 mod process_jobs;
@@ -83,7 +84,8 @@ pub use display_host::{DECODE_QUIT, DisplayHost, FaceFont, FontEntity, FontQuery
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
-pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalHost, TerminalInputState, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
+pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
 // seed per map, so a precomputed set of colliding names cannot make their
