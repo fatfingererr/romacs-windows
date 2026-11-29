@@ -2174,7 +2174,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.handler = kernel(i.value, e).unwrap_or(sealed_call);
         }
         Op::Global(a, b) => {
-            // Two plain-looking variables whose value is the buffer's.
+            // The buffer representation and the first read of truncate-lines need the cold lookup.
             i.handler = if b == vm.multibyte_slot || b == vm.truncate_lines_slot { cold } else { global };
             i.a = a;
             i.b = b;
@@ -4983,11 +4983,7 @@ fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: B
 /// for the fault's data.
 /// The value of SLOT's variable, void signalling as GNU's eval_sub does.
 fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
-    let v = if slot == e.vm.multibyte_slot {
-        if e.vm.buffer_text_p() { Value::TRUE } else { Value::NIL }
-    } else {
-        e.vm.variable_value(slot)?
-    };
+    let v = e.vm.variable_value(slot)?;
     if v == Value::UNBOUND {
         raise(e, "void-variable", &[Value::reference(slot + 1, 7)]);
         return Err("unbound variable".into());
