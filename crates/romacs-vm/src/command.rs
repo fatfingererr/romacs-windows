@@ -6,6 +6,63 @@ use data::Object;
 pub enum CommandEvent {
     Character(i64),
     Named(String),
+    /// A wheel or button event at a pixel of the top frame: the reader
+    /// makes it Lisp's event, its position and click count with it
+    /// (`romacs--pointer-event').
+    Pointer(PointerEvent),
+}
+impl CommandEvent {
+    /// The key as the keymaps' event, or None for a pointer.
+    pub(super) fn key_value(&self, vm: &mut Vm) -> Option<Result<Value>> {
+        Some(match self {
+            Self::Character(code) => Value::integer(*code),
+            Self::Named(name) => Ok(vm.intern(name)),
+            Self::Pointer(_) => return None,
+        })
+    }
+}
+/// What the pointer did at (X, Y) of the top-level frame, in its pixels.
+/// MODIFIERS is the event symbol's modifier prefix (`C-M-').
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerEvent {
+    pub x: i32,
+    pub y: i32,
+    pub modifiers: String,
+    pub action: PointerAction,
+}
+/// A button's edge, or a wheel turned LINES lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerAction {
+    Press(u32),
+    Release(u32),
+    Wheel { direction: &'static str, lines: u32 },
+}
+impl PointerAction {
+    /// The symbol's base: `down-mouse-1', `mouse-1', `wheel-down'.
+    #[must_use]
+    pub fn base(self) -> String {
+        match self {
+            Self::Press(button) => format!("down-mouse-{button}"),
+            Self::Release(button) => format!("mouse-{button}"),
+            Self::Wheel { direction, .. } => format!("wheel-{direction}"),
+        }
+    }
+    fn lines(self) -> u32 {
+        match self { Self::Wheel { lines, .. } => lines, _ => 1 }
+    }
+}
+impl PointerEvent {
+    /// The event as the reader's Lisp takes it, which makes it a mouse
+    /// event: `(romacs-pointer PREFIX BASE X Y LINES)', PREFIX and BASE
+    /// symbols, PREFIX nil for none.
+    pub(super) fn value(&self, vm: &mut Vm) -> Result<Value> {
+        let head = vm.intern("romacs-pointer");
+        let prefix = if self.modifiers.is_empty() { Value::NIL } else { vm.intern(&self.modifiers) };
+        let base = vm.intern(&self.action.base());
+        let (x, y) = (Value::integer(i64::from(self.x))?, Value::integer(i64::from(self.y))?);
+        let lines = Value::integer(i64::from(self.action.lines()))?;
+        Ok(vm.list_value(&[head, prefix, base, x, y, lines]))
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandSignal {
@@ -313,6 +370,7 @@ impl Vm {
                 CommandEvent::Character(c) => Value::integer(*c)?,
                 CommandEvent::Named(name) if name.is_empty() => return Err("empty event symbol".into()),
                 CommandEvent::Named(name) => self.intern(name),
+                CommandEvent::Pointer(_) => return Err("a pointer event needs a host keyboard".into()),
             };
             let key = self.alloc_cons(Value::TRUE, event);
             queue = self.alloc_cons(key, queue);

@@ -683,6 +683,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
     let value = match event {
         HostEvent::Key(CommandEvent::Character(c)) => Value::integer(c)?,
         HostEvent::Key(CommandEvent::Named(name)) => vm.intern(&name),
+        HostEvent::Key(CommandEvent::Pointer(event)) => event.value(vm)?,
         HostEvent::Timeout => Value::NIL,
         HostEvent::NativeKey(..) => unreachable!("a native key is a key above"),
         // make_lispy_focus_in / make_lispy_focus_out: (focus-in FRAME),

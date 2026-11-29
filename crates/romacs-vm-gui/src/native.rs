@@ -10,8 +10,9 @@ use romacs_display_runtime::backend::wgpu::{
     ROMACS_ALT_MASK as ALT, ROMACS_CTRL_MASK as CTRL, ROMACS_HYPER_MASK as HYPER, ROMACS_META_MASK as META,
     ROMACS_SHIFT_MASK as SHIFT, ROMACS_SUPER_MASK as SUPER,
 };
-use romacs_display_runtime::{host_types::FrontendKey, thread_comm::InputEvent};
-use romacs_vm::CommandEvent;
+use romacs_display_runtime::{host_types::FrontendKey, paint_host::INITIAL_FRAME};
+use romacs_display_runtime::thread_comm::{InputEvent, PointerAction, PositionedPointerInput, ScrollDelta};
+use romacs_vm::{CommandEvent, PointerAction as Action, PointerEvent};
 
 /// GNU's modifier bits on a character event (lisp.h CHAR_ALT ... CHAR_META).
 const CHAR_SHIFT: i64 = 1 << 25;
@@ -26,12 +27,55 @@ pub fn translate(event: InputEvent) -> Option<CommandEvent> {
     let (key, modifiers) = match event {
         InputEvent::Tracked { event, .. } => return translate(*event),
         InputEvent::Key { key, modifiers, pressed: true, .. } => (key, modifiers),
+        InputEvent::PositionedPointer(input) => return pointer(&input),
         _ => return None,
     };
     match key {
         FrontendKey::Character(c) => character(c, modifiers),
         FrontendKey::Keysym(k) => keysym(k, modifiers),
     }
+}
+
+/// A wheel notch or a left-button edge on the top-level frame as its
+/// event: the reader makes its position (`romacs--pointer-event'). A
+/// pixel-precise scroll, a pointer's motion, another button and a child
+/// frame's pointer make none yet.
+fn pointer(input: &PositionedPointerInput) -> Option<CommandEvent> {
+    let position = input.position;
+    if position.target_frame_id != INITIAL_FRAME { return None; }
+    let (modifiers, action) = match input.action {
+        PointerAction::Button { button: button @ 1, pressed: true, modifiers } => (modifiers, Action::Press(button)),
+        PointerAction::Button { button: button @ 1, pressed: false, modifiers } => (modifiers, Action::Release(button)),
+        PointerAction::Scroll { delta: ScrollDelta::Lines { x, y }, modifiers } => (modifiers, wheel(x, y)?),
+        _ => return None,
+    };
+    Some(CommandEvent::Pointer(PointerEvent {
+        x: position.x as i32, y: position.y as i32, modifiers: prefix(modifiers), action,
+    }))
+}
+
+/// A whole-line turn of the wheel: a positive Y turns it up, away from the
+/// user. A turn along Y hides one along X.
+fn wheel(x: f32, y: f32) -> Option<Action> {
+    let (direction, lines) = match (x, y) {
+        (_, y) if y > 0.0 => ("up", y),
+        (_, y) if y < 0.0 => ("down", -y),
+        (x, _) if x > 0.0 => ("right", x),
+        (x, _) if x < 0.0 => ("left", -x),
+        _ => return None,
+    };
+    Some(Action::Wheel { direction, lines: lines as u32 })
+}
+
+/// Whether EVENT is a pointer's on the windows of PAINTED, the top-level
+/// frame on screen: the tab bar's and the status bar's clicks are the
+/// loop's own, and nothing is on screen before its first paint.
+pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> bool {
+    let (InputEvent::PositionedPointer(input), Some(frame)) = (event, painted) else { return false };
+    let y = input.position.y;
+    let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| y < bar.height as f32);
+    let status_bar = frame.status_bar.as_ref().is_some_and(|bar| (bar.y as f32..(bar.y + bar.height) as f32).contains(&y));
+    input.position.target_frame_id == INITIAL_FRAME && !tab_bar && !status_bar
 }
 
 /// A keysym: an ASCII or Unicode one is its character, the rest function
@@ -98,9 +142,13 @@ fn with_bits(c: i64, modifiers: u32) -> i64 {
 
 /// The symbol event NAME with MODIFIERS, prefixed in GNU's order.
 fn named(modifiers: u32, name: &str) -> Option<CommandEvent> {
-    let prefix: String = [(ALT, "A-"), (CTRL, "C-"), (HYPER, "H-"), (META, "M-"), (SHIFT, "S-"), (SUPER, "s-")]
-        .into_iter().filter(|(mask, _)| modifiers & mask != 0).map(|(_, label)| label).collect();
-    Some(CommandEvent::Named(prefix + name))
+    Some(CommandEvent::Named(prefix(modifiers) + name))
+}
+
+/// MODIFIERS as GNU's event names prefix them.
+fn prefix(modifiers: u32) -> String {
+    [(ALT, "A-"), (CTRL, "C-"), (HYPER, "H-"), (META, "M-"), (SHIFT, "S-"), (SUPER, "s-")]
+        .into_iter().filter(|(mask, _)| modifiers & mask != 0).map(|(_, label)| label).collect()
 }
 
 #[cfg(test)]
@@ -186,3 +234,7 @@ mod tests {
         assert_eq!(chr('λ', CTRL), code((1 << 26) | 'λ' as i64));
     }
 }
+
+#[cfg(test)]
+#[path = "native_pointer_tests.rs"]
+mod pointer_tests;

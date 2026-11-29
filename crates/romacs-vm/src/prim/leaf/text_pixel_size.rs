@@ -543,30 +543,112 @@ impl Leaf<'_> {
             leaf.or_approximate(measured, |_| Ok(Posn { pos: charpos, col: v.x / area.column.max(1), row: v.vpos, dx: 0, dy: 0,
                                                        width: area.column, height: area.line, string: None, image: None }))
         })?;
-        let int = |n: i64| Value::integer(n).map_err(Fault::Error);
         // At the text area's right edge, as past a truncated row's last
         // glyph, X is on the right fringe (coordinates_in_window): its
         // posn counts X from the window's left edge, column 0, DX from the
         // fringe (make_lispy_position).
         let [left_fringe, _] = self.vm.window_fringe_widths(w).map_err(Fault::Error)?.map(i64::from);
         let fringe = area.right_fringe > 0 && v.x >= area.body_width && v.x < area.body_width + area.right_fringe;
-        let (area_name, x, col, dx) = if fringe {
+        let y = v.y - area.header_line;
+        if fringe {
             let wx = v.x + left_fringe + area.left_margin * area.column;
-            (self.intern("right-fringe"), wx, 0, v.x - area.body_width)
-        } else {
-            (Value::NIL, v.x, p.col, p.dx)
-        };
-        // The position's (X . Y) counts from the text area's top, below
-        // the header line (make_lispy_position).
-        let (x, y, zero, pos) = (int(x)?, int(v.y - area.header_line)?, int(0)?, int(p.pos)?);
+            return self.lispy_position(w, Some("right-fringe"), (wx, y), &Posn { col: 0, dx: v.x - area.body_width, ..p });
+        }
+        self.lispy_position(w, None, (v.x, y), &p)
+    }
+
+    /// make_lispy_position's list for a place of window W: its PART's
+    /// symbol, or the buffer position in the text area, at (X . Y), with
+    /// what is shown there. (X . Y) counts from the text area's top, below
+    /// the header line.
+    fn lispy_position(&mut self, w: Value, part: Option<&str>, (x, y): (i64, i64), p: &Posn) -> super::super::Out {
+        let int = |n: i64| Value::integer(n).map_err(Fault::Error);
+        let (x, y, zero) = (int(x)?, int(y)?, int(0)?);
+        // A part that shows no buffer text has no position (0).
+        let pos = if p.pos == 0 { Value::NIL } else { int(p.pos)? };
         let xy = self.cons(x, y);
-        let col_row = { let (c, r) = (int(col)?, int(p.row)?); self.cons(c, r) };
-        let offset = { let (dx, dy) = (int(dx)?, int(p.dy)?); self.cons(dx, dy) };
+        let col_row = { let (c, r) = (int(p.col)?, int(p.row)?); self.cons(c, r) };
+        let offset = { let (dx, dy) = (int(p.dx)?, int(p.dy)?); self.cons(dx, dy) };
         let size = { let (wd, ht) = (int(p.width)?, int(p.height)?); self.cons(wd, ht) };
         // A string's glyph names the string and its position there.
         let object = match p.string { Some((string, at)) => { let at = int(at as i64)?; self.cons(string, at) } None => Value::NIL };
-        let place = if area_name == Value::NIL { pos } else { area_name };
+        let place = match part { Some(part) => self.intern(part), None => pos };
         Ok(self.vm.list_value(&[w, place, xy, zero, object, pos, col_row, p.image.unwrap_or(Value::NIL), offset, size]))
+    }
+
+    /// Fposn_at_x_y (keyboard.c:13012): make_lispy_position at pixel X, Y
+    /// of a frame, or of a window, from its text area's left edge unless
+    /// WHOLE. A frame's pixel outside its windows is (FRAME nil (X . Y) 0).
+    pub(crate) fn posn_at_x_y(&mut self, x: Value, y: Value, frame_or_window: Value, whole: Value) -> super::super::Out {
+        let caller = "posn-at-x-y";
+        // -1 is allowed for X and Y, as for a pointer left of the frame.
+        let coordinate = |v: Value| v.integer_value().filter(|&n| n >= -1).ok_or_else(|| Fault::Wrong("wholenump", v));
+        let (x, y) = (coordinate(x)?, coordinate(y)?);
+        let (frame, x, y) = self.windows().pixel_of(frame_or_window, x, y, whole == Value::NIL)?;
+        let Some(place) = self.windows().at_pixel(frame, x, y, caller)? else {
+            let int = |n: i64| Value::integer(n).map_err(Fault::Error);
+            let (x, y, zero) = (int(x)?, int(y)?, int(0)?);
+            let xy = self.cons(x, y);
+            return Ok(self.vm.list_value(&[frame, Value::NIL, xy, zero]));
+        };
+        self.position_at(&place, caller)
+    }
+
+    /// The position at PLACE: in the text area and its fringes, where the
+    /// host's layout puts the glyph there; elsewhere only its part.
+    fn position_at(&mut self, place: &crate::window::Place, caller: &str) -> super::super::Out {
+        use crate::window::Part;
+        let w = place.window;
+        let area = self.windows().text_area(w, caller)?;
+        let top = self.windows().start_position(w)?;
+        let [left_fringe, _] = self.vm.window_fringe_widths(w).map_err(Fault::Error)?.map(i64::from);
+        let text_x = place.x - left_fringe - area.left_margin * area.column;
+        let y = place.y - area.header_line;
+        let part = place.part.name();
+        // The column of the text a fringe sits beside.
+        let x = match place.part { Part::LeftFringe => 0, Part::RightFringe => area.body_width, _ => text_x };
+        if matches!(place.part, Part::Text | Part::LeftFringe | Part::RightFringe) {
+            let buffer = area.buffer;
+            let mut p = self.with_buffer(buffer, |leaf| {
+                // The rows start VSCROLL pixels above the text area.
+                let measured = leaf.hosted_posn(&area, top, x, y + area.vscroll);
+                leaf.or_approximate(measured, |leaf| leaf.cell_posn(&area, top, x, y + area.vscroll))
+            })?;
+            if part.is_none() { return self.lispy_position(w, None, (text_x, y), &p); }
+            // From the fringe's own edge, which a margin may precede.
+            let edges = self.windows().fringe_edges(w, &area)?;
+            (p.col, p.dx) = (0, place.x - edges[usize::from(place.part == Part::RightFringe)]);
+            return self.lispy_position(w, part, (place.x, y), &p);
+        }
+        // GNU's column and row of a band: the window's cell.
+        let p = Posn { pos: 0, col: place.x / area.column.max(1), row: place.y / area.line.max(1), dx: place.x, dy: y, width: area.column, height: area.line,
+                       string: None, image: None };
+        self.lispy_position(w, part, (place.x, place.y), &p)
+    }
+
+    /// The buffer position at cell X, Y of AREA's window from its start
+    /// TOP, every character one cell: what a host that can't measure the
+    /// text falls back on, as `line_visible' does for the other way.
+    fn cell_posn(&mut self, area: &TextArea, top: i64, x: i64, y: i64) -> std::result::Result<Posn, Fault> {
+        let (_, zv, _) = self.text_between(area.buffer, 0, 0)?;
+        let width = area.body_width.max(area.column);
+        let (col, row) = ((x.max(0) / area.column.max(1)), (y.max(0) / area.line.max(1)));
+        // Only the rows down to Y are read, and a long line's first part.
+        let reach = ((row + 1) * (width / area.column.max(1) + 1)).max(1 << 16);
+        let (_, _, text) = self.text_between(area.buffer, top, zv.min(top + reach))?;
+        let (mut at, mut left, mut pos) = (0, row, top);
+        for line in text.split('\n') {
+            let cells = line.chars().count() as i64;
+            let rows = 1 + (cells * area.column).saturating_sub(1).max(0) / width;
+            if left < rows {
+                let n = (left * (width / area.column.max(1)) + col).min(cells);
+                at = n;
+                break;
+            }
+            left -= rows;
+            pos += cells + 1;
+        }
+        Ok(Posn { pos: (pos + at).min(zv), col, row, dx: 0, dy: 0, width: area.column, height: area.line, string: None, image: None })
     }
 
     /// hosted_pos_visible, or where the host's layout refuses, CHARPOS's

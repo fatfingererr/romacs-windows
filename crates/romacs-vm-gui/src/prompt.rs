@@ -80,6 +80,11 @@ impl Shared {
             && *shown == selected && crate::frames_alike(painted, frame) && drawn_over == animations).then(|| ends.clone())
     }
 
+    /// The frame either loop last painted, if it is still on screen.
+    pub fn on_screen(&self) -> Option<&romacs_layout_input::FrameSnapshot> {
+        self.painted.as_ref().map(|(frame, ..)| &**frame)
+    }
+
     /// Whether painting has a window to go to.
     pub fn window_shown(&self) -> bool {
         self.server.as_ref().is_none_or(|server| server.shown)
@@ -98,15 +103,15 @@ pub struct GuiHost {
 
 /// Whether EVENT closes the window.
 #[must_use]
-pub fn closes(event: &InputEvent) -> bool { matches!(classify(event), Some(HostEvent::Closed)) }
+pub fn closes(event: &InputEvent) -> bool { matches!(classify(event, None), Some(HostEvent::Closed)) }
 
 /// What one transport event means to a waiting prompt. By reference: a
 /// tracked event's receipt must not be cloned or dropped here, only consumed
-/// with the event itself.
-fn classify(event: &InputEvent) -> Option<HostEvent> {
+/// with the event itself. PAINTED is the frame on screen, for a pointer's.
+fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> Option<HostEvent> {
     match event {
         // A platform key keeps its ingress for the command step reading it.
-        InputEvent::Tracked { event, delivery } => match (classify(event)?, delivery.ingress()) {
+        InputEvent::Tracked { event, delivery } => match (classify(event, painted)?, delivery.ingress()) {
             (HostEvent::Key(key), Some(ingress)) => Some(HostEvent::NativeKey(key, ingress)),
             (event, _) => Some(event),
         },
@@ -121,6 +126,8 @@ fn classify(event: &InputEvent) -> Option<HostEvent> {
             InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id },
         )
         .map(HostEvent::Key),
+        // A click on a bar is the loop's; one on a window is input.
+        event if crate::native::on_window(event, painted) => crate::native::translate(event.clone()).map(HostEvent::Key),
         _ => None,
     }
 }
@@ -181,7 +188,8 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
                 }
             },
         };
-        if let Some(classified) = classify(&event) {
+        let classified = classify(&event, shared.borrow().on_screen());
+        if let Some(classified) = classified {
             note(&mut shared.borrow_mut(), &classified);
             return Ok(classified);
         }
@@ -233,12 +241,12 @@ fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputE
 /// `input-pending-p`, which counts no special event and nothing a read
 /// skips. A closed frame is not repainted, so it counts too.
 fn input_waits(shared: &Shared) -> bool {
-    shared.closed || shared.pending.iter().any(|event| classify(event).is_some() && !special(event))
+    shared.closed || shared.pending.iter().any(|event| classify(event, shared.on_screen()).is_some() && !special(event))
 }
 
 /// Whether SHARED's queue holds a key press that ends idleness.
 fn key_waits(shared: &Shared) -> bool {
-    shared.closed || shared.pending.iter().any(crate::timers::ends_idle)
+    shared.closed || shared.pending.iter().any(|event| crate::timers::ends_idle(event, shared.on_screen()))
 }
 
 impl GuiHost {
@@ -412,7 +420,7 @@ mod tests {
         shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
         shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
         let Next::Event(event) = next_queued(&mut shared) else { panic!("queued event first") };
-        assert_eq!(classify(&event), Some(HostEvent::Closed));
+        assert_eq!(classify(&event, None), Some(HostEvent::Closed));
         shared.closed = true; // what GuiHost::note records for that event
         for _ in 0..3 {
             assert!(matches!(next_queued(&mut shared), Next::Closed), "a later read must not wait");
@@ -492,7 +500,7 @@ mod tests {
     fn focus_changes_reach_a_lisp_read() {
         for focused in [true, false] {
             let event = InputEvent::WindowFocus { focused, emacs_frame_id: 0 };
-            assert_eq!(classify(&event), Some(HostEvent::Focus(focused)));
+            assert_eq!(classify(&event, None), Some(HostEvent::Focus(focused)));
         }
     }
 
@@ -524,6 +532,6 @@ mod tests {
     #[test]
     fn model_events_reach_a_lisp_read() {
         let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
-        assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }), Some(HostEvent::Model { id: 3, event }));
+        assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None), Some(HostEvent::Model { id: 3, event }));
     }
 }
