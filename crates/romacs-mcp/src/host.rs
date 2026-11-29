@@ -879,6 +879,247 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn test_session(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("romacs-splice-{name}-{}", std::process::id()));
+        create_private(&dir).unwrap();
+        dir
+    }
+
+    fn test_shared(store: Store) -> Shared {
+        Shared { seq: store.last_numbered(), store, attached: None, next_attachment: 0,
+                 stdin: Arc::new(Mutex::new(None)), closed: false }
+    }
+
+    fn replayed(store: &mut Store, from: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        assert!(store.replay(from, |line| { lines.push(line.to_owned()); true }));
+        lines
+    }
+
+    fn attached_lines(shared: Shared, from: u64, count: usize) -> Vec<String> {
+        let shared = Arc::new(Mutex::new(shared));
+        let (server, client) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        assert_eq!(attach(&shared, server, &json!({"attach":{"from":from}}), true), Some(1));
+        let mut lines = BufReader::new(client).lines();
+        let records = lines.by_ref().take(count).map(Result::unwrap).collect();
+        assert_eq!(lines.next().unwrap().unwrap(), r#"{"attached":1}"#);
+        records
+    }
+
+    fn splice_shapes() -> Vec<(String, String)> {
+        let valid = [
+            (r#" {"z":"\/ \u00E9 \uABCD \u0000","nested":{"b":{}, "a":[ ]},"\u0061":1,"a":2} "#,
+             r#"{"a":2,"nested":{"a":[],"b":{}},"z":"\/ \u00E9 \uABCD \u0000"}"#),
+            (r#"{"z":-9223372036854775809,"u":18446744073709551617,"a":1.2500e+003,"n":-0}"#,
+             r#"{"a":1.2500e+003,"n":-0,"u":18446744073709551617,"z":-9223372036854775809}"#),
+            (r#"{"\ud800":"discarded","\uFFFD":"\ud800x\uDC00\uD83D\uDE00","a":1}"#,
+             r#"{"a":1,"\uFFFD":"�x�\uD83D\uDE00"}"#),
+            (r#"{"a":0,"\ud800":1}"#, r#"{"a":0,"�":1}"#),
+        ];
+        let mut cases: Vec<_> = valid.into_iter().map(|(wire, kept)| (wire.to_owned(), kept.to_owned())).collect();
+        for bad in ["1e400", "-1e999999", "null true", "01", "NaN", "1e+", "\u{feff}{}", "\"\0\"",
+                    r#""\u00GG""#, r#""\ud800\x""#, "[1,]", "plain text", ""] {
+            cases.push((bad.to_owned(), json!(bad).to_string()));
+        }
+        for bad in ["9".repeat(400), format!("{}{}", "[".repeat(127), "]".repeat(127))] {
+            let expected = json!(bad).to_string();
+            cases.push((bad, expected));
+        }
+        cases
+    }
+
+    #[test]
+    fn splice_shapes_survive_live_attach_and_both_stores() {
+        let dir = test_session("shapes");
+        let cases = splice_shapes();
+        let raw: Vec<_> = cases.iter().map(|(line, _)| line.clone()).collect();
+        for database in [None, Some(dir.join("events.sqlite"))] {
+            let (server, client) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut shared = test_shared(Store::open(&dir, database.as_deref()).unwrap());
+            shared.attached = Some((42, server));
+            shared.output(&raw);
+            shared.attached = None;
+            let live: Vec<_> = BufReader::new(client).lines().map(Result::unwrap).collect();
+            assert_eq!(live.len(), cases.len());
+            for (i, (line, (_, payload))) in live.iter().zip(&cases).enumerate() {
+                let parsed: Json = serde_json::from_str(line).unwrap();
+                assert_eq!(line, &format!(r#"{{"out":{payload},"seq":{},"t":{}}}"#, i + 1, parsed["t"]));
+            }
+            if let Some(db) = database.as_ref() {
+                let conn = rusqlite::Connection::open(db).unwrap();
+                let mut rows = conn.prepare("select kind, t, record from events order by seq").unwrap();
+                for (row, line) in rows.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))).unwrap().zip(&live) {
+                    let (kind, time, text) = row.unwrap();
+                    assert_eq!(kind, "out");
+                    assert_eq!(text, *line);
+                    assert_eq!(serde_json::from_str::<Json>(line).unwrap()["t"].as_f64(), Some(time));
+                }
+            } else {
+                assert_eq!(std::fs::read_to_string(dir.join("journal.jsonl")).unwrap(), live.join("\n") + "\n");
+            }
+            drop(shared);
+            assert_eq!(attached_lines(test_shared(Store::open(&dir, database.as_deref()).unwrap()), 1, live.len()), live);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_journal_stages_resumes_and_replays_with_the_new_last_seq() {
+        let dir = test_session("mixed");
+        let journal = dir.join("journal.jsonl");
+        let sqlite = dir.join("events.sqlite");
+        let old = [r#"{"seq":7,"t":1.25,"written":6}"#, r#"{"out":{"type":"assistant"},"seq":8,"t":2.0}"#];
+        std::fs::write(&journal, old.join("\n") + "\n").unwrap();
+        let payload = format!("{}{}", "[".repeat(126), "]".repeat(126));
+        let mut shared = test_shared(Store::open(&dir, None).unwrap());
+        shared.output(std::slice::from_ref(&payload));
+        drop(shared);
+        let mut journal_store = Store::open(&dir, None).unwrap();
+        let lines = replayed(&mut journal_store, 7);
+        assert_eq!(&lines[..2], old.as_slice());
+        assert!(lines[2].starts_with(&format!(r#"{{"out":{payload},"seq":9,"t":"#)), "{}", lines[2]);
+        assert_eq!(serde_json::from_str::<Json>(&lines[2]).unwrap()["seq"], 9);
+        assert_eq!(line_fields(&lines[2]).unwrap().0, 9);
+        assert_eq!(journal_store.last_numbered(), 9);
+        assert_eq!(attached_lines(test_shared(journal_store), 8, 2), lines[1..]);
+        let session = dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(stage(&journal, &sqlite, session).unwrap().1, 3);
+        let mut sqlite_store = Store::open(&dir, Some(&sqlite)).unwrap();
+        assert_eq!(sqlite_store.last_numbered(), 9);
+        assert_eq!(replayed(&mut sqlite_store, 7), lines);
+        assert_eq!(attached_lines(test_shared(sqlite_store), 8, 2), lines[1..]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_utf8_in_harness_output_is_replaced_before_recording() {
+        let dir = test_session("utf8");
+        let input = dir.join("feed");
+        std::fs::write(&input, b"{\"text\":\"before \xff after\"}\r\n").unwrap();
+        let config = Config {
+            dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
+            input_images: None, input_tag: None, store: None, notes_only: false,
+            argv: vec!["cat".into(), input.to_str().unwrap().into()],
+        };
+        assert_eq!(run(config).unwrap(), 0);
+        let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+        let line: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["out"], json!({"text": "before � after"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sqlite_reads_the_same_discriminators_and_nested_ids() {
+        let dir = test_session("paths");
+        let database = dir.join("events.sqlite");
+        let mut shared = test_shared(Store::open(&dir, Some(&database)).unwrap());
+        shared.output(&[
+            r#"{"type":"stream_event","api_message_id":"m","event":{"type":"content_block_delta","index":0},"ty\u0070e":"stream_event"}"#,
+            r#"{"api_message_id":"\u006d","type":"stream_event","event":{"type":"content_block_delta","index":0}}"#,
+            r#"{"type":"assistant","message":{"id":"m"}}"#,
+            r#"{"params":{"delta":"text","itemId":"it"},"method":"item\/commandExecution\/outputDelta"}"#,
+            r#"{"params":{"item":{"id":"it"}},"method":"item/completed"}"#,
+        ].map(String::from));
+        shared.exit(0);
+        let db = rusqlite::Connection::open(&database).unwrap();
+        let checks = [
+            (1, "$.out.type", "stream_event"), (1, "$.out.event.type", "content_block_delta"),
+            (2, "$.out.api_message_id", "m"), (3, "$.out.message.id", "m"),
+            (4, "$.out.method", "item/commandExecution/outputDelta"),
+            (4, "$.out.params.itemId", "it"), (5, "$.out.params.item.id", "it"),
+        ];
+        for (seq, path, value) in checks {
+            let (kind, time, text, got): (String, f64, String, String) = db.query_row(
+                "select kind, t, record, json_extract(record, ?2) from events where seq = ?1",
+                rusqlite::params![seq, path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            let decoded: Json = serde_json::from_str(&text).unwrap();
+            assert_eq!(kind, "out");
+            assert_eq!(decoded["t"].as_f64(), Some(time));
+            assert_eq!(got, value);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sqlite_metadata_names_every_record_kind() {
+        let dir = test_session("kinds");
+        let database = dir.join("events.sqlite");
+        let mut shared = test_shared(Store::open(&dir, Some(&database)).unwrap());
+        let (server, _client) = UnixStream::pair().unwrap();
+        shared.attached = Some((1, server));
+        assert!(shared.note(1, &json!({"type":"run","harness":"claude"})));
+        shared.seq += 1;
+        shared.append(&record(shared.seq, "in", r#"{"type":"user","romacsRequest":1}"#), false);
+        shared.written(2);
+        shared.seq += 1;
+        shared.append(&input_record(shared.seq, "prompt", None, Some(&json!(2))), true);
+        shared.output(&[r#"{"type":"result","result":"done"}"#.to_owned()]);
+        shared.exit(0);
+        let db = rusqlite::Connection::open(&database).unwrap();
+        let mut statement = db.prepare("select seq, kind, t, record from events order by seq").unwrap();
+        let rows = statement.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+        }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(rows.iter().map(|(_, kind, _, _)| kind.as_str()).collect::<Vec<_>>(), ["note", "in", "written", "in", "out", "exit"]);
+        for (seq, kind, time, text) in rows {
+            let parsed: Json = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["seq"].as_i64(), Some(seq));
+            assert_eq!(parsed["t"].as_f64(), Some(time));
+            assert_eq!(parsed.as_object().unwrap().keys().find(|k| *k != "seq" && *k != "t"), Some(&kind));
+            assert_eq!(Some(time.to_bits()), parsed["t"].as_f64().map(f64::to_bits));
+        }
+        let columns: (String, String, i64) = db.query_row(
+            "select json_extract(n.record,'$.note.type'), json_extract(n.record,'$.note.harness'),
+                    json_extract(i.record,'$.in.romacsRequest') from events n, events i where n.seq=1 and i.seq=4",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(columns, ("run".into(), "claude".into(), 2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn unsorted(raw: &Json) -> String {
+        raw.as_object().map_or_else(|| raw.to_string(), |object| {
+            let fields = object.iter().rev().map(|(key, value)| format!("{} : {value}", json!(key)))
+                .collect::<Vec<_>>().join(", ");
+            format!("{{ {fields} }}")
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the 20,000-record synthetic W1/W2 sample"]
+    fn stored_samples_keep_the_old_kind_time_and_payload() {
+        let sample = std::env::var_os("ROMACS_HOST_SPLICE_SAMPLE").expect("synthetic sample path");
+        let dir = test_session("sample");
+        let mut store = Store::open(&dir, Some(&dir.join("events.sqlite"))).unwrap();
+        let mut old = Vec::new();
+        let mut numbered = 0;
+        for (i, line) in BufReader::new(File::open(sample).unwrap()).lines().enumerate() {
+            let row: Json = serde_json::from_str(&line.unwrap()).unwrap();
+            let raw = &row["out"];
+            for wire in [raw.to_string(), unsorted(raw)] {
+                numbered += 1;
+                let text = record(numbered, "out", &wire);
+                let actual: Json = serde_json::from_str(&text).unwrap();
+                let legacy = json!({"out":serde_json::from_str::<Json>(&wire).unwrap(),"seq":numbered,"t":actual["t"]}).to_string();
+                assert_eq!(text, legacy, "sample row {}", i+1);
+                old.push(legacy);
+                store.keep(&[(numbered, text)], false).unwrap();
+            }
+        }
+        assert_eq!(numbered, 40_000);
+        assert_eq!(replayed(&mut store, 1), old);
+        let Store::Sqlite { db, .. } = &store else { unreachable!() };
+        let mut columns = db.prepare("select kind, t from events order by seq").unwrap();
+        for (actual, legacy) in columns.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))).unwrap().zip(old) {
+            let (kind, time) = actual.unwrap();
+            let legacy: Json = serde_json::from_str(&legacy).unwrap();
+            assert_eq!(kind, "out");
+            assert_eq!(Some(time.to_bits()), legacy["t"].as_f64().map(f64::to_bits));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_line_read_from_its_ends_is_what_a_parse_reads() {
         // Its kind, seq and time, exactly: a float as `str::parse' reads it.
