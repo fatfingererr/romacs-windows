@@ -71,14 +71,10 @@ and its end: growing copies no match."
 
 ;;; Queries
 
-(defun romacs-search-query (&optional like)
+(defun romacs-search-query (lax)
   "The query of the search Isearch is making, as a plist.
-A word search is lax while its string is typed; the query LIKE, if it is
-of the same string, says whether it was."
-  (let ((lax (if (and like (equal (plist-get like :string) isearch-string)
-                      (eq (plist-get like :function) isearch-regexp-function))
-                 (plist-get like :lax)
-               (and isearch-regexp-function (isearch--lax-regexp-function-p) t))))
+LAX says its words may be half typed, as `isearch--lax-regexp-function-p'
+has it of the search that found the current match."
   (list :string isearch-string :function isearch-regexp-function :lax lax
         :regexp (cond ((functionp isearch-regexp-function)
                        (funcall isearch-regexp-function isearch-string lax))
@@ -89,9 +85,7 @@ of the same string, says whether it was."
                      search-whitespace-regexp)
         :fold (and isearch-case-fold-search t)
         :invisible (if (eq isearch-invisible 'open) 'can-be-opened isearch-invisible)
-        :predicate (and (or (not (eq isearch-filter-predicate #'isearch-filter-visible))
-                            (romacs-search--hides-p))
-                        isearch-filter-predicate))))
+        :predicate isearch-filter-predicate))
 
 (defun romacs-search-query-function (query)
   "What `isearch-search-fun-function' returns to search for QUERY itself."
@@ -99,12 +93,6 @@ of the same string, says whether it was."
     (let ((search-spaces-regexp (plist-get query :spaces)))
       (funcall (if isearch-forward #'re-search-forward #'re-search-backward)
                (plist-get query :regexp) bound noerror count))))
-
-(defun romacs-search--hides-p ()
-  "Whether any of the accessible text is hidden, or from Isearch alone."
-  (or (text-property-not-all (point-min) (point-max) 'inhibit-isearch nil)
-      (get-char-property (point-min) 'invisible)
-      (< (next-single-char-property-change (point-min) 'invisible) (point-max))))
 
 (defun romacs-search-set-make (query anchor)
   "The set of QUERY's matches in the current buffer, read from ANCHOR."
@@ -149,6 +137,7 @@ of the same string, says whether it was."
          (regexp (plist-get query :regexp))
          (predicate (plist-get query :predicate))
          (search-invisible (plist-get query :invisible))
+         (isearch-hidden nil)
          (phase (car (romacs-search-set-cursor set)))
          (after (eq phase 'after))
          (anchor (romacs-search-set-anchor set))
@@ -161,7 +150,7 @@ of the same string, says whether it was."
       (if (and (re-search-forward regexp nil t)
                (or after (< (match-beginning 0) anchor)))
           (let ((taken (progn (setq start (match-beginning 0) end (match-end 0))
-                              (or (null predicate) (funcall predicate start end))))
+                              (funcall predicate start end)))
                 (inhibit-quit t))
             (when taken (romacs-search-run--add run start end))
             (setq left (1- left))
