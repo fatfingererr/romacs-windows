@@ -277,3 +277,20 @@ fn a_scan_past_the_last_syntax_run_looks_no_position_up() {
     }
     assert!(dear.is_empty(), "{}", dear.join("\n"));
 }
+
+#[test]
+fn bare_symbol_eval_stays_close_to_quoted_eval() {
+    let _alone = alone();
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    assert_eq!(
+        eval(&mut vm, "(setq eval-cost-value 42) (list (eval 'eval-cost-value t) (eval 'eval-cost-value nil))"),
+        "(42 42)"
+    );
+    let costs = ["(eval 'eval-cost-value t)", "(eval 'eval-cost-value nil)"]
+        .map(|body| per_call(&mut vm, body));
+    // The batch probe measured 15,874 instructions for symbol eval and
+    // about 1,626 for quoted eval, over the same echo control.
+    assert!(costs.into_iter().all(|cost| (0.0..3000.0).contains(&cost)),
+        "bare-symbol eval costs {costs:.0?} instructions a call (t, nil)");
+}
