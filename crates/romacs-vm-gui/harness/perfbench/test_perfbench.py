@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -37,6 +38,77 @@ def results(rows, native=True):
 
 
 class Headline(unittest.TestCase):
+    def test_stream_packages_can_use_a_local_mirror_beside_the_gnu_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'perfbench-packages' / 'gptel'
+            source.mkdir(parents=True)
+            pb.git('init', '-q', cwd=source)
+            (source / 'gptel.el').write_text('(provide \'gptel)\n')
+            pb.git('add', 'gptel.el', cwd=source)
+            pb.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                   'commit', '-qm', 'package', cwd=source)
+            pin = pb.git('rev-parse', 'HEAD', cwd=source).strip()
+            work = root / 'work'
+            work.mkdir()
+            env = {'PATH': os.environ['PATH'], 'HOME': str(root / 'home'), 'GIT_ALLOW_PROTOCOL': 'file',
+                   'ROMACS_GNU_SOURCE': str(root / 'mirror')}
+            with mock.patch.dict(os.environ, env, clear=True):
+                checkout = pb.headline_package(work, 'gptel', 'https://invalid.example/gptel', pin)
+                with self.assertRaisesRegex(pb.Refused, 'does not match its pinned checkout'):
+                    pb.headline_package(work, 'gptel', 'https://invalid.example/gptel', '0' * 40)
+            self.assertEqual(pb.git('rev-parse', 'HEAD', cwd=checkout).strip(), pin)
+            self.assertEqual((checkout / 'gptel.el').read_text(), "(provide 'gptel)\n")
+
+    def test_failed_package_git_stderr_reaches_the_pin_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'bad-package'
+            source.mkdir()
+            ctx = mock.Mock(work=root, fixtures=root, log=mock.Mock())
+            stream = next(case.name for case in headline.ROWS if case.operation == 'stream')
+            with (mock.patch.dict(os.environ, {'ROMACS_PERFBENCH_GPTEL_SOURCE': str(source),
+                                             'ROMACS_GNU_SOURCE': str(root / 'mirror')}),
+                  mock.patch.object(headline, 'PACKAGES', {'gptel': headline.PACKAGES['gptel']}),
+                  mock.patch.object(headline, 'fixtures', return_value=({}, {}))):
+                pb.prepare_headline(ctx, {}, [stream])
+            name, log = ctx.log.call_args.args
+            self.assertEqual(name, 'headline gptel pin')
+            self.assertIn(f"fatal: repository '{source}' does not exist", log)
+
+    def test_save_refusal_names_the_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            corpus = work / 'mixed.txt'
+            corpus.write_bytes(b'a\n')
+            ctx = mock.Mock(work=work, runs=1, headline={'corpus': corpus})
+            batch = mock.Mock()
+            batch.once.side_effect = pb.Refused('editor exited 1: No such file or directory')
+            case = headline.Workload('visit edit save test', 'save', size=2)
+            figures = pb.headline_batch(ctx, batch, case)
+            attempted = batch.once.call_args.kwargs['extra']['PERFBENCH_FILE']
+            self.assertIn(attempted, figures['gnu']['failed'])
+            self.assertIn(attempted, figures['romacs']['failed'])
+
+    def test_save_peak_rss_runs_the_editor_without_gnu_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            ctx = mock.Mock(fixtures=work, engines={'gnu': '/bin/true'}, memory={}, store=None)
+            ctx.scratch.return_value = work / 'test.stat'
+            batch = pb.Batch.__new__(pb.Batch)
+            batch.ctx, batch.env, batch.world_ceiling = ctx, {'gnu': {}}, None
+            ctx.store_since.return_value = {}
+
+            def run(argv, env, cwd, timeout, *_args, **_options):
+                self.assertEqual(argv[0], sys.executable)
+                output, _, _ = pb_run(argv, env, cwd, timeout, check=True)
+                self.assertRegex(output, r'PERFBENCH_RSS [1-9][0-9]*')
+                return output + '\nPERFBENCH (:workload headline :skipped t :loaded nil)\n', 0, 1
+
+            pb_run = pb.run
+            with mock.patch.object(pb, 'run', side_effect=run):
+                batch.once('gnu', 'headline', skip=True, headline_run=True, rss=True)
+
     def test_area_and_individual_rows_reach_the_runner(self):
         names = [case.name for case in headline.ROWS]
         self.assertEqual(len(names), 16)
