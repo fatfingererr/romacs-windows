@@ -107,29 +107,6 @@ fn a_compaction_forwards_the_cells() {
     vm.unbind_one().expect("unbound");
 }
 
-/// The first workload's slots (FIRST-BUILD.md): an owner turn that
-/// let-binds `case-fold-search`, searches and sets the buffer writes no
-/// world slot, by the count arm's census.
-#[cfg(feature = "owner-heaps-count")]
-#[test]
-fn an_owner_turn_of_the_first_workloads_kind_writes_no_world_slot() {
-    let mut vm = Vm::new();
-    let source = "(progn (set-buffer (get-buffer-create \"r3b-w\")) (insert \"a\\nb\\n\\nc\\n\") (goto-char 1))";
-    vm.eval_source_raw(source).expect("a buffer");
-    let job = "(let ((case-fold-search nil)) (set-buffer \"r3b-w\") (while (re-search-forward \"^$\" nil t) (replace-match \"x\")) (match-beginning 0))";
-    // Compiled and run once outside the turn, so the turn's own run is the
-    // job's alone, not its compilation's.
-    vm.eval_source_raw(job).expect("runs");
-    vm.eval_source_raw("(goto-char 1)").expect("rewound");
-    crate::owner_census::take();
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
-    vm.eval_source_raw(job).expect("runs");
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
-    let (slots, _) = crate::owner_census::take();
-    let names: Vec<&str> = slots.keys().map(|&i| vm.symbol_names[i].as_str()).collect();
-    assert!(names.is_empty(), "world slots written in the turn: {names:?}");
-}
-
 /// Sol R3B-1: a code image round trip keeps both permanent cells: the
 /// publish writes their values back to the slots, and the restore gives the
 /// slots their cells again, so `set-buffer` reaches the turn's opener and a
@@ -168,28 +145,6 @@ fn a_signalling_unlet_watcher_retires_the_cell() {
     assert!(!on(&vm, slot), "the cell is off");
     assert_eq!(vm.slots[slot].raw_value(), Value::fixnum(2).unwrap(), "the surviving value is the world's");
     assert_eq!(eval(&mut vm, "r3b-w"), "2");
-}
-
-/// Sol R3B-2: `backtrace-eval` swaps a cell's binding out and back in
-/// without moving it to the world: a `setq` after it is still the cell's,
-/// and the owner turn writes no world slot.
-#[cfg(feature = "owner-heaps-count")]
-#[test]
-fn backtrace_eval_keeps_the_binding_in_the_cell() {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().expect("the prelude");
-    vm.eval_source_raw("(progn (defvar r3b-b 'outer) (defun r3b-inner () (backtrace-eval 'r3b-b 1 'r3b-inner)) \
-        (defun r3b-mid () (let ((r3b-b 'mid)) (list (r3b-inner) (progn (setq r3b-b 'set) r3b-b)))) \
-        (set-buffer (get-buffer-create \"r3b-bt\")) (r3b-mid))").expect("defined and run once");
-    crate::owner_census::take();
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
-    let seen = eval(&mut vm, "(r3b-mid)");
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
-    let (slots, _) = crate::owner_census::take();
-    assert_eq!(seen, "(outer set)");
-    let names: Vec<&str> = slots.keys().map(|&i| vm.symbol_names[i].as_str()).collect();
-    assert!(names.is_empty(), "world slots written in the turn: {names:?}");
-    assert_eq!(eval(&mut vm, "r3b-b"), "outer");
 }
 
 /// A native world's capture writes both permanent cells back to their

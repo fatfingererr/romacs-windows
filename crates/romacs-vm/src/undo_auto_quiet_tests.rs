@@ -75,23 +75,6 @@ fn no_undo_makes_no_notice() {
     assert_eq!(calls(&mut vm, r#"(setq buffer-undo-list t) (insert "a") (insert "b")"#), 0);
 }
 
-/// owner-heaps' condition (m-3cac849b): in the quiet state an edit hands out
-/// no world slot for writing, by the count arm's census.
-#[cfg(feature = "owner-heaps-count")]
-#[test]
-fn a_quiet_notice_writes_no_world_slot() {
-    let mut vm = vm();
-    vm.eval_source(r#"(insert "warm")"#).unwrap();
-    crate::owner_census::take();
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
-    vm.eval_source_raw(r#"(insert "x")"#).unwrap();
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
-    let (slots, _) = crate::owner_census::take();
-    let names: Vec<&str> = slots.keys().map(|&i| vm.symbol_names[i].as_str()).collect();
-    let undo_auto: Vec<&&str> = names.iter().filter(|n| n.starts_with("undo-auto") || n.starts_with("n1-")).collect();
-    assert!(undo_auto.is_empty(), "undo-auto slots written: {undo_auto:?} (all written: {names:?})");
-}
-
 fn quiet_interiors() -> usize {
     crate::annotations::QUIET_INTERIOR.with(std::cell::Cell::get)
 }

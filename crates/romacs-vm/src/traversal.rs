@@ -382,9 +382,6 @@ macro_rules! store_half {
                 if e.vm.conses.store_flags_inline(index) != 0 {
                     return $flagged(e, r, pc);
                 }
-                // The flagged path's store counts its own (`store_at`).
-                #[cfg(feature = "owner-heaps-count")]
-                e.vm.conses.census_holder(index);
                 let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
                 e.vm.conses.set_half_unflagged(index, $field, y);
                 *r.add(i.a) = y;

@@ -159,8 +159,6 @@ mod owner_heaps;
 mod value_cells;
 #[cfg(feature = "owner-heaps")]
 mod owner_thread;
-#[cfg(feature = "owner-heaps-count")]
-mod owner_census;
 mod heap_part;
 mod gc_mark;
 mod table;
@@ -178,8 +176,7 @@ pub use isolate::set_build_id as isolate_set_build_id;
 
 /// The embedder's first call, before it starts any thread: with owner heaps,
 /// installs the panic hook that ends the process during a shared phase
-/// (`owner_thread::install_abort_hook`), once, which shared mode's entry only
-/// checks for. Nothing without the feature.
+/// (`owner_thread::install_abort_hook`), once. Nothing without the feature.
 pub fn process_start() {
     #[cfg(feature = "owner-heaps")]
     owner_thread::install_abort_hook();

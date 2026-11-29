@@ -656,32 +656,6 @@ fn a_referrers_rebuild_is_refused_and_a_filled_cache_is_read() {
     });
 }
 
-/// The finding-by-running pass's recording: each refusal is recorded, not
-/// made, and the run goes on; the same guard twice counts twice, once listed.
-#[test]
-fn a_recording_lists_each_refusal_and_runs_on() {
-    let _alone = alone();
-    let mut vm = vm_warm("(defvar p1-r 0) (fset 'p1-twice (lambda () (setq p1-r 1) (setq p1-r 2) (intern \"p1-recorded-new\") p1-r))", "(intern \"p1-warm\")");
-    let path = std::env::temp_dir().join(format!("romacs-p1-record-{}", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let twice = vm.intern("p1-twice");
-    vm.enter_shared();
-    vm.start_recording(&path).expect("recording");
-    let value = vm.reader_call(twice, &[]).expect("ran on");
-    let kinds = vm.stop_recording();
-    vm.leave_shared();
-    let text = std::fs::read_to_string(&path).expect("the record");
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(value, Value::integer(2).unwrap(), "the writes went ahead");
-    // The setqs' slot guard, listed once (the new symbol's own slot writes
-    // come through the same guard), and the intern's.
-    assert_eq!(kinds, 2, "a slot's guard and an intern's: {text}");
-    assert_eq!(text.matches("(owner-recorded slot ").count(), 1, "{text}");
-    assert!(text.contains("(owner-recorded intern \"p1-recorded-new\""), "{text}");
-    assert!(text.lines().any(|l| l.starts_with("(owner-count slot \"N\" ")), "a slot's number, one N: {text}");
-    assert!(text.lines().any(|l| l.starts_with("(owner-count intern \"pN-recorded-new\" ")), "{text}");
-}
-
 #[test]
 fn a_thread_owner_reaches_no_process() {
     aborts_with("a_thread_owner_reaches_no_process", "(owner-refused host \"process\")", || {
@@ -700,64 +674,6 @@ fn a_char_table_holding_a_world_node_is_refused() {
         let sub = vm.eval_source_raw("p1-sub").expect("the world's sub-char-table");
         vm.enter_shared();
         let _ = vm.literal_table_slot(sub);
-    });
-}
-
-/// TEST runs BODY in a child of this test binary armed as an embedder's start
-/// arms it (`crate::process_start`, the panic hook) and nothing else: no
-/// diagnostic file, as a rig's process starts. BODY gets the
-/// diagnostic file's name to hand to the rig's own entry
-/// (`romacs--owner-shared-begin`), and must abort with EXPECTED in it.
-fn aborts_through_the_rig(test: &str, expected: &str, body: impl FnOnce(&str)) {
-    if std::env::var_os(CHILD).is_some_and(|child| child == test) {
-        let path = std::env::var(DIAGNOSTIC).expect("a diagnostic file");
-        crate::process_start();
-        body(&path);
-        std::process::exit(3);
-    }
-    let (out, line) = child(test);
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{test} aborted: {out:?}, its line {line:?}");
-    assert!(line.contains(expected), "{test}: {line:?} names {expected:?}");
-}
-
-/// A VM whose current buffer is `p1-rig`, DEFINITIONS evaluated and the
-/// call trampoline made, with no turn open: the rig opens its own.
-fn vm_for_the_rig(definitions: &str) -> Vm {
-    let mut vm = Vm::new();
-    vm.owner_heaps_restored();
-    vm.eval_source_raw("(fset 'p1-nop (lambda () nil)) (set-buffer (get-buffer-create \"p1-rig\"))").expect("the buffer");
-    vm.eval_source_raw(definitions).expect("the definitions");
-    let nop = vm.intern("p1-nop");
-    vm.reader_call(nop, &[]).expect("the trampoline");
-    vm
-}
-
-/// The rig's own entry arms the failure path and turns the implicit debugger
-/// off: a refusal's line reaches the file it names, and a prebound
-/// `signal-hook-function` does not run (its `setq` would be refused first).
-#[test]
-fn the_rig_entry_arms_the_failure_path_and_the_debugger_off() {
-    aborts_through_the_rig("the_rig_entry_arms_the_failure_path_and_the_debugger_off", "(owner-refused intern \"p1-rig-new\")", |path| {
-        let mut vm = vm_for_the_rig("(intern \"p1-warm\") (setq signal-hook-function nil) (defvar p1-hooked nil) (fset 'p1-hook (lambda (_c _d) (setq p1-hooked t))) \
-            (fset 'p1-rig (lambda (diagnostic) (romacs--owner-boundary t) (romacs--owner-shared-begin nil 8 nil diagnostic) \
-              (let ((signal-hook-function 'p1-hook)) (condition-case nil (car 1) (error nil))) (intern \"p1-rig-new\")))");
-        let diagnostic = vm.make_lisp_string(path.as_bytes().to_vec(), false);
-        let f = vm.intern("p1-rig");
-        let _ = vm.reader_call(f, &[diagnostic]);
-    });
-}
-
-/// A panic after the rig's entry ends the process through the hook it
-/// installed, its line in the file it named.
-#[test]
-fn a_panic_after_the_rig_entry_ends_the_process() {
-    aborts_through_the_rig("a_panic_after_the_rig_entry_ends_the_process", "(owner-panicked ", |path| {
-        let mut vm = vm_for_the_rig("(fset 'p1-begin (lambda (diagnostic) (romacs--owner-boundary t) (romacs--owner-shared-begin nil 8 nil diagnostic)))");
-        let diagnostic = vm.make_lisp_string(path.as_bytes().to_vec(), false);
-        let f = vm.intern("p1-begin");
-        vm.reader_call(f, &[diagnostic]).expect("began");
-        panic!("p1: a panic in the rig's phase");
     });
 }
 
@@ -919,57 +835,6 @@ fn ran_in_child(test: &str, body: impl FnOnce(&str)) -> String {
     line
 }
 
-/// The rig's entry refuses before entry without the hook the embedder
-/// installs at its start, a refusing phase without a diagnostic file, and a
-/// second phase naming another diagnostic file (Sol S2 recheck, finding 4).
-#[test]
-fn the_rig_entry_needs_the_embedders_hook_and_one_diagnostic_file() {
-    let lines = ran_in_child("the_rig_entry_needs_the_embedders_hook_and_one_diagnostic_file", |path| {
-        let mut vm = vm_for_the_rig("(intern \"p1-warm\") \
-            (fset 'p1-begin (lambda (d) (romacs--owner-boundary t) (condition-case e (progn (romacs--owner-shared-begin nil 8 nil d) 'began) (error (car (cdr e)))))) \
-            (fset 'p1-end (lambda () (romacs--owner-shared-end)))");
-        let (begin, end) = (vm.intern("p1-begin"), vm.intern("p1-end"));
-        let file = vm.make_lisp_string(path.as_bytes().to_vec(), false);
-        let other = vm.make_lisp_string(format!("{path}-other").into_bytes(), false);
-        let mut call = |vm: &mut Vm, arg: Value| { let v = vm.reader_call(begin, &[arg]).expect("called"); note_name(&printed(vm, v)) };
-        call(&mut vm, file);
-        crate::process_start();
-        call(&mut vm, Value::NIL);
-        call(&mut vm, file);
-        vm.reader_call(end, &[]).expect("ended");
-        call(&mut vm, other);
-    });
-    let noted: Vec<&str> = lines.lines().filter_map(|l| l.strip_prefix(NOTED)?.strip_suffix(')')).collect();
-    assert_eq!(noted.len(), 4, "four begins: {lines:?}");
-    assert!(noted[0].contains("panic hook"), "no hook: {noted:?}");
-    assert!(noted[1].contains("needs a DIAGNOSTIC"), "no file: {noted:?}");
-    assert_eq!(noted[2], "began", "{noted:?}");
-    assert!(noted[3].contains("diagnostic file already"), "another file: {noted:?}");
-}
-
-/// A rig VM dropped during its phase takes back its thread-owner mark and
-/// the process's count of thread owners (Sol S2 recheck, follow-up).
-#[test]
-fn a_rig_vm_dropped_in_its_phase_takes_back_its_thread_owner_mark() {
-    let lines = ran_in_child("a_rig_vm_dropped_in_its_phase_takes_back_its_thread_owner_mark", |path| {
-        crate::process_start();
-        let before = thread_owners();
-        let mut vm = vm_for_the_rig("(intern \"p1-warm\") \
-            (fset 'p1-begin (lambda (d) (romacs--owner-boundary t) (romacs--owner-shared-begin nil 8 t d)))");
-        let begin = vm.intern("p1-begin");
-        let file = vm.make_lisp_string(path.as_bytes().to_vec(), false);
-        vm.reader_call(begin, &[file]).expect("began");
-        let marked = (thread_owner(), thread_owners());
-        drop(vm);
-        note_name(&format!("{before} {marked:?} {} {}", thread_owner(), thread_owners()));
-    });
-    let noted = lines.lines().find_map(|l| l.strip_prefix(NOTED)?.strip_suffix(')')).unwrap_or_else(|| panic!("noted: {lines:?}"));
-    let parts: Vec<&str> = noted.split(' ').collect();
-    assert_eq!(parts[1], "(true,", "marked in the phase: {noted}");
-    assert_eq!(parts[3], "false", "the mark taken back: {noted}");
-    assert_eq!(parts[0], parts[4], "the count back where it was: {noted}");
-}
-
 /// A home buffer whose handle sits in a world card (made before any
 /// owner's heap) is refused shared mode's admission (Sol S2 recheck, 2a).
 #[test]
@@ -1043,60 +908,4 @@ fn a_diagnostic_file_that_is_no_regular_file_is_refused() {
     let noted = lines.lines().find_map(|l| l.strip_prefix(NOTED)?.strip_suffix(')')).unwrap_or_else(|| panic!("noted: {lines:?}"));
     assert!(noted.starts_with("true Err(") && noted.contains("-fifo is not a regular file"), "the FIFO refused by name: {noted}");
     assert!(noted.ends_with(" Ok(())"), "nothing was published: {noted}");
-}
-
-/// VM in a recorded phase, its record's file open and unlinked.
-fn recorded_phase(vm: &mut Vm, name: &str) {
-    let path = std::env::temp_dir().join(format!("romacs-p1-{name}-{}", std::process::id()));
-    vm.enter_shared();
-    vm.start_recording(&path).expect("recording");
-    std::fs::remove_file(&path).expect("unlinked");
-}
-
-/// A VM whose `p1-set` writes a plain global's slot.
-fn vm_setting_a_global() -> Vm {
-    vm_warm("(defvar p1-r 0) (fset 'p1-set (lambda () (setq p1-r 1)))", "")
-}
-
-/// A VM dropped while its phase was recorded leaves no recording behind: the
-/// next VM's refusing phase refuses (Sol S2, the recorder's lifetime).
-#[test]
-fn a_refusing_phase_after_a_dropped_recording_refuses() {
-    aborts_with("a_refusing_phase_after_a_dropped_recording_refuses", "(owner-refused slot ", || {
-        let mut recorded = vm_warm("", "");
-        recorded_phase(&mut recorded, "dropped");
-        drop(recorded);
-        let mut vm = vm_setting_a_global();
-        let result = call_shared(&mut vm, "p1-set").map(|v| printed(&vm, v));
-        eprintln!("p1-set returned {result:?}");
-    });
-}
-
-/// A dropped phase's recording is released: none is on, and another phase's
-/// may begin.
-#[test]
-fn a_dropped_phase_releases_its_recording() {
-    let _alone = alone();
-    let mut vm = vm_warm("", "");
-    recorded_phase(&mut vm, "released");
-    assert_ne!(recording(), 0, "recorded in its phase");
-    drop(vm);
-    assert_eq!(recording(), 0, "released with it");
-    let mut next = vm_warm("", "");
-    recorded_phase(&mut next, "next");
-    next.leave_shared();
-    assert_eq!(recording(), 0, "and at a phase's end");
-}
-
-/// A phase that refuses beside another VM's recorded one still refuses: the
-/// recorder is its phase's alone.
-#[test]
-fn a_refusing_phase_beside_a_recorded_one_refuses() {
-    aborts_with("a_refusing_phase_beside_a_recorded_one_refuses", "(owner-refused slot ", || {
-        let mut recorded = vm_warm("", "");
-        let mut vm = vm_setting_a_global();
-        recorded_phase(&mut recorded, "beside");
-        let result = call_shared(&mut vm, "p1-set").map(|v| printed(&vm, v));
-        eprintln!("p1-set returned {result:?}");
-    });
 }
