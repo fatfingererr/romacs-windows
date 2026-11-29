@@ -105,6 +105,24 @@ A singleton face list compares equal to its sole face."
       (closes-at-eof "```\nx\n" "``" "`")
       (whitespace "```elisp\n(+ 1 2)\n" " " "\t" "\n" "\n")))))
 
+;; Lexed again from a line start kept of the block: what reaches over a
+;; line (a string, a comment, a definition's name and arguments) with it.
+(ert-deftest romacs-agent-markdown-stream-lexical-fences-match-scratch ()
+  "A fence coloured lexically matches scratch after every chunk."
+  (let ((codes
+         '(("elisp" . "(defun f ()\n  \"A (doc\nstring.\"\n  ;; note \"x\n  (message \"a\\\"b\" ?\\n 12))\n\n(defun\n    g (a b)\n  (when a (list b :k 'c)))\n(defvar\n\n  v 3)\n(h)\n(let\n ((x 1)) x)\n")
+           ("nix" . "{ pkgs, ... }:\n# it's a note\n{ a = \"x\n y\"; b = 'q';\n  c = 12; }\n")
+           ("proto" . "fun f() { /* a\n b */ val s = \"x\" // c\n  return 1 / 2 }\n/\n/ x\n")
+           ("diff" . "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n same\n\n+more\n"))))
+    (pcase-dolist (`(,language . ,code) codes)
+      (should-not (romacs-treesit-code-language-p (romacs-markdown--language language)))
+      (dolist (size '(1 4 15 100))
+        (let ((difference
+               (romacs-agent-markdown-stream-tests--check
+                (cons (concat "```" language "\n")
+                      (romacs-agent-markdown-stream-tests--ascii-chunks (concat code code "```\n\ntail\n") size)))))
+          (should-not (and difference (list language size difference))))))))
+
 (ert-deftest romacs-agent-markdown-stream-earlier-string-faces-change ()
   "The current renderer recolours earlier text when the Python string closes."
   (should (romacs-treesit-code-language-p 'python))
