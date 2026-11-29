@@ -234,3 +234,46 @@ fn a_cold_list_scan_costs_what_the_plain_scan_does() {
         assert!(indexed <= plain * 1.074, "{scan}: {indexed:.0} instructions indexed, {plain:.0} plain ({:.2}%)", 100.0 * (indexed / plain - 1.0));
     }
 }
+
+/// Past the text's last `syntax-table` run, a scan reads each character's
+/// property from the stretch it remembers, as it does inside a run: looking
+/// the position up in the runs again at every character and every `pass`
+/// made the tail of a propertized buffer cost with the runs before it.
+/// Each scan's cost per character over a tail, at two lengths, after 8,000
+/// runs and, as the reference, with none (which looks nothing up).
+///
+/// Over the reference, 385 for the parse, 1,080 for the list scan and 379
+/// for the search when each position was looked up; -1, -6 and 17 from the
+/// remembered stretch. The bound is over three times the largest of these
+/// and under a sixth of the smallest of those, so a deeper or shallower
+/// tree or another code layout crosses neither.
+#[test]
+fn a_scan_past_the_last_syntax_run_looks_no_position_up() {
+    let _alone = alone();
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let cost = |vm: &mut Vm, runs: usize, lines: usize, scan: &str| -> f64 {
+        let form = format!(
+            "(with-temp-buffer (insert (make-string 16000 ?x)) \
+               (dotimes (_ {lines}) (insert \"(defun f (a) (list a 'b c) d)\\n\")) \
+               (dotimes (i {runs}) (put-text-property (+ 1 (* 2 i)) (+ 2 (* 2 i)) 'syntax-table '(2))) \
+               (setq parse-sexp-lookup-properties t syntax-propertize--done most-positive-fixnum romacs-inhibit-syntax-summaries t) \
+               (goto-char 16001) {scan} (goto-char 16001) \
+               (let ((a (romacs-instructions))) {scan} (and a (- (romacs-instructions) a))))"
+        );
+        let text = eval(vm, &form);
+        text.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {text})"))
+    };
+    let characters = 30.0;
+    let mut dear = Vec::new();
+    for scan in ["(parse-partial-sexp 16001 (point-max))", "(scan-sexps (point-max) (- 1000000))", "(re-search-forward \"\\\\s!\" nil t)"] {
+        let mut per_character = |runs: usize| (cost(&mut vm, runs, 3000, scan) - cost(&mut vm, runs, 1000, scan)) / (2000.0 * characters);
+        let (none, after) = (per_character(0), per_character(8000));
+        let report = format!("{scan}: {none:.1} instructions a character with no run, {after:.1} after 8,000");
+        println!("{report}");
+        if after > none + 60.0 {
+            dear.push(report);
+        }
+    }
+    assert!(dear.is_empty(), "{}", dear.join("\n"));
+}

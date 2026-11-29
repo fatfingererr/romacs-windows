@@ -441,3 +441,64 @@ fn a_reset_marks_every_syntax_property_changed() {
     assert!(changes.all && changes.ranges.is_empty(), "{changes:?}");
     assert!(!p.has_syntax_changes());
 }
+
+/// Every read of READER, warm from the reads before it, is a fresh
+/// reader's and VALUES', the property of each byte (none past their end).
+fn assert_reads(p: &Properties, reader: &KeyReader<'_>, key: Key, values: &[Option<Value>], at: usize) {
+    let value = values.get(at).copied().flatten();
+    let until = reader.unset_until(ByteOffset(at));
+    assert_eq!(reader.get(ByteOffset(at)), value, "{key:?} at {at}");
+    assert_eq!(p.reader(key).get(ByteOffset(at)), value, "{key:?} at {at}, fresh");
+    assert_eq!(until, p.reader(key).unset_until(ByteOffset(at)), "{key:?} unset from {at}");
+    assert_eq!(until == at, value.is_some(), "{key:?} unset from {at}");
+    if value.is_none() {
+        assert!(until > at, "{key:?} unset from {at} until {until}");
+        let stretch = &values[at.min(values.len())..until.min(values.len())];
+        assert!(stretch.iter().all(Option::is_none), "{key:?} unset from {at} until {until}");
+    }
+    if p.tree(key).is_none_or(|root| at >= root.len()) {
+        assert_eq!(until, usize::MAX, "{key:?} past its last run, at {at}");
+    }
+}
+#[test]
+fn a_warm_reader_reads_what_the_runs_hold() {
+    let keys = ["face", "syntax-table", "x"].map(named);
+    let mut seed = 11u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    for round in 0..120 {
+        let mut p = Properties::new();
+        let mut values = vec![[None; 3]; 600];
+        // From no run at all to trees of several leaves, the text's tail
+        // without runs, and the last runs sometimes removed.
+        for write in 0..round * 3 {
+            let start = next(500);
+            let end = start + 1 + next(8);
+            let key = next(3);
+            let value = (next(4) != 0).then(|| if next(5) == 0 { Value::NIL } else { Value::integer(write).unwrap() });
+            match value {
+                Some(value) => p.put(ByteOffset(start)..ByteOffset(end), keys[key], value),
+                None => p.remove(ByteOffset(start)..ByteOffset(end), keys[key]),
+            };
+            for row in &mut values[start..end] {
+                row[key] = value;
+            }
+        }
+        for (k, key) in keys.into_iter().enumerate() {
+            let column: Vec<_> = values.iter().map(|row| row[k]).collect();
+            let reader = p.reader(key);
+            let len = p.tree(key).map_or(0, Tree::len);
+            for at in [len, len.saturating_sub(1), len + 1, 0, len, 599, 600, usize::MAX - 1, 0] {
+                assert_reads(&p, &reader, key, &column, at);
+            }
+            for at in (0..610).chain((0..610).rev()) {
+                assert_reads(&p, &reader, key, &column, at);
+            }
+            for _ in 0..600 {
+                assert_reads(&p, &reader, key, &column, next(620));
+            }
+        }
+    }
+}
