@@ -154,8 +154,6 @@ mod slots;
 mod stamps;
 mod boundary;
 #[cfg(feature = "owner-heaps")]
-mod owner_heaps;
-#[cfg(feature = "owner-heaps")]
 mod value_cells;
 mod heap_part;
 mod gc_mark;
@@ -1489,12 +1487,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The owner turns on this mutator (`owner_heaps.rs`): buffers' heaps by
-    /// object index, no Value; a compaction forwards the indices.
-    #[cfg(feature = "owner-heaps")]
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    owner_turns: owner_heaps::Turns,
     /// The objects holding char-table nodes (`gc::shares_nodes`), as the
     /// last collection left them all, or None where no collection since a
     /// compaction, a promotion or a restore knows them: the minor that needs
@@ -2003,8 +1995,6 @@ impl Vm {
             shared_holders: None,
             node_writes: 0,
             caches_filled: Vec::new(),
-            #[cfg(feature = "owner-heaps")]
-            owner_turns: owner_heaps::Turns::default(),
             names_added: Vec::new(),
             payload_settled: 0,
             mode_line_forms: Default::default(),
