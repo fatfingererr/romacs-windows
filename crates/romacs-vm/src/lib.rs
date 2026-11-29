@@ -1395,8 +1395,6 @@ pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 /// `Vm::attention`'s bit: a region attached under id pressure asks for a
 /// collection soon.
 pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-/// `Vm::attention`'s bit: an issued escape waits for its commit.
-pub(crate) const ATTEND_ESCAPE: u8 = 2;
 
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
@@ -1671,9 +1669,7 @@ pub struct Vm {
     /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
     /// test a generated call's return makes, whatever the reason, as GNU's
     /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`);
-    /// `ATTEND_ESCAPE`: an issued escape waits for its commit
-    /// (`boundary.rs`). Each reason clears only its own bit.
+    /// region ids are live, collect at the next entry (`frozen.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     attention: u8,
@@ -4022,7 +4018,6 @@ impl Vm {
             line.push(b'\n');
             crate::host::owner_guard("lib.rs:primitive");
             // HOST(escape): stdout and stderr are sends another process reads
-            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }

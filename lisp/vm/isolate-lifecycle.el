@@ -334,11 +334,6 @@ the thunks that notify and report it."
 (defun romacs--isolate-effect (isolate event effect out)
   "Carry out EFFECT of EVENT on ISOLATE, into OUT (`romacs--isolate-apply')."
   (let ((id (romacs--isolate-id isolate)) (kind (car effect)))
-    ;; What the transition recorded so far is the frame's record: the
-    ;; frame that led to it settles before any signal, post or wait leaves
-    ;; the process (L1b §3.3); its callbacks settle it in any case
-    ;; (`romacs--isolate-notify').
-    (when (memq kind '(signal post kill-wait hup)) (romacs--settle-take))
     (cond ((eq kind 'signal)
            (condition-case nil (romacs--isolate-signal id (nth 1 effect)) (error nil)))
           ((eq kind 'end) (romacs--isolate-end-mark isolate (nth 1 effect)))

@@ -359,7 +359,7 @@ struct NestingMark {
     handlers: usize,
     backtrace: usize,
     eval_depth: usize,
-    /// The entries the mutator's tally runs (`host::begin`).
+    /// The entries the mutator runs (`Boundaries::entries`).
     entries: u32,
     native_quit: bool,
     macro_record: crate::macro_record::RecordMark,
@@ -523,7 +523,6 @@ pub fn assert_no_retention_growth(
         report.bytes.push(s.live_bytes);
         crate::host::owner_guard("gc.rs:assert_no_retention_growth");
         // HOST(escape): stdout and stderr are sends another process reads
-        // TODO(#436): a test helper's stderr line, outside an issuance
         eprintln!(
             "retention size={n} collections={} objects={} bytes={} capacity={}",
             s.collections, s.live_objects, s.live_bytes, s.capacity_bytes
@@ -584,7 +583,7 @@ impl Vm {
             handlers: self.mutator.signal_handlers.len(),
             backtrace: self.mutator.backtrace.frames.len(),
             eval_depth: self.mutator.eval_depth,
-            entries: crate::host::entries(&self.mutator.boundaries.tally),
+            entries: self.mutator.boundaries.entries,
             native_quit: self.mutator.native_quit,
             macro_record: self.macro_record.mark(),
         };
@@ -608,7 +607,7 @@ impl Vm {
         self.mutator.backtrace.leave(mark.backtrace);
         self.mutator.eval_depth = mark.eval_depth;
         self.recover_boundaries();
-        crate::host::restore_entries(&self.mutator.boundaries.tally, mark.entries);
+        self.mutator.boundaries.entries = mark.entries;
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();

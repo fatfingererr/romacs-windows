@@ -177,8 +177,7 @@ impl Peer {
     }
 
     /// Send a control frame of KIND, a ping or a pong, SEQ, not waiting for
-    /// room: the owner's channel to its master, runtime-internal, neither
-    /// issued nor counted (L1b §3.2; `host::send_control`).
+    /// room: the owner's channel to its master (`host::send_control`).
     fn send_control(&self, kind: Kind, seq: u64) -> std::io::Result<()> {
         let mut bytes = Vec::with_capacity(HEADER);
         bytes.push(kind as u8);

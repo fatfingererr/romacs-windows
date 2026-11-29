@@ -20,8 +20,7 @@ pub(crate) struct Mutator {
     /// log takes them.
     // GC_CLASS(Free)
     pub(crate) l1_ordered: crate::stamps::OrderedCalls,
-    /// The boundaries this mutator ran and its pending take (`boundary.rs`):
-    /// numbers and flags, and the tally its crossings count in.
+    /// The boundaries this mutator ran (`boundary.rs`): numbers and flags.
     // GC_CLASS(Free)
     pub(crate) boundaries: crate::boundary::Boundaries,
     /// The input stream this mutator's steps and Lisp read (command-loop

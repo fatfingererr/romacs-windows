@@ -176,27 +176,6 @@ mod control_tests {
             && program.free_entries.capacity() <= SPARE_SITES);
     }
 
-    #[test]
-    fn a_legacy_primitive_that_finds_an_escape_undrained_counts_it_late() {
-        // Opus R5-1: the escape is properly issued, its drain forgotten.
-        // The next legacy primitive counts it and does not panic; one that
-        // finds none pending counts nothing.
-        let mut vm = Vm::new();
-        let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
-        let p = Primitive::Consp;
-        let run = |vm: &mut Vm| measured_primitive_value(&mut empty_engine(vm), p, 0, 0, Some(|_, _, _, _| Ok(Value::NIL)));
-        let before = late(&vm);
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before);
-        assert_eq!(vm.issue(crate::host::Class::Escape, || Ok::<_, ()>(())), Ok(()));
-        assert_ne!(vm.attention & crate::ATTEND_ESCAPE, 0);
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before + 1);
-        vm.drain_escape();
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before + 1);
-    }
-
     fn empty_engine(vm: &mut Vm) -> Engine<'_> {
         Engine {
             vm,
@@ -1203,10 +1182,6 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         (saved_depth, token)
     });
     lend::nested(m, gc, Nested::Form(form), around, |e, (saved_depth, token), result| {
-        // What the run issued after its last Lisp (a form whose compile loads
-        // an autoloaded macro and fails, say) commits before the escape
-        // routes on (SPEC §3.2).
-        e.vm.drain_escape();
         let replacement = e.vm.mutator.propagated_escape.take();
         if let Some(old) = token { e.vm.restore_stack_limits(old); }
         e.vm.mutator.eval_depth = saved_depth;
@@ -1859,15 +1834,11 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
-        // Native re-entry runs Lisp: an escape issued before it (a compile's
-        // report in a load, say) commits first (SPEC §3.2).
-        vm.drain_escape();
-        // Host crossings in the run reach this mutator's tally (L1b §3.2):
-        // a test and a count while its tally is the installed one; a caught
+        // An entry runs: no world is captured (`boundaries_at_rest`). A caught
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
-        let entry = crate::host::begin(&vm.mutator.boundaries.tally);
+        vm.mutator.boundaries.entries += 1;
         let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
-        crate::host::end(&vm.mutator.boundaries.tally, entry);
+        vm.mutator.boundaries.entries -= 1;
         result
     };
     vm.mutator.eval_depth = saved;
@@ -4021,8 +3992,7 @@ unsafe fn generated_step(
         }
         let step = e.vm.call_generated(target, base + start, argc);
         // The step path's one test (`Vm::attention`): a region attached
-        // under id pressure (`frozen.rs`), poll and collect soon; an issued
-        // escape, commit it before any Lisp (`attend`). A poll the call
+        // under id pressure (`frozen.rs`), poll and collect soon. A poll the call
         // asked for (`Vm::poll_requested') is `leave_native''s, which every
         // way out of the step reaches: its value, a collection, an escape
         // (`route_escape'), or a call step's last continuation.
@@ -4064,15 +4034,12 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         }
     })
 }
-/// What `Vm::attention` asks of a generated call's return, each reason
-/// apart: a region collection soon (its bit stays until the collection), and
-/// an issued escape's commit before any Lisp runs or any escape routes
-/// (`Vm::drain_escape`, which clears its own).
+/// What `Vm::attention` asks of a generated call's return: a region
+/// collection soon (its bit stays until the collection).
 #[cold]
 #[inline(never)]
 fn attend(e: &mut Engine<'_>) {
     if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
-    e.vm.drain_escape();
 }
 /// THEN's index in the engine's continuations, added there if new.
 fn continuation_index(e: &mut Engine<'_>, then: prim::Then) -> usize {
@@ -4241,8 +4208,6 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
         let saved = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
         let step = e.vm.resume_generated(then, result, &saved);
         drop(saved);
-        // A continuation's issued escape commits before any Lisp runs.
-        e.vm.drain_escape();
         take_step(e, k, pc, step)
     }
 }
@@ -4618,24 +4583,9 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, cached: Option<PrimitiveCall>) -> Option<Value> {
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
     let target = cached.unwrap_or_else(|| primitive_target(p));
-    // Only what this primitive did: an escape already pending is counted
-    // late (`Vm::left_an_escape`).
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    let before = e.vm.attention & crate::ATTEND_ESCAPE;
     let value = primitive_value(e, p, start, argc, target);
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
     crate::gap_probe::exit(e.vm);
     value
-}
-
-/// `measured_primitive_value`'s check: legacy primitive P issued an escape and left
-/// it pending, past the drain its own exits owe (SPEC §3.2).
-#[cfg(any(debug_assertions, feature = "test-hooks"))]
-#[cold]
-#[inline(never)]
-fn primitive_left_an_escape(p: Primitive) -> ! {
-    panic!("legacy primitive {} left an issued escape pending", crate::legacy_primitive_name(p))
 }
 
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
@@ -4800,7 +4750,6 @@ unsafe fn leaf_failed_step(
         enter_native(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
         let step = e.vm.leaf_step(fault);
-        e.vm.drain_escape();
         take_step(e, r, pc, step)
     }
 }
@@ -5212,10 +5161,6 @@ fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call:
         std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
     });
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
-        // What the nested run issued after its last Lisp (an implicit
-        // autoload's compile report, say) commits before the retry or the
-        // error's routing (SPEC §3.2).
-        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -5261,7 +5206,7 @@ fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc:
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
-    // `garbage-collect` closes its segment before the mark (L1b §3).
+    // `garbage-collect` closes its segment before the mark.
     let explicit = m.leaf((), |e, ()| {
         e.vm.boundary(crate::boundary::Kind::Collect);
         std::mem::replace(&mut e.vm.collection_log.explicit, true)
@@ -5345,9 +5290,6 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
     });
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
-        // What the load or eval issued after its last Lisp (a store's prune,
-        // its event) commits before the step goes on (SPEC §3.2).
-        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
