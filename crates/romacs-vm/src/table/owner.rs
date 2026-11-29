@@ -141,6 +141,15 @@ impl<T> Table<T> {
     /// The flag byte a store into entry I tests: its card's heap's, and the
     /// colour's `FROZEN`. One branch decides the slow path.
     #[inline(always)]
+    /// `holder_flags` while entry I's colour is inline, else every bit (the
+    /// caller's slow path then decides): no cold call.
+    #[inline(always)]
+    pub(super) fn holder_flags_inline(&self, i: usize) -> u8 {
+        match self.colors.exclusive_get(i) {
+            Some(&color) => self.heaps.flags[usize::from(self.heaps.card[i / CARD])] | (color & super::FROZEN),
+            None => u8::MAX,
+        }
+    }
     pub(super) fn holder_flags(&self, i: usize) -> u8 {
         // The heap first, from this table's own card map: an entry of no side
         // (`Storage::view`) gives its flags with no borrow of its colour, and

@@ -5902,7 +5902,7 @@ unsafe fn nconc2(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if !last.tag_is(3) || Vm::image_value(last) || steps > limit {
                 return sealed_call(e, r, pc);
             }
-            let Some(&(_, next)) = e.vm.conses.get(last.payload() as usize) else {
+            let Some(&(_, next)) = e.vm.conses.inline_get(last.payload() as usize) else {
                 return sealed_call(e, r, pc);
             };
             if !next.tag_is(3) {

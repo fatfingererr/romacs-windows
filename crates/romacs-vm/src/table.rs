@@ -581,6 +581,15 @@ impl<T: HeapEntry + Fill> Table<T> {
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
         #[cfg(feature = "owner-heaps-count")]
         self.census_holder(i);
+        // With owner heaps, an entry not inline (a shared table's, parked)
+        // takes the flagged path too, so this inlined store makes no cold
+        // call that returns, and `store_parts`' own inline test folds into
+        // this one.
+        #[cfg(feature = "owner-heaps")]
+        if i >= self.inline_len() || self.store_flags_inline(i) != 0 {
+            return self.store_at_flagged(i);
+        }
+        #[cfg(not(feature = "owner-heaps"))]
         if self.store_flags(i) != 0 {
             return self.store_at_flagged(i);
         }
@@ -654,6 +663,35 @@ impl<T> Table<T> {
     /// belongs to, beside the colour's `FROZEN`. Non-zero sends the store to
     /// the slow path.
     #[inline(always)]
+    /// How many entries a handler's hot path may reach inline: all of them
+    /// while the table is exclusive, none while shared (its storage parked),
+    /// so a handler whose index is past it leaves for its general path by
+    /// tail call, making no cold call that returns.
+    #[inline(always)]
+    pub(crate) fn inline_len(&self) -> usize {
+        #[cfg(feature = "owner-heaps")]
+        return self.entries.exclusive_len();
+        #[cfg(not(feature = "owner-heaps"))]
+        self.entries.len()
+    }
+    /// Entry I if a handler's hot path may reach it inline (`inline_len`).
+    #[inline(always)]
+    pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
+        #[cfg(feature = "owner-heaps")]
+        return self.entries.exclusive_get(i);
+        #[cfg(not(feature = "owner-heaps"))]
+        self.entries.get(i)
+    }
+    /// `store_flags` for a handler's hot path: nonzero, so the handler
+    /// leaves for its flagged path by tail call, unless entry I's colour is
+    /// inline.
+    #[inline(always)]
+    pub(crate) fn store_flags_inline(&self, i: usize) -> u8 {
+        #[cfg(feature = "owner-heaps")]
+        return self.holder_flags_inline(i);
+        #[cfg(not(feature = "owner-heaps"))]
+        self.store_flags(i)
+    }
     pub(crate) fn store_flags(&self, i: usize) -> u8 {
         #[cfg(feature = "owner-heaps")]
         return self.holder_flags(i);
@@ -795,10 +833,24 @@ impl<T: Fill> Table<T> {
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards.dirty(i / CARD);
-        self.colors[i] = IN_USE;
-        if stamp { self.stamps.born_at(i); }
-        self.entries[i] = value;
+        // With owner heaps a world allocation runs only on an exclusive table
+        // (shared mode allocates into its home heap): its elements are
+        // indexed whole, so each store's only call is a bounds panic, which
+        // returns to nothing.
+        #[cfg(feature = "owner-heaps")]
+        {
+            self.cards.exclusive_slice_mut()[i / CARD] = 1;
+            self.colors.exclusive_slice_mut()[i] = IN_USE;
+            if stamp { self.stamps.born_at(i); }
+            self.entries.exclusive_slice_mut()[i] = value;
+        }
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            self.cards.dirty(i / CARD);
+            self.colors[i] = IN_USE;
+            if stamp { self.stamps.born_at(i); }
+            self.entries[i] = value;
+        }
         i
     }
     /// A new entry at the end, whatever is free below it. Its index.
@@ -826,22 +878,47 @@ impl<T: Fill> Table<T> {
         self.refuse_if_shared(|| "push".to_owned());
         #[cfg(feature = "owner-heaps")]
         assert!(self.is_exclusive(), "a shared table's elements changed length");
-        if self.entries.len() == self.entries.capacity() {
+        #[cfg(feature = "owner-heaps")]
+        return self.push_exclusive(value, stamp);
+        #[cfg(not(feature = "owner-heaps"))]
+        {
+            if self.entries.len() == self.entries.capacity() {
+                self.grow();
+            }
+            // The card and the colour first: no entry is ever without them (`store_at`).
+            let i = self.colors.len();
+            if i / CARD == self.cards.len() {
+                self.cards.push(1);
+            } else {
+                self.cards[i / CARD] = 1;
+            }
+            self.colors.push(IN_USE);
+            if stamp { self.stamps.pushed(); }
+            self.entries.push(value);
+            self.entries.len() - 1
+        }
+    }
+    /// `push_stamped` on a table asserted exclusive: its lengths and its card
+    /// read inline (`Storage::exclusive_len`, `exclusive_slice_mut`), so the
+    /// push makes no cold call that returns.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    fn push_exclusive(&mut self, value: T, stamp: bool) -> usize {
+        if self.entries.exclusive_len() == self.entries.capacity() {
             self.grow();
         }
         // The card and the colour first: no entry is ever without them (`store_at`).
-        let i = self.colors.len();
-        if i / CARD == self.cards.len() {
+        let i = self.colors.exclusive_len();
+        if i / CARD == self.cards.exclusive_len() {
             self.cards.push(1);
-            #[cfg(feature = "owner-heaps")]
             self.heaps_follow_cards();
         } else {
-            self.cards[i / CARD] = 1;
+            self.cards.exclusive_slice_mut()[i / CARD] = 1;
         }
         self.colors.push(IN_USE);
         if stamp { self.stamps.pushed(); }
         self.entries.push(value);
-        self.entries.len() - 1
+        self.entries.exclusive_len() - 1
     }
     pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = T>) {
         for value in values {
