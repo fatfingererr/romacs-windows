@@ -890,7 +890,7 @@ fn problems(sites: &[Violation], comments: &[Tag]) -> Vec<String> {
         .map(|v| format!("  uncovered {}:{} {}", v.path, v.line, v.api)).collect();
     for t in comments {
         // A class is the census's (`host_classes`), not an API.
-        for api in t.apis.iter().filter(|a| !class_word(a) && !qualifier(a)) {
+        for api in t.apis.iter().filter(|a| !CLASSES.contains(&a.as_str()) && !qualifier(a)) {
             let fault = if !known(api) { Some("unknown API") }
                 else if !at(&t.path, t.covers, api) { Some("covers nothing") }
                 else { None };
@@ -908,18 +908,6 @@ fn problems(sites: &[Violation], comments: &[Tag]) -> Vec<String> {
 /// resource; `take` consumes host input without blocking; `logged-inverse`
 /// is a host write the VM can undo; `pure` is a query with no outside effect.
 const CLASSES: &[&str] = &["block", "escape", "acquisition", "take", "logged-inverse", "pure"];
-
-/// What a `pure` access is to a thread owner (owner-heaps P1, rule 1), one
-/// beside each `pure`: `live` observes the host, so a thread owner refuses it
-/// first; `internal` reads this process's own state; `internal-skipped` is a
-/// probe between this process's threads that a thread owner never calls;
-/// `refused` refuses itself at its entry.
-const PURE_KINDS: &[&str] = &["live", "internal", "internal-skipped", "refused"];
-
-/// Whether WORD in a HOST comment classes the access: a class or a pure kind.
-fn class_word(word: &str) -> bool {
-    CLASSES.contains(&word) || PURE_KINDS.contains(&word)
-}
 
 /// Whether API is one of the lint's rows that fence the VM's own state or
 /// name an import form, so a comment naming only these is no host access.

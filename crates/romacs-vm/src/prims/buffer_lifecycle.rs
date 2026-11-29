@@ -51,8 +51,6 @@ mod tests {
 
 defsubr! { name = "kill-buffer", gnu = "buffer.c:1902", effect = Global,
 fn kill_buffer(cx; optional arg: Value) -> Step {
-    #[cfg(feature = "owner-heaps")]
-    cx.refuse_shared(crate::owner_thread::Kind::Buffer, "kill-buffer");
     let buffer = if arg == Value::NIL { cx.decode_buffer(arg)? }
         else { cx.lifecycle_buffer(arg, false, false)?.0 };
     if !cx.lifecycle_killable(buffer) { return Ok(Step::Done(Value::NIL)); }

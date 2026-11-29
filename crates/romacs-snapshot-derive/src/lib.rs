@@ -13,9 +13,6 @@
 //!   `world::image::capture`), so it is not made SnapshotSafe. Only a root
 //!   may have at-rest fields (`#[snapshot(at_rest)]` on a field): the
 //!   restoring process remakes them as their defaults (`Schema::renew`).
-//! - `#[snapshot(check = "PATH")]` on a type: `PATH(&self)` runs first in
-//!   its walk and its settling, so a type can refuse to be walked in a state
-//!   it forbids (romacs-vm's table `Storage` while another thread shares it).
 //!
 //! A type parameter is required SnapshotSafe and Schema itself.
 use proc_macro::TokenStream;
@@ -34,9 +31,6 @@ pub fn derive_snapshot(input: TokenStream) -> TokenStream {
 struct Marks {
     root: bool,
     at_rest: bool,
-    /// A struct's `check = "PATH"`: PATH(&self) runs before its walk and its
-    /// settling, so a type can refuse to be walked in a state it forbids.
-    check: Option<syn::Path>,
 }
 
 fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
@@ -47,24 +41,13 @@ fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
                 marks.root = true;
             } else if meta.path.is_ident("at_rest") {
                 marks.at_rest = true;
-            } else if meta.path.is_ident("check") {
-                marks.check = Some(meta.value()?.parse::<syn::LitStr>()?.parse()?);
             } else {
-                return Err(meta.error("expected `root`, `at_rest` or `check`"));
+                return Err(meta.error("expected `root` or `at_rest`"));
             }
             Ok(())
         })?;
     }
     Ok(marks)
-}
-
-/// A `check` on a field or a variant, which would be dropped unread: an
-/// error, since only a type's walk and settling run it.
-fn refuse_check(marks: &Marks) -> syn::Result<()> {
-    match &marks.check {
-        Some(path) => Err(Error::new_spanned(path, "`check` belongs on a type, which runs it before its walk: not on a field or a variant")),
-        None => Ok(()),
-    }
 }
 
 /// The `#[cfg(...)]` attributes of an item, which its generated code keeps.
@@ -88,17 +71,13 @@ fn fields(fields: &Fields) -> syn::Result<Vec<Field<'_>>> {
         } else {
             (Member::Unnamed(Index::from(at)), at.to_string())
         };
-        let marks = marks(&field.attrs)?;
-        refuse_check(&marks)?;
-        Ok(Field { member, label, cfgs: cfgs(&field.attrs), at_rest: marks.at_rest })
+        Ok(Field { member, label, cfgs: cfgs(&field.attrs), at_rest: marks(&field.attrs)?.at_rest })
     }).collect()
 }
 
 fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let name = &input.ident;
-    let item = marks(&input.attrs)?;
-    let root = item.root;
-    let check = item.check.map(|path| quote! { #path(&*self); });
+    let root = marks(&input.attrs)?.root;
     if let Some(lifetime) = input.generics.lifetimes().next() {
         return Err(Error::new_spanned(lifetime, "an image holds no borrow: a Snapshot type has no lifetime"));
     }
@@ -135,9 +114,9 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     Ok(quote! {
         #safe
         impl #impl_generics ::romacs_snapshot::Schema for #name #type_generics #where_clause {
-            fn walk(&self, w: &mut ::romacs_snapshot::Walk<'_>) { let _ = &w; #check #walk }
+            fn walk(&self, w: &mut ::romacs_snapshot::Walk<'_>) { let _ = &w; #walk }
             fn any(&self) -> ::std::option::Option<&dyn ::std::any::Any> { ::std::option::Option::Some(self) }
-            fn settle(&mut self, s: &mut ::romacs_snapshot::Settle) { let _ = &s; #check #settle }
+            fn settle(&mut self, s: &mut ::romacs_snapshot::Settle) { let _ = &s; #settle }
             #renew
         }
     })
@@ -165,9 +144,7 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
         if let Some(field) = fields.iter().find(|field| field.at_rest) {
             return Err(Error::new_spanned(&field.member, "a variant's payload is at rest whole: mark the variant"));
         }
-        let marks = marks(&variant.attrs)?;
-        refuse_check(&marks)?;
-        if marks.at_rest || fields.is_empty() {
+        if marks(&variant.attrs)?.at_rest || fields.is_empty() {
             let pattern = match &variant.fields {
                 Fields::Named(_) => quote! { Self::#ident { .. } },
                 Fields::Unnamed(_) => quote! { Self::#ident(..) },
@@ -201,25 +178,14 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{marks, refuse_check};
+    use super::marks;
 
     #[test]
-    fn a_check_is_read_on_a_type_and_refused_elsewhere() {
-        let on_type: syn::DeriveInput = syn::parse_quote! {
-            #[snapshot(check = "Kept::exclusive")]
-            struct Kept { values: Vec<u8> }
-        };
-        let item = marks(&on_type.attrs).expect("parsed");
-        assert!(item.check.is_some() && !item.root && !item.at_rest);
-        let syn::Data::Struct(data) = &on_type.data else { panic!("a struct") };
-        let field = data.fields.iter().next().expect("a field");
-        assert!(refuse_check(&marks(&field.attrs).expect("parsed")).is_ok(), "a field without one");
-        let on_field: syn::DeriveInput = syn::parse_quote! {
-            struct Kept { #[snapshot(check = "Kept::exclusive")] values: Vec<u8> }
-        };
-        let syn::Data::Struct(data) = &on_field.data else { panic!("a struct") };
-        let field = data.fields.iter().next().expect("a field");
-        let refused = refuse_check(&marks(&field.attrs).expect("parsed")).expect_err("refused on a field");
-        assert!(refused.to_string().contains("belongs on a type"));
+    fn marks_are_read_and_an_unknown_one_is_refused() {
+        let root: syn::DeriveInput = syn::parse_quote! { #[snapshot(root)] struct Kept { values: Vec<u8> } };
+        let item = marks(&root.attrs).expect("parsed");
+        assert!(item.root && !item.at_rest);
+        let unknown: syn::DeriveInput = syn::parse_quote! { #[snapshot(other)] struct Kept { values: Vec<u8> } };
+        assert!(marks(&unknown.attrs).is_err());
     }
 }
