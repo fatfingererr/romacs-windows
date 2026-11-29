@@ -30,7 +30,7 @@ impl Leaf<'_> {
                      start: impl FnOnce(&mut dyn crate::TerminalHost, u16, u16) -> std::result::Result<u64, String>) -> Out {
         let buffer = self.current_buffer()?;
         let (columns, rows) = self.terminal_start_size(buffer, columns, rows)?;
-        if self.vm.terminal_bindings.iter().any(|b| b.buffer == buffer) {
+        if self.vm.terminal_bindings.iter().any(|b| b.contains_buffer(buffer)) {
             return Err(Fault::Error("Buffer already owns a terminal".into()));
         }
         let (session, value) = self.vm.with_terminal_host(|host| {
@@ -200,9 +200,10 @@ impl Leaf<'_> {
         let binding = self.vm.terminal_bindings.iter().find(|b| b.session == id)
             .ok_or_else(|| Fault::Error("Unknown terminal session".into()))?;
         let (buffer, published, cursor, screen) = (binding.buffer, binding.revision.is_some(), binding.cursor_byte, binding.screen_start_byte);
+        let primary = binding.primary_buffer();
         let following = !binding.away.contains(&selected);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        let mut items = vec![self.intern(":buffer"), buffer];
+        let mut items = vec![self.intern(":buffer"), buffer, self.intern(":primary-buffer"), primary];
         for (key, on) in [(":running", state.running), (":alternate", state.alternate_screen), (":bracketed-paste", state.bracketed_paste),
                           (":application-cursor", state.application_cursor), (":following", following), (":shell-foreground", state.shell_foreground)] {
             items.push(self.intern(key));

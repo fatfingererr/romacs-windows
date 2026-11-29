@@ -91,3 +91,24 @@ fn coalesced_width_changes_are_visible_even_if_the_final_width_matches() {
     assert_eq!(reflowed.keep_history, 0);
     assert_eq!(reflowed.history, first.history);
 }
+
+#[test]
+fn a_row_rewritten_between_grow_and_shrink_is_sent_back_as_history() {
+    let mut grid = Grid::<Cell>::new(4, 8, 8);
+    scroll(&mut grid, 8);
+    grid.cursor.point.line = Line(3);
+    let mut known = KnownRows::default();
+    let before = known.capture(&grid, true);
+
+    grid.resize(true, 5, 8);
+    known.note_resize(&grid);
+    assert_eq!(Some(&grid[Line(0)].row_stamp().0), before.history.last());
+    grid[Line(0)][Column(0)].c = 'X';
+    grid.resize(true, 4, 8);
+    known.note_resize(&grid);
+
+    let after = known.capture(&grid, true);
+    assert_eq!(after.keep_history, 7);
+    assert_eq!(after.history, before.history[7..]);
+    assert!(after.rows.iter().any(|row| row.line == Line(-1)));
+}

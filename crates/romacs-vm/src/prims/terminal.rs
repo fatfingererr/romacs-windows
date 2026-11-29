@@ -107,7 +107,7 @@ fn terminal_send_event(cx, session: Integer, event: Value) {
 
 // Terminal SESSION's state as a plist: `:running', `:alternate', `:bracketed-paste',
 // `:application-cursor', `:following' (for the selected window), `:shell-foreground',
-// `:buffer' (the active screen's buffer), and,
+// `:buffer' (the active screen's buffer), `:primary-buffer' (owns the terminal), and,
 // once the terminal has published a screen, `:cursor' and `:screen-start', positions in
 // its buffer.  An unknown SESSION signals an error.
 defsubr! { name = "romacs--term-state", gnu = "romacs:terminal", effect = Reads,

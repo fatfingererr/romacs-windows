@@ -64,8 +64,13 @@ impl Splices<'_> {
         for displacement in 0..count {
             let a = old.text.cell_bytes(span.old_column + displacement);
             let b = new.text.cell_bytes(span.new_column + displacement);
-            if !a.is_empty() && old.text.text.get(a.clone()) == new.text.text.get(b.clone()) {
-                self.copy_to(old.at + a.start, new.at + b.start, a.len())?;
+            let (before, after) = (&old.text.text[a.clone()], &new.text.text[b.clone()]);
+            let keep = if before == after { a.len() } else {
+                before.chars().zip(after.chars()).take_while(|(a, b)| a == b)
+                    .map(|(ch, _)| ch.len_utf8()).sum()
+            };
+            if keep != 0 {
+                self.copy_to(old.at + a.start, new.at + b.start, keep)?;
             }
         }
         Ok(())
@@ -79,6 +84,10 @@ impl Splices<'_> {
             old_row: old.id, old_column: 0, new_column: 0,
             columns: old.text.cells().min(new.text.cells()),
         })?;
+        self.newline(old, new)
+    }
+
+    fn newline(&mut self, old: &Row, new: &Row) -> Result<(), ()> {
         if old.text.text.ends_with('\n') && new.text.text.ends_with('\n') {
             self.copy_to(old.at + old.text.text.len() - 1, new.at + new.text.text.len() - 1, 1)?;
         }
@@ -230,6 +239,13 @@ impl Tail {
                         splices.columns(old, &row, source)?;
                     }
                 }
+                if let Some(last) = origins.last()
+                    && let Some(old) = old.get(&last.old_row)
+                    && last.old_column + last.columns >= old.text.cells()
+                    && last.new_column + last.columns >= row.text.cells()
+                {
+                    splices.newline(old, &row)?;
+                }
             } else if let Some(old) = old.get(&row.id) {
                 splices.row(old, &row)?;
             }
@@ -255,6 +271,42 @@ pub(crate) struct Projection {
     main: Grid,
     alternate: Grid,
     revision: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal_proto::Cell;
+
+    #[test]
+    fn reflow_preserves_an_unchanged_hard_break() {
+        let raw = vec![Cell { c: 'x', ..Cell::default() }];
+        let line = |columns| Row { text: Arc::new(project(&raw, columns, None, false, None)), id: 7, at: 0 };
+        let before = line(8);
+        let after = line(16);
+        let tail = Tail {
+            text: String::from("x\n"), alternate: false, history: vec![after], screen: vec![],
+            history_bytes: 2, cursor: 0, reflow: [(7, vec![SourceSpan {
+                old_row: 7, old_column: 0, new_column: 0, columns: 8,
+            }])].into_iter().collect(),
+        };
+        let mut edits = Splices { edits: vec![], new_text: &tail.text, old_at: 0, new_at: 0 };
+        tail.match_old(&[(7, before)].into_iter().collect(), &mut edits).unwrap();
+        edits.copy_to(2, 2, 0).unwrap();
+        assert!(edits.edits.is_empty(), "{:?}", edits.edits);
+    }
+
+    #[test]
+    fn adding_a_combining_mark_does_not_replace_the_base_character() {
+        let base = Cell { c: '界', ..Cell::default() };
+        let combined = Cell { zero_width: vec!['\u{301}'], ..base.clone() };
+        let line = |cell| Row { text: Arc::new(project(&vec![cell], 8, None, false, None)), id: 1, at: 0 };
+        let (old, new) = (line(base), line(combined));
+        let mut edits = Splices { edits: vec![], new_text: &new.text.text, old_at: 0, new_at: 0 };
+        edits.row(&old, &new).unwrap();
+        edits.copy_to(old.text.text.len(), new.text.text.len(), 0).unwrap();
+        assert_eq!(edits.edits, [TerminalEdit { bytes: 3..3, text: "\u{301}".into() }]);
+    }
 }
 
 impl Projection {

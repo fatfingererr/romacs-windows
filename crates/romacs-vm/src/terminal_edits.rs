@@ -10,6 +10,8 @@ use crate::{TerminalSnapshot, TerminalStyleRun};
 pub enum TerminalPublication {
     /// The helper has not sent another revision yet.
     Pending,
+    /// The helper is gone. Keep the last text and repaint its mode line.
+    Disconnected,
     /// A publication from a helper speaking the original protocol.
     Snapshot(TerminalSnapshot),
     Delta(TerminalBatch),

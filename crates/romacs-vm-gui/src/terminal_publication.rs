@@ -115,7 +115,9 @@ impl Screen {
 }
 
 impl Publisher {
-    pub(crate) fn resized(&mut self, lineage: ResizeLineage) {
+    pub(crate) fn resized(&mut self, lineage: ResizeLineage, primary: &Grid<Cell>, alternate: &Grid<Cell>) {
+        self.primary.known.note_resize(primary);
+        self.alternate.known.note_resize(alternate);
         compose(&mut self.primary.reflow, lineage.primary);
         compose(&mut self.alternate.reflow, lineage.alternate);
     }

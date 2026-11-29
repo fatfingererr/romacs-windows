@@ -321,8 +321,7 @@ impl Commands {
 
     fn send(&self, kind: u16, bytes: Vec<u8>) -> Result<(), String> {
         let tx = match kind {
-            kind::ACK if !bytes.is_empty() => &self.control,
-            kind::REFRESH | kind::CLOSE => &self.control,
+            kind::ACK | kind::OPEN | kind::REFRESH | kind::CLOSE => &self.control,
             _ => &self.input,
         };
         tx.try_send((kind, bytes)).map_err(|error| match error {
@@ -332,8 +331,7 @@ impl Commands {
     }
 }
 
-fn apply_damage(shared: &Mutex<Shared>, bytes: &[u8]) -> Result<(), ()> {
-    let damage = proto::damage::Damage::decode(bytes).map_err(drop)?;
+fn apply_damage(shared: &Mutex<Shared>, damage: proto::damage::Damage) -> Result<(), ()> {
     let (base, state) = (damage.base, damage.state.clone());
     let mut projection = {
         let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -357,50 +355,99 @@ fn apply_damage(shared: &Mutex<Shared>, bytes: &[u8]) -> Result<(), ()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Reader {
+    parts: Vec<u8>,
+    incoming: Option<proto::damage::Incoming>,
+    waiting_reset: bool,
+}
+
+impl Reader {
+    fn identified(&mut self, kind: u16, bytes: &[u8]) -> Result<Option<proto::damage::Damage>, ()> {
+        if self.waiting_reset && matches!(kind, kind::ROWS | kind::COMMIT) { return Ok(None); }
+        match kind {
+            kind::PART | kind::DAMAGE => {
+                if self.parts.len() + bytes.len() > proto::damage::MAX_DAMAGE_BYTES || self.incoming.is_some() {
+                    return Err(());
+                }
+                self.parts.extend_from_slice(bytes);
+                if kind == kind::DAMAGE {
+                    let incoming = proto::damage::Incoming::start(&std::mem::take(&mut self.parts)).map_err(drop)?;
+                    if !self.waiting_reset || incoming.resets() {
+                        self.waiting_reset = false;
+                        self.incoming = Some(incoming);
+                    }
+                }
+            }
+            kind::ROWS => self.incoming.as_mut().ok_or(())?.push(bytes).map_err(drop)?,
+            kind::COMMIT if bytes.is_empty() => {
+                return self.incoming.take().ok_or(())?.finish().map(Some).map_err(drop);
+            }
+            _ => return Err(()),
+        }
+        Ok(None)
+    }
+
+    fn legacy(&mut self, kind: u16, bytes: &[u8], shared: &Mutex<Shared>, commands: &Commands) -> Result<bool, ()> {
+        if !matches!(kind, kind::PART | kind::PUSH) { return Ok(false); }
+        self.parts.extend_from_slice(bytes);
+        if kind == kind::PART { return Ok(false); }
+        let push = Push::decode(&std::mem::take(&mut self.parts)).map_err(drop)?;
+        let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (full, revision) = (push.scrolled.is_none(), push.revision);
+        if shared.mirror.apply(push).is_err() {
+            let size = Writer::default().u16(shared.mirror.state.columns).u16(shared.mirror.state.rows).finish();
+            commands.send(kind::OPEN, size).map_err(drop)?;
+            commands.send(kind::ACK, Vec::new()).map_err(drop)?;
+            return Ok(false);
+        }
+        if full { shared.fulls += 1; } else { shared.deltas += 1; }
+        (shared.unacked, shared.dirty) = (Some(revision), true);
+        Ok(true)
+    }
+
+    fn identified_or_refresh(&mut self, kind: u16, bytes: &[u8], shared: &Mutex<Shared>, commands: &Commands)
+        -> Result<bool, ()>
+    {
+        match self.identified(kind, bytes).and_then(|delta| delta.map_or(Ok(false), |delta| apply_damage(shared, delta).map(|()| true))) {
+            Ok(published) => Ok(published),
+            Err(()) => {
+                let already_requested = self.waiting_reset;
+                *self = Self { waiting_reset: true, ..Self::default() };
+                if already_requested { return Ok(false); }
+                let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                shared.pending = None;
+                shared.unacked = None;
+                commands.send(kind::REFRESH, Vec::new()).map_err(drop)?;
+                Ok(false)
+            }
+        }
+    }
+}
+
 /// Apply the helper's pushes to the mirror until the conversation ends.
 fn listen(id: u64, stream: UnixStream, mut decoder: Decoder, shared: Arc<Mutex<Shared>>,
           mailbox: crate::terminal_wait::Mailbox, commands: Commands)
     -> std::io::Result<()>
 {
     std::thread::Builder::new().name("term-mirror".into()).spawn(move || {
-        let (mut buffer, mut parts) = (vec![0u8; 1 << 16], Vec::new());
+        let (mut buffer, mut reader) = (vec![0u8; 1 << 16], Reader::default());
         let identified = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).version >= proto::IDENTIFIED_VERSION;
         'read: loop {
             loop {
                 match decoder.pop() {
-                    Ok(Some(record)) if matches!(record.kind, kind::PART | kind::PUSH) => {
-                        if identified && parts.len() + record.payload.len() > proto::damage::MAX_DAMAGE_BYTES {
-                            break 'read;
+                    Ok(Some(record)) => {
+                        let published = if identified {
+                            reader.identified_or_refresh(record.kind, &record.payload, &shared, &commands)
+                        } else {
+                            reader.legacy(record.kind, &record.payload, &shared, &commands)
+                        };
+                        match published {
+                            Ok(true) => mailbox.mark(id),
+                            Ok(false) => {},
+                            Err(()) => break 'read,
                         }
-                        parts.extend_from_slice(&record.payload);
-                        if record.kind == kind::PART { continue; }
-                        if identified {
-                            if apply_damage(&shared, &std::mem::take(&mut parts)).is_err() {
-                                let mut current = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                current.pending = None;
-                                current.unacked = None;
-                                if commands.send(kind::REFRESH, Vec::new()).is_err() { break 'read; }
-                                continue;
-                            }
-                            mailbox.mark(id);
-                            continue;
-                        }
-                        let push = Push::decode(&std::mem::take(&mut parts));
-                        let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let Ok(push) = push else { break 'read };
-                        let (full, revision) = (push.scrolled.is_none(), push.revision);
-                        if shared.mirror.apply(push).is_err() {
-                            // Ask again from nothing: an OPEN is answered in full.
-                            let size = Writer::default().u16(shared.mirror.state.columns).u16(shared.mirror.state.rows).finish();
-                            if commands.send(kind::OPEN, size).is_err() || commands.send(kind::ACK, Vec::new()).is_err() { break 'read; }
-                            continue;
-                        }
-                        if full { shared.fulls += 1; } else { shared.deltas += 1; }
-                        (shared.unacked, shared.dirty) = (Some(revision), true);
-                        drop(shared);
-                        mailbox.mark(id);
                     }
-                    Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(_) => break 'read,
                 }
@@ -600,7 +647,7 @@ impl TerminalHost for Service {
             }
             let snapshot = shared.projection.as_ref().map(|p| p.snapshot(&shared.mirror.state));
             if !session.vm_consumes && let Some(revision) = shared.unacked {
-                session.commands.send(kind::ACK, Writer::default().u64(revision).finish())?;
+                if !shared.gone { session.commands.send(kind::ACK, Writer::default().u64(revision).finish())?; }
                 shared.unacked = None;
                 shared.pending = None;
             }
@@ -615,7 +662,10 @@ impl TerminalHost for Service {
         let revision = session.last.as_ref().map_or(1, |last| last.revision);
         let mut snapshot = shared.mirror.snapshot(revision);
         // The helper may send its next push: this one is on its way to the buffer.
-        if shared.unacked.take().is_some() && !shared.gone { let _ = session.commands.send(kind::ACK, Vec::new()); }
+        if shared.unacked.is_some() {
+            if !shared.gone { session.commands.send(kind::ACK, Vec::new())?; }
+            shared.unacked = None;
+        }
         drop(shared);
         if let Some(last) = &session.last {
             if *last == snapshot { return Ok(last.clone()); }
@@ -630,7 +680,9 @@ impl TerminalHost for Service {
         current.vm_consumes = true;
         let mut shared = current.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if shared.version >= proto::IDENTIFIED_VERSION {
-            return Ok(shared.pending.take().map_or(TerminalPublication::Pending, TerminalPublication::Delta));
+            if let Some(batch) = shared.pending.take() { return Ok(TerminalPublication::Delta(batch)); }
+            if shared.gone && std::mem::take(&mut shared.dirty) { return Ok(TerminalPublication::Disconnected); }
+            return Ok(TerminalPublication::Pending);
         }
         drop(shared);
         self.snapshot(session).map(TerminalPublication::Snapshot)
@@ -643,7 +695,7 @@ impl TerminalHost for Service {
             return Err("Terminal publication acknowledgment lost its revision".into());
         }
         let kind = if applied { kind::ACK } else { kind::REFRESH };
-        session.commands.send(kind, Writer::default().u64(revision).finish())?;
+        if !shared.gone { session.commands.send(kind, Writer::default().u64(revision).finish())?; }
         shared.unacked = None;
         Ok(())
     }

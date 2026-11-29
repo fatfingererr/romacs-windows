@@ -37,6 +37,7 @@ pub(crate) struct KnownRows {
     ranks: HashMap<u64, usize>,
     first: usize,
     screen: HashMap<u64, ScreenRow>,
+    exposed_history: Option<usize>,
     width_revision: u64,
     cleared_at: u64,
 }
@@ -49,11 +50,23 @@ impl KnownRows {
             let oldest = grid[Line(-(history as i32))].row_stamp().0;
             if let Some(&rank) = self.ranks.get(&oldest) {
                 let drop = rank - self.first;
-                let keep = (self.history.len() - drop).min(history);
+                let end = self.exposed_history.unwrap_or(self.first + self.history.len());
+                let keep = end.saturating_sub(rank).min(history);
                 return (drop, keep);
             }
         }
         (self.history.len(), 0)
+    }
+
+    /// A subsequent shrink can return a now editable row to history.
+    pub(crate) fn note_resize(&mut self, grid: &Grid<Cell>) {
+        if self.width_revision != grid.width_revision() { return; }
+        let first_exposed = (0..grid.screen_lines()).filter_map(|row| {
+            self.ranks.get(&grid[Line(row as i32)].row_stamp().0).copied()
+        }).min();
+        if let Some(first) = first_exposed {
+            self.exposed_history = Some(self.exposed_history.map_or(first, |earlier| first.min(earlier)));
+        }
     }
 
     fn trim(&mut self, drop: usize, keep: usize) {
@@ -94,6 +107,7 @@ impl KnownRows {
         let history = if with_history { grid.history_size() } else { 0 };
         let cleared = self.cleared_at != grid.history_clear_revision();
         let (drop, keep) = self.overlap(grid, history, cleared);
+        self.exposed_history = None;
         self.trim(drop, keep);
 
         let mut damage = GridDamage {

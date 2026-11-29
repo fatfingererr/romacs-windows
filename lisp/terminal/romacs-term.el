@@ -443,13 +443,17 @@ delivers SIGINT."
 
 (defun romacs-term--close ()
   "Retire the native session when its terminal buffer is killed."
-  (when romacs-term-session
-    (romacs--term-close romacs-term-session)
-    (setq romacs-term-session nil))
-  ;; The session told the helper to end; the keeper lets go of it.
-  (when romacs-term-handle
-    (condition-case nil (romacs--keeper-call 'close romacs-term-handle nil) (error nil))
-    (setq romacs-term-handle nil)))
+  (let* ((session romacs-term-session)
+         (primary (and session
+                       (plist-get (romacs--term-state session) :primary-buffer))))
+    (when session
+      (setq romacs-term-session nil)
+      (romacs--term-close session))
+    (with-current-buffer (or primary (current-buffer))
+      (setq romacs-term-session nil)
+      (when romacs-term-handle
+        (condition-case nil (romacs--keeper-call 'close romacs-term-handle nil) (error nil))
+        (setq romacs-term-handle nil)))))
 
 (defun romacs-term--hint (&optional mode)
   "The mode line's keys in MODE, `input' or `free'."
@@ -482,7 +486,7 @@ buffer, and nil *romacs-term*."
   "Make way for a new terminal: kill BUFFER, a terminal whose program has
 exited.  Any other buffer of that name is someone's text: a `user-error'."
   (when buffer
-    (unless (buffer-local-value 'romacs-term-session buffer)
+    (unless (eq (buffer-local-value 'major-mode buffer) 'romacs-term-mode)
       (signal 'user-error (list (format "Buffer %s is not a terminal" (buffer-name buffer)))))
     (kill-buffer buffer)))
 

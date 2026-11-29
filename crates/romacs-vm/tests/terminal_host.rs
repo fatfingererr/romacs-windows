@@ -151,6 +151,8 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
         (set-window-start (selected-window) 5)
         (setq saved (copy-marker 6 t))
         (set-marker (mark-marker) 7 terminal-buffer)
+        (setq unrelated (get-buffer-create "unrelated"))
+        (set-buffer unrelated)
     "#).unwrap();
     let batch = |base, alternate_screen, grids| TerminalBatch {
         base, revision: base + 1, alternate_screen, default_colors: [None; 2],
@@ -168,8 +170,9 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
     assert!(vm.poll_terminal_output().unwrap());
     let look = |vm: &mut Vm, form| vm.eval_source(form).unwrap().display().unwrap();
     assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer)
-        (buffer-string) (with-current-buffer terminal-buffer (buffer-string))
-        (marker-position saved))"#), r#"(nil "ALT" "one\nλtwo" 6)"#);
+        (eq (current-buffer) unrelated) (with-current-buffer (window-buffer) (buffer-string))
+        (with-current-buffer terminal-buffer (buffer-string)) (marker-position saved))"#),
+        r#"(nil t "ALT" "one\nλtwo" 6)"#);
     vm.collect_garbage();
     {
         let mut state = state.borrow_mut();
@@ -177,8 +180,10 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
         state.batch = Some(batch(2, false, vec![]));
     }
     assert!(vm.poll_terminal_output().unwrap());
-    assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer) (point)
-        (window-start) (marker-position (mark-marker)) (marker-position saved))"#), "(t 6 5 7 6)");
+    assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer) (eq (current-buffer) unrelated)
+        (with-current-buffer terminal-buffer (point)) (window-start)
+        (with-current-buffer terminal-buffer (marker-position (mark-marker))) (marker-position saved))"#),
+        "(t t 6 5 7 6)");
     assert_eq!(state.borrow().published, [(2, true), (3, true)]);
 }
 

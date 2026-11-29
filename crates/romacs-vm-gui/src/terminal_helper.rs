@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -29,7 +29,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, ResizeLineage, TermMode};
+use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use alacritty_terminal::{Term, tty};
 use romacs_record::{Decoder, Hello, Reader, channel, record};
@@ -57,6 +57,7 @@ enum Wake {
     Terminal,
     Conversation(UnixStream),
     Record(u64, record::Record, Vec<OwnedFd>),
+    Written(u64),
     Gone(u64),
     ControlClosed,
 }
@@ -199,17 +200,21 @@ impl Terminal {
         if self.finished.try_recv().is_ok() { self.running = false; }
     }
 
-    fn resize(&mut self, size: Size) -> ResizeLineage {
-        if !self.running || size == self.size { return ResizeLineage::default(); }
+    fn resize(&mut self, size: Size, publisher: Option<&mut Publisher>) {
+        if !self.running || size == self.size { return; }
         let mut term = self.term.lock();
         if self.channel.send(Msg::Resize(size.window())).is_err() {
-            return ResizeLineage::default();
+            return;
         }
         self.size = size;
-        term.resize_with_lineage(size)
+        let lineage = term.resize_with_lineage(size);
+        if let Some(publisher) = publisher {
+            let (primary, alternate) = term.grids_mut();
+            publisher.resized(lineage, primary, alternate);
+        }
     }
 
-    fn publish_rows(&self, publisher: &mut Publisher, history: bool, revision: u64) -> Option<Vec<u8>> {
+    fn publish_rows(&self, publisher: &mut Publisher, history: bool, revision: u64) -> Option<proto::damage::Damage> {
         let shell_foreground = self.shell_foreground();
         let mut term = self.term.lock();
         let mode = *term.mode();
@@ -224,10 +229,7 @@ impl Terminal {
         };
         let active_alt = mode.contains(TermMode::ALT_SCREEN);
         let (primary, alternate) = term.grids_mut();
-        let damage = publisher.capture(primary, alternate, active_alt,
-                                       history, state, revision, row_of);
-        drop(term);
-        damage.map(|damage| damage.encode())
+        publisher.capture(primary, alternate, active_alt, history, state, revision, row_of)
     }
 
     fn shell_foreground(&self) -> bool {
@@ -316,10 +318,11 @@ enum Next {
 struct Conversation {
     id: u64,
     stream: UnixStream,
-    writer: crossbeam_channel::Sender<Vec<u8>>,
+    writer: crossbeam_channel::Sender<Publication>,
     version: u16,
     /// Whether the session has applied the last push.
     acked: bool,
+    writing: bool,
     /// What the next push must carry.
     next: Next,
     publisher: Publisher,
@@ -328,6 +331,11 @@ struct Conversation {
     /// arrive in the same read as an earlier record than the one they
     /// are for, so they wait here for the OPEN.
     fds: Vec<OwnedFd>,
+}
+
+enum Publication {
+    Legacy(Vec<u8>),
+    Identified(proto::damage::Damage),
 }
 
 impl Drop for Conversation {
@@ -349,7 +357,7 @@ impl Conversation {
         stream.write_all(&wire).ok()?;
         listen(id, stream.try_clone().ok()?, wake.clone());
         let writer = write_publications(id, stream.try_clone().ok()?, wake.clone());
-        Some(Self { id, stream, writer, version: 0, acked: true, next: Next::Screen,
+        Some(Self { id, stream, writer, version: 0, acked: true, writing: false, next: Next::Screen,
                     publisher: Publisher::default(), last: Vec::new(), fds: Vec::new() })
     }
 
@@ -367,10 +375,16 @@ impl Conversation {
     fn publish(&mut self, terminal: &mut Terminal, revision: &mut u64) -> bool {
         let screen_first = self.next == Next::Screen;
         let next = *revision + 1;
-        let bytes = if self.version >= proto::IDENTIFIED_VERSION {
-            let Some(bytes) = terminal.publish_rows(&mut self.publisher, !screen_first, next) else { return true };
-            if bytes.len() > proto::damage::MAX_DAMAGE_BYTES { return false; }
-            bytes
+        let mut screen_first = screen_first;
+        let push = if self.version >= proto::IDENTIFIED_VERSION {
+            let Some(mut damage) = terminal.publish_rows(&mut self.publisher, !screen_first, next) else { return true };
+            if !damage.header_fits() {
+                self.publisher = Publisher::default();
+                screen_first = true;
+                let Some(fresh) = terminal.publish_rows(&mut self.publisher, false, next) else { return false };
+                damage = fresh;
+            }
+            Publication::Identified(damage)
         } else {
             let mut push = terminal.collect(self.next != Next::Delta, screen_first);
             let body = push.encode();
@@ -378,34 +392,45 @@ impl Conversation {
             if push.scrolled == Some(0) && body == self.last { return true; }
             self.last = body;
             push.revision = next;
-            push.encode()
+            Publication::Legacy(push.encode())
         };
         *revision = next;
         self.acked = false;
+        self.writing = true;
         self.next = if screen_first { Next::Full } else { Next::Delta };
-        self.writer.try_send(bytes).is_ok()
+        self.writer.try_send(push).is_ok()
     }
 }
 
 /// The writer may wait for a stalled session without holding the PTY or
 /// processing its control records. There is one unacknowledged publication.
 fn write_publications(id: u64, mut stream: UnixStream, wake: crossbeam_channel::Sender<Wake>)
-    -> crossbeam_channel::Sender<Vec<u8>>
+    -> crossbeam_channel::Sender<Publication>
 {
-    let (writer, pending) = crossbeam_channel::bounded::<Vec<u8>>(1);
+    let (writer, pending) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
-        while let Ok(bytes) = pending.recv() {
-            let mut chunks = bytes.chunks(1 << 20).peekable();
-            while let Some(chunk) = chunks.next() {
-                let kind = if chunks.peek().is_some() { kind::PART } else { kind::PUSH };
-                if !send(&mut stream, kind, chunk) {
-                    let _ = wake.send(Wake::Gone(id));
-                    return;
-                }
+        while let Ok(push) = pending.recv() {
+            let sent = match push {
+                Publication::Legacy(bytes) => write_legacy(&mut stream, &bytes),
+                Publication::Identified(damage) => damage.write_frames(|kind, bytes| send(&mut stream, kind, bytes)),
+            };
+            if !sent {
+                let _ = wake.send(Wake::Gone(id));
+                return;
             }
+            let _ = wake.send(Wake::Written(id));
         }
     });
     writer
+}
+
+fn write_legacy(stream: &mut UnixStream, bytes: &[u8]) -> bool {
+    let mut chunks = bytes.chunks(1 << 20).peekable();
+    while let Some(chunk) = chunks.next() {
+        let kind = if chunks.peek().is_some() { kind::PART } else { kind::PUSH };
+        if !send(stream, kind, chunk) { return false; }
+    }
+    true
 }
 
 /// Read a conversation's records into the loop until it ends.
@@ -425,6 +450,101 @@ fn listen(id: u64, stream: UnixStream, wake: crossbeam_channel::Sender<Wake>) {
             }
         }
         let _ = wake.send(Wake::Gone(id));
+    });
+}
+
+#[derive(Default)]
+struct Helper {
+    terminal: Option<Terminal>,
+    conversation: Option<Conversation>,
+    conversations: u64,
+    revision: u64,
+    dirty: bool,
+    foreground: bool,
+}
+
+impl Helper {
+    fn record(&mut self, id: u64, record: record::Record, fds: Vec<OwnedFd>, shell: &str,
+              notify: &crossbeam_channel::Sender<()>, slave: &mut Option<OwnedFd>) -> Result<bool, String> {
+        let Some(talk) = self.conversation.as_mut().filter(|talk| talk.id == id) else { return Ok(true); };
+        let mut r = Reader(&record.payload);
+        talk.fds.extend(fds);
+        match record.kind {
+            _ if talk.version == 0 => {
+                // A session of another framing, or one that does not
+                // speak this helper's version, is not talked to.
+                talk.version = Hello::read(&record).ok().and_then(|theirs| {
+                    romacs_record::hello::agree(&proto::helper_class(), &theirs.classes).version().ok()
+                }).unwrap_or(0);
+                if talk.version == 0 { self.conversation = None; }
+            }
+            kind::OPEN => if let (Ok(columns), Ok(rows)) = (r.u16(), r.u16()) && let Ok(size) = Size::checked(columns, rows) {
+                match &mut self.terminal {
+                    Some(terminal) => {
+                        let publisher = (talk.version >= proto::IDENTIFIED_VERSION).then_some(&mut talk.publisher);
+                        terminal.resize(size, publisher);
+                    }
+                    // A pty the spawner made: its master comes with
+                    // the first OPEN, its slave was inherited.
+                    None => match Terminal::start(shell, size, notify.clone(), talk.fds.drain(..).next().zip(slave.take())) {
+                        Ok(started) => self.terminal = Some(started),
+                        // No terminal to speak of: the helper's end
+                        // is what tells the session, and the keeper.
+                        Err(error) => return Err(format!("Cannot start {shell}: {error}")),
+                    },
+                }
+                // A master sent to a terminal that already runs is let go.
+                talk.fds.clear();
+                if talk.next == Next::Delta { talk.next = Next::Full; }
+                self.dirty = true;
+            },
+            kind::INPUT => if let Some(terminal) = &self.terminal { terminal.input(record.payload); self.dirty = true; },
+            kind::ACK => self.dirty |= talk.acknowledge(&record.payload),
+            kind::REFRESH if talk.version >= proto::IDENTIFIED_VERSION => {
+                talk.publisher = Publisher::default();
+                talk.acked = true;
+                talk.next = Next::Screen;
+                self.dirty = true;
+            }
+            kind::CLOSE => return Ok(false),
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn publish(&mut self) {
+        let Some(terminal) = &mut self.terminal else { return };
+        terminal.events();
+        // Who has the terminal changes without a byte of output.
+        let now = terminal.shell_foreground();
+        self.dirty |= std::mem::replace(&mut self.foreground, now) != now;
+        if let Some(talk) = self.conversation.as_mut().filter(|c| c.version != 0 && c.acked && !c.writing && self.dirty) {
+            self.dirty = talk.next == Next::Screen;
+            if !talk.publish(terminal, &mut self.revision) { self.conversation = None; }
+        }
+    }
+}
+
+fn accept(control: UnixStream, wake: crossbeam_channel::Sender<Wake>) {
+    std::thread::spawn(move || {
+        let mut current = None::<UnixStream>;
+        let mut byte = [0u8; 16];
+        loop {
+            let mut fds = Vec::new();
+            match channel::receive(&control, &mut byte, &mut fds) {
+                Ok(1..) => for fd in fds {
+                    let stream = UnixStream::from(fd);
+                    let Ok(newest) = stream.try_clone() else { continue };
+                    if let Some(old) = current.replace(newest) {
+                        let _ = old.shutdown(std::net::Shutdown::Both);
+                    }
+                    let _ = wake.send(Wake::Conversation(stream));
+                },
+                _ => break,
+            }
+        }
+        if let Some(stream) = current { let _ = stream.shutdown(std::net::Shutdown::Both); }
+        let _ = wake.send(Wake::ControlClosed);
     });
 }
 
@@ -448,37 +568,8 @@ pub fn run(shell: &str) -> Result<(), String> {
     control.as_fd().try_clone_to_owned().map_err(|_| "a terminal helper needs its control socket at descriptor 3")?;
     let (wake, woken) = crossbeam_channel::unbounded();
     let (notify, notified) = crossbeam_channel::bounded(1);
-    // The newest conversation's stream, so a replaced one can be cut even
-    // while the loop is writing to it.
-    let current: Arc<Mutex<Option<UnixStream>>> = Arc::default();
-    {
-        let (wake, current) = (wake.clone(), current.clone());
-        std::thread::spawn(move || {
-            let mut byte = [0u8; 16];
-            loop {
-                let mut fds = Vec::new();
-                match channel::receive(&control, &mut byte, &mut fds) {
-                    Ok(1..) => for fd in fds {
-                        let stream = UnixStream::from(fd);
-                        let Ok(newest) = stream.try_clone() else { continue };
-                        if let Some(old) = current.lock().ok().and_then(|mut current| current.replace(newest)) {
-                            let _ = old.shutdown(std::net::Shutdown::Both);
-                        }
-                        let _ = wake.send(Wake::Conversation(stream));
-                    },
-                    _ => break,
-                }
-            }
-            // The loop may be writing to a session that does not read: cut
-            // that, so the end is seen and the shell hung up.
-            if let Some(stream) = current.lock().ok().and_then(|mut current| current.take()) {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-            let _ = wake.send(Wake::ControlClosed);
-        });
-    }
-    let (mut terminal, mut conversation, mut conversations, mut revision) = (None::<Terminal>, None::<Conversation>, 0u64, 0u64);
-    let (mut dirty, mut foreground) = (false, false);
+    accept(control, wake.clone());
+    let mut helper = Helper::default();
     loop {
         let event = crossbeam_channel::select_biased! {
             recv(woken) -> command => Some(command.unwrap_or(Wake::ControlClosed)),
@@ -486,70 +577,24 @@ pub fn run(shell: &str) -> Result<(), String> {
             default(std::time::Duration::from_millis(100)) => None,
         };
         match event {
-            Some(Wake::Terminal) => dirty = true,
+            Some(Wake::Terminal) => helper.dirty = true,
             Some(Wake::Conversation(stream)) => {
-                conversations += 1;
-                conversation = Conversation::open(conversations, stream, &wake);
+                helper.conversations += 1;
+                helper.conversation = Conversation::open(helper.conversations, stream, &wake);
             }
-            Some(Wake::Record(id, record, fds)) => if let Some(talk) = conversation.as_mut().filter(|c| c.id == id) {
-                let mut r = Reader(&record.payload);
-                talk.fds.extend(fds);
-                match record.kind {
-                    _ if talk.version == 0 => {
-                        // A session of another framing, or one that does not
-                        // speak this helper's version, is not talked to.
-                        talk.version = Hello::read(&record).ok().and_then(|theirs| {
-                            romacs_record::hello::agree(&proto::helper_class(), &theirs.classes).version().ok()
-                        }).unwrap_or(0);
-                        if talk.version == 0 { conversation = None; }
-                    }
-                    kind::OPEN => if let (Ok(columns), Ok(rows)) = (r.u16(), r.u16()) && let Ok(size) = Size::checked(columns, rows) {
-                        match &mut terminal {
-                            Some(terminal) => {
-                                let lineage = terminal.resize(size);
-                                if talk.version >= proto::IDENTIFIED_VERSION { talk.publisher.resized(lineage); }
-                            }
-                            // A pty the spawner made: its master comes with
-                            // the first OPEN, its slave was inherited.
-                            None => match Terminal::start(shell, size, notify.clone(), talk.fds.drain(..).next().zip(slave.take())) {
-                                Ok(started) => terminal = Some(started),
-                                // No terminal to speak of: the helper's end
-                                // is what tells the session, and the keeper.
-                                Err(error) => return Err(format!("Cannot start {shell}: {error}")),
-                            },
-                        }
-                        // A master sent to a terminal that already runs is let go.
-                        talk.fds.clear();
-                        if talk.next == Next::Delta { talk.next = Next::Full; }
-                        dirty = true;
-                    },
-                    kind::INPUT => if let Some(terminal) = &terminal { terminal.input(record.payload.clone()); dirty = true; },
-                    kind::ACK => dirty |= talk.acknowledge(&record.payload),
-                    kind::REFRESH if talk.version >= proto::IDENTIFIED_VERSION => {
-                        talk.publisher = Publisher::default();
-                        talk.acked = true;
-                        talk.next = Next::Screen;
-                        dirty = true;
-                    }
-                    kind::CLOSE => break,
-                    _ => {}
-                }
+            Some(Wake::Record(id, record, fds)) => {
+                if !helper.record(id, record, fds, shell, &notify, &mut slave)? { break; }
+            }
+            Some(Wake::Written(id)) => if let Some(talk) = helper.conversation.as_mut().filter(|talk| talk.id == id) {
+                talk.writing = false;
             },
-            Some(Wake::Gone(id)) => if conversation.as_ref().is_some_and(|c| c.id == id) { conversation = None; },
+            Some(Wake::Gone(id)) => if helper.conversation.as_ref().is_some_and(|c| c.id == id) { helper.conversation = None; },
             Some(Wake::ControlClosed) => break,
             None => {}
         }
-        let Some(terminal) = &mut terminal else { continue };
-        terminal.events();
-        // Who has the terminal changes without a byte of output.
-        let now = terminal.shell_foreground();
-        dirty |= std::mem::replace(&mut foreground, now) != now;
-        if let Some(talk) = conversation.as_mut().filter(|c| c.version != 0 && c.acked && dirty) {
-            dirty = talk.next == Next::Screen;
-            if !talk.publish(terminal, &mut revision) { conversation = None; }
-        }
+        helper.publish();
     }
-    if let Some(terminal) = &mut terminal { terminal.shutdown(); }
+    if let Some(terminal) = &mut helper.terminal { terminal.shutdown(); }
     Ok(())
 }
 

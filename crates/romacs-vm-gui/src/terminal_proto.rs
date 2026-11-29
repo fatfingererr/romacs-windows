@@ -53,6 +53,12 @@ pub mod kind {
     pub const PART: u16 = 10;
     /// Helper: the last piece of a [`super::Push`].
     pub const PUSH: u16 = 11;
+    /// Helper: the last piece of an identified revision's row order and metadata.
+    pub const DAMAGE: u16 = 12;
+    /// Helper: changed cells, sent as whole rows in bounded packets.
+    pub const ROWS: u16 = 13;
+    /// Helper: the identified revision is complete.
+    pub const COMMIT: u16 = 14;
 }
 
 /// The colours a program set, by Alacritty's index.

@@ -3,10 +3,11 @@
 use alacritty_terminal::grid::{ReflowedRow, SourceSpan};
 use romacs_record::{Error, Reader, Writer};
 
-use super::{Push, Row, read_row, write_row};
+use super::{Push, Row, kind, read_row, write_row};
 
-/// Bounds the whole transaction, including all pieces of a PUSH.
+/// Bounds reassembly of the row-order header. Cells arrive separately.
 pub const MAX_DAMAGE_BYTES: usize = 128 << 20;
+const PACKET: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Damage {
@@ -54,6 +55,34 @@ fn write_ids(mut writer: Writer, ids: &[u64]) -> Writer {
 }
 
 impl Damage {
+    pub fn header_fits(&self) -> bool {
+        let mut bytes = 1024 + self.state.colors.len() * 5;
+        for grid in &self.grids {
+            bytes += (grid.history.len() + grid.screen.len()) * 8;
+            for row in &grid.reflow {
+                bytes += 12 + row.sources.len() * 20;
+                if bytes > MAX_DAMAGE_BYTES { return false; }
+            }
+        }
+        bytes <= MAX_DAMAGE_BYTES
+    }
+
+    pub fn write_frames(mut self, mut send: impl FnMut(u16, &[u8]) -> bool) -> bool {
+        let rows = self.grids.iter_mut().map(|grid| std::mem::take(&mut grid.rows)).collect::<Vec<_>>();
+        let header = Writer::default().u32(count(rows.first().map_or(0, Vec::len)))
+            .u32(count(rows.get(1).map_or(0, Vec::len))).bytes(&self.encode()).finish();
+        if header.len() > MAX_DAMAGE_BYTES { return false; }
+        let mut pieces = header.chunks(PACKET).peekable();
+        while let Some(piece) = pieces.next() {
+            let kind = if pieces.peek().is_some() { kind::PART } else { kind::DAMAGE };
+            if !send(kind, piece) { return false; }
+        }
+        for (grid, rows) in rows.into_iter().enumerate() {
+            if !write_grid_rows(grid as u8, rows, PACKET, &mut send) { return false; }
+        }
+        send(kind::COMMIT, &[])
+    }
+
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = Writer::default().u64(self.base).bytes(&self.state.encode()).u32(count(self.grids.len()));
@@ -82,6 +111,64 @@ impl Damage {
             return Err(Error::Truncated);
         }
         Ok(Self { base, state, grids })
+    }
+}
+
+fn write_grid_rows(index: u8, rows: Vec<(u64, Row)>, packet_size: usize,
+                   send: &mut impl FnMut(u16, &[u8]) -> bool) -> bool {
+    let mut packet = Vec::new();
+    for (id, row) in rows {
+        let bytes = write_row(Writer::default().u8(index).u64(id), &row).finish();
+        if !packet.is_empty() && packet.len() + bytes.len() > packet_size {
+            if !send(kind::ROWS, &packet) { return false; }
+            packet.clear();
+        }
+        packet.extend_from_slice(&bytes);
+    }
+    packet.is_empty() || send(kind::ROWS, &packet)
+}
+
+pub struct Incoming {
+    damage: Damage,
+    remaining: [u32; 2],
+}
+
+impl Incoming {
+    pub fn resets(&self) -> bool { self.damage.base == 0 }
+
+    pub fn start(bytes: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader(bytes);
+        let remaining = [reader.u32()?, reader.u32()?];
+        let damage = Damage::decode(reader.bytes()?)?;
+        if !reader.is_empty() { return Err(Error::Truncated); }
+        for (index, &count) in remaining.iter().enumerate() {
+            let available = damage.grids.get(index).map_or(0, |grid| grid.screen.len() + grid.history.len());
+            if count as usize > available || damage.grids.get(index).is_some_and(|grid| !grid.rows.is_empty()) {
+                return Err(Error::Truncated);
+            }
+        }
+        Ok(Self { damage, remaining })
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let mut reader = Reader(bytes);
+        while !reader.is_empty() {
+            let index = usize::from(reader.u8()?);
+            let count = self.remaining.get_mut(index).ok_or(Error::Truncated)?;
+            if *count == 0 { return Err(Error::Truncated); }
+            let grid = self.damage.grids.get_mut(index).ok_or(Error::Truncated)?;
+            let id = reader.u64()?;
+            let row = read_row(&mut reader)?;
+            if row.len() > usize::from(self.damage.state.columns) { return Err(Error::Truncated); }
+            grid.rows.push((id, row));
+            *count -= 1;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<Damage, Error> {
+        if self.remaining != [0; 2] { return Err(Error::Truncated); }
+        Ok(self.damage)
     }
 }
 
@@ -189,5 +276,21 @@ mod tests {
         let mut extended = bytes;
         extended.push(0);
         assert!(Damage::decode(&extended).is_err());
+    }
+
+    #[test]
+    fn changed_rows_stream_under_one_revision_and_require_a_complete_commit() {
+        let damage = sample();
+        let mut frames = Vec::new();
+        assert!(damage.clone().write_frames(|kind, payload| {
+            frames.push((kind, payload.to_vec()));
+            true
+        }));
+        assert_eq!(frames.iter().map(|frame| frame.0).collect::<Vec<_>>(), [kind::DAMAGE, kind::ROWS, kind::COMMIT]);
+        assert!(Incoming::start(&frames[0].1).unwrap().finish().is_err());
+        let mut incoming = Incoming::start(&frames[0].1).unwrap();
+        incoming.push(&frames[1].1).unwrap();
+        assert!(incoming.push(&frames[1].1).is_err());
+        assert_eq!(incoming.finish(), Ok(damage));
     }
 }

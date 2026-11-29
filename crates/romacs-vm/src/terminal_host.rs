@@ -246,6 +246,13 @@ impl TerminalBinding {
         self.buffer == buffer || self.dormant.as_ref().is_some_and(|screen| screen.buffer == buffer)
     }
 
+    pub(crate) fn primary_buffer(&self) -> Value {
+        match &self.dormant {
+            Some(screen) if self.alternate => screen.buffer,
+            _ => self.buffer,
+        }
+    }
+
     pub(crate) fn styles_for(&self, buffer: Value) -> Option<&TerminalStyles> {
         if self.buffer == buffer { return Some(&self.styles); }
         self.dormant.as_ref().filter(|screen| screen.buffer == buffer).map(|screen| &screen.styles)
@@ -393,6 +400,7 @@ impl Vm {
     fn apply_terminal_output(&mut self, index: usize, update: TerminalPublication) -> Result<bool, String> {
         match update {
             TerminalPublication::Pending => Ok(false),
+            TerminalPublication::Disconnected => Ok(true),
             TerminalPublication::Snapshot(snapshot) => {
                 if self.terminal_bindings[index].revision == Some(snapshot.revision) {
                     return Ok(false);
@@ -536,10 +544,12 @@ impl Vm {
     fn switch_terminal_screen(&mut self, index: usize) -> Result<(), String> {
         let before = self.terminal_bindings[index].buffer;
         let selected = self.selected_window_value()?;
-        let windows = self.leaf_windows()?.into_iter().filter(|&window| {
-            self.window(window).is_ok_and(|window| window.buffer == before)
-        }).collect::<Vec<_>>();
-        let saved = self.save_terminal_views(before, &windows, selected)?;
+        let current = self.buffer_cell();
+        let windows = self.terminal_windows(before)?;
+        let leaving_alternate = self.terminal_bindings[index].alternate;
+        let saved = if leaving_alternate { Vec::new() } else {
+            self.save_terminal_views(before, &windows, selected)?
+        };
         let binding = &mut self.terminal_bindings[index];
         let other = binding.dormant.as_mut().ok_or("Missing terminal screen")?;
         std::mem::swap(&mut binding.buffer, &mut other.buffer);
@@ -548,6 +558,7 @@ impl Vm {
         std::mem::swap(&mut binding.text_revision, &mut other.text_revision);
         std::mem::swap(&mut binding.cursor_byte, &mut other.cursor_byte);
         std::mem::swap(&mut binding.screen_start_byte, &mut other.screen_start_byte);
+        if leaving_alternate { other.away.clear(); }
         binding.alternate = !binding.alternate;
         let restore = std::mem::replace(&mut other.views, saved);
         let buffer = binding.buffer;
@@ -555,11 +566,25 @@ impl Vm {
             self.set_window_buffer_value(window, buffer, true)?;
             if let Some(view) = restore.iter().find(|view| view.window == window) {
                 self.restore_terminal_view(buffer, view, selected)?;
-            } else if window == selected {
-                self.set_buffer_cell(buffer);
             }
         }
+        if current == before && self.window(selected)?.buffer == buffer {
+            self.set_buffer_cell(buffer);
+        } else {
+            self.set_buffer_cell(current);
+        }
         Ok(())
+    }
+
+    fn terminal_windows(&self, buffer: Value) -> Result<Vec<Value>, String> {
+        let mut windows = Vec::new();
+        for frame in self.frames() {
+            if let Ok(frame) = self.frame(frame) && frame.live {
+                self.window_leaves(frame.root, &mut windows)?;
+            }
+        }
+        windows.retain(|&window| self.window(window).is_ok_and(|window| window.buffer == buffer));
+        Ok(windows)
     }
 
     fn save_terminal_views(&mut self, buffer: Value, windows: &[Value], selected: Value) -> Result<Vec<SavedView>, String> {
@@ -590,7 +615,6 @@ impl Vm {
         self.set_marker_object(point_marker, point, buffer)?;
         self.set_marker_object(start_marker, start, buffer)?;
         if view.window == selected {
-            self.set_buffer_cell(buffer);
             let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
             text.point = text.byte_of_char(crate::coordinates::CharOffset((point.as_integer()? - 1) as usize))?;
         }
@@ -686,8 +710,8 @@ impl Vm {
     fn following_windows(&mut self, index: usize) -> Result<Vec<Value>, String> {
         let buffer = self.terminal_bindings[index].buffer;
         let mut out = vec![];
-        for w in self.leaf_windows()? {
-            if self.window(w)?.buffer == buffer && !self.terminal_bindings[index].away.contains(&w) { out.push(w); }
+        for w in self.terminal_windows(buffer)? {
+            if !self.terminal_bindings[index].away.contains(&w) { out.push(w); }
         }
         Ok(out)
     }
