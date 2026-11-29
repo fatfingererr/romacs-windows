@@ -22,10 +22,13 @@ struct Session { vm: romacs_vm::Vm, engine: Rc<RefCell<romacs_layout::LayoutEngi
 
 /// A frame 100 columns by 24 lines of its real font, laid out as the GUI lays it out.
 fn session() -> Session {
+    session_of(24)
+}
+fn session_of(lines: u32) -> Session {
     let mut vm = gui_probe::gnu_ert_vm::bootstrapped();
     vm.eval_source("(setq noninteractive nil)").unwrap();
     let (line, column) = romacs_layout::frame_metrics(&vm.display_default_face().unwrap()).unwrap();
-    let (width, height) = (102 * column, 24 * line);
+    let (width, height) = (102 * column, lines * line);
     vm.set_frame_geometry(width, height, line, column).unwrap();
     vm.set_display_host(Some(Box::new(gui_probe::Pgtk)));
     assert!(vm.open_display());
@@ -271,4 +274,66 @@ fn a_window_that_fills_its_face_table_converts_once() {
 fn a_remapped_window_that_fills_its_face_table_converts_once() {
     faces_convert_once(100, true);
     faces_convert_once(5000, true);
+}
+
+/// A folded outline of 120 headings, the body under each hidden.
+fn folded(s: &mut Session) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "folded"))
+                (setq-local buffer-invisibility-spec '((outline . t)))
+                (dotimes (i 120)
+                  (insert (format "* Heading %03d of the outline\n" i))
+                  (let ((start (point)))
+                    (dotimes (_ 6) (insert "body text under the heading\n"))
+                    (put-text-property (1- start) (1- (point)) 'invisible 'outline)))
+                (goto-char (point-min)))"#);
+    for _ in 0..3 { s.paint(); }
+}
+/// A chat with hidden delimiters, its window from the buffer's start.
+fn read_chat(s: &mut Session) {
+    chat(s, true);
+    s.eval("(progn (goto-char 1) (set-window-start nil 1))");
+    for _ in 0..3 { s.paint(); }
+}
+
+/// Line motion that scrolls no window reuses what it shows, converting
+/// nothing, where the window shows display elements.
+#[test]
+fn line_motion_over_hidden_text_converts_nothing() {
+    for (name, make) in [("chat", read_chat as fn(&mut Session)), ("folded", folded)] {
+        for lines in [39, 95] {
+            let mut s = session_of(lines);
+            s.eval("(setq-default mode-line-format \"band\")");
+            make(&mut s);
+            s.eval("(goto-char (window-start))");
+            for _ in 0..2 { s.paint(); }
+            for step in 0..6 {
+                let point = s.eval("(point)");
+                s.eval("(let ((last-command 'next-line)) (call-interactively 'next-line))");
+                assert_ne!(s.eval("(point)"), point, "{name} {lines}: step {step} moved");
+                let start = s.eval("(window-start)");
+                s.eval("(romacs--display-stats t)");
+                s.paint();
+                assert_eq!(s.eval("(window-start)"), start, "{name} {lines}: step {step} did not scroll");
+                assert_eq!(s.count("window-text-bytes"), 0, "{name} {lines}: step {step}");
+            }
+        }
+    }
+}
+
+/// Where the window's elements show point is where a fresh conversion shows
+/// it, hidden text and all (`romacs-display-check' builds both).
+#[test]
+fn a_reused_window_shows_point_where_a_conversion_does() {
+    for make in [read_chat as fn(&mut Session), folded] {
+        let mut s = session();
+        s.eval("(setq romacs-display-check t)");
+        make(&mut s);
+        for at in 0..60 {
+            s.eval(&format!("(goto-char (+ (window-start) (* 7 {at})))"));
+            s.paint();
+            s.eval("(goto-char (window-start))");
+            s.paint();
+        }
+        assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
+    }
 }
