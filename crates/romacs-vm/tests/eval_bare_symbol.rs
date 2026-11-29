@@ -60,6 +60,21 @@ fn forwarded_value_comes_from_the_current_buffer() {
 }
 
 #[test]
+fn multibyte_flag_follows_the_current_buffer_representation() {
+    compare(r#"(with-temp-buffer
+      (let ((read-flag (lambda ()
+                        (list enable-multibyte-characters
+                              (symbol-value 'enable-multibyte-characters)
+                              (eval 'enable-multibyte-characters nil)
+                              (eval 'enable-multibyte-characters t)
+                              (eval 'enable-multibyte-characters '((other . 1)))))))
+        (set-buffer-multibyte nil)
+        (let ((unibyte (funcall read-flag)))
+          (set-buffer-multibyte t)
+          (list unibyte (funcall read-flag)))))"#);
+}
+
+#[test]
 fn keyword_nil_and_t_are_self_evaluating() {
     compare(r#"(list (eval :eval-symbol-keyword t) (eval nil t) (eval t t)
                       (eval :eval-symbol-keyword nil) (eval nil nil) (eval t nil))"#);
