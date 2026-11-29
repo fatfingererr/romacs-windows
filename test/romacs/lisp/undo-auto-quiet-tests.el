@@ -63,11 +63,17 @@
 
 (ert-deftest undo-auto-quiet-a-dead-buffer-is-dropped ()
   (undo-auto-quiet-tests--with-buffer
+    ;; As GNU's, the notice drops a dead buffer with another after it; a
+    ;; last one stays.
     (let* ((dead (generate-new-buffer "dead"))
-           (undo-auto--undoably-changed-buffers (list dead)))
-      (kill-buffer dead)
-      (insert "b")
-      (should (equal undo-auto--undoably-changed-buffers (list (current-buffer)))))))
+           (other (generate-new-buffer "other"))
+           (undo-auto--undoably-changed-buffers (list dead other)))
+      (unwind-protect
+          (progn
+            (kill-buffer dead)
+            (insert "b")
+            (should (equal undo-auto--undoably-changed-buffers (list (current-buffer) other))))
+        (kill-buffer other)))))
 
 (ert-deftest undo-auto-quiet-first-change-hook-still-runs ()
   (let ((n 0))
@@ -82,7 +88,8 @@
     (undo-boundary)
     (insert "b") (insert "c")
     (undo-boundary)
-    (primitive-undo 1 buffer-undo-list)
+    ;; Past the boundary just made, where `primitive-undo' would stop.
+    (primitive-undo 1 (cdr buffer-undo-list))
     (should (equal (buffer-string) "warm"))))
 
 (ert-deftest undo-auto-quiet-a-cancelled-change-group-leaves-no-trace ()
