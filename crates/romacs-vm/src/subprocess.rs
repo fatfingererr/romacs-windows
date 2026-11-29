@@ -139,6 +139,9 @@ pub(crate) struct Table {
     /// GNU connect_counter: how many connections servers have accepted,
     /// naming those whose peer has no host.
     pub connect_counter: u64,
+    /// What `process_read' reads into, kept from read to read: only its
+    /// first is zeroed.  Empty while a read holds it.
+    pub read_buffer: Vec<u8>,
 }
 
 impl Table {

@@ -636,14 +636,28 @@ impl Leaf<'_> {
     /// read_process_output's read and decode: (NBYTES . TEXT), NBYTES < 0
     /// with TEXT the errno when the read failed, NBYTES = 0 at end of file.
     pub(crate) fn process_read(&mut self, proc: Value) -> Out {
+        let mut buf = std::mem::take(&mut self.vm.subprocesses.read_buffer);
+        let out = self.process_read_into(proc, &mut buf);
+        self.vm.subprocesses.read_buffer = buf;
+        out
+    }
+
+    /// process_read through BUF, whose contents and length mean nothing
+    /// before or after: the carryover, then at most READMAX bytes read.
+    fn process_read_into(&mut self, proc: Value, buf: &mut Vec<u8>) -> Out {
         let readmax = self.process(proc)?.readmax;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
         let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Ok(self.cons(fixnum(-1), fixnum(libc::EBADF.into()))) };
-        let mut buf = vec![0; readmax];
+        let carried = channel.carryover.len();
+        if buf.len() < carried + readmax {
+            buf.resize(carried + readmax, 0);
+        }
+        buf[..carried].copy_from_slice(&channel.carryover);
+        let space = &mut buf[carried..carried + readmax];
         let read = match channel.tls.as_deref_mut().filter(|s| s.active) {
             // TODO(#436): a TLS read may answer its peer (an alert, a key update), writes outside an issuance
-            Some(session) => crate::host::gap(|| session.read(fd, &mut buf)),
-            None => sp::read(fd, &mut buf),
+            Some(session) => crate::host::gap(|| session.read(fd, space)),
+            None => sp::read(fd, space),
         };
         let nbytes = match read {
             Ok(n) => n,
@@ -652,13 +666,11 @@ impl Leaf<'_> {
                 return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
             }
         };
-        buf.truncate(nbytes);
         if self.channel(proc).is_some_and(|c| c.framer.is_some()) {
-            return self.process_read_framed(proc, &buf);
+            return self.process_read_framed(proc, &buf[carried..carried + nbytes]);
         }
         let channel = self.channel_mut(proc).expect("read channel");
-        let mut bytes = std::mem::take(&mut channel.carryover);
-        let carried = bytes.len();
+        channel.carryover.clear();
         if nbytes == 0 {
             if channel.last_block {
                 return Ok(self.cons(fixnum(0), Value::NIL));
@@ -667,29 +679,29 @@ impl Leaf<'_> {
             channel.last_block = true;
         }
         let last = channel.last_block;
-        bytes.extend_from_slice(&buf);
         self.process_mut(proc).nbytes_read += nbytes as u64;
         // The bytes are taken: they commit at the read's completion, before
         // any filter's dispatch (L1b §3.3).
         if nbytes > 0 {
             self.vm.take_settled();
         }
-        let text = self.process_decode(proc, bytes, last)?;
+        let text = self.process_decode(proc, &buf[..carried + nbytes], last)?;
         Ok(self.cons(fixnum((nbytes + carried) as i64), text))
     }
     /// decode_coding_c_string into a string with PROC's decoding coding
     /// system, holding as carryover unless LAST an incomplete UTF-8 tail or
     /// the CR a DOS end of line may continue; then
     /// read_process_output_set_last_coding_system.
-    fn process_decode(&mut self, proc: Value, mut bytes: Vec<u8>, last: bool) -> Out {
+    fn process_decode(&mut self, proc: Value, mut bytes: &[u8], last: bool) -> Out {
         let coding = self.process(proc)?.get(Slot::Decode);
         if !last {
-            let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(&bytes) } else { 0 };
+            let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(bytes) } else { 0 };
             if keep == 0 && bytes.last() == Some(&b'\r') && self.coding_eol_dos(coding)? {
                 keep = 1;
             }
-            let tail = bytes.split_off(bytes.len() - keep);
-            self.channel_mut(proc).expect("decoding channel").carryover = tail;
+            let (whole, tail) = bytes.split_at(bytes.len() - keep);
+            self.channel_mut(proc).expect("decoding channel").carryover.extend_from_slice(tail);
+            bytes = whole;
         }
         let text = self.decode_output(bytes, coding)?;
         let last_used = self.intern("last-coding-system-used");
@@ -727,7 +739,7 @@ impl Leaf<'_> {
     /// decode_coding_c_string of BYTES with CODING (nil: no-conversion),
     /// setting `last-coding-system-used'. `undecided' runs the coding
     /// owner's detection (detect_coding), as insert-file-contents does.
-    pub(crate) fn decode_output(&mut self, bytes: Vec<u8>, coding: Value) -> Out {
+    pub(crate) fn decode_output(&mut self, bytes: &[u8], coding: Value) -> Out {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
         let spec = self.coding_spec_checked(coding)?;
         let attrs = self.vector_get(spec, fixnum(0))?;
@@ -737,11 +749,11 @@ impl Leaf<'_> {
         let name = if kind == self.intern("undecided") {
             if bytes.is_ascii() && !bytes.contains(&b'\r') {
                 // Nothing to detect: the text, and the coding system stays.
-                let text = self.make_string(bytes, true);
+                let text = self.make_string(bytes.to_vec(), true);
                 self.store_variable(last_used, coding)?;
                 return Ok(text);
             }
-            match self.coding_detected_system(spec, attrs, &bytes)? {
+            match self.coding_detected_system(spec, attrs, bytes)? {
                 Some(found) => found,
                 None => {
                     let suffix = if eol == self.intern("unix") { "-unix" } else if eol == self.intern("dos") { "-dos" } else if eol == self.intern("mac") { "-mac" } else { "" };
@@ -751,8 +763,7 @@ impl Leaf<'_> {
         } else {
             coding
         };
-        let raw = self.make_string(bytes, false);
-        self.coding_convert_string(raw, name, Value::NIL, Value::NIL, false)
+        self.coding_decode_bytes(bytes, name)
     }
     /// wait_reading_process_output's handling of a read of NREAD bytes
     /// (ERRNO when negative) from PROC's channel.
