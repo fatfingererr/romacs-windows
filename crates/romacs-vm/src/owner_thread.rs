@@ -451,3 +451,7 @@ impl Vm {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "owner_thread_tests.rs"]
+mod tests;
