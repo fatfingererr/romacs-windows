@@ -21,13 +21,12 @@ use crate::{
 };
 
 /// The byte where the `rows` logical lines from `from` end: after their last
-/// newline, or `zv`. A vectorised search, chunk by chunk where the text
-/// lies: in a folded buffer the lines run through hidden text, which this
-/// crosses at a few instructions a byte.
+/// newline, or `zv`. The text's line index gives it: in a folded buffer the
+/// lines run through hidden text, which this never reads.
 fn rows_end(text: &TextBody, from: usize, rows: usize, zv: usize) -> usize {
     if rows == 0 { return from; }
-    let found = text.newlines_after(from, zv, rows);
-    match found.last { Some(last) if found.count == rows => last + 1, _ => zv }
+    let end = text.line_of_byte(ByteOffset(from)).and_then(|line| text.byte_of_line(line.saturating_add(rows)));
+    end.map_or(zv, |end| end.0.min(zv))
 }
 
 /// The start of the line holding byte AT of TEXT, not before BEGV.
