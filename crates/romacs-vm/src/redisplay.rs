@@ -16,26 +16,37 @@
 use crate::{
     coordinates::{ByteOffset, CharOffset},
     data::Object,
+    text::{Newlines, TextBody},
     *,
 };
 
 /// The byte where the `rows` logical lines from `from` end: after their last
-/// newline, or `zv`. A vectorised search: in a folded buffer the lines run
-/// through hidden text, which this crosses at a few instructions a byte.
-fn rows_end(text: &str, from: usize, rows: usize, zv: usize) -> usize {
-    let Some(last) = rows.checked_sub(1) else { return from };
-    memchr::memchr_iter(b'\n', &text.as_bytes()[from..zv]).nth(last).map_or(zv, |i| from + i + 1)
+/// newline, or `zv`. The text's line index gives it: in a folded buffer the
+/// lines run through hidden text, which this never reads.
+fn rows_end(text: &TextBody, from: usize, rows: usize, zv: usize) -> usize {
+    if rows == 0 { return from; }
+    let end = text.line_of_byte(ByteOffset(from)).and_then(|line| text.byte_of_line(line.saturating_add(rows)));
+    end.map_or(zv, |end| end.0.min(zv))
+}
+
+/// The start of the line holding byte AT of TEXT, not before BEGV.
+pub(crate) fn line_start(text: &TextBody, begv: usize, at: usize) -> usize {
+    text.previous_newline(at, begv).map_or(begv, |newline| newline + 1)
+}
+
+/// How many newlines TEXT holds in FROM..TO, LIMIT at most.
+pub(crate) fn newlines(text: &TextBody, from: usize, to: usize, limit: usize) -> usize {
+    if from >= to { return 0; }
+    text.newlines_after(from, to, limit).count
 }
 
 /// The bytes of TEXT a window starting at START can show in ROWS rows,
 /// within ACCESSIBLE: from the start of START's line through the end of
 /// the ROWS-th line from START. Every row is at least one frame line tall
 /// and every line takes at least one row, so no shown byte lies outside.
-pub(crate) fn shown_bytes(text: &str, accessible: std::ops::Range<usize>, start: usize, rows: usize) -> std::ops::Range<usize> {
+pub(crate) fn shown_bytes(text: &TextBody, accessible: std::ops::Range<usize>, start: usize, rows: usize) -> std::ops::Range<usize> {
     let start = start.clamp(accessible.start, accessible.end);
-    let line = text.as_bytes()[accessible.start..start].iter().rposition(|&c| c == b'\n')
-        .map_or(accessible.start, |i| accessible.start + i + 1);
-    line..rows_end(text, start, rows, accessible.end)
+    line_start(text, accessible.start, start)..rows_end(text, start, rows, accessible.end)
 }
 
 impl Vm {
@@ -162,13 +173,10 @@ impl Vm {
         };
         let accessible = b.accessible();
         let (begv, zv) = (accessible.start.0, accessible.end.0);
-        let text = b.as_str();
         let start_byte = b.byte_of_char(CharOffset(start.saturating_sub(1)))?.0.clamp(begv, zv);
         let point_byte = b.byte_of_char(CharOffset(point.saturating_sub(1)))?.0.clamp(begv, zv);
         // Row of point counted from the start, or None when point is above it.
-        let row = (point_byte >= start_byte).then(|| {
-            text.as_bytes()[start_byte..point_byte].iter().filter(|&&c| c == b'\n').take(displayed).count()
-        });
+        let row = (point_byte >= start_byte).then(|| newlines(b, start_byte, point_byte, displayed));
         let clamped = b.char_of_byte(coordinates::ByteOffset(start_byte))?.0 + 1;
         // Over a host's layout, which continues lines, rows are screen
         // lines: the rows painting lays out. Point on a fully visible row
@@ -182,8 +190,7 @@ impl Vm {
                 return Ok(());
             }
             let Ok(b) = self.shown_text(buffer) else { return Ok(()) };
-            let text = b.as_str();
-            let point_line = text[begv..point_byte].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+            let point_line = line_start(b, begv, point_byte);
             // Point below the start but in the top scroll margin scrolls
             // the window down, as point above it does (try_scrolling).
             let bounds = self.margin_bounds(window)?;
@@ -201,10 +208,9 @@ impl Vm {
                 Some(distance) => distance,
                 None => {
                     let Ok(b) = self.shown_text(buffer) else { return Ok(()) };
-                    let text = b.as_str().as_bytes();
                     match below {
-                        false => text[point_line.min(start_byte)..start_byte].iter().filter(|&&c| c == b'\n').count(),
-                        true => text[start_byte..point_byte].iter().filter(|&&c| c == b'\n').count().saturating_sub(rows - 1),
+                        false => newlines(b, point_line.min(start_byte), start_byte, usize::MAX),
+                        true => newlines(b, start_byte, point_byte, usize::MAX).saturating_sub(rows - 1),
                     }
                 }
             };
@@ -225,7 +231,6 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Ok(());
         };
-        let text = b.as_str();
         if row.is_some_and(|row| row < rows) {
             if clamped != start {
                 self.set_marker_object(start_marker, Value::integer(clamped as i64)?, buffer)?;
@@ -240,9 +245,9 @@ impl Vm {
             let target = half.div_ceil(line).saturating_sub(1) as usize;
             let mut at = start_byte;
             for _ in 0..target {
-                match text[at..zv].find('\n') {
-                    Some(newline) if at + newline + 1 <= zv => at += newline + 1,
-                    _ => break,
+                match b.next_newline(at, zv) {
+                    Some(newline) => at = newline + 1,
+                    None => break,
                 }
             }
             let position = Value::integer((b.char_of_byte(coordinates::ByteOffset(at))?.0 + 1) as i64)?;
@@ -251,21 +256,21 @@ impl Vm {
             }
             return self.set_window_point_position(window, position);
         }
-        let point_line = text[begv..point_byte].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+        let point_line = line_start(b, begv, point_byte);
         if conservative > 0 {
             let distance = if conservative > 100 {
                 0
             } else if point_byte < start_byte {
-                text.as_bytes()[point_line..start_byte].iter().filter(|&&c| c == b'\n').count()
+                newlines(b, point_line, start_byte, usize::MAX)
             } else {
-                text.as_bytes()[start_byte..point_byte].iter().filter(|&&c| c == b'\n').count() - rows + 1
+                newlines(b, start_byte, point_byte, usize::MAX) - rows + 1
             };
             if conservative > 100 || distance <= conservative {
                 let mut at = point_line;
                 if point_byte >= start_byte {
                     for _ in 1..rows {
                         if at <= begv { break; }
-                        at = text[begv..at - 1].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+                        at = line_start(b, begv, at - 1);
                     }
                 }
                 let position = Value::integer((b.char_of_byte(coordinates::ByteOffset(at))?.0 + 1) as i64)?;
@@ -278,7 +283,7 @@ impl Vm {
         let back = recenter_rows(text_height, line);
         let (mut at, mut moved) = (point_line, 0);
         while moved < back && at > begv {
-            at = text[begv..at - 1].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+            at = line_start(b, begv, at - 1);
             moved += 1;
         }
         // GNU `xdisp.c:21249`: moving back can land a whole window above
@@ -354,7 +359,7 @@ impl Vm {
         let end = match (painted, hosted) {
             (Some(laid), _) => b.char_of_byte(ByteOffset(laid.end.min(accessible.end.0)))?.0 + 1,
             (None, Some(end)) => end as usize,
-            (None, None) => b.char_of_byte(ByteOffset(rows_end(b.as_str(), from, rows, accessible.end.0)))?.0 + 1,
+            (None, None) => b.char_of_byte(ByteOffset(rows_end(b, from, rows, accessible.end.0)))?.0 + 1,
         };
         Ok((start < end).then_some((start, end)))
     }
@@ -391,8 +396,7 @@ impl Vm {
             // Each row and whether it starts a line, as the recentring's
             // motion back by lines needs.
             let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-            let text = b.as_str().as_bytes();
-            let rows: Vec<_> = rows.iter().map(|&(start, height, _)| (start, height, start <= begv || text[start - 1] == b'\n')).collect();
+            let rows: Vec<_> = rows.iter().map(|&(start, height, _)| (start, height, start <= begv || b.newline_at(start - 1))).collect();
             let line = self.window_state.line.max(1) as f32;
             let dy = (laid.body_height / 2.0).floor();
             return Ok(rows.iter().rposition(|r| r.0 <= point_byte).map(|at| rows[recenter_row(&rows, at, point_byte, (laid.body_height, dy), line)].0));
@@ -438,8 +442,7 @@ impl Vm {
     /// Each of ROWS with whether it starts a line (`recenter_row').
     fn rows_with_line_starts(&self, window: Value, rows: &[(usize, f32, usize)], begv: usize) -> Result<Vec<(usize, f32, bool)>> {
         let Object::Buffer(b) = self.object(self.window(window)?.buffer)? else { return Err("buffer required".into()) };
-        let text = b.as_str().as_bytes();
-        Ok(rows.iter().map(|&(start, height, _)| (start, height, start <= begv || text[start - 1] == b'\n')).collect())
+        Ok(rows.iter().map(|&(start, height, _)| (start, height, start <= begv || b.newline_at(start - 1))).collect())
     }
 
     /// The rows painting lays out in WINDOW from FROM's line until they
@@ -823,6 +826,7 @@ fn point_line_snapshot(published: &romacs_layout_input::WindowSnapshot, point: u
 #[cfg(test)]
 mod tests {
     use super::rows_end;
+    use crate::coordinates::ByteOffset;
 
     /// The byte after the ROWS-th newline from FROM, or ZV, one byte at a time.
     fn by_bytes(text: &str, from: usize, rows: usize, zv: usize) -> usize {
@@ -845,12 +849,29 @@ mod tests {
             (zv, 3, zv, zv), // from ZV
             (0, 4, 8, 8),    // ZV before the rows end
         ] {
-            assert_eq!(rows_end(text, from, rows, end), want, "from {from} rows {rows} zv {end}");
-            assert_eq!(rows_end(text, from, rows, end), by_bytes(text, from, rows, end));
+            let body = crate::text::Text::new(text.as_bytes()).unwrap();
+            assert_eq!(rows_end(&body, from, rows, end), want, "from {from} rows {rows} zv {end}");
+            assert_eq!(rows_end(&body, from, rows, end), by_bytes(text, from, rows, end));
         }
         let long: String = (0..5000).map(|i| if i % 7 == 6 { '\n' } else { 'x' }).collect();
+        let body = crate::text::Text::new(long.as_bytes()).unwrap();
         for rows in [0, 1, 300, 714, 715, 2000] {
-            assert_eq!(rows_end(&long, 11, rows, long.len()), by_bytes(&long, 11, rows, long.len()), "rows {rows}");
+            assert_eq!(rows_end(&body, 11, rows, long.len()), by_bytes(&long, 11, rows, long.len()), "rows {rows}");
+        }
+        // Multibyte text just edited, narrowed and not.
+        let mut text: String = (0..9000).map(|i| if i % 11 == 10 { '\n' } else if i % 5 == 0 { '\u{e9}' } else { 'y' }).collect();
+        let mut body = crate::text::Text::new(text.as_bytes()).unwrap();
+        for typed in ["typed\n", "more\nof it\n", "end"] {
+            let end = text.len();
+            body.set_view(ByteOffset(0)..ByteOffset(end), ByteOffset(end));
+            assert!(body.append_utf8(typed));
+            text.push_str(typed);
+            for (from, zv) in [(0, text.len()), (text.len() / 2 - 1, text.len()), (end, text.len()), (13, end)] {
+                let (from, zv) = (text.floor_char_boundary(from), text.floor_char_boundary(zv));
+                for rows in [1, 2, 40, 410, 411, 820, 3000] {
+                    assert_eq!(rows_end(&body, from, rows, zv), by_bytes(&text, from, rows, zv), "from {from} rows {rows} zv {zv}");
+                }
+            }
         }
     }
 }

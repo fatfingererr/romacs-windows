@@ -16,6 +16,8 @@ mod mini_window;
 pub(super) use mini_window::Segment;
 #[path = "display_check.rs"]
 mod display_check;
+#[path = "shown_rows.rs"]
+mod shown_rows;
 #[path = "display_trigger.rs"]
 mod display_trigger;
 pub use display_trigger::{DisplayAcceptance, Staleness};
@@ -97,7 +99,8 @@ impl TableRef {
 }
 
 /// More faces than a screen shows in a long while: a table past this is
-/// dropped, so one that outlives many distinct merged faces stays small.
+/// dropped, so one that outlives many distinct merged faces stays small
+/// (`Vm::table_serves').
 const FACE_TABLE_LIMIT: usize = 4096;
 
 /// A window's faces: its table's, given with each use, with the window's
@@ -311,6 +314,11 @@ pub(super) struct DisplayState {
     /// revision; dropped when the window publishes again, as what its bands
     /// then paint may change the layout under the same key.
     laid: std::collections::BTreeMap<u64, (ShownKey, Laid)>,
+    /// The window being redisplayed in full, and the rows its text was
+    /// converted in so far, by id, under what the conversion read
+    /// (`shown_rows`): its next question reads them again. Empty outside.
+    converting: Option<u64>,
+    walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
     /// `shown' when a frame last skipped the hooks (`Vm::defer_parse'), until
     /// the hooks run: they are told what changed since they last ran.
     hooked: Option<std::collections::BTreeMap<u64, Shown>>,
@@ -446,7 +454,7 @@ impl DisplayState {
     /// Whether no window's layout is recorded: an image holds none, as
     /// what a layout found is this process's (`world_quiescent`).
     pub(crate) fn laid_empty(&self) -> bool {
-        self.laid.is_empty()
+        self.laid.is_empty() && self.walks.is_empty()
     }
     /// A layout record of no window: what an image must refuse.
     #[cfg(test)]
@@ -479,6 +487,7 @@ impl DisplayState {
         self.previous.remove(&id);
         self.shown.remove(&id);
         self.laid.remove(&id);
+        self.walks.remove(&id);
         self.segments.remove(&id);
         self.bases.remove(&id);
         self.check_told.remove(&id);
@@ -550,6 +559,8 @@ impl DisplayState {
             previous: std::collections::BTreeMap::new(),
             shown: std::collections::BTreeMap::new(),
             laid: std::collections::BTreeMap::new(),
+            converting: None,
+            walks: std::collections::BTreeMap::new(),
             hooked: None,
             overlays: 0,
             segments: std::collections::BTreeMap::new(),
@@ -849,9 +860,6 @@ impl LispGraph for Graph<'_> {
     }
 }
 /// The newlines in TEXT, at most LIMIT.
-fn text_animation_lines(text: &[u8], limit: usize) -> usize {
-    text.iter().filter(|&&c| c == b'\n').take(limit).count()
-}
 impl Vm {
     /// The text animations the display draws over the frame being frozen
     /// (romacs_display_protocol::text_animation): `romacs-animate--elements',
@@ -992,7 +1000,7 @@ impl Vm {
         };
         let (from, to) = (byte(start.min(window_start))?, byte(start.max(window_start))?);
         let limit = rows.max(window_rows) as usize;
-        let lines = text_animation_lines(&b.as_str().as_bytes()[from..to], limit) as i32;
+        let lines = crate::window::newlines(b, from, to, limit) as i32;
         let top = if start <= window_start { -lines } else { lines };
         Ok((top, -top < rows as i32 && top < window_rows as i32))
     }
@@ -1867,8 +1875,19 @@ impl Vm {
                 self.check_reuse(self.var(root), height, &snapshot);
                 Ok(self.publish_window(snapshot))
             }
-            None => self.rebuild_window(root, slot, width, height),
+            None => self.rebuild_keeping_rows(root, slot, width, height),
         }
+    }
+    /// The window in ROOT redisplayed in full (`rebuild_window`), the rows
+    /// its questions convert kept while it runs and no longer (`shown_rows`).
+    fn rebuild_keeping_rows(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<WindowSnapshot> {
+        let id = self.window(self.var(root))?.id;
+        let outer = self.display_state.converting.replace(id);
+        self.display_state.walks.remove(&id);
+        let built = self.rebuild_window(root, slot, width, height);
+        self.display_state.walks.remove(&id);
+        self.display_state.converting = outer;
+        built
     }
     /// The window in ROOT redisplayed in full: its point kept visible, its
     /// text fontified and read, its bands expanded, and the record made
@@ -2021,7 +2040,7 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
         let begv = b.accessible().start.0;
         let start = b.byte_of_char(coordinates::CharOffset(start - 1))?.0;
-        let line = b.as_str()[begv..point_byte].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+        let line = crate::window::line_start(b, begv, point_byte);
         Ok((start <= line).then_some(place))
     }
     /// The height of WINDOW's text area as painting lays it out now: its
@@ -2215,9 +2234,9 @@ impl Vm {
     pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<(usize, f32, usize)>>> {
         let Some((end, shown)) = self.lay_out_lines(window, from, to)? else { return Ok(None) };
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-        let (text, shown_text) = (b.as_str().as_bytes(), shown.text.utf8.as_bytes());
+        let shown_text = shown.text.utf8.as_bytes();
         let start = |at: usize| match at.checked_sub(1).filter(|&i| shown_text.get(i) == Some(&b'\n')).map(|i| shown.buffer_byte(i)) {
-            Some(newline) if text.get(newline) == Some(&b'\n') => newline + 1,
+            Some(newline) if b.newline_at(newline) => newline + 1,
             None if at == 0 => from,
             _ => shown.buffer_byte(at),
         };
@@ -2229,7 +2248,7 @@ impl Vm {
     pub(crate) fn point_place(&mut self, window: Value, point_byte: usize) -> Result<Option<romacs_layout_input::PointPlace>> {
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
         let begv = b.accessible().start.0;
-        let line = b.as_str()[begv..point_byte].rfind('\n').map_or(begv, |newline| begv + newline + 1);
+        let line = crate::window::line_start(b, begv, point_byte);
         // A window's first redisplay places point too.
         Ok(self.lay_out_lines(window, line, point_byte)?.and_then(|(end, _)| end.point))
     }
@@ -2245,7 +2264,7 @@ impl Vm {
         let (tab_width, wrap) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?);
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
         let zv = b.accessible().end.0;
-        let to = b.as_str().as_bytes()[to.min(zv)..zv].iter().position(|&c| c == b'\n').map_or(zv, |i| to + i + 1);
+        let to = if to < zv { b.newline_after(to, zv).map_or(zv, |newline| newline + 1) } else { zv };
         let shown = self.window_text(window, 0, Some(from..to))?;
         // Taller than all of them: rows of the default face's line or more.
         let height = 1 << 24;
@@ -2316,6 +2335,14 @@ impl Vm {
     /// SPAN, buffer bytes, overrides the start and the rows: the text from
     /// SPAN's start through its end.
     fn window_text(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>) -> Result<ShownText> {
+        self.window_text_kept(window, height, span, true)
+    }
+    /// What WINDOW's text asked for HEIGHT and SPAN (`window_text`) is: its
+    /// bytes, where it starts and point is, its line labels; and the rows
+    /// it has unless a span, the region it highlights and whether it is
+    /// the mini-window.
+    fn question(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>)
+        -> Result<(shown_rows::Question, Option<usize>, Option<std::ops::Range<usize>>, bool)> {
         let w = self.window(window)?;
         let (buffer, start, mini, vscroll) = (w.buffer, w.start, w.mini, w.vscroll_px);
         let start = self
@@ -2325,7 +2352,6 @@ impl Vm {
         self.mirror_shown(buffer)?;
         let point = self.window_point_value(window)?.as_integer()?;
         let region = self.snapshot_region(window, buffer, point)?;
-        let region_face = self.intern("region");
         let table = self.display_faces_for(window, buffer)?;
         let floor = self.row_floor_of(&table);
         let (shown, start_byte, start, point_byte, at_zv, rows) = {
@@ -2343,213 +2369,65 @@ impl Vm {
             // frame costs what the window shows, not what its buffer holds.
             let accessible = b.accessible();
             let rows = (span.is_none() && !mini).then(|| height.saturating_add(vscroll).div_ceil(floor) as usize);
-            let shown = if let Some(span) = span { span.start.max(accessible.start.0)..span.end.min(accessible.end.0) } else if mini { 0..b.as_str().len() } else {
-                crate::window::shown_bytes(b.as_str(), accessible.start.0..accessible.end.0, start_byte, rows.unwrap_or(0))
+            let shown = if let Some(span) = span { span.start.max(accessible.start.0)..span.end.min(accessible.end.0) } else if mini { 0..b.len_bytes() } else {
+                crate::window::shown_bytes(b, accessible.start.0..accessible.end.0, start_byte, rows.unwrap_or(0))
             };
             let at_zv = shown.end >= accessible.end.0;
             // The display starts at START_BYTE, SPAN's start when given.
             let start = b.char_of_byte(ByteOffset(start_byte.clamp(accessible.start.0, accessible.end.0)))?.0 as i64 + 1;
             (shown, start_byte, start, point_byte, at_zv, rows)
         };
-        // Where the window shows more than its buffer's characters, it
-        // publishes the elements GNU's iterator delivers; where the iterator
-        // refuses them, the characters.
-        let (mut shown, mut at_zv) = (shown, at_zv);
-        let elements = if mini || !self.shows_elements(window, buffer, shown.clone())? { None } else {
-            let mut lines = rows.unwrap_or(0);
-            loop {
-                let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-                let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
-                let (from, to) = (pos(shown.start)?, pos(shown.end)?);
-                let Ok((elements, element_images)) = crate::prim::window_shown_elements(self, window, from, to) else { break None };
-                // Hidden and replaced newlines end no row: publish lines
-                // until as many show as the window has rows.
-                let Some(rows) = rows.filter(|&rows| !at_zv && elements.iter().filter(|e| e.c == '\n').count() < rows) else { break Some((elements, element_images)) };
-                lines *= 2;
-                let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-                let accessible = b.accessible();
-                shown = crate::window::shown_bytes(b.as_str(), accessible.start.0..accessible.end.0, start_byte, rows + lines);
-                at_zv = shown.end >= accessible.end.0;
-            }
-        };
         // Labelled as from START, a span's too: GNU's iterator sizes them
         // from the line it starts on, not from the window's start.
         let labels = if mini { None } else { crate::prim::window_line_numbers(self, window, start).ok().flatten() };
-        let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
-        if let Some(range) = region.clone() { sources.add_region(range, region_face); }
-        // Read with no `&mut self' from here: the window's table, borrowed.
-        let ft = self.face_table(&table);
-        let mut faces = WindowFaces::new(ft);
-        let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer);
-        if let Some(binding) = terminal {
-            if let Some(color) = binding.default_colors[0] { faces.default.foreground = color; }
-            if let Some(color) = binding.default_colors[1] { faces.default.background = color; }
-        }
-        let default = faces.default.clone();
-        let styles = terminal.map_or(&[][..], |binding| binding.styles.as_ref());
-        let ansi = if styles.is_empty() { crate::terminal_host::DEFAULT_ANSI } else { self.terminal_ansi() };
-        let mut terminal_faces = std::collections::HashMap::new();
-        let mut region_faces = std::collections::HashMap::new();
-        let region_background = self.named(ft, "region").map(|i| faces.get(ft, i).background);
-        // A control character other than TAB and newline shows as an escape.
-        let escape = self.named(ft, "escape-glyph");
-        let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-        let mut style_index = styles.partition_point(|run| run.bytes.end <= shown.start);
-        // The face the buffer's character CH at byte AT shows in, and for a
-        // newline the face its row paints past the text in (`extend_face').
-        let mut buffer_face = |vm: &Self, faces: &WindowFaces, sources: &mut ElementFaces, at: usize, ch: char| -> Result<(FaceHandle, Option<FaceHandle>)> {
-            // Within the last run of one face, that face.
-            let mut face = if (sources.run.0..sources.run.1).contains(&at) { sources.run.2 }
-                else { vm.element_face(ft, sources, crate::prim::FaceKey::Buffer(0), Some(at))? };
-            // Whether the faces merged at AT (`sources.run') alone make its face.
-            let mut layered = true;
-            if ((ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at)) && let Some(escape) = escape { face = escape; layered = false; }
-            while styles.get(style_index).is_some_and(|run| run.bytes.end <= at) { style_index += 1; }
-            if let Some(run) = styles.get(style_index).filter(|run| run.bytes.contains(&at)) {
-                layered = false;
-                face = *terminal_faces.entry(run.style).or_insert_with(|| {
-                    let resolved = run.style.face(&default, &ansi);
-                    if resolved == default { return FaceHandle(0); }
-                    ft.add(resolved)
-                });
-            }
-            // The region is one of the overlays (`ElementFaces::add_region'),
-            // merged at its priority; where an escape or a terminal's style
-            // makes the face instead, it lends its background.
-            if !layered && region.as_ref().is_some_and(|range| range.contains(&at)) {
-                if let Some(background) = region_background {
-                    face = *region_faces.entry(face.0).or_insert_with(|| {
-                        let mut selected = faces.get(ft, face);
-                        selected.background = background;
-                        ft.add(selected)
-                    });
-                }
-            }
-            // xdisp.c extend_face_to_end_of_line: a newline in the default
-            // face extends the default, which paints only lines; any other
-            // the filtered merge of the faces there.
-            let extend = if ch != '\n' { None }
-                else if face == FaceHandle(0) { decorated(&faces.default).then_some(FaceHandle(0)) }
-                else if layered { let layers = sources.run.3.clone(); vm.extend_face(ft, sources, &layers) }
-                else { None };
-            Ok((face, extend))
-        };
-        let mut utf8 = String::new();
-        let mut face_runs: Vec<FaceRun> = vec![];
-        let push = |utf8: &mut String, face_runs: &mut Vec<FaceRun>, ch: char, face: FaceHandle| {
-            let offset = utf8.len();
-            utf8.push(ch);
-            match face_runs.last_mut() {
-                Some(last) if last.face == face => last.bytes.end = utf8.len(),
-                _ => face_runs.push(FaceRun { bytes: offset..utf8.len(), face }),
+        Ok((shown_rows::Question { shown, start_byte, start, point_byte, point, at_zv, labels }, rows, region, mini))
+    }
+    /// `window_text`, its rows read from the walk the window keeps when
+    /// KEPT (`shown_rows`), else converted afresh.
+    fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool) -> Result<ShownText> {
+        let asked = span.clone();
+        let (mut question, rows, region, mini) = self.question(window, height, span)?;
+        let buffer = self.window(window)?.buffer;
+        // Where the window shows more than its buffer's characters, it
+        // publishes the elements GNU's iterator delivers; where the iterator
+        // refuses them, the characters. A window showing line numbers is
+        // converted for each question: their width depends on point.
+        let elements = !mini && self.shows_elements(window, buffer, question.shown.clone())?;
+        let keyed = kept && !mini && question.labels.is_none();
+        let walk = if elements { self.element_walk(window, &mut question, rows, region.as_ref(), keyed)? } else { None };
+        let walk = match walk {
+            Some(walk) => walk,
+            None => {
+                let key = keyed.then(|| self.walk_key(window, region.as_ref(), false)).transpose()?;
+                self.walk_over(window, question.shown.clone(), false, region.as_ref(), key)?.ok_or("window text unconverted")?
             }
         };
-        let Some((elements, element_images)) = elements else {
-            let base = shown.start;
-            utf8.push_str(&b.as_str()[shown.clone()]);
-            // The raw bytes shown, as offsets into the published text; an
-            // element path publishes a raw byte as its escape's characters.
-            let raw: Vec<u32> = b.raw_in(shown.clone()).iter().map(|&p| p - base as u32).collect();
-            // Without a region or terminal styles, a face holds through its
-            // property run but on an escaped control character.
-            let plain = region.is_none() && styles.is_empty();
-            let mut run = (base, FaceHandle(0));
-            let mut extends = vec![];
-            let default_lines = decorated(&faces.default);
-            for (offset, ch) in utf8.char_indices() {
-                let at = base + offset;
-                let escaped = (ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at);
-                let face = if plain && at < run.0 && !escaped && (ch != '\n' || (run.1 == FaceHandle(0) && !default_lines)) { run.1 } else {
-                    let (face, extend) = buffer_face(self, &faces, &mut sources, at, ch)?;
-                    if let Some(face) = extend { extends.push(romacs_layout_input::Extend { byte: offset as u32, face }); }
-                    if plain && !escaped { run = (sources.run.1, face); }
-                    face
-                };
-                let end = offset + ch.len_utf8();
-                match face_runs.last_mut() {
-                    Some(last) if last.face == face => last.bytes.end = end,
-                    _ => face_runs.push(FaceRun { bytes: offset..end, face }),
-                }
-            }
-            // The row ending at point-max extends the default face.
-            if at_zv && default_lines { extends.push(romacs_layout_input::Extend { byte: utf8.len() as u32, face: FaceHandle(0) }); }
-            let start_byte = start_byte.clamp(shown.start, shown.end) - base;
-            // Point outside the published bytes is not shown: no glyph is at it.
-            let point_byte = point_byte.checked_sub(base).filter(|&p| p <= utf8.len()).unwrap_or(utf8.len());
-            let merged = sources.merged;
-            let line_numbers = labels.map(|labels| {
-                let starts = std::iter::once(0).chain(utf8.match_indices('\n').map(|(at, _)| at + 1)).map(|at| (at, base + at)).collect();
-                line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, utf8.len(), at_zv)
-            });
-            return Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw }, start_byte, point_byte, faces, base, at_zv, table: table.clone(), merged,
-                segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers });
-        };
-        // Each element's character, its face, and the buffer byte it shows:
-        // its own for the buffer's character, its position's for the rest.
-        let mut segments: Vec<mini_window::Segment> = vec![];
-        let mut stretches = vec![];
-        let mut images = vec![];
-        let mut wrap_flips = vec![];
-        let mut relative = vec![];
-        let (mut start_at, mut point_at, mut cursor_at) = (None, None, None);
-        // The display bytes rows of a new buffer line start at, and the
-        // buffer bytes their first elements show, past any text hidden.
-        let (mut starts, mut pending) = (vec![], Some(0));
-        let mut extends = vec![];
-        for e in &elements {
-            let at = b.byte_of_char(crate::coordinates::CharOffset((e.charpos - 1).max(0) as usize))?.0;
-            if let Some(display) = pending.take() { starts.push((display, at)); }
-            let display = utf8.len();
-            let own = e.kind == crate::prim::ShownKind::Buffer;
-            let face = if own {
-                let (face, extend) = buffer_face(self, &faces, &mut sources, at, e.c)?;
-                if let Some(face) = extend { extends.push(romacs_layout_input::Extend { byte: display as u32, face }); }
-                face
-            } else {
-                let face = self.element_face(ft, &mut sources, e.face, None)?;
-                // A string's newline extends the string's face itself
-                // (extend_face_to_end_of_line's `it->s').
-                if e.c == '\n' && (face != FaceHandle(0) || decorated(&faces.default)) {
-                    extends.push(romacs_layout_input::Extend { byte: display as u32, face });
-                }
-                if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = escape { escape } else { face }
-            };
-            if let crate::prim::ShownKind::Stretch(width) = e.kind { stretches.push(romacs_layout_input::Stretch { byte: display, width }); }
-            if let crate::prim::ShownKind::Image(k) = e.kind { images.push(romacs_layout_input::InlineImage { byte: display, ..element_images[k as usize] }); }
-            // A relative space's width waits for the host's glyph of C.
-            let shown = if let crate::prim::ShownKind::Relative { factor, c } = e.kind {
-                relative.push((display, face, c, factor));
-                ' '
-            } else { e.c };
-            push(&mut utf8, &mut face_runs, shown, face);
-            if e.whitespace != matches!(shown, ' ' | '\t') { wrap_flips.push(display as u32); }
-            let len = utf8.len() - display;
-            match segments.last_mut() {
-                Some(s) if !s.string && own && s.buffer + s.len == at && s.display + s.len == display => s.len += len,
-                Some(s) if s.string && !own && s.buffer == at && s.display + s.len == display => s.len += len,
-                _ => segments.push(mini_window::Segment { display, buffer: at, len, string: !own }),
-            }
-            // The display starts with the first element at its start; point
-            // shows on a string asking for it there, else on the first buffer
-            // character or replacing element at or after it.
-            if start_at.is_none() && e.charpos >= start { start_at = Some(display); }
-            if point_at.is_none() && e.charpos >= point && e.replaces { point_at = Some(display); }
-            if cursor_at.is_none() && e.charpos == point && matches!(e.kind, crate::prim::ShownKind::Other { cursor: true, .. }) { cursor_at = Some(display); }
-            if own && e.c == '\n' { pending = Some(utf8.len()); }
+        let shown = self.shown_from(window, &walk, question)?;
+        self.keep_walk(window, walk)?;
+        if keyed && self.display_check() { self.check_rows(window, height, asked, &shown)?; }
+        Ok(shown)
+    }
+    /// The element walk QUESTION's rows need, for a window of ROWS rows
+    /// unless a span: hidden and replaced newlines end no row, so its text
+    /// grows until as many newlines show as the window has rows. None
+    /// where GNU's iterator refuses them. Kept by the window when KEYED.
+    fn element_walk(&mut self, window: Value, question: &mut shown_rows::Question, rows: Option<usize>, region: Option<&std::ops::Range<usize>>, keyed: bool)
+        -> Result<Option<shown_rows::Walk>> {
+        let buffer = self.window(window)?.buffer;
+        let key = keyed.then(|| self.walk_key(window, region, true)).transpose()?;
+        let mut lines = rows.unwrap_or(0);
+        loop {
+            let Some(walk) = self.walk_over(window, question.shown.clone(), true, region, key.clone())? else { return Ok(None) };
+            let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
+            let accessible = b.accessible();
+            let to = b.char_of_byte(ByteOffset(question.shown.end))?.0 as i64 + 1;
+            let shown = walk.newlines(question, to, question.shown.end >= accessible.end.0);
+            let Some(rows) = rows.filter(|&rows| !question.at_zv && shown < rows) else { return Ok(Some(walk)) };
+            lines *= 2;
+            question.shown = crate::window::shown_bytes(b, accessible.start.0..accessible.end.0, question.start_byte, rows + lines);
+            question.at_zv = question.shown.end >= accessible.end.0;
+            self.keep_walk(window, walk)?;
         }
-        if let Some(display) = pending { starts.push((display, shown.end)); }
-        if at_zv && decorated(&faces.default) { extends.push(romacs_layout_input::Extend { byte: utf8.len() as u32, face: FaceHandle(0) }); }
-        // Past the last element: the end of the text published.
-        segments.push(mini_window::Segment { display: utf8.len(), buffer: shown.end, len: 1, string: false });
-        let len = utf8.len();
-        let merged = sources.merged;
-        let line_numbers = labels.map(|labels| line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, len, at_zv));
-        if !relative.is_empty() {
-            let published = faces.published(ft);
-            self.relative_stretches(relative, published, &mut stretches)?;
-        }
-        Ok(ShownText { text: TextSlice { extends, utf8, face_runs, raw: vec![] }, start_byte: start_at.unwrap_or(len), point_byte: cursor_at.or(point_at).unwrap_or(len),
-            faces, base: 0, at_zv, table: table.clone(), merged, segments: Some(segments), stretches, images, wrap_flips, line_numbers })
     }
     /// produce_stretch_glyph: each RELATIVE space FACTOR times the pixel
     /// width of its glyph C in FACES, among STRETCHES by byte.
@@ -2583,10 +2461,8 @@ impl Vm {
         let (at, end) = (ByteOffset(shown.start), ByteOffset(shown.end));
         // An overlay ending at the start shows its after-string there, one
         // starting at the end its before-string: the characters around.
-        let text = b.as_str();
-        let mut low = shown.start.saturating_sub(1);
-        while !text.is_char_boundary(low) { low -= 1; }
-        let high = text[shown.end..].chars().next().map_or(shown.end, |c| shown.end + c.len_utf8());
+        let low = b.char_start_before(shown.start);
+        let high = b.byte_at(shown.end).map_or(shown.end, |lead| shown.end + utf8_width(lead));
         let around = ByteOffset(low)..ByteOffset(high);
         for name in ["display", "invisible", "category"] {
             if b.properties.is_empty() { break; }
@@ -2612,7 +2488,7 @@ impl Vm {
             // Printable ASCII, newlines and TABs show as themselves: only
             // other bytes, or a display table, need the iterator's look.
             let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
-            let plain = b.as_str().as_bytes()[shown.start..shown.end].iter().all(|&c| (0x20..0x7f).contains(&c) || c == b'\n' || c == b'\t');
+            let plain = b.chunks_in(shown.clone()).all(|chunk| chunk.iter().all(|&c| (0x20..0x7f).contains(&c) || c == b'\n' || c == b'\t'));
             let tables = ["buffer-display-table", "standard-display-table"].into_iter()
                 .map(|name| { let slot = self.slot(name); self.value_in_buffer(slot, buffer) })
                 .any(|v| v.is_ok_and(|v| v != Value::NIL && v != Value::UNBOUND));
@@ -3040,6 +2916,8 @@ impl Vm {
         if let Err(error) = self.call_prepared_source_raw(call, &args) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
+        // Lisp ran: no row converted before it stands, whatever it touched.
+        self.display_state.walks.clear();
         Ok(true)
     }
     /// Fontify the rows the window shows, then re-derive what that Lisp may
@@ -3126,7 +3004,7 @@ impl Vm {
         // A byte of the text the record laid out: an edit since can leave
         // it inside a character.
         let mut byte = end.min(b.accessible().end.0);
-        while !b.as_str().is_char_boundary(byte) { byte -= 1; }
+        if b.byte_at(byte).is_some_and(|c| c & 0xc0 == 0x80) { byte = b.char_start_before(byte); }
         let end = b.char_of_byte(ByteOffset(byte))?.0 + 1;
         let point = usize::try_from(self.window_point_value(window)?.as_integer()?).unwrap_or(0);
         if start >= end || !(forced || (start..=end).contains(&point)) { return Ok(Ahead::Not); }
@@ -3559,7 +3437,6 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };
-        let text = b.as_str();
         let accessible = b.accessible();
         let (begv_byte, zv_byte) = (accessible.start.0, accessible.end.0);
         let char_at = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 + 1);
@@ -3567,19 +3444,11 @@ impl Vm {
         let byte_at = |pos: usize| b.byte_of_char(crate::coordinates::CharOffset(pos.clamp(1, b.len_chars() + 1) - 1)).map(|o| o.0.clamp(begv_byte, zv_byte));
         let (start_byte, point_byte) = (byte_at(start)?, byte_at(point)?);
         // Window end: after the last displayed row, as GNU's window_end_pos.
-        let mut end_byte = start_byte;
-        for _ in 0..displayed {
-            match text[end_byte..zv_byte].find('\n') {
-                Some(newline) => end_byte += newline + 1,
-                None => {
-                    end_byte = zv_byte;
-                    break;
-                }
-            }
-        }
-        let line_start = text[begv_byte..point_byte].rfind('\n').map_or(begv_byte, |n| begv_byte + n + 1);
+        let found = crate::text::Newlines::newlines_after(b.body(), start_byte, zv_byte, displayed);
+        let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
+        let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = rule.string_columns(&text[line_start..point_byte]);
+        let column = rule.string_columns(&b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?);
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,
@@ -3779,10 +3648,16 @@ impl Vm {
     pub(crate) fn face_table(&self, table: &TableRef) -> &FaceTable {
         self.display_state.table(table)
     }
+    /// Whether TABLE takes more faces: it is under its limit, or rows kept
+    /// for the redisplay under way show in it (`shown_rows').
+    fn table_serves(&self, table: &TableRef) -> bool {
+        self.display_state.table(table).len() < FACE_TABLE_LIMIT
+            || self.display_state.walks.values().any(|walk| walk.shows_in(table))
+    }
     /// The faces shown so far, with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
         if let Some(table) = &self.display_state.face_table {
-            if self.display_state.table(table).len() < FACE_TABLE_LIMIT { return Ok(table.clone()); }
+            if self.table_serves(table) { return Ok(table.clone()); }
         }
         self.display_state.table_ids += 1;
         let id = self.display_state.table_ids;
@@ -3808,7 +3683,7 @@ impl Vm {
         let revision = self.display_state.face_revision;
         if let Some(at) = self.display_state.remapped.iter().position(|(r, d, v, _)| *r == revision && *d == datum && *v == values) {
             let table = self.display_state.remapped[at].3.clone();
-            if self.display_state.table(&table).len() < FACE_TABLE_LIMIT { return Ok(table); }
+            if self.table_serves(&table) { return Ok(table); }
             let (.., full) = self.display_state.remapped.remove(at);
             self.display_state.release(full);
         }
@@ -3836,7 +3711,7 @@ impl Vm {
             return self.display_faces();
         };
         if let Some(table) = self.display_state.terminal_tables.get(&session)
-            && self.display_state.table(table).len() < FACE_TABLE_LIMIT {
+            && self.table_serves(table) {
             return Ok(table.clone());
         }
         self.display_state.table_ids += 1;
@@ -3937,9 +3812,7 @@ impl Vm {
                 Ok(b) => {
                     // Elements come in order: step from the last one's byte.
                     let (pos, byte) = sources.cursor;
-                    let at = if pos > 0 && (pos..pos + 64).contains(&charpos) {
-                        b.as_str()[byte..].char_indices().nth((charpos - pos) as usize).map_or(b.as_str().len(), |(i, _)| byte + i)
-                    } else {
+                    let at = if pos > 0 && (pos..pos + 64).contains(&charpos) { byte_ahead(b, byte, (charpos - pos) as usize) } else {
                         b.byte_of_char(crate::coordinates::CharOffset((charpos - 1).max(0) as usize))?.0
                     };
                     sources.cursor = (charpos, at);
@@ -4174,6 +4047,18 @@ fn face_box(slot: &FaceSlot, background: [u8; 3]) -> Option<romacs_layout_input:
 
 /// Whether FACE draws a line: what extending the default face paints, its
 /// background being the frame's.
+/// The byte AHEAD characters past byte BYTE of TEXT, read where it lies;
+/// its end when fewer follow.
+fn byte_ahead(text: &crate::text::TextBody, byte: usize, ahead: usize) -> usize {
+    text.chunks_in(byte..text.len_bytes()).flat_map(|chunk| chunk.iter()).enumerate()
+        .filter(|&(_, &c)| c & 0xc0 != 0x80).nth(ahead).map_or(text.len_bytes(), |(i, _)| byte + i)
+}
+
+/// The bytes of the UTF-8 character LEAD starts.
+fn utf8_width(lead: u8) -> usize {
+    match lead { 0x00..0x80 => 1, 0xc0..0xe0 => 2, 0xe0..0xf0 => 3, _ => 4 }
+}
+
 fn decorated(face: &Face) -> bool {
     face.decor != romacs_layout_input::Decor::default()
 }

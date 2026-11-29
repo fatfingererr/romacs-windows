@@ -136,7 +136,7 @@ impl Leaf<'_> {
                 let (begv, zv) = (pos(r.start)?, pos(r.end)?);
                 let (lo, hi) = order(begv, zv);
                 let byte = |p: i64| buf.byte_of_char(crate::coordinates::CharOffset((p - 1) as usize)).map(|o| o.0).map_err(Fault::Error);
-                Ok((begv, zv, buf.as_str()[byte(lo)?..byte(hi)?].to_owned()))
+                Ok((begv, zv, buf.slice(crate::coordinates::ByteOffset(byte(lo)?)..crate::coordinates::ByteOffset(byte(hi)?)).map_err(Fault::Error)?.into_owned()))
             }
             Some(Object::ByteBuffer(buf)) => {
                 let (begv, zv) = (buf.restriction.start.0 as i64 + 1, buf.restriction.end.0 as i64 + 1);
@@ -971,7 +971,7 @@ impl Leaf<'_> {
         let glyph = self.special_glyph_width(slot)?;
         let border = i64::from(!area.rightmost);
         let zv_after_newline = match self.vm.object_if(self.vm.buffer_cell()) {
-            Some(Object::Buffer(b)) => b.as_str()[..b.accessible().end.0].ends_with('\n'),
+            Some(Object::Buffer(b)) => b.accessible().end.0 > 0 && b.newline_at(b.accessible().end.0 - 1),
             Some(Object::ByteBuffer(b)) => b.restriction.end.0 > 0 && b.bytes[b.restriction.end.0 - 1] == b'\n',
             _ => false,
         };

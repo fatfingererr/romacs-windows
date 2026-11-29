@@ -26,15 +26,15 @@ use crate::{Result, Value, Vm};
 /// The counts `romacs--display-stats` reports, in order: the VM's own,
 /// then from HOST on the host calls its thread keeps.
 const NAMES: [&str; COUNTS] = ["cycles", "instructions", "conses", "windows-visited", "windows-reused", "windows-rebuilt",
-    "band-expansions", "band-evals", "check-mismatches",
+    "band-expansions", "band-evals", "check-mismatches", "window-texts", "window-text-bytes",
     "trigger-checks", "trigger-stale", "trigger-instructions", "trigger-empty-instructions", "trigger-misses",
     "layouts", "measures", "frames-submitted",
     "lines-laid", "lines-served", "rows-wrapped", "rows-reused"];
-const COUNTS: usize = 21;
+const COUNTS: usize = 23;
 const INSTRUCTIONS: usize = 1;
 /// The trigger's instruction counts: host results, as INSTRUCTIONS is.
-const TRIGGER_INSTRUCTIONS: [usize; 2] = [11, 12];
-const HOST: usize = 14;
+const TRIGGER_INSTRUCTIONS: [usize; 2] = [13, 14];
+const HOST: usize = 16;
 const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.lay_out", "layout.measure", "sender.submit_scene",
     "layout.lines-laid", "layout.lines-served", "layout.rows-wrapped", "layout.rows-reused"];
 
@@ -63,6 +63,12 @@ pub(crate) struct DisplayStats {
     pub(crate) bands: u64,
     /// Reused windows the reuse check found different (`Vm::check_reuse`).
     pub(crate) mismatches: u64,
+    /// Conversions of a window's text begun afresh (`Vm::window_text`): one
+    /// a later question of its redisplay extends is not another. And the
+    /// buffer bytes every conversion asked for, the extending ones' and
+    /// those of spans the display iterator refused included.
+    pub(crate) texts: u64,
+    pub(crate) text_bytes: u64,
     /// The redisplay trigger's checks (`Vm::display_stale`), and how many
     /// found the published frame stale.
     trigger_checks: u64,
@@ -145,7 +151,7 @@ impl Vm {
     fn display_counts(&self) -> [u64; COUNTS] {
         let stats = &self.display_state.stats;
         let own: [u64; HOST] = [stats.cycles, stats.instructions, stats.conses, stats.reused + stats.rebuilt, stats.reused, stats.rebuilt,
-                                stats.bands, self.display_state.mode_line_evals, stats.mismatches,
+                                stats.bands, self.display_state.mode_line_evals, stats.mismatches, stats.texts, stats.text_bytes,
                                 stats.trigger_checks, stats.trigger_stale, stats.trigger_instructions, stats.trigger_empty, stats.trigger_misses];
         std::array::from_fn(|i| if i < HOST { own[i] } else { romacs_display_protocol::call_count::of(HOST_CALLS[i - HOST]) })
     }
