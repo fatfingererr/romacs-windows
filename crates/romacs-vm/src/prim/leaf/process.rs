@@ -21,6 +21,10 @@ fn fixnum(n: i64) -> Value {
 
 impl Leaf<'_> {
     fn process_if(&self, v: Value) -> Option<&Process> {
+        // A process holds a receiver no other thread may share: a thread
+        // owner reaches none (census row Process; rule 1, a native resource).
+        #[cfg(feature = "owner-heaps")]
+        crate::owner_thread::refuse_host("process");
         match self.vm.object_if(v) {
             Some(data::Object::Process(p)) => Some(p),
             _ => None,

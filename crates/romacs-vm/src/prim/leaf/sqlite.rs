@@ -80,12 +80,16 @@ impl Leaf<'_> {
         self.sqlite_signal(false, message)
     }
     fn sqlite_handle(&self, object: Value) -> Option<&Handle> {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Sqlite, "sqlite");
         match self.vm.object_if(object) {
             Some(data::Object::Sqlite(handle)) => Some(handle),
             _ => None,
         }
     }
     fn sqlite_handle_mut(&mut self, object: Value) -> &mut Handle {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Sqlite, "sqlite");
         let index = object.index(0).expect("checked sqlite object") - 1;
         match self.vm.objects.entry_mut(index) {
             data::Object::Sqlite(handle) => handle,
@@ -125,6 +129,8 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn sqlite_open(&mut self, file: Option<Vec<u8>>, readonly: Value, disable_uri: Value) -> Out {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Sqlite, "sqlite-open");
         let (name, memory) = match file {
             Some(file) => (file, false),
             None => (format!(":memory:{}", MEMORY_COUNT.fetch_add(1, Ordering::Relaxed) + 1).into_bytes(), true),

@@ -119,6 +119,7 @@ pub(super) fn speculative(e: &mut Engine<'_>, condition: Value) -> bool {
 /// command loop's catch-all is `(debug t)', GNU's C handler `error').
 /// `romacs--call-debugger-p' (lisp/vm/prelude.el) makes the rest.
 fn debugger_wanted(e: &mut Engine<'_>) -> bool {
+    if implicit_debug_off(e.vm) { return false; }
     let Some(Escape::Error { conditions, target, .. }) = e.escape.as_ref() else { return false; };
     let (conditions, clause) = match target.and_then(|at| e.vm.mutator.signal_handlers.get(at)) {
         // A compile-time expansion's escape: GNU signals it at the form's
@@ -139,6 +140,20 @@ fn debugger_wanted(e: &mut Engine<'_>) -> bool {
     let wanted = if member(e.vm, quit, conditions) { set(e, "debug-on-quit") } else { set(e, "debug-on-error") };
     let helper = e.vm.slot(DEBUGGER_HELPER);
     wanted && !matches!(e.vm.slots[helper].function, Value::NIL | Value::UNBOUND)
+}
+
+/// Whether the implicit debugger and signal hook are off for this mutator
+/// (`Vm::set_implicit_debug_off`, owner-heaps P1 rule 3): never without the
+/// feature.
+#[inline(always)]
+pub(super) fn implicit_debug_off(vm: &Vm) -> bool {
+    #[cfg(feature = "owner-heaps")]
+    return vm.owner_turns.implicit_debug_off;
+    #[cfg(not(feature = "owner-heaps"))]
+    {
+        let _ = vm;
+        false
+    }
 }
 
 /// The Lisp half of maybe_call_debugger's tests.

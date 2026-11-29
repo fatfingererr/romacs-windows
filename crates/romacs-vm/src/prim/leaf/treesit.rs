@@ -34,12 +34,16 @@ pub(crate) struct Region {
 
 impl Leaf<'_> {
     pub(crate) fn ts(&self, v: Value) -> Option<&ts::Object> {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         match self.vm.object_if(v) {
             Some(data::Object::Treesit(t)) => Some(t),
             _ => None,
         }
     }
     fn ts_mut(&mut self, v: Value) -> &mut ts::Object {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         let index = v.index(0).expect("checked treesit object") - 1;
         match self.vm.objects.entry_mut(index) {
             data::Object::Treesit(t) => t,
@@ -83,6 +87,8 @@ impl Leaf<'_> {
         }
     }
     pub(crate) fn ts_allocate(&mut self, object: ts::Object) -> Value {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         self.vm.allocate_object(data::Object::Treesit(Box::new(object)))
     }
     pub(crate) fn ts_list(&mut self, values: &[Value]) -> Value {
@@ -213,7 +219,17 @@ impl Leaf<'_> {
     }
     /// treesit_load_language: LANGUAGE's grammar and file, or the signal
     /// data of `treesit-load-language-error'.
+    /// BASE's stem under `user-emacs-directory`'s tree-sitter/, expanded.
+    fn ts_user_stem(&mut self, base: &[u8]) -> R<Vec<u8>> {
+        let user = self.ts_value("user-emacs-directory")?;
+        let mut sub = b"tree-sitter/".to_vec();
+        sub.extend_from_slice(base);
+        self.ts_expand(&sub, user)
+    }
     pub(crate) fn ts_load(&mut self, language: Value) -> R<std::result::Result<(native::Language, Option<String>), Value>> {
+        // Tree-sitter's entry: no grammar lookup, native construction or readiness read in shared mode.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         let name = self.symbol_name(language)?;
         if let Some((_, lang, file)) = LANGUAGES.lock().unwrap().iter().find(|(n, ..)| *n == name) {
             return Ok(Ok((lang.clone(), file.clone())));
@@ -242,10 +258,7 @@ impl Leaf<'_> {
         for dir in self.ts_list_values(extra) {
             stems.push(self.ts_expand(&base, dir)?);
         }
-        let user = self.ts_value("user-emacs-directory")?;
-        let mut sub = b"tree-sitter/".to_vec();
-        sub.extend_from_slice(&base);
-        stems.push(self.ts_expand(&sub, user)?);
+        stems.push(self.ts_user_stem(&base)?);
         let suffixes = self.ts_value("dynamic-library-suffixes")?;
         let suffixes: Vec<Vec<u8>> = self.ts_list_values(suffixes).into_iter().filter_map(|s| self.string_bytes(s).ok()).collect();
         let mut errors = Vec::new();
@@ -327,7 +340,16 @@ impl Leaf<'_> {
         &mut self.ts_buffer_text_mut(base).expect("a multibyte buffer").treesit
     }
 
+    /// BASE's parser of LANGUAGE and TAG for BUFFER, one to reuse, if any.
+    fn ts_reused_parser(&self, base: Value, buffer: Value, language: Value, tag: Value) -> Option<Value> {
+        self.ts_registry(base).parsers.iter().map(|(p, _)| *p).find(|&p| {
+            self.ts_parser(p).is_ok_and(|p| p.tag == tag && p.language == language && p.buffer == buffer)
+        })
+    }
     pub(crate) fn ts_parser_create(&mut self, language: Value, buffer: Value, no_reuse: Value, tag: Value) -> Out {
+        // Tree-sitter's entry: no grammar lookup, native construction or readiness read in shared mode.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         self.ts_symbol(language)?;
         self.ts_symbol(tag)?;
         let buffer = self.ts_buffer_arg(buffer)?;
@@ -340,13 +362,8 @@ impl Leaf<'_> {
         self.ts_check_size(base)?;
         let remapped = self.ts_remap(language)?;
         self.ts_symbol(remapped)?;
-        if no_reuse == Value::NIL {
-            let reuse = self.ts_registry(base).parsers.iter().map(|(p, _)| *p).find(|&p| {
-                self.ts_parser(p).is_ok_and(|p| p.tag == tag && p.language == language && p.buffer == buffer)
-            });
-            if let Some(parser) = reuse {
-                return Ok(parser);
-            }
+        if no_reuse == Value::NIL && let Some(parser) = self.ts_reused_parser(base, buffer, language, tag) {
+            return Ok(parser);
         }
         let lang = self.ts_language(remapped)?;
         let mut native = native::Parser::new();
@@ -542,6 +559,9 @@ impl Leaf<'_> {
     /// buffer's accessible text for LANGUAGE, t when it started; LANGUAGE nil
     /// abandons one. Nothing starts in a buffer with parsers.
     pub(crate) fn ts_parse_early(&mut self, language: Value) -> Out {
+        // Tree-sitter's entry: no grammar lookup, native construction or readiness read in shared mode.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         let buffer = self.ts_buffer_arg(Value::NIL)?;
         let base = self.ts_base(buffer);
         if language == Value::NIL {
@@ -571,6 +591,9 @@ impl Leaf<'_> {
     /// `romacs--treesit-parsing-p': whether the current buffer's early parse
     /// has not given a tree yet, so that asking for one would wait.
     pub(crate) fn ts_parsing_p(&mut self) -> Out {
+        // Tree-sitter's entry: no grammar lookup, native construction or readiness read in shared mode.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "treesit");
         let buffer = self.current_buffer()?;
         let Some(data::Object::Buffer(_)) = self.vm.object_if(buffer) else { return Ok(Value::NIL) };
         let pending = self.vm.treesit_early_pending(buffer).map_err(Fault::Error)?
@@ -2220,6 +2243,8 @@ impl Leaf<'_> {
     /// The grammars linked into the executable (VM2-TREESIT-BUNDLED), each
     /// (:name LANGUAGE :url URL :commit COMMIT :abi VERSION), LANGUAGE a symbol.
     pub(crate) fn ts_bundled_grammars(&mut self) -> Out {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Treesit, "romacs-treesit-bundled-grammars");
         let keys = [self.intern(":name"), self.intern(":url"), self.intern(":commit"), self.intern(":abi")];
         let mut out = Vec::new();
         for grammar in ts::bundled_grammars() {

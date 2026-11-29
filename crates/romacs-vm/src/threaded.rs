@@ -1139,6 +1139,7 @@ fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bo
 #[inline(never)]
 fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let form = m.leaf((), |e, ()| {
+        if signal_handlers::implicit_debug_off(e.vm) { return None; }
         let Some(&Escape::Signal(condition, data)) = e.escape.as_ref() else { return None };
         let slot = e.vm.slot("signal-hook-function");
         let hook = e.vm.variable_value(slot).ok()?;
@@ -2727,7 +2728,9 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             && let Some(frame) = en.frames.last()
             && frame.mark != NO_MARK
         {
-            if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(frame.mark) {
+            if en.vm.profiler.exit_flags && !signal_handlers::implicit_debug_off(en.vm)
+                && en.vm.mutator.backtrace.exit_flagged_from(frame.mark)
+            {
                 let mark = frame.mark;
                 return debug_on_exit(e, r, pc, mark);
             }
@@ -2946,7 +2949,7 @@ fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, resolved: 
 #[cold]
 #[inline(never)]
 fn arm_debug_on_call(e: &mut Engine<'_>, mark: usize) {
-    if !e.vm.profiler.next_call || e.vm.profiler.held != 0 { return; }
+    if signal_handlers::implicit_debug_off(e.vm) || !e.vm.profiler.next_call || e.vm.profiler.held != 0 { return; }
     e.vm.forwarded.clear_debug_on_next_call();
     let token = e.vm.mutator.backtrace.frames[mark].token;
     e.vm.mutator.backtrace.set_debug_on_exit(token, true);

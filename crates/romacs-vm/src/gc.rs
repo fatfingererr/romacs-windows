@@ -760,6 +760,10 @@ impl Vm {
     /// traverses, retained objects and compiled code units. Both variables
     /// are read live, so binding them takes effect at once.
     pub(crate) fn collection_due(&self) -> bool {
+        // Shared mode defers every automatic collection to its end
+        // (`owner_thread.rs`): a collection walks the tables the twin uses.
+        #[cfg(feature = "owner-heaps")]
+        if self.shared() { return false; }
         self.full_due() || self.minor_due()
     }
     /// Whether a minor is due: minors are on, nothing asks this VM to move
@@ -1397,6 +1401,11 @@ impl Vm {
     /// local marks, and an undo list's cut waits for the end of the mark).
     /// Whether it collected.
     pub(super) fn collect_at_wait(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        // Shared mode refuses whatever reached here, the one way into
+        // `collect_marked`: an automatic collection waits for the mode's end
+        // (`collection_due`, `finish_request`).
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Collect, || "full".to_owned());
         crate::gap_probe::within(self, move || "(gc)", |vm| vm.collect_marked(roots, until_key))
     }
     fn collect_marked(&mut self, roots: &mut [Value], until_key: bool) -> bool {
@@ -1813,6 +1822,8 @@ impl Vm {
         crate::gap_probe::within(self, move || "(gc minor)", |vm| vm.collect_minor_probed(roots))
     }
     fn collect_minor_probed(&mut self, roots: &[Value]) -> bool {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Collect, || "minor".to_owned());
         if !self.may_collect(0) {
             return false;
         }
@@ -1996,6 +2007,8 @@ impl Vm {
     /// sweeps. The colours stay in the tables (`Table::marked'); the rest is
     /// returned.
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Collect, || "mark-only".to_owned());
         let in_obarray = self.slot_set(self.obarray_symbol_names.keys());
         let marked = self.mark_heap(roots, &in_obarray, MarkFor::Only { keep_weak }, Vec::new(), 1, &mut Lap(None)).expect("no key ends it");
         let Marked { code_marks, state, .. } = marked;

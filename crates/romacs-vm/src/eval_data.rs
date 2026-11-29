@@ -508,6 +508,18 @@ impl Vm {
         Ok(out)
     }
 
+    /// print.c PVEC_PROCESS: VALUE's name if it is a process, inside
+    /// #<process ...> when QUOTED. A thread owner reaches no process (census
+    /// row Process): the refusal comes before any `&Process`.
+    fn printed_process(&self, value: Value, quoted: bool) -> Option<String> {
+        if matches!(self.object_if(value), Some(data::Object::Process(_))) {
+            #[cfg(feature = "owner-heaps")]
+            crate::owner_thread::refuse_host("process");
+        }
+        let Some(data::Object::Process(process)) = self.object_if(value) else { return None };
+        let name = crate::symkey::escape_text(&self.process_name_text(process)).into_owned();
+        Some(if quoted { format!("#<process {name}>") } else { name })
+    }
     fn print_body(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
         use std::fmt::Write;
         if depth > 100 { return Err("print nesting limit exceeded".into()); }
@@ -642,10 +654,8 @@ impl Vm {
         if let Some(data::Object::Obarray(table)) = self.object_if(value) {
             return Ok(format!("#<obarray n={}>", self.obarray_count(table)));
         }
-        if let Some(data::Object::Process(process)) = self.object_if(value) {
-            // print.c PVEC_PROCESS: the name, inside #<process ...> when escaping.
-            let name = crate::symkey::escape_text(&self.process_name_text(process)).into_owned();
-            return Ok(if quoted { format!("#<process {name}>") } else { name });
+        if let Some(text) = self.printed_process(value, quoted) {
+            return Ok(text);
         }
         if let Some(data::Object::CharTable(table)) = self.object_if(value) {
             return self.print_char_table_slots("#^", &table.print_slots(), quoted, options, depth);
