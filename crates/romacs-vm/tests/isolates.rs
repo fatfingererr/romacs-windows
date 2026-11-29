@@ -639,9 +639,31 @@ fn cancelling_a_finished_future_does_not_hit_the_next_job() {
 #[test]
 fn a_cancelled_queued_job_never_runs() {
     // Sol r1 S4: the worker classifies the cancel that arrived with the job
-    // before running it.
+    // before running it. A holds the worker without polling its socket
+    // until the parent has sent B's cancel.
     let mut vm = vm();
-    let out = eval(&mut vm, "(let* ((iso (isolate-create)) (a (progn (isolate-await (isolate-spawn 'list :isolate iso)) (isolate-spawn '(lambda () (romacs--isolate-wait 0.3) 'first) :isolate iso))) (b (isolate-spawn '(lambda () (setq journey-ran t)) :isolate iso))) (isolate-future-cancel b) (list (isolate-await a) (condition-case e (isolate-await b 5) (quit 'cancelled)) (isolate-await (isolate-spawn '(lambda () (boundp 'journey-ran)) :isolate iso))))");
+    let hs = Handshake::new("queued-cancel");
+    let (ready, await_ready, go) = (hs.ready(), hs.await_ready(), hs.file("go"));
+    let out = eval(&mut vm, &format!(r#"
+        (let* ((iso (isolate-create))
+               (a (progn
+                    (isolate-await (isolate-spawn 'list :isolate iso) 20)
+                    (isolate-spawn
+                     '(lambda ()
+                        (let ((inhibit-quit t) (deadline (+ (float-time) 20)))
+                          {ready}
+                          (while (and (not (file-exists-p {go})) (< (float-time) deadline)))
+                          (unless (file-exists-p {go})
+                            (error "Parent did not release the queued-job gate"))
+                          'first))
+                     :isolate iso))))
+          {await_ready}
+          (let ((b (isolate-spawn '(lambda () (setq journey-ran t)) :isolate iso)))
+            (isolate-future-cancel b)
+            (write-region "" nil {go} nil 'no-message)
+            (list (isolate-await a 25)
+                  (condition-case nil (isolate-await b 5) (quit 'cancelled))
+                  (isolate-await (isolate-spawn '(lambda () (boundp 'journey-ran)) :isolate iso) 5))))"#));
     assert_eq!(out, "(first cancelled nil)");
 }
 
