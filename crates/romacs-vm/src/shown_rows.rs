@@ -341,10 +341,12 @@ impl Vm {
         });
         let mut stretches = within(&walk.stretches, from, end, |s| s.byte, |s, at| Stretch { byte: at, ..s });
         let relative: Vec<_> = within(&walk.relative, from, end, |r| r.display, |r, at| Relative { display: at, ..r }).into_iter().map(|r| (r.display, r.face, r.c, r.factor)).collect();
-        let published = faces.published(ft);
         let (images, wrap_flips) = (within(&walk.images, from, end, |i| i.byte, |i, at| InlineImage { byte: at, ..i }),
                                     within(&walk.wrap_flips, from, end, |&w| w as usize, |_, at| at as u32));
-        if !relative.is_empty() { self.relative_stretches(relative, published, &mut stretches)?; }
+        if !relative.is_empty() {
+            let published = faces.published(ft);
+            self.relative_stretches(relative, published, &mut stretches)?;
+        }
         Ok(ShownText { text, start_byte, point_byte, faces, base: 0, at_zv: question.at_zv, table, merged: walk.merged.iter().copied().collect(),
             segments: Some(segments), stretches, images, wrap_flips, line_numbers })
     }
