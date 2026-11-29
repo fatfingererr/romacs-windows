@@ -161,6 +161,9 @@ pub(crate) struct ShownText {
     images: Vec<romacs_layout_input::InlineImage>,
     wrap_flips: Vec<u32>,
     line_numbers: Option<romacs_layout_input::LineNumbers>,
+    /// Which of its kept walk's marks TEXT's elements are, when one is kept
+    /// (`shown_rows::Walk::published`).
+    marks: Option<shown_rows::Published>,
 }
 
 /// The labels LABELS gives the lines starting at STARTS, (display byte,
@@ -715,6 +718,9 @@ struct Shown {
     /// The key the recorded end was laid out under when redisplay recorded
     /// it since the last paint (`record_end_laid'), else KEY's.
     ended: Option<ShownKey>,
+    /// Where its elements show the buffer's positions, for point to move
+    /// over without converting them again (`reuse_shown').
+    elements: Option<shown_rows::Elements>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -1905,9 +1911,10 @@ impl Vm {
         let (id, buffer, mini, view_generation, picture) = (w.id, w.buffer, w.mini, w.shows, pane_picture(w));
         self.set_var(slot, buffer);
         let mut shown = self.window_text(window, height, None)?;
+        let elements = shown.marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published)));
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks: _ } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -1958,7 +1965,7 @@ impl Vm {
         let key = self.shown_key(window, width, height)?;
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, elements, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2617,18 +2624,25 @@ impl Vm {
         }
         if point != shown_point {
             let region = key.variables[MARK_ACTIVE] != Value::NIL && key.variables[TRANSIENT_MARK_MODE] != Value::NIL;
-            // Display elements place the cursor, and line numbers count, by
-            // what they show there.
-            if region || self.display_state.segments(id).is_some() || snapshot.line_numbers.is_some() {
+            // Line numbers count by what they show there.
+            if region || snapshot.line_numbers.is_some() {
                 return Ok(None);
             }
             // Point's row must be one the last paint showed whole, and its
             // cursor in the text area: the point-visibility step's checks.
             let Ok(b) = self.shown_text(key.buffer) else { return Ok(None) };
-            let point_byte = b.byte_of_char(crate::coordinates::CharOffset((point - 1).max(0) as usize))?.0;
-            let base = self.display_state.base(id);
-            let offset = point_byte.wrapping_sub(base);
-            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, base + snapshot.start_byte, point_byte)?
+            let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset((pos - 1).max(0) as usize)).map(|at| at.0);
+            let point_byte = byte_of(point)?;
+            let (start_byte, offset) = if self.display_state.segments(id).is_some() {
+                // Display elements place the cursor: on an element at point.
+                let shown = self.display_state.shown.get(&id).and_then(|shown| shown.elements.as_ref());
+                let Some(offset) = shown.and_then(|elements| elements.at_point(point)) else { return Ok(None) };
+                (byte_of(key.start)?, offset)
+            } else {
+                let base = self.display_state.base(id);
+                (base + snapshot.start_byte, point_byte.wrapping_sub(base))
+            };
+            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, start_byte, point_byte)?
                 || self.hscroll_window(window, Some((&snapshot, offset)))? {
                 return Ok(None);
             }

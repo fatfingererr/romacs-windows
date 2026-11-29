@@ -97,6 +97,37 @@ pub(super) struct Walk {
     merged: Vec<(u64, FaceHandle)>,
 }
 
+/// Which marks of a walk a question's text is the elements of: their
+/// range, and the display byte the text starts at.
+#[derive(Clone, Copy)]
+pub(super) struct Published {
+    first: usize,
+    last: usize,
+    from: usize,
+}
+
+/// The marks of the elements a window last published, at display offsets
+/// from its text's start: where point shows on them.
+#[derive(Clone, romacs_snapshot::Snapshot)]
+pub(super) struct Elements {
+    marks: Vec<Mark>,
+}
+impl Elements {
+    /// The display byte an element at POINT itself shows at, as
+    /// `shown_from' places point; None where only a later one shows it.
+    pub(super) fn at_point(&self, point: i64) -> Option<usize> {
+        point_mark(&self.marks, point).filter(|mark| mark.charpos == point).map(|mark| mark.display)
+    }
+}
+
+/// The element of MARKS the cursor is on with point at POINT: a string
+/// there asking for it, else the first at or after POINT that shows the
+/// buffer's text.
+fn point_mark(marks: &[Mark], point: i64) -> Option<&Mark> {
+    marks.iter().find(|m| m.charpos == point && m.flags & CURSOR != 0)
+        .or_else(|| marks.iter().find(|m| m.charpos >= point && m.flags & REPLACES != 0))
+}
+
 /// What one question asks of a window's text: the buffer bytes SHOWN,
 /// where its display starts (START_BYTE, START) and point (POINT_BYTE,
 /// POINT), whether SHOWN reaches ZV, and its line labels.
@@ -194,6 +225,11 @@ impl Walk {
         let first = self.marks.partition_point(|m| m.display < from);
         let last = if zv { self.marks.len() } else { self.marks[first..].iter().position(|m| m.charpos >= to).map_or(self.marks.len(), |at| first + at) };
         (first, last, from, self.marks.get(last).map_or(self.text.utf8.len(), |m| m.display))
+    }
+
+    /// The elements PUBLISHED of this walk, kept past it.
+    pub(super) fn elements_of(&self, published: Published) -> Elements {
+        Elements { marks: self.marks[published.first..published.last].iter().map(|m| Mark { display: m.display - published.from, ..*m }).collect() }
     }
 
     /// How many elements of the question's text are newlines.
@@ -324,13 +360,11 @@ impl Vm {
             // Point outside the published bytes is not shown: no glyph is at it.
             let point_byte = question.point_byte.checked_sub(base).filter(|&p| p <= len).unwrap_or(len);
             return Ok(ShownText { text, start_byte, point_byte, faces, base, at_zv: question.at_zv, table: table.clone(), merged: walk.merged.iter().copied().collect(),
-                segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers });
+                segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers, marks: None });
         }
         let marks = &walk.marks[first..last];
-        let found = |test: &dyn Fn(&Mark) -> bool| marks.iter().find(|m| test(m)).map(|m| m.display - from);
-        let start_byte = found(&|m| m.charpos >= question.start).unwrap_or(len);
-        let point_byte = found(&|m| m.charpos == question.point && m.flags & CURSOR != 0)
-            .or_else(|| found(&|m| m.charpos >= question.point && m.flags & REPLACES != 0)).unwrap_or(len);
+        let start_byte = marks.iter().find(|m| m.charpos >= question.start).map_or(len, |m| m.display - from);
+        let point_byte = point_mark(marks, question.point).map_or(len, |m| m.display - from);
         let mut segments = segments_in(&walk.segments, from, end);
         // Past the last element: the end of the text published.
         segments.push(mini_window::Segment { display: len, buffer: question.shown.end, len: 1, string: false });
@@ -348,7 +382,7 @@ impl Vm {
             self.relative_stretches(relative, published, &mut stretches)?;
         }
         Ok(ShownText { text, start_byte, point_byte, faces, base: 0, at_zv: question.at_zv, table, merged: walk.merged.iter().copied().collect(),
-            segments: Some(segments), stretches, images, wrap_flips, line_numbers })
+            segments: Some(segments), stretches, images, wrap_flips, line_numbers, marks: walk.key.is_some().then_some(Published { first, last, from }) })
     }
 }
 
