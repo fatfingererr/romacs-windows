@@ -15,17 +15,20 @@
 //! too (so a session that ends inside one still says it), and is said on
 //! stderr at [`ONGOING`], so a wedged session leaves a trace.
 //!
-//!   {"kind":"stall","ms":MS,"cpu_ms":CPU,"gc_ms":GC,"instructions":N,
-//!    "during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...]}
+//!   {"kind":"stall","ms":MS,"cpu_ms":CPU,"run_delay_ms":D,"gc_ms":GC,
+//!    "instructions":N,"during":"startup"|"session","buffer":B,"samples":[[FUNCTION...],...]}
 //!
 //! MS is how long the span ran; CPU the evaluator thread's CPU time in it;
-//! GC the wall time its collections took, marks given up for a key
-//! included; N the instructions it retired (absent where the kernel gives
-//! no counter).  MS well above CPU is a span that waited (on the disk, a
-//! process, a starved host), CPU near MS one that computed.  GC is a share
+//! D the time it was ready to run and kept from the processors (this
+//! machine's other work had them); GC the wall time its collections took,
+//! marks given up for a key included; N the instructions it retired (absent
+//! where the kernel gives no counter).  MS well above CPU is a span that
+//! waited (on the disk, a process, a starved host), CPU near MS one that
+//! computed.  Of what it waited, D is the wait for a processor: the rest is
+//! other waiting.  A collection's time may hold some of D.  GC is a share
 //! of MS, not of CPU: a collection waiting on its marking threads or
-//! descheduled counts in it.  An `ongoing` record has no CPU, GC or N: the
-//! watchdog's thread cannot read the evaluator's meters.
+//! descheduled counts in it.  An `ongoing` record has no CPU, D, GC or N:
+//! the watchdog's thread cannot read the evaluator's meters.
 //! Each sample is the stack's functions, innermost first, a second apart
 //! from the first second.
 use std::sync::Mutex;
@@ -47,10 +50,12 @@ const ONGOING: Duration = Duration::from_secs(10);
 /// plus one; 0 while it waits for input.
 static SINCE: AtomicU64 = AtomicU64::new(0);
 /// The evaluator thread's meters when its span began ([`Meters::now`]):
-/// CPU time and collection time in nanoseconds, instructions retired
-/// ([`NO_COUNT`] without a counter).
+/// CPU time and collection time in nanoseconds, the run delay
+/// ([`NO_COUNT`] where the kernel gives none), instructions retired (the
+/// same without a counter).
 static CPU_SINCE: AtomicU64 = AtomicU64::new(0);
 static GC_SINCE: AtomicU64 = AtomicU64::new(0);
+static RUN_DELAY_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
 static INSTRUCTIONS_SINCE: AtomicU64 = AtomicU64::new(NO_COUNT);
 /// An instruction count the kernel did not give.
 const NO_COUNT: u64 = u64::MAX;
@@ -69,11 +74,13 @@ struct Ended {
 }
 
 /// What the calling thread's meters read, or what they counted between two
-/// readings: CPU time and collection time in nanoseconds, instructions.
+/// readings: CPU time, collection time and run delay in nanoseconds,
+/// instructions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Meters {
     cpu: u64,
     gc: u64,
+    run_delay: Option<u64>,
     instructions: Option<u64>,
 }
 
@@ -82,6 +89,7 @@ impl Meters {
         Self {
             cpu: u64::try_from(romacs_vm::host::thread_cpu_time().as_nanos()).unwrap_or(u64::MAX),
             gc: u64::try_from(romacs_vm::host::collection_time().as_nanos()).unwrap_or(u64::MAX),
+            run_delay: romacs_vm::host::thread_run_delay().and_then(|d| u64::try_from(d.as_nanos()).ok()),
             instructions: romacs_vm::host::instruction_count(),
         }
     }
@@ -91,6 +99,7 @@ impl Meters {
         Self {
             cpu: self.cpu.saturating_sub(start.cpu),
             gc: self.gc.saturating_sub(start.gc),
+            run_delay: self.run_delay.zip(start.run_delay).map(|(end, start)| end.saturating_sub(start)),
             instructions: self.instructions.zip(start.instructions).map(|(end, start)| end.saturating_sub(start)),
         }
     }
@@ -113,6 +122,7 @@ pub fn working() {
     let start = Meters::now();
     CPU_SINCE.store(start.cpu, Ordering::Relaxed);
     GC_SINCE.store(start.gc, Ordering::Relaxed);
+    RUN_DELAY_SINCE.store(start.run_delay.unwrap_or(NO_COUNT), Ordering::Relaxed);
     INSTRUCTIONS_SINCE.store(start.instructions.unwrap_or(NO_COUNT), Ordering::Relaxed);
     SINCE.store(now(), Ordering::Relaxed);
 }
@@ -127,6 +137,7 @@ pub fn waiting() {
         let start = Meters {
             cpu: CPU_SINCE.load(Ordering::Relaxed),
             gc: GC_SINCE.load(Ordering::Relaxed),
+            run_delay: Some(RUN_DELAY_SINCE.load(Ordering::Relaxed)).filter(|&n| n != NO_COUNT),
             instructions: Some(INSTRUCTIONS_SINCE.load(Ordering::Relaxed)).filter(|&n| n != NO_COUNT),
         };
         let spent = Meters::now().since(start);
@@ -193,6 +204,7 @@ fn record(stall: &Stall, ns: u64, startup: bool, spent: Option<Meters>) -> Strin
     match spent {
         Some(spent) => {
             line["cpu_ms"] = (spent.cpu / 1_000_000).into();
+            if let Some(delay) = spent.run_delay { line["run_delay_ms"] = (delay / 1_000_000).into(); }
             line["gc_ms"] = (spent.gc / 1_000_000).into();
             if let Some(n) = spent.instructions { line["instructions"] = n.into(); }
         }
@@ -275,25 +287,36 @@ mod tests {
     #[test]
     fn a_record_says_how_long_and_where() {
         let stall = Stall { samples: vec![vec!["notmuch-hello".into()]], buffer: Some("*notmuch-hello*".into()), ..Stall::default() };
-        let spent = Meters { cpu: 1_204_000_000, gc: 300_000_000, instructions: Some(9_000_000_000) };
+        let spent = Meters { cpu: 1_204_000_000, gc: 300_000_000, run_delay: Some(3_700_000_000), instructions: Some(9_000_000_000) };
         let line: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, Some(spent))).unwrap();
         assert_eq!(line["kind"], "stall");
         assert_eq!(line["ms"], 5159);
         assert_eq!(line["cpu_ms"], 1204);
         assert_eq!(line["gc_ms"], 300);
+        assert_eq!(line["run_delay_ms"], 3700);
         assert_eq!(line["instructions"], 9_000_000_000_u64);
         assert_eq!(line["during"], "session");
         assert_eq!(line["samples"][0][0], "notmuch-hello");
         assert!(line.get("ongoing").is_none());
         let going: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, None)).unwrap();
         assert_eq!(going["ongoing"], true);
-        for meter in ["cpu_ms", "gc_ms", "instructions"] {
+        for meter in ["cpu_ms", "run_delay_ms", "gc_ms", "instructions"] {
             assert!(going.get(meter).is_none(), "the watchdog's thread cannot read the evaluator's meters: {meter}");
         }
-        let uncounted = Meters { instructions: None, ..spent };
+        let uncounted = Meters { instructions: None, run_delay: None, ..spent };
         let line: serde_json::Value = serde_json::from_str(&record(&stall, 5_159_000_000, false, Some(uncounted))).unwrap();
         assert_eq!(line["cpu_ms"], 1204);
         assert!(line.get("instructions").is_none(), "no counter, no count");
+        assert!(line.get("run_delay_ms").is_none(), "no statistics, no delay");
+    }
+
+    /// A span's run delay is what it grew by; unread at either end, none.
+    #[test]
+    fn a_spans_run_delay_is_the_difference() {
+        let at = |delay| Meters { run_delay: delay, ..Meters::default() };
+        assert_eq!(at(Some(900)).since(at(Some(600))).run_delay, Some(300));
+        assert_eq!(at(None).since(at(Some(600))).run_delay, None);
+        assert_eq!(at(Some(900)).since(at(None)).run_delay, None);
     }
 
     /// The meters count the calling thread's own CPU time: 20 ms computed

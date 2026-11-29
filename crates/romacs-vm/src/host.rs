@@ -2172,6 +2172,39 @@ pub fn thread_cpu_time() -> std::time::Duration {
     std::time::Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
 }
 
+/// How long the calling thread has been ready to run and was not, ever: the
+/// kernel's run delay (the second figure of `/proc/thread-self/schedstat`),
+/// which grows while other work has the processors.  A meter, as
+/// [`instruction_count`] is.  None where the kernel keeps no scheduler
+/// statistics, or the file cannot be read.
+// HOST(pure, live): a clock, a meter or entropy: a query
+#[must_use]
+pub fn thread_run_delay() -> Option<std::time::Duration> {
+    owner_guard("thread_run_delay");
+    RUN_DELAY_FILE.with(|file| {
+        let mut file = file.borrow_mut();
+        let opened = file.get_or_insert_with(|| std::fs::File::open("/proc/thread-self/schedstat").ok()).as_ref()?;
+        let mut text = [0u8; 96];
+        let length = std::os::unix::fs::FileExt::read_at(opened, &mut text, 0).ok()?;
+        run_delay(std::str::from_utf8(&text[..length]).ok()?)
+    })
+}
+
+/// The run delay in a `schedstat` file's TEXT: its second figure, in
+/// nanoseconds.  None when its first, the thread's time on a processor, is
+/// zero: a thread that reads its own has run, so the kernel keeps none.
+fn run_delay(text: &str) -> Option<std::time::Duration> {
+    let mut figures = text.split_whitespace().map(|figure| figure.parse::<u64>().ok());
+    figures.next()?.filter(|&ran| ran > 0)?;
+    figures.next()?.map(std::time::Duration::from_nanos)
+}
+
+thread_local! {
+    /// The calling thread's own `schedstat`, once opened (None inside:
+    /// none).  Its name is resolved at its opening.
+    static RUN_DELAY_FILE: std::cell::RefCell<Option<Option<std::fs::File>>> = const { std::cell::RefCell::new(None) };
+}
+
 thread_local! {
     /// The time this thread's collections took, ever, in nanoseconds
     /// ([`collection_time`]).
@@ -3831,6 +3864,19 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A `schedstat`'s second figure is the run delay; one the kernel does
+    /// not fill is no delay read, and a thread's own only grows.
+    #[test]
+    fn a_threads_run_delay_is_read() {
+        assert_eq!(run_delay("370074 1500000 2\n"), Some(std::time::Duration::from_micros(1500)));
+        assert_eq!(run_delay(""), None);
+        assert_eq!(run_delay("12 x 3"), None);
+        assert_eq!(run_delay("12 0 3\n"), Some(std::time::Duration::ZERO));
+        assert_eq!(run_delay("0 0 0\n"), None);
+        let Some(first) = thread_run_delay() else { return };
+        assert!(thread_run_delay() >= Some(first));
+    }
 
     /// A copy of a development build names its tree in a file beside it:
     /// absolute, or relative to the file. No file, no tree.
