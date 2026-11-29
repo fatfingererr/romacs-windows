@@ -9,6 +9,9 @@
 //! it in the middle of a measurement.
 use romacs_vm::Vm;
 
+#[path = "support/gnu_lisp.rs"]
+mod gnu_lisp;
+
 /// Held for a whole test, so no other test of this file writes a char table
 /// while it measures.
 fn alone() -> std::sync::MutexGuard<'static, ()> {
@@ -293,4 +296,42 @@ fn bare_symbol_eval_stays_close_to_quoted_eval() {
     // about 1,626 for quoted eval, over the same echo control.
     assert!(costs.into_iter().all(|cost| (0.0..3000.0).contains(&cost)),
         "bare-symbol eval costs {costs:.0?} instructions a call (t, nil)");
+}
+
+/// A read of a process's output costs what it reads, not its limit
+/// (`read-process-output-max'), and makes one string: the text. The buffer
+/// it read into was zeroed to the limit, and the text decoded from a string
+/// made only for that.
+#[test]
+fn a_process_read_costs_its_bytes_and_makes_one_string() {
+    let _alone = alone();
+    let mut vm = gnu_lisp::gnu_lisp(&["lisp/vm/process.el"]);
+    // Instructions and strings a read of 256 bytes, over 200 reads past the
+    // first 20.
+    let mut read = |limit: usize, coding: &str| -> (f64, f64) {
+        let text = eval(&mut vm, &format!(
+            r#"(let* ((read-process-output-max {limit}) (process-connection-type nil)
+                      (p (make-process :name "read-cost" :command '("/bin/cat") :noquery t :coding '{coding}))
+                      (text (concat (make-string 255 ?x) "\n")) (i 0) (cost 0) (strings 0) a s)
+                 (unwind-protect
+                     (while (< i 220)
+                       (process-send-string p text)
+                       (while (not (eq (romacs--proc-select p t 5 nil) p)))
+                       (setq s (nth 6 (memory-use-counts)) a (romacs-instructions))
+                       (let ((got (romacs--proc-read p)) (b (romacs-instructions)))
+                         (setq s (- (nth 6 (memory-use-counts)) s))
+                         (unless (equal (cdr got) text) (error "Read %S" got))
+                         (if (>= i 20) (setq cost (+ cost (- b a)) strings (+ strings s))))
+                       (setq i (1+ i)))
+                   (delete-process p))
+                 (format "%s %s" (/ cost 200.0) (/ strings 200.0)))"#));
+        let mut parts = text.trim_matches('"').split(' ').map(|n| n.parse().unwrap_or_else(|_| panic!("no counter: {text}")));
+        (parts.next().unwrap(), parts.next().unwrap())
+    };
+    for coding in ["utf-8-unix", "utf-8", "undecided", "binary"] {
+        let ((small, _), (large, strings)) = (read(512, coding), read(65536, coding));
+        println!("proc-read {coding}: {small:.0} at 512, {large:.0} at 65536, {strings} strings");
+        assert!(large < small + 400.0, "{coding}: a read costs {large:.0} instructions at a limit of 65536, {small:.0} at 512");
+        assert!(strings < 1.01, "{coding}: a read makes {strings} strings");
+    }
 }
