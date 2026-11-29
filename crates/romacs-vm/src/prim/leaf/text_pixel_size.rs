@@ -631,9 +631,9 @@ impl Leaf<'_> {
             motion::move_to(src, &cx, &mut it, charpos, -1, last_y - 1, -1, Op { pos: true, y: true, ..Op::default() })?;
             if motion::charpos(src, &it)? < charpos {
                 // Stopped by the window's bottom: CHARPOS may still be in
-                // the row the bottom cuts.
+                // the row the bottom cuts, the last one laid out.
                 let row = it.vpos;
-                motion::move_to(src, &cx, &mut it, charpos, -1, -1, -1, Op { pos: true, ..Op::default() })?;
+                motion::move_to(src, &cx, &mut it, charpos, -1, -1, row + 1, Op { pos: true, vpos: true, ..Op::default() })?;
                 if it.vpos != row || motion::charpos(src, &it)? < charpos { return Ok(None); }
             }
             if it.current_y >= last_y { return Ok(None); }
