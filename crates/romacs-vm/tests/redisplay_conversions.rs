@@ -42,12 +42,23 @@ impl Session {
     /// Paint the frame as the GUI does.
     fn paint(&mut self) { self.paint_text(); }
     /// Paint, and the text the first window published.
-    fn paint_text(&mut self) -> String {
+    fn paint_text(&mut self) -> String { self.painted().0.swap_remove(0).text.utf8 }
+    /// Paint: every window's publication, and each cursor's window and rectangle.
+    fn painted(&mut self) -> (Vec<romacs_layout_input::WindowSnapshot>, Vec<(i64, [f32; 4])>) {
         let snapshot = self.vm.frame_snapshot(self.width, self.height).unwrap();
         self.presentation += 1;
-        let (_, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, None).unwrap();
+        let (frame, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
-        snapshot.windows[0].snapshot.text.utf8.clone()
+        let cursors = frame.window_cursors.iter().map(|c| (c.window_id.get(), [c.x, c.y, c.width, c.height])).collect();
+        (snapshot.windows.iter().map(|w| w.snapshot.clone()).collect(), cursors)
+    }
+    /// Paint, and everything the windows show and where: text, start, point,
+    /// scrolls and cursors, for a twin to show the same.
+    fn shown(&mut self) -> String {
+        let (windows, cursors) = self.painted();
+        let places = self.eval("(mapcar (lambda (w) (list (window-start w) (window-hscroll w) (window-vscroll w t) (window-point w))) (window-list nil t))");
+        let each: Vec<String> = windows.iter().map(|w| format!("{} start {} point {} hscroll {:?} vscroll {} text {:?}", w.id, w.start_byte, w.point_byte, w.hscroll, w.vscroll_px, w.text)).collect();
+        format!("{places} cursors {cursors:?} {each:?}")
     }
     fn count(&mut self, name: &str) -> u64 {
         self.eval(&format!("(cdr (assq '{name} (romacs--display-stats)))")).parse().unwrap()
@@ -336,4 +347,166 @@ fn a_reused_window_shows_point_where_a_conversion_does() {
         }
         assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
     }
+}
+
+/// Runs STEPS after MAKE and SETTINGS in two sessions, one of which lays
+/// its window out in full each time (`force-window-update'): both show the
+/// same at every step. Returns the steps the other reused the window at.
+fn twins(name: &str, make: fn(&mut Session), settings: &str, steps: &[String]) -> usize {
+    let (mut reuses, mut full) = (session(), session());
+    let mut reused = 0;
+    for s in [&mut reuses, &mut full] {
+        s.eval("(setq-default mode-line-format \"band\")");
+        make(s);
+        s.eval(settings);
+        for _ in 0..2 { s.paint(); }
+    }
+    for (at, step) in steps.iter().enumerate() {
+        let before = reuses.count("windows-reused");
+        reuses.eval(step);
+        let shown = reuses.shown();
+        reused += usize::from(reuses.count("windows-reused") > before);
+        full.eval(step);
+        full.eval("(force-window-update)");
+        assert_eq!(shown, full.shown(), "{name}, {settings}: step {at}, {step}");
+    }
+    eprintln!("{name}, {settings}: {reused} of {} steps reused", steps.len());
+    reused
+}
+
+/// Every position of the window's first 120 characters, then the moves that
+/// leave it: ends of lines and of the buffer, back and forward by lines.
+fn walk_steps() -> Vec<String> {
+    let mut steps: Vec<String> = (0..120).map(|_| "(ignore-errors (forward-char 1))".into()).collect();
+    for step in ["(end-of-line)", "(beginning-of-line)", "(goto-char (point-max))", "(goto-char (point-min))",
+                 "(let ((last-command 'next-line)) (call-interactively 'next-line))",
+                 "(let ((last-command 'next-line)) (call-interactively 'next-line))",
+                 "(let ((last-command 'previous-line)) (call-interactively 'previous-line))", "(forward-char 5)", "(backward-char 3)"] {
+        steps.push(step.into());
+    }
+    steps
+}
+
+fn elements(s: &mut Session) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "elements"))
+                (insert "value = some text and more words on this line\n"
+                        "a hidden text before and after the middle run\n"
+                        "the third line has a display string right here now\n"
+                        "two overlays join at one position in this line\n")
+                (dotimes (i 30) (insert (format "plain line %02d of text to pad the window out\n" i)))
+                (insert "draft text")
+                ;; A type inlay: a string at an ordinary character that asks for the cursor.
+                (overlay-put (make-overlay 9 10) 'before-string (propertize ": Type" 'cursor t))
+                ;; Hidden on both sides of a run.
+                (put-text-property 48 55 'invisible t) (put-text-property 70 77 'invisible t)
+                (put-text-property 120 130 'display "DISPLAYED")
+                (overlay-put (make-overlay 165 175) 'after-string (propertize "[A]" 'cursor t))
+                (overlay-put (make-overlay 175 185) 'before-string (propertize "[B]" 'face 'bold))
+                ;; A draft ending in a string at the end of the buffer, as an image's.
+                (overlay-put (make-overlay (point-max) (point-max)) 'after-string (propertize " <attached> " 'cursor t))
+                (goto-char (point-min)))"#);
+    for _ in 0..2 { s.paint(); }
+}
+/// Long truncated lines with hidden stretches and a string.
+fn wide(s: &mut Session) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "wide")) (setq-local truncate-lines t)
+                (dotimes (i 40) (insert (format "line %02d " i) (make-string 60 ?x) "hidden" (make-string 60 ?y) " end\n"))
+                (goto-char (point-min)) (while (search-forward "hidden" nil t) (put-text-property (- (point) 6) (point) 'invisible t))
+                (goto-char (point-min)))"#);
+    for _ in 0..2 { s.paint(); }
+}
+/// An Org file of 30 headings with their bodies folded.
+fn org(s: &mut Session) {
+    s.eval(r#"(progn (require 'org) (switch-to-buffer (get-buffer-create "org"))
+                (dotimes (i 30) (insert (format "* Heading %02d\n** Sub %02d\nbody text of the heading\nmore body *bold* text\n" i i)))
+                (org-mode) (org-overview) (goto-char (point-min)))"#);
+    for _ in 0..3 { s.paint(); }
+}
+
+#[test]
+fn reused_elements_place_point_as_a_full_redisplay_does() {
+    for (name, make) in [("chat", read_chat as fn(&mut Session)), ("folded", folded), ("elements", elements)] {
+        assert!(twins(name, make, "t", &walk_steps()) > 40, "{name}");
+    }
+}
+
+#[test]
+fn reuse_over_a_folded_org_file_shows_what_a_full_redisplay_does() {
+    assert!(twins("org", org, "t", &walk_steps()) > 20);
+}
+
+/// The scrolls and margins that decide where a window shows point.
+#[test]
+fn reuse_under_margins_and_scrolls_shows_what_a_full_redisplay_does() {
+    for settings in ["(setq-local scroll-margin 3)", "(setq-local auto-hscroll-mode t)", "(setq-local auto-hscroll-mode 'current-line)",
+                     "(progn (setq-local auto-hscroll-mode t) (set-window-hscroll nil 20))", "(set-window-vscroll nil 5 t)",
+                     // The window's start inside hidden text.
+                     "(set-window-start nil (+ 3 (next-single-property-change (point-min) 'invisible)))"] {
+        twins("wide", wide, settings, &walk_steps());
+        twins("folded", folded, settings, &walk_steps());
+    }
+}
+
+/// Where no element is point's own the window is converted again: text
+/// hidden or replaced inside, and the end of the text.
+#[test]
+fn point_that_no_element_shows_is_converted_for() {
+    let mut s = session();
+    s.eval("(setq-default mode-line-format \"band\")");
+    elements(&mut s);
+    for (place, at) in [("inside hidden text", "50"), ("inside a display string", "125"), ("the end of the text", "(point-max)")] {
+        s.eval("(goto-char 60)");
+        s.paint();
+        let before = s.count("windows-rebuilt");
+        s.eval(&format!("(goto-char {at})"));
+        s.paint();
+        assert!(s.count("windows-rebuilt") > before, "{place} is no element's own");
+    }
+}
+
+/// Lines long enough to wrap, hidden runs in them.
+fn wrapped(s: &mut Session) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "wrapped"))
+                (dotimes (i 12) (insert (format "line %02d " i) (make-string 70 ?x) "hidden" (make-string 70 ?y) " end\n"))
+                (goto-char (point-min)) (while (search-forward "hidden" nil t) (put-text-property (- (point) 6) (point) 'invisible t))
+                (goto-char (point-min)))"#);
+    for _ in 0..2 { s.paint(); }
+}
+
+/// A row break and the last byte published, on both sides.
+#[test]
+fn reuse_across_row_breaks_and_ends_shows_what_a_full_redisplay_does() {
+    let mut steps = walk_steps();
+    for step in ["(goto-char (max (point-min) (1- (window-end nil t))))", "(goto-char (window-end nil t))", "(forward-char 1)", "(end-of-line)", "(forward-char 1)", "(backward-char 1)"] {
+        steps.push(step.into());
+    }
+    for (name, make) in [("wrapped", wrapped as fn(&mut Session)), ("chat", read_chat)] {
+        twins(name, make, "t", &steps);
+    }
+}
+
+/// Two windows on one buffer, each with its own point, and a mini-window
+/// that grows under them.
+#[test]
+fn reuse_beside_another_window_shows_what_a_full_redisplay_does() {
+    let mut steps: Vec<String> = vec![];
+    for _ in 0..20 { steps.push("(forward-char 1)".into()); }
+    for step in ["(other-window 1)", "(forward-char 7)", "(let ((last-command 'next-line)) (call-interactively 'next-line))", "(other-window 1)", "(forward-char 3)",
+                 "(message \"one\\ntwo\\nthree\")", "(forward-char 2)", "(message nil)", "(forward-char 2)"] {
+        steps.push(step.into());
+    }
+    twins("chat", read_chat, "(split-window-below)", &steps);
+    twins("elements", elements, "(split-window-below)", &steps);
+}
+
+/// A mode that moves an overlay with point: its redisplay's key holds the
+/// overlay revision, so a step that moves one is not reused. Counted, and
+/// the same as a full redisplay either way.
+#[test]
+fn overlays_that_follow_point_are_converted_for() {
+    let step = "(progn (forward-char 1) (hl-line-highlight))";
+    let walked: Vec<String> = (0..30).map(|_| step.into()).collect();
+    twins("chat, hl-line", read_chat, "(progn (require 'hl-line) (hl-line-mode 1))", &walked);
+    let paren: Vec<String> = (0..30).map(|_| "(progn (forward-char 1) (show-paren-function))".into()).collect();
+    twins("chat, show-paren", read_chat, "(progn (setq show-paren-delay 0) (show-paren-mode 1))", &paren);
 }
