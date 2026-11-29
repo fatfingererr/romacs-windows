@@ -55,6 +55,7 @@
 (require 'use-package-core)
 (require 'display-line-numbers)
 (require 'romacs-ram-files)
+(require 'romacs-search)
 (require 'treesit)
 
 ;; vc.el stays out of the world: from source it loads dired, which runs tar
@@ -134,6 +135,8 @@
        java-ts-mode js-ts-mode json-ts-mode kotlin-ts-mode mhtml-ts-mode
        python-ts-mode rust-ts-mode toml-ts-mode tsx-ts-mode typescript-ts-mode
        yaml-ts-mode))
+    ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
+    (romacs-search-mode t)
     (imenu-auto-rescan t)
     (imenu-flatten 'prefix)
     ;; `use-package' forms in a Lisp buffer's imenu, under "Packages".
