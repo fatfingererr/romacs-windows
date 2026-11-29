@@ -25,12 +25,16 @@ fn session() -> Session {
     session_of(24)
 }
 fn session_of(lines: u32) -> Session {
+    session_on(lines, Box::new(gui_probe::Pgtk))
+}
+/// A session whose display is HOST.
+fn session_on(lines: u32, host: Box<dyn romacs_vm::DisplayHost>) -> Session {
     let mut vm = gui_probe::gnu_ert_vm::bootstrapped();
     vm.eval_source("(setq noninteractive nil)").unwrap();
     let (line, column) = romacs_layout::frame_metrics(&vm.display_default_face().unwrap()).unwrap();
     let (width, height) = (102 * column, lines * line);
     vm.set_frame_geometry(width, height, line, column).unwrap();
-    vm.set_display_host(Some(Box::new(gui_probe::Pgtk)));
+    vm.set_display_host(Some(host));
     assert!(vm.open_display());
     let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
     vm.set_layout_host(Some(Box::new(Engine(engine.clone()))));
@@ -57,7 +61,8 @@ impl Session {
     fn shown(&mut self) -> String {
         let (windows, cursors) = self.painted();
         let places = self.eval("(mapcar (lambda (w) (list (window-start w) (window-hscroll w) (window-vscroll w t) (window-point w))) (window-list nil t))");
-        let each: Vec<String> = windows.iter().map(|w| format!("{} start {} point {} hscroll {:?} vscroll {} text {:?}", w.id, w.start_byte, w.point_byte, w.hscroll, w.vscroll_px, w.text)).collect();
+        let each: Vec<String> = windows.iter().map(|w| format!("{} start {} point {} hscroll {:?} vscroll {} text {:?} stretches {:?} images {:?} flips {:?} numbers {:?} chrome {:?}", w.id, w.start_byte, w.point_byte, w.hscroll, w.vscroll_px, w.text, w.stretches,
+            w.images.iter().map(|i| (i.byte, i.width, i.ascent, i.descent, i.full)).collect::<Vec<_>>(), w.wrap_flips, w.line_numbers, w.chrome)).collect();
         format!("{places} cursors {cursors:?} {each:?}")
     }
     fn count(&mut self, name: &str) -> u64 {
@@ -509,4 +514,233 @@ fn overlays_that_follow_point_are_converted_for() {
     twins("chat, hl-line", read_chat, "(progn (require 'hl-line) (hl-line-mode 1))", &walked);
     let paren: Vec<String> = (0..30).map(|_| "(progn (forward-char 1) (show-paren-function))".into()).collect();
     twins("chat, show-paren", read_chat, "(progn (setq show-paren-delay 0) (show-paren-mode 1))", &paren);
+}
+
+/// A display that decodes an image as its file's length by 20 pixels, so a
+/// file rewritten to another length is another size.
+struct Decoder { pgtk: gui_probe::Pgtk, next: u64 }
+impl romacs_vm::DisplayHost for Decoder {
+    fn window_system(&self) -> &str { self.pgtk.window_system() }
+    fn display_name(&self) -> String { self.pgtk.display_name() }
+    fn list_fonts(&mut self, query: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { self.pgtk.list_fonts(query) }
+    fn font_families(&mut self) -> Vec<String> { self.pgtk.font_families() }
+    fn open_font(&mut self, entity: &romacs_vm::FontEntity, size: i64) -> Option<romacs_vm::OpenedFont> { self.pgtk.open_font(entity, size) }
+    fn char_font(&mut self, face: &romacs_vm::FaceFont, ch: char) -> Option<(romacs_vm::OpenedFont, u32)> { self.pgtk.char_font(face, ch) }
+    fn decode_image(&mut self, query: romacs_vm::ImageQuery) -> Result<romacs_vm::ImageFacts, String> {
+        let romacs_vm::ImageSource::File(path) = query.source else { return Err("no file".into()) };
+        let width = std::fs::metadata(path).map_err(|e| e.to_string())?.len() as u32;
+        self.next += 1;
+        Ok(romacs_vm::ImageFacts { id: self.next, width, height: 20, mask: false, metadata: Default::default(), pending: false, background: None })
+    }
+}
+fn imaged() -> Session {
+    session_on(24, Box::new(Decoder { pgtk: gui_probe::Pgtk, next: 0 }))
+}
+
+/// CHANGE, made in place to what rows read, shows at the next redisplay of a
+/// window MAKE and SETTINGS made that reused its last: with point moved
+/// within the window (FIRST) or left where it was (""). The window reuses
+/// its last again after; `force-window-update' in the twin is the oracle.
+fn changed_in_place(name: &str, start: fn() -> Session, make: fn(&mut Session), settings: &str, change: &str) {
+    for first in ["(forward-char 1)", ""] {
+        let (mut reuses, mut full) = (start(), start());
+        for s in [&mut reuses, &mut full] {
+            s.eval("(setq-default mode-line-format \"band\")");
+            make(s);
+            s.eval(settings);
+            for _ in 0..3 { s.paint(); }
+        }
+        let step = |reuses: &mut Session, full: &mut Session, form: &str| {
+            for s in [&mut *reuses, &mut *full] { s.eval(form); }
+            full.eval("(force-window-update)");
+            (reuses.shown(), full.shown())
+        };
+        let before = reuses.count("windows-reused");
+        for at in 0..3 {
+            let (reused, forced) = step(&mut reuses, &mut full, "(forward-char 1)");
+            assert_eq!(reused, forced, "{name}: step {at}, before the change");
+        }
+        assert!(reuses.count("windows-reused") > before, "{name}: the window is reused before the change");
+        let rebuilt = reuses.count("windows-rebuilt");
+        for s in [&mut reuses, &mut full] { s.eval(change); }
+        let (reused, forced) = step(&mut reuses, &mut full, if first.is_empty() { "t" } else { first });
+        assert_eq!(reused, forced, "{name}: the change {change} shows, point {}", if first.is_empty() { "still" } else { "moved" });
+        assert!(reuses.count("windows-rebuilt") > rebuilt, "{name}: {change} is converted for, point {}", if first.is_empty() { "still" } else { "moved" });
+        let before = reuses.count("windows-reused");
+        for at in 0..4 {
+            let (reused, forced) = step(&mut reuses, &mut full, "(forward-char 1)");
+            assert_eq!(reused, forced, "{name}: step {at}, after the change");
+        }
+        assert!(reuses.count("windows-reused") > before, "{name}: the window is reused again after {change}");
+    }
+}
+
+/// 60 lines of text with what display tables, control characters, raw bytes
+/// and non-breaking spaces change, in characters or (ELEMENTS) in display
+/// elements, over a hidden run.
+fn tricky(s: &mut Session, elements: bool) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "tricky"))
+                (dotimes (i 60) (insert (format "line %02d: zzz www \u00a0x %c and words here\n" i 1)))
+                (goto-char (point-min)))"#);
+    if elements { s.eval("(progn (goto-char 1) (while (re-search-forward \"words\" nil t) (put-text-property (- (point) 5) (- (point) 2) 'invisible t)) (goto-char (point-min)))"); }
+    for _ in 0..3 { s.paint(); }
+}
+fn tricky_text(s: &mut Session) { tricky(s, false); }
+fn tricky_elements(s: &mut Session) { tricky(s, true); }
+const PATHS: [(&str, fn(&mut Session)); 2] = [("characters", tricky_text), ("elements", tricky_elements)];
+
+/// What CHANGE, over both paths' rows, does.
+fn changed_in_both(change: &str, settings: &str) {
+    for (path, make) in PATHS { changed_in_place(path, session, make, settings, change); }
+}
+
+#[test]
+fn a_toggled_ctl_arrow_shows_where_the_window_is_reused() {
+    changed_in_both("(setq ctl-arrow nil)", "t");
+}
+#[test]
+fn a_set_standard_display_table_shows_where_the_window_is_reused() {
+    changed_in_both("(setq standard-display-table (let ((table (make-display-table))) (aset table ?z [?Q]) table))", "(require 'disp-table)");
+}
+#[test]
+fn a_standard_display_table_changed_in_place_shows_where_the_window_is_reused() {
+    let set = "(setq standard-display-table (make-display-table))";
+    changed_in_both("(aset standard-display-table ?z [?Q])", set);
+    changed_in_both("(set-char-table-range standard-display-table '(?z . ?z) [?Q])", set);
+    changed_in_both("(set-display-table-slot standard-display-table 'escape ?!)", set);
+}
+#[test]
+fn a_buffer_display_table_changed_in_place_shows_where_the_window_is_reused() {
+    let set = "(setq-local buffer-display-table (make-display-table))";
+    changed_in_both("(aset buffer-display-table ?z [?Q])", set);
+    changed_in_both("(set-char-table-range buffer-display-table '(?z . ?z) [?Q])", set);
+    }
+/// A table's glyph vector changed in place: no table's write moves.
+#[test]
+fn a_glyph_vector_changed_in_place_shows_where_the_window_is_reused() {
+    changed_in_both("(aset (aref buffer-display-table ?z) 0 ?R)", "(progn (setq-local buffer-display-table (make-display-table)) (aset buffer-display-table ?z (vector ?Q)))");
+}
+#[test]
+fn display_variables_rows_read_show_where_the_window_is_reused() {
+    for (change, settings) in [
+        ("(setq nobreak-char-display nil)", "t"),
+        ("(setq nobreak-char-ascii-display t)", "t"),
+        ("(setq glyphless-char-display (let ((table (copy-sequence glyphless-char-display))) (aset table ?z 'zero-width) table))", "t"),
+        ("(aset glyphless-char-display ?z 'zero-width)", "t"),
+        ("(setq-local line-prefix \"> \")", "t"),
+        ("(setq-local wrap-prefix \"| \")", "(setq-local line-prefix nil)"),
+        ("(setq default-text-properties '(face bold))", "t"),
+        ("(setq-local char-property-alias-alist '((invisible hidden-too)))", "(let ((inhibit-modification-hooks t)) (save-excursion (goto-char 1) (put-text-property 1 4 'hidden-too t)))"),
+        ("(setq display-raw-bytes-as-hex t)", "(progn (goto-char (point-min)) (insert (string-to-multibyte (unibyte-string 200 201)) \" raw\n\") (goto-char (point-min)))"),
+    ] { changed_in_both(change, settings); }
+}
+
+/// An image whose file is rewritten and flushed, and one that did not exist.
+fn shows_image(s: &mut Session, file: &str) {
+    s.eval(&format!(r#"(progn (switch-to-buffer (get-buffer-create "imaged"))
+                (dotimes (i 30) (insert (format "line %02d of text to read here\n" i)))
+                (setq image-spec '(image :type png :file "{file}"))
+                (put-text-property 15 18 'display image-spec) (goto-char (point-min)))"#));
+    for _ in 0..3 { s.paint(); }
+}
+fn scratch(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("redisplay-image-{}-{name}", std::process::id()));
+    dir.display().to_string()
+}
+#[test]
+fn a_flushed_image_shows_where_the_window_is_reused() {
+    for (name, first, then) in [("rewritten", 12usize, 40usize)] {
+        let file = scratch(name);
+        std::fs::write(&file, vec![b'x'; first]).unwrap();
+        let make_file = file.clone();
+        for (moved, point) in [("moved", "(forward-char 1)"), ("still", "t")] {
+            std::fs::write(&file, vec![b'x'; first]).unwrap();
+            let (mut reuses, mut full) = (imaged(), imaged());
+            for s in [&mut reuses, &mut full] {
+                s.eval("(setq-default mode-line-format \"band\")");
+                shows_image(s, &make_file);
+            }
+            for _ in 0..3 { for s in [&mut reuses, &mut full] { s.eval("(forward-char 1)"); s.paint(); } }
+            assert_eq!(reuses.painted().0[0].images.len(), 1, "the image shows");
+            let before = reuses.count("windows-reused");
+            reuses.eval("(forward-char 1)"); reuses.paint();
+            assert!(reuses.count("windows-reused") > before, "the window is reused");
+            full.eval("(forward-char 1)"); full.paint();
+            std::fs::write(&file, vec![b'x'; then]).unwrap();
+            for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval(point); }
+            full.eval("(force-window-update)");
+            let (reused, forced) = (reuses.shown(), full.shown());
+            assert_eq!(reused, forced, "{name}: the flushed image shows, point {moved}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+#[test]
+fn an_image_whose_file_appears_is_shown_where_the_window_is_reused() {
+    let file = scratch("appearing");
+    let _ = std::fs::remove_file(&file);
+    let (mut reuses, mut full) = (imaged(), imaged());
+    for s in [&mut reuses, &mut full] {
+        s.eval("(setq-default mode-line-format \"band\")");
+        shows_image(s, &file);
+    }
+    for _ in 0..3 { for s in [&mut reuses, &mut full] { s.eval("(forward-char 1)"); s.paint(); } }
+    std::fs::write(&file, vec![b'x'; 33]).unwrap();
+    for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval("(forward-char 1)"); }
+    full.eval("(force-window-update)");
+    let (reused, forced) = (reuses.shown(), full.shown());
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(reused, forced, "the file that appeared shows");
+}
+
+/// Strings a window's rows show, changed in place.
+fn strings(s: &mut Session) {
+    s.eval(r#"(progn (switch-to-buffer (get-buffer-create "strings"))
+                (dotimes (i 30) (insert (format "line %02d of text to read here\n" i)))
+                (setq before (copy-sequence "BEFORE") after (copy-sequence "AFTER") shown (copy-sequence "SHOWN")
+                      spec (list 'space :width 4) prefix (copy-sequence "> "))
+                (overlay-put (make-overlay 40 45) 'before-string before)
+                (overlay-put (make-overlay 70 75) 'after-string after)
+                (put-text-property 100 105 'display shown)
+                (put-text-property 130 135 'display spec)
+                (goto-char (point-min)))"#);
+    for _ in 0..3 { s.paint(); }
+}
+#[test]
+fn a_published_string_changed_in_place_shows_where_the_window_is_reused() {
+    for change in ["(aset before 0 ?X)", "(aset after 1 ?X)", "(aset shown 2 ?X)",
+                   "(put-text-property 0 3 'face 'bold before)", "(add-face-text-property 0 2 'italic nil after)",
+                   "(put-text-property 0 5 'face 'underline shown)", "(put-text-property 0 1 'cursor t before)",
+                   "(put-text-property 0 1 'cursor t after)", "(store-substring before 0 \"ZZ\")", "(fillarray after ?Y)"] {
+        changed_in_place("strings", session, strings, "t", change);
+    }
+}
+#[test]
+fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
+    changed_in_place("strings", session, strings, "t", "(setcar (cddr spec) 12)");
+    changed_in_place("strings", session, strings, "t", "(setcdr (cdr spec) (list 9))");
+}
+
+/// A line the window truncates, its `$' replaced by a wide glyph, fringes
+/// off: at the edge it truncates at, point's line laid out alone places
+/// point as the window's own layout does. The margin of 0 lets point reach
+/// the edge, where the replacement glyph's width decides.
+#[test]
+fn automatic_hscroll_at_a_replaced_truncation_glyph_places_point_as_a_full_redisplay_does() {
+    let make: fn(&mut Session) = |s| {
+        s.eval(r#"(progn (switch-to-buffer (get-buffer-create "cut")) (setq-local truncate-lines t) (setq-local auto-hscroll-mode t)
+                    (setq-local hscroll-margin 0) (setq-local hscroll-step 1)
+                    (set-window-fringes nil 0 0)
+                    (setq-local buffer-display-table (make-display-table))
+                    (set-display-table-slot buffer-display-table 'truncation ?\u4e2d)
+                    (dotimes (i 20) (insert (format "line %02d " i) (make-string 260 ?x) "hidden end\n"))
+                    (goto-char 1) (while (search-forward "hidden" nil t) (put-text-property (- (point) 6) (point) 'invisible t))
+                    (goto-char (point-min)))"#);
+        for _ in 0..2 { s.paint(); }
+    };
+    let mut s = session();
+    make(&mut s);
+    assert_ne!(s.eval("(string-pixel-width \"\u{4e2d}\")"), s.eval("(string-pixel-width \"$\")"), "the replacement glyph is wider than `$'");
+    let steps: Vec<String> = (0..280).map(|_| "(forward-char 1)".into()).collect();
+    assert!(twins("cut", make, "t", &steps) > 200, "the windows are reused");
 }
