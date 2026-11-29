@@ -1,4 +1,4 @@
-use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, StringFlags, Surrogates};
+use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, StringFlags};
 
 fn events(input: &[u8], depth: usize) -> Result<(Vec<Event>, usize), Error> {
     let mut scanner = Scanner::new(depth);
@@ -120,17 +120,20 @@ fn only_nonempty_containers_use_depth() {
 }
 
 #[test]
-fn repair_mode_marks_only_the_lone_surrogates() {
-    let input = br#"{"\ud800": ["a\ud800x", "\udc00", "\uD83D\uDE00", "plain"]}"#;
-    let mut scanner = Scanner::with_surrogates(2, Surrogates::Repair);
-    let mut flags = Vec::new();
-    while let Some(event) = scanner.next(input).unwrap() {
-        if let EventKind::Key(info) | EventKind::String(info) = event.kind {
-            flags.push((info.escaped, info.repair));
-        }
-    }
-    assert_eq!(flags, [(true, true), (true, true), (true, true), (true, false), (false, false)]);
-    let invalid = br#""\uD800\u00G0""#;
-    let mut scanner = Scanner::with_surrogates(0, Surrogates::Repair);
-    assert_eq!(scanner.next(invalid), Err(Error { kind: ErrorKind::Escape, position: 12 }));
+fn a_refusal_stays() {
+    let mut scanner = Scanner::new(8);
+    assert_eq!(scanner.next(b"[1,]"), Ok(Some(Event { kind: EventKind::ArrayStart, start: 0, end: 1 })));
+    assert!(scanner.next(b"[1,]").is_ok());
+    let refused = scanner.next(b"[1,]").unwrap_err();
+    assert_eq!(refused, Error { kind: ErrorKind::Syntax, position: 4 });
+    assert_eq!(scanner.next(b"[1,]"), Err(refused));
+    assert_eq!(scanner.finish(b"[1,]"), Err(refused));
+}
+
+#[test]
+fn mixed_containers_close_past_the_inline_levels() {
+    let input = format!("{}0{}", "[{\"k\":".repeat(12), "}]".repeat(12));
+    assert_eq!(whole(input.as_bytes(), 24), Ok(()));
+    let crossed = input.replace("0}]", "0]}");
+    assert_eq!(whole(crossed.as_bytes(), 24).unwrap_err().kind, ErrorKind::Syntax);
 }

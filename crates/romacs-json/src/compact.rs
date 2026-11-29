@@ -2,7 +2,8 @@
 
 use std::ops::Range;
 
-use crate::scanner::{Cursor, Error, ErrorKind, Event, EventKind, NumberKind, Scanner, Surrogates};
+use crate::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, Surrogates};
+use crate::strings::{Rewrite, rewrite};
 
 const MAX_CONTAINERS: usize = 128;
 
@@ -126,7 +127,7 @@ impl<'a> Tape<'a> {
             let key = flags.escaped.then(|| {
                 let raw = self.raw(child);
                 let start = decoded.len();
-                copy_escapes(&raw[1..raw.len() - 1], &mut decoded, StringCopy::Decoded);
+                rewrite_sound(&raw[1..raw.len() - 1], &mut decoded, Rewrite::All);
                 start..decoded.len()
             });
             members.push(Member {
@@ -172,10 +173,18 @@ impl<'a> Tape<'a> {
             _ => unreachable!("quoted string"),
         };
         if flags.repair {
-            copy_escapes(self.raw(entry), output, StringCopy::Repaired);
+            rewrite_sound(self.raw(entry), output, Rewrite::Repaired);
         } else {
             output.extend_from_slice(self.raw(entry));
         }
+    }
+}
+
+/// Keys need their decoded bytes for comparison, while output keeps every
+/// sound escape as it was.
+fn rewrite_sound(input: &[u8], output: &mut Vec<u8>, which: Rewrite) {
+    if rewrite(input, output, Surrogates::Repair, which).is_err() {
+        unreachable!("the scanner validated this escape");
     }
 }
 
@@ -201,31 +210,4 @@ fn check_number(bytes: &[u8], kind: NumberKind, position: usize) -> Result<(), E
             position,
         })
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StringCopy {
-    Decoded,
-    Repaired,
-}
-
-/// Only called on strings the scanner marked as containing escapes.
-/// Copy stretches between escapes at once. Keys need the decoded bytes
-/// for comparison, while output keeps every sound escape as it was.
-fn copy_escapes(input: &[u8], output: &mut Vec<u8>, mode: StringCopy) {
-    let mut cursor = Cursor { input, at: 0 };
-    let mut from = 0;
-    while let Some(plain) = input[cursor.at..].iter().position(|&byte| byte == b'\\') {
-        let slash = cursor.at + plain;
-        cursor.at = slash + 1;
-        let Ok((scalar, repaired)) = cursor.escape(Surrogates::Repair) else {
-            unreachable!("the scanner validated this escape");
-        };
-        if mode == StringCopy::Decoded || repaired {
-            output.extend_from_slice(&input[from..slash]);
-            output.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
-            from = cursor.at;
-        }
-    }
-    output.extend_from_slice(&input[from..]);
 }

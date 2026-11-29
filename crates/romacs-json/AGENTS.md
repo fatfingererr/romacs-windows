@@ -17,6 +17,9 @@ The crate uses Rust standard-library types and has no evaluator dependency.
   f64 range and keeps all other scalar spellings except lone surrogate
   escapes. It sorts by decoded key bytes and keeps the last duplicate.
 
+- `decode_string` is the crate's one escape decoder for its callers; the
+  copy shares its walk. Its error positions count from the slice given.
+
 ## Tests
 
 - `cargo test -p romacs-json` covers the scanner and compact contracts.

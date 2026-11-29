@@ -4,7 +4,7 @@ use std::fmt;
 
 /// How to handle an escaped surrogate without its matching half.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Surrogates {
+pub(crate) enum Surrogates {
     #[default]
     Strict,
     /// Mark the string for a consumer that will replace lone escapes.
@@ -171,7 +171,7 @@ impl Scanner {
     }
 
     /// Start with the given limit on nested nonempty containers.
-    pub fn with_surrogates(depth: usize, surrogates: Surrogates) -> Self {
+    pub(crate) fn with_surrogates(depth: usize, surrogates: Surrogates) -> Self {
         Self {
             at: 0,
             depth,
@@ -458,8 +458,8 @@ impl Cursor<'_> {
             return Err(ErrorKind::Utf8);
         }
         let valid = match first {
-            ..=0xdf => true,
-            ..=0xef => {
+            0xc2..=0xdf => true,
+            0xe0..=0xef => {
                 continuation(self.take()?)
                     && match first {
                         0xe0 => second >= 0xa0,
@@ -467,7 +467,7 @@ impl Cursor<'_> {
                         _ => true,
                     }
             }
-            ..=0xf7 => {
+            0xf0..=0xf7 => {
                 // GNU reads both bytes before deciding whether either is valid.
                 let third = self.take()?;
                 let fourth = self.take()?;
@@ -513,10 +513,10 @@ impl Cursor<'_> {
 
     fn unicode_escape(&mut self, policy: Surrogates) -> Result<(char, bool), ErrorKind> {
         let mut value = self.unicode()?;
-        if (0xd800..0xdc00).contains(&value) {
-            if let Some(low) = self.low_surrogate(policy)? {
-                value = 0x10000 + ((value - 0xd800) << 10) + low - 0xdc00;
-            }
+        if (0xd800..0xdc00).contains(&value)
+            && let Some(low) = self.low_surrogate(policy)?
+        {
+            value = 0x10000 + ((value - 0xd800) << 10) + low - 0xdc00;
         }
         if let Some(scalar) = char::from_u32(value) {
             return Ok((scalar, false));
@@ -582,4 +582,25 @@ fn has_special(word: u64) -> bool {
     ((word | control | (quote.wrapping_sub(ONES) & !quote) | (slash.wrapping_sub(ONES) & !slash))
         & HIGH)
         != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_mode_marks_only_the_lone_surrogates() {
+        let input = br#"{"\ud800": ["a\ud800x", "\udc00", "\uD83D\uDE00", "plain"]}"#;
+        let mut scanner = Scanner::with_surrogates(2, Surrogates::Repair);
+        let mut flags = Vec::new();
+        while let Some(event) = scanner.next(input).unwrap() {
+            if let EventKind::Key(info) | EventKind::String(info) = event.kind {
+                flags.push((info.escaped, info.repair));
+            }
+        }
+        assert_eq!(flags, [(true, true), (true, true), (true, true), (true, false), (false, false)]);
+        let invalid = br#""\uD800\u00G0""#;
+        let mut scanner = Scanner::with_surrogates(0, Surrogates::Repair);
+        assert_eq!(scanner.next(invalid), Err(Error { kind: ErrorKind::Escape, position: 12 }));
+    }
 }

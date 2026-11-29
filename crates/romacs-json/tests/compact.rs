@@ -13,6 +13,13 @@ fn copy_sorts_and_deduplicates_without_rewriting_scalar_bytes() {
 }
 
 #[test]
+fn copy_orders_by_utf8_and_keeps_the_last_of_many_duplicates() {
+    // U+FF5E sorts before U+1F60A in UTF-8, after its surrogates in UTF-16.
+    let input = r#"{"😊":1,"～":2,"a":1,"\u0061":2,"a":3}"#;
+    assert_eq!(copy(input.as_bytes()).unwrap(), r#"{"a":3,"～":2,"😊":1}"#.as_bytes());
+}
+
+#[test]
 fn copy_repairs_lone_surrogates_and_retains_pairs() {
     let input = br#"{"\ud800":0,"\uFFFD":1,"a":"\ud800x\uDC00\ud800\uD83D\uDE00\ud800\n"}"#;
     let expected = r#"{"a":"�x��\uD83D\uDE00�\n","\uFFFD":1}"#;
