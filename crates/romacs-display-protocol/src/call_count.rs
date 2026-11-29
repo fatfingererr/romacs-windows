@@ -2,11 +2,11 @@
 //! asks of its hosts (romacs-vm `host_calls`) and of the paint sender
 //! (romacs-display-runtime), and what a frame costs the render thread
 //! (romacs-renderer-wgpu `cost`), in the one place all can reach.
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 thread_local! {
-    static COUNTS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
+    static COUNTS: RefCell<FxHashMap<&'static str, u64>> = const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
 
 /// Count one call of NAME on this thread.
