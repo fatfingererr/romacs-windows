@@ -152,6 +152,7 @@ mod functions;
 mod epoch;
 mod slots;
 mod stamps;
+mod boundary;
 #[cfg(feature = "owner-heaps")]
 mod owner_heaps;
 #[cfg(feature = "owner-heaps")]
@@ -1380,6 +1381,12 @@ pub(crate) const RECENT_KEYS: usize = 300;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 
+/// `Vm::attention`'s bit: a region attached under id pressure asks for a
+/// collection soon.
+pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
+/// `Vm::attention`'s bit: an issued escape waits for its commit.
+pub(crate) const ATTEND_ESCAPE: u8 = 2;
+
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1650,10 +1657,15 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     region_young: Vec<usize>,
-    /// Three quarters of the region ids are live: collect at the next entry.
+    /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
+    /// test a generated call's return makes, whatever the reason, as GNU's
+    /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
+    /// region ids are live, collect at the next entry (`frozen.rs`);
+    /// `ATTEND_ESCAPE`: an issued escape waits for its commit
+    /// (`boundary.rs`). Each reason clears only its own bit.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    region_collect: bool,
+    attention: u8,
     /// Worker isolates and, in a worker, the parent peer (`isolate.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
@@ -1939,6 +1951,7 @@ impl Vm {
             self.specials.insert(name.into());
         }
     }
+
     // SMELL(long-function): the VM's one constructor, a field a line
     pub fn new() -> Self {
         // emacs_wd is taken when Emacs starts, not when first used.
@@ -2016,7 +2029,7 @@ impl Vm {
             regions: frozen::Regions::default(),
             region_free: Vec::new(),
             region_young: Vec::new(),
-            region_collect: false,
+            attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
             inotify: None,
@@ -3993,6 +4006,7 @@ impl Vm {
             }
             line.push(b'\n');
             // HOST(escape): stdout and stderr are sends another process reads
+            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }

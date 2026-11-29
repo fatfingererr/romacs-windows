@@ -88,9 +88,25 @@ impl Vm {
     }
 
     /// Check an already incremented depth; entry/exit ownership stays with the engine.
+    #[inline]
     pub(super) fn check_eval_depth(&mut self) -> Result<()> {
-        // The common case, as `threaded::depth_room`: a limit of 100 or more,
-        // not exceeded, which `eval_depth_limit` would leave as it is.
+        // The common case inline, as `threaded::depth_room`: a global limit
+        // of 100 or more, not exceeded, which `eval_depth_limit` would leave
+        // as it is. Every call from Rust checks it.
+        if self.forwarded.eval_limit_symbol == usize::MAX {
+            let limit = self.forwarded.eval_limit();
+            if limit >= 100 && usize::try_from(limit).is_ok_and(|limit| self.mutator.eval_depth <= limit) {
+                return Ok(());
+            }
+        }
+        self.check_eval_depth_cold()
+    }
+
+    /// `check_eval_depth` past its inline case: a buffer-local limit, or a
+    /// limit under 100 or exceeded.
+    #[cold]
+    #[inline(never)]
+    fn check_eval_depth_cold(&mut self) -> Result<()> {
         let limit = if self.forwarded.eval_limit_symbol == usize::MAX { self.forwarded.eval_limit() } else { self.eval_limit() };
         if limit >= 100 && usize::try_from(limit).is_ok_and(|limit| self.mutator.eval_depth <= limit) {
             return Ok(());

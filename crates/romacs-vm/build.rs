@@ -273,6 +273,28 @@ impl Header<'_> {
     fn peek(&self) -> &str {
         self.tokens.get(self.pos).map_or("", |t| t.text.as_str())
     }
+    /// `expect("fn")` past an attribute, `#[...]`, when one comes first: a
+    /// primitive's body may declare an expected lint (defsubr!'s attribute arm).
+    fn function(&mut self) {
+        if self.peek() == "#" && self.tokens.get(self.pos + 1).is_some_and(|t| t.text == "[") {
+            self.pos += 2;
+            self.skip_attribute_body();
+        }
+        self.expect("fn");
+    }
+    /// Past the rest of an attribute whose `#[` was read.
+    fn skip_attribute_body(&mut self) {
+        let mut depth = 1;
+        while depth > 0 {
+            match self.peek() {
+                "" => self.fail("malformed declaration: unterminated attribute"),
+                "[" => depth += 1,
+                "]" => depth -= 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+    }
     fn expect(&mut self, text: &str) {
         if self.peek() != text {
             self.fail(&format!(
@@ -387,7 +409,7 @@ fn declaration(path: &Path, ts: &[Token], pos: usize, module: &str, source: &str
     h.expect("=");
     let effect = h.ident();
     h.expect(",");
-    h.expect("fn");
+    h.function();
     let ident = h.ident();
     h.expect("(");
     let mut names = std::collections::BTreeSet::new();

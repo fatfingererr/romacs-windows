@@ -46,6 +46,7 @@ impl Leaf<'_> {
                     let path = directory.join(suffixed);
                     // openp: only a relative candidate reads the directory.
                     let path = if path.is_absolute() { path } else { self.charset_map_base()?.join(path) };
+                    // TODO(#436): a charset map read by path, unpaired, until the shared-read slice
                     match crate::host::read_file(path) {
                         Ok(bytes) => return Ok(crate::charset::map::read_entries(&bytes, min, max)),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),

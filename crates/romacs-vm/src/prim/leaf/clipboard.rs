@@ -18,9 +18,9 @@ impl Leaf<'_> {
         // Copy before entering the host: only owned Rust bytes can cross the
         // display transport, never a Value or a borrow into the VM heap.
         let text = self.string_text(text)?;
-        self.vm.with_host_input(|host| host.set_clipboard_text(&text))
+        self.issue_with(crate::host::Class::Escape, |cx| cx.vm.with_host_input(|host| host.set_clipboard_text(&text))
             .ok_or_else(|| Fault::Error("native clipboard is unavailable".into()))?
-            .map_err(Fault::Error)?;
+            .map_err(Fault::Error))?;
         Ok(Value::NIL)
     }
 }

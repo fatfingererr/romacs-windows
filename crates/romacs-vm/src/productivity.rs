@@ -29,10 +29,14 @@ impl Vm {
                     .ok_or_else(|| "not-unicode-string".into())
             })
             .collect::<Result<Vec<_>>>()?;
-        let output = crate::host::command(&args[0])
+        let output = self.issue(crate::host::Class::Acquisition, || crate::host::command(&args[0])
             // HOST(acquisition): runs a child and reads its output (rule 1: acquisition first)
-            .and_then(|mut command| command.args(&args[1..]).stdin(std::process::Stdio::null()).output())
-            .map_err(|e| e.to_string())?;
+            .and_then(|mut command| command.args(&args[1..]).stdin(std::process::Stdio::null()).output()));
+        // The only legacy primitive that issues: its escape commits here, on
+        // every exit, so the step after it (a site leaf, say) finds none
+        // pending; the legacy dispatch drains nothing (SPEC §3.2).
+        self.drain_escape();
+        let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err(format!(
                 "process-lines: {} exited {}",

@@ -94,11 +94,18 @@ impl Leaf<'_> {
         {
             framer.push(buf, &mut frames);
             if eof {
+                // TODO(#436): the first end of file consumed (and the frames it releases), a take, unsettled, until the process slice
                 framer.finish(&mut frames);
                 channel.last_block = true;
             }
         }
         self.process_mut(proc).nbytes_read += buf.len() as u64;
+        // The bytes are taken, in the framer and counted: they commit at the
+        // read's completion, before Lisp sees a frame, as an unframed read's
+        // (L1b §3.3).
+        if !eof {
+            self.vm.take_settled();
+        }
         // At the end, any frame delivered is output, an empty line or an
         // `over' too: at least a byte's worth.
         let delivered: usize = if eof {

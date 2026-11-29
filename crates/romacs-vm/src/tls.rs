@@ -136,6 +136,7 @@ fn system_trust() -> &'static [CertificateDer<'static>] {
         ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
             .iter()
             .find_map(|path| {
+                // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
                 let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(|c| c.ok()).collect();
                 (!certs.is_empty()).then_some(certs)
             })
@@ -168,6 +169,7 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(system_trust().iter().cloned());
     for file in &params.trustfiles {
+        // TODO(#436): a trust file read by path through the PEM library, unpaired, until the TLS slice
         let certs: Vec<_> = CertificateDer::pem_file_iter(file).map_err(|_| BootError::Code(code::FILE_ERROR))?
             .collect::<Result<_, _>>().map_err(|_| BootError::Code(code::FILE_ERROR))?;
         roots.add_parsable_certificates(certs);
@@ -177,8 +179,10 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
 
 fn client_identity(params: &Params) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>, BootError> {
     let Some((key, cert)) = params.keylist.first() else { return Ok(None) };
+    // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
     let certs = CertificateDer::pem_file_iter(cert).and_then(|i| i.collect::<Result<Vec<_>, _>>())
         .map_err(|_| BootError::Code(code::FILE_ERROR))?;
+    // TODO(#436): a key or certificate file read by path through the PEM library, unpaired, until the TLS slice
     let key = PrivateKeyDer::from_pem_file(key).map_err(|_| BootError::Code(code::FILE_ERROR))?;
     Ok(Some((certs, key)))
 }
@@ -259,6 +263,7 @@ impl Session {
     /// INTERRUPTS (the caller is its process's own mutator).
     pub(crate) fn handshake(&mut self, fd: BorrowedFd<'_>, interrupts: bool) -> Result<(), i32> {
         loop {
+            // TODO(#436): the handshake's rounds and waits, unissued and unpaired, until the TLS slice
             if self.handshake_step(fd)? {
                 return Ok(());
             }
@@ -266,6 +271,7 @@ impl Session {
                 return Err(code::INTERRUPTED);
             }
             let events = libc::POLLIN | if self.conn.wants_write() { libc::POLLOUT } else { 0 };
+            // TODO(#436): the blocking handshake's wait between rounds, unpaired, until the TLS slice
             crate::subprocess::poll(&[(fd.as_raw_fd(), events)], Some(std::time::Duration::from_millis(100))).map_err(|_| code::PULL_ERROR)?;
         }
     }
@@ -453,6 +459,9 @@ impl Read for Fd<'_> {
 }
 impl Write for Fd<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // A process flush's writes are inside its issuance (`process_flush`);
+        // the routes the TLS slice leaves open run in a tagged `host::gap`
+        // at their callers (`gnutls.rs`, `process_read`).
         crate::subprocess::write(self.0, buf)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -710,5 +719,23 @@ mod tests {
         let value = [0x0c, 3, b'a', b',', b' '];
         assert_eq!(attribute_value(der(&value).unwrap().0), "a\\,\\ ");
         assert_eq!(oid(&[0x55, 0x04, 0x03]), "2.5.4.3");
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    /// S33: TLS's transport writes outside any gap, so a claimed write route
+    /// missing its issuance (a process flush, say) trips the `via` check on
+    /// a mutator.
+    #[test]
+    fn a_transport_write_outside_an_issuance_trips_its_check() {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let tally = std::rc::Rc::new(crate::host::Tally::default());
+        let unwrapped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::host::scoped(&tally, || super::Fd(socket.as_fd()).write(b"x").map(drop))
+        }));
+        assert!(unwrapped.is_err(), "an unwrapped transport write on a mutator is refused");
     }
 }

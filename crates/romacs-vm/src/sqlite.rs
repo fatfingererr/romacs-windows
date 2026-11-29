@@ -169,6 +169,7 @@ pub(crate) struct Statement {
 }
 // A handle in the arena is read through a shared borrow from other threads.
 const _: fn() = || { fn shared<T: Send + Sync>() {} shared::<Statement>(); shared::<Handle>(); };
+// TODO(#436): a statement's finalization can end a write stepped part way, which no issuance accounts, until the SQLite slice
 impl Drop for Statement {
     fn drop(&mut self) {
         // SAFETY: `stmt` came from sqlite3_prepare_v2 and is finalized only here.
@@ -414,6 +415,7 @@ impl Statement {
     pub(crate) fn connection(&self) -> &Arc<Connection> {
         &self.connection
     }
+    // TODO(#436): a reset can end a write stepped part way, which no issuance accounts, until the SQLite slice
     pub(crate) fn reset(&mut self) {
         // SAFETY: `stmt` is a live statement.
         unsafe { ffi::sqlite3_reset(self.raw()) };
@@ -460,6 +462,7 @@ impl Statement {
         // SAFETY: `stmt` is a live statement; the counter is only read.
         i64::from(unsafe { ffi::sqlite3_stmt_status(self.raw(), ffi::SQLITE_STMTSTATUS_VM_STEP, 0) })
     }
+    // TODO(#436): a step can commit writes, a transaction's control or a retained error's, which no issuance accounts, until the SQLite slice
     fn step_unwatched(&mut self) -> Step {
         // SAFETY: `stmt` is a live statement.
         match unsafe { ffi::sqlite3_step(self.raw()) } {

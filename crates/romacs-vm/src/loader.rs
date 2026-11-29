@@ -557,6 +557,7 @@ impl Vm {
     }
     /// PATH's text as GNU internal multibyte bytes.
     fn source_for_load(&mut self, path: &Path) -> Result<Vec<u8>> {
+        // TODO(#436): a source file read by path, unpaired, until the shared-read slice
         let bytes = crate::host::read_file(path).map_err(|e| format!("file error: {}: {e}", path.display()))?;
         if crate::host::mode() == crate::host::Mode::Record {
             self.note_loaded(path);
@@ -946,6 +947,7 @@ fn run_compiled_units<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Pat
             Ok(()) => m.leaf((step, path, line), Vm::form_done),
             Err(e) => {
                 // The form's text, for the report, from the source.
+                // TODO(#436): a failing form's source read by path, unpaired, until the shared-read slice
                 let text = crate::host::read_file(path).ok()
                     .and_then(|bytes| decode_source(&bytes).ok().flatten())
                     .and_then(|source| source.get(byte..end).map(|b| String::from_utf8_lossy(b).into_owned()))

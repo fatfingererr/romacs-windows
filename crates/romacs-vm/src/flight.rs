@@ -115,6 +115,7 @@ fn install(flight: Option<Flight>) -> Option<Flight> {
 /// one starts records too. A report of the run is written beside the log
 /// when it ends (`finish`).
 pub fn start_from_environment() -> Result<(), String> {
+    crate::host::assert_off_mutator();
     let Some(spec) = crate::host::take_marker("ROMACS_FLIGHT") else { return Ok(()) };
     let spec = spec.to_string_lossy().into_owned();
     let (role, path) = spec.split_once(':').ok_or_else(|| format!("ROMACS_FLIGHT={spec}: want record:PATH or replay:PATH"))?;
@@ -122,11 +123,13 @@ pub fn start_from_environment() -> Result<(), String> {
     let report = path.with_extension(format!("{role}.json"));
     let flight = match role {
         "record" => Flight::Record(Recorder {
+            // HOST(thread): the evaluator thread's startup, before any VM boots
             out: std::io::BufWriter::new(crate::host::open_output(&path, crate::host::OpenOptions::new().write(true).create(true).truncate(true))
                 .map_err(|e| format!("flight log {}: {e}", path.display()))?),
             report, base: crate::host::flight_base(), calls: 0, steps: 0,
         }),
         "replay" => Flight::Replay(Player {
+            // HOST(thread): the evaluator thread's startup, before any VM boots
             log: crate::host::read_to_string(&path).map_err(|e| format!("flight log {}: {e}", path.display()))?
                 .lines().map(str::to_owned).collect(),
             at: 0, report, base: crate::host::flight_base(), calls: 0, steps: 0, step: "start".into(), divergence: None, live: false,
@@ -174,6 +177,7 @@ pub fn finish() {
                     "expected": d.expected, "found": d.found}))}))
         }
     };
+    // TODO(#436): the flight report, written by its embedder's exit callback, in no issuance
     let _ = crate::host::write(&report, format!("{json}\n"));
 }
 

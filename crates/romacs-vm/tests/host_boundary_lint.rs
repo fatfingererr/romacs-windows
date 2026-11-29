@@ -712,7 +712,11 @@ fn spelled(api: &Api, needle: &[u8], prefix: bool, text: &[u8], i: usize) -> boo
     let exempt = (!api.unless_after.is_empty() && before.ends_with(api.unless_after.as_bytes()))
         || (!api.unless_before.is_empty() && text[end..].starts_with(api.unless_before.as_bytes()))
         || (api.unless_pure && pure_items(&text[end..]));
-    left && right && !exempt
+    // `Vm::wait` (L1b §3.1), a VM's wait pair, not a child's or a
+    // condition's: it names its wait first, or is reached through a `vm`.
+    let through_vm = before.strip_suffix(b"vm").is_some_and(|b| !b.last().is_some_and(|&c| ident(c)));
+    let vm_wait = needle == b".wait(" && (text[end..].starts_with(b"\"") || through_vm);
+    left && right && !exempt && !vm_wait
 }
 
 /// Whether REST starts with a pure `fs` item, or a `{…}` group of them.
@@ -864,6 +868,14 @@ fn known(api: &str) -> bool {
     APIS.iter().any(|a| a.name == api) || FORMS.contains(&api)
 }
 
+/// L1b's site qualifiers (`host_classes::host_effects_hold`), neither API nor
+/// class: `thread`, a site that runs only off the mutator; `via FUNCTION`,
+/// one whose caller FUNCTION wraps it in `Vm::wait` or `Vm::issue`; and
+/// `internal`, a host function L1b §3.2 lists as runtime-internal.
+fn qualifier(item: &str) -> bool {
+    item == "thread" || item == "internal" || item.strip_prefix("via ").is_some_and(|f| !f.is_empty() && !f.contains(' '))
+}
+
 
 /// What is wrong with SITES and their HOST COMMENTS: a site no comment
 /// covers, and a comment that names an unknown API, an API its line does not
@@ -878,7 +890,7 @@ fn problems(sites: &[Violation], comments: &[Tag]) -> Vec<String> {
         .map(|v| format!("  uncovered {}:{} {}", v.path, v.line, v.api)).collect();
     for t in comments {
         // A class is the census's (`host_classes`), not an API.
-        for api in t.apis.iter().filter(|a| !CLASSES.contains(&a.as_str())) {
+        for api in t.apis.iter().filter(|a| !CLASSES.contains(&a.as_str()) && !qualifier(a)) {
             let fault = if !known(api) { Some("unknown API") }
                 else if !at(&t.path, t.covers, api) { Some("covers nothing") }
                 else { None };
@@ -1059,7 +1071,7 @@ fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
             continue;
         }
         let path = !c.punct(m - 1, b':') || (m >= 3 && c.punct(m - 2, b':') && matches!(c.word(m - 3), "self" | "super" | "host"));
-        if c.word(m) == "effect" && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
+        if matches!(c.word(m), "effect" | "counted") && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
             return true;
         }
         m += 1;

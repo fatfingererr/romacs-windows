@@ -127,7 +127,8 @@ impl Leaf<'_> {
             channel.tls = Some(Box::new(session));
             return Ok(self.gnutls_make_error(tls::code::AGAIN));
         }
-        let result = if non_blocking { session.handshake_step(fd) } else { session.handshake(fd, interrupts).map(|()| true) };
+        // TODO(#436): the handshake's rounds write outside an issuance, until the TLS slice
+        let result = crate::host::gap(|| if non_blocking { session.handshake_step(fd) } else { session.handshake(fd, interrupts).map(|()| true) });
         if result.is_err() { session.stage = stage::HANDSHAKE_TRIED; }
         channel.tls = Some(Box::new(session));
         match result {
@@ -251,7 +252,8 @@ impl Leaf<'_> {
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.gnutls_make_error(-10)) };
         let Some(fd) = channel.outfd.as_ref().map(|f| f.as_fd()) else { return Ok(self.gnutls_make_error(tls::code::PUSH_ERROR)) };
         let Some(session) = channel.tls.as_deref_mut() else { return Ok(self.gnutls_make_error(-10)) };
-        let code = if session.bye(fd).is_ok() { 0 } else { tls::code::PUSH_ERROR };
+        // TODO(#436): the close_notify's write, outside an issuance, until the TLS slice
+        let code = if crate::host::gap(|| session.bye(fd)).is_ok() { 0 } else { tls::code::PUSH_ERROR };
         Ok(self.gnutls_make_error(code))
     }
 
@@ -261,7 +263,8 @@ impl Leaf<'_> {
         let Some(channel) = self.channel_mut(proc) else { return Handshake::Failed(-10) };
         let Some(fd) = channel.infd.as_ref().map(|f| f.as_fd()) else { return Handshake::Failed(tls::code::PULL_ERROR) };
         let Some(session) = channel.tls.as_deref_mut() else { return Handshake::Failed(-10) };
-        match session.handshake_step(fd) {
+        // TODO(#436): the handshake's rounds write outside an issuance, until the TLS slice
+        match crate::host::gap(|| session.handshake_step(fd)) {
             Ok(true) => Handshake::Ready,
             Ok(false) => Handshake::Pending,
             Err(code) => Handshake::Failed(code),

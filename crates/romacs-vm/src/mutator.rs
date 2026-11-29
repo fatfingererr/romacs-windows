@@ -20,6 +20,10 @@ pub(crate) struct Mutator {
     /// log takes them.
     // GC_CLASS(Free)
     pub(crate) l1_ordered: crate::stamps::OrderedCalls,
+    /// The boundaries this mutator ran and its pending take (`boundary.rs`):
+    /// numbers and flags, and the tally its crossings count in.
+    // GC_CLASS(Free)
+    pub(crate) boundaries: crate::boundary::Boundaries,
     /// The input stream this mutator's steps and Lisp read (command-loop
     /// DESIGN §2.1; GNU's `current_kboard`).
     // GC_CLASS(Free)
@@ -236,6 +240,7 @@ impl Mutator {
         Mutator {
             replaying: false,
             l1_ordered: Default::default(),
+            boundaries: crate::boundary::Boundaries::default(),
             current_stream: crate::command_loop::MAIN,
             #[cfg(feature = "owner-heaps")]
             value_cells: crate::value_cells::new_cells(),

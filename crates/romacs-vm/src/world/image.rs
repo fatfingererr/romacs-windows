@@ -63,12 +63,13 @@ impl Vm {
         self.conses.is_exclusive() && self.cells.is_exclusive() && self.closures.is_exclusive() && self.objects.is_exclusive()
     }
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 42] = [
+        let checks: [(&str, bool); 43] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
+            ("boundaries", self.boundaries_at_rest()),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
@@ -118,6 +119,11 @@ impl Vm {
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no world captured: {field} is not at rest"));
         }
+        self.no_foreign_resource()
+    }
+    /// Why an object of this VM cannot be captured: a resource of this
+    /// process (`Object::foreign_resource`).
+    fn no_foreign_resource(&self) -> Result<(), String> {
         match self.objects.iter().enumerate().find_map(|(at, object)| Some((at, object.foreign_resource()?))) {
             Some((at, what)) => Err(format!("no world captured: object {at} is {what}, a resource of this process")),
             None => Ok(()),
@@ -202,12 +208,13 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// this build with ENOSPC instead, as any failed write does. On a disk
 /// the holes stay holes.
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
+    crate::host::assert_off_mutator();
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
     if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
         return Ok(());
     }
-    // HOST(escape): fills the image file's holes: a write with no inverse
+    // HOST(thread, escape): fills the image file's holes, in a world capture, which consumes its VM: no turn follows
     rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, len as u64)
         .map_err(|e| format!("world image in memory (tmpfs): {e}"))
 }
@@ -320,6 +327,8 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
+    // The tally's scope is this process's: nothing installed it yet.
+    root.0.restore_boundaries();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

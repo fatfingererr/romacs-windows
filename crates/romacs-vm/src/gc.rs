@@ -358,6 +358,8 @@ struct NestingMark {
     handlers: usize,
     backtrace: usize,
     eval_depth: usize,
+    /// The entries the mutator's tally runs (`host::begin`).
+    entries: u32,
     native_quit: bool,
     macro_record: crate::macro_record::RecordMark,
 }
@@ -514,6 +516,7 @@ pub fn assert_no_retention_growth(
         report.objects.push(s.live_objects);
         report.bytes.push(s.live_bytes);
         // HOST(escape): stdout and stderr are sends another process reads
+        // TODO(#436): a test helper's stderr line, outside an issuance
         eprintln!(
             "retention size={n} collections={} objects={} bytes={} capacity={}",
             s.collections, s.live_objects, s.live_bytes, s.capacity_bytes
@@ -574,6 +577,7 @@ impl Vm {
             handlers: self.mutator.signal_handlers.len(),
             backtrace: self.mutator.backtrace.frames.len(),
             eval_depth: self.mutator.eval_depth,
+            entries: crate::host::entries(&self.mutator.boundaries.tally),
             native_quit: self.mutator.native_quit,
             macro_record: self.macro_record.mark(),
         };
@@ -596,6 +600,8 @@ impl Vm {
         self.mutator.signal_handlers.truncate(mark.handlers);
         self.mutator.backtrace.leave(mark.backtrace);
         self.mutator.eval_depth = mark.eval_depth;
+        self.recover_boundaries();
+        crate::host::restore_entries(&self.mutator.boundaries.tally, mark.entries);
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();
@@ -789,7 +795,7 @@ impl Vm {
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
         // Frozen region ids are scarce: at 75% in use, collect now.
-        if self.region_collect {
+        if self.attention & crate::ATTEND_REGION_COLLECT != 0 {
             return true;
         }
         let (allocated, budget) = self.collection_budget();

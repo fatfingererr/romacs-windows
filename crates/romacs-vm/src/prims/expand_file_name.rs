@@ -74,7 +74,8 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
 /// a world build's tracking (`world`), which sees the read when the
 /// directory could change the result, and so notes only a dependence as not captured.
 fn unread_directory(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Option<Value>, Fault> {
-    if !super::filename::absolute(&cx.string_bytes(name)?) { return Ok(None); }
+    let bytes = cx.string_bytes(name)?;
+    if !super::filename::absolute(cx, &bytes) { return Ok(None); }
     let dir = cx.untracked_variable("default-directory")?;
     if !stringp(cx, dir) { return Ok(None); }
     let bytes = cx.string_bytes(dir)?;
@@ -144,7 +145,7 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
         let home = home_directory(cx)?;
         Some(home_bytes(cx, home, &mut multibyte)?)
     } else { None };
-    Ok(match canonical(nm, dir, home.as_deref()) {
+    Ok(match canonical(nm, dir, home.as_deref(), &mut |name| user_home(cx, name)) {
         None => (name, true),
         // GNU would make an ill-formed multibyte string here, from a
         // multibyte HOME and a unibyte non-ASCII NAME.
@@ -169,10 +170,10 @@ pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, 
             let mut account = None;
             for variable in ["LOGNAME", "USER"] {
                 let Some(user) = super::environment::egetenv(cx, variable)? else { continue };
-                account = std::str::from_utf8(&c_string(user)).ok().and_then(crate::user_db::by_name);
+                account = std::str::from_utf8(&c_string(user)).ok().and_then(|name| cx.account_by_name(name));
                 if account.is_some() { break; }
             }
-            match account.or_else(|| crate::user_db::by_uid(crate::user_db::real_uid())).and_then(|account| account.home) {
+            match account.or_else(|| cx.account_by_uid(crate::user_db::real_uid())).and_then(|account| account.home) {
                 Some(home) => home.into_bytes(),
                 None => return Ok(Vec::new()),
             }
@@ -230,16 +231,16 @@ fn well_formed(mut bytes: &[u8]) -> bool {
 }
 
 /// GNU user_homedir: the absolute home of login NAME.
-fn user_home(name: &[u8]) -> Option<Vec<u8>> {
+fn user_home(cx: &mut Leaf<'_>, name: &[u8]) -> Option<Vec<u8>> {
     if name.is_empty() { return None; }
-    let home = crate::user_db::by_name(std::str::from_utf8(name).ok()?)?.home?;
+    let home = cx.account_by_name(std::str::from_utf8(name).ok()?)?.home?;
     home.starts_with('/').then(|| home.into_bytes())
 }
 
 /// Fexpand_file_name's Unix text rules (fileio.c:1316-1745) for NM against
 /// the absolute or already expanded DIR, HOME being get_homedir's value when
 /// NM starts with `~'. None means NM is returned unchanged.
-pub(crate) fn canonical(nm: &[u8], dir: &[u8], home: Option<&[u8]>) -> Option<Vec<u8>> {
+pub(crate) fn canonical(nm: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let at = |s: &[u8], i: usize| s.get(i).copied();
     let end_or_slash = |c: Option<u8>| matches!(c, None | Some(b'/'));
     if nm.first() == Some(&b'/') {
@@ -346,7 +347,7 @@ mod tests {
     use super::canonical;
 
     fn expand(nm: &str, dir: &str) -> String {
-        let out = canonical(nm.as_bytes(), dir.as_bytes(), Some(b"/home/u")).unwrap_or_else(|| nm.as_bytes().to_vec());
+        let out = canonical(nm.as_bytes(), dir.as_bytes(), Some(b"/home/u"), &mut |_| None).unwrap_or_else(|| nm.as_bytes().to_vec());
         String::from_utf8(out).unwrap()
     }
 

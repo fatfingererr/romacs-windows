@@ -306,7 +306,9 @@ when it was resolved already."
       (cons future (reverse callbacks)))))
 
 (defun romacs--isolate-notify (resolved)
-  "Run the callbacks RESOLVED, from `romacs--isolate-mark-resolved', names."
+  "Run the callbacks RESOLVED, from `romacs--isolate-mark-resolved', names.
+The frame that resolved it is settled first (`romacs--settle-take')."
+  (romacs--settle-take)
   (romacs--isolate-each (lambda (callback) (funcall callback (car resolved))) (cdr resolved)))
 
 (defun isolate-on-done (future callback)
@@ -1169,9 +1171,11 @@ identity (`romacs--isolate-hello-check' held it to this process's)."
             ;; callback sees a spent worker retired.
             (romacs--isolate-step isolate (list 'answered kind generation value)))
            ((eq kind 'message)
+            (romacs--settle-take)
             (run-hook-with-args 'isolate-message-functions isolate value))
            ;; A text frame, or a message that could not be read: the frame.
            ((memq kind '(text frame-error))
+            (romacs--settle-take)
             (run-hook-with-args 'isolate-message-functions isolate frame))
            ((eq kind 'memory)
             ;; A job child ending for growing past its budget, the one its
@@ -1181,7 +1185,9 @@ identity (`romacs--isolate-hello-check' held it to this process's)."
             (when (eq (aref isolate 10) 'job)
               (romacs--isolate-step isolate (list 'memory (romacs--isolate-memory-error (aref (aref isolate 11) 13))))))
            ((eq kind 'died)
-            (romacs--isolate-dead isolate 'isolate-died value)))))))
+            (romacs--isolate-dead isolate 'isolate-died value)))
+          ;; A frame no callback ran for is settled here.
+          (romacs--settle-take)))))
   (romacs--isolate-drain-waiting))
 
 (defun romacs--isolate-check-deadlines ()

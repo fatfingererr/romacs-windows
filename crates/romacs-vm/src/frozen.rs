@@ -1048,7 +1048,7 @@ impl Vm {
             let table = self.table_from_entries(*test, &entries);
             self.regions.set_object(id, i, Object::HashTable(Box::new(table)));
         }
-        if self.region_count() >= COLLECT_AT { self.region_collect = true; }
+        if self.region_count() >= COLLECT_AT { self.attention |= crate::ATTEND_REGION_COLLECT; }
         Ok(root)
     }
 
@@ -1115,7 +1115,7 @@ impl Vm {
             }
         }
         self.region_young.clear();
-        self.region_collect = false;
+        self.attention &= !crate::ATTEND_REGION_COLLECT;
     }
 
     /// A minor's: the regions attached since the last collection that LIVE
