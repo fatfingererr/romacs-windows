@@ -159,11 +159,13 @@ Its faces go in front of those already there."
 it has changed only from GROWN on and is coloured before that."
   (require 'romacs-treesit-code)
   (let ((base (alist-get 'code-block romacs-markdown-faces)))
-    (if (and (romacs-markdown--lasting-buffer-p) (romacs-treesit-code-language-p language))
-        (romacs-treesit-fontify-grown language beg end grown base)
-      ;; Coloured whole, its own face first put back over what was.
-      (put-text-property beg grown 'face base)
-      (romacs-markdown--colour-code language beg end))))
+    (cond ((not (romacs-treesit-code-language-p language))
+           (romacs-lexical-colour-grown language beg end grown base))
+          ((romacs-markdown--lasting-buffer-p)
+           (romacs-treesit-fontify-grown language beg end grown base))
+          ;; Coloured whole, its own face first put back over what was.
+          (t (put-text-property beg grown 'face base)
+             (romacs-markdown--colour-code language beg end)))))
 
 (defun romacs-markdown--colour-codes (codes)
   "Colour CODES, each (LANGUAGE BEG END GROWN) a code block's text in the

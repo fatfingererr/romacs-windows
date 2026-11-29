@@ -253,36 +253,105 @@ when it goes on in the same class (a string's escapes, a char's)."
         (cons (list last-from to class) (cdr spans))
       (cons span spans))))
 
-(defun romacs-lexical-spans (family beg end)
-  "The classes of BEG..END of the current buffer lexed as FAMILY, as
-\(FROM TO CLASS) spans in order, plain code left out.  After a
-definition's head, its name; its list of arguments calls nothing."
+(defun romacs-lexical--line-in (at next spans)
+  "The last line start after a newline of AT..NEXT, plain code lexed after
+SPANS, newest first, that text to come can change nothing before: nil for
+none.  A definition's head looks past its line for its name."
+  (save-excursion
+    (goto-char next)
+    (when (search-backward "\n" at t)
+      (let ((line (1+ (point))))
+        (pcase (car spans)
+          ;; A name found past the line, or still looked for there.
+          ((and `(,_ ,to . ,_) (guard (> to line))) nil)
+          ((and `(,_ ,to form) (guard (progn (goto-char to) (skip-chars-forward " \t\n" line) (= (point) line)))) nil)
+          (_ line))))))
+
+(defun romacs-lexical--lex (family beg end defining &optional keep)
+  "Lex BEG..END of the current buffer as FAMILY from a line start in plain
+code; DEFINING says whether a definition's arguments are still to come.
+Return (SPANS LINE . DEFINING): the spans in order, and with KEEP the
+last line start it may be lexed again from, or nil, and DEFINING there."
   (let ((runs (romacs-scanner-runs (alist-get family romacs-lexical--families) beg end))
-        (before nil) (spans nil) (defining nil))
+        (before nil) (spans nil) (line nil) (line-defining nil))
+    ;; What comes before the first mark is in the first state.
+    (when (and keep (or (null runs) (< beg (caar runs))))
+      (when-let* ((kept (romacs-lexical--line-in beg (if runs (caar runs) end) nil)))
+        (setq line kept line-defining defining)))
     (while runs
       (pcase-let* ((`(,at . ,state) (car runs))
-                   (span (romacs-lexical--span state before at (or (car-safe (cadr runs)) end) end)))
+                   (next (or (car-safe (cadr runs)) end))
+                   (span (romacs-lexical--span state before at next end)))
         (when (and defining span (eq (nth 2 span) 'head)) (setq span nil defining nil))
         (when span
           (setq spans (romacs-lexical--joined span spans))
           (when-let* ((name (and (eq (nth 2 span) 'form) (romacs-lexical--defined-name span))))
             (push name spans)
             (setq defining t)))
+        (when (and keep (memq state '(code bol)))
+          (when-let* ((kept (romacs-lexical--line-in at next spans)))
+            (setq line kept line-defining defining)))
         (setq before state runs (cdr runs))))
-    (nreverse spans)))
+    (cons (nreverse spans) (cons line line-defining))))
 
-(defun romacs-lexical-colour (language beg end)
-  "Colour BEG..END of the current buffer, LANGUAGE's code, by its lexical
-classes, each face in front of those there.  Return non-nil when
-LANGUAGE has a family (`romacs-lexical-languages'), else do nothing."
+(defun romacs-lexical-spans (family beg end)
+  "The classes of BEG..END of the current buffer lexed as FAMILY, as
+\(FROM TO CLASS) spans in order, plain code left out.  After a
+definition's head, its name; its list of arguments calls nothing."
+  (car (romacs-lexical--lex family beg end nil)))
+
+(defvar-local romacs-lexical--kept nil
+  "The line the last growing block may be lexed from: (LANGUAGE BLOCK LINE
+. DEFINING), BLOCK and LINE markers at its start and the line's, DEFINING
+as `romacs-lexical--lex' takes it; or nil.")
+
+(defun romacs-lexical--forget ()
+  "Keep no line to lex a block from."
+  (pcase romacs-lexical--kept
+    (`(,_ ,block ,line . ,_) (set-marker block nil) (set-marker line nil)))
+  (setq romacs-lexical--kept nil))
+
+(defun romacs-lexical--put (spans)
+  "Put SPANS' faces in front of those there."
+  (pcase-dolist (`(,from ,to ,class) spans)
+    (when-let* ((face (alist-get class romacs-lexical-faces)))
+      (add-face-text-property from to face))))
+
+(defun romacs-lexical--ready (language)
+  "The family LANGUAGE is coloured as, its faces ready, or nil."
   (when-let* ((family (romacs-lexical-family language)))
     ;; Its faces, the hunk's band then derived from them.
     (when (and (eq family 'diff) (not (featurep 'diff-mode)))
       (require 'diff-mode)
       (romacs-lexical--derive))
-    (pcase-dolist (`(,from ,to ,class) (romacs-lexical-spans family beg end))
-      (when-let* ((face (alist-get class romacs-lexical-faces)))
-        (add-face-text-property from to face)))
+    family))
+
+(defun romacs-lexical-colour (language beg end)
+  "Colour BEG..END of the current buffer, LANGUAGE's code, by its lexical
+classes, each face in front of those there.  Return non-nil when
+LANGUAGE has a family (`romacs-lexical-languages'), else do nothing."
+  (when-let* ((family (romacs-lexical--ready language)))
+    ;; Another block's line is as good as it was.
+    (when (and romacs-lexical--kept (<= beg (nth 1 romacs-lexical--kept) end))
+      (romacs-lexical--forget))
+    (romacs-lexical--put (romacs-lexical-spans family beg end))
+    t))
+
+(defun romacs-lexical-colour-grown (language beg end grown base)
+  "Colour BEG..END of the current buffer, LANGUAGE's code, as
+`romacs-lexical-colour' over the face BASE would, when its text before
+GROWN, a line start, is as it was and coloured so: from the last line
+start kept of it, else whole."
+  (when-let* ((family (romacs-lexical--ready language)))
+    (pcase-let* ((`(,kept-language ,block ,line . ,defining) romacs-lexical--kept)
+                 (kept (and block (eq kept-language language) (= block beg) (<= beg line grown)))
+                 (from (if kept (marker-position line) beg)))
+      (put-text-property from grown 'face base)
+      (pcase-let ((`(,spans ,next . ,next-defining) (romacs-lexical--lex family from end (and kept defining) t)))
+        (romacs-lexical--put spans)
+        (cond (next (romacs-lexical--forget)
+                    (setq romacs-lexical--kept (cons language (cons (copy-marker beg) (cons (copy-marker next) next-defining)))))
+              ((not kept) (romacs-lexical--forget)))))
     t))
 
 (defun romacs-lexical-string (language string)
