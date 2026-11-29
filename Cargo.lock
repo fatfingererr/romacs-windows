@@ -3615,6 +3615,7 @@ dependencies = [
  "twox-hash",
  "unicode-bidi",
  "unicode-segmentation",
+ "writeable",
  "zeroize",
 ]
 
