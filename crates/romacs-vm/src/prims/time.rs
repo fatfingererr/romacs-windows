@@ -711,7 +711,9 @@ fn significand_shift(n_bits: u64, d_bits: u64, below: impl FnOnce(i64) -> bool) 
 /// remainder doubled compares with the divisor, and scaled back.
 fn round_ratio(quotient: u64, twice: std::cmp::Ordering, shift: i64) -> f64 {
     let up = twice.is_gt() || (twice.is_eq() && quotient & 1 != 0);
-    (quotient + u64::from(up)) as f64 * 2.0_f64.powi(-i32::try_from(shift).unwrap_or(i32::MAX))
+    // 2^-SHIFT: a ratio of 128-bit words shifts by at most 180.
+    let scale = f64::from_bits(((1023 - shift) as u64) << 52);
+    (quotient + u64::from(up)) as f64 * scale
 }
 
 /// N / D, D positive, as GNU rounds it, while the shifted operands fit in
@@ -728,7 +730,8 @@ fn ratio_in_words(n: u128, d: u128) -> Option<f64> {
     } else {
         (n, if u32::try_from(-shift).ok()? > d.leading_zeros().checked_sub(1)? { return None } else { d << -shift })
     };
-    let (q, r) = (n / d, n % d);
+    let q = n / d;
+    let r = n - q * d;
     Some(round_ratio(u64::try_from(q).ok()?, (r << 1).cmp(&d), shift))
 }
 
