@@ -89,7 +89,10 @@ impl Splices<'_> {
 
     fn newline(&mut self, old: &Row, new: &Row) -> Result<(), ()> {
         if old.text.text.ends_with('\n') && new.text.text.ends_with('\n') {
-            self.copy_to(old.at + old.text.text.len() - 1, new.at + new.text.text.len() - 1, 1)?;
+            let before = old.at + old.text.text.len() - 1;
+            if before >= self.old_at {
+                self.copy_to(before, new.at + new.text.text.len() - 1, 1)?;
+            }
         }
         Ok(())
     }
@@ -177,7 +180,6 @@ struct Tail {
     text: String,
     history_bytes: usize,
     cursor: usize,
-    reflowed: bool,
     reflow: HashMap<u64, Vec<SourceSpan>>,
 }
 
@@ -219,7 +221,6 @@ impl Tail {
         let reflow = damage.reflow.into_iter().map(|row| (row.id, row.sources)).collect();
         let mut result = Self {
             alternate: damage.alternate, history, screen, text, history_bytes, cursor, reflow,
-            reflowed: damage.reflowed,
         };
         for row in &mut result.screen {
             row.at -= history_bytes;
@@ -234,6 +235,14 @@ impl Tail {
     }
 
     fn match_old(&self, old: &HashMap<u64, Row>, splices: &mut Splices<'_>) -> Result<(), ()> {
+        let mut last_destination = HashMap::new();
+        if !self.reflow.is_empty() {
+            for row in self.rows() {
+                if let Some(sources) = self.reflow.get(&row.id) {
+                    last_destination.extend(sources.iter().map(|source| (source.old_row, row.id)));
+                }
+            }
+        }
         for row in self.rows() {
             if let Some(origins) = self.reflow.get(&row.id) {
                 for source in origins {
@@ -241,14 +250,17 @@ impl Tail {
                         splices.columns(old, &row, source)?;
                     }
                 }
-                if (!self.reflowed || self.alternate) && let Some(old) = old.get(&row.id) {
-                    splices.newline(old, &row)?;
-                } else if let Some(last) = origins.last()
-                    && let Some(old) = old.get(&last.old_row)
-                    && last.old_column + last.columns >= old.text.cells()
-                    && last.new_column + last.columns >= row.text.cells()
-                {
-                    splices.newline(old, &row)?;
+                let delimiter = origins.last().and_then(|last| {
+                    let source = old.get(&last.old_row)?;
+                    (last.old_column + last.columns >= source.text.cells()
+                        && last.new_column + last.columns >= row.text.cells()
+                        && source.text.text.ends_with('\n')).then_some(source)
+                }).or_else(|| {
+                    last_destination.get(&row.id).is_none_or(|&last| last == row.id)
+                        .then(|| old.get(&row.id)).flatten()
+                });
+                if let Some(source) = delimiter {
+                    splices.newline(source, &row)?;
                 }
             } else if let Some(old) = old.get(&row.id) {
                 splices.row(old, &row)?;
@@ -281,6 +293,19 @@ pub(crate) struct Projection {
 mod tests {
     use super::*;
     use crate::terminal_proto::Cell;
+    use crate::terminal_publication::Publisher;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::Column;
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+    struct Width(usize);
+
+    impl Dimensions for Width {
+        fn columns(&self) -> usize { self.0 }
+        fn screen_lines(&self) -> usize { 2 }
+        fn total_lines(&self) -> usize { 2 }
+    }
 
     #[test]
     fn reflow_preserves_an_unchanged_hard_break() {
@@ -290,7 +315,7 @@ mod tests {
         let after = line(16);
         let tail = Tail {
             text: String::from("x\n"), alternate: false, history: vec![after], screen: vec![],
-            history_bytes: 2, cursor: 0, reflowed: true, reflow: [(7, vec![SourceSpan {
+            history_bytes: 2, cursor: 0, reflow: [(7, vec![SourceSpan {
                 old_row: 7, old_column: 0, new_column: 0, columns: 8,
             }])].into_iter().collect(),
         };
@@ -307,12 +332,37 @@ mod tests {
         let after = line(vec![]);
         let tail = Tail {
             text: String::from("\n"), alternate: false, history: vec![after], screen: vec![],
-            history_bytes: 1, cursor: 0, reflowed: false, reflow: [(7, vec![])].into_iter().collect(),
+            history_bytes: 1, cursor: 0, reflow: [(7, vec![])].into_iter().collect(),
         };
         let mut edits = Splices { edits: vec![], new_text: &tail.text, old_at: 0, new_at: 0 };
         tail.match_old(&[(7, before)].into_iter().collect(), &mut edits).unwrap();
         edits.copy_to(2, 1, 0).unwrap();
         assert_eq!(edits.edits, [TerminalEdit { bytes: 0..1, text: String::new() }]);
+    }
+
+    #[test]
+    fn delete_and_width_change_in_one_publication_keep_the_hard_break() {
+        let mut term = alacritty_terminal::Term::new(Default::default(), &Width(8), VoidListener);
+        let mut parser = Processor::<StdSyncHandler>::new();
+        let mut publisher = Publisher::default();
+        let mut projection = Projection::default();
+        let capture = |term: &mut alacritty_terminal::Term<VoidListener>, publisher: &mut Publisher,
+                       columns, revision| {
+            let state = Push { columns, rows: 2, running: true, ..Push::default() };
+            let (primary, alternate) = term.grids_mut();
+            publisher.capture(primary, alternate, false, true, state, revision, |row, columns| {
+                (0..columns).map(|column| Cell { c: row[Column(column)].c, ..Cell::default() }).collect()
+            }).unwrap()
+        };
+        parser.advance(&mut term, b"x\r\n");
+        projection.apply(capture(&mut term, &mut publisher, 8, 1)).unwrap();
+        parser.advance(&mut term, b"\x1b[H\x1b[8P\x1b[2;1H");
+        let lineage = term.resize_with_lineage(Width(16));
+        let (primary, alternate) = term.grids_mut();
+        publisher.resized(lineage, primary, alternate);
+
+        let delta = projection.apply(capture(&mut term, &mut publisher, 16, 2)).unwrap();
+        assert_eq!(delta[0].edits, [TerminalEdit { bytes: 0..1, text: String::new() }]);
     }
 
     #[test]
@@ -322,7 +372,7 @@ mod tests {
         let (before, after) = (line(8), line(4));
         let tail = Tail {
             text: String::from("abcd\n"), alternate: true, history: vec![after], screen: vec![],
-            history_bytes: 5, cursor: 0, reflowed: true, reflow: [(7, vec![SourceSpan {
+            history_bytes: 5, cursor: 0, reflow: [(7, vec![SourceSpan {
                 old_row: 7, old_column: 0, new_column: 0, columns: 4,
             }])].into_iter().collect(),
         };
