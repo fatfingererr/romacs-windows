@@ -311,7 +311,9 @@ impl Scanner {
     }
 
     fn follow(&mut self, cursor: &mut Cursor<'_>) -> Result<Option<Event>, ErrorKind> {
-        let container = self.stack.top().expect("a value in an open container");
+        let Some(container) = self.stack.top() else {
+            return Err(ErrorKind::Syntax);
+        };
         cursor.skip_space();
         let start = cursor.at;
         let next = cursor.take()?;
