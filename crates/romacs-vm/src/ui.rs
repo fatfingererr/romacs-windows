@@ -178,6 +178,7 @@ impl Vm {
     /// F on the terminal service, or the error a terminal command gives
     /// without one.
     pub(crate) fn with_terminal_host<R>(&mut self, f: impl FnOnce(&mut (dyn TerminalHost + 'static)) -> R) -> Result<R, String> {
+        crate::host::owner_guard("terminal-host");
         self.ui(|ui| ui.terminal_host.as_mut().map(|host| f(host.as_mut()))).flatten().ok_or_else(|| "No terminal host attached".into())
     }
 }

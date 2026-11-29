@@ -136,6 +136,7 @@ impl Leaf<'_> {
             None => (format!(":memory:{}", MEMORY_COUNT.fetch_add(1, Ordering::Relaxed) + 1).into_bytes(), true),
         };
         let name = c_string(&name);
+        crate::host::owner_guard("prim/leaf/sqlite.rs:sqlite_open");
         let opened = self.vm.issue(crate::host::Class::Acquisition, || {
             crate::host::sqlite_open(name).map_err(drop)?;
             // HOST(acquisition): `sqlite-open`'s connection and the file SQLite may make; host::sqlite_open is its guard

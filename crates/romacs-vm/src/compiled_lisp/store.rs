@@ -383,6 +383,7 @@ fn note_use_derived(store: &Path, path: &Path, source: &Path) {
     // HOST(via note_use): the store's entry runs it in host::kept(Cache)
     if let Ok(mut file) = host::open_store_file(&log, host::StoreOpen::Append) {
         let line = format!("{}\t{}\n", path.strip_prefix(generation(store)).unwrap_or(path).display(), source.display());
+        crate::host::owner_guard("compiled_lisp/store.rs:note_use");
         // HOST(via note_use): the store's entry runs it in host::kept(Cache)
         // HOST(escape): appends a line to the compiled-Lisp store's log
         let _ = file.write_all(line.as_bytes());

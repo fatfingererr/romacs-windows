@@ -39,6 +39,7 @@ pub(crate) fn records(bytes: &[u8]) -> Vec<Record> {
 impl Vm {
     /// The inotify descriptor the keyboard waits poll, while any watch is.
     pub(crate) fn file_notify_fd(&self) -> Option<RawFd> {
+        crate::host::owner_guard("inotify");
         self.inotify.as_ref().map(|fd| fd.as_raw_fd())
     }
 }
@@ -59,6 +60,7 @@ impl Leaf<'_> {
     /// inotify_add_watch on FILE with MASK (IN_MASK_ADD and IN_EXCL_UNLINK
     /// already in it), making the instance first: the watch descriptor.
     pub(crate) fn inotify_add_watch(&mut self, file: Value, mask: u32) -> Out {
+        crate::host::owner_guard("inotify");
         let name = std::ffi::CString::new(self.file_name_bytes(file)?)
             .map_err(|_| Fault::Wrong("filenamep", file))?;
         if self.vm.inotify.is_none() {
@@ -78,6 +80,7 @@ impl Leaf<'_> {
 
     /// inotify_rm_watch of WD.
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
+        crate::host::owner_guard("inotify");
         if self.vm.inotify.is_none() { return Ok(Value::NIL) }
         let removed = self.issue_with(crate::host::Class::Escape, |cx| {
             cx.vm.inotify.as_ref().map_or(Ok(()), |fd| crate::host::inotify_rm_watch(fd.as_fd(), wd as i32))
@@ -94,6 +97,7 @@ impl Leaf<'_> {
     /// The queued events as ((WD MASK COOKIE NAME) ...), NAME the decoded
     /// file name or nil; nil when none is queued or no watch is left.
     pub(crate) fn inotify_read(&mut self) -> Out {
+        crate::host::owner_guard("inotify");
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
         let bytes = crate::host::inotify_read(fd.as_fd())
             .map_err(|e| self.file_notify_error("Error while reading file system events", &e, Value::NIL))?;
@@ -120,6 +124,7 @@ impl Leaf<'_> {
 
     /// Close the instance: GNU's when the watch list empties.
     pub(crate) fn inotify_close(&mut self) {
+        crate::host::owner_guard("inotify");
         self.vm.inotify = None;
     }
 }

@@ -45,7 +45,8 @@ impl Link {
     /// A duplicate of a held descriptor, for a part of the session that
     /// talks to the resource itself (a terminal's helper).
     pub(crate) fn duplicate(&self, handle: u64, slot: usize) -> Result<OwnedFd, String> {
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
+        crate::host::owner_guard("keeper.rs:duplicate");
+        // HOST(pure, refused): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
         self.slot(handle, slot)?.try_clone().map_err(|e| e.to_string())
     }
 
@@ -57,7 +58,8 @@ impl Link {
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLIN)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(None); }
         let mut bytes = vec![0; max.clamp(1, 1 << 20)];
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table, read (L1b-0's ruling (b))
+        crate::host::owner_guard("keeper.rs:read");
+        // HOST(pure, refused): in-process: a duplicate in this process's own descriptor table, read (L1b-0's ruling (b))
         // TODO(#436): a kept descriptor's read, after a poll its caller runs unpaired, until the keeper slice
         let count = std::fs::File::from(fd.try_clone().map_err(|e| e.to_string())?).read(&mut bytes).map_err(|e| e.to_string())?;
         bytes.truncate(count);
@@ -77,6 +79,7 @@ impl Link {
         // TODO(#436): the keeper's write wait, unpaired, until the keeper slice
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLOUT)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(0); }
+        crate::host::owner_guard("keeper.rs:write");
         // HOST(acquisition): duplicates a kept descriptor to write it, an escape (rule 1: acquisition first)
         // TODO(#436): the keeper's write, unissued, until the keeper slice
         match std::fs::File::from(fd.try_clone().map_err(|e| e.to_string())?).write(bytes) {

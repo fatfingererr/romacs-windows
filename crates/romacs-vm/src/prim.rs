@@ -1603,6 +1603,7 @@ mod leaf {
         }
         /// GNU calls `display-warning`, which writes to stderr in batch.
         pub fn batch_warning(&self, kind: &str, text: &str) {
+            crate::host::owner_guard("prim.rs:batch_warning");
             // HOST(escape): stdout and stderr are sends another process reads
             // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             eprintln!("Warning ({kind}): {text}");

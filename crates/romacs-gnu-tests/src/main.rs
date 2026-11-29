@@ -416,7 +416,7 @@ fn main() {
     let evaluator = std::thread::Builder::new()
         .name("romacs-evaluator".into())
         .stack_size(EVALUATOR_STACK_SIZE)
-        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
+        // HOST(pure, internal): starts a thread of this process, no outside resource (rule 5)
         .spawn(evaluate);
     match evaluator.map(|thread| thread.join()) {
         Ok(Ok(())) => {}

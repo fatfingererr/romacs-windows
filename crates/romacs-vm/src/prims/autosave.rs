@@ -93,6 +93,7 @@ fn write_auto_save_list(cx, file: Value, text: Value) {
     options.write(true).create(true).truncate(true);
     // TODO(#436): the auto-save list opened by path, which a FIFO there blocks, until its own slice
     if let Ok(mut out) = cx.issue(crate::host::Class::Acquisition, || crate::host::open_output(&path, &options)) {
+        crate::host::owner_guard("prims/autosave.rs:write_auto_save_list");
         // HOST(escape): writes the auto-save file
         let _ = cx.issue(crate::host::Class::Escape, || out.write_all(&bytes));
         let _ = cx.fileio_close_output(out);
@@ -145,6 +146,7 @@ fn standard_stream(cx: &mut Leaf<'_>, stream: Value) -> std::result::Result<i32,
 
 fn flush(fd: i32) {
     use std::io::Write;
+    crate::host::owner_guard("prims/autosave.rs:flush");
     // HOST(escape): stdout and stderr are sends another process reads
     // TODO(#436): a standard stream's flush, outside an issuance until its writers are accounted
     let _ = match fd { 1 => std::io::stdout().flush(), 2 => std::io::stderr().flush(), _ => Ok(()) };

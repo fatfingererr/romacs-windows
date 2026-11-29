@@ -4020,6 +4020,7 @@ impl Vm {
                 line.extend_from_slice(view.bytes());
             }
             line.push(b'\n');
+            crate::host::owner_guard("lib.rs:primitive");
             // HOST(escape): stdout and stderr are sends another process reads
             // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);

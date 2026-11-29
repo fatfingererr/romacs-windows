@@ -541,6 +541,7 @@ fn copy_contents(cx: &mut Leaf<'_>, output: &mut std::fs::File, input: &mut host
 /// written before an error commits.
 fn write_marked(output: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    host::owner_guard("prims/filesave.rs:write_marked");
     host::assert_wrapped(host::Class::Escape);
     // HOST(escape, via copy_contents): writes `copy-file`'s bytes, inside its marked issuance
     Marked(output).write_all(bytes)
@@ -678,7 +679,7 @@ fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     }
     if keep_time != Value::NIL {
         let times = status.accessed().and_then(|atime| Ok(std::fs::FileTimes::new()
-            // HOST(pure): builds the times as a value; set_times below applies them
+            // HOST(pure, internal): builds the times as a value; set_times below applies them
             .set_accessed(atime).set_modified(status.modified()?)));
         // HOST(escape): `copy-file`'s preserved times on the copy: metadata others see
         if cx.issue(host::Class::Escape, || times.and_then(|times| output.set_times(times))).is_err() {

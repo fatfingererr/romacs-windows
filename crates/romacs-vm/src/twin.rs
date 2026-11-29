@@ -146,6 +146,7 @@ fn child(vm: &mut Vm, write: OwnedFd, work: impl FnOnce(&mut Vm) -> Result<Vec<u
         Ok(report) => report,
         Err(text) => [b"NO".as_slice(), text.as_bytes()].concat(),
     };
+    crate::host::owner_guard("twin.rs:child");
     // HOST(escape): writes to the twin's pipe
     // TODO(#436): the GC twin's child report, outside the write log's accounting, until the twin slice
     let _ = std::fs::File::from(write).write_all(&bytes);
@@ -396,6 +397,7 @@ fn settle(vm: &Vm, mut pending: Pending, deadline: Duration) -> Result<Agreed, S
 /// Ends the process, saying where, when they disagree; prints the figures.
 pub(crate) fn check(vm: &mut Vm, pending: Pending) {
     let collection = pending.collection;
+    crate::host::owner_guard("twin.rs:check");
     match settle(vm, pending, DEADLINE) {
         // HOST(escape): stdout and stderr are sends another process reads
         // TODO(#436): the GC twin's diagnostic line, outside the write log's accounting, until the twin slice
@@ -408,6 +410,7 @@ pub(crate) fn check(vm: &mut Vm, pending: Pending) {
 
 /// The process ends: its twin and its collector disagreed about WHAT.
 fn diverged(collection: u64, what: &str) -> ! {
+    crate::host::owner_guard("twin.rs:diverged");
     // HOST(escape): stdout and stderr are sends another process reads
     // TODO(#436): the GC twin's diagnostic line, outside the write log's accounting, until the twin slice
     eprintln!("{}", serde_json::json!({"twin": "diverged", "collection": collection, "what": what}));

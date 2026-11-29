@@ -867,6 +867,7 @@ impl Leaf<'_> {
         let network = self.process_type_is(proc, "network");
         let null = self.vm.issue(crate::host::Class::Acquisition, || crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true)))
             .map_err(|e| self.file_errno("Opening null device", &e))?;
+        crate::host::owner_guard("prim/leaf/process.rs:process_send_eof");
         // The peer sees the end of input: a shutdown for a network peer,
         // the old output end closed for any other. One issued escape.
         self.issue_with(crate::host::Class::Escape, |cx| {
@@ -1110,6 +1111,7 @@ impl Leaf<'_> {
             return Ok(Value::NIL);
         }
         let size = rustix::termios::Winsize { ws_row: height, ws_col: width, ws_xpixel: 0, ws_ypixel: 0 };
+        crate::host::owner_guard("prim/leaf/process.rs:process_window_size");
         let set = self.issue_with(crate::host::Class::Escape, |cx| match cx.channel(proc).and_then(|c| c.infd.as_ref()) {
             // HOST(escape): a pty's window size, which the child sees (`set-process-window-size`)
             Some(fd) => rustix::termios::tcsetwinsize(fd, size),
