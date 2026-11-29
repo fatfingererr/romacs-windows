@@ -143,6 +143,8 @@ fn within<T: Copy>(items: &[T], from: usize, to: usize, at: impl Fn(&T) -> usize
 }
 
 impl Walk {
+    /// Its faces' handles index TABLE.
+    pub(super) fn shows_in(&self, table: &TableRef) -> bool { self.table.id() == table.id() }
     /// A walk can answer a question whose text starts at FROM.
     fn starts_row(&self, from: usize) -> bool {
         from == self.from || self.rows.binary_search_by_key(&from, |&(_, buffer)| buffer).is_ok()

@@ -99,7 +99,8 @@ impl TableRef {
 }
 
 /// More faces than a screen shows in a long while: a table past this is
-/// dropped, so one that outlives many distinct merged faces stays small.
+/// dropped, so one that outlives many distinct merged faces stays small
+/// (`Vm::table_serves').
 const FACE_TABLE_LIMIT: usize = 4096;
 
 /// A window's faces: its table's, given with each use, with the window's
@@ -3647,10 +3648,16 @@ impl Vm {
     pub(crate) fn face_table(&self, table: &TableRef) -> &FaceTable {
         self.display_state.table(table)
     }
+    /// Whether TABLE takes more faces: it is under its limit, or rows kept
+    /// for the redisplay under way show in it (`shown_rows').
+    fn table_serves(&self, table: &TableRef) -> bool {
+        self.display_state.table(table).len() < FACE_TABLE_LIMIT
+            || self.display_state.walks.values().any(|walk| walk.shows_in(table))
+    }
     /// The faces shown so far, with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
         if let Some(table) = &self.display_state.face_table {
-            if self.display_state.table(table).len() < FACE_TABLE_LIMIT { return Ok(table.clone()); }
+            if self.table_serves(table) { return Ok(table.clone()); }
         }
         self.display_state.table_ids += 1;
         let id = self.display_state.table_ids;
@@ -3676,7 +3683,7 @@ impl Vm {
         let revision = self.display_state.face_revision;
         if let Some(at) = self.display_state.remapped.iter().position(|(r, d, v, _)| *r == revision && *d == datum && *v == values) {
             let table = self.display_state.remapped[at].3.clone();
-            if self.display_state.table(&table).len() < FACE_TABLE_LIMIT { return Ok(table); }
+            if self.table_serves(&table) { return Ok(table); }
             let (.., full) = self.display_state.remapped.remove(at);
             self.display_state.release(full);
         }
@@ -3704,7 +3711,7 @@ impl Vm {
             return self.display_faces();
         };
         if let Some(table) = self.display_state.terminal_tables.get(&session)
-            && self.display_state.table(table).len() < FACE_TABLE_LIMIT {
+            && self.table_serves(table) {
             return Ok(table.clone());
         }
         self.display_state.table_ids += 1;
