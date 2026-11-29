@@ -42,12 +42,13 @@ range and effective native property edits, wherever they occur."
         (funcall action)))
     (list :outside outside :runs runs :tree tree :native native)))
 
-(defun romacs-agent-markdown-fence-cost-tests--appends (language line kib)
-  "Measure two single-line appends to a LANGUAGE fence of about KIB KiB."
+(defun romacs-agent-markdown-fence-cost-tests--appends (language line kib &optional head)
+  "Measure two single-line appends to a LANGUAGE fence of about KIB KiB.
+HEAD is text before it."
   (with-current-buffer (generate-new-buffer " *markdown cost*")
     (unwind-protect
         (progn
-          (insert "```" language "\n")
+          (insert (or head "") "```" language "\n")
           (let ((seed-line (concat (substring line 0 -1) (make-string 58 ?\s) "\n")))
             (dotimes (_ (ceiling (* kib 1024) (length seed-line))) (insert seed-line)))
           (romacs-agent-log-faces--reface (point-min) (point-max))
@@ -83,9 +84,11 @@ range and effective native property edits, wherever they occur."
 
 (defun romacs-agent-markdown-fence-cost-tests--check (language line)
   "Check bounded face work for similarly sized LANGUAGE appends of LINE."
-  (let* ((samples (cl-loop for kib in '(2 20 80)
-                           append (romacs-agent-markdown-fence-cost-tests--appends language line kib)))
-         (rust (equal language "rust")))
+  (let* ((rust (equal language "rust"))
+         ;; A lexed fence is gone over once, its first time grown.
+         (samples (cl-loop for kib in '(2 20 80)
+                           for appends = (romacs-agent-markdown-fence-cost-tests--appends language line kib)
+                           append (if rust appends (cdr appends)))))
     (message "Fence face work %s (body bytes before append . counts): %S" language samples)
     (should-not
      (cl-loop for (_ . work) in samples
@@ -101,6 +104,17 @@ range and effective native property edits, wherever they occur."
   "An append to a rust fence writes by what came, not by the fence."
   (should (romacs-treesit-code-language-p 'rust))
   (romacs-agent-markdown-fence-cost-tests--check "rust" "fn f() { let n = 1; }\n"))
+
+(ert-deftest romacs-agent-markdown-fence-cost-elisp-append ()
+  "An append to an Emacs Lisp fence writes by what came, not by the fence."
+  (should-not (romacs-treesit-code-language-p 'emacs-lisp))
+  (romacs-agent-markdown-fence-cost-tests--check "elisp" "(defun f () \"text\")\n"))
+
+(ert-deftest romacs-agent-markdown-fence-cost-quoted-fence-before ()
+  "A quoted fence, coloured whole each time, leaves the growing one its line."
+  (let ((work (cdadr (romacs-agent-markdown-fence-cost-tests--appends
+                      "elisp" "(defun f () \"text\")\n" 20 "> ```elisp\n> (list 1)\n> ```\n"))))
+    (should (<= (plist-get work :runs) 24))))
 
 (provide 'romacs-agent-markdown-fence-cost-tests)
 ;;; romacs-agent-markdown-fence-cost-tests.el ends here
