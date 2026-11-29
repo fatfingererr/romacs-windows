@@ -368,6 +368,15 @@ pub(super) struct DisplayState {
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
     pub(super) mode_line_evals: u64,
+    /// The in-place writes to strings' characters and properties: every
+    /// `aset', fill and clear of one, and every property change.
+    pub(crate) string_writes: u64,
+    /// The mutable values the window's conversion read (`Vm::note_read'):
+    /// display specifications, glyph vectors and face lists, which nothing
+    /// in a window's key moves when Lisp changes one in place.
+    pub(crate) read: Vec<Value>,
+    /// It read what no copy compares: a form's or a variable's value.
+    pub(crate) read_unknown: bool,
     /// The layout questions displayed windows answered by approximation
     /// since `romacs--layout-refusals' last took them (VM2-WTPS1).
     pub(crate) refusals: Vec<LayoutRefusal>,
@@ -583,6 +592,9 @@ impl DisplayState {
             building_band: false,
             diagnostics: Default::default(),
             mode_line_evals: 0,
+            string_writes: 0,
+            read: vec![],
+            read_unknown: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
             check_told: std::collections::BTreeMap::new(),
@@ -591,7 +603,7 @@ impl DisplayState {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 29] = [
+const DISPLAY_VARIABLES: [&str; 42] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -603,7 +615,16 @@ const DISPLAY_VARIABLES: [&str; 29] = [
     "hscroll-margin", "maximum-scroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
+    // What the iterator shows a character as (`Look`), the prefixes rows
+    // start with, and what text reads its properties by.
+    "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex", "glyphless-char-display",
+    "unibyte-display-via-language-environment", "standard-display-table", "char-width-table", "word-wrap-by-category",
+    "line-prefix", "wrap-prefix", "char-property-alias-alist", "default-text-properties",
 ];
+/// The display variables whose lists rows read, changed in place as their
+/// values are: a list elsewhere (`mode-line-format', expanded each time)
+/// is its band's.
+const ROW_LISTS: [&str; 6] = ["buffer-invisibility-spec", "face-remapping-alist", "fringe-indicator-alist", "char-property-alias-alist", "default-text-properties", "cursor-type"];
 const MARK_ACTIVE: usize = 6;
 const TRANSIENT_MARK_MODE: usize = 7;
 
@@ -677,6 +698,15 @@ struct ShownKey {
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
     variables: Vec<Value>,
+    /// The writes to char tables' contents: a table its variable names is
+    /// changed in place (`char_table::writes').
+    tables: u64,
+    /// The in-place writes to strings (`DisplayState::string_writes'): one
+    /// a row shows, before, after or in place of text.
+    strings: u64,
+    /// How many of the images it published are cached still, and the
+    /// removals where one was a placeholder: a flushed image is decoded again.
+    images: (u64, u64),
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
@@ -721,6 +751,9 @@ struct Shown {
     /// Where its elements show the buffer's positions, for point to move
     /// over without converting them again (`reuse_shown').
     elements: Option<shown_rows::Elements>,
+    /// The lists and vectors its conversion read, as data
+    /// (`read_as_published'); none where one could not be copied.
+    read: Option<Vec<(Value, BoundedDatum)>>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -1890,6 +1923,8 @@ impl Vm {
         let id = self.window(self.var(root))?.id;
         let outer = self.display_state.converting.replace(id);
         self.display_state.walks.remove(&id);
+        self.display_state.read.clear();
+        self.display_state.read_unknown = false;
         let built = self.rebuild_window(root, slot, width, height);
         self.display_state.walks.remove(&id);
         self.display_state.converting = outer;
@@ -1911,10 +1946,9 @@ impl Vm {
         let (id, buffer, mini, view_generation, picture) = (w.id, w.buffer, w.mini, w.shows, pane_picture(w));
         self.set_var(slot, buffer);
         let mut shown = self.window_text(window, height, None)?;
-        let elements = shown.marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published)));
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks: _ } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -1963,9 +1997,10 @@ impl Vm {
         let snapshot = self.publish_window(snapshot);
         let point = self.window_point_value(window)?.as_integer()?;
         let key = self.shown_key(window, width, height)?;
+        let read = self.read_copies(&key);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, elements, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2589,8 +2624,59 @@ impl Vm {
             faces: self.display_state.face_revision,
             table: self.display_faces_for(window, buffer)?.id(),
             variables,
+            tables: crate::char_table::writes(),
+            strings: self.display_state.string_writes,
+            images: self.published_images(self.window(window)?.id),
             header,
         })
+    }
+    /// Note VALUE, a list or vector a window's conversion read, for the
+    /// window to be reused only while it is as it was (`read_as_published').
+    pub(crate) fn note_read(&mut self, value: Value) {
+        let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
+        if mutable && self.display_state.converting.is_some() && !self.display_state.read.contains(&value) {
+            self.display_state.read.push(value);
+        }
+    }
+    /// Note that a window's conversion read a form's or a variable's value:
+    /// it is not reused.
+    pub(crate) fn note_unknown(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_unknown = true; }
+    }
+    /// VALUE, a list or a vector of glyphs, as data: none where it is too
+    /// large or holds what no copy compares.
+    fn read_copy(&self, value: Value) -> Option<BoundedDatum> {
+        match self.object_if(value) {
+            Some(Object::Vector(items)) => {
+                let items = items.iter().map(|item| BoundedDatum::from_graph(&Graph(self), item.0).ok().map(|d| (*d).clone())).collect::<Option<Vec<_>>>()?;
+                BoundedDatum::new(&romacs_face::Datum::List(items)).ok()
+            }
+            _ => BoundedDatum::from_graph(&Graph(self), value.0).ok(),
+        }
+    }
+    /// Copies of what the conversion under way read (`note_read') and of the
+    /// lists KEY's variables name, with their values: none where one has no
+    /// copy, and the window is not reused.
+    fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
+        let lists: Vec<Value> = DISPLAY_VARIABLES.iter().zip(&key.variables).filter(|(name, value)| ROW_LISTS.contains(name) && self.cons_pair(**value).is_ok()).map(|(_, value)| *value).collect();
+        let read = std::mem::take(&mut self.display_state.read);
+        if std::mem::take(&mut self.display_state.read_unknown) { return None; }
+        read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
+    }
+    /// What the window's last conversion read in lists and vectors is as it
+    /// was. Their values are not rooted: a collection that could have moved
+    /// or freed one moved the key (`ShownKey::collections').
+    pub(crate) fn read_as_published(&self, id: u64) -> bool {
+        self.display_state.shown.get(&id).and_then(|shown| shown.read.as_ref())
+            .is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy)))
+    }
+    /// How many of the images window ID published are cached, and the cache's
+    /// removals when one it published was no image but a placeholder.
+    fn published_images(&self, id: u64) -> (u64, u64) {
+        let Some(published) = self.display_state.previous.get(&id) else { return (0, 0) };
+        let images: Vec<u32> = published.images.iter().filter(|image| image.surface == 0).map(|image| image.image).collect();
+        let cached = images.iter().filter(|&&image| image != 0 && self.images.holds(u64::from(image))).count() as u64;
+        (cached, if images.contains(&0) { self.images.removals() } else { 0 })
     }
     /// GNU redisplay's shortcut for the window in ROOT when nothing it shows
     /// changed since its last full snapshot (`ShownKey`) and point is where
@@ -2609,7 +2695,7 @@ impl Vm {
             return Ok(None);
         };
         let key = self.shown_key(window, width, height)?;
-        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) {
+        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) || !self.read_as_published(id) {
             return Ok(None);
         }
         let point = self.window_point_value(window)?.as_integer()?;

@@ -934,6 +934,7 @@ mod leaf {
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
             // The old text is wiped where it lies, not only replaced, and
             // past L1's hooks, which would keep a copy of it (P0A-8): an
@@ -1002,6 +1003,7 @@ mod leaf {
         }
         pub fn fill_string(&mut self, value: Value, code: u32) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let view = self.string_view(value)?;
             let mut bytes = Vec::new();
             if view.multibyte {

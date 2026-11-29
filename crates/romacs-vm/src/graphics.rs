@@ -139,6 +139,8 @@ pub(crate) struct ImageCache {
     /// The next id for `lookup-image' (GNU's cache slot index).
     ids: HashMap<ImageKey, u64>,
     next_id: u64,
+    /// The removals so far, for a placeholder, which no id names.
+    removals: u64,
 }
 
 impl ImageCache {
@@ -173,16 +175,26 @@ impl ImageCache {
     }
     /// Remove every entry KEEP says no to; the host ids of those it removed.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ImageKey, &ImageEntry) -> bool) -> Vec<u64> {
+        let held = self.entries.len();
         let mut released = vec![];
         self.entries.retain(|key, entry| {
             let kept = keep(key, entry);
             if !kept && !entry.failed { released.push(entry.facts.id); }
             kept
         });
+        if self.entries.len() < held { self.removals += 1; }
         let entries = &self.entries;
         self.ids.retain(|key, _| entries.contains_key(key));
         self.pending.retain(|_, key| entries.contains_key(key));
         released
+    }
+    /// Whether the image a display host knows as ID is cached.
+    pub(crate) fn holds(&self, id: u64) -> bool {
+        self.entries.values().any(|entry| !entry.failed && entry.facts.id == id)
+    }
+    /// How often an image left the cache.
+    pub(crate) fn removals(&self) -> u64 {
+        self.removals
     }
     /// GNU's `image-cache-size': the bytes the cached images' pixels take.
     pub(crate) fn size_in_bytes(&self) -> u64 {

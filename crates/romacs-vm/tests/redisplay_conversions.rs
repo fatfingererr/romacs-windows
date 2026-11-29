@@ -721,6 +721,17 @@ fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
     changed_in_place("strings", session, strings, "t", "(setcdr (cdr spec) (list 9))");
 }
 
+/// A face list, a list-valued variable and a variable a `:width' names,
+/// changed in place: nothing in the window's key moves.
+#[test]
+fn lists_and_variables_rows_read_changed_in_place_show_where_the_window_is_reused() {
+    for (change, settings) in [
+        ("(setcar (cdr r1-face) \"red\")", "(progn (setq r1-face (list :foreground \"blue\")) (put-text-property 1 9 'face r1-face))"),
+        ("(setcar r1-invisible 'other)", "(progn (setq r1-invisible (list 'hide)) (setq-local buffer-invisibility-spec (list r1-invisible)) (put-text-property 1 5 'invisible 'hide))"),
+        ("(setq r1-width 20)", "(progn (setq r1-width 4) (put-text-property 20 24 'display '(space :width r1-width)))"),
+    ] { changed_in_both(change, settings); }
+}
+
 /// A line the window truncates, its `$' replaced by a wide glyph, fringes
 /// off: at the edge it truncates at, point's line laid out alone places
 /// point as the window's own layout does. The margin of 0 lets point reach

@@ -2299,8 +2299,12 @@ impl Vm {
                 install_change(&mut buffer.properties, change, range, faces);
                 self.display_state.version += 1;
             }
-            Object::String(string) | Object::RawString(string) => install_change(&mut string.properties, change, range, faces),
+            Object::String(string) | Object::RawString(string) => {
+                install_change(&mut string.properties, change, range, faces);
+                self.display_state.string_writes += 1;
+            }
             Object::Bytes(bytes) => {
+                self.display_state.string_writes += 1;
                 let mut string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
                 install_change(&mut string.properties, change, range, faces);
                 *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
