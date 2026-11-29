@@ -730,6 +730,7 @@ fn main() {
         Err(_) if exit::installed() => exit::panicked("main thread"),
         Err(payload) => std::panic::resume_unwind(payload),
     };
+    romacs_vm_gui::watchdog::flush();
     exit::finish(end)
 }
 /// The session's end, when this process ran one.
@@ -946,6 +947,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
         return Err("--serve needs GNU's Lisp: --loadup or --gnu-lisp".into());
     }
     let title = if live { "romacs — VM" } else { "VM G1a" };
+    let input_epoch = Instant::now();
     let (mut host, sender) = PaintHost::new(&display, width, height, title.into(), serve.is_some())?;
     // X11 window managers place the default size as asked, larger than a
     // small screen: with no size given, it fills the screen instead.
@@ -964,7 +966,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let worker = spawn_evaluator(move || {
         if let Some(start) = start { startup::begin_phases(start); }
         // The main VM's one-second rule, watched from its start (watchdog.rs).
-        if live { romacs_vm_gui::watchdog::start(romacs_vm_gui::watchdog::threshold()); }
+        if live { romacs_vm_gui::watchdog::start(romacs_vm_gui::watchdog::threshold(), input_epoch); }
         let sender = std::sync::Arc::new(sender);
         let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
@@ -1895,7 +1897,10 @@ fn evaluate(
                         crate::diagnostic_line(&json!({"diagnostic":"terminal-passthrough","taken":fast == Ok(true),"ns":fast_start.elapsed().as_nanos()}));
                     }
                     match fast {
-                        Ok(true) => continue,
+                        Ok(true) => {
+                            if let Some(ingress) = ingress { romacs_vm_gui::watchdog::key_taken(ingress); }
+                            continue;
+                        }
                         Ok(false) => {}
                         Err(error) => echo::show(&mut vm, &error)?,
                     }
