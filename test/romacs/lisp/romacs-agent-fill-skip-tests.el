@@ -606,5 +606,35 @@ EXPECTED, when given with identical text, supplies the original faces."
                         '(("msg-1" nil) ("msg-1" nil) ("msg-1" t) ("msg-1" t)
                           ("msg-1" t) ("msg-1" t) ("msg-1" t)))))))))
 
+;; The host drops a tool's input deltas (`input_delta', host.rs): what a
+;; reader makes of a reply is the same without them.
+(ert-deftest romacs-agent-fill-skip-claude-input-deltas-say-nothing ()
+  (let* ((start (romacs-agent-fill-skip-tests--message-start "msg-a"))
+         (thinking (romacs-agent-fill-skip-tests--claude-block "msg-a" 0 "thinking" '("Before " "the call.") t))
+         (text (romacs-agent-fill-skip-tests--claude-block "msg-a" 1 "text" '("I will " "look.") t))
+         (tool (romacs-agent-fill-skip-tests--claude-streamed-tool "msg-a" 2))
+         (second (cons (romacs-agent-fill-skip-tests--message-start "msg-b")
+                       (romacs-agent-fill-skip-tests--claude-streamed-tool "msg-b" 0))))
+    (dolist (records (list (append (list start) thinking text tool
+                                   (list (romacs-agent-fill-skip-tests--message-start "msg-c"))
+                                   (romacs-agent-fill-skip-tests--claude-block "msg-c" 0 "text" '("Done.") t)
+                                   (romacs-agent-fill-skip-tests--turn-end 'claude 1 nil))
+                           ;; A message that is a call alone, then one cut short.
+                           (append second (list start) thinking
+                                   (romacs-agent-fill-skip-tests--claude-block "msg-a" 1 "text" '("Cut") nil)
+                                   (romacs-agent-fill-skip-tests--turn-end 'claude 1 'interrupted))))
+      (let ((without (cl-remove-if (lambda (record) (string-search "input_json_delta" (romacs-agent--json (cdr record)))) records)))
+        (should (= 1 (- (length records) (length without)) ))
+        (dolist (store '(jsonl sqlite))
+          (let (chats)
+            (dolist (these (list records without))
+              (romacs-agent-fill-skip-tests--with-turn
+               'claude store these
+               (lambda (session _lines)
+                 (push (car (romacs-agent-fill-skip-tests--fill session nil nil t)) chats))))
+            ;; The text and its faces: a row's own record number may differ.
+            (should (equal-including-properties (romacs-agent-fill-skip-tests--faces (nth 0 chats))
+                                                (romacs-agent-fill-skip-tests--faces (nth 1 chats))))))))))
+
 (provide 'romacs-agent-fill-skip-tests)
 ;;; romacs-agent-fill-skip-tests.el ends here
