@@ -1065,13 +1065,13 @@ says: its length."
   "In a buffer of journal lines, a function of a line's start and end
 saying whether it is a `stream_event' of a content block an `assistant'
 record among them says whole; nil when none does.  Claude writes an
-`assistant' record as each of a message's blocks ends, in order, under
-the message's id: a message's first N blocks are whole when its records
-hold N.  A block cut short, or still streaming, has none: its deltas
-are read, and every message's own start and end, so a block read takes
-its message's id.  A stream line starts with its message's id
-\(`api_message_id') and names its block by the event's `index'; no
-string can hold a quoted key."
+`assistant' record as each of a message's blocks ends, before the next
+begins, under the message's id: a block is whole when a record of its
+message follows, wherever the lines begin.  One cut short, or still
+streaming, has none: its deltas are read, and every message's own start
+and end.  A stream line starts with its message's id (`api_message_id')
+and a block's names it by the event's `index'; no string can hold a
+quoted key."
   (let ((whole (make-hash-table :test #'equal)))
     (goto-char (point-min))
     (while (re-search-forward romacs-agent--claude-assistant-end nil t)
@@ -1083,22 +1083,21 @@ string can hold a quoted key."
              (id (and (hash-table-p message) (gethash "id" message)))
              (content (and id (gethash "content" message))))
         (when (and (stringp id) (vectorp content))
-          (puthash id (+ (gethash id whole 0) (length content)) whole))))
+          (puthash id (line-beginning-position) whole))))
     (and (> (hash-table-count whole) 0)
          (lambda (start end)
            (and (eq (char-after (+ start 9)) ?a)
                 (save-excursion
                   (goto-char start)
                   (when-let* (((looking-at "{\"out\":{\"api_message_id\":\"\\([^\"]+\\)\""))
-                              (blocks (gethash (match-string 1) whole))
+                              (last (gethash (match-string 1) whole))
+                              ((< start last))
                               ((progn (goto-char end)
                                       (looking-back romacs-agent--claude-stream-end (max start (- end 200))))))
                     (goto-char start)
-                    ;; A block's event says which.  A message's own (its
-                    ;; start, its end) are read: a block of it still read
-                    ;; takes its id from its start.
-                    (and (re-search-forward "\"index\":\\([0-9]+\\)" end t)
-                         (< (string-to-number (match-string 1)) blocks)))))))))
+                    ;; A message's own events (its start, its end) name
+                    ;; no block, and are read.
+                    (re-search-forward "\"index\":[0-9]+" end t))))))))
 
 (defun romacs-agent--claude-session-rules (request)
   "The permission updates allowing REQUEST's tool for the rest of the

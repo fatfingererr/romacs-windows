@@ -164,18 +164,23 @@ are not part of it; CLOSE ends it."
 
 ;;; Reading
 
-(defun romacs-agent-events-read (session function &optional from end)
+(defun romacs-agent-events-read (session function &optional from end skip)
   "Call FUNCTION with each of SESSION's records, in order, from seq FROM
-\(inclusive) to seq END (exclusive) when given."
+\(inclusive) to seq END (exclusive) when given, but for those SKIP passes
+over (`romacs-agent--read-journal'): with it they are all held at once."
   (when-let* ((db (romacs-agent-events--db)))
     (romacs-agent-events--reading db
       (let ((rows (sqlite-select db "select record from events where session = ? and seq >= ? and seq < ? order by seq, rowid"
                                  (list (romacs-agent-id session) (or from 0) (or end most-positive-fixnum)) 'set)))
         (unwind-protect
             (let (row)
-              (while (setq row (sqlite-next rows))
-                (when-let* ((record (romacs-agent-events--parse (car row))))
-                  (when (hash-table-p record) (funcall function record)))))
+              (if skip
+                  (with-temp-buffer
+                    (while (setq row (sqlite-next rows)) (insert (car row) "\n"))
+                    (romacs-agent--read-lines function skip))
+                (while (setq row (sqlite-next rows))
+                  (when-let* ((record (romacs-agent-events--parse (car row))))
+                    (when (hash-table-p record) (funcall function record))))))
           (sqlite-finalize rows))))))
 
 (defun romacs-agent-events-after (session seq)

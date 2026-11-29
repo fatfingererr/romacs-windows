@@ -1024,9 +1024,11 @@ instances) is derived again when it changes.")
   :streamed-skip ()   optional: called in a buffer of journal lines, a
       function of a line's start and end saying whether it only streams
       what a whole record among them says again (Claude's `stream_event'
-      deltas before their `assistant' record), or what a chat never draws
-      (Codex's output deltas): a chat's replay passes over it unparsed
-      (`romacs-agent--read-journal');
+      deltas before their `assistant' record): a chat's replay passes
+      over it unparsed (`romacs-agent--read-journal');
+  :index-skip ()   optional: as :streamed-skip, the lines a session's
+      turn index reads nothing of, though a chat may draw them (Codex's
+      output deltas);
   :result-summary (START END)   optional: in a buffer of journal lines,
       the calls the line from START to END ends, read from its text
       unparsed, when it says nothing else: a list of (:id :failed :parent
@@ -3014,11 +3016,28 @@ begins there.  The journal itself keeps them all."
 \(a record's) when given, to place END (after a record) when given:
 places as its records' readers give them (bytes of a journal, seqs of
 SQLite, `romacs-agent-events-p'), passed on without looking inside.
-SKIP, for a journal, called in the buffer of the lines read, returns a
+SKIP, called in a buffer of the records read, one a line, returns a
 function of a line's start and end, or nil: the lines it says yes to are
-passed over, unparsed; SQLite's records are all read."
-  (if (romacs-agent-events-p session) (romacs-agent-events-read session function from end)
+passed over, unparsed."
+  (if (romacs-agent-events-p session) (romacs-agent-events-read session function from end skip)
     (romacs-agent--read-journal-file session function from end skip)))
+
+(defun romacs-agent--read-lines (function skip)
+  "Call FUNCTION with each record of the current buffer's lines, in order,
+but for those SKIP passes over (`romacs-agent--read-journal')."
+  (goto-char (point-min))
+  (let ((skip (and skip (save-excursion (funcall skip)))))
+    ;; Each line's end by a newline's search: `line-end-position' over a
+    ;; journal's long lines costs many times more.
+    (while (not (eobp))
+      (let* ((start (point))
+             (end (if (search-forward "\n" nil t) (1- (point)) (point-max))))
+        (unless (and skip (funcall skip start end))
+          (let ((record (ignore-errors
+                          (json-parse-string (buffer-substring start end)
+                                             :object-type 'hash-table :null-object :null :false-object :false))))
+            (when (hash-table-p record) (funcall function record))))
+        (goto-char (min (1+ end) (point-max)))))))
 
 (defun romacs-agent--read-journal-file (session function from end skip)
   "`romacs-agent--read-journal' of SESSION's journal file, FROM and END bytes."
@@ -3026,19 +3045,7 @@ passed over, unparsed; SQLite's records are all read."
     (when (file-readable-p journal)
       (with-temp-buffer
         (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil from end))
-        (goto-char (point-min))
-        (let ((skip (and skip (save-excursion (funcall skip)))))
-         ;; Each line's end by a newline's search: `line-end-position'
-         ;; over a journal's long lines costs many times more.
-         (while (not (eobp))
-          (let* ((start (point))
-                 (end (if (search-forward "\n" nil t) (1- (point)) (point-max))))
-            (unless (and skip (funcall skip start end))
-              (let ((record (ignore-errors
-                              (json-parse-string (buffer-substring start end)
-                                                 :object-type 'hash-table :null-object :null :false-object :false))))
-                (when (hash-table-p record) (funcall function record))))
-            (goto-char (min (1+ end) (point-max))))))))))
+        (romacs-agent--read-lines function skip)))))
 
 (defun romacs-agent--filter (process frames)
   "Handle the records PROCESS's supervisor sent, FRAMES the lines read last
