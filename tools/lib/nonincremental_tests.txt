@@ -35,6 +35,7 @@ romacs-vm::primitive_call_cost a_cold_list_scan_costs_what_the_plain_scan_does  
 romacs-vm::primitive_call_cost a_scan_past_the_last_syntax_run_looks_no_position_up  # instructions per character past a key's last run
 romacs-vm::primitive_call_cost a_scan_pays_little_besides_its_text  # instruction budgets for syntax scans
 romacs-vm::primitive_call_cost an_edit_pays_little_for_a_warm_syntax_index  # instruction budget for edits with a warm syntax index
+romacs-vm::primitive_call_cost bare_symbol_eval_stays_close_to_quoted_eval  # instruction budget for bare-symbol eval
 romacs-vm::primitive_call_cost bitwise_on_fixnums_stays_in_machine_words  # instruction budget for fixnum bitwise calls
 romacs-vm::primitive_call_cost proper_list_p_reads_each_cons_once  # instructions per cons
 romacs-vm::primitive_call_cost the_syntax_memo_follows_every_change_to_a_table  # instruction budget for cached skip-syntax

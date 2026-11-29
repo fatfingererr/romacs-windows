@@ -483,6 +483,9 @@ impl Vm {
         #[cfg(test)]
         VARIABLE_READS.with(|reads| reads.set(reads.get() + 1));
         let base = self.indirect_variable(slot);
+        if base == self.multibyte_slot {
+            return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });
+        }
         let binding = self.binding(base, false)?;
         if let Binding::Local(local) = binding {
             return Ok(self.local_value(local));
@@ -543,7 +546,7 @@ impl Vm {
     /// Where `variable_value` reads SLOT's value in the current buffer.
     fn variable_place(&mut self, slot: usize) -> Result<Place> {
         use forwarded::Fwd;
-        if self.indirect_variable(slot) != slot {
+        if slot == self.multibyte_slot || self.indirect_variable(slot) != slot {
             return Ok(Place::Each);
         }
         let local = matches!(self.binding(slot, false)?, Binding::Local(_)).then(|| Place::Local(Value::reference(slot + 1, 7)));
