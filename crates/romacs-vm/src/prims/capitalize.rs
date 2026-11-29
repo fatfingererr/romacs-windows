@@ -2,6 +2,7 @@
 //! word membership comes from the current buffer's syntax table.
 use super::*;
 use crate::lstring::{char_string, BYTE8_OFFSET};
+use crate::prim::leaf::CaseMapping;
 
 include!("capitalize-tables.in");
 
@@ -20,7 +21,7 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
         let code = if !multibyte && (128..256).contains(&code) {
             code + BYTE8_OFFSET
         } else { code };
-        let cased = word_start(cx, code)?;
+        let cased = word_start(code, |code| cx.case_mapping_character(code, false))?;
         if cased == code { return Ok(object); }
         let cased = if !multibyte && cased >= BYTE8_OFFSET { cased - BYTE8_OFFSET } else { cased };
         return Ok(Value::integer(i64::from(cased | flags)).unwrap());
@@ -29,9 +30,9 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
     if view.chars == 0 { return Ok(object); }
     let multibyte = view.is_multibyte();
     let chars: Vec<u32> = view.chars().map(|c| if !multibyte && c >= 128 { c + BYTE8_OFFSET } else { c }).collect();
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(view.bytes.len());
     for (&code, out) in chars.iter().zip(capitalized_chars(cx, &chars, None, initials)?) {
-        for c in out {
+        for &c in out.as_slice() {
             if multibyte {
                 let mut encoded = [0; 5];
                 let n = char_string(c, &mut encoded);
@@ -50,22 +51,30 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
 /// case_character over CHARS for `capitalize', or `upcase-initials' when
 /// INITIALS: what each character becomes. In a buffer, a character with
 /// the syntax prefix flag (PREFIXES) starts no word.
-pub(crate) fn capitalized_chars(cx: &mut Leaf<'_>, chars: &[u32], prefixes: Option<&[bool]>, initials: bool) -> std::result::Result<Vec<Vec<u32>>, Fault> {
+pub(crate) fn capitalized_chars(cx: &mut Leaf<'_>, chars: &[u32], prefixes: Option<&[bool]>, initials: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
     let words = word_flags(cx, chars)?;
+    let (multibyte, up, down) = cx.capitalization_readers(initials)?;
     let mut inword = false;
     let mut cased = Vec::with_capacity(chars.len());
     for (i, &code) in chars.iter().enumerate() {
-        // case_character: a special casing of several characters first, then the case
-        // table in a word (a changed final capital sigma is ς), else the titlecase.
-        let special = |full: &'static [u32]| (full.len() > 1).then(|| full.to_vec());
+        let special = |full: &'static [u32]| (full.len() > 1).then(|| CaseMapping::Expansion(full.to_vec()));
         let row = mapping(code);
-        let out = if inword && initials { vec![code] }
-            else if inword {
-                let down = row.and_then(|r| special(r.3)).map_or_else(|| cx.case_mapping_character(code, true).map(|c| vec![c]), Ok)?;
-                if code == 0x3a3 && down != [code] && !words.get(i + 1).copied().unwrap_or(false) { vec![0x3c2] } else { down }
+        let out = if inword {
+            if let Some(down) = &down {
+                let mapped = row.and_then(|r| special(r.3)).map_or_else(
+                    || down.character(code, multibyte).map(CaseMapping::One), Ok)?;
+                if code == 0x3a3 && mapped.as_slice() != [code] && !words.get(i + 1).copied().unwrap_or(false) {
+                    CaseMapping::One(0x3c2)
+                } else {
+                    mapped
+                }
             } else {
-                row.and_then(|r| special(r.2)).map_or_else(|| word_start(cx, code).map(|c| vec![c]), Ok)?
-            };
+                CaseMapping::One(code)
+            }
+        } else {
+            row.and_then(|r| special(r.2)).map_or_else(
+                || word_start(code, |code| up.character(code, multibyte)).map(CaseMapping::One), Ok)?
+        };
         cased.push(out);
         inword = words[i] && (inword || !prefixes.is_some_and(|p| p[i]));
     }
@@ -95,10 +104,10 @@ fn upcase_initials(cx, object: Value) {
 /// case_character's one-character titlecase of CODE at a word start: its
 /// titlecase property when that changes it, a titlecase letter itself
 /// (its uppercase differs), else the current upcase table.
-fn word_start(cx: &mut Leaf<'_>, code: u32) -> std::result::Result<u32, Fault> {
+fn word_start(code: u32, upper: impl FnOnce(u32) -> std::result::Result<u32, Fault>) -> std::result::Result<u32, Fault> {
     match mapping(code) {
         Some(row) if row.1 != code => Ok(row.1),
         _ if Leaf::unicode_case(code, false) != code => Ok(code),
-        _ => cx.case_mapping_character(code, false),
+        _ => upper(code),
     }
 }
