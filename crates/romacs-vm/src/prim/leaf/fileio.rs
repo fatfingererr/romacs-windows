@@ -73,20 +73,19 @@ impl Leaf<'_> {
         self.vm.visit_with_truename(truename)
     }
 
-    /// FILE's writes forced to disk, an issued escape.
+    /// FILE's writes forced to disk.
     pub fn fileio_sync_output(&mut self, file: &std::fs::File) -> std::io::Result<()> {
         crate::host::owner_guard("prim/leaf/fileio.rs:fileio_sync_output");
         // HOST(escape): forces a file's writes to disk: no inverse
-        self.vm.issue(crate::host::Class::Escape, || file.sync_all())
+        file.sync_all()
     }
 
-    /// FILE closed, an issued escape.
+    /// FILE closed.
     pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
-        self.vm.issue(crate::host::Class::Escape, || crate::host::close_file(file))
+        crate::host::close_file(file)
     }
 
-    /// BYTES written to FILE, each write an issued escape whose progress is
-    /// the bytes it wrote; a full descriptor waited on in a wait.
+    /// BYTES written to FILE, a full descriptor waited on in a wait.
     pub fn fileio_write_output(&mut self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write as _;
         let deadline = crate::host::monotonic() + std::time::Duration::from_secs(1);
@@ -94,12 +93,7 @@ impl Leaf<'_> {
             if crate::host::monotonic() >= deadline {
                 return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
             }
-            let written = self.vm.issue_marked(crate::host::Class::Escape, || {
-                let written = file.write(bytes);
-                if written.as_ref().is_ok_and(|&n| n > 0) { crate::host::crossing(crate::host::Class::Escape); }
-                written
-            });
-            match written {
+            match file.write(bytes) {
                 Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
                 Ok(n) => bytes = &bytes[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,

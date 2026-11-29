@@ -30,7 +30,6 @@ fn message(cx, format_string: Value; rest args) -> Step {
             let noninteractive = cx.intern("noninteractive");
             crate::host::owner_guard("prims/message.rs:message");
             // HOST(escape): `message` on stderr in batch: a send
-            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             if cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL { eprintln!(); }
         }
         // message3 first ends a part line printing left in the log; only
@@ -99,11 +98,9 @@ fn logged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         if crate::host::messages_to_stderr() || cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL {
             crate::host::owner_guard("prims/message.rs:logged");
             // HOST(escape): `message` on stderr in batch: a send
-            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             let mut err = std::io::stderr().lock();
             crate::host::owner_guard("prims/message.rs:logged");
             // HOST(escape): `message` on stderr in batch: a send
-            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             let _ = err.write_all(&cx.string_bytes(text)?).and_then(|()| err.write_all(b"\n"));
         }
     }

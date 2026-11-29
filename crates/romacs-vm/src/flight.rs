@@ -115,7 +115,6 @@ fn install(flight: Option<Flight>) -> Option<Flight> {
 /// one starts records too. A report of the run is written beside the log
 /// when it ends (`finish`).
 pub fn start_from_environment() -> Result<(), String> {
-    crate::host::assert_off_mutator();
     let Some(spec) = crate::host::take_marker("ROMACS_FLIGHT") else { return Ok(()) };
     let spec = spec.to_string_lossy().into_owned();
     let (role, path) = spec.split_once(':').ok_or_else(|| format!("ROMACS_FLIGHT={spec}: want record:PATH or replay:PATH"))?;
@@ -177,7 +176,6 @@ pub fn finish() {
                     "expected": d.expected, "found": d.found}))}))
         }
     };
-    // TODO(#436): the flight report, written by its embedder's exit callback, in no issuance
     let _ = crate::host::write(&report, format!("{json}\n"));
 }
 

@@ -74,7 +74,6 @@ impl Vm {
         let Some(store) = &self.source_cache.store else {
             return Ok(None);
         };
-        // TODO(#436): the source cache's index read by path, unpaired, until the shared-read slice
         let Ok(hash) = crate::host::read_to_string(store.join(format!("source-{k}"))) else {
             return Ok(None);
         };
@@ -262,18 +261,15 @@ fn valid_artifact(a: &Artifact) -> bool {
 }
 
 /// DATA, the source cache's artifact for key K, published in STORE and
-/// indexed by K. The source cache is derived (DESIGN §1.1, §2.3's `cache`):
-/// its writes make no boundary.
+/// indexed by K.
 fn publish_source_ir(store: &std::path::Path, k: &str, data: &str) -> Result<()> {
     let mut builder = ImageBuilder::default();
     builder.string_raw(data);
     let digest: [u8; 32] = Sha256::digest(data.as_bytes()).into();
-    crate::host::kept(crate::host::Class::Cache, || {
-        let hash = builder.publish(store, digest)?;
-        let index = store.join(format!("source-{k}"));
-        let temporary = store.join(format!(".source-{k}-{}", crate::host::pid()));
-        crate::host::write(&temporary, hash)
-            .and_then(|()| crate::host::rename(&temporary, index))
-            .map_err(|e| e.to_string())
-    })
+    let hash = builder.publish(store, digest)?;
+    let index = store.join(format!("source-{k}"));
+    let temporary = store.join(format!(".source-{k}-{}", crate::host::pid()));
+    crate::host::write(&temporary, hash)
+        .and_then(|()| crate::host::rename(&temporary, index))
+        .map_err(|e| e.to_string())
 }

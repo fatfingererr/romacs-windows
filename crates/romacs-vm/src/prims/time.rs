@@ -475,7 +475,7 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
         Some(r) if r.starts_with('/') => std::path::PathBuf::from(r),
         Some(r) => std::path::PathBuf::from(ZONEINFO).join(r),
     };
-    // A zone file is read by path, which can name a FIFO: a wait (L1b §3.1).
+    // A zone file is read by path, which can name a FIFO: a wait.
     match cx.wait("zone file", || crate::host::zone_file(&path)) {
         Ok(bytes) if bytes.starts_with(b"TZif") => {
             let file = crate::tzfile::TzFile::parse(&bytes)

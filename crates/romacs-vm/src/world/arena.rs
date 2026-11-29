@@ -1209,7 +1209,6 @@ fn scrub(heap: &mut Heap<'_>) {
 /// Copy the data extents of FROM's first LEN bytes to the same offsets
 /// of TO, and make TO LEN bytes long: its holes stay holes.
 fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io::Result<()> {
-    crate::host::assert_off_mutator();
     let len = len as u64;
     let mut at = 0u64;
     while at < len {
@@ -1235,7 +1234,6 @@ fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io
 /// The caller holds the allocator's lock, so nothing here may allocate.
 fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) -> std::io::Result<()> {
     static BUFFER: std::sync::Mutex<[u8; 1 << 20]> = std::sync::Mutex::new([0; 1 << 20]);
-    crate::host::assert_off_mutator();
     let ended = || std::io::Error::other("the backing file ended early");
     let mut at = start;
     while at < end {

@@ -140,11 +140,9 @@ fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let flags = rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::APPEND
         | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC;
     let mode = rustix::fs::Mode::from_raw_mode(0o666);
-    // TODO(#436): the rig's own open, before its phase, outside an issuance until the phase's entry is a logged host call
     // HOST(rustix::file, acquisition): the rig's diagnostic or record file, opened before its unit; the refusal path's
     // own, so no thread owner's guard precedes it
     let fd = rustix::fs::open(path, flags, mode)?;
-    // TODO(#436): as the open's
     // HOST(rustix::file, acquisition): the kind of the file just opened, the refusal path's own
     let stat = rustix::fs::fstat(&fd)?;
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::RegularFile {
@@ -169,7 +167,6 @@ fn diagnose(text: std::fmt::Arguments<'_>) {
         line[end] = b'\n';
     }
     if let Some((_, file)) = DIAGNOSTIC.get() {
-        // TODO(#436): no Vm in the refusal path; the abort ends every segment, so no rollback follows the write
         // HOST(escape): a refusal's or a panic's one line, the refusal path's own, so no thread owner's guard
         // precedes it (it would refuse again)
         let _ = rustix::io::write(file, &line[..(end + 1).min(LINE)]);

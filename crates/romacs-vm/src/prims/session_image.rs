@@ -59,9 +59,9 @@ fn header(parts: &[(&str, usize, bool, String)]) -> Vec<u8> {
 /// beside PATH, sync it, and rename it over PATH.
 fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[Value]) -> std::io::Result<u64> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    let (temporary, mut file) = cx.issue(host::Class::Acquisition, || host::temp_file(&parent.join(".session-XXXXXX")))?;
-    crate::host::owner_guard("prims/session_image.rs:publish");
-    let written = cx.issue_with(host::Class::Escape, |cx| {
+    let (temporary, mut file) = host::temp_file(&parent.join(".session-XXXXXX"))?;
+    let written = (|| {
+        crate::host::owner_guard("prims/session_image.rs:publish");
         // HOST(escape): writes and syncs the session image file
         file.write_all(head)?;
         crate::host::owner_guard("prims/session_image.rs:publish");
@@ -79,8 +79,8 @@ fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[
         host::rename(&temporary, path)?;
         host::sync_dir(parent)?;
         Ok(head.len() as u64)
-    });
-    if written.is_err() { let _ = cx.issue(host::Class::Escape, || host::remove_file(&temporary)); }
+    })();
+    if written.is_err() { let _ = host::remove_file(&temporary); }
     written
 }
 
@@ -162,7 +162,6 @@ fn internal(bytes: &[u8]) -> bool {
 defsubr! { name = "romacs--session-image-read", gnu = "romacs:session-image", effect = Reads,
 fn session_image_read(cx, file: Value) {
     let path = path_of(cx, file)?;
-    // TODO(#436): a session image read by path, unpaired, until the shared-read slice
     let bytes = host::read_file(&path).map_err(|e| file_fault(cx, "Reading session image", file, io_text(e)))?;
     let mut parts = parts(&bytes).map_err(|reason| file_fault(cx, "Reading session image", file, reason))?.into_iter();
     drop(bytes);
