@@ -10,7 +10,9 @@ use super::Value;
 // `rule', `html') to faces. With FROM, only the blocks from the one before
 // FROM's are written again: the text before FROM has not changed since the
 // last call. Runs inside `with-silent-modifications', else signals. Returns
-// (START . CODES): where the writes start, and the code blocks written,
+// (START CHANGED . CODES): where the blocks written start, the first
+// position there that had another face (nil: none did; a language's
+// colours in front of its code's face are none), and those blocks' code,
 // each (LANGUAGE BODY-START BODY-END GROWN-FROM), LANGUAGE a string or nil.
 // GROWN-FROM, when not nil, is where a fence's body has changed from (its
 // end: nowhere): its faces before that, and what its language's colours put

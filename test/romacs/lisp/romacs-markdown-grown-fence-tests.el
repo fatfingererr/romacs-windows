@@ -8,7 +8,7 @@
 (defun romacs-markdown-grown-fence-tests--fontify (&optional from)
   "Call the native region fontifier with FROM and return CODES."
   (with-silent-modifications
-    (cdr (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces from))))
+    (cddr (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces from))))
 
 (ert-deftest romacs-markdown-grown-fence-codes-keep-the-faced-prefix ()
   "A grown fence reports where, and its faced start is left alone."
