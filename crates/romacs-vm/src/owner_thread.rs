@@ -55,12 +55,6 @@ pub(crate) fn set_thread_owner(on: bool) {
     });
 }
 
-/// How many threads are marked thread owners, for tests.
-#[cfg(test)]
-pub(crate) fn thread_owners() -> usize {
-    THREAD_OWNERS.load(Ordering::SeqCst)
-}
-
 /// Whether this thread runs a thread owner. A thread marks itself before
 /// it runs as one, so its own reads see its count.
 #[inline(always)]
@@ -78,7 +72,7 @@ pub(crate) fn refuse_host(name: &str) {
 }
 
 /// What a refusal refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Load,
     Intern,
@@ -141,7 +135,7 @@ fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC;
     let mode = rustix::fs::Mode::from_raw_mode(0o666);
     // TODO(#436): the rig's own open, before its phase, outside an issuance until the phase's entry is a logged host call
-    // HOST(rustix::file, acquisition): the rig's diagnostic or record file, opened before its unit; the refusal path's
+    // HOST(rustix::file, acquisition): the rig's diagnostic file, opened before its unit; the refusal path's
     // own, so no thread owner's guard precedes it
     let fd = rustix::fs::open(path, flags, mode)?;
     // TODO(#436): as the open's
@@ -186,19 +180,11 @@ pub(crate) fn refuse_with(kind: Kind, name: impl FnOnce() -> String) {
 }
 
 /// Refuse KIND's NAME: its line in the diagnostic file, then the process
-/// ends. It runs before the write it guards. While this thread's own phase is
-/// recorded (`Vm::start_recording`, the finding-by-running pass on one
-/// mutator) it records the refusal instead and returns, and the write goes
-/// ahead: one mutator has no other thread to race. Another phase's recording
-/// changes nothing here.
+/// ends. It runs before the write it guards.
 #[cold]
 #[inline(never)]
 #[track_caller]
 pub(crate) fn refuse(kind: Kind, name: &str) {
-    if recorded_here() {
-        record(kind, name, std::panic::Location::caller());
-        return;
-    }
     diagnose(format_args!("(owner-refused {} {name:?})", kind.name()));
     // A test's refusal says where, on stderr past the test harness's capture.
     #[cfg(test)]
@@ -208,93 +194,6 @@ pub(crate) fn refuse(kind: Kind, name: &str) {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), report.as_bytes());
     }
     std::process::abort()
-}
-
-/// The shared phase whose refusals are recorded, not made (`refuse`), or 0.
-static RECORDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The shared phases begun in the process: each takes the next number, from
-/// 1, and none is used again.
-static PHASES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-thread_local! {
-    /// The last shared phase this thread began and has not ended, or 0.
-    static PHASE: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Whether this thread's phase is the one recorded.
-fn recorded_here() -> bool {
-    let phase = RECORDING.load(Ordering::Relaxed);
-    phase != 0 && phase == PHASE.with(Cell::get)
-}
-
-/// The phase recorded, or 0, for tests.
-#[cfg(test)]
-pub(crate) fn recording() -> u64 {
-    RECORDING.load(Ordering::Relaxed)
-}
-
-/// A recording's file and the refusals it saw, each by its kind, its name with
-/// its numbers taken out (an entry, a slot, a heap) and the guard it reached.
-struct Record {
-    file: std::fs::File,
-    seen: std::collections::HashMap<(Kind, String, &'static std::panic::Location<'static>), u64>,
-}
-
-static RECORD: std::sync::Mutex<Option<Record>> = std::sync::Mutex::new(None);
-
-/// Record PHASE's refusals to PATH: each new one's line with its backtrace,
-/// then, at `stop_recording`, how often each came. One phase at a time.
-fn start_recording(phase: u64, path: &std::path::Path) -> std::io::Result<()> {
-    let mut slot = RECORD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.is_some() {
-        return Err(std::io::Error::other("another phase is recorded already"));
-    }
-    *slot = Some(Record { file: open_regular(path)?, seen: Default::default() });
-    RECORDING.store(phase, Ordering::Relaxed);
-    Ok(())
-}
-
-/// Stop recording PHASE, if it is the one recorded: each refusal's count
-/// written, then how many there were.
-fn stop_recording(phase: u64) -> usize {
-    let mut slot = RECORD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if phase == 0 || RECORDING.load(Ordering::Relaxed) != phase {
-        return 0;
-    }
-    RECORDING.store(0, Ordering::Relaxed);
-    let Some(mut record) = slot.take() else { return 0 };
-    let mut counts: Vec<_> = record.seen.iter().collect();
-    counts.sort_by(|a, b| b.1.cmp(a.1));
-    for ((kind, name, at), n) in &counts {
-        // A write to the record's file (`open_regular`'s acquisition): the refusal path's own.
-        let _ = writeln!(record.file, "(owner-count {} {name:?} \"{}:{}\" {n})", kind.name(), at.file(), at.line());
-    }
-    counts.len()
-}
-
-/// Record KIND's NAME, refused at AT: its first time with its backtrace.
-fn record(kind: Kind, name: &str, at: &'static std::panic::Location<'static>) {
-    // Each run of digits one `N`.
-    let mut general = String::with_capacity(name.len());
-    for c in name.chars() {
-        if !c.is_ascii_digit() {
-            general.push(c);
-        } else if !general.ends_with('\u{0}') {
-            general.push('\u{0}');
-        }
-    }
-    let general = general.replace('\u{0}', "N");
-    let mut guard = RECORD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(record) = guard.as_mut() else { return };
-    let n = record.seen.entry((kind, general, at)).or_insert(0);
-    *n += 1;
-    if *n == 1 {
-        let trace = std::backtrace::Backtrace::force_capture().to_string();
-        let frames: Vec<&str> = trace.lines().filter(|l| l.contains("romacs_vm::") && !l.contains("owner_thread::")).take(24).collect();
-        // A write to the record's file (`open_regular`'s acquisition): the refusal path's own.
-        let _ = writeln!(record.file, "(owner-recorded {} {name:?} \"{}:{}\")\n{}", kind.name(), at.file(), at.line(), frames.join("\n"));
-    }
 }
 
 /// Install, once, the hook that ends the process on any panic while the
@@ -318,21 +217,11 @@ pub(crate) fn install_abort_hook() {
 /// The panic hook's installation (`install_abort_hook`).
 static ABORT_HOOK: std::sync::Once = std::sync::Once::new();
 
-/// Whether the embedder installed the panic hook at its start.
-pub(crate) fn abort_hook_installed() -> bool {
-    ABORT_HOOK.is_completed()
-}
-
 /// The shared mode's state on one mutator.
 #[derive(Default)]
 pub(crate) struct SharedMode {
     /// The mode is on.
     on: bool,
-    /// This mutator marked its thread a thread owner's (`mark_thread_owner`),
-    /// which its end, or its drop, takes back.
-    thread_owner: bool,
-    /// The phase's number while the mode is on, else 0.
-    phase: u64,
 }
 
 impl Drop for SharedMode {
@@ -342,29 +231,10 @@ impl Drop for SharedMode {
         if self.on {
             SHARED_MODES.fetch_sub(1, Ordering::Relaxed);
         }
-        if self.thread_owner {
-            set_thread_owner(false);
-        }
-        self.end_phase();
     }
 }
 
 impl SharedMode {
-    /// Begin a phase on this thread.
-    fn begin_phase(&mut self) {
-        self.phase = PHASES.fetch_add(1, Ordering::Relaxed) + 1;
-        PHASE.with(|p| p.set(self.phase));
-    }
-    /// End the phase, its recording, if any, with it: its end's and its
-    /// mutator's drop's both.
-    fn end_phase(&mut self) {
-        let phase = std::mem::take(&mut self.phase);
-        if phase == 0 {
-            return;
-        }
-        stop_recording(phase);
-        PHASE.with(|p| if p.get() == phase { p.set(0) });
-    }
     /// Whether the mode is on.
     pub(crate) fn on(&self) -> bool {
         self.on
@@ -396,7 +266,6 @@ impl Vm {
         romacs_regex::resolve_process_settings();
         assert!(romacs_regex::process_settings_resolved(), "the regex settings read before shared mode");
         self.owner_turns.shared.on = true;
-        self.owner_turns.shared.begin_phase();
         self.functions.set_shared(true);
         self.slots.set_shared(true);
         self.set_tables_shared(true, home);
@@ -406,33 +275,10 @@ impl Vm {
     pub(crate) fn leave_shared(&mut self) {
         assert!(self.shared(), "shared mode left while off");
         self.owner_turns.shared.on = false;
-        self.owner_turns.shared.end_phase();
         self.functions.set_shared(false);
         self.slots.set_shared(false);
         self.set_tables_shared(false, usize::MAX);
         SHARED_MODES.fetch_sub(1, Ordering::Relaxed);
-    }
-    /// Record this phase's refusals to PATH instead of making them, until the
-    /// phase ends.
-    pub(crate) fn start_recording(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-        assert!(self.shared(), "a recording is a phase's");
-        start_recording(self.owner_turns.shared.phase, path)
-    }
-    /// Stop this phase's recording, if any: how many refusals it saw.
-    pub(crate) fn stop_recording(&mut self) -> usize {
-        stop_recording(self.owner_turns.shared.phase)
-    }
-    /// Mark this thread a thread owner's for this mutator's mode: its end
-    /// (`unmark_thread_owner`), or the mutator's drop, takes the mark back.
-    pub(crate) fn mark_thread_owner(&mut self) {
-        set_thread_owner(true);
-        self.owner_turns.shared.thread_owner = true;
-    }
-    /// Take back `mark_thread_owner`'s mark, if this mutator made it.
-    pub(crate) fn unmark_thread_owner(&mut self) {
-        if std::mem::take(&mut self.owner_turns.shared.thread_owner) {
-            set_thread_owner(false);
-        }
     }
     /// Turn the implicit debugger and signal hook off or on (rule 3): while
     /// off, a signal calls no `signal-hook-function`, an error enters no

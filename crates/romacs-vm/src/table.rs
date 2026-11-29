@@ -509,8 +509,6 @@ impl Table<Object> {
     /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
-        #[cfg(feature = "owner-heaps-count")]
-        self.census_holder(i);
         #[cfg(feature = "owner-heaps")]
         let flagged = i < self.entries.len() && self.store_flags(i) != 0;
         #[cfg(not(feature = "owner-heaps"))]
@@ -579,8 +577,6 @@ impl<T: HeapEntry + Fill> Table<T> {
     /// registers: a handler that inlines a store keeps its dispatch a jump.
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
-        #[cfg(feature = "owner-heaps-count")]
-        self.census_holder(i);
         // With owner heaps, an entry not inline (a shared table's, parked)
         // takes the flagged path too, so this inlined store makes no cold
         // call that returns, and `store_parts`' own inline test folds into

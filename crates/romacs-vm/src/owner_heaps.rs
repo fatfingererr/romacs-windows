@@ -128,8 +128,6 @@ impl Vm {
     /// HEAP's turn opens: every allocation goes to it until the turn commits.
     fn owner_open(&mut self, heap: u8) {
         self.owner_turns.open = Some(heap);
-        #[cfg(feature = "owner-heaps-count")]
-        crate::owner_census::turn(true);
         if heap != WORLD_HEAP {
             self.conses.open_owner(heap);
             self.cells.open_owner(heap);
@@ -141,8 +139,6 @@ impl Vm {
     fn owner_commit(&mut self) {
         self.owner_turns.open = None;
         self.owner_turns.turns += 1;
-        #[cfg(feature = "owner-heaps-count")]
-        crate::owner_census::turn(false);
         self.conses.close_owner();
         self.cells.close_owner();
         self.closures.close_owner();

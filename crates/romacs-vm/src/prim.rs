@@ -2203,8 +2203,6 @@ mod leaf {
     mod display_stats;
     mod l1_barrier;
     mod boundary;
-    #[cfg(feature = "owner-heaps")]
-    mod owner_heaps;
     mod fontify_stops;
     mod markdown;
     mod compiled_lisp;

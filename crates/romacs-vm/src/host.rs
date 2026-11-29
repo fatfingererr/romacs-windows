@@ -572,7 +572,6 @@ fn gate(what: impl FnOnce() -> String) -> io::Result<()> {
     #[cfg(feature = "owner-heaps")]
     if crate::owner_thread::thread_owner() {
         crate::owner_thread::refuse_with(crate::owner_thread::Kind::Host, || format!("effect {}", what()));
-        // Recorded, not refused (`refuse`): the effect is not made.
         return Err(io::Error::from_raw_os_error(libc::EPERM));
     }
     if !capturing() {
