@@ -39,14 +39,30 @@ pub(crate) struct Turns {
     /// Whether a handle takes its kind's cards (`Vm::allocate_handle`): once
     /// an owner's heap is made, or the VM is restored from an image.
     handles: bool,
+    /// Shared mode, while a twin mutator runs (`owner_thread.rs`).
+    pub(crate) shared: crate::owner_thread::SharedMode,
+    /// The implicit debugger and signal hook are off (`owner_thread.rs`,
+    /// rule 3): set by the rig for both concurrent mutators, the serial
+    /// baselines and the replay alike.
+    pub(crate) implicit_debug_off: bool,
 }
 
 impl Turns {
+    /// How many open edges wait for their close, for tests.
+    #[cfg(test)]
+    pub(crate) fn outer_depth(&self) -> usize {
+        self.outer.len()
+    }
     /// BUFFER's heap, made at its first turn: past `H_BUF - 1` owners, none
     /// is made and the turn allocates in the world.
     fn heap_of(&mut self, buffer: usize) -> u8 {
         if let Some(&heap) = self.by_buffer.get(&buffer) {
             return heap;
+        }
+        // Shared mode's owners are fixed before it begins: two mutators'
+        // copies of `next` would hand out one heap twice.
+        if self.shared.on() {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("buffer {buffer}"));
         }
         if self.next >= H_BUF - 1 {
             return WORLD_HEAP;
@@ -73,14 +89,19 @@ impl Vm {
     /// the `Open` found open reopens. No Lisp runs and no Lisp object is
     /// allocated: with no current buffer yet the segment is the world's.
     pub(crate) fn owner_boundary(&mut self, edge: crate::command_loop::Edge) {
+        // Shared mode's home turn stands until the mode ends: a commit would
+        // close it, and an open would make or reopen another.
+        self.refuse_if_shared(crate::owner_thread::Kind::Owner, || "boundary".to_owned());
         let open = self.owner_turns.open;
         if open.is_some() {
             self.owner_commit();
         }
         match edge {
             crate::command_loop::Edge::Open => {
-                self.owner_turns.outer.push(open);
+                // The begin first: a shared mode's refusal of a new owner
+                // (`Turns::heap_of`) then leaves no outer entry behind.
                 self.owner_begin();
+                self.owner_turns.outer.push(open);
             }
             crate::command_loop::Edge::Close => {
                 if let Some(Some(heap)) = self.owner_turns.outer.pop() {
@@ -130,6 +151,31 @@ impl Vm {
     /// The open turn's heap, if a turn is open.
     pub(crate) fn owner_open_heap(&self) -> Option<u8> {
         self.owner_turns.open
+    }
+    /// The open turn's buffer, if a turn of an owner's heap is open: shared
+    /// mode's home.
+    pub(crate) fn home_buffer(&self) -> Option<usize> {
+        match (self.owner_turns.open, self.owner_turns.last) {
+            (Some(heap), Some((buffer, last))) if heap != WORLD_HEAP && heap == last => Some(buffer),
+            _ => None,
+        }
+    }
+    /// Turn shared mode on or off for every table, HOME_BUFFER the home
+    /// buffer's entry (`Table::set_shared`).
+    pub(crate) fn set_tables_shared(&mut self, on: bool, home_buffer: usize) {
+        self.conses.set_shared(on, usize::MAX);
+        self.cells.set_shared(on, usize::MAX);
+        self.closures.set_shared(on, usize::MAX);
+        self.objects.note_world_buffers(on);
+        self.objects.set_shared(on, home_buffer);
+    }
+    /// Claim CARDS new cards in every table for the open turn's heap, before
+    /// shared mode (`Table::preclaim`).
+    pub(crate) fn preclaim_home(&mut self, cards: usize) {
+        self.conses.preclaim(cards);
+        self.cells.preclaim(cards);
+        self.closures.preclaim(cards);
+        self.objects.preclaim(cards);
     }
     /// Every table's heap flags again from its flag byte (after `Vm::set_l1`
     /// and `Vm::set_replaying` write it).

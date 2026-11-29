@@ -68,11 +68,30 @@ impl<'a> IntoIterator for &'a Functions {
 }
 
 impl Functions {
+    /// Turn shared mode on or off for this table (`owner_thread.rs`): no id
+    /// is made, replaced or changed while on. A twin's copy of this table
+    /// goes at its end, so a closure left in its heap would name an id only
+    /// that copy had, and a change would be the world's.
+    #[cfg(feature = "owner-heaps")]
+    pub(crate) fn set_shared(&mut self, on: bool) {
+        self.flags = if on { self.flags | crate::table::SHARED } else { self.flags & !crate::table::SHARED };
+    }
+    /// Refuse, in shared mode, WHAT of function ID.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    #[track_caller]
+    fn refuse_shared(&self, what: &str, id: usize) {
+        if self.flags & crate::table::SHARED != 0 {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Function, || format!("{what} {id}"));
+        }
+    }
     /// The slow path of a store to function ID of a flagged heap, before the
-    /// store.
+    /// store. In shared mode the store is refused.
     #[cold]
     #[inline(never)]
     fn flagged_store(&mut self, id: usize) -> bool {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared("change function", id);
         self.flags & RECORDS == L1 && self.stamps.first(id)
     }
     fn record(&mut self, id: usize) {
@@ -95,6 +114,8 @@ impl Functions {
     }
     /// FUNCTION as a new function: its id.
     pub(crate) fn push(&mut self, function: Arc<Function>) -> usize {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared("new function", self.list.len());
         let id = self.list.len();
         self.record(id);
         self.list.push(function);
@@ -117,6 +138,8 @@ impl Functions {
     /// FUNCTION as function ID, an id that was free: born, with no image of
     /// what it held (`install_slot`'s reuse of a request's freed id).
     pub(crate) fn set_fresh(&mut self, id: usize, function: Arc<Function>) {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared("new function", id);
         if self.flags & L1 != 0 {
             self.stamps.born_at(id);
         }

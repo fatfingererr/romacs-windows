@@ -24,6 +24,57 @@ impl Leaf<'_> {
         let index = Value::integer(i64::try_from(i).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
         Ok(self.vm.alloc_cons(heap, index))
     }
+    /// Shared mode on, CARDS cards claimed for the home first, and with RECORD
+    /// a file name the refusals recorded there (`Vm::start_recording`).
+    pub(crate) fn owner_shared_begin(&mut self, record: Value, cards: Value, thread_owner: bool, diagnostic: Value) -> Out {
+        let cards = usize::try_from(cards.integer_value().ok_or_else(|| Fault::Wrong("natnump", cards))?).map_err(|_| Fault::Wrong("natnump", cards))?;
+        if self.vm.shared() { return Err(Fault::Error("shared mode is on already".into())); }
+        if self.vm.home_buffer().is_none() { return Err(Fault::Error("shared mode needs an open turn of an owner's heap".into())); }
+        // The failure path, armed before the phase: the hook the embedder
+        // installed at its start, and the one diagnostic file, which a phase
+        // that refuses (no RECORD) must name.
+        if !crate::owner_thread::abort_hook_installed() {
+            return Err(Fault::Error("shared mode needs the panic hook the embedder installs at its start".into()));
+        }
+        if diagnostic == Value::NIL && record == Value::NIL {
+            return Err(Fault::Error("a refusing shared mode needs a DIAGNOSTIC file".into()));
+        }
+        if diagnostic != Value::NIL {
+            let path = self.file_name_text(diagnostic)?;
+            crate::owner_thread::open_diagnostic(&path).map_err(|e| Fault::Error(format!("diagnostic {}: {e}", path.display())))?;
+        }
+        let record = if record == Value::NIL { None } else { Some(self.file_name_text(record)?) };
+        self.vm.preclaim_home(cards);
+        self.vm.set_implicit_debug_off(true);
+        self.vm.enter_shared();
+        // The recording is the phase's own, so it begins inside it.
+        if let Some(path) = record
+            && let Err(e) = self.vm.start_recording(&path)
+        {
+            self.vm.leave_shared();
+            self.vm.set_implicit_debug_off(false);
+            return Err(Fault::Error(format!("recording {}: {e}", path.display())));
+        }
+        if thread_owner { self.vm.mark_thread_owner(); }
+        Ok(Value::NIL)
+    }
+    /// The file NAME, a string, names.
+    fn file_name_text(&self, name: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+        let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
+        Ok(std::path::PathBuf::from(String::from_utf8_lossy(view.bytes()).into_owned()))
+    }
+    /// Shared mode off, and any recording stopped: its refusals' count, or nil.
+    pub(crate) fn owner_shared_end(&mut self) -> Out {
+        if !self.vm.shared() { return Ok(Value::NIL); }
+        let recorded = self.vm.stop_recording();
+        self.vm.unmark_thread_owner();
+        self.vm.leave_shared();
+        self.vm.set_implicit_debug_off(false);
+        match recorded {
+            0 => Ok(Value::NIL),
+            n => Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error),
+        }
+    }
     /// `Vm::owner_heaps_totals`, as a list.
     pub(crate) fn owner_heaps_totals(&mut self) -> Out {
         let mut list = Value::NIL;

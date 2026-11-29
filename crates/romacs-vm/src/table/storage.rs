@@ -382,6 +382,11 @@ impl<T> Storage<T> {
     pub(crate) fn exclusive_len(&self) -> usize {
         self.vec.len()
     }
+    /// Element I if this storage indexes it inline (exclusive): beta's `get`.
+    #[inline(always)]
+    pub(crate) fn exclusive_get(&self, i: usize) -> Option<&T> {
+        self.vec.get(i)
+    }
     /// How many views of these elements live.
     fn live_views(&self) -> usize {
         self.share.as_ref().map_or(0, |share| share.views.load(std::sync::atomic::Ordering::Acquire))

@@ -157,6 +157,8 @@ mod boundary;
 mod owner_heaps;
 #[cfg(feature = "owner-heaps")]
 mod value_cells;
+#[cfg(feature = "owner-heaps")]
+mod owner_thread;
 #[cfg(feature = "owner-heaps-count")]
 mod owner_census;
 mod heap_part;
@@ -173,6 +175,15 @@ mod keeper;
 pub use isolate::worker_socket as isolate_worker_socket;
 pub use isolate::refuse as isolate_refuse;
 pub use isolate::set_build_id as isolate_set_build_id;
+
+/// The embedder's first call, before it starts any thread: with owner heaps,
+/// installs the panic hook that ends the process during a shared phase
+/// (`owner_thread::install_abort_hook`), once, which shared mode's entry only
+/// checks for. Nothing without the feature.
+pub fn process_start() {
+    #[cfg(feature = "owner-heaps")]
+    owner_thread::install_abort_hook();
+}
 mod request_code;
 mod macro_record;
 pub use gc::HeapStats;
@@ -2291,6 +2302,8 @@ impl Vm {
     /// The slot of a new symbol interned in the initial obarray, named NAME
     /// (key text) whose key (names.rs) is KEY: no name names it yet.
     fn new_slot(&mut self, name: &str, key: Box<[u8]>) -> usize {
+        #[cfg(feature = "owner-heaps")]
+        if self.shared() { crate::owner_thread::refuse(crate::owner_thread::Kind::Intern, name); }
         let i = self.slots.len();
         self.names.insert_key(key, i);
         // A reused slot names another symbol now (Vm::special_cache).
@@ -2322,6 +2335,8 @@ impl Vm {
         let slot = if let Some(&slot) = self.generated_symbols.get(&id) {
             slot
         } else {
+            #[cfg(feature = "owner-heaps")]
+            if self.shared() { crate::owner_thread::refuse_with(crate::owner_thread::Kind::Intern, || format!("#:vm2-temp-{id}")); }
             let slot = self.slots.len();
             self.symbol_names.push(format!("#:vm2-temp-{id}"));
             self.slots.push(Slot::new());
