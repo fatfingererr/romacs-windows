@@ -2244,7 +2244,7 @@ mod leaf {
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
     #[cfg(test)]
-    pub(crate) use display_hosted::NO_RUNS;
+    pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     #[cfg(test)]
     pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
@@ -2268,7 +2268,7 @@ pub(crate) fn name_lookups() -> usize {
 }
 pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
-pub(crate) use leaf::{NO_RUNS, NO_TAILS, TAILS_PASSED};
+pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 
 /// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
 pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {

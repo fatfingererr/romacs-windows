@@ -169,6 +169,8 @@ impl<'a> Leaf<'a> {
         let mut index = 0;
         loop {
             if runs_allowed() && let Some((charpos, byte, len)) = source.plain_run(index, to)? {
+                #[cfg(test)]
+                RUN_CHARS.set(RUN_CHARS.get() + len);
                 out.push(Shown { c: ' ', face: FaceKey::Buffer(charpos), charpos, kind: ShownKind::Run { byte, len }, replaces: true, whitespace: false });
                 continue;
             }
@@ -209,6 +211,8 @@ thread_local! {
     /// Deliver no runs (`ShownKind::Run'): every character an element,
     /// for comparing the two.
     pub(crate) static NO_RUNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The characters this thread's conversions took in runs.
+    pub(crate) static RUN_CHARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// Whether runs of plain characters may be delivered at once.
 fn runs_allowed() -> bool {

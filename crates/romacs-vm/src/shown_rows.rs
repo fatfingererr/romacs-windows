@@ -634,21 +634,25 @@ mod tests {
         forms
     }
 
-    fn snapshot(runs: bool) -> romacs_layout_input::WindowSnapshot {
+    /// The window's publication with runs delivered or not, and how many
+    /// characters they were.
+    fn snapshot(runs: bool) -> (romacs_layout_input::WindowSnapshot, usize) {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 280, 20, 10).unwrap();
         for form in forms() { vm.eval_source(&form).unwrap(); }
         crate::prim::NO_RUNS.set(!runs);
+        let taken = crate::prim::RUN_CHARS.get();
         let snapshot = vm.frame_snapshot(800, 280);
         crate::prim::NO_RUNS.set(false);
-        snapshot.unwrap().windows[0].snapshot.clone()
+        (snapshot.unwrap().windows[0].snapshot.clone(), crate::prim::RUN_CHARS.get() - taken)
     }
 
     /// Plain characters taken as runs show as the same characters taken one
     /// element each: text, faces, line ends, start, point, stretches and wraps.
     #[test]
     fn plain_runs_publish_what_one_element_each_does() {
-        let (runs, elements) = (snapshot(true), snapshot(false));
+        let ((runs, taken), (elements, none)) = (snapshot(true), snapshot(false));
+        assert!(taken > runs.text.utf8.len() / 2 && none == 0, "runs were {taken} of {} bytes, and {none} with them off", runs.text.utf8.len());
         assert!(!runs.text.utf8.contains("**") && runs.text.utf8.contains("DISPLAYED"), "the elements were shown: {:?}", runs.text.utf8);
         assert_eq!(runs, elements);
     }
