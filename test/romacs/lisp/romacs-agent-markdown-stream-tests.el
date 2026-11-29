@@ -165,5 +165,26 @@ A singleton face list compares equal to its sole face."
                                           (romacs-agent-markdown-stream-tests--ascii-chunks
                                            (format "Text:\n\n```%s\n%s```\n\nAfter.\n" language code) size))))))
 
+;; A reply that defines a link is faced whole at each chunk, its marks
+;; hidden from what changed all the same.
+(ert-deftest romacs-agent-markdown-stream-hides-a-whole-reply-from-the-first-change ()
+  (with-temp-buffer
+    (insert "[r]: https://example.org\n\n" (make-string 2000 ?x) "\n\nSome **bold")
+    (romacs-agent-log-faces--reface (point-min) (point-max))
+    (should romacs-agent-log-faces--whole)
+    (let* ((from (point-max)) (began nil)
+           (note (lambda (beg &rest _) (push beg began))))
+      (goto-char from)
+      (insert "** words")
+      (advice-add 'romacs-markdown-hide-markup :before note)
+      (unwind-protect (romacs-agent-log-faces--reface (point-min) (point-max))
+        (advice-remove 'romacs-markdown-hide-markup note))
+      (should-not romacs-agent-log-faces--failed)
+      ;; From the delimiter that now opens, not the reply's start.
+      (should (= (car began) (save-excursion (goto-char from) (search-backward "**") (point))))
+      (let ((streamed (buffer-string)))
+        (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+        (should (equal-including-properties streamed (buffer-string)))))))
+
 (provide 'romacs-agent-markdown-stream-tests)
 ;;; romacs-agent-markdown-stream-tests.el ends here

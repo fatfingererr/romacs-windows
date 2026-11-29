@@ -183,9 +183,10 @@ a marker, the text before FROM has not changed since the last call on
 this region: the blocks from the one before FROM's are refaced, the
 others are left as they are.  Code blocks are coloured as their
 language.  With HIDE, `romacs-markdown-hide-markup' hides the marks, in
-what FROM or a changed face leaves to hide or show.  Return the position
-the faces were rewritten from: the start of a top-level block, from
-which the region may be read again as a document of its own."
+what FROM or a changed face leaves to hide or show; HIDE a position or
+a marker stands for FROM in that alone.  Return the position the faces
+were rewritten from: the start of a top-level block, from which the
+region may be read again as a document of its own."
   (with-silent-modifications
     (pcase-let* ((from (if (markerp from) (marker-position from) from))
                  (`(,start ,changed . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces from)))
@@ -193,7 +194,8 @@ which the region may be read again as a document of its own."
       ;; What hides a character is its face and itself: those before are as
       ;; they were.  A language's colours are no marks.
       (when hide
-        (romacs-markdown-hide-markup (if from (max start (min from (or changed from))) start) end))
+        (let ((same (if (eq hide t) from hide)))
+          (romacs-markdown-hide-markup (if same (max start (min same (or changed same))) start) end)))
       start)))
 
 (defun romacs-markdown--hidden-faces ()

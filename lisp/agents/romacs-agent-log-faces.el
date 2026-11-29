@@ -68,7 +68,7 @@ one before where it last ended written again; keep why, should it fail."
           (let* ((read-from (or romacs-agent-log-faces--current start))
                  (from (if romacs-agent-log-faces--whole
                            ;; Read whole: a definition reaches back as well.
-                           (progn (romacs-markdown-fontify-region start end nil t) start)
+                           (progn (romacs-markdown-fontify-region start end nil (or romacs-agent-log-faces--end t)) start)
                          (romacs-markdown-fontify-region read-from end romacs-agent-log-faces--end t))))
             ;; A definition just read: whole from now on, and now.
             (when (and (not romacs-agent-log-faces--whole)
