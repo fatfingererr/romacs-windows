@@ -22,13 +22,6 @@ use std::sync::atomic::Ordering;
 /// would not compile.
 struct AtRest(Vm);
 
-/// VM as a capture writes it (`Vm::at_rest_for_image`), for a test of what
-/// the capture asks of it.
-#[cfg(all(test, feature = "owner-heaps"))]
-pub(crate) fn at_rest_for_test(vm: Vm) -> Result<Vm, String> {
-    vm.at_rest_for_image().map(|at_rest| at_rest.0)
-}
-
 /// The boxed root an image is written for: VM and what the embedder carries.
 fn image_root<T>(vm: AtRest, carry: T) -> usize {
     Box::into_raw(Box::new((vm.0, carry))) as usize
@@ -41,9 +34,6 @@ impl Vm {
     /// the process that restores the image all of it is old.
     fn at_rest_for_image(mut self) -> Result<AtRest, String> {
         self.world_quiescent()?;
-        // The slots hold what the permanent cells do (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        self.write_back_permanent_cells();
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
