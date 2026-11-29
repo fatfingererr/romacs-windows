@@ -2,6 +2,7 @@
 use std::ops::{Deref, DerefMut, Range};
 
 use super::{GridCell, Row};
+use crate::term::cell::Flags;
 
 /// A run copied from an old row into a row made by reflow.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub struct SourceSpan {
 pub struct ReflowedRow {
     pub id: u64,
     pub sources: Vec<SourceSpan>,
+    /// The old row whose hard line break ends this row.
+    pub hard_break: Option<u64>,
 }
 
 pub(super) fn in_columns(sources: &[SourceSpan], columns: Range<usize>) -> Vec<SourceSpan> {
@@ -44,6 +47,7 @@ fn offset(sources: &mut [SourceSpan], columns: usize) {
 pub(super) struct ReflowCells<T> {
     cells: Vec<T>,
     sources: Vec<SourceSpan>,
+    pub(super) hard_break: Option<u64>,
 }
 
 impl<T> ReflowCells<T> {
@@ -51,6 +55,7 @@ impl<T> ReflowCells<T> {
         Self {
             cells: Vec::new(),
             sources: Vec::new(),
+            hard_break: None,
         }
     }
 
@@ -88,23 +93,27 @@ impl<T> DerefMut for ReflowCells<T> {
 pub(super) struct ReflowRow<T> {
     row: Row<T>,
     sources: Vec<SourceSpan>,
+    pub(super) hard_break: Option<u64>,
 }
 
 impl<T: Default + GridCell> ReflowRow<T> {
     pub(super) fn old(mut row: Row<T>) -> Self {
+        let id = row.row_stamp().0;
+        let hard_break = (!row.last().is_some_and(|cell| cell.flags().contains(Flags::WRAPLINE))).then_some(id);
         let sources = row.take_column_sources().unwrap_or_else(|| vec![SourceSpan {
-            old_row: row.row_stamp().0,
+            old_row: id,
             old_column: 0,
             new_column: 0,
             columns: row.len(),
         }]);
-        Self { row, sources }
+        Self { row, sources, hard_break }
     }
 
     pub(super) fn blank(columns: usize) -> Self {
         Self {
             row: Row::new(columns),
             sources: Vec::new(),
+            hard_break: None,
         }
     }
 
@@ -116,6 +125,7 @@ impl<T: Default + GridCell> ReflowRow<T> {
         Self {
             row: Row::from_vec(wrapped.cells, occ),
             sources: wrapped.sources,
+            hard_break: wrapped.hard_break,
         }
     }
 
@@ -123,6 +133,9 @@ impl<T: Default + GridCell> ReflowRow<T> {
         let lineage = ReflowedRow {
             id: self.row.row_stamp().0,
             sources: self.sources,
+            hard_break: self.hard_break.filter(|_| {
+                !self.row.last().is_some_and(|cell| cell.flags().contains(Flags::WRAPLINE))
+            }),
         };
         (self.row, lineage)
     }
@@ -131,7 +144,7 @@ impl<T: Default + GridCell> ReflowRow<T> {
         let cells = self.row.front_split_off(columns);
         let sources = in_columns(&self.sources, 0..columns);
         self.sources = in_columns(&self.sources, columns..columns + self.row.len());
-        ReflowCells { cells, sources }
+        ReflowCells { cells, sources, hard_break: None }
     }
 
     pub(super) fn shrink(&mut self, columns: usize) -> Option<ReflowCells<T>> {
@@ -146,6 +159,7 @@ impl<T: Default + GridCell> ReflowRow<T> {
         cells.map(|cells| ReflowCells {
             sources: in_columns(&sources, columns..columns + cells.len()),
             cells,
+            hard_break: None,
         })
     }
 

@@ -62,11 +62,12 @@ fn append_column_moves(reflow: &mut Vec<ReflowedRow>, mut moves: Vec<ReflowedRow
 }
 
 fn compose_moves(before: &[ReflowedRow], next: &mut [ReflowedRow]) {
-    let prior: HashMap<_, _> = before.iter().map(|row| (row.id, &row.sources)).collect();
+    let prior: HashMap<_, _> = before.iter().map(|row| (row.id, row)).collect();
     for row in next {
+        row.hard_break = row.hard_break.and_then(|id| prior.get(&id).map_or(Some(id), |row| row.hard_break));
         row.sources = row.sources.iter().flat_map(|source| {
-            if let Some(origins) = prior.get(&source.old_row) {
-                origins.iter().filter_map(|origin| remap(source, origin)).collect()
+            if let Some(row) = prior.get(&source.old_row) {
+                row.sources.iter().filter_map(|origin| remap(source, origin)).collect()
             } else {
                 vec![source.clone()]
             }
@@ -91,7 +92,7 @@ impl Screen {
         let rows = changes.rows.iter().map(|row| {
             let cells = read_row(&grid[row.line], columns);
             if let Some(sources) = grid[row.line].take_column_sources() {
-                moves.push(ReflowedRow { id: row.id, sources });
+                moves.push(ReflowedRow { id: row.id, sources, hard_break: Some(row.id) });
             }
             (row.id, cells)
         }).collect();

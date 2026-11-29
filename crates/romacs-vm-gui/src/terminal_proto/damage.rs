@@ -60,7 +60,7 @@ impl Damage {
         for grid in &self.grids {
             bytes += (grid.history.len() + grid.screen.len()) * 8;
             for row in &grid.reflow {
-                bytes += 12 + row.sources.len() * 20;
+                bytes += 20 + row.sources.len() * 20;
                 if bytes > MAX_DAMAGE_BYTES { return false; }
             }
         }
@@ -185,7 +185,7 @@ impl GridDamage {
         }
         writer = writer.u32(count(self.reflow.len()));
         for row in &self.reflow {
-            writer = writer.u64(row.id).u32(count(row.sources.len()));
+            writer = writer.u64(row.id).u64(row.hard_break.unwrap_or(0)).u32(count(row.sources.len()));
             for span in &row.sources {
                 writer = writer.u64(span.old_row).u32(count(span.old_column))
                     .u32(count(span.new_column)).u32(count(span.columns));
@@ -205,13 +205,14 @@ impl GridDamage {
         let rows = read_many(reader, |r| Ok((r.u64()?, read_row(r)?)))?;
         let reflow = read_many(reader, |r| {
             let id = r.u64()?;
+            let hard_break = r.u64()?;
             let sources = read_many(r, |r| Ok(SourceSpan {
                 old_row: r.u64()?,
                 old_column: r.u32()? as usize,
                 new_column: r.u32()? as usize,
                 columns: r.u32()? as usize,
             }))?;
-            Ok(ReflowedRow { id, sources })
+            Ok(ReflowedRow { id, sources, hard_break: (hard_break != 0).then_some(hard_break) })
         })?;
         Ok(Self { alternate, cleared, reflowed, drop_history, keep_history, history, screen, cursor_line,
             cursor_column, cursor_wraps, rows, reflow })
@@ -248,6 +249,7 @@ mod tests {
                 rows: vec![(4, vec![super::super::Cell { c: '界', ..super::super::Cell::default() }])],
                 reflow: vec![ReflowedRow {
                     id: 4,
+                    hard_break: Some(4),
                     sources: vec![SourceSpan {
                         old_row: 4, old_column: 0, new_column: 5, columns: 4,
                     }],

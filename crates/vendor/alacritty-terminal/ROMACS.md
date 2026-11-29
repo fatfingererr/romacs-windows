@@ -12,5 +12,6 @@ reactivated rows take fresh IDs. Storage swaps entire rows through safe Rust.
 The rest of the upstream unsafe code is unchanged.
 
 Width changes report old cell spans from the actual reflow operations,
-including spans that move to a new row. The terminal reports the primary
+including spans that move to a new row, and track hard line breaks separately
+from cells. The terminal reports the primary
 and alternate grids separately even when the primary grid is inactive.

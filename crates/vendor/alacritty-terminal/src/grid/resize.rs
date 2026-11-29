@@ -201,6 +201,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 let line_delta = self.cursor.point.line - target.line;
 
                 if line_delta != 0 && row.is_clear() {
+                    last_row.hard_break = row.hard_break;
                     continue;
                 }
 
@@ -217,6 +218,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 }
 
                 // Don't push line into the new buffer.
+                last_row.hard_break = row.hard_break;
                 continue;
             }
 
@@ -332,6 +334,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
+                wrapped.hard_break = row.hard_break.take();
                 new_raw.push(row);
 
                 // Set line as wrapped if cells got removed.
