@@ -60,17 +60,20 @@ pub(super) fn note_miss(path: &Path, load_path: &[String]) {
 /// DELAY, with LOAD_PATH (the session's) for the files no load asked for.
 /// The thread is started once per process; a later call only enables it.
 pub(crate) fn start(load_path: Vec<String>, delay: Duration) {
+    crate::host::owner_guard("background-compile");
     DELAY_MS.store(delay.as_millis() as u64, Ordering::Relaxed);
     ENABLED.store(true, Ordering::Relaxed);
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
+        crate::host::owner_guard("compiled_lisp/background.rs:start");
+        // HOST(pure, refused): starts a thread of this process, no outside resource (rule 5)
         let _ = std::thread::Builder::new().name("romacs-precompile".into()).spawn(move || run(load_path));
     });
 }
 
 /// Start no compile from now on; one running finishes.
 pub(crate) fn stop() {
+    crate::host::owner_guard("background-compile");
     ENABLED.store(false, Ordering::Relaxed);
 }
 
@@ -144,10 +147,12 @@ fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
     let Ok(mut command) = host::command(&program) else { return };
     command.args(args).env_clear().envs(environment)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(stderr);
+    crate::host::owner_guard("compiled_lisp/background.rs:spawn_compile");
     // One wake when it ends; the compile process keeps its own deadline
     // and dies with this session (`PARENT`).
     // HOST(acquisition): starts the background compile's child
     if let Ok(mut child) = command.spawn() {
+        crate::host::owner_guard("compiled_lisp/background.rs:spawn_compile");
         // HOST(block): waits for the child to end
         let _ = child.wait();
     }

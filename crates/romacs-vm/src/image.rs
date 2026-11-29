@@ -186,7 +186,7 @@ impl ImageRegion {
         // --code-image and --cache-store; world builds refuse images (M1); an open by path, which
         // a FIFO there would block
         let file = File::open(store.join(key)).map_err(|e| e.to_string())?;
-        // HOST(metadata, pure): the code-image store, reached only through the vm2 adapter's --image,
+        // HOST(metadata, pure, live): the code-image store, reached only through the vm2 adapter's --image,
         // --code-image and --cache-store; world builds refuse images (M1)
         if file.metadata().map_err(|e| e.to_string())?.len() != bytes as u64 {
             return Err("image length differs from authenticated manifest".into());
@@ -404,7 +404,7 @@ impl ImageBuilder {
             (format!("{key}.pages"), manifest.as_slice()),
             (key.clone(), bytes.as_slice()),
         ] {
-            // HOST(std::process::id, pure): the code-image store, reached only through the vm2 adapter's
+            // HOST(std::process::id, pure, live): the code-image store, reached only through the vm2 adapter's
             // --image, --code-image and --cache-store; world builds refuse images (M1)
             let temporary = store.join(format!(".{name}-{}", std::process::id()));
             // HOST(via publish): the store's entry runs it in host::kept(Cache)

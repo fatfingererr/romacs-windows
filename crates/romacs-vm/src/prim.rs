@@ -470,6 +470,13 @@ mod leaf {
         pub(crate) fn set_font_selection_order(&mut self, order: [romacs_layout_input::FontSelectionAttribute; 4]) {
             self.vm.display_state.set_font_selection_order(order);
         }
+        /// In shared mode (`owner_thread.rs`), refuse KIND's NAME: the
+        /// process ends.
+        #[cfg(feature = "owner-heaps")]
+        #[track_caller]
+        pub(crate) fn refuse_shared(&self, kind: crate::owner_thread::Kind, name: &str) {
+            if self.vm.shared() { crate::owner_thread::refuse(kind, name); }
+        }
         pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             let buffer = if value == Value::NIL {
                 let index = self.vm.buffer_index().map_err(|e| Fault::Error(e.to_string()))?;
@@ -1502,6 +1509,8 @@ mod leaf {
         /// environments, are not visible to GNU's lexbound_p.
         pub fn declare_variable_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
             let name = self.symbol_name(symbol)?;
+            #[cfg(feature = "owner-heaps")]
+            self.refuse_shared(crate::owner_thread::Kind::Slot, &format!("special {name}"));
             // `make-symbol` preserves its spelling, not obarray identity.
             if symbol == Value::NIL || symbol == Value::TRUE {
                 self.vm.specials.insert(name);
@@ -1520,6 +1529,8 @@ mod leaf {
         /// Clear the symbol's declaration without following a variable alias.
         pub fn make_variable_non_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
             let name = self.symbol_name(symbol)?;
+            #[cfg(feature = "owner-heaps")]
+            self.refuse_shared(crate::owner_thread::Kind::Slot, &format!("non-special {name}"));
             self.vm.special_changes += 1;
             if symbol == Value::NIL || symbol == Value::TRUE {
                 self.vm.specials.remove(&name);
@@ -1592,6 +1603,7 @@ mod leaf {
         }
         /// GNU calls `display-warning`, which writes to stderr in batch.
         pub fn batch_warning(&self, kind: &str, text: &str) {
+            crate::host::owner_guard("prim.rs:batch_warning");
             // HOST(escape): stdout and stderr are sends another process reads
             // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             eprintln!("Warning ({kind}): {text}");

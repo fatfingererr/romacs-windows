@@ -83,3 +83,27 @@ pub use engine::syntax::{
     DefaultSyntaxLookup, LookupClassKey, SyntaxCacheKey, SyntaxLookup, default_char_has_category,
 };
 pub use engine::translate::{AsciiPreimage, CaseTranslation};
+
+/// The process-wide matcher settings (developer knobs, each read from the
+/// environment once, lazily) were read: `resolve_process_settings`.
+static SETTINGS_RESOLVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Read every process-wide matcher setting now: the cold path, the DFA mode
+/// (its statistics knob too), the DFA first step and the anchored
+/// alternation, so no later match reads the environment. Romacs calls it
+/// before a thread owner may match (owner-heaps P1), whose host calls are
+/// refused.
+pub fn resolve_process_settings() {
+    let _ = (
+        engine::dfa::filter::cold_path_enabled(),
+        engine::dfa::filter::dfa_mode(),
+        engine::dfa::filter::first_step_enabled(),
+        engine::search::anchor_alt_enabled(),
+    );
+    SETTINGS_RESOLVED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether `resolve_process_settings` ran in this process.
+pub fn process_settings_resolved() -> bool {
+    SETTINGS_RESOLVED.load(std::sync::atomic::Ordering::Acquire)
+}

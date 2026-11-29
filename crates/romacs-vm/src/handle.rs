@@ -405,6 +405,9 @@ impl Vm {
     /// Collect, or with `until_key` stop while marking once the host has a key
     /// press queued, leaving the heap as it was: whether it collected.
     pub(crate) fn collect_until_key(&mut self, roots: &mut [Value], until_key: bool) -> bool {
+        // Before profiling, and before a collection twin's fork (`collect_twinned`).
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Collect, || "collection".to_owned());
         self.profile_collection_begin();
         let start = crate::host::collection_clock();
         // An automatic collection due only by what was made since the last

@@ -420,7 +420,7 @@ impl Vm {
         let read = matches!(access, Access::Read | Access::SavedRead);
         if host::in_startup() {
             if cell.root == Root::Observed {
-                // HOST(pure): the world recorder's own output, not a process's
+                // HOST(pure, internal): the world recorder's own output, not a process's
                 if read { self.observe(Input::Variable(slot)) } else { self.output(slot) }
             }
             return;
@@ -709,8 +709,12 @@ impl Vm {
         Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
 
-    /// A use of the random state (root 5).
+    /// A use of the random state (root 5): every draw enters here first. A
+    /// thread owner's is refused (`owner_thread.rs`'s host rule): its run
+    /// must depend on the heap alone.
     pub(crate) fn track_random(&self) {
+        #[cfg(feature = "owner-heaps")]
+        crate::owner_thread::refuse_host("random");
         if self.random_tracked() {
             host::note_uncaptured("per-process", json!({"root": Root::Random as u8, "access": "read", "symbol": "random state"}));
         }

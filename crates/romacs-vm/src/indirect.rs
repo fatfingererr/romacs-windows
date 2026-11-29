@@ -157,6 +157,9 @@ impl Vm {
     /// of BASE (or of BASE's own base), at BASE's point and narrowing, with
     /// a new buffer's variables. CLONE and the hooks are its caller's.
     pub(crate) fn make_indirect_buffer(&mut self, base: Value, name: &str, inhibit_hooks: bool) -> Result<Value> {
+        // Before `share_text`'s clone of the base's text.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "make-indirect-buffer".to_owned());
         let base = match &self.objects[arena(base)?] {
             Object::Buffer(b) if b.base != Value::NIL => b.base,
             Object::Buffer(_) => base,
@@ -264,6 +267,10 @@ impl Vm {
     /// Fkill_buffer (buffer.c:2019): killing a base buffer kills its
     /// indirect buffers first.
     pub(crate) fn kill_indirect_buffers(&mut self, value: Value) -> Result<()> {
+        // A kill's first change (`kill_buffer_model`, its one caller): shared
+        // mode refuses the kill here.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "kill-buffer".to_owned());
         if let Some(Object::Buffer(b)) = self.objects.get(arena(value)?)
             && b.base == Value::NIL
         {

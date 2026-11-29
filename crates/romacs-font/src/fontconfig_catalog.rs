@@ -93,7 +93,7 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
     }
     // A reload adds the file again, maybe after the working directory moved,
     // so it is kept by its absolute name, as Fontconfig names its faces.
-    // HOST(std::path::absolute, pure): reads the working directory for a relative PATH
+    // HOST(std::path::absolute, pure, live): reads the working directory for a relative PATH
     let Ok(path) = std::path::absolute(path) else {
         return false;
     };

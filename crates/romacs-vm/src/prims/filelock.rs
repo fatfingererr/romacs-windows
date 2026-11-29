@@ -126,6 +126,7 @@ fn create_lock(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> 
     }
     if !result.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM | libc::ENAMETOOLONG))) { return result; }
     let (nonce, mut file) = cx.filelock_create_nonce(path)?;
+    crate::host::owner_guard("prims/filelock.rs:create");
     let result = cx.issue(host::Class::Escape, || {
         // HOST(escape): writes a lock file's owner and mode, which others read; L1b may make a fresh lock
         // logged-inverse

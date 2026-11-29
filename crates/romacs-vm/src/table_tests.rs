@@ -562,3 +562,23 @@ fn a_changed_table_is_not_held() {
     t.swept(swept, false);
     assert!(!raw.holds(&t), "swept with every entry kept");
 }
+
+/// Shared, another side's entry gives its heap's flags from the card map
+/// alone, its colour never read (Sol S2 recheck, finding 1): a frozen colour
+/// would add `FROZEN`.
+#[cfg(feature = "owner-heaps")]
+#[test]
+fn a_foreign_entrys_flags_come_without_its_colour() {
+    let mut t: Table<u64> = Table::default();
+    t.open_owner(1);
+    let foreign = t.alloc(1);
+    t.close_owner();
+    t.open_owner(2);
+    let _ = t.alloc(2);
+    t.colors[foreign] |= FROZEN;
+    t.set_shared(true, usize::MAX);
+    let flags = t.holder_flags(foreign);
+    t.set_shared(false, usize::MAX);
+    assert_ne!(flags & owner::FOREIGN, 0, "another side's heap");
+    assert_eq!(flags & FROZEN, 0, "its colour unread: {flags:#x}");
+}

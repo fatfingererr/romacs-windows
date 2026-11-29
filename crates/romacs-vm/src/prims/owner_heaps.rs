@@ -26,3 +26,29 @@ defsubr! { name = "romacs--owner-heap-of", gnu = "romacs:owner-heaps", effect = 
 fn romacs_owner_heap_of(cx, object: Value) {
     cx.owner_heap_of(object)
 }}
+
+// (romacs--owner-shared-begin RECORD CARDS &optional THREAD-OWNER DIAGNOSTIC):
+// shared mode on this mutator, its home the open turn's heap and buffer
+// (`romacs--owner-boundary' opens it), with CARDS cards claimed for the home
+// in every table first, and the implicit debugger and signal hook off until
+// it ends. The failure path is armed first: the panic hook that ends the
+// process during the phase must be installed (the embedder's start,
+// `romacs_vm::process_start'), and DIAGNOSTIC, a file name, is the file a
+// refusal's or a panic's one line goes to: a refusing phase (no RECORD)
+// needs one, and the process has one, so a later phase naming another is
+// refused before it begins. With RECORD a file name, the
+// refusals are recorded there instead of made, and the unit runs on (the
+// finding-by-running pass: one mutator, no other thread). With THREAD-OWNER,
+// this thread runs as a thread owner until the mode ends, as the twin's does:
+// its host calls are refused too. Nil.
+defsubr! { name = "romacs--owner-shared-begin", gnu = "romacs:owner-heaps", effect = Global,
+fn romacs_owner_shared_begin(cx, record: Value, cards: Value; optional thread_owner: Value, diagnostic: Value) {
+    cx.owner_shared_begin(record, cards, thread_owner != Value::NIL, diagnostic)
+}}
+
+// (romacs--owner-shared-end): shared mode off on this mutator, and any
+// recording stopped, its counts written: how many refusals it saw, or nil.
+defsubr! { name = "romacs--owner-shared-end", gnu = "romacs:owner-heaps", effect = Global,
+fn romacs_owner_shared_end(cx) {
+    cx.owner_shared_end()
+}}

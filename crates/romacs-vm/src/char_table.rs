@@ -1143,6 +1143,7 @@ impl CharTable {
         self.set_range_slot(from, to, CharTableSlot::Value(value))
     }
     pub(super) fn set_range_slot(&mut self, from: usize, to: usize, value: CharTableSlot) -> Result<()> {
+        self.refuse_if_aliased();
         if from >= Self::LEN || to >= Self::LEN { return Err("index out of range".into()); }
         self.edits += 1;
         // Preserve this API's historical no-op for inverted ranges. GNU may
@@ -1168,6 +1169,7 @@ impl CharTable {
     }
     /// Every root slot SLOT, as a new table's are.
     pub(super) fn fill(&mut self, slot: &CharTableSlot) {
+        self.refuse_if_aliased();
         let mut root = self.root.lock().unwrap();
         for i in 0..root.slots.len() {
             root.store(i, slot.clone());
@@ -1187,6 +1189,36 @@ impl CharTable {
         wrote(&CharTableSlot::Value(value));
         self.parent = value;
     }
+    /// In shared mode, refuse a write to this table while another entry shares
+    /// one of its nodes (a sub-char-table object, another table: a reader's
+    /// alias made before the mode, `literal_table_slot`), so the write is not
+    /// that entry's too. Nothing without the feature.
+    #[inline]
+    pub(crate) fn refuse_if_aliased(&self) {
+        #[cfg(feature = "owner-heaps")]
+        if crate::owner_thread::any_shared() && self.aliased_outside() {
+            crate::owner_thread::refuse(crate::owner_thread::Kind::Owner, "char-table node shared with another entry");
+        }
+    }
+    /// Whether a node of this table has more holders than the table's own
+    /// references to it: the root, each slot holding it, and the ASCII cache.
+    #[cfg(feature = "owner-heaps")]
+    fn aliased_outside(&self) -> bool {
+        fn count(node: &CharTableNodeHandle, held: &mut HashMap<usize, (usize, usize)>) {
+            let seen = held.entry(char_table_node_id(node)).or_insert((0, Arc::strong_count(node)));
+            seen.0 += 1;
+            if seen.0 > 1 { return; }
+            for slot in &node.lock().unwrap_or_else(std::sync::PoisonError::into_inner).slots {
+                if let CharTableSlot::Node(child) = slot { count(child, held); }
+            }
+        }
+        let mut held = HashMap::default();
+        count(&self.root, &mut held);
+        if let CharTableSlot::Node(ascii) = &self.ascii {
+            held.entry(char_table_node_id(ascii)).or_insert((0, Arc::strong_count(ascii))).0 += 1;
+        }
+        held.values().any(|&(references, holders)| holders > references)
+    }
     /// The ASCII slot read again from the root, after a write below it
     /// (set_char_table_ascii).
     pub(super) fn reset_ascii(&mut self) {
@@ -1198,6 +1230,7 @@ impl CharTable {
     /// depth-three node of VALUES that a compressed block decodes to
     /// (uniprop_table_uncompress). The new slot.
     pub(super) fn expand(&mut self, node: &CharTableNodeHandle, index: usize, values: Vec<Value>) -> CharTableSlot {
+        self.refuse_if_aliased();
         let mut parent = node.lock().unwrap();
         let from = parent.min_char + index * CharTableNode::WIDTHS[parent.depth];
         let slots = values.into_iter().map(CharTableSlot::Value).collect();
@@ -1217,6 +1250,7 @@ impl CharTable {
     /// Rewrite every character entry (not purpose, default, parent or
     /// extras), as map_char_table + set-char-table-range would.
     pub(crate) fn map_entries(&mut self, map: &mut impl FnMut(&mut Value)) {
+        self.refuse_if_aliased();
         self.edits += 1;
         map_node(&self.root, &mut HashSet::default(), map);
         self.reset_ascii();

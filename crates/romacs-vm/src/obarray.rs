@@ -176,6 +176,10 @@ impl Vm {
             return Ok(Value::reference(self.new_slot(&text, key) + 1, 7));
         }
         let text = &*text;
+        #[cfg(feature = "owner-heaps")]
+        if self.shared() {
+            crate::owner_thread::refuse(crate::owner_thread::Kind::Intern, text);
+        }
         let symbol = {
             let id = expand::generated_id();
             let slot = if let Some(slot) = self.obarray_free_slots.pop() {
@@ -203,6 +207,8 @@ impl Vm {
         Ok(symbol)
     }
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Obarray, || "unintern".to_owned());
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
             let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() as usize - 1].clone() };
@@ -219,6 +225,8 @@ impl Vm {
         if let Ok(Object::Obarray(t)) = self.object_mut(table) { t.remove(symbol) } else { false }
     }
     pub(super) fn obarray_clear(&mut self, table: Value) -> std::result::Result<(), prim::Fault> {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Obarray, || "obarray-clear".to_owned());
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {

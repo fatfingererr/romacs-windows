@@ -285,6 +285,8 @@ impl Vm {
     /// become special and NEW redirects to BASE. Interning BASE's or NEW's
     /// plist later must not demote the alias to a plist redirect.
     pub(super) fn make_variable_alias(&mut self, new: usize, base: usize) {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Slot, || format!("alias {}", self.symbol_names[new]));
         for slot in [new, base] {
             self.slots.mark_written_since_restore(slot);
             let name = self.symbol_names[slot].clone();
@@ -295,7 +297,19 @@ impl Vm {
     }
     /// SYMBOL's alias undone (Finternal_delete_indirect_variable): plain and
     /// void.
+    /// `makunbound` of SLOT, an alias: the alias undone, SLOT plain again by
+    /// its name's initial redirect, and void (GNU data.c:782-786).
+    fn unalias_void(&mut self, slot: usize) {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Slot, || format!("unalias {}", self.symbol_names[slot]));
+        self.variable_redirects[slot] = None;
+        let name = self.symbol_names[slot].clone();
+        self.initialize_variable_redirect(&name, slot);
+        self.set_var(slot, Value::UNBOUND);
+    }
     pub(super) fn delete_variable_alias(&mut self, slot: usize) {
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(crate::owner_thread::Kind::Slot, || format!("unalias {}", self.symbol_names[slot]));
         self.variable_redirects[slot] = None;
         self.set_var(slot, Value::UNBOUND);
     }
@@ -321,6 +335,12 @@ impl Vm {
     /// unless it was so declared before, retaining native forwarding: a
     /// write of the symbol's declaration, once a variable.
     pub(super) fn declare_local(&mut self, slot: usize, localness: Localness) {
+        // The declaration is the symbol's, the world's: in shared mode one
+        // that would change it is refused.
+        #[cfg(feature = "owner-heaps")]
+        if self.shared() && self.declaration_changes(slot) {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Slot, || format!("declare-local {}", self.symbol_names[slot]));
+        }
         if self.slots[slot].localness == Localness::Never {
             self.slots[slot].localness = localness;
         }
@@ -686,6 +706,16 @@ impl Vm {
         };
         (base, saved, self.buffer_cell(), kind)
     }
+    /// Whether `declare_local` would change SLOT's declaration: its
+    /// localness, or its redirect.
+    #[cfg(feature = "owner-heaps")]
+    fn declaration_changes(&self, slot: usize) -> bool {
+        use forwarded::Fwd;
+        self.slots[slot].localness == Localness::Never || match self.variable_redirects.get(slot).copied().flatten() {
+            Some(VariableRedirect::Forwarded(Fwd::Bool(_) | Fwd::Int(_) | Fwd::Obj(_)) | VariableRedirect::Plain) | None => true,
+            Some(VariableRedirect::Forwarded(_) | VariableRedirect::LocalizedForwarded(_) | VariableRedirect::Alias(_) | VariableRedirect::Localized) => false,
+        }
+    }
     pub(super) fn make_local_variable(&mut self, slot: usize) -> Result<()> {
         if self.protected_variable_slot(slot) || self.interned_keyword_slot(slot) { return Err("setting constant".into()); }
         // A tracked variable's forwarding is `Fwd::Tracked`, whose arm acts
@@ -743,10 +773,7 @@ impl Vm {
             // GNU data.c:782-786: makunbound of an alias undoes the alias and
             // leaves the alias itself void; the base keeps its value.
             if self.protected_variable_slot(slot) { return Err("setting constant".into()); }
-            self.variable_redirects[slot] = None;
-            let name = self.symbol_names[slot].clone();
-            self.initialize_variable_redirect(&name, slot);
-            self.set_var(slot, Value::UNBOUND);
+            self.unalias_void(slot);
             return Ok(symbol);
         }
         let original = slot;

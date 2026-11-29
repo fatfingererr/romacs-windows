@@ -39,6 +39,9 @@ impl Leaf<'_> {
 
     /// buffer-swap-text (buffer.c:2573) with BUFFER.
     pub fn swap_buffer_text(&mut self, buffer: Value) -> Out {
+        // `Vm::buffer_swap_text`'s one caller: shared mode refuses the swap.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Buffer, "buffer-swap-text");
         self.vm.buffer_swap_text(buffer)?;
         Ok(Value::NIL)
     }

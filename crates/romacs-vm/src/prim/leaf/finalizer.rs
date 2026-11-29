@@ -5,6 +5,9 @@ use super::*;
 impl Leaf<'_> {
     /// Fmake_finalizer.
     pub(crate) fn make_finalizer(&mut self, function: Value) -> Value {
+        // The VM's finalizer list is the world's.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_shared(crate::owner_thread::Kind::Collect, "make-finalizer");
         let finalizer = self.vm.allocate_object(data::Object::Finalizer(function));
         self.vm.finalizers.push(finalizer);
         finalizer

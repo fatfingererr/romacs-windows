@@ -1116,6 +1116,16 @@ impl Forwarded {
             visit(v);
         }
     }
+    /// The name of a per-buffer variable whose default is not yet filled.
+    #[cfg(all(test, feature = "owner-heaps"))]
+    pub(crate) fn cold_default_name(&self) -> Option<&'static str> {
+        self.defaults.iter().position(|&v| v == Value::UNBOUND).map(|i| C_VARIABLES[self.buffer_vars[i]].name)
+    }
+    /// The name of a forwarded object variable not yet filled, if any.
+    #[cfg(all(test, feature = "owner-heaps"))]
+    pub(crate) fn cold_object_name(&self) -> Option<&'static str> {
+        self.objects.iter().position(|&v| v == Value::UNBOUND).map(|i| C_VARIABLES[self.object_vars[i]].name)
+    }
     #[cfg(test)]
     pub(crate) fn object(&self, fwd: Fwd) -> Value {
         match fwd {
@@ -1486,6 +1496,8 @@ impl Vm {
         if value != Value::UNBOUND {
             return value;
         }
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_cold_fill(self.forwarded.object_vars[i as usize]);
         let Kind::Lisp(init) = C_VARIABLES[self.forwarded.object_vars[i as usize]].kind else { unreachable!() };
         let value = self.materialize(init);
         self.forwarded.objects[i as usize] = value;
@@ -1494,6 +1506,8 @@ impl Vm {
     /// GNU's private Qunbound symbol, exposed by the pinned permanent-hook fault.
     pub(super) fn forwarded_unbound_symbol(&mut self) -> Value {
         if self.forwarded.unbound_symbol == Value::UNBOUND {
+            #[cfg(feature = "owner-heaps")]
+            self.refuse_if_shared(crate::owner_thread::Kind::Forwarded, || "fill unbound".to_owned());
             let symbol = self.generated_symbol(expand::generated_id());
             self.symbol_names[symbol.index(7).unwrap() - 1] = "unbound".into();
             self.forwarded.unbound_symbol = symbol;
@@ -1504,6 +1518,8 @@ impl Vm {
         let variable = &C_VARIABLES[self.forwarded.buffer_vars[i as usize]];
         if variable.name == "mode-name" {
             if self.forwarded.fundamental_mode_name == Value::UNBOUND {
+                #[cfg(feature = "owner-heaps")]
+                self.refuse_cold_fill(self.forwarded.buffer_vars[i as usize]);
                 self.forwarded.fundamental_mode_name = self.materialize(Init::Str("Fundamental"));
             }
             self.forwarded.fundamental_mode_name
@@ -1517,6 +1533,8 @@ impl Vm {
         if value != Value::UNBOUND {
             return value;
         }
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_cold_fill(self.forwarded.buffer_vars[i as usize]);
         let Kind::PerBuffer { default, .. } = C_VARIABLES[self.forwarded.buffer_vars[i as usize]].kind else { unreachable!() };
         let value = self.materialize(default);
         self.forwarded.defaults[i as usize] = value;
@@ -1807,6 +1825,28 @@ impl Vm {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         self.mutator.dynamic.iter().any(|&(bound, _, owner, kind)| bound == slot && kind == Let::Default && owner == buffer)
     }
+    /// In shared mode (`owner_thread.rs`), refuse a write of the forwarded
+    /// world value at SLOT, a global or, when DEFAULT, a per-buffer default,
+    /// unless a `let` of this mutator binds it: then the write is that
+    /// binding's, private to this mutator and undone at its unbind.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    fn refuse_unbound_forwarded(&self, slot: usize, default: bool) {
+        // HOST(dynamic:saved): reads the bound variable and its kind, not the saved value
+        let bound = || self.mutator.dynamic.iter().any(|&(bound, _, _, kind)| bound == slot && (!default || kind == Let::Default));
+        if self.shared() && !bound() {
+            crate::owner_thread::refuse(crate::owner_thread::Kind::Forwarded, &self.symbol_names[slot]);
+        }
+    }
+    /// In shared mode, refuse the cold fill of the forwarded variable at
+    /// C_VARIABLES' INDEX: its first value is the world's, made once.
+    #[cfg(feature = "owner-heaps")]
+    #[inline(always)]
+    fn refuse_cold_fill(&self, index: usize) {
+        if self.shared() {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Forwarded, || format!("fill {}", C_VARIABLES[index].name));
+        }
+    }
     /// GNU `set_internal` (data.c:1806): setting per-buffer variable I with
     /// no local value in BUFFER, within a `let' of its default made there,
     /// sets the default through set_default_internal.
@@ -1835,6 +1875,8 @@ impl Vm {
                 }
             }
         }
+        #[cfg(feature = "owner-heaps")]
+        if matches!(fwd, Fwd::Obj(_) | Fwd::Bool(_) | Fwd::Int(_) | Fwd::Stream(_)) { self.refuse_unbound_forwarded(slot, false); }
         self.store_forwarded(fwd, value, buffer)
     }
     /// GNU `set_default_internal`, SYMBOL_FORWARDED arm (data.c:2085-2124):
@@ -1843,6 +1885,8 @@ impl Vm {
         self.check_boolean_default(slot, value).map_err(Fault::Error)?;
         match fwd {
             Fwd::Buffer(i) => {
+                #[cfg(feature = "owner-heaps")]
+                self.refuse_unbound_forwarded(slot, true);
                 self.forwarded.defaults[i as usize] = value;
                 Ok(())
             }

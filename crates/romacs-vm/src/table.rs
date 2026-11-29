@@ -67,6 +67,10 @@ pub(crate) const L1: u8 = 0x01;
 pub(crate) const REPLAYING: u8 = 0x02;
 /// The bits under which a first store is recorded: `L1`, not replaying.
 pub(crate) const RECORDS: u8 = L1 | REPLAYING;
+/// `Slots`' and `Functions`' flag byte, never a table's: shared mode is on
+/// (`owner_thread.rs`), so every write reaching the slow path is refused.
+#[cfg(feature = "owner-heaps")]
+pub(crate) const SHARED: u8 = 0x40;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
@@ -404,6 +408,9 @@ impl<T> Index<usize> for Table<T> {
     type Output = T;
     #[inline]
     fn index(&self, i: usize) -> &T {
+        #[cfg(feature = "owner-heaps")]
+        return match self.entries.exclusive_get(i) { Some(entry) => entry, None => self.index_cold(i) };
+        #[cfg(not(feature = "owner-heaps"))]
         &self.entries[i]
     }
 }
@@ -607,6 +614,11 @@ impl<T: HeapEntry + Fill> Table<T> {
     /// zeroed, so no copy of the secret is left. The wipe is a write L1 does
     /// not log and cannot undo.
     pub(crate) fn unlogged_entry_mut(&mut self, i: usize) -> &mut T {
+        // Past the holder test: in shared mode only a home entry is wiped.
+        #[cfg(feature = "owner-heaps")]
+        if self.store_flags(i) & owner::FOREIGN != 0 {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("wipe entry {i}"));
+        }
         self.stamps.wipe_images(i);
         let (entry, color, _, _) = self.store_parts(i);
         *color |= DIRTY;
@@ -721,6 +733,9 @@ impl<T> Table<T> {
     }
     #[inline]
     pub(crate) fn get(&self, i: usize) -> Option<&T> {
+        #[cfg(feature = "owner-heaps")]
+        return match self.entries.exclusive_get(i) { Some(entry) => Some(entry), None => self.get_cold(i) };
+        #[cfg(not(feature = "owner-heaps"))]
         self.entries.get(i)
     }
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
@@ -807,6 +822,8 @@ impl<T: Fill> Table<T> {
     fn push_stamped(&mut self, value: T, stamp: bool) -> usize {
         // A push changes the elements' length: never while shared, refused
         // before the card below is touched.
+        #[cfg(feature = "owner-heaps")]
+        self.refuse_if_shared(|| "push".to_owned());
         #[cfg(feature = "owner-heaps")]
         assert!(self.is_exclusive(), "a shared table's elements changed length");
         if self.entries.len() == self.entries.capacity() {

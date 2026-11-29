@@ -199,6 +199,18 @@ pub(crate) fn unibyte_object(bytes: Vec<u8>) -> Object {
     if bytes.is_ascii() { string_object(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes) }
 }
 
+/// Whether a reader may write a string's position memo (`cursors`) through
+/// `&`: not while a shared mode is on (`owner_thread.rs`), when another
+/// thread may read the same string. The memo is a hint every scan corrects
+/// from, so a reader that leaves it stale stays exact.
+#[inline(always)]
+fn memo_writable() -> bool {
+    #[cfg(feature = "owner-heaps")]
+    return !crate::owner_thread::any_shared();
+    #[cfg(not(feature = "owner-heaps"))]
+    true
+}
+
 pub(crate) fn string_object(string: LispString) -> Object {
     let string = Box::new(string);
     if string.is_utf8() { Object::String(string) } else { Object::RawString(string) }
@@ -328,13 +340,18 @@ impl LispString {
         }
         self.multibyte_char_code(c)
     }
+    /// The position memo, for tests.
+    #[cfg(all(test, feature = "owner-heaps"))]
+    pub(crate) fn memo(&self) -> [(usize, usize); 2] {
+        [self.cursors[0].get(), self.cursors[1].get()]
+    }
     #[inline(never)]
     fn multibyte_char_code(&self, c: coordinates::CharOffset) -> Option<u32> {
         if c.0 >= self.chars { return None; }
         let (next, byte) = self.cursors[0].get();
         if c.0 == next {
             let (ch, width) = crate::lstring::string_char(&self.bytes[byte..]);
-            self.cursors[0].set((next + 1, byte + width));
+            if memo_writable() { self.cursors[0].set((next + 1, byte + width)); }
             return Some(ch);
         }
         self.byte_offset(c)
@@ -361,9 +378,12 @@ impl LispString {
             character = self.chars;
             byte = self.bytes.len();
         }
+        // A test build's count, written on a read: the memo's gate keeps it
+        // still while another thread may read this string.
         #[cfg(test)]
-        self.scanned
-            .set(self.scanned.get() + target.abs_diff(character));
+        if memo_writable() {
+            self.scanned.set(self.scanned.get() + target.abs_diff(character));
+        }
         let bytes = &self.bytes;
         while character < target {
             byte += 1;
@@ -379,7 +399,7 @@ impl LispString {
             }
             character -= 1;
         }
-        self.cursors[slot].set((target, byte));
+        if memo_writable() { self.cursors[slot].set((target, byte)); }
         Some(byte)
     }
     pub fn set(&mut self, c: coordinates::CharOffset, ch: char) -> Result<()> {

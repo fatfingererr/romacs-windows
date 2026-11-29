@@ -174,7 +174,8 @@ impl Early {
                         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
         let (sender, result) = mpsc::channel();
         let grammar = language.clone();
-        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
+        crate::host::owner_guard("treesit/mod.rs:start");
+        // HOST(pure, refused): starts a thread of this process, no outside resource (rule 5)
         std::thread::Builder::new().name("treesit-parse".into()).spawn(move || {
             let text = text;
             let mut parser = native::Parser::new();
@@ -192,7 +193,8 @@ impl Early {
     }
     /// Whether the thread has sent its result.
     pub(crate) fn ready(&mut self) -> bool {
-        // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
+        crate::host::owner_guard("treesit/mod.rs:ready");
+        // HOST(pure, refused): waits on a thread of this process, no outside peer (rule 5)
         self.wait(std::time::Duration::ZERO)
     }
     /// Whether the thread has sent its result (or ended without one),

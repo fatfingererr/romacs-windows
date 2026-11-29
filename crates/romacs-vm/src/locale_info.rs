@@ -70,6 +70,8 @@ struct Locale(libc::locale_t);
 impl Locale {
     /// newlocale(MASK, NAME): the categories of MASK from the locale NAME.
     fn new(mask: libc::c_int, name: &std::ffi::CStr) -> std::io::Result<Self> {
+        // The environment's and the locale files' state: a thread owner reaches none.
+        crate::host::owner_guard("locale");
         // UNSAFE(no crate makes glibc locale objects: newlocale is a C call)
         // SAFETY: NAME is a NUL-terminated string the call only reads; a null
         // base asks for a new object, which this value owns from here.

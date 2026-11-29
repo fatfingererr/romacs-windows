@@ -3,6 +3,16 @@ use super::*;
 
 impl Vm {
     pub(crate) fn literal_table_slot(&self, value: Value) -> CharTableSlot {
+        // A new table holding another entry's node shares it: in shared mode
+        // that entry must be the home's, or a write through the new table
+        // would be the world's (the census's char-table alias).
+        #[cfg(feature = "owner-heaps")]
+        if self.shared() && let Some(i) = value.index_if(0).and_then(|n| n.checked_sub(1))
+            && matches!(self.objects.get(i), Some(data::Object::SubCharTable(_)))
+            && Some(self.objects.heap_of(i)) != self.owner_open_heap()
+        {
+            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("char-table node of entry {i}"));
+        }
         match self.object_if(value) {
             Some(data::Object::SubCharTable(node)) => CharTableSlot::Node(Arc::clone(node)),
             _ => CharTableSlot::Value(value),
