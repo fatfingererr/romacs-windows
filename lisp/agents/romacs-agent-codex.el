@@ -917,10 +917,10 @@ not a model's own."
   "How a journal line of a command's or a patch's output, as it streams,
 starts: keys come sorted, so no request id can be among them.")
 
-(defun romacs-agent--codex-streamed-skip ()
+(defun romacs-agent--codex-index-skip ()
   "A function of a journal line's start and end saying whether it is a
-call's output streaming: a chat draws none of it (a call's output is its
-`item/completed' record's), so a replay passes over it unparsed."
+call's output streaming: the turn index reads none of it (a call's output
+is its `item/completed' record's).  A chat does, while the call runs."
   (lambda (start _end)
     (save-excursion (goto-char start) (looking-at-p romacs-agent--codex-output-delta))))
 
@@ -962,7 +962,7 @@ thread: its rollout, wherever its day put it."
   :request-event #'romacs-agent--codex-request-event
   :decode #'romacs-agent--codex-decode
   :decode-context #'romacs-agent--codex-decode-context
-  :streamed-skip #'romacs-agent--codex-streamed-skip
+  :index-skip #'romacs-agent--codex-index-skip
   :native-id-p #'romacs-agent--uuid-p
   :history '(:files romacs-agent-codex-history--files :find romacs-agent-codex-history--find
              :keep romacs-agent-codex-history--keep

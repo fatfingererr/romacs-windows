@@ -416,9 +416,13 @@ they came.  The number written."
         (let ((romacs-agent-event-functions (list #'romacs-agent-turns--event)) (romacs-agent-turns--held nil))
           ;; A message said whole later is read whole, not each of its
           ;; stream's deltas (its harness's `:streamed-skip'), as a chat's
-          ;; replay reads it.
+          ;; replay reads it, nor what no row says (`:index-skip').  A
+          ;; whole session's records can be many: SQLite's are read one at
+          ;; a time, every one.
           (romacs-agent--read-journal session (lambda (record) (romacs-agent--record scratch record)) from nil
-                                      (romacs-agent--harness-get session :streamed-skip))
+                                      (unless (romacs-agent-events-p session)
+                                        (or (romacs-agent--harness-get session :streamed-skip)
+                                            (romacs-agent--harness-get session :index-skip))))
           (when romacs-agent-turns--held (romacs-agent-turns--put (nreverse romacs-agent-turns--held))))
         ;; A turn under way at the records' end is not one yet.
         (remhash scratch romacs-agent-turns--open)

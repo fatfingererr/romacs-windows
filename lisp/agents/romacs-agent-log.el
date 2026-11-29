@@ -1681,13 +1681,19 @@ or ended, a line of its output, a message ended."
   "Draw SESSION's records from place FROM to place END at the transcript's
 end, replayed into a copy so the session is not touched."
   (let ((scratch (romacs-agent-replay-copy session from)) (buffer (current-buffer)))
+    ;; Its message is the live session's: a delta before the first message
+    ;; begun here is of none, and marks none as streamed, so that one is
+    ;; drawn whole whose own deltas are passed over.
+    (setf (romacs-agent-message scratch) nil)
     (let ((romacs-agent-event-functions
            (list (lambda (_ event)
                    (with-current-buffer buffer
                      (let ((romacs-agent-log--replaying scratch))
                        (romacs-agent-log-draw session event))
                      (when-let* ((seq (plist-get event :seq))) (setq romacs-agent-log--seq (max romacs-agent-log--seq seq))))))))
-      (romacs-agent--read-journal session (lambda (record) (romacs-agent-replay-record scratch record)) from end))
+      ;; What a whole record says again is drawn from that.
+      (romacs-agent--read-journal session (lambda (record) (romacs-agent-replay-record scratch record)) from end
+                                  (romacs-agent--harness-get session :streamed-skip)))
     (romacs-agent-log--close-stream)))
 
 (defun romacs-agent-log--earlier-line (from)

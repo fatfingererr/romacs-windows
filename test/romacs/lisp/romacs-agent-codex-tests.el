@@ -592,7 +592,7 @@ journals what its harness writes."
                   ("{\"out\":{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"ls\",\"itemId\":\"exec-2\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":8,\"t\":1.0}" . nil)))
          (skip (with-temp-buffer
                  (dolist (line lines) (insert (car line) "\n"))
-                 (romacs-agent--codex-streamed-skip))))
+                 (romacs-agent--codex-index-skip))))
     (with-temp-buffer
       (dolist (line lines)
         (erase-buffer)
