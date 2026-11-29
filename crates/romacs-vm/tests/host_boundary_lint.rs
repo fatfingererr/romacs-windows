@@ -868,10 +868,9 @@ fn known(api: &str) -> bool {
     APIS.iter().any(|a| a.name == api) || FORMS.contains(&api)
 }
 
-/// L1b's site qualifiers (`host_classes::host_effects_hold`), neither API nor
-/// class: `thread`, a site that runs only off the mutator; `via FUNCTION`,
-/// one whose caller FUNCTION wraps it in `Vm::wait` or `Vm::issue`; and
-/// `internal`, a host function L1b §3.2 lists as runtime-internal.
+/// A site qualifier is metadata alongside the API and class. `thread`
+/// names an off-mutator site, `via FUNCTION` names its wrapping caller,
+/// and `internal` names a runtime-internal host operation.
 fn qualifier(item: &str) -> bool {
     item == "thread" || item == "internal" || item.strip_prefix("via ").is_some_and(|f| !f.is_empty() && !f.contains(' '))
 }
@@ -1073,8 +1072,9 @@ fn visibility(c: &Code, i: usize) -> (usize, Option<String>) {
     (k, None)
 }
 
-/// Whether the body FROM..TO calls the world build's gate, `effect(`, bare or
-/// through `self::`, `super::` or `host::`, outside the bodies of functions nested in it.
+/// Whether the body FROM..TO calls `effect` or `counted`, either bare or
+/// through `self::`, `super::` or `host::`. Both rule out a pure class.
+/// Calls in nested functions are outside the body being classified.
 fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
     let mut m = from + 1;
     while m < to {
