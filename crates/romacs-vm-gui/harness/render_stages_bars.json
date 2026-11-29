@@ -56,7 +56,7 @@
   "glyphs_walked": 142,
   "font_identities": 135,
   "bytes_uploaded": 65700,
-  "own_instructions": 3670000,
+  "own_instructions": 3660000,
   "extra_frames": 0
  },
  "chat-stream-10k": {
@@ -96,7 +96,7 @@
   "glyphs_walked": 383,
   "font_identities": 367,
   "bytes_uploaded": 150000,
-  "own_instructions": 5370000,
+  "own_instructions": 5360000,
   "extra_frames": 0
  },
  "fontify-typed-elisp": {
