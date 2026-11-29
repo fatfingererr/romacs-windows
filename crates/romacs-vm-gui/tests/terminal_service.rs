@@ -448,7 +448,7 @@ fn a_shell_that_cannot_start_ends_the_terminal() {
 fn delta_and_full(script: &str, columns: u16, narrower: Option<u16>) -> (String, String, (u64, u64)) {
     let mut service = Service::new();
     let id = service.create("/bin/sh", "/", columns, 6).unwrap();
-    let settle = |service: &mut Service, marker: &str| {
+    let settle = |service: &mut Service, marker: &str, minimum_history: usize| {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let _ = service.ready().recv_timeout(Duration::from_millis(50));
@@ -456,19 +456,20 @@ fn delta_and_full(script: &str, columns: u16, narrower: Option<u16>) -> (String,
             let snapshot = service.snapshot(id).unwrap();
             // Settled: the marker is printed and the shell is back at its prompt.
             let prompt = snapshot.text.lines().last().is_some_and(|line| line.ends_with("$ "));
-            if prompt && snapshot.text.lines().any(|line| line == marker) { return snapshot.text.to_string(); }
+            if prompt && snapshot.screen_start_byte >= minimum_history
+                && snapshot.text.lines().any(|line| line == marker) { return snapshot; }
             assert!(Instant::now() < deadline, "{marker} never arrived");
         }
     };
     service.send(id, format!("{script}; echo SETTLED-1\n").as_bytes()).unwrap();
-    settle(&mut service, "SETTLED-1");
+    settle(&mut service, "SETTLED-1", 0);
     if let Some(narrower) = narrower {
         service.resize(id, narrower, 6).unwrap();
         service.send(id, b"echo AFTER-RESIZE; echo SETTLED-2\n").unwrap();
-        settle(&mut service, "SETTLED-2");
+        settle(&mut service, "SETTLED-2", 0);
     }
     service.send(id, b"echo more; echo SETTLED-3\n").unwrap();
-    let by_deltas = settle(&mut service, "SETTLED-3");
+    let by_deltas = settle(&mut service, "SETTLED-3", 0);
     let counts = service.transport_counts(id).unwrap();
     // Lose the base explicitly so that both protocols have to send a refresh.
     service.refresh(id).unwrap();
@@ -480,9 +481,9 @@ fn delta_and_full(script: &str, columns: u16, narrower: Option<u16>) -> (String,
         service.changed_sessions();
         let _ = service.snapshot(id).unwrap();
     }
-    let in_full = settle(&mut service, "SETTLED-3");
+    let in_full = settle(&mut service, "SETTLED-3", by_deltas.screen_start_byte);
     service.close(id).unwrap();
-    (by_deltas, in_full, counts)
+    (by_deltas.text.to_string(), in_full.text.to_string(), counts)
 }
 
 /// Where the mark could be copied or lost without notice, the session must

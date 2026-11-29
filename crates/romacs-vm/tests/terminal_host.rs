@@ -151,6 +151,9 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
         (set-window-start (selected-window) 5)
         (setq saved (copy-marker 6 t))
         (set-marker (mark-marker) 7 terminal-buffer)
+        (setq romacs-term-mode-map (make-sparse-keymap)
+              romacs-term--passthrough (make-sparse-keymap))
+        (use-local-map romacs-term--passthrough)
         (setq unrelated (get-buffer-create "unrelated"))
         (set-buffer unrelated)
     "#).unwrap();
@@ -171,8 +174,9 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
     let look = |vm: &mut Vm, form| vm.eval_source(form).unwrap().display().unwrap();
     assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer)
         (eq (current-buffer) unrelated) (with-current-buffer (window-buffer) (buffer-string))
+        (with-current-buffer (window-buffer) (eq (current-local-map) romacs-term-mode-map))
         (with-current-buffer terminal-buffer (buffer-string)) (marker-position saved))"#),
-        r#"(nil t "ALT" "one\nλtwo" 6)"#);
+        r#"(nil t "ALT" t "one\nλtwo" 6)"#);
     vm.collect_garbage();
     {
         let mut state = state.borrow_mut();
@@ -185,6 +189,20 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
         (with-current-buffer terminal-buffer (marker-position (mark-marker))) (marker-position saved))"#),
         "(t t 6 5 7 6)");
     assert_eq!(state.borrow().published, [(2, true), (3, true)]);
+
+    {
+        let mut state = state.borrow_mut();
+        state.pending = true;
+        state.batch = Some(batch(3, true, vec![]));
+    }
+    assert!(vm.poll_terminal_output().unwrap());
+    assert_eq!(look(&mut vm, r#"
+      (progn (setq owner (with-current-buffer (window-buffer)
+                           (let ((inhibit-read-only t)) (erase-buffer))
+                           romacs-term--primary-buffer))
+             (romacs--term-close terminal-id)
+             (list (eq owner terminal-buffer) (eq (window-buffer) terminal-buffer)))"#), "(t t)");
+    assert_eq!(state.borrow().closed, [1]);
 }
 
 #[test]

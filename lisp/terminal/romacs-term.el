@@ -57,6 +57,8 @@ is unset or empty.")
 other buffer, in a terminal buffer until its session is attached, and
 once it is killed.  It stays after the program exits: `romacs-term-running-p'
 says whether the program runs.")
+(defvar romacs-term--primary-buffer nil
+  "The buffer that owns this alternate screen's terminal, local to it.")
 (defvar kill-ring nil)
 
 (defvar romacs-term-keymap-exceptions
@@ -443,13 +445,10 @@ delivers SIGINT."
 
 (defun romacs-term--close ()
   "Retire the native session when its terminal buffer is killed."
-  (let* ((session romacs-term-session)
-         (primary (and session
-                       (plist-get (romacs--term-state session) :primary-buffer))))
-    (when session
-      (setq romacs-term-session nil)
-      (romacs--term-close session))
-    (with-current-buffer (or primary (current-buffer))
+  (let ((primary (or romacs-term--primary-buffer (current-buffer))))
+    (when romacs-term-session
+      (romacs--term-close romacs-term-session))
+    (with-current-buffer primary
       (setq romacs-term-session nil)
       (when romacs-term-handle
         (condition-case nil (romacs--keeper-call 'close romacs-term-handle nil) (error nil))

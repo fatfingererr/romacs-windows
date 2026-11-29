@@ -200,10 +200,9 @@ impl Leaf<'_> {
         let binding = self.vm.terminal_bindings.iter().find(|b| b.session == id)
             .ok_or_else(|| Fault::Error("Unknown terminal session".into()))?;
         let (buffer, published, cursor, screen) = (binding.buffer, binding.revision.is_some(), binding.cursor_byte, binding.screen_start_byte);
-        let primary = binding.primary_buffer();
         let following = !binding.away.contains(&selected);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        let mut items = vec![self.intern(":buffer"), buffer, self.intern(":primary-buffer"), primary];
+        let mut items = vec![self.intern(":buffer"), buffer];
         for (key, on) in [(":running", state.running), (":alternate", state.alternate_screen), (":bracketed-paste", state.bracketed_paste),
                           (":application-cursor", state.application_cursor), (":following", following), (":shell-foreground", state.shell_foreground)] {
             items.push(self.intern(key));

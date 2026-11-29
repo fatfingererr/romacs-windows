@@ -293,7 +293,26 @@ fn send(mut stream: &UnixStream, kind: u16, payload: &[u8]) -> Result<(), String
     stream.write_all(&wire).map_err(|_| "Terminal session has exited".to_string())
 }
 
-type Command = (u16, Vec<u8>);
+enum Command {
+    Record(u16, Vec<u8>),
+    LegacyRefresh(Vec<u8>),
+}
+
+impl Command {
+    fn write(self, stream: &UnixStream) -> Result<bool, String> {
+        match self {
+            Self::Record(kind, bytes) => {
+                send(stream, kind, &bytes)?;
+                Ok(kind != kind::CLOSE)
+            }
+            Self::LegacyRefresh(size) => {
+                send(stream, kind::OPEN, &size)?;
+                send(stream, kind::ACK, &[])?;
+                Ok(true)
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Commands {
@@ -304,15 +323,17 @@ struct Commands {
 impl Commands {
     fn start(stream: UnixStream, id: u64) -> std::io::Result<Self> {
         let (input, keys) = crossbeam_channel::bounded::<Command>(64);
-        let (control, updates) = crossbeam_channel::bounded::<Command>(4);
+        // One publication response and a close can be queued independently
+        // of input and resize traffic.
+        let (control, updates) = crossbeam_channel::bounded::<Command>(2);
         std::thread::Builder::new().name(format!("term-send-{id}")).spawn(move || {
             loop {
                 let next = crossbeam_channel::select_biased! {
                     recv(updates) -> next => next,
                     recv(keys) -> next => next,
                 };
-                let Ok((kind, bytes)) = next else { break };
-                if send(&stream, kind, &bytes).is_err() || kind == kind::CLOSE { break; }
+                let Ok(command) = next else { break };
+                if command.write(&stream) != Ok(true) { break; }
             }
             let _ = stream.shutdown(std::net::Shutdown::Both);
         })?;
@@ -321,10 +342,18 @@ impl Commands {
 
     fn send(&self, kind: u16, bytes: Vec<u8>) -> Result<(), String> {
         let tx = match kind {
-            kind::ACK | kind::OPEN | kind::REFRESH | kind::CLOSE => &self.control,
+            kind::ACK | kind::REFRESH | kind::CLOSE => &self.control,
             _ => &self.input,
         };
-        tx.try_send((kind, bytes)).map_err(|error| match error {
+        Self::queue(tx, Command::Record(kind, bytes))
+    }
+
+    fn legacy_refresh(&self, size: Vec<u8>) -> Result<(), String> {
+        Self::queue(&self.control, Command::LegacyRefresh(size))
+    }
+
+    fn queue(tx: &crossbeam_channel::Sender<Command>, command: Command) -> Result<(), String> {
+        tx.try_send(command).map_err(|error| match error {
             crossbeam_channel::TrySendError::Full(_) => "Terminal command queue is full".into(),
             crossbeam_channel::TrySendError::Disconnected(_) => "Terminal session has exited".into(),
         })
@@ -397,8 +426,7 @@ impl Reader {
         let (full, revision) = (push.scrolled.is_none(), push.revision);
         if shared.mirror.apply(push).is_err() {
             let size = Writer::default().u16(shared.mirror.state.columns).u16(shared.mirror.state.rows).finish();
-            commands.send(kind::OPEN, size).map_err(drop)?;
-            commands.send(kind::ACK, Vec::new()).map_err(drop)?;
+            commands.legacy_refresh(size).map_err(drop)?;
             return Ok(false);
         }
         if full { shared.fulls += 1; } else { shared.deltas += 1; }
@@ -657,8 +685,7 @@ impl TerminalHost for Service {
             }
             if let Some(last) = &session.last { return Ok(last.clone()); }
         }
-        if let (false, Some(last)) = (shared.dirty, &session.last) { return Ok(last.clone()); }
-        shared.dirty = false;
+        if let (false, None, Some(last)) = (shared.dirty, shared.unacked, &session.last) { return Ok(last.clone()); }
         let revision = session.last.as_ref().map_or(1, |last| last.revision);
         let mut snapshot = shared.mirror.snapshot(revision);
         // The helper may send its next push: this one is on its way to the buffer.
@@ -666,6 +693,7 @@ impl TerminalHost for Service {
             if !shared.gone { session.commands.send(kind::ACK, Vec::new())?; }
             shared.unacked = None;
         }
+        shared.dirty = false;
         drop(shared);
         if let Some(last) = &session.last {
             if *last == snapshot { return Ok(last.clone()); }
@@ -713,5 +741,22 @@ impl TerminalHost for Service {
         let session = self.sessions.remove(&session).ok_or_else(|| format!("Unknown terminal session {session}"))?;
         let _ = session.commands.send(kind::CLOSE, Vec::new());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Commands, kind};
+
+    #[test]
+    fn queued_resizes_cannot_consume_the_publication_response_slot() {
+        let (input, keys) = crossbeam_channel::bounded(2);
+        let (control, updates) = crossbeam_channel::bounded(2);
+        let commands = Commands { input, control };
+        commands.send(kind::OPEN, vec![1]).unwrap();
+        commands.send(kind::OPEN, vec![2]).unwrap();
+        commands.send(kind::ACK, vec![3]).unwrap();
+        assert!(matches!(updates.try_recv(), Ok(Command::Record(kind::ACK, payload)) if payload == [3]));
+        assert_eq!(keys.len(), 2);
     }
 }

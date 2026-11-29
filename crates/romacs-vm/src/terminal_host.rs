@@ -246,13 +246,6 @@ impl TerminalBinding {
         self.buffer == buffer || self.dormant.as_ref().is_some_and(|screen| screen.buffer == buffer)
     }
 
-    pub(crate) fn primary_buffer(&self) -> Value {
-        match &self.dormant {
-            Some(screen) if self.alternate => screen.buffer,
-            _ => self.buffer,
-        }
-    }
-
     pub(crate) fn styles_for(&self, buffer: Value) -> Option<&TerminalStyles> {
         if self.buffer == buffer { return Some(&self.styles); }
         self.dormant.as_ref().filter(|screen| screen.buffer == buffer).map(|screen| &screen.styles)
@@ -514,7 +507,7 @@ impl Vm {
         let name = format!(" {} alternate", text.state.name.as_deref().unwrap_or("terminal"));
         let session = text.state.terminal;
         let locals = text.per_buffer.clone();
-        let keymap = text.local_keymap;
+        let keymap = self.terminal_base_keymap(main, text.local_keymap);
         let buffer = self.create_named_buffer(&name, true)?;
         let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
         text.per_buffer = locals;
@@ -522,7 +515,7 @@ impl Vm {
         text.state.terminal = session;
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let cleared = self.clear_alternate_persistence();
+        let cleared = self.mark_alternate_buffer(main);
         self.set_buffer_cell(saved);
         cleared?;
         self.terminal_bindings[index].dormant = Some(DormantScreen {
@@ -532,11 +525,24 @@ impl Vm {
         Ok(())
     }
 
-    fn clear_alternate_persistence(&mut self) -> Result<(), String> {
-        for variable in ["romacs-term-handle", "desktop-save-buffer"] {
+    fn terminal_base_keymap(&mut self, buffer: Value, installed: Value) -> Value {
+        // A sequence's temporary route is released in the primary buffer.
+        if installed != Value::NIL && installed != Value::UNBOUND
+            && ["romacs-term--passthrough", "romacs-term--alternate", "romacs-term--away"]
+                .iter().any(|name| self.buffer_variable(buffer, name) == Ok(installed))
+        {
+            self.buffer_variable(buffer, "romacs-term-mode-map").unwrap_or(installed)
+        } else {
+            installed
+        }
+    }
+
+    fn mark_alternate_buffer(&mut self, primary: Value) -> Result<(), String> {
+        for (variable, value) in [("romacs-term--primary-buffer", primary),
+                                  ("romacs-term-handle", Value::NIL), ("desktop-save-buffer", Value::NIL)] {
             let slot = self.slot(variable);
             self.make_local_variable(slot)?;
-            self.set_variable_value(slot, Value::NIL)?;
+            self.set_variable_value(slot, value)?;
         }
         Ok(())
     }

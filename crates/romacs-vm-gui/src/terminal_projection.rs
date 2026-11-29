@@ -177,6 +177,7 @@ struct Tail {
     text: String,
     history_bytes: usize,
     cursor: usize,
+    reflowed: bool,
     reflow: HashMap<u64, Vec<SourceSpan>>,
 }
 
@@ -218,6 +219,7 @@ impl Tail {
         let reflow = damage.reflow.into_iter().map(|row| (row.id, row.sources)).collect();
         let mut result = Self {
             alternate: damage.alternate, history, screen, text, history_bytes, cursor, reflow,
+            reflowed: damage.reflowed,
         };
         for row in &mut result.screen {
             row.at -= history_bytes;
@@ -239,7 +241,9 @@ impl Tail {
                         splices.columns(old, &row, source)?;
                     }
                 }
-                if let Some(last) = origins.last()
+                if (!self.reflowed || self.alternate) && let Some(old) = old.get(&row.id) {
+                    splices.newline(old, &row)?;
+                } else if let Some(last) = origins.last()
                     && let Some(old) = old.get(&last.old_row)
                     && last.old_column + last.columns >= old.text.cells()
                     && last.new_column + last.columns >= row.text.cells()
@@ -286,7 +290,7 @@ mod tests {
         let after = line(16);
         let tail = Tail {
             text: String::from("x\n"), alternate: false, history: vec![after], screen: vec![],
-            history_bytes: 2, cursor: 0, reflow: [(7, vec![SourceSpan {
+            history_bytes: 2, cursor: 0, reflowed: true, reflow: [(7, vec![SourceSpan {
                 old_row: 7, old_column: 0, new_column: 0, columns: 8,
             }])].into_iter().collect(),
         };
@@ -294,6 +298,38 @@ mod tests {
         tail.match_old(&[(7, before)].into_iter().collect(), &mut edits).unwrap();
         edits.copy_to(2, 2, 0).unwrap();
         assert!(edits.edits.is_empty(), "{:?}", edits.edits);
+    }
+
+    #[test]
+    fn deleting_all_columns_preserves_the_rows_hard_break() {
+        let line = |raw| Row { text: Arc::new(project(&raw, 8, None, false, None)), id: 7, at: 0 };
+        let before = line(vec![Cell { c: 'x', ..Cell::default() }]);
+        let after = line(vec![]);
+        let tail = Tail {
+            text: String::from("\n"), alternate: false, history: vec![after], screen: vec![],
+            history_bytes: 1, cursor: 0, reflowed: false, reflow: [(7, vec![])].into_iter().collect(),
+        };
+        let mut edits = Splices { edits: vec![], new_text: &tail.text, old_at: 0, new_at: 0 };
+        tail.match_old(&[(7, before)].into_iter().collect(), &mut edits).unwrap();
+        edits.copy_to(2, 1, 0).unwrap();
+        assert_eq!(edits.edits, [TerminalEdit { bytes: 0..1, text: String::new() }]);
+    }
+
+    #[test]
+    fn truncating_an_alternate_row_preserves_its_hard_break() {
+        let raw = ('a'..='f').map(|c| Cell { c, ..Cell::default() }).collect::<Vec<_>>();
+        let line = |columns| Row { text: Arc::new(project(&raw, columns, None, false, None)), id: 7, at: 0 };
+        let (before, after) = (line(8), line(4));
+        let tail = Tail {
+            text: String::from("abcd\n"), alternate: true, history: vec![after], screen: vec![],
+            history_bytes: 5, cursor: 0, reflowed: true, reflow: [(7, vec![SourceSpan {
+                old_row: 7, old_column: 0, new_column: 0, columns: 4,
+            }])].into_iter().collect(),
+        };
+        let mut edits = Splices { edits: vec![], new_text: &tail.text, old_at: 0, new_at: 0 };
+        tail.match_old(&[(7, before)].into_iter().collect(), &mut edits).unwrap();
+        edits.copy_to(7, 5, 0).unwrap();
+        assert_eq!(edits.edits, [TerminalEdit { bytes: 4..6, text: String::new() }]);
     }
 
     #[test]
