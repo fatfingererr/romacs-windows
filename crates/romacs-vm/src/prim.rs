@@ -2210,7 +2210,7 @@ mod leaf {
     mod compiled_lisp;
     mod casetab;
     mod casing;
-    pub(crate) use casing::RegionCase;
+    pub(crate) use casing::{CaseMapping, RegionCase};
     mod string_compare;
     pub(crate) use string_compare::Span;
     mod modification;

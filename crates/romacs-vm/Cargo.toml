@@ -42,6 +42,7 @@ unicode-bidi = "0.3.18"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"
+writeable = "=0.6.4"
 ropey_stable = { package = "ropey", version = "=1.6.1", default-features = false, features = ["simd"] }
 # FxHash for maps keyed by VM-allocated slots and ids; foldhash, seeded per
 # map, for maps keyed by names that Lisp, files and the network supply.
