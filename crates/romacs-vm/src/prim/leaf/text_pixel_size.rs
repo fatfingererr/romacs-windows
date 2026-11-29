@@ -1177,3 +1177,25 @@ fn start_line(source: &mut Source<'_, '_>, cx: &Ctx, start: i64, vertical_offset
     let at = motion::charpos(source, &it)?.clamp(source.begv(), cx.zv);
     Ok((it, at))
 }
+
+#[cfg(test)]
+impl Vm {
+    pub(crate) fn probe_restored_truncation_iterator(&mut self) -> (i64, i64, i64) {
+        let mut leaf = Leaf { vm: self };
+        let area = leaf.windows().text_area(Value::NIL, "saved iterator test").ok().expect("text area");
+        let (mut host, cx, mut it) = leaf.hosted_from(&area, 1).ok().expect("hosted iterator");
+        let row = Op { vpos: true, ..Op::default() };
+        let column = Op { x: true, ..Op::default() };
+        motion::move_to(&mut host, &cx, &mut it, -1, -1, -1, 1, row).ok().expect("reach truncated row");
+        motion::move_in_line(&mut host, &cx, &mut it, cx.zv, 200, column).ok().expect("move within truncated row");
+        let saved = it;
+        let before = motion::charpos(&mut host, &saved).ok().expect("saved position");
+        motion::move_to(&mut host, &cx, &mut it, -1, -1, -1, 2, row).ok().expect("cross truncated row");
+        let below = motion::charpos(&mut host, &it).ok().expect("iterator position");
+        assert!(below > before);
+        it = saved;
+        assert_eq!(motion::charpos(&mut host, &it).ok().expect("iterator position"), before);
+        motion::move_in_line(&mut host, &cx, &mut it, cx.zv, 1500, column).ok().expect("move past right edge");
+        (before, below, motion::charpos(&mut host, &it).ok().expect("iterator position"))
+    }
+}

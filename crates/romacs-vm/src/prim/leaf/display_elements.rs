@@ -44,6 +44,8 @@ struct Look {
 
 /// Steps of generating elements between the iterator's polls.
 const POLL_STEPS: u32 = 1024;
+/// The shortest tail of a truncated line, in bytes, worth passing over.
+const MIN_TAIL: usize = 256;
 /// A display string's bytes decoded between polls.
 const DECODE_BYTES: usize = 1 << 20;
 
@@ -149,6 +151,42 @@ impl<'l, 'a> Source<'l, 'a> {
         self.polls = self.polls.wrapping_add(u32::try_from(len).unwrap_or(u32::MAX));
         if before / POLL_STEPS != self.polls / POLL_STEPS { self.leaf.vm.native_poll()?; }
         Ok(Some((start, byte, len)))
+    }
+    /// The newline that ends the next character's line, or ZV before it, as
+    /// the next element's place, found in the text's line index, and the
+    /// iterator there: whether the characters between can be passed over.
+    /// They can't where one of them, or the newline, has a property or an
+    /// overlay that shows, hides or composes other text (a face alone is
+    /// none), or a display table maps it. The elements generated keep their
+    /// indices: a saved iterator's stay good, but for the characters
+    /// generated ahead of the DELIVERED ones, which are dropped and made
+    /// again if the iterator comes to them.
+    pub(super) fn pass_tail(&mut self, delivered: usize) -> R<()> {
+        if self.ended || self.look.display_table.is_some() || !tails_allowed() { return Ok(()); }
+        let ahead = &self.slots[delivered..];
+        if !ahead.iter().all(|s| s.elem.is_some_and(|e| e.method == Method::Buffer && e.object == Value::NIL && e.ellipsis.is_none() && !e.from_display)) {
+            return Ok(());
+        }
+        let from = match ahead.first().and_then(|s| s.elem) {
+            Some(e) => self.leaf.buffer_byte(self.view.buffer, e.charpos)?,
+            None => self.byte,
+        };
+        let zv = self.leaf.buffer_byte(self.view.buffer, self.view.zv)?;
+        let text = self.text();
+        let line = text.line_of_byte(ByteOffset(from)).map_err(Fault::Error)?;
+        let end = text.byte_of_line(line + 1).map_or(zv, |next| (next.0 - 1).min(zv));
+        if end < from + MIN_TAIL { return Ok(()); }
+        // An overlay that ends at the first character or starts at the
+        // newline can show its strings there.
+        let bytes = from.saturating_sub(1)..(end + 1).min(zv);
+        let keys = [self.syms.display, self.syms.invisible, self.syms.composition, self.syms.before, self.syms.after];
+        if !keys.iter().all(|&key| self.leaf.vm.char_property_absent(self.view.buffer, key, bytes.clone())) { return Ok(()); }
+        let next = self.text().char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1;
+        self.slots.truncate(delivered);
+        (self.next, self.byte, self.run_end, self.stop_due, self.pre) = (next, end, next, true, None);
+        #[cfg(test)]
+        TAILS_PASSED.set(TAILS_PASSED.get() + 1);
+        Ok(())
     }
     /// Which ASCII characters show as themselves: printable ones, TAB and
     /// newline, but those `glyphless-char-display' gives a method.
@@ -1041,8 +1079,28 @@ impl Source<'_, '_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Deliver every character of a truncated line's tail, for comparing
+    /// the two; and the tails passed over.
+    pub(crate) static NO_TAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TAILS_PASSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Whether a truncated line's hidden tail may be passed over.
+fn tails_allowed() -> bool {
+    #[cfg(test)]
+    return !NO_TAILS.get();
+    #[cfg(not(test))]
+    true
+}
+
 impl Elements for Source<'_, '_> {
     fn poll(&mut self) -> R<()> { self.leaf.vm.native_poll() }
+    fn skip_hidden_tail(&mut self, delivered: usize) -> R<bool> {
+        if delivered != self.slots.len() || self.pre.is_some() { return Ok(self.ended); }
+        self.pass_tail(delivered)?;
+        Ok(true)
+    }
     fn line_at(&mut self, index: usize) -> R<i64> {
         let slot = self.slot(index)?;
         // Where the element shows, past text the row start skips.
