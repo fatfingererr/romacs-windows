@@ -101,6 +101,13 @@ possible; say so where you do.
   interfaces should expose meaningful state, structured results, and clear errors.
 - Prefer small functions and existing owners. Reuse GNU Lisp when it supplies the
   behavior; implement missing runtime substrate in its existing Rust module.
+- Data Rust makes and Rust uses never becomes Lisp: process bytes, JSON, file
+  text, rows and matches stay in Rust until Lisp asks for one, and then it gets
+  that one. Lisp chooses, Rust carries out: what runs per key, edit, frame,
+  chunk or item is native and reads its options once, while commands, modes,
+  hooks and whatever a user changes live stay Lisp. Move a whole piece of work:
+  a native loop that calls Lisp for each item costs more than the Lisp loop.
+  What packages hold, mutate or compare with `eq` stays a Lisp object.
 - A function does one job, in about 30 lines, as the functional-programming
   guide says: pure helpers decide, effects stay at the edge, data is explicit.
   The smells ratchet holds Romacs's own Lisp and the workspace's non-test Rust to it
