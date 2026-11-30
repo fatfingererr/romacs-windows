@@ -274,6 +274,22 @@ fn line_plans_quit_and_end_on_one_long_line() {
     reaches("romacs--duplicate-line-events", long, "(list 1 (point-max) t nil nil)", check);
 }
 
+/// A press while the pass is under way on a line full of matches quits at
+/// its next poll: the pass, left alone, reads ten million of them.
+#[test]
+fn line_plans_quit_inside_a_line_full_of_matches() {
+    let (mut vm, signal) = busy_vm();
+    eval(&mut vm, "(insert (make-string 10000000 ?a))");
+    let call = prepare(&mut vm, "romacs--line-events", "(list \"a\" 'keep 1 1 (point-max))");
+    let press = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        signal.interrupt()
+    });
+    let outcome = invoke(&mut vm, call);
+    assert!(press.join().unwrap(), "a busy evaluator takes the press");
+    assert!(quit_signalled(&mut vm, &outcome), "the press ended the pass");
+}
+
 /// Comparing 5 and 4 occurs only when the two runs merge.
 #[test]
 fn a_native_sort_quits_in_its_merge() {

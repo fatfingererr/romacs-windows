@@ -88,6 +88,18 @@ Return the text, or the error and the text."
     (let ((this-command 'undo-redo) (transient-mark-mode nil)) (undo-redo 1))
     (should (equal (buffer-string) "a\nb12345\nc\n"))))
 
+(ert-deftest undo-group-region-redo-leaves-point ()
+  "Redo of a group leaves point where the group is redone from."
+  (undo-group-region--in "x\nk1\nx\nx\nk2\nx\nk3\nx"
+    (keep-lines "^k")
+    (undo-boundary)
+    (let ((this-command 'undo) (last-command nil)) (undo-only 1))
+    (setq last-command 'undo)
+    (undo-boundary)
+    (let ((this-command 'undo-redo)) (undo-redo 1))
+    (should (equal (list (buffer-string) (point))
+                   (list "k1\nk2\nk3\n" (if (fboundp 'romacs-instructions) 1 10))))))
+
 (ert-deftest undo-group-region-covering-part-of-the-group ()
   "A region over part of a command's deletions undoes none of them."
   (skip-unless (fboundp 'romacs-instructions))

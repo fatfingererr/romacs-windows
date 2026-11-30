@@ -654,6 +654,11 @@ an error's symbol for one, the text, point and the restriction."
   "A hook that calls ACTION on its Nth call."
   (lambda (calls &rest _) (when (= calls n) (funcall action))))
 
+(defun edit-loops--hook-once (action)
+  "A change hook that calls ACTION on its first call."
+  (let ((calls 0))
+    (lambda (&rest _) (when (= (cl-incf calls) 1) (funcall action)))))
+
 (defun edit-loops--insert-at (where text)
   "An action that inserts TEXT at WHERE, `min' or `max', with point kept."
   (lambda () (save-excursion (goto-char (if (eq where 'min) (point-min) (point-max))) (insert text))))
@@ -710,12 +715,15 @@ an error's symbol for one, the text, point and the restriction."
                       (let* ((count 0)
                              (before-change-functions (list (lambda (&rest _) (funcall before (cl-incf count)))))
                              (after-change-functions (list after)))
-                        (condition-case err (funcall function "^x") (error (error-message-string err))))))))
-    (should (equal (funcall outcome #'edit-loops--gnu-flush-lines) "Edit-loops hook error"))
-    (should (equal (funcall outcome #'flush-lines) "Edit-loops hook error"))))
+                        (list (condition-case err (funcall function "^x") (error (error-message-string err)))
+                              (buffer-string)))))))
+    (should (equal (funcall outcome #'edit-loops--gnu-flush-lines) '("Edit-loops hook error" "S\nx\n")))
+    (should (equal (funcall outcome #'flush-lines)
+                   (list "Edit-loops hook error"
+                         (if (fboundp 'romacs-instructions) "x\nS\nx\n" "S\nx\n"))))))
 
-;; What a hook that edits mid-command leaves, ruled divergences of the
-;; native plan (VM2-LINE-PLANS1): each is checked against both loops, so
+;; What a hook that edits, moves point or clobbers the match data
+;; mid-command leaves, ruled divergences of the native plan (VM2-LINE-PLANS1): each is checked against both loops, so
 ;; that neither changes unnoticed.
 (defun edit-loops--check-divergence (command text args kind hook gnu romacs)
   "Check that HOOK of KIND leaves COMMAND's copied loop as GNU and Romacs's as ROMACS.
@@ -730,6 +738,34 @@ Each names the result and the text."
    'delete-duplicate-lines "a\na\nb\na\nb\n" '(:beg :end) 'after
    (edit-loops--once 1 (lambda () (save-excursion (goto-char (point-min)) (delete-char 1) (insert "q"))))
    '(3 "q\nb\n") '(2 "q\nb\na\n")))
+
+(ert-deftest edit-loops-divergence-dedup-hook-moves-point ()
+  (dolist (row '(("a\na\nb\nb\nc\n" nil 1 (1 "a\nb\nb\nc\n") (2 "a\nb\nc\n"))
+                 ("c\nb\nb\na\na\n" t -1 (1 "c\nb\nb\na\n") (2 "c\nb\na\n"))))
+    (pcase-let ((`(,text ,reverse ,lines ,gnu ,romacs) row))
+      (edit-loops--check-divergence
+       'delete-duplicate-lines text (list :beg :end reverse) 'after
+       (edit-loops--once 1 (lambda () (forward-line lines))) gnu romacs)))
+  (edit-loops--check-divergence
+   'delete-duplicate-lines "a\na\na\nb\n" '(:beg :end) 'after
+   (edit-loops--once 1 (lambda () (goto-char (point-min)))) '(3 "b\n") '(2 "a\nb\n")))
+
+(ert-deftest edit-loops-divergence-keep-hook-clobbers-match-data ()
+  (edit-loops--check-divergence
+   'keep-lines "x\nkk\nx\n" '("k") 'after
+   (edit-loops--once 1 (lambda () (set-match-data nil)))
+   '(wrong-type-argument "kk\nx\n") '(nil "kk\n"))
+  (let ((final (lambda (function)
+                 (with-temp-buffer
+                   (insert "x\nkk\nx\n")
+                   (goto-char (point-min))
+                   (let ((after-change-functions
+                          (list (edit-loops--hook-once (lambda () (looking-at "[ \t]*"))))))
+                     (funcall function "k"))
+                   (list (buffer-string) (match-beginning 0) (match-end 0))))))
+    (should (equal (funcall final #'edit-loops--gnu-keep-lines) '("kk\n" 2 2)))
+    (should (equal (funcall final #'keep-lines)
+                   (if (fboundp 'romacs-instructions) '("kk\n" 2 3) '("kk\n" 2 2))))))
 
 (ert-deftest edit-loops-divergence-cover-hook-reenters ()
   (let ((depth 0))
@@ -768,5 +804,14 @@ Each names the result and the text."
                    (kill-buffer target))))))
     (should (equal (funcall run #'edit-loops--gnu-flush-lines) '(3 "d\n" "d\nx\nx\n")))
     (should (equal (funcall run #'flush-lines) '(error "d\nx\nx\n" "d\n")))))
+
+;; A line longer than a search's window, with a match on most characters.
+(ert-deftest edit-loops-dense-long-line ()
+  (let ((long (make-string 70000 ?a)))
+    (dolist (text (list long (concat long "\n") (concat long "\nb\nb") (concat "b\n" long "\nb\n")
+                        (concat "b\nb\n" long) (concat "b\nb\n" long "\n")))
+      (dolist (pattern '("a" "a?" "aa$"))
+        (dolist (command '(keep-lines flush-lines))
+          (edit-loops--check-oracle command text (list pattern)))))))
 
 ;;; edit-loops-tests.el ends here

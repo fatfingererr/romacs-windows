@@ -121,3 +121,35 @@ fn a_line_longer_than_a_budget_ends() {
                    format!("([5 {0} {0}] 0)", long + 6), "keep, {long} last");
     }
 }
+
+/// Instructions FORM retires over TEXT.
+fn cost(text: &str, form: &str) -> f64 {
+    let out = run(text, &format!("(let ((a (romacs-instructions))) {form} (and a (- (romacs-instructions) a)))"));
+    out.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {out})"))
+}
+
+/// Keep and flush over a line of N matching characters, first, in the
+/// middle and last, cost about N: no match scans the line again.
+#[test]
+fn a_line_full_of_matches_costs_its_length() {
+    for (name, before, after) in [("only", "", ""), ("only, ended", "", "\n"), ("first", "", "\nb\nb\n"),
+                                  ("middle", "b\n", "\nb\n"), ("last", "b\nb\n", ""), ("last, ended", "b\nb\n", "\n")] {
+        for form in ["(romacs--line-events \"a\" 'keep 1 1 (point-max))", "(romacs--line-events \"a\" 'flush 1 nil (point-max))"] {
+            let at = |n: usize| cost(&format!("{before}{}{after}", "a".repeat(n)), form);
+            let (small, large) = (at(100_000), at(1_000_000));
+            assert!(large <= 15.0 * small, "{name}, {form}: {small} at 100 KB, {large} at 1 MB");
+        }
+    }
+}
+
+/// Short matching lines before a long one: the window that reaches into
+/// the long line is found once, not for each of them, so the long line
+/// adds about its own length.
+#[test]
+fn short_lines_before_a_long_one_do_not_scan_it() {
+    for form in ["(romacs--line-events \"a\" 'keep 1 1 (point-max))", "(romacs--line-events \"a\" 'flush 1 nil (point-max))"] {
+        let at = |n: usize| cost(&format!("{}{}\n", "a\n".repeat(30_000), "b".repeat(n)), form);
+        let added = at(10_000_000) - at(1);
+        assert!(added <= 3.0 * 10_000_000.0, "{form}: a 10 MB line after 30,000 short ones adds {added}");
+    }
+}
