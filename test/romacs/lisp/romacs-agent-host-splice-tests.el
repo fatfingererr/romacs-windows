@@ -8,11 +8,12 @@
 (require 'romacs-agent-codex)
 
 (defun romacs-agent-host-splice-tests--journal (rows)
-  (let ((host (getenv "ROMACS_AGENT_HOST_TEST_BINARY"))
+  ;; The host built with this editor: one found on PATH may be older.
+  (let ((host (expand-file-name "romacs-agent-host" invocation-directory))
         (dir (make-temp-file "rjh" t)))
     (unwind-protect
         (progn
-          (unless host (ert-skip "ROMACS_AGENT_HOST_TEST_BINARY is unset"))
+          (unless (file-executable-p host) (ert-skip "No romacs-agent-host beside the editor"))
           (with-temp-file (expand-file-name "feed" dir)
             (dolist (row rows) (insert row "\n")))
           (with-temp-buffer
