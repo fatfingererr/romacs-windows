@@ -321,6 +321,7 @@ impl RenderApp {
             return;
         }
         self.service_models(now);
+        self.render_dirty_documents(now.into_instant());
         self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();
@@ -466,6 +467,11 @@ impl RenderApp {
         // further input (design §4.2, §5).
         if let Some(model_wake) = self.model_deadline(now.into_instant()) {
             deadline = Some(deadline.map_or(model_wake, |d| d.min(model_wake)));
+        }
+        // Document pages and answers arrive from the engine's threads.
+        if self.documents_busy() {
+            let poll = now.plus(super::documents::ENGINE_POLL).into_instant();
+            deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
         }
         if self.has_pending_images() {
             const IMAGE_DECODE_POLL_INTERVAL: std::time::Duration =

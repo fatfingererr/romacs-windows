@@ -87,3 +87,47 @@ impl DocumentEvent {
         }
     }
 }
+
+/// A question about a document, answered by the document engine without
+/// showing it (text for agents, the outline, search).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocumentQuery {
+    /// Its page count and title.
+    Info,
+    /// Every page's label, in order.
+    Labels,
+    /// Its headings, depth-first.
+    Outline,
+    /// A page's text.
+    Text { page: u32 },
+    /// A page's links.
+    Links { page: u32 },
+    /// Where TEXT is on pages FIRST to LAST, whatever its case.
+    Search { first: u32, last: u32, text: String },
+    /// The text between two points of a page.
+    Select { page: u32, from: (f32, f32), to: (f32, f32) },
+    /// A PNG of a page, WIDTH pixels wide, written to FILE.
+    Picture { page: u32, width: u32, file: std::path::PathBuf },
+}
+
+/// A link's destination: a page (and a point down it) or a URI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTarget {
+    Page { page: u32, y: Option<f32> },
+    Uri(String),
+}
+
+/// The engine's answer to a [`DocumentQuery`], in the same order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocumentAnswer {
+    Info { pages: u32, title: Option<String> },
+    Labels(Vec<Option<String>>),
+    /// (LEVEL TITLE PAGE) each.
+    Outline(Vec<(u32, String, Option<u32>)>),
+    Text(String),
+    Links(Vec<(PageRect, LinkTarget)>),
+    /// (PAGE RECT) each, in page order.
+    Hits(Vec<(u32, PageRect)>),
+    Selection { text: String, rects: Vec<PageRect> },
+    Picture { width: u32, height: u32 },
+}

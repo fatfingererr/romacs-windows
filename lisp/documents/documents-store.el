@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; One SQLite database holds each document's place and its notes.  A
-;; document is known by what is in it (`documents-engine-identity'), so one
+;; document is known by what is in it (`documents-store-identity'), so one
 ;; moved or renamed keeps them.  The document's own file is never written.
 
 ;;; Code:
@@ -37,6 +37,19 @@
       (dolist (form documents-store--schema) (sqlite-execute database form))
       (setq documents-store--connection (cons documents-database database))))
   (cdr documents-store--connection))
+
+(defun documents-store-identity (file)
+  "What FILE is wherever it lies: a digest of its size and its two ends."
+  (let* ((size (file-attribute-size (file-attributes file)))
+         (end 65536))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert (number-to-string size) "\n")
+      (insert-file-contents-literally file nil 0 (min end size))
+      (goto-char (point-max))
+      (when (> size end)
+        (insert-file-contents-literally file nil (max end (- size end)) size))
+      (secure-hash 'sha256 (current-buffer)))))
 
 (defun documents-store-page (id)
   "The page document ID was last left at, or nil."

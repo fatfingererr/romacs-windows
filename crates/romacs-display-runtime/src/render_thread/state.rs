@@ -914,6 +914,10 @@ pub(super) struct RenderApp {
     pub(super) frame_coordinator: super::frame_sched::FrameCoordinator,
     /// Native models (design §4.1): survives renderer loss.
     pub(super) models: romacs_renderer_wgpu::model::ModelStore,
+    /// Document views (render_thread/documents.rs).
+    pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
+    /// The document view a left press landed on, until its release.
+    pub(super) document_press: Option<u32>,
     /// Fractional wheel input over a model (design §5.1).
     pub(super) model_wheel: super::pointer_events::ModelWheel,
 }
@@ -1114,6 +1118,8 @@ impl RenderApp {
             lifecycle_flags: RenderLifecycle::new(poll_when_idle),
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
+            documents: Default::default(),
+            document_press: None,
             model_wheel: Default::default(),
         }
     }

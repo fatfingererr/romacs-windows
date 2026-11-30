@@ -69,6 +69,9 @@ pub enum HostEvent {
     /// The renderer's event about native model ID, read as the special
     /// event `(romacs-model ID TYPE PLIST)` (`display_host/models.rs`).
     Model { id: u32, event: romacs_display_protocol::model::ModelEvent },
+    /// The renderer's event about document view ID, read as the special
+    /// event `(romacs-document ID TYPE PLIST)` (`display_host/documents.rs`).
+    Document { id: u32, event: romacs_display_protocol::document::DocumentEvent },
 }
 
 /// The embedder's keyboard, screen, and optional native clipboard.
@@ -694,6 +697,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         }
         // A native model's event: the special event `(romacs-model ID TYPE PLIST)`.
         HostEvent::Model { id, event } => vm.model_event_value(id, &event),
+        HostEvent::Document { id, event } => vm.document_event_value(id, &event),
         HostEvent::Resize { .. } | HostEvent::Background | HostEvent::Process => unreachable!("background events are consumed by the wait"),
         // A window of one of several visible top-level frames closed:
         // GNU's `(delete-frame (FRAME))' special event, which

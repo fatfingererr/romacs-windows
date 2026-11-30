@@ -4,9 +4,12 @@
 //! `renderer/documents.rs`, drawing page textures into a surface texture it
 //! installs in the shader-surface cache, as models do.
 
+pub mod layout;
 pub mod store;
 
-pub use store::DocumentStore;
+pub use store::{DocumentStore, Message, Opened, PageSource, Pending, Picture, Ticked};
+
+
 
 /// A page picture the host holds: one page at one width in device pixels,
 /// inverted or not.

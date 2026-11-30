@@ -2166,6 +2166,7 @@ mod leaf {
     mod animate;
     mod load_progress;
     mod model;
+    mod document;
     mod effects;
     mod clipboard;
     mod keyboard;

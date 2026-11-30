@@ -114,6 +114,7 @@ fn classify(event: &InputEvent) -> Option<HostEvent> {
         &InputEvent::WindowFocus { focused, .. } => Some(HostEvent::Focus(focused)),
         // The read runs it as a special event (`romacs-model').
         InputEvent::Model { id, event } => Some(HostEvent::Model { id: *id, event: event.clone() }),
+        InputEvent::Document { id, event } => Some(HostEvent::Document { id: *id, event: event.clone() }),
         &InputEvent::WindowResize { width, height, .. } if width > 0 && height > 0 => {
             Some(HostEvent::Resize { width, height })
         }
@@ -132,7 +133,7 @@ fn classify(event: &InputEvent) -> Option<HostEvent> {
 fn special(event: &InputEvent) -> bool {
     match event {
         InputEvent::Tracked { event, .. } => special(event),
-        InputEvent::WindowFocus { .. } | InputEvent::Model { .. } => true,
+        InputEvent::WindowFocus { .. } | InputEvent::Model { .. } | InputEvent::Document { .. } => true,
         _ => false,
     }
 }
@@ -143,7 +144,7 @@ fn note(shared: &mut Shared, event: &HostEvent) {
         HostEvent::Closed => shared.closed = true,
         HostEvent::Resize { width, height } => shared.size = Some((width, height)),
         HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
-        | HostEvent::Model { .. } => {}
+        | HostEvent::Model { .. } | HostEvent::Document { .. } => {}
     }
 }
 

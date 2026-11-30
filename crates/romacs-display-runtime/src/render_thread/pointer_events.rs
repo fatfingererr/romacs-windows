@@ -882,6 +882,7 @@ impl RenderApp {
         self.record_idle_dim_activity(window_id);
         if button == MouseButton::Left {
             self.route_model_button(window_id, state);
+            self.route_document_button(window_id, state);
         }
         if state == ElementState::Released
             && let Some(renderer) = self.renderer.as_mut()
@@ -1369,6 +1370,14 @@ impl RenderApp {
             let (ev_x, ev_y, target_fid) = pointer_owner
                 .raw_target()
                 .unwrap_or_else(|| Self::pointer_target_for_frame_window(window_state, lx, ly));
+            // A press on a document view drags a selection over it.
+            if let Some(id) = self.document_press
+                && let Some((surface_id, u, v)) = Self::surface_target_for_frame_window(&window_state.render, target_fid, ev_x, ev_y)
+                && surface_id == id
+                && self.documents.motion(id, (u, v))
+            {
+                dirty = true;
+            }
             // A model orbit owns the motion of its capture: it is not
             // forwarded to Lisp, so no drag tracking can start (design §5.1).
             let model_owned = self.models.motion(
@@ -1487,6 +1496,16 @@ impl RenderApp {
                     window_state.render.mouse_pos.1,
                 )
             });
+            // Wheel over a document view scrolls it here, at the hand's pace.
+            if self.modifiers == 0
+                && !self.documents.is_empty()
+                && let Some((surface_id, _, _)) = Self::surface_target_for_frame_window(&window_state.render, target_fid, ev_x, ev_y)
+                && self.documents.contains(surface_id)
+            {
+                self.documents.wheel(surface_id, super::documents::wheel_pixels(delta, scale as f32));
+                self.request_documents_redraw();
+                return;
+            }
             // Wheel over a model zooms it instead of scrolling (design §5.1;
             // the default is not decided yet).
             if self.modifiers == 0

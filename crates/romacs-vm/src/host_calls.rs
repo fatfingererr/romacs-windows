@@ -184,6 +184,8 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn create_model(&mut self, id: u32, model: ModelCreate) -> Result<(), String>;
         fn update_model(&mut self, id: u32, req: u64, change: romacs_display_protocol::model::ModelChange) -> Result<(), String>;
         fn free_surface(&mut self, id: u32);
+        fn create_document(&mut self, id: u32, document: crate::DocumentCreate) -> Result<(), String>;
+        fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String>;
     }
 }
 

@@ -39,6 +39,7 @@ mod defun_census;
 mod timers;
 mod world;
 mod isolate_worker;
+mod documents;
 mod exit;
 mod quit;
 mod client;
@@ -714,6 +715,8 @@ fn main() {
         // So nothing touches it concurrently.
         unsafe { std::env::set_var("RADV_PERFTEST", perftest) };
     }
+    // Documents' questions (`romacs-document-query') go to the engine.
+    romacs_vm::set_document_host(Box::new(documents::Host));
     // Its workers, and itself as one, are this build (`ROMACS_BUILD_ID`,
     // build.rs): a worker whose hello names another is refused.
     romacs_vm::isolate_set_build_id(env!("ROMACS_BUILD_ID"));
@@ -1868,6 +1871,20 @@ fn evaluate(
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
                     vm.enter_busy();
                     let (result, closed) = lent.run(&host, |_| vm.run_model_event(*id, event));
+                    vm.leave_busy();
+                    if let Err(error) = result { echo::show(&mut vm, &error)?; }
+                    if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                        return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
+                    }
+                    live_presentation.changed();
+                    continue;
+                }
+                // A document view's event runs its special-event binding
+                // (lisp/documents/documents.el), as a model's does.
+                if live && let InputEvent::Document { id, event } = &event {
+                    let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
+                    vm.enter_busy();
+                    let (result, closed) = lent.run(&host, |_| vm.run_document_event(*id, event));
                     vm.leave_busy();
                     if let Err(error) = result { echo::show(&mut vm, &error)?; }
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {

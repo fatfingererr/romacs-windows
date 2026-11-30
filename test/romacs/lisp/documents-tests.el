@@ -46,9 +46,9 @@
      (unwind-protect (progn ,@body)
        (delete-directory directory t))))
 
-(defun documents-tests--serve (file operation &rest arguments)
-  "OPERATION on FILE with ARGUMENTS, in this process."
-  (documents-engine--serve file nil operation arguments))
+(defun documents-tests--query (file query)
+  "QUERY of the document FILE."
+  (romacs-document-query file nil query))
 
 ;;;; Pure parts
 
@@ -57,16 +57,6 @@
   (should (equal '(3 . 5) (documents-parse-pages " 3 - 5 " 10)))
   (should (equal '(9 . 10) (documents-parse-pages "9-40" 10)))
   (should-error (documents-parse-pages "three" 10) :type 'user-error))
-
-(ert-deftest documents-engine-width-fits-and-zooms ()
-  (should (= 1000 (documents-engine-width 'width '(600 . 800) '(1000 . 400) 1)))
-  (should (= 300 (documents-engine-width 'page '(600 . 800) '(1000 . 400) 1)))
-  (should (= 800 (documents-engine-width 1.0 '(600 . 800) '(1000 . 400) 1)))
-  (should (= 0 (mod (round (* 2 (documents-engine-width 'width '(600 . 800) '(1001 . 400) 2))) 4))))
-
-(ert-deftest documents-backend-for-goes-by-the-name ()
-  (should (eq 'pdf (car (documents-backend-for "/a/B.PDF"))))
-  (should-not (documents-backend-for "/a/b.txt")))
 
 (ert-deftest documents-snippet-crosses-lines ()
   (should (string-search "Kidney disease" (romacs-agent-documents--snippet "the Kidney\n disease is" "kidney disease")))
@@ -78,53 +68,48 @@
                                           (:level 2 :title "Tubule" :page 7) (:level 2 :title "Glomerulus")
                                           (:level 3 :title "Podocyte" :page 9) (:level 1 :title "Index" :page 99))))))
 
-;;;; The PDF backend
-
-(ert-deftest documents-poppler-reads-a-book ()
+(ert-deftest documents-viewable-goes-by-the-name ()
   (documents-tests--with-pdf file
-    (should (= 3 (plist-get (documents-tests--serve file 'documents-backend-info) :pages)))
-    (should (string-search "Second kidney page" (documents-tests--serve file 'documents-backend-text 2)))
-    (should (equal '("i" "1" "2") (documents-tests--serve file 'documents-engine-labels)))
-    (should (equal '((:level 1 :title "Renal" :page 2)) (documents-tests--serve file 'documents-backend-outline)))
-    (should-error (documents-tests--serve file 'documents-backend-page 4) :type 'documents-error)))
+    (should (documents-viewable-p file))
+    (should-not (documents-viewable-p (concat file ".txt")))
+    (should-not (documents-viewable-p (file-name-directory file)))))
 
-(ert-deftest documents-poppler-places-text-and-links-from-the-top ()
+;;;; The engine
+
+(ert-deftest documents-engine-reads-a-book ()
   (documents-tests--with-pdf file
-    (pcase-let ((`((,x1 ,y1 ,x2 ,y2)) (documents-tests--serve file 'documents-backend-find 2 "KIDNEY")))
+    (should (= 3 (plist-get (documents-tests--query file '(info)) :pages)))
+    (should (string-search "Second kidney page" (documents-tests--query file '(text 2))))
+    (should (equal '("i" "1" "2") (documents-tests--query file '(labels))))
+    (should (equal '((:level 1 :title "Renal" :page 2)) (documents-tests--query file '(outline))))
+    (should-error (documents-tests--query file '(text 4)) :type 'document-error)))
+
+(ert-deftest documents-engine-places-text-and-links-from-the-top ()
+  (documents-tests--with-pdf file
+    (pcase-let ((`((2 (,x1 ,y1 ,x2 ,y2))) (documents-tests--query file '(search 1 3 "KIDNEY"))))
       (should (< 72 x1 x2 600))
       (should (< 70 y1 y2 120))
-      (should (string-search "kidney" (plist-get (documents-tests--serve file 'documents-backend-select 2 (list x1 (+ y1 2) x2 (- y2 2)))
-                                                 :text))))
-    (pcase-let ((`((,_ ,y1 ,_ ,y2 ,target)) (plist-get (documents-tests--serve file 'documents-backend-page 1) :links)))
-      (should (equal '(:page 3) target))
-      (should (= 70 y1))
-      (should (= 110 y2)))))
+      (should (string-search "kidney" (plist-get (documents-tests--query file (list 'select 2 x1 (+ y1 2) x2 (- y2 2))) :text))))
+    (pcase-let ((`((,rect . ,target)) (documents-tests--query file '(links 1))))
+      (should (equal 3 (plist-get target :page)))
+      (should (< 60 (nth 1 rect) (nth 3 rect) 120)))))
 
-(ert-deftest documents-poppler-renders-a-page ()
+(ert-deftest documents-engine-makes-a-picture ()
   (documents-tests--with-pdf file
-    (let* ((picture (concat file ".ppm"))
-           (made (documents-tests--serve file 'documents-engine-show 1 picture :fit 'width :body '(400 . 300) :scale 1
-                                         :marks '((1.0 0.0 0.0 0 0 600 400)))))
-      (should (= 400 (plist-get made :shown-width)))
-      (with-temp-buffer
-        (set-buffer-multibyte nil)
-        (insert-file-contents-literally picture)
-        (should (looking-at "P6\n400 533\n255\n"))
-        (should (= (buffer-size) (+ (- (match-end 0) (match-beginning 0)) (* 3 400 533))))
-        (goto-char (match-end 0))
-        (should (equal "\377\0\0" (buffer-substring (point) (+ 3 (point)))))
-        (should (equal "\377\377\377" (buffer-substring (- (point-max) 3) (point-max))))))))
+    (let ((png (concat file ".png")))
+      (should (equal '(:width 300 :height 400) (documents-tests--query file (list 'picture 1 300 png))))
+      (should (equal "\x89PNG" (with-temp-buffer (set-buffer-multibyte nil) (insert-file-contents-literally png nil 0 4) (buffer-string)))))))
 
-(ert-deftest documents-poppler-tells-a-bad-file ()
+(ert-deftest documents-engine-tells-a-bad-file ()
   (documents-tests--with-pdf file
     (write-region "not a pdf" nil file nil 'silent)
-    (should-error (documents-tests--serve file 'documents-backend-info) :type 'documents-error)))
+    (should-error (documents-tests--query file '(info)) :type 'document-error)))
 
 ;;;; Places and notes
 
 (ert-deftest documents-store-keeps-places-and-notes ()
   (documents-tests--with-pdf file
-    (let ((id (documents-tests--serve file 'documents-engine-identity file)))
+    (let ((id (documents-store-identity file)))
       (should-not (documents-store-page id))
       (documents-store-visit id file "Book" 2)
       (should (= 2 (documents-store-page id)))
@@ -133,52 +118,39 @@
         (documents-store-delete-note note)
         (should-not (documents-store-notes id)))
       (copy-file file (concat file "-moved.pdf"))
-      (should (equal id (documents-tests--serve (concat file "-moved.pdf") 'documents-engine-identity
-                                                (concat file "-moved.pdf")))))))
+      (should (equal id (documents-store-identity (concat file "-moved.pdf")))))))
 
 ;;;; Visiting
 
 (ert-deftest documents-find-file-reads-none-of-the-file ()
   (documents-tests--with-pdf file
-    (progn
-      (let ((buffer (find-file-noselect file)))
-        (unwind-protect
-            (with-current-buffer buffer
-              (should (eq major-mode 'documents-mode))
-              (should (equal file buffer-file-name))
-              (should (< (buffer-size) 20)))
-          (kill-buffer buffer)))
-      (let ((buffer (find-file-noselect file nil t)))
-        (unwind-protect
-            (with-current-buffer buffer
-              (should-not (eq major-mode 'documents-mode))
-              (should (> (buffer-size) 500)))
-          (kill-buffer buffer))))))
-
-(ert-deftest documents-buffer-never-writes-its-document ()
-  (documents-tests--with-pdf file
-    (progn
-      (let ((buffer (find-file-noselect file)) (size (file-attribute-size (file-attributes file))))
-        (unwind-protect
-            (with-current-buffer buffer
-              (set-buffer-modified-p t)
-              (should-error (basic-save-buffer) :type 'user-error)
-              (should (= size (file-attribute-size (file-attributes file)))))
-          (with-current-buffer buffer (set-buffer-modified-p nil))
-          (kill-buffer buffer))))))
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (eq major-mode 'documents-mode))
+            (should (equal file buffer-file-name))
+            (should (< (buffer-size) 200)))
+        (kill-buffer buffer)))
+    (let ((buffer (find-file-noselect file nil t)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should-not (eq major-mode 'documents-mode))
+            (should (> (buffer-size) 500)))
+        (kill-buffer buffer)))))
 
 (ert-deftest documents-buffer-is-guarded-in-any-mode ()
   (documents-tests--with-pdf file
     (let ((buffer (find-file-noselect file)) (size (file-attribute-size (file-attributes file))))
       (unwind-protect
           (with-current-buffer buffer
+            (set-buffer-modified-p t)
+            (should-error (basic-save-buffer) :type 'user-error)
             (text-mode)
             (let ((inhibit-read-only t)) (insert "x"))
             (should-error (basic-save-buffer) :type 'user-error)
             (should (= size (file-attribute-size (file-attributes file))))
             (normal-mode t)
-            (should (eq major-mode 'documents-mode))
-            (should-error (documents--refuse-save) :type 'user-error))
+            (should (eq major-mode 'documents-mode)))
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer)))))
 
@@ -189,26 +161,22 @@
           (with-current-buffer buffer
             (rename-file file new)
             (set-visited-file-name new t t)
-            (should (equal new (car (documents--source))))
             (should (eq revert-buffer-function #'documents--revert))
             (should buffer-read-only)
+            (should (string-search "Second" (documents-query '(text 2))))
             (set-buffer-modified-p t)
             (should-error (basic-save-buffer) :type 'user-error))
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer)))))
 
-(ert-deftest documents-unreadable-file-is-gnus-to-report ()
+(ert-deftest documents-agent-tools-read-without-a-view ()
   (documents-tests--with-pdf file
-    (delete-file file)
-    (should-not (documents-visit file))
-    (should-not (documents-visit (file-name-directory file)))))
-
-(ert-deftest documents-engine-goes-on-after-an-error ()
-  (let ((documents-engine--waiting nil) (documents-engine--running nil) (got nil))
-    (cl-letf (((symbol-function 'documents-engine--send) (lambda (_) (error "No process"))))
-      (documents-engine-request '("a.pdf") (lambda (outcome) (push outcome got)) 'ignore)
-      (documents-engine-request '("b.pdf") (lambda (outcome) (push outcome got)) 'ignore))
-    (should (equal '((error error "No process") (error error "No process")) got))
-    (should-not documents-engine--running)))
+    (let ((arguments (make-hash-table :test #'equal)))
+      (puthash "file" file arguments)
+      (puthash "pages" "2" arguments)
+      (should (string-search "kidney" (gethash "text" (aref (gethash "pages" (romacs-agent-documents--read arguments)) 0))))
+      (puthash "text" "kidney" arguments)
+      (should (= 2 (gethash "page" (aref (gethash "hits" (romacs-agent-documents--search arguments)) 0))))
+      (kill-buffer (find-buffer-visiting file)))))
 
 ;;; documents-tests.el ends here
