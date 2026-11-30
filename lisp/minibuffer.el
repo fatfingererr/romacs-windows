@@ -4208,16 +4208,22 @@ See `read-file-name' for the meaning of the arguments."
                             (minibuffer-maybe-quote-filename val))))
 	val))))
 
+(declare-function romacs--buffer-name-completions "crates/romacs-vm/src/prims/completion.rs"
+                  (string &optional except))
+
 (defun internal-complete-buffer-except (&optional buffer)
   "Perform completion on all buffers excluding BUFFER.
 BUFFER nil or omitted means use the current buffer.
 Like `internal-complete-buffer', but removes BUFFER from the completion list."
-  (let ((except (if (stringp buffer) buffer (buffer-name buffer))))
-    (apply-partially #'completion-table-with-predicate
-		     #'internal-complete-buffer
-		     (lambda (name)
-		       (not (equal (if (consp name) (car name) name) except)))
-		     nil)))
+  (let* ((except (if (stringp buffer) buffer (buffer-name buffer)))
+         (filter (lambda (name) (not (equal (if (consp name) (car name) name) except)))))
+    (lambda (string predicate action)
+      (if (and (eq action t) (null predicate)
+               (fboundp 'romacs--buffer-name-completions)
+               (subrp (symbol-function 'internal-complete-buffer)))
+          (romacs--buffer-name-completions string except)
+        (completion-table-with-predicate #'internal-complete-buffer filter nil
+                                         string predicate action)))))
 
 ;;; Old-style completion, used in Emacs-21 and Emacs-22.
 

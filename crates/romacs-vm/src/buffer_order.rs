@@ -30,13 +30,13 @@ struct Node {
 /// The same walk serves buffer-list, marking and moving. A cycle reaches a
 /// node from a second predecessor (or revisits the head) and fails before
 /// another copy of its root reaches the collector's worklist.
-struct Links {
+pub(crate) struct BufferOrderWalk {
     next: Option<u32>,
     prev: Option<u32>,
     remaining: usize,
 }
 
-impl Links {
+impl BufferOrderWalk {
     fn step(&mut self, order: &BufferOrder) -> Option<u32> {
         let Some(at) = self.next else {
             assert_eq!(self.prev, order.tail, "buffer order ends before its tail");
@@ -90,10 +90,14 @@ impl BufferOrder {
         n.prev = self.tail;
         self.link_after_tail(node);
     }
-    fn links(&self) -> Links {
+    pub(crate) fn walk(&self) -> BufferOrderWalk {
         assert!(self.free.len() <= self.nodes.len(), "too many free buffer order nodes");
         let remaining = self.nodes.len() - self.free.len();
-        Links { next: self.head, prev: None, remaining }
+        BufferOrderWalk { next: self.head, prev: None, remaining }
+    }
+    /// The next buffer in a walk that does not edit the order.
+    pub(crate) fn advance(&self, walk: &mut BufferOrderWalk) -> Option<Value> {
+        walk.step(self).map(|at| self.nodes[at as usize].buffer)
     }
     /// The buffers, front to back.
     pub(crate) fn iter(&self) -> impl Iterator<Item = Value> + '_ {
@@ -101,13 +105,13 @@ impl BufferOrder {
     }
     /// Mark or rewrite only the live buffers, even after a much larger peak.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        let mut links = self.links();
+        let mut links = self.walk();
         while let Some(at) = links.step(self) {
             visit(&mut self.nodes[at as usize].buffer);
         }
     }
     pub(crate) fn linked(&self) -> impl Iterator<Item = (u32, Value)> + '_ {
-        let mut links = self.links();
+        let mut links = self.walk();
         std::iter::from_fn(move || {
             let at = links.step(self)?;
             Some((at, self.nodes[at as usize].buffer))

@@ -63,7 +63,45 @@ fn parting(a: impl Iterator<Item = u32>, b: impl Iterator<Item = u32>, fold: imp
     }
 }
 
+/// A prefix query compared with names still in the buffer model.
+pub(crate) struct BufferNamePrefix {
+    input: Vec<u32>,
+    upcase: Option<(super::casing::CaseTable, bool)>,
+}
+
+impl BufferNamePrefix {
+    pub(crate) fn is_empty(&self) -> bool { self.input.is_empty() }
+
+    pub(crate) fn matches(&self, cx: &Leaf<'_>, name: &str) -> std::result::Result<bool, Fault> {
+        let length = self.input.len();
+        if length == 0 { return Ok(true); }
+        if name.len() < length ||
+            (!name.as_bytes()[..length].is_ascii() && name.chars().take(length).count() < length) {
+            return Ok(false);
+        }
+        let name_codes = || name.chars().map(crate::buffer::buffer_name_code).take(length);
+        let (order, matched, differ) = parting(name_codes(), self.input.iter().copied(), Ok)?;
+        let Some((table, multibyte)) = self.upcase.filter(|_| differ) else {
+            return Ok(order == Ordering::Equal);
+        };
+        let upcase = table.reader(cx.vm);
+        let (order, _, _) = parting(name_codes().skip(matched), self.input[matched..].iter().copied(),
+                                     |code| upcase.character(code, multibyte))?;
+        Ok(order == Ordering::Equal)
+    }
+}
+
 impl Leaf<'_> {
+    pub(crate) fn buffer_name_prefix(&mut self, input: Value, fold: bool) -> std::result::Result<BufferNamePrefix, Fault> {
+        let view = self.string_view_from(input, 0)?;
+        let input = codes(view, view.chars).collect::<Vec<_>>();
+        let upcase = if fold && !input.is_empty() {
+            Some((self.case_table(false)?, self.buffer_multibyte()?))
+        } else {
+            None
+        };
+        Ok(BufferNamePrefix { input, upcase })
+    }
     /// F of the text a comparison reads of VALUE, with how many of its
     /// characters to skip to reach character FROM: a string's from FROM, or
     /// a symbol's whole name as Lisp reads it (minibuf.c `Fassoc_string`).

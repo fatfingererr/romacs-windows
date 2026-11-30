@@ -408,6 +408,34 @@ fn buffer_name_has_raw(name: &str) -> bool {
     name.chars().any(|c| u32::from(c) >= RAW_NAME_BASE + 0x80)
 }
 
+/// A model name character in Lisp's character space.
+pub(crate) fn buffer_name_code(c: char) -> u32 {
+    let code = u32::from(c);
+    if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code }
+}
+
+/// NAME encoded for a matcher that reads GNU internal bytes.
+pub(crate) fn buffer_name_bytes(name: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !buffer_name_has_raw(name) {
+        return std::borrow::Cow::Borrowed(name.as_bytes());
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    for code in name.chars().map(buffer_name_code) {
+        let mut encoded = [0; 5];
+        let n = lstring::char_string(code, &mut encoded);
+        bytes.extend_from_slice(&encoded[..n]);
+    }
+    std::borrow::Cow::Owned(bytes)
+}
+
+/// A buffer name ready to enter Lisp's heap.
+pub(crate) fn buffer_name_object(name: &str) -> Object {
+    match buffer_name_bytes(name) {
+        std::borrow::Cow::Borrowed(_) => Object::String(Box::new(data::LispString::new(name))),
+        std::borrow::Cow::Owned(bytes) => data::string_object(data::LispString::from_bytes(bytes, true)),
+    }
+}
+
 /// The text GNU displays for the name: a raw byte as `\NNN`.
 pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
     if !buffer_name_has_raw(name) {
@@ -549,18 +577,7 @@ impl Vm {
     }
     /// The Lisp string of the buffer name NAME.
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
-        if !buffer_name_has_raw(name) {
-            return self.allocate_object(Object::String(Box::new(data::LispString::new(name))));
-        }
-        let mut bytes = Vec::with_capacity(name.len());
-        for c in name.chars() {
-            let code = u32::from(c);
-            let code = if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code };
-            let mut encoded = [0; 5];
-            let n = lstring::char_string(code, &mut encoded);
-            bytes.extend_from_slice(&encoded[..n]);
-        }
-        self.make_lisp_string(bytes, true)
+        self.allocate_object(buffer_name_object(name))
     }
     /// The model's name for the Lisp string VALUE, or None for another
     /// object.
