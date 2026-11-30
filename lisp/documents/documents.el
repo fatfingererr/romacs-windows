@@ -69,7 +69,8 @@ It keeps the page's and its neighbours' whatever this is."
 (defvar-local documents--chosen nil "Whether a page was asked for, so the place left is not gone to.")
 (defvar-local documents--place nil
   "Where on the page to scroll once it is shown, or nil.
-It is `top', `bottom' or a height in points.")
+It is `top', `bottom', a height in points to show a third of the way
+down, or (top . HEIGHT) to show at the window's top.")
 
 (defvar documents-shown-functions nil
   "Called with no argument in a document's buffer whenever a page is shown.")
@@ -167,7 +168,8 @@ CALLBACK gets the outcome here, or nil elsewhere if this reading is over."
                   'documents-engine-identity buffer-file-name))
 
 (defun documents--learned (facts)
-  "Keep FACTS of the document, and show its page."
+  "Keep FACTS of the document, show its page, and read its outline."
+  (unless documents--facts (documents-with-outline #'ignore))
   (setq documents--facts facts
         documents--problem nil
         documents--page (documents--clamp documents--page (plist-get facts :pages)))
@@ -340,6 +342,7 @@ CALLBACK gets the outcome here, or nil elsewhere if this reading is over."
                  ('top 0)
                  ('bottom most)
                  ((and height (pred numberp)) (round (- (* height points) (/ (window-body-height window t) 3.0))))
+                 (`(top . ,height) (round (* height points)))
                  (_ (window-vscroll window t)))))
       (set-window-vscroll window (max 0 (min most to)) t t)))
   (setq documents--place nil))
@@ -660,6 +663,87 @@ Nothing happens while the page's picture is still being made."
                                   nil t)))
     (with-current-buffer buffer (documents-goto-page (cdr (assoc chosen headings))))))
 
+;;;; Imenu, registers and bookmarks
+
+(defun documents-imenu-index (outline)
+  "OUTLINE's headings with pages as an imenu index, nested by level."
+  (car (documents--imenu-level outline 1)))
+
+(defun documents--imenu-level (outline level)
+  "The entries OUTLINE starts with at LEVEL or deeper, and the rest of it."
+  (let (entries)
+    (while (and outline (>= (plist-get (car outline) :level) level))
+      (pcase-let* ((heading (pop outline))
+                   (`(,children . ,rest) (documents--imenu-level outline (1+ (plist-get heading :level))))
+                   (title (plist-get heading :title)) (page (plist-get heading :page)))
+        (setq outline rest)
+        (cond (children (push (cons title (if page (cons (cons title page) children) children)) entries))
+              (page (push (cons title page) entries)))))
+    (cons (nreverse entries) outline)))
+
+(defun documents--imenu ()
+  "The document's outline as an imenu index; its pages when it has none."
+  (let ((outline (and (listp documents--outline) documents--outline)))
+    (unless (listp documents--outline)
+      (documents-with-outline #'ignore)
+      (user-error "The outline is still being read; try again"))
+    (or (documents-imenu-index outline)
+        (cl-loop for page from 1 to (documents--pages) collect (cons (format "Page %d" page) page)))))
+
+(defun documents--imenu-goto (_name page &rest _)
+  "Go to PAGE, imenu's position."
+  (documents-goto-page page))
+
+(cl-defstruct (documents-register (:constructor documents--make-register))
+  "A place in a document a register holds."
+  file page height)
+
+(defun documents--top ()
+  "How far down the page the window's top is, in points."
+  (let ((picture (documents--picture)))
+    (if picture
+        (* (window-vscroll nil t) (/ (plist-get picture :height) (float (plist-get picture :shown-height))))
+      0)))
+
+(defun documents-point-to-register (register)
+  "Keep the place shown in REGISTER, for \\[jump-to-register]."
+  (interactive (list (register-read-with-preview "Place to register: ")) documents-mode)
+  (set-register register (documents--make-register :file buffer-file-name :page documents--page
+                                                   :height (cons 'top (documents--top)))))
+
+(declare-function register-read-with-preview "register" (prompt &optional pred))
+
+(defun documents-visit-place (file page height)
+  "Show FILE at PAGE, HEIGHT points down it."
+  (switch-to-buffer (find-file-noselect file))
+  (if (derived-mode-p 'documents-mode)
+      (if documents--facts (documents-goto-page page height)
+        (setq documents--page page documents--chosen t documents--place height))
+    (user-error "%s is not viewed as a document" file)))
+
+(with-eval-after-load 'register
+  (cl-defmethod register-val-jump-to ((value documents-register) _arg)
+    (documents-visit-place (documents-register-file value) (documents-register-page value)
+                           (documents-register-height value)))
+  (cl-defmethod register-val-describe ((value documents-register) _verbose)
+    (princ (format "%s, page %d" (file-name-nondirectory (documents-register-file value))
+                   (documents-register-page value)))))
+
+(defun documents-bookmark-record ()
+  "A bookmark of the place shown."
+  `(,(format "%s, p. %d" (documents--title) documents--page)
+    (filename . ,buffer-file-name) (page . ,documents--page) (height . (top . ,(documents--top)))
+    (handler . documents-bookmark-jump)))
+
+;;;###autoload
+(defun documents-bookmark-jump (bookmark)
+  "Show the place BOOKMARK holds."
+  (documents-visit-place (bookmark-get-filename bookmark) (or (bookmark-prop-get bookmark 'page) 1)
+                         (bookmark-prop-get bookmark 'height)))
+
+(declare-function bookmark-get-filename "bookmark" (bookmark-name-or-record))
+(declare-function bookmark-prop-get "bookmark" (bookmark-name-or-record prop))
+
 ;;;; Notes
 
 (defun documents-add-note (note)
@@ -753,7 +837,8 @@ A file no document backend reads goes to `org-docview-open', with ARGUMENT."
   "o" #'documents-outline "t" #'documents-add-note "T" #'documents-goto-note
   "C-s" #'documents-search "s" #'documents-search-again "C-r" #'documents-search-back
   "v" #'documents-page-text "f" #'documents-follow-link "C-g" #'documents-quit-or-cancel
-  "C-c C-l" #'org-store-link
+  "C-c C-l" #'org-store-link "m" #'documents-point-to-register "'" #'jump-to-register
+  "<remap> <point-to-register>" #'documents-point-to-register
   "<remap> <save-buffer>" #'documents-save-copy "<remap> <write-file>" #'documents-save-copy)
 
 (defun documents-quit-or-cancel ()
@@ -805,6 +890,9 @@ A file no document backend reads goes to `org-docview-open', with ARGUMENT."
   (setq-local documents--zoom documents-fit
               documents--inverted documents-invert
               desktop-save-buffer #'documents--desktop-data
+              imenu-create-index-function #'documents--imenu
+              imenu-default-goto-function #'documents--imenu-goto
+              bookmark-make-record-function #'documents-bookmark-record
               header-line-format '((:eval (documents--header)))
               cursor-type nil
               truncate-lines t
@@ -824,6 +912,9 @@ A file no document backend reads goes to `org-docview-open', with ARGUMENT."
 (put 'documents-mode 'mode-class 'special)
 
 (defvar desktop-save-buffer)
+(defvar imenu-create-index-function)
+(defvar imenu-default-goto-function)
+(defvar bookmark-make-record-function)
 
 (defun documents--desktop-data (_directory)
   "What a saved session keeps of this buffer."

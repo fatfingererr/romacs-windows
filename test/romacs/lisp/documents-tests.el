@@ -72,6 +72,12 @@
   (should (string-search "Kidney disease" (romacs-agent-documents--snippet "the Kidney\n disease is" "kidney disease")))
   (should-not (romacs-agent-documents--snippet "the liver" "kidney")))
 
+(ert-deftest documents-imenu-index-nests-by-level ()
+  (should (equal '(("Preface" . 2) ("Kidney" ("Kidney" . 5) ("Tubule" . 7) ("Glomerulus" ("Podocyte" . 9))) ("Index" . 99))
+                 (documents-imenu-index '((:level 1 :title "Preface" :page 2) (:level 1 :title "Kidney" :page 5)
+                                          (:level 2 :title "Tubule" :page 7) (:level 2 :title "Glomerulus")
+                                          (:level 3 :title "Podocyte" :page 9) (:level 1 :title "Index" :page 99))))))
+
 ;;;; The PDF backend
 
 (ert-deftest documents-poppler-reads-a-book ()
