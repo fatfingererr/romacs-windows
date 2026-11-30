@@ -153,3 +153,33 @@
       (setq mode-line-format (list (propertize "click here" 'local-map map))))
     (force-mode-line-update t)
     (redisplay t)))
+
+(defun wheel-fixture-chat-setup ()
+  "Show an agent chat in the only window: what one wheel notch scrolls to."
+  (require 'romacs-agent-log)
+  (wheel-fixture-setup 'single)
+  (with-current-buffer (get-buffer-create "wheel-chat")
+    (romacs-agent-log-mode)
+    (let ((inhibit-read-only t)
+          (mark (lambda (s) (propertize s 'invisible 'romacs-markdown-markup))))
+      (erase-buffer)
+      (dotimes (i 60)
+        (insert (funcall mark "**") (format "Turn %d" i) (funcall mark "**") "\n"
+                "A reply paragraph long enough to wrap in the window, with "
+                (funcall mark "`") "code" (funcall mark "`")
+                " and more words after it so that it takes two screen lines.\n\n")))
+    (goto-char (point-min)))
+  (set-window-buffer wheel-fixture-origin "wheel-chat")
+  (setq wheel-fixture-target wheel-fixture-origin)
+  (set-window-start wheel-fixture-origin 1)
+  (set-window-point wheel-fixture-origin 1)
+  (redisplay t)
+  (list 'origin
+        (with-selected-window wheel-fixture-origin
+          (save-excursion (goto-char (window-start)) (vertical-motion 1) (point)))
+        '(mwheel-scroll)))
+
+(defun wheel-fixture-chat-result ()
+  (list (wheel-fixture-window-name (selected-window))
+        (window-start wheel-fixture-origin)
+        (reverse wheel-fixture-commands)))

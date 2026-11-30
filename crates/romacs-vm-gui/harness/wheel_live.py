@@ -87,6 +87,22 @@ def status_bar_release(engine):
     return engine.ask("(prin1-to-string (mapcar #'car (reverse wheel-fixture-events)))")
 
 
+def chat_wheel(engine):
+    # The chat has no GNU counterpart: one notch scrolls one screen line,
+    # as it does in the fixture's plain buffer.
+    expected = engine.ask("(prin1-to-string (wheel-fixture-chat-setup))")
+    engine.ask("(setq wheel-live-fenced nil)")
+    pointer = Pointer(engine.env)
+    pointer.sock.settimeout(5)
+    try:
+        put_pointer(engine, pointer)
+        pointer.wheel(1)
+        fence(engine, pointer)
+    finally:
+        pointer.sock.close()
+    return {"gnu": expected, "romacs": engine.ask("(prin1-to-string (wheel-fixture-chat-result))")}
+
+
 def run(engine):
     capture = json.loads((HERE / "wheel_oracle.json").read_text())
     expected = capture["commands"] | {
@@ -115,6 +131,7 @@ def run(engine):
         actual = engine.ask("(prin1-to-string (wheel-fixture-result))")
         results[case] = {"gnu": expected[case], "romacs": actual}
     results["status-bar-release"] = {"gnu": "(down-mouse-1)", "romacs": status_bar_release(engine)}
+    results["chat/wheel-down"] = chat_wheel(engine)
     return results
 
 
