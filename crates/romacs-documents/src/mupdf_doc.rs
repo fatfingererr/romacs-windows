@@ -1,7 +1,7 @@
-//! Reading a MuPDF document into the engine's types. Everything here runs
+//! Reading a `MuPDF` document into the engine's types. Everything here runs
 //! on the worker thread that owns the document handle.
 
-use mupdf::pdf::PdfDocument;
+use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::text_page::TextBlockContent;
 use mupdf::{Document, DestinationKind, MetadataName, Outline, Page, TextPage, TextPageFlags};
 
@@ -52,13 +52,66 @@ pub(crate) fn load_page(doc: &Document, page: u32) -> Result<Page, Error> {
     Ok(doc.load_page(page_index(page, page_count(doc)?)?)?)
 }
 
+/// Every page's (width, height) in points. A PDF's come from its page
+/// tree (boxes, rotation, user unit) without loading any page: loading
+/// thousands of pages takes seconds.
 pub(crate) fn page_sizes(doc: &Document) -> Result<Vec<(f32, f32)>, Error> {
-    (1..=page_count(doc)?)
-        .map(|page| {
-            let bounds = load_page(doc, page)?.bounds()?;
-            Ok((bounds.width(), bounds.height()))
-        })
-        .collect()
+    let pages = page_count(doc)?;
+    match PdfDocument::try_from(doc.clone()) {
+        Ok(pdf) => (0..pages).map(|index| pdf_page_size(&pdf, index)).collect(),
+        Err(_) => (1..=pages).map(|page| loaded_page_size(doc, page)).collect(),
+    }
+}
+
+fn loaded_page_size(doc: &Document, page: u32) -> Result<(f32, f32), Error> {
+    let bounds = load_page(doc, page)?.bounds()?;
+    Ok((bounds.width(), bounds.height()))
+}
+
+fn pdf_page_size(pdf: &PdfDocument, index: u32) -> Result<(f32, f32), Error> {
+    let page = pdf.find_page(i32::try_from(index).unwrap_or(i32::MAX))?;
+    let media = page_box(&page, "MediaBox")?.unwrap_or(LETTER);
+    let crop = page_box(&page, "CropBox")?.map_or(media, |crop| intersect(crop, media));
+    let rotate = match page.get_dict_inheritable("Rotate")? {
+        Some(rotate) => rotate.as_int()?,
+        None => 0,
+    };
+    let unit = match page.get_dict("UserUnit")? {
+        Some(unit) => unit.as_float()?,
+        None => 1.0,
+    };
+    Ok(rotated_size(crop, rotate, unit))
+}
+
+/// The default page when a PDF names no media box: US Letter.
+const LETTER: Rect = [0.0, 0.0, 612.0, 792.0];
+
+/// A page box, normalised so x0 <= x1 and y0 <= y1.
+fn page_box(page: &PdfObject, key: &str) -> Result<Option<Rect>, Error> {
+    let Some(array) = page.get_dict_inheritable(key)? else {
+        return Ok(None);
+    };
+    let mut corners = [0.0_f32; 4];
+    for (index, corner) in (0..4).zip(&mut corners) {
+        let Some(value) = array.get_array(index)? else {
+            return Ok(None);
+        };
+        *corner = value.as_float()?;
+    }
+    let [x0, y0, x1, y1] = corners;
+    Ok(Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let rect = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    if rect[0] < rect[2] && rect[1] < rect[3] { rect } else { b }
+}
+
+/// The displayed size of a page box turned `rotate` degrees, in points.
+pub(crate) fn rotated_size(rect: Rect, rotate: i32, unit: f32) -> (f32, f32) {
+    let unit = if unit.is_finite() && unit > 0.0 { unit } else { 1.0 };
+    let (w, h) = ((rect[2] - rect[0]) * unit, (rect[3] - rect[1]) * unit);
+    if rotate.rem_euclid(180) == 90 { (h, w) } else { (w, h) }
 }
 
 /// Every page's label, or all `None` when the document defines none.
@@ -186,6 +239,23 @@ fn flatten(entries: &[Outline], level: u32, into: &mut Vec<Heading>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_swaps_the_sides_and_the_unit_scales_them() {
+        let rect = [0.0, 0.0, 300.0, 400.0];
+        assert_eq!(rotated_size(rect, 0, 1.0), (300.0, 400.0));
+        assert_eq!(rotated_size(rect, 90, 1.0), (400.0, 300.0));
+        assert_eq!(rotated_size(rect, -270, 2.0), (800.0, 600.0));
+        assert_eq!(rotated_size(rect, 180, f32::NAN), (300.0, 400.0));
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "small exact values")]
+    fn crop_boxes_clip_to_the_media_box() {
+        let media = [0.0, 0.0, 612.0, 792.0];
+        assert_eq!(intersect([10.0, 10.0, 700.0, 500.0], media), [10.0, 10.0, 612.0, 500.0]);
+        assert_eq!(intersect([700.0, 0.0, 800.0, 10.0], media), media);
+    }
 
     #[test]
     fn page_index_counts_from_one_and_checks_the_range() {

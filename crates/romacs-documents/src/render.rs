@@ -14,8 +14,8 @@ pub(crate) fn render(page: &Page, width: u32, invert: bool) -> Result<Pixels, Er
     pixmap.clear_with(255)?;
     let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
     ctm.concat(Matrix::new_scale(
-        width as f32 / bounds.width(),
-        height as f32 / bounds.height(),
+        scale(width, bounds.width()),
+        scale(height, bounds.height()),
     ));
     draw(page, &pixmap, &ctm)?;
     let layout = Layout {
@@ -38,12 +38,26 @@ fn draw(page: &Page, pixmap: &Pixmap, ctm: &Matrix) -> Result<(), Error> {
     Ok(())
 }
 
+/// Pixels per point.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pixel sizes stay far below f32's exact 2^24"
+)]
+fn scale(pixels: u32, points: f32) -> f32 {
+    pixels as f32 / points
+}
+
 fn to_i32(value: u32) -> Result<i32, Error> {
     i32::try_from(value).map_err(|_| Error::EmptyRender)
 }
 
 /// The height, in whole pixels, of a page `page_width` x `page_height`
 /// rendered `width` pixels wide: at least one.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the height is rounded, positive and checked below i32::MAX"
+)]
 pub(crate) fn scaled_height(width: u32, page_width: f32, page_height: f32) -> Result<u32, Error> {
     let usable = |value: f32| value.is_finite() && value > 0.0;
     if width == 0 || !usable(page_width) || !usable(page_height) {
@@ -56,7 +70,7 @@ pub(crate) fn scaled_height(width: u32, page_width: f32, page_height: f32) -> Re
     Ok((height as u32).max(1))
 }
 
-/// How MuPDF laid out a pixmap's samples.
+/// How `MuPDF` laid out a pixmap's samples.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     pub(crate) width: usize,

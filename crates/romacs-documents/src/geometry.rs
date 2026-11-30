@@ -1,4 +1,4 @@
-//! Rectangles: MuPDF's shapes to ours, and the pure arithmetic on them.
+//! Rectangles: `MuPDF`'s shapes to ours, and the pure arithmetic on them.
 
 use crate::Rect;
 
@@ -45,6 +45,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::float_cmp, reason = "small exact values")]
     fn union_covers_both() {
         assert_eq!(
             union([0.0, 5.0, 2.0, 6.0], [1.0, 0.0, 4.0, 3.0]),

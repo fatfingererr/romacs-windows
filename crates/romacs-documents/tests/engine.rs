@@ -1,6 +1,7 @@
 //! The engine against a small PDF written here: three pages of Helvetica
-//! text, an outline, a GoTo and a URI link, and page labels.
+//! text, an outline, a `GoTo` and a URI link, and page labels.
 
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -58,17 +59,18 @@ fn pdf_bytes() -> Vec<u8> {
     let mut offsets = Vec::new();
     for (index, object) in objects().iter().enumerate() {
         offsets.push(out.len());
-        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        let _ = write!(out, "{} 0 obj\n{object}\nendobj\n", index + 1);
     }
     let xref = out.len();
-    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1));
+    let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
     for offset in &offsets {
-        out.push_str(&format!("{offset:010} 00000 n \n"));
+        let _ = writeln!(out, "{offset:010} 00000 n ");
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
         offsets.len() + 1
-    ));
+    );
     out.into_bytes()
 }
 
@@ -180,6 +182,7 @@ fn select_takes_the_text_between_two_points() {
 }
 
 #[test]
+#[expect(clippy::float_cmp, reason = "PDF integer coordinates are exact")]
 fn links_lead_to_pages_and_uris() {
     let engine = Engine::with_workers(2);
     let doc = open(&engine, &fixture("links"));

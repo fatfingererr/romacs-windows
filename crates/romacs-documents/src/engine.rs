@@ -57,6 +57,10 @@ impl Default for Engine {
     }
 }
 
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "every error is an `Error`, whose variants say when each happens"
+)]
 impl Engine {
     /// The process's engine; its workers start with its first job.
     pub fn global() -> &'static Engine {
@@ -66,6 +70,7 @@ impl Engine {
 
     /// An engine of its own with `workers` threads (at least one), started
     /// with its first job and stopped when its last clone drops.
+    #[must_use]
     pub fn with_workers(workers: usize) -> Engine {
         Engine(Arc::new(Pool {
             shared: Arc::default(),
@@ -99,7 +104,7 @@ impl Engine {
         receiver.recv().unwrap_or(Err(Error::Dropped))
     }
 
-    /// Runs `f` on `id`'s MuPDF document on a worker.
+    /// Runs `f` on `id`'s `MuPDF` document on a worker.
     fn doc_query<T: Send + 'static>(
         &self,
         id: DocId,
@@ -217,6 +222,10 @@ impl Engine {
 
     /// Queues a render; `done` runs on the worker thread with the pixels,
     /// unless the job is cancelled or its document closes first.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "a caller may queue a render it never cancels"
+    )]
     pub fn render(
         &self,
         job: RenderJob,

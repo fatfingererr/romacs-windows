@@ -7,7 +7,7 @@ use crate::DocId;
 /// Why a document operation failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// MuPDF refused: its own message.
+    /// `MuPDF` refused: its own message.
     MuPdf(String),
     /// The document is encrypted and no password, or a wrong one, was given.
     NeedsPassword,
@@ -19,7 +19,7 @@ pub enum Error {
     EmptyRender,
     /// The job was dropped unrun: its document closed or the engine stopped.
     Dropped,
-    /// MuPDF's wrapper panicked on this document; the worker's handle was reset.
+    /// `MuPDF`'s wrapper panicked on this document; the worker's handle was reset.
     Panicked(String),
 }
 
