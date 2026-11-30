@@ -313,6 +313,58 @@ fn one_word_of_every_colour_sweeps_to_exactly_old() {
     assert_eq!(t.alloc((Value::NIL, Value::NIL)), 3, "the free entry, never the quarantined one");
 }
 
+/// What a sweep of COLORS must leave, one entry at a time, as the
+/// collector's contract states it: each in use that no mark reached (to a
+/// minor, `OLD` counts as reached) is destroyed and becomes DEAD, every
+/// other in use exactly old, the rest as they were. The colours after, the
+/// destroyed in order, and the books (`RangeSwept`).
+fn swept_one_at_a_time(colors: &[u8], minor: bool, dead: u8) -> (Vec<u8>, Vec<usize>, RangeSwept) {
+    let sticky = if minor { OLD } else { 0 };
+    let (mut after, mut destroyed, mut books) = (colors.to_vec(), Vec::new(), RangeSwept::default());
+    for (i, color) in after.iter_mut().enumerate() {
+        if *color & IN_USE != 0 && *color & (MARK | sticky) == 0 {
+            *color = dead;
+            destroyed.push(i);
+            books.freed += 1;
+            books.lowest = books.lowest.min(i);
+        } else if *color & IN_USE != 0 {
+            *color = OLD | IN_USE;
+        }
+        if *color != FREE { books.last = i + 1; }
+    }
+    (after, destroyed, books)
+}
+
+/// The sweep, eight colours at a time, does what one at a time would, in
+/// a minor or a full, freeing or quarantining, on colours of every kind
+/// mixed at random: the colours, the dead destroyed in index order, and
+/// the books. The table's length is no multiple of eight, so its last
+/// word is swept one entry at a time.
+#[test]
+fn the_sweep_by_words_agrees_with_one_entry_at_a_time() {
+    const KINDS: [u8; 10] = [FREE, QUARANTINED, IN_USE, IN_USE | DIRTY, OLD | IN_USE, OLD | DIRTY | IN_USE,
+                             IN_USE | MARK, OLD | IN_USE | MARK, IN_USE | DIRTY | MARK, OLD | DIRTY | IN_USE | MARK];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    for round in 0..64 {
+        let (minor, quarantine) = (round % 2 == 1, round % 4 >= 2);
+        let mut t = table(8 * 40 + 5);
+        for color in &mut *t.colors {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            // Runs of one kind as well as mixed words: a word all dead, all
+            // survivors or all free is the common case.
+            let kind = (seed >> 33) as usize % (KINDS.len() + 3);
+            *color = if kind < KINDS.len() { KINDS[kind] } else { *color };
+        }
+        let before = t.colors.to_vec();
+        let (colors, destroyed, books) = swept_one_at_a_time(&before, minor, if quarantine { QUARANTINED } else { FREE });
+        let raw = raw_for(&mut t, minor);
+        let mut met = Vec::new();
+        let swept = sweep_in(&raw, 0..raw.len(), quarantine, |i, entry| { met.push(i); *entry = u64::MAX; });
+        assert_eq!((&t.colors[..], &met, swept), (&colors[..], &destroyed, books), "round {round}: minor {minor}, quarantine {quarantine}");
+        assert!(met.iter().all(|&i| t[i] == u64::MAX), "each dead destroyed");
+    }
+}
+
 /// A filler that panics leaves no entry without a colour: a store into
 /// what it had put in stays in bounds.
 #[test]

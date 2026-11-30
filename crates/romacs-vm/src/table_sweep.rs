@@ -38,26 +38,12 @@ impl<T, F: FnMut(usize, &mut T)> Sweep<'_, T, F> {
             return at + 64;
         }
         let end = (at + 8).min(to);
-        // Eight entries with none dead, by far the commonest case when the
-        // heap is mostly live: make the ones in use old in one store, or in
-        // none when they are so already, as the old are to a minor.
         if let Ok(bytes) = <[u8; 8]>::try_from(&colors[at..end]) {
-            let word = u64::from_le_bytes(bytes);
-            let in_use = word & LOW_BITS;
             let permanent = if IMAGE { image.permanent_bytes(base + at) } else { 0 };
-            let reached = word >> 7 | (word >> 4 & self.old_too) | permanent;
-            if in_use & !reached == 0 {
-                // Each byte in use becomes OLD | IN_USE; the rest stay. An
-                // untouched image entry is so already: nothing is written
-                // where a word holds only those.
-                let clean = (word & !(in_use * 0xFF)) | (in_use * u64::from(OLD | IN_USE));
-                if clean != word { colors[at..end].copy_from_slice(&clean.to_le_bytes()); }
-                if clean != 0 {
-                    self.last = base + end - clean.leading_zeros() as usize / 8;
-                }
-                return end;
-            }
+            self.word(at, u64::from_le_bytes(bytes), permanent);
+            return end;
         }
+        // A range's last word, cut short at its end: one entry at a time.
         for (i, (color, entry)) in (base + at..).zip(colors[at..end].iter_mut().zip(&mut self.entries[at..end])) {
             if unreached(*color, self.sticky) && !(IMAGE && image.permanent(i)) {
                 (self.destroy)(i, entry);
@@ -71,5 +57,41 @@ impl<T, F: FnMut(usize, &mut T)> Sweep<'_, T, F> {
             }
         }
         end
+    }
+    /// Sweep the eight entries from AT, whose colours are WORD, PERMANENT
+    /// the image's untouched ones among them (`ImageSet::permanent_bytes`),
+    /// all at once: each colour in use that no mark reached becomes `dead`,
+    /// and every other in use exactly old, in one store (none where nothing
+    /// changes, as for old entries to a minor); only the dead are visited,
+    /// for DESTROY. A colour in use is reached by its mark, by `OLD` to a
+    /// minor (`old_too`), or by being permanent.
+    #[expect(clippy::inline_always, reason = "a minor's sweep calls it for every eight colours of its cards; left to `#[inline]`, it stayed a call")]
+    #[inline(always)]
+    fn word(&mut self, at: usize, word: u64, permanent: u64) {
+        let in_use = word & LOW_BITS;
+        let reached = (word >> 7 | (word >> 4 & self.old_too) | permanent) & in_use;
+        let dead = in_use ^ reached;
+        let swept = (word & !(in_use * 0xFF)) | (reached * u64::from(OLD | IN_USE)) | (dead * u64::from(self.dead));
+        if swept != word && let Ok(colors) = <&mut [u8; 8]>::try_from(&mut self.colors[at..at + 8]) { *colors = swept.to_le_bytes(); }
+        // Anything not FREE ends the table no lower: a survivor, a
+        // quarantined entry, old or new.
+        if swept != 0 { self.last = self.base + at + 8 - swept.leading_zeros() as usize / 8; }
+        if dead == 0 { return; }
+        // A byte of 0 or 1 each: their sum, in the top byte.
+        self.freed += usize::from(dead.wrapping_mul(LOW_BITS).to_le_bytes()[7]);
+        // The range is swept upward: its first dead is its lowest.
+        if self.lowest == usize::MAX { self.lowest = self.base + at + dead.trailing_zeros() as usize / 8; }
+        let (base, entries) = (self.base + at, &mut self.entries[at..at + 8]);
+        if dead == LOW_BITS {
+            // All eight, the young garbage of a minor's own cards.
+            for (k, entry) in entries.iter_mut().enumerate() { (self.destroy)(base + k, entry); }
+            return;
+        }
+        let mut bits = dead;
+        while bits != 0 {
+            let k = bits.trailing_zeros() as usize / 8;
+            (self.destroy)(base + k, &mut entries[k]);
+            bits &= bits - 1;
+        }
     }
 }

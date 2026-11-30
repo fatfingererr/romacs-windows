@@ -92,6 +92,15 @@ const RESERVE_BYTES: usize = 8 << 30;
 /// never polls puts so many between two collections.
 const LOG_GIVES_UP: usize = 1 << 19;
 
+/// Up to eight bytes as one word, the first lowest, the rest zero.
+#[inline]
+fn word_of(bytes: &[u8]) -> u64 {
+    match <[u8; 8]>::try_from(bytes) {
+        Ok(word) => u64::from_le_bytes(word),
+        Err(_) => bytes.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte)),
+    }
+}
+
 /// Whether an entry of colour COLOR is in use and no mark has reached it.
 /// STICKY is `OLD` in a minor collection's mark, to which every old entry
 /// counts as reached already, and 0 in any other (to which the image's
@@ -1078,10 +1087,11 @@ impl<T> Table<T> {
         let mut again = Vec::new();
         let runs = self.touched();
         let image = &mut self.image;
+        let dirty = LOW_BITS * u64::from(DIRTY);
         for run in runs {
             let colors = &mut self.colors[run.clone()];
             for (w, word) in colors.chunks_mut(8).enumerate() {
-                if word.iter().all(|&color| color & DIRTY == 0) { continue; }
+                if word_of(word) & dirty == 0 { continue; }
                 for (k, color) in word.iter_mut().enumerate() {
                     if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
                         let i = run.start + w * 8 + k;
@@ -1097,14 +1107,16 @@ impl<T> Table<T> {
         again
     }
     /// The entries of the set cards, in runs of whole cards (the last cut
-    /// at the table's end): all of the table a minor reads or sweeps.
+    /// at the table's end): all of the table a minor reads or sweeps. The
+    /// cards are read eight at a word: a table's are mostly clear.
     pub(crate) fn touched(&self) -> Vec<std::ops::Range<usize>> {
         let len = self.entries.len();
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        // Eight cards a word: a table's cards are mostly clear.
         for (w, word) in self.cards.chunks(8).enumerate() {
-            if word.iter().all(|&set| set == 0) { continue; }
-            for (k, _) in word.iter().enumerate().filter(|&(_, &set)| set != 0) {
+            let mut set = word_of(word) & LOW_BITS;
+            while set != 0 {
+                let k = set.trailing_zeros() as usize / 8;
+                set &= !(0xFF << (k * 8));
                 let card = w * 8 + k;
                 let range = card * CARD..((card + 1) * CARD).min(len);
                 if range.is_empty() { return runs; }
