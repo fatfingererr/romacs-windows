@@ -7,9 +7,8 @@
 //! `replace--apply-line-plan` applies a plan.
 //!
 //! A plan holds GNU's loop's own events: each deletion in the order and at
-//! the place `delete-region` makes it, the command's count, the match data
-//! GNU's searches leave, and the loop's state after the first deletion,
-//! from which the Lisp loop or another plan resumes.
+//! the place `delete-region` makes it, the command's count and the match
+//! data GNU's searches leave.
 use crate::prim::Fault;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::Value;
@@ -53,8 +52,6 @@ pub(crate) struct Planned {
     last: Option<(Registers, usize)>,
     /// Whether the last search came after the last deletion.
     late: bool,
-    /// The loop's positions after the first deletion.
-    resume: Vec<usize>,
     /// Whether each deletion lies before the one made before it.
     pub(crate) descending: bool,
 }
@@ -77,16 +74,6 @@ impl Planned {
         }
         self.spans.push((span, point));
         self.late = false;
-    }
-
-    /// Whether the first deletion is the one just made.
-    pub(crate) fn first_just_made(&self) -> bool {
-        self.spans.len() == 1 && self.resume.is_empty()
-    }
-
-    /// After the first deletion the loop stands at POSITIONS.
-    pub(crate) fn resume_at(&mut self, positions: &[usize]) {
-        self.resume = positions.to_vec();
     }
 
     /// The bytes from the first deletion's start to the last one's end.
@@ -115,17 +102,11 @@ impl Planned {
                 .map(|group| group.map(|(a, b)| Ok((char(a)? - shift, char(b)? - shift))).transpose())
                 .collect::<crate::Result<_>>().map(Some)
         };
-        let resume = match self.spans.first().map(|(span, _)| span) {
-            Some(first) if !self.resume.is_empty() => Some(self.resume.iter().map(|&at| {
-                Ok(char(at)? - if at >= first.end { deleted[1] } else { 0 })
-            }).collect::<crate::Result<_>>()?),
-            _ => None,
-        };
-        Ok(LinePlan { spans, count: self.count, first: registers(self.first)?, last: registers(self.last)?, late: self.late, resume })
+        Ok(LinePlan { spans, count: self.count, first: registers(self.first)?, last: registers(self.last)?, late: self.late })
     }
 }
 
-/// A plan as Lisp is given it: `[SPANS COUNT FIRST FINAL LATE RESUME]`.
+/// A plan as Lisp is given it: `[SPANS COUNT FIRST FINAL LATE]`.
 pub(crate) struct LinePlan {
     /// Each deletion's start, end and point where `delete-region` takes them.
     pub(crate) spans: Vec<usize>,
@@ -133,7 +114,6 @@ pub(crate) struct LinePlan {
     pub(crate) first: Option<Vec<Option<(usize, usize)>>>,
     pub(crate) last: Option<Vec<Option<(usize, usize)>>>,
     pub(crate) late: bool,
-    pub(crate) resume: Option<Vec<usize>>,
 }
 
 /// The lines of TEXT, the accessible bytes from LOW, as `forward-line`
@@ -239,32 +219,14 @@ impl DuplicateScan {
         Some(Self { dedup, beg, end, at, seen: Seen::default(), done: false, plan })
     }
 
-    /// The scan resumed at FROM, a line start where the loop stood after a
-    /// deletion: the lines it read before are seen again, in its order.
-    pub(crate) fn resume(mut self, lines: Lines<'_>, from: usize) -> Self {
-        if self.dedup.reverse {
-            let mut at = self.at;
-            while at > from {
-                let line = lines.line(at);
-                self.seen.repeats(lines, line.clone(), self.dedup);
-                at = if line.start > lines.low { lines.bol(line.start - 1) } else { lines.low };
-            }
-        } else {
-            let mut at = lines.bol(self.at);
-            while at < from {
-                let line = lines.line(at);
-                if !(self.dedup.keep_blanks && line.is_empty()) { self.seen.repeats(lines, line, self.dedup); }
-                at = lines.next_bol(at);
-            }
-        }
-        self.at = from;
-        self
-    }
-
-    /// Run the loop until done or BUDGET is spent; whether it is done.
+    /// Run the loop until done or BUDGET is spent; whether it is done. A
+    /// line is read whole before it is charged: one longer than a budget
+    /// is a step.
     pub(crate) fn advance(&mut self, lines: Lines<'_>, budget: &mut Budget) -> bool {
-        while !self.done && !budget.spent(lines.eol(self.at) - self.at + 1) {
+        while !self.done {
+            let from = self.at;
             self.done = if self.dedup.reverse { self.step_back(lines) } else { self.step(lines) };
+            if budget.spent(self.at.abs_diff(from)) { break; }
         }
         self.done
     }
@@ -277,7 +239,6 @@ impl DuplicateScan {
         if !(self.dedup.keep_blanks && line.is_empty()) && self.seen.repeats(lines, line.clone(), self.dedup) {
             self.plan.delete(line.start..next, next);
             self.plan.count += 1;
-            if self.plan.first_just_made() { self.plan.resume_at(&[line.start]); }
         }
         self.at = next;
         false
@@ -292,7 +253,6 @@ impl DuplicateScan {
             let next = lines.next_bol(self.at);
             self.plan.delete(line.start..next, next);
             self.plan.count += 1;
-            if self.plan.first_just_made() && !first { self.plan.resume_at(&[previous]); }
         }
         self.at = previous;
         first

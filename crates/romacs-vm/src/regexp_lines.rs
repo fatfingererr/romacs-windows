@@ -103,7 +103,6 @@ impl LineScan {
         self.plan.delete(self.start..lines.bol(from), to);
         self.start = lines.next_bol(to);
         self.at = if to < self.end && from == to { lines.next_char(to) } else { to };
-        if self.plan.first_just_made() { self.plan.resume_at(&[self.at, self.start]); }
         // A line-local pattern's later matches on this line keep nothing
         // more: the next that matters starts on a later line.
         self.skipping = self.skip && self.start > self.at && self.start < self.end;
@@ -117,7 +116,6 @@ impl LineScan {
         self.plan.found(registers);
         self.plan.count += 1;
         self.plan.delete(start..end, end);
-        if self.plan.first_just_made() { self.plan.resume_at(&[start]); }
         if start == self.begv { self.begv = end; }
         (self.at, self.cursor) = (end, end);
         self.done = self.at >= self.end;

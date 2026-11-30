@@ -6,7 +6,7 @@ use super::*;
 // (romacs--line-events REGEXP KIND POINT START END): GNU's `keep-lines'
 // (KIND `keep') or `flush-lines' (`flush') loop for REGEXP from POINT to
 // END, keep's first unkept position START, as a plan
-// [SPANS COUNT FIRST FINAL LATE RESUME] (tests/line_events.rs), or nil
+// [SPANS COUNT FIRST FINAL LATE] (tests/line_events.rs), or nil
 // for what it does not plan: a pattern that can match a newline or reads
 // syntax or point, a unibyte buffer, positions outside the accessible
 // text, `inhibit-changing-match-data', `search-spaces-regexp', or a
@@ -18,17 +18,14 @@ fn romacs_line_events(cx, regexp: Value, kind: Value, point: Integer, start: Val
     cx.quittable(|cx| cx.line_events(regexp, kind, point.0, start, end.0))
 }}
 
-// (romacs--duplicate-line-events BEG END REVERSE ADJACENT KEEP-BLANKS FROM):
-// GNU's `delete-duplicate-lines' loop from BEG to END as a plan, or nil;
-// with FROM, resumed where the loop stood after a deletion, the lines it
-// read before seen again.
+// (romacs--duplicate-line-events BEG END REVERSE ADJACENT KEEP-BLANKS):
+// GNU's `delete-duplicate-lines' loop from BEG to END as a plan, or nil.
 defsubr! { name = "romacs--duplicate-line-events", gnu = "romacs:line-events", effect = Reads,
-fn romacs_duplicate_line_events(cx, beg: Integer, end: Integer, reverse: Value, adjacent: Value, keep_blanks: Value; optional from: Value) {
-    let from = from.integer_value();
+fn romacs_duplicate_line_events(cx, beg: Integer, end: Integer, reverse: Value, adjacent: Value, keep_blanks: Value) {
     let dedup = crate::line_events::Dedup {
         reverse: reverse != Value::NIL, adjacent: adjacent != Value::NIL, keep_blanks: keep_blanks != Value::NIL,
     };
-    cx.quittable(|cx| cx.duplicate_line_events(beg.0, end.0, dedup, from))
+    cx.quittable(|cx| cx.duplicate_line_events(beg.0, end.0, dedup))
 }}
 
 // (romacs--line-events-check SPANS FROM SIGNAL): whether a plan's

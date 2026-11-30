@@ -685,15 +685,16 @@ read last, the first when BACKWARD.  KEEP-BLANKS leaves out empty ones."
 Apply the native plan where there is one, else run the Lisp loop, and
 the Lisp loop from where the plan stops.  REVERSE, ADJACENT and
 KEEP-BLANKS are `delete-duplicate-lines''s."
-  (let* ((plan (lambda (&optional from)
+  (let* ((plan (unless (sort--line-fields-p beg end)
                  (romacs--duplicate-line-events (marker-position beg) (marker-position end)
-                                                reverse adjacent keep-blanks from)))
-         (first (unless (sort--line-fields-p beg end) (funcall plan)))
-         (result (and first (replace--apply-line-plan
-                             first (lambda (state) (funcall plan (car state)))))))
-    (cond ((and result (null (cdr result))) (car result))
-          (result
-           (goto-char (cadr result))
+                                                reverse adjacent keep-blanks)))
+         (start (and plan (> (length (aref plan 0)) 0) (aref (aref plan 0) 0)))
+         ;; Backward, the loop ends with the line it deletes at BEG.
+         (last (and reverse start (or (<= start beg) (= start (point-min))))))
+    (cond ((and plan (replace--apply-line-plan plan)))
+          (last 1)
+          (plan
+           (when reverse (forward-line -1))
            (sort--duplicate-lines-loop
             beg end reverse adjacent keep-blanks
             (if reverse

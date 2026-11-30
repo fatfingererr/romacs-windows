@@ -35,14 +35,12 @@ impl Leaf<'_> {
         self.line_plan_value(index, scan.plan)
     }
 
-    /// `romacs--duplicate-line-events`: DEDUP's plan from BEG to END, or
-    /// from FROM, where its loop stood after a deletion; or nil.
-    pub(crate) fn duplicate_line_events(&mut self, beg: i64, end: i64, dedup: Dedup, from: Option<i64>) -> R<Value> {
-        let Some((index, window)) = self.line_window(&[beg, from.unwrap_or(beg)], end)? else { return Ok(Value::NIL) };
+    /// `romacs--duplicate-line-events`: DEDUP's plan from BEG to END, or nil.
+    pub(crate) fn duplicate_line_events(&mut self, beg: i64, end: i64, dedup: Dedup) -> R<Value> {
+        let Some((index, window)) = self.line_window(&[beg], end)? else { return Ok(Value::NIL) };
         let lines = self.vm.line_view(index, window.clone());
         let (beg, end) = (self.vm.line_byte(index, beg)?, self.vm.line_byte(index, end)?);
-        let Some(scan) = DuplicateScan::new(lines, beg, end, dedup) else { return Ok(Value::NIL) };
-        let mut scan = match from { Some(from) => scan.resume(lines, self.vm.line_byte(index, from)?), None => scan };
+        let Some(mut scan) = DuplicateScan::new(lines, beg, end, dedup) else { return Ok(Value::NIL) };
         loop {
             self.native_poll()?;
             if scan.advance(self.vm.line_view(index, window.clone()), &mut Budget::default()) { break; }
@@ -74,10 +72,8 @@ impl Leaf<'_> {
         let spans = plan.spans.into_iter().map(int).collect::<R<_>>()?;
         let spans = self.vector_from(spans);
         let (first, last) = (self.line_groups(plan.first)?, self.line_groups(plan.last)?);
-        let resume = plan.resume.unwrap_or_default().into_iter().rev()
-            .try_fold(Value::NIL, |tail, at| Ok::<_, Fault>(self.cons(int(at)?, tail)))?;
         let late = if plan.late { Value::TRUE } else { Value::NIL };
-        Ok(self.vector(&[spans, int(plan.count)?, first, last, late, resume]))
+        Ok(self.vector(&[spans, int(plan.count)?, first, last, late]))
     }
 
     /// GROUPS as `match-data' lists them, the last that matched ending it.
