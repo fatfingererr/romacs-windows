@@ -12,6 +12,15 @@
   (require 'romacs-agent-service)
   (require 'romacs-agent-client))
 
+(defun romacs-agent-service-tests--make (id state now &rest fields)
+  "Register a session ID in STATE at NOW, with extra FIELDS."
+  (let ((session (apply #'romacs-agent--make
+                        (append fields (list :id id :harness 'claude :provider "claude" :title id
+                                             :state state :cwd "/p/one/" :last-time now)))))
+    (puthash id session romacs-agent--sessions)
+    (romacs-agent--index session)
+    session))
+
 (defmacro romacs-agent-service-tests--with (&rest body)
   "BODY with a registry of its own, no store, `mk' making a session in it
 \(ID STATE &rest FIELDS), a service on a socket of its own (`socket'),
@@ -27,12 +36,7 @@ and `wait' waiting until its form holds (5 s at most)."
      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows) #'ignore)
                ((symbol-function 'romacs-agent-store-row) #'ignore))
        (cl-flet ((mk (id state &rest fields)
-                   (let ((session (apply #'romacs-agent--make
-                                         (append fields (list :id id :harness 'claude :provider "claude" :title id
-                                                              :state state :cwd "/p/one/" :last-time now)))))
-                     (puthash id session romacs-agent--sessions)
-                     (romacs-agent--index session)
-                     session)))
+                   (apply #'romacs-agent-service-tests--make id state now fields)))
          (unwind-protect
              (cl-macrolet ((wait (form) `(let ((deadline (+ (float-time) 5)))
                                             (while (and (not ,form) (< (float-time) deadline))
@@ -119,6 +123,88 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
         (run-hook-with-args 'romacs-agent-event-functions kid '(:type changed)))
       (should (wait (gethash "kid" (romacs-agent-client-rows client))))
       (should (equal (gethash "children" (gethash "lead" (romacs-agent-client-rows client))) 1)))))
+
+(ert-deftest romacs-agent-service-skips-unchanged-summaries ()
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-tests--make "lead" 'idle 1)
+    (romacs-agent-service-tests--make "kid" 'idle 1 :options '(:parent "lead"))
+    (let ((romacs-agent-service--list (romacs-agent-service--list-make)))
+      (romacs-agent-service--refresh t)
+      (let ((revision (romacs-agent-service--list-revision romacs-agent-service--list))
+            (build (symbol-function 'romacs-agent-service-row))
+            (built nil))
+        (cl-letf (((symbol-function 'romacs-agent-service-row)
+                   (lambda (summary)
+                     (push (romacs-agent-summary-id summary) built)
+                     (funcall build summary))))
+          (romacs-agent-service--refresh t)
+          (should-not built)
+          (let ((romacs-agent-service--dirty '("kid")))
+            (romacs-agent-service--refresh))
+          (should-not built)
+          (romacs-agent--summary-stale "kid")
+          (romacs-agent-service--refresh t)
+          (should (equal built '("kid")))
+          (setq built nil)
+          (romacs-agent-service--refresh t)
+          (should-not built)
+          (should (= (romacs-agent-service--list-revision romacs-agent-service--list) revision)))))))
+
+(ert-deftest romacs-agent-service-whole-remakes-only-the-changed-summary ()
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-tests--make "lead" 'idle 1)
+    (romacs-agent-service-tests--make "other" 'idle 1)
+    (let ((kid (romacs-agent-service-tests--make "kid" 'idle 1 :options '(:parent "lead")))
+          (romacs-agent-service--list (romacs-agent-service--list-make)))
+      (romacs-agent-service--refresh t)
+      (let ((revision (romacs-agent-service--list-revision romacs-agent-service--list))
+            (romacs-agent-service--peers
+             (list (romacs-agent-rpc-make nil (romacs-agent-service--peer-make :watching t))))
+            (build (symbol-function 'romacs-agent-service-row))
+            (built nil) (sent nil))
+        (cl-letf (((symbol-function 'romacs-agent-service-row)
+                   (lambda (summary)
+                     (push (romacs-agent-summary-id summary) built)
+                     (funcall build summary)))
+                  ((symbol-function 'romacs-agent-rpc-send)
+                   (lambda (_ message) (push message sent))))
+          (setf (romacs-agent-title kid) "New title")
+          (romacs-agent--summary-stale "kid")
+          (romacs-agent-service--refresh t))
+        (should (equal built '("kid")))
+        (should (= (length sent) 1))
+        (should (equal (gethash "method" (car sent)) "agents/sessions.changed"))
+        (let* ((params (gethash "params" (car sent)))
+               (rows (gethash "rows" params)))
+          (should (= (gethash "revision" params) (1+ revision)))
+          (should (= (length rows) 1))
+          (should (equal (gethash "id" (aref rows 0)) "kid"))
+          (should (equal (gethash "title" (aref rows 0)) "New title"))
+          (should (equal (gethash "removed" params) [])))))))
+
+(ert-deftest romacs-agent-service-whole-counts-children-of-kept-parents ()
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-tests--make "old" 'idle 1)
+    (romacs-agent-service-tests--make "new" 'idle 1)
+    (let ((romacs-agent-service--list (romacs-agent-service--list-make)))
+      (romacs-agent-service--refresh t)
+      (let ((rows (romacs-agent-service--list-rows romacs-agent-service--list))
+            (old (romacs-agent-summary "old"))
+            (new (romacs-agent-summary "new"))
+            (kid (romacs-agent-service-tests--make "kid" 'idle 1 :options '(:parent "old"))))
+        (romacs-agent-service--refresh t)
+        (should (= (gethash "children" (gethash "old" rows)) 1))
+        (setf (romacs-agent-options kid) '(:parent "new"))
+        (romacs-agent--summary-stale "kid")
+        (romacs-agent-service--refresh t)
+        (should (= (gethash "children" (gethash "old" rows)) 0))
+        (should (= (gethash "children" (gethash "new" rows)) 1))
+        (remhash "kid" romacs-agent--sessions)
+        (romacs-agent-service--refresh t)
+        (should-not (gethash "kid" rows))
+        (should (= (gethash "children" (gethash "new" rows)) 0))
+        (should (eq old (romacs-agent-summary "old")))
+        (should (eq new (romacs-agent-summary "new")))))))
 
 (ert-deftest romacs-agent-service-pages-a-list ()
   ;; A list over the reply's budget comes in pages of whole rows, at least
@@ -235,11 +321,17 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   ;; A worker's event remakes its parent's row too: its key follows its
   ;; workers'.
   (romacs-agent-service-tests--with
-    (mk "lead" 'idle)
-    (mk "kid" 'running :options '(:parent "lead"))
-    (romacs-agent-service-start socket)
-    (should (equal (sort (mapcar #'car (romacs-agent-service--rows-of romacs-agent-service--list '("kid"))) #'string<)
-                   '("kid" "lead")))))
+    (let ((lead (mk "lead" 'idle))
+          (kid (mk "kid" 'idle :options '(:parent "lead"))))
+      (romacs-agent-service-start socket)
+      (setf (romacs-agent-state kid) 'running)
+      (romacs-agent--summary-stale "kid")
+      (romacs-agent-ui--summarize-children lead)
+      (let ((romacs-agent-service--dirty '("kid"))
+            (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+        (romacs-agent-service--refresh)
+        (should (equal (gethash "key" (gethash "kid" rows)) "working"))
+        (should (equal (gethash "key" (gethash "lead" rows)) "waiting"))))))
 
 (ert-deftest romacs-agent-service-looks-up-a-batch-before-its-keys ()
   ;; An unloaded parent and its finished child found in one poll, the
@@ -249,8 +341,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (let ((stored (list (cons "p" (romacs-agent-service-tests--row "p"))
                         (cons "c" (romacs-agent-service-tests--row "c" "p" 4)))))
       (cl-letf (((symbol-function 'romacs-agent-store-row) (lambda (id) (cdr (assoc id stored)))))
-        (let ((updates (romacs-agent-service--rows-of romacs-agent-service--list '("c" "p"))))
-          (should (equal (gethash "key" (cdr (assoc "c" updates))) "completed")))))))
+        (let ((romacs-agent-service--dirty '("c" "p"))
+              (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+          (romacs-agent-service--refresh)
+          (should (equal (gethash "key" (gethash "c" rows)) "completed")))))))
 
 (ert-deftest romacs-agent-service-leaves-the-board-its-own-view ()
   ;; The service's whole pass reads the sessions' summaries, as the board
@@ -278,8 +372,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
         (should (equal (gethash "key" (gethash "c-late" (romacs-agent-service--list-rows romacs-agent-service--list)))
                        "idle"))
         (push (romacs-agent-service-tests--row "p-late") stored)
-        (let ((updates (romacs-agent-service--rows-of romacs-agent-service--list '("p-late"))))
-          (should (equal (gethash "key" (cdr (assoc "c-late" updates))) "completed")))))))
+        (let ((romacs-agent-service--dirty '("p-late"))
+              (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+          (romacs-agent-service--refresh)
+          (should (equal (gethash "key" (gethash "c-late" rows)) "completed")))))))
 
 (ert-deftest romacs-agent-service-a-child-first-in-a-batch-reads-its-parent-come ()
   ;; The child looked up before its parent in one batch: its key reads the
@@ -294,8 +390,10 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
         (should (equal (gethash "key" (gethash "c-first" (romacs-agent-service--list-rows romacs-agent-service--list)))
                        "idle"))
         (push (romacs-agent-service-tests--row "p-first") stored)
-        (let ((updates (romacs-agent-service--rows-of romacs-agent-service--list '("c-first" "p-first"))))
-          (should (equal (gethash "key" (cdr (assoc "c-first" updates))) "completed")))))))
+        (let ((romacs-agent-service--dirty '("c-first" "p-first"))
+              (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+          (romacs-agent-service--refresh)
+          (should (equal (gethash "key" (gethash "c-first" rows)) "completed")))))))
 
 (ert-deftest romacs-agent-service-remakes-a-child-when-its-parent-goes-unsaid ()
   ;; A parent gone with no event: the next whole pass says so, and its
@@ -730,10 +828,13 @@ a state root of its own, and a service of its own on `socket'."
               (with-current-buffer (romacs-agent-board--buffer)
                 (should-error (romacs-agent-board-settle-finished) :type 'user-error))
               ;; The rows it serves are its own board's, whatever its board shows.
-              (let ((romacs-agent-board-source source))
-                (should (equal (gethash "key" (gethash id (romacs-agent-service--whole-rows)))
+              (let ((romacs-agent-board-source source)
+                    (rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+                (romacs-agent-service--refresh t)
+                (should (equal (gethash "key" (gethash id rows))
                                (let ((romacs-agent-board-source romacs-agent-log-local))
-                                 (gethash "key" (gethash id (romacs-agent-service--whole-rows)))))))))
+                                 (romacs-agent-service--refresh t)
+                                 (gethash "key" (gethash id rows))))))))
         (romacs-agent-remote-disconnect)
         (kill-buffer local)
         (when remote (kill-buffer remote))))))
