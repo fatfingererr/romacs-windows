@@ -155,7 +155,7 @@ def open_session(result, root, spec, args, binary):
         log = root / "compositor.stderr"
         wait(lambda: "[map] identifier=" in log.read_text(errors="replace"), "mapped application surface", 55, app)
         result["startup_ready_ms"] = (time.monotonic_ns() - started)/1e6
-        marker = calibrate(lab, app, app_root, spec.terminal)
+        marker = calibrate(lab, app, app_root, spec.terminal, centered=not spec.terminal and spec.fixture != "chat")
         warmup(lab, marker, app, app_root, spec)
         result["startup_through_calibration_ms"] = (time.monotonic_ns() - started)/1e6
         result["marker"] = dict(caret=marker.caret, pitch=marker.pitch, roi=marker.roi)

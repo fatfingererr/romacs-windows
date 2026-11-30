@@ -77,8 +77,10 @@ def marker_frame(lab, roi, start, process, label, accept, timeout=12):
     return wait(read, label, timeout, process)
 
 
-def calibrate(lab, process, root, terminal):
-    roi = (0, 0, 160, HEIGHT)
+def calibrate(lab, process, root, terminal, *, centered):
+    # A newly mapped editor can still show the scratch buffer's top caret
+    # before the recentered fixture has reached the compositor.
+    roi = (0, HEIGHT//4, 160, HEIGHT//2) if centered else (0, 0, 160, HEIGHT)
     start = lab.capture(roi)
     _, base = marker_frame(lab, roi, start, process, "stationary magenta cursor",
                            lambda p: p[0] < 120 and 9 <= p[3] <= 44)
