@@ -198,6 +198,18 @@ fn input_delta(line: &str) -> bool {
             && event["event"]["type"] == "content_block_delta" && event["event"]["delta"]["type"] == "input_json_delta")
 }
 
+/// The longest the store's WAL file stays once it is reset: it grows past
+/// this while a reader holds its frames, and the last connection's close
+/// pays for its length (lisp/agents/romacs-agent-store.el says the same).
+const WAL_LIMIT: i64 = 64 << 20;
+
+/// Write DB through a WAL, its commits not synced one by one.
+fn keep_in_wal(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.pragma_update(None, "journal_size_limit", WAL_LIMIT)
+}
+
 /// The records' tables, as lisp/agents/romacs-agent-events.el makes them.
 const EVENTS_SCHEMA: &str = "create table if not exists events (
        session text not null, seq integer not null, t real, kind text, record text not null);
@@ -255,8 +267,7 @@ impl Store {
     fn open_sqlite(database: &Path) -> rusqlite::Result<rusqlite::Connection> {
         let db = rusqlite::Connection::open(database)?;
         db.busy_timeout(STORE_BUSY)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
+        keep_in_wal(&db)?;
         // As lisp/agents/romacs-agent-events.el makes them.
         db.execute_batch(EVENTS_SCHEMA)?;
         Ok(db)
@@ -797,8 +808,7 @@ fn stage(journal: &Path, database: &Path, session: &str) -> Result<(u64, u64), S
     let size = std::fs::metadata(journal).map(|m| m.len()).unwrap_or(0);
     let mut db = rusqlite::Connection::open(database).map_err(|e| format!("{}: {e}", database.display()))?;
     db.busy_timeout(std::time::Duration::from_secs(60)).map_err(|e| e.to_string())?;
-    db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-    db.pragma_update(None, "synchronous", "NORMAL").map_err(|e| e.to_string())?;
+    keep_in_wal(&db).map_err(|e| e.to_string())?;
     db.execute_batch(EVENTS_SCHEMA).map_err(|e| e.to_string())?;
     {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
@@ -1555,6 +1565,26 @@ mod tests {
         assert_eq!(last_seq(&path), 5);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_wal_a_reader_held_long_is_cut_at_its_next_reset() {
+        let dir = test_session("wal");
+        let database = dir.join("events.sqlite");
+        let mut store = Store::open(&dir, Some(&database)).unwrap();
+        let wal = || std::fs::metadata(dir.join("events.sqlite-wal")).unwrap().len();
+        let text = json!({"out": "x".repeat(1 << 20)}).to_string();
+        let record = |seq| Record { seq, kind: "out", time: 0.0, text: text.clone() };
+        store.keep(&[record(1)], false).unwrap();
+        let reader = rusqlite::Connection::open(&database).unwrap();
+        reader.execute_batch("begin; select count(*) from events").unwrap();
+        for seq in 2..=80 { store.keep(&[record(seq)], false).unwrap(); }
+        assert!(wal() > WAL_LIMIT as u64, "{}", wal());
+        reader.execute_batch("commit").unwrap();
+        for seq in 81..=83 { store.keep(&[record(seq)], false).unwrap(); }
+        assert!(wal() <= WAL_LIMIT as u64, "{}", wal());
+        assert_eq!(replayed(&mut store, 1).len(), 83);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
