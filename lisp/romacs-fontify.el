@@ -279,6 +279,7 @@ has, never in a pause between keys."
       (puthash token buffer romacs-fontify--jobs)
       (add-hook 'after-change-functions #'romacs-fontify--changed nil t)
       (add-hook 'kill-buffer-hook #'romacs-fontify--drop nil t)
+      (add-hook 'change-major-mode-hook #'romacs-fontify--drop nil t)
       (isolate-on-done future (lambda (future) (romacs-fontify--done buffer token future)))
       (setq romacs-fontify--state (romacs-fontify--new-state token snapshot future)))))
 
@@ -437,18 +438,28 @@ cover BEG..END, else ORIGINAL with LOUDLY."
         (progn (romacs-fontify--apply beg (min end (point-max)) blocks) nil)
       (funcall original beg end loudly))))
 
+(defun romacs-fontify--arm ()
+  "Fontify the current buffer in a worker once the session idles, if it
+wants it and no start is due.  A major mode change (`normal-mode' on a
+revert) drops the timer and any job: the new mode arms again."
+  (when (and (not (timerp romacs-fontify--timer)) (romacs-fontify--wanted-p))
+    (add-hook 'change-major-mode-hook #'romacs-fontify--drop nil t)
+    (setq romacs-fontify--timer (run-with-idle-timer 0.2 nil #'romacs-fontify--start (current-buffer)))))
+
 (defun romacs-fontify--shown (frame)
-  "After FRAME's windows changed buffers: fontify each buffer they show
-that wants it in a worker, once the session idles, unless one is due."
-  (dolist (window (window-list frame 'nomini))
+  "After FRAME's windows changed buffers (FRAME a window when the hook
+is buffer-local): arm each buffer they show."
+  (dolist (window (cond ((frame-live-p frame) (window-list frame 'nomini))
+                        ((window-live-p frame) (list frame))))
     (with-current-buffer (window-buffer window)
-      (when (and (not (timerp romacs-fontify--timer)) (romacs-fontify--wanted-p))
-        (setq romacs-fontify--timer (run-with-idle-timer 0.2 nil #'romacs-fontify--start (current-buffer)))))))
+      (romacs-fontify--arm))))
 
 (when (fboundp 'advice-add)
   (advice-add 'font-lock-fontify-region :around #'romacs-fontify--region)
   (add-hook 'isolate-message-functions #'romacs-fontify--receive)
-  (add-hook 'window-buffer-change-functions #'romacs-fontify--shown))
+  (add-hook 'window-buffer-change-functions #'romacs-fontify--shown)
+  ;; A shown buffer's mode or Font Lock changed in place (a revert, M-x MODE).
+  (add-hook 'font-lock-mode-hook #'romacs-fontify--arm))
 
 (provide 'romacs-fontify)
 ;;; romacs-fontify.el ends here

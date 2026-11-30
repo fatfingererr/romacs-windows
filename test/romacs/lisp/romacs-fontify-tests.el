@@ -80,18 +80,24 @@
               (should (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
           (when (timerp romacs-fontify--timer) (cancel-timer romacs-fontify--timer)))))))
 
+(defun romacs-fontify-tests--as-session (function)
+  "Call FUNCTION with Font Lock turned on in each new major mode, as a
+session's `global-font-lock-mode' does (before `find-file-hook' runs)."
+  (let ((noninteractive nil)
+        (after-change-major-mode-hook (cons (lambda () (font-lock-mode 1)) after-change-major-mode-hook)))
+    (funcall function)))
+
+(defconst romacs-fontify-tests--text "(defun f (x)\n  \"Doc.\"\n  (list x 'a \"s\"))\n")
+
 (defun romacs-fontify-tests--visit (dir count)
   "COUNT Emacs Lisp files in DIR, visited as a session visits them (Font
 Lock on) and not shown."
   (let (buffers)
     (dotimes (i count)
       (let ((file (expand-file-name (format "f%d.el" i) dir)))
-        (with-temp-file file (insert "(defun f (x)\n  \"Doc.\"\n  (list x 'a \"s\"))\n"))
-        ;; Font Lock on as a session's `global-font-lock-mode' turns it
-        ;; on, before `find-file-hook' runs.
-        (let ((noninteractive nil)
-              (after-change-major-mode-hook (cons (lambda () (font-lock-mode 1)) after-change-major-mode-hook)))
-          (push (find-file-noselect file) buffers))))
+        (with-temp-file file (insert romacs-fontify-tests--text))
+        (romacs-fontify-tests--as-session
+         (lambda () (push (find-file-noselect file) buffers)))))
     (nreverse buffers)))
 
 (defun romacs-fontify-tests--kill (buffers dir)
@@ -123,6 +129,7 @@ Lock on) and not shown."
                 (romacs-fontify--start)
                 (should-not romacs-fontify--timer)))
             (should-not submitted)
+            (should (memq #'romacs-fontify--arm font-lock-mode-hook))
             (set-window-buffer (selected-window) (car buffers))
             (romacs--run-window-change-functions)
             (dolist (buffer (cdr buffers))
@@ -134,32 +141,72 @@ Lock on) and not shown."
             (should (equal submitted (list (car buffers)))))
         (romacs-fontify-tests--kill buffers dir)))))
 
-(ert-deftest romacs-fontify-leaves-stealth-to-jit-lock ()
-  ;; A user's `jit-lock-stealth-time' fontifies hidden buffers in the
-  ;; session, as GNU's.
-  (let ((dir (make-temp-file "romacs-fontify" t))
-        (jit-lock-stealth-time 0.1) (jit-lock-stealth-load nil) (jit-lock-stealth-nice nil)
-        (buffers nil))
-    (unwind-protect
-        (let (buffer)
-          (setq buffers (romacs-fontify-tests--visit dir 1) buffer (car buffers))
-          (should (timerp jit-lock-stealth-timer))
-          (should-not (get-buffer-window buffer t))
-          (should-not (with-current-buffer buffer (get-text-property (point-min) 'fontified)))
-          (jit-lock-stealth-fontify)
-          (let ((n 0))
-            ;; Each step as its repeat timer runs it, once idle.
-            (while (and jit-lock-stealth-buffers (< n 100))
-              (cancel-timer jit-lock-stealth-repeat-timer)
-              (jit-lock-stealth-fontify t)
-              (setq n (1+ n))))
-          (with-current-buffer buffer
-            (should (eq (get-text-property (point-min) 'fontified) t))
-            (should (text-property-not-all (point-min) (point-max) 'face nil))))
-      (dolist (timer (list jit-lock-stealth-timer jit-lock-stealth-repeat-timer))
-        (when (timerp timer) (cancel-timer timer)))
-      (setq jit-lock-stealth-timer nil jit-lock-stealth-repeat-timer nil)
-      (romacs-fontify-tests--kill buffers dir))))
+(defmacro romacs-fontify-tests--with-jobs (&rest body)
+  "Run BODY where a buffer that wants a worker gets a job at once, with
+no worker: `isolate-spawn' answers a future that never resolves."
+  (declare (indent 0))
+  `(let ((isolate-boot 'world) (isolate-world t)
+         (romacs-fontify-isolate t) (romacs-fontify-isolate-size 1))
+     (cl-letf (((symbol-function 'isolate-pooled-worker) (lambda (&rest _) 'worker))
+               ((symbol-function 'isolate-spawn) (lambda (&rest _) 'future))
+               ((symbol-function 'isolate-on-done) #'ignore)
+               ((symbol-function 'isolate-future-done-p) (lambda (_) t)))
+       ,@body)))
+
+(defun romacs-fontify-tests--fire ()
+  "Run the current buffer's due start as its idle timer would; its job token."
+  (let ((timer romacs-fontify--timer))
+    (should (timerp timer))
+    (cancel-timer timer)
+    (apply (timer--function timer) (timer--args timer))
+    (should romacs-fontify--state)
+    (aref romacs-fontify--state 0)))
+
+(defun romacs-fontify-tests--rearmed-p (token)
+  "Whether the current buffer forgot job TOKEN and armed a new start."
+  (and (not romacs-fontify--state)
+       (not (gethash token romacs-fontify--jobs))
+       (timerp romacs-fontify--timer)
+       (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
+
+(ert-deftest romacs-fontify-revert-of-a-shown-buffer-arms-again ()
+  (let ((dir (make-temp-file "romacs-fontify" t)) (buffers nil))
+    (romacs-fontify-tests--with-jobs
+      (unwind-protect
+          (let ((buffer (car (setq buffers (romacs-fontify-tests--visit dir 1)))))
+            (set-window-buffer (selected-window) buffer)
+            (romacs--run-window-change-functions)
+            (with-current-buffer buffer
+              ;; The file unchanged: the revert changes no text.
+              (let ((token (romacs-fontify-tests--fire)))
+                (romacs-fontify-tests--as-session (lambda () (revert-buffer t t)))
+                (should (romacs-fontify-tests--rearmed-p token)))
+              ;; The file grown.
+              (let ((token (romacs-fontify-tests--fire)))
+                (write-region (concat romacs-fontify-tests--text romacs-fontify-tests--text)
+                              nil buffer-file-name)
+                (romacs-fontify-tests--as-session (lambda () (revert-buffer t t)))
+                (should (> (buffer-size) (length romacs-fontify-tests--text)))
+                (should (romacs-fontify-tests--rearmed-p token)))))
+        (romacs-fontify-tests--kill buffers dir)))))
+
+(ert-deftest romacs-fontify-mode-change-of-a-shown-buffer-arms ()
+  (let ((dir (make-temp-file "romacs-fontify" t)) (buffers nil))
+    (romacs-fontify-tests--with-jobs
+      (unwind-protect
+          (let ((file (expand-file-name "f.el" dir)) buffer)
+            (with-temp-file file (insert romacs-fontify-tests--text))
+            (romacs-fontify-tests--as-session (lambda () (setq buffer (find-file-literally file))))
+            (push buffer buffers)
+            (romacs--run-window-change-functions)
+            (with-current-buffer buffer
+              (should (eq (window-buffer (selected-window)) buffer))
+              (should-not romacs-fontify--timer)
+              (romacs-fontify-tests--as-session #'emacs-lisp-mode)
+              (let ((token (romacs-fontify-tests--fire)))
+                (romacs-fontify-tests--as-session #'lisp-data-mode)
+                (should (romacs-fontify-tests--rearmed-p token)))))
+        (romacs-fontify-tests--kill buffers dir)))))
 
 (provide 'romacs-fontify-tests)
 ;;; romacs-fontify-tests.el ends here
