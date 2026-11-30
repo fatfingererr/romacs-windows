@@ -32,12 +32,24 @@ fn time_file(engine: &Engine, path: &Path) -> Result<(), Error> {
     let info = engine.open(path, None)?;
     println!("  open: {} ({} pages)", ms(start.elapsed()), info.pages);
     let start = Instant::now();
-    engine.page_sizes(info.id)?;
+    let sizes = engine.page_sizes(info.id)?;
     println!("  page_sizes: {}", ms(start.elapsed()));
+    let start = Instant::now();
+    let labels = engine.labels(info.id)?;
+    let named = labels.iter().filter(|label| label.is_some()).count();
+    println!("  labels: {} ({named} pages labelled)", ms(start.elapsed()));
     let first = (info.pages / 3).max(1);
     let pages: Vec<u32> = (first..first + PAGES).filter(|page| *page <= info.pages).collect();
     for pass in ["cold", "warm"] {
-        time_renders(engine, info.id, &pages, pass)?;
+        let heights = time_renders(engine, info.id, &pages, pass)?;
+        let disagree = pages.iter().zip(&heights).filter(|&(&page, &height)| {
+            let index = usize::try_from(page - 1).unwrap_or(usize::MAX);
+            sizes.get(index).is_none_or(|&(w, h)| {
+                let expected = (f64::from(WIDTH) * f64::from(h) / f64::from(w)).round();
+                (expected - f64::from(height)).abs() > 0.5
+            })
+        });
+        println!("  heights disagreeing with page_sizes: {}", disagree.count());
     }
     time_serial(engine, info.id, &pages[..pages.len().min(5)])?;
     let start = Instant::now();
@@ -74,7 +86,12 @@ fn time_serial(engine: &Engine, doc: DocId, pages: &[u32]) -> Result<(), Error> 
 
 /// Queues every page at once, then waits for all: wall time, and the mean
 /// and slowest time from queueing to a page's callback.
-fn time_renders(engine: &Engine, doc: DocId, pages: &[u32], pass: &str) -> Result<(), Error> {
+fn time_renders(
+    engine: &Engine,
+    doc: DocId,
+    pages: &[u32],
+    pass: &str,
+) -> Result<Vec<u32>, Error> {
     let (sender, receiver) = channel();
     let start = Instant::now();
     for &page in pages {
@@ -88,15 +105,17 @@ fn time_renders(engine: &Engine, doc: DocId, pages: &[u32], pass: &str) -> Resul
         };
         let begun = Instant::now();
         engine.render(job, Box::new(move |result| {
-            let _ = sender.send((begun.elapsed(), result.map(|pixels| pixels.height)));
+            let _ = sender.send((page, begun.elapsed(), result.map(|pixels| pixels.height)));
         }));
     }
     drop(sender);
     let mut latencies = Vec::new();
-    for (latency, result) in receiver {
-        result?;
+    let mut heights = Vec::new();
+    for (page, latency, result) in receiver {
+        heights.push((page, result?));
         latencies.push(latency);
     }
+    heights.sort_unstable();
     let wall = start.elapsed();
     let slowest = latencies.iter().max().copied().unwrap_or_default();
     let count = u32::try_from(latencies.len()).unwrap_or(1).max(1);
@@ -107,5 +126,5 @@ fn time_renders(engine: &Engine, doc: DocId, pages: &[u32], pass: &str) -> Resul
         ms(wall / count),
         ms(slowest)
     );
-    Ok(())
+    Ok(heights.into_iter().map(|(_, height)| height).collect())
 }

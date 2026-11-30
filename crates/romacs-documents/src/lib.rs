@@ -1,7 +1,7 @@
 //! The document engine behind Romacs's PDF viewer.
 //!
-//! MuPDF opens, renders and reads documents on a fixed pool of worker
-//! threads. A MuPDF document cannot cross threads, so each worker keeps its
+//! `MuPDF` opens, renders and reads documents on a fixed pool of worker
+//! threads. A `MuPDF` document cannot cross threads, so each worker keeps its
 //! own handle per open document, opened lazily from the path and password,
 //! and pages render in parallel. Render jobs and blocking queries share one
 //! priority queue (`queue.rs`); Lisp only sends commands.

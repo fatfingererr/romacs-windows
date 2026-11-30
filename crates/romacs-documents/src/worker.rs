@@ -1,5 +1,5 @@
 //! The worker threads: each takes jobs off the shared queue and keeps its
-//! own MuPDF handle per open document, opened when it first needs one.
+//! own `MuPDF` handle per open document, opened when it first needs one.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
