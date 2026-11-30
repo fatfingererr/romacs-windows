@@ -70,10 +70,10 @@ pub(crate) struct Stress {
     /// test to ask.
     #[cfg(test)]
     pub(crate) last_mark: (usize, usize),
-    /// The buffers and char-table holders (`shares_storage`) the last minor
-    /// read, for a test to ask.
+    /// The buffers, and the holders of char-table nodes (`shares_nodes`),
+    /// the last minor read, for a test to ask.
     #[cfg(test)]
-    pub(crate) minor_holders_read: usize,
+    pub(crate) minor_holders_read: [usize; 2],
 }
 
 /// What a test breaks in a collection, to see a check catch it.
@@ -257,9 +257,9 @@ struct MarkState {
     /// Weak tables looked through, one per table per round (`MarkedSet`).
     #[cfg(test)]
     weak_visits: usize,
-    /// Buffers and char-table holders read (`Stress::minor_holders_read`).
+    /// Buffers and node holders read (`Stress::minor_holders_read`).
     #[cfg(test)]
-    holders_read: usize,
+    holders_read: [usize; 2],
     /// Weak rounds run and `lambda_lists` entries traced (`Stress::last_mark`).
     #[cfg(test)]
     last_mark: (usize, usize),
@@ -2296,7 +2296,7 @@ impl Vm {
         let object = handed.object();
         if shares_nodes(object) { state.shared_seen.push(i as u32); }
         #[cfg(test)]
-        { state.holders_read += usize::from(shares_storage(object)); }
+        { state.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
         let native_nodes = &mut state.native_nodes;
         // A minor reads the nodes written since the last collection; any
         // other mark, of the image's holders, those written since the restore.
@@ -2910,12 +2910,13 @@ mod tests {
         vm.collect(&mut []);
     }
 
-    /// A minor reads no old buffer or char table nothing was stored into,
-    /// however many there are, and reads the one a store went through: a
-    /// property put through an indirect buffer reads that buffer, which
-    /// reads the text it shares. A char-table write reads every holder of
-    /// nodes. Each minor passes over the old holders it does not read, and
-    /// the next still finds them.
+    /// A minor reads no old buffer nothing was stored into, however many
+    /// there are, and reads the one a store went through: a property put
+    /// through an indirect buffer reads that buffer, which reads the text it
+    /// shares. This VM's char-table write reads every holder of nodes. The
+    /// write count is the process's, so another thread's write may read them
+    /// too: only buffers are counted exactly. Each minor passes over the old
+    /// holders it does not read, and the next still finds them.
     #[test]
     fn a_minor_reads_only_the_holders_stored_into() {
         let mut vm = Vm::new();
@@ -2932,19 +2933,19 @@ mod tests {
         for _ in 0..2 {
             vm.eval_source_raw(young).unwrap();
             assert!(vm.collect_minor(&[]));
-            assert_eq!(vm.gc_stress.minor_holders_read, 0, "a minor read an old holder nothing was stored into");
+            assert_eq!(vm.gc_stress.minor_holders_read[0], 0, "a minor read an old buffer nothing was stored into");
         }
         vm.eval_source_raw("(put-text-property 5 8 'face (list 'italic) untouched-indirect)").unwrap();
         assert!(vm.collect_minor(&[]));
-        assert_eq!(vm.gc_stress.minor_holders_read, 1, "the indirect buffer stored through, alone");
+        assert_eq!(vm.gc_stress.minor_holders_read[0], 1, "the indirect buffer stored through, alone");
         vm.eval_source_raw("(aset untouched-table ?a (list 'young))").unwrap();
         let table = vm.eval_source_raw("untouched-table").unwrap().index(0).unwrap() - 1;
         vm.objects.forget_store(table);
         assert!(vm.collect_minor(&[]));
-        assert!(vm.gc_stress.minor_holders_read > 0, "a char-table write reads the holders of nodes");
+        assert!(vm.gc_stress.minor_holders_read[1] > 0, "a char-table write reads the holders of nodes");
         vm.eval_source_raw(young).unwrap();
         assert!(vm.collect_minor(&[]));
-        assert_eq!(vm.gc_stress.minor_holders_read, 0);
+        assert_eq!(vm.gc_stress.minor_holders_read[0], 0);
         let kept = vm.eval_source_raw("(equal (list (get-text-property 6 'face untouched-base) (aref untouched-table ?a)) '((italic) (young)))").unwrap();
         assert_eq!(kept, Value::TRUE, "what the stores put in survives");
         vm.collect(&mut []);
