@@ -377,6 +377,8 @@ pub(super) struct DisplayState {
     pub(crate) read: Vec<Value>,
     /// It read what no copy compares: a form's or a variable's value.
     pub(crate) read_unknown: bool,
+    /// It read a string's characters and properties (`Vm::note_string').
+    pub(crate) read_strings: bool,
     /// The layout questions displayed windows answered by approximation
     /// since `romacs--layout-refusals' last took them (VM2-WTPS1).
     pub(crate) refusals: Vec<LayoutRefusal>,
@@ -474,7 +476,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], header: Value::NIL };
+            variables: vec![], tables: vec![], images: (0, 0), header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -595,6 +597,7 @@ impl DisplayState {
             string_writes: 0,
             read: vec![],
             read_unknown: false,
+            read_strings: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
             check_told: std::collections::BTreeMap::new(),
@@ -625,6 +628,8 @@ const DISPLAY_VARIABLES: [&str; 42] = [
 /// values are: a list elsewhere (`mode-line-format', expanded each time)
 /// is its band's.
 const ROW_LISTS: [&str; 6] = ["buffer-invisibility-spec", "face-remapping-alist", "fringe-indicator-alist", "char-property-alias-alist", "default-text-properties", "cursor-type"];
+/// The display variables that name char tables rows read.
+const ROW_TABLES: [&str; 4] = ["buffer-display-table", "standard-display-table", "glyphless-char-display", "char-width-table"];
 const MARK_ACTIVE: usize = 6;
 const TRANSIENT_MARK_MODE: usize = 7;
 
@@ -698,12 +703,9 @@ struct ShownKey {
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
     variables: Vec<Value>,
-    /// The writes to char tables' contents: a table its variable names is
-    /// changed in place (`char_table::writes').
-    tables: u64,
-    /// The in-place writes to strings (`DisplayState::string_writes'): one
-    /// a row shows, before, after or in place of text.
-    strings: u64,
+    /// The char tables its variables name and their parents, and the edits
+    /// of each: one is changed in place (`Vm::table_edits').
+    tables: Vec<(u64, u64)>,
     /// How many of the images it published are cached still, and the
     /// removals where one was a placeholder: a flushed image is decoded again.
     images: (u64, u64),
@@ -754,6 +756,9 @@ struct Shown {
     /// The lists and vectors its conversion read, as data
     /// (`read_as_published'); none where one could not be copied.
     read: Option<Vec<(Value, BoundedDatum)>>,
+    /// The in-place writes to strings (`DisplayState::string_writes') when
+    /// it showed one, before, after or in place of text.
+    strings: Option<u64>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -1861,6 +1866,7 @@ impl Vm {
     fn splice_mini_window(&mut self, window: Value, buffer: Value, shown: &mut ShownText) -> Result<Option<Vec<mini_window::Segment>>> {
         let spliced = self.splice_overlay_strings(window, buffer, &shown.text.utf8)?;
         if !spliced.has_strings() { return Ok(None); }
+        self.note_string();
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
         let ft = self.display_state.table(&shown.table);
@@ -1925,6 +1931,7 @@ impl Vm {
         self.display_state.walks.remove(&id);
         self.display_state.read.clear();
         self.display_state.read_unknown = false;
+        self.display_state.read_strings = false;
         let built = self.rebuild_window(root, slot, width, height);
         self.display_state.walks.remove(&id);
         self.display_state.converting = outer;
@@ -1998,9 +2005,10 @@ impl Vm {
         let point = self.window_point_value(window)?.as_integer()?;
         let key = self.shown_key(window, width, height)?;
         let read = self.read_copies(&key);
+        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2592,7 +2600,7 @@ impl Vm {
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let variables = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
+        let variables: Vec<Value> = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
         let selected = self.selected_window_value()?;
@@ -2623,12 +2631,25 @@ impl Vm {
             metrics: (self.window_state.line, self.window_state.column),
             faces: self.display_state.face_revision,
             table: self.display_faces_for(window, buffer)?.id(),
+            tables: self.table_edits(&variables),
             variables,
-            tables: crate::char_table::writes(),
-            strings: self.display_state.string_writes,
             images: self.published_images(self.window(window)?.id),
             header,
         })
+    }
+    /// The char tables VARIABLES, a key's, name and the tables they inherit
+    /// from, each with its edits.
+    fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
+        let mut edits = vec![];
+        for (_, &value) in DISPLAY_VARIABLES.iter().zip(variables).filter(|(name, _)| ROW_TABLES.contains(name)) {
+            let mut table = value;
+            // `set-char-table-parent' refuses a cycle.
+            while let Some(Object::CharTable(t)) = self.object_if(table) {
+                edits.push(t.edits());
+                table = t.parent();
+            }
+        }
+        edits
     }
     /// Note VALUE, a list or vector a window's conversion read, for the
     /// window to be reused only while it is as it was (`read_as_published').
@@ -2642,6 +2663,12 @@ impl Vm {
     /// it is not reused.
     pub(crate) fn note_unknown(&mut self) {
         if self.display_state.converting.is_some() { self.display_state.read_unknown = true; }
+    }
+    /// Note that a window's conversion showed a string: the window is reused
+    /// only until some string is written in place. A window that shows none
+    /// is reused whatever other code writes.
+    pub(crate) fn note_string(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_strings = true; }
     }
     /// VALUE, a list or a vector of glyphs, as data: none where it is too
     /// large or holds what no copy compares.
@@ -2663,12 +2690,12 @@ impl Vm {
         if std::mem::take(&mut self.display_state.read_unknown) { return None; }
         read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
     }
-    /// What the window's last conversion read in lists and vectors is as it
-    /// was. Their values are not rooted: a collection that could have moved
+    /// What the window's last conversion read in lists, vectors and strings
+    /// is as it was. Their values are not rooted: a collection that could have moved
     /// or freed one moved the key (`ShownKey::collections').
     pub(crate) fn read_as_published(&self, id: u64) -> bool {
-        self.display_state.shown.get(&id).and_then(|shown| shown.read.as_ref())
-            .is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy)))
+        self.display_state.shown.get(&id).is_some_and(|shown| shown.strings.is_none_or(|writes| writes == self.display_state.string_writes)
+            && shown.read.as_ref().is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy))))
     }
     /// How many of the images window ID published are cached, and the cache's
     /// removals when one it published was no image but a placeholder.
