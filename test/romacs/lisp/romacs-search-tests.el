@@ -5,6 +5,7 @@
 (require 'cl-lib)
 (require 'romacs-search)
 (require 'romacs-search-floater)
+(require 'romacs-agent-log)
 
 (defmacro romacs-search-tests--with (text &rest body)
   "BODY in a shown buffer of TEXT, point at its start, the mode on."
@@ -29,7 +30,7 @@
 (defun romacs-search-tests--set (string &optional anchor)
   "Every match of STRING in the current buffer, read from ANCHOR, as a set."
   (let ((isearch-string string) (isearch-case-fold-search t))
-    (let ((set (romacs-search-set-make (romacs-search-query) (or anchor (point-min)))))
+    (let ((set (romacs-search-set-make (romacs-search-query nil) (or anchor (point-min)))))
       (romacs-search-set-scan set)
       set)))
 
@@ -91,7 +92,7 @@
   (with-temp-buffer
     (dotimes (_ 5000) (insert "ab\n"))
     (let* ((isearch-string "ab")
-           (set (romacs-search-set-make (romacs-search-query) (point-min))))
+           (set (romacs-search-set-make (romacs-search-query nil) (point-min))))
       (let ((unread-command-events (list ?x)))
         (should-not (romacs-search-set-scan set 10))
         (should (= 0 (romacs-search-set-count set))))
@@ -328,7 +329,8 @@
     (switch-to-buffer buffer)
     (isearch-forward nil t)
     (romacs-search-mode -1)
-    (should-not (memq #'romacs-search--changed after-change-functions))
+    (should-not (memq #'romacs-search--before-redisplay pre-redisplay-functions))
+    (should-not (memq #'romacs-search--before-command pre-command-hook))
     (should-not (memq #'romacs-search--close kill-buffer-hook))
     (isearch-done)
     (romacs-search-mode 1)))
@@ -491,8 +493,8 @@
         (isearch-yank-string "foo")
         (romacs-search-open)
         (romacs-search-next)
-        (should (= 2 (romacs-search-tests--line)))
-        (isearch-done)))))
+        (romacs-search-exit)
+        (should (= 2 (romacs-search-tests--line)))))))
 
 (ert-deftest romacs-search-narrows-in-a-text-trimmed-meanwhile ()
   (romacs-search-tests--with "old one\nold two\nfoo a\nfoo green\nfoo b\n"
@@ -506,6 +508,630 @@
         (romacs-search-narrow-char ?r)
         (romacs-search-exit)
         (should (looking-at " green"))))))
+
+;;; Found by the lead
+
+(defmacro romacs-search-tests--live (text &rest body)
+  "BODY in a shown buffer of TEXT, a search's slices run only when asked."
+  (declare (indent 1))
+  `(romacs-search-tests--with ,text
+     (let ((noninteractive nil) (isearch-lazy-highlight nil) (romacs-search-floater 'key))
+       (cl-letf (((symbol-function 'romacs-search-floater-show) #'ignore))
+         ,@body))))
+
+(defmacro romacs-search-tests--busy (&rest body)
+  "BODY with keys waiting, so that no slice finds anything."
+  `(let ((unread-command-events (list ?x))) ,@body))
+
+(defun romacs-search-tests--command (command)
+  "Run COMMAND as the key it is bound to would, `pre-command-hook' first."
+  (let ((this-command command))
+    (when (fboundp 'romacs-search--before-command) (romacs-search--before-command))
+    (when (commandp this-command) (call-interactively this-command))))
+
+(defun romacs-search-tests--key (key)
+  "Run the command KEY has in the search."
+  (let ((command (lookup-key isearch-mode-map key)))
+    (romacs-search-tests--command (or (command-remapping command nil isearch-mode-map) command))))
+
+(defun romacs-search-tests--slices (session)
+  "Run SESSION's slices until none is due."
+  (cl-loop repeat 200 while (timerp (romacs-search-session-timer session))
+           do (romacs-search-tests--slice session)))
+
+(defun romacs-search-tests--slice (session)
+  "Run SESSION's next slice as its timer does."
+  (romacs-search-tests--fire (romacs-search-session-timer session)))
+
+(defun romacs-search-tests--fire (timer)
+  "Do what TIMER does."
+  (apply (timer--function timer) (timer--args timer)))
+
+(ert-deftest romacs-search-a-letter-reads-no-property-run ()
+  "A letter asks of no text but the match's whether it is hidden."
+  (romacs-search-tests--live "foo one\nfoo two\n"
+    (put-text-property 10 12 'invisible t)
+    (isearch-forward nil t)
+    (cl-letf* ((plain (symbol-function 'next-single-char-property-change)) (far 0)
+               ((symbol-function 'next-single-char-property-change)
+                (lambda (from property &optional object limit)
+                  (unless limit (setq far (1+ far)))
+                  (funcall plain from property object limit))))
+      (romacs-search-tests--busy (isearch-yank-string "f"))
+      (should (= 0 far)))
+    (should (eq #'isearch-filter-visible
+                (plist-get (romacs-search-set-query (romacs-search-session-set romacs-search--session)) :predicate)))))
+
+(ert-deftest romacs-search-a-slice-leaves-isearch-s-own-state ()
+  "What is hidden in a slice says nothing of what Isearch found."
+  (romacs-search-tests--live "foo\nfoo\n"
+    (put-text-property 5 8 'invisible t)
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo"))
+    (setq isearch-hidden nil)
+    (romacs-search-tests--slices romacs-search--session)
+    (should (= 1 (romacs-search-set-count (romacs-search-session-set romacs-search--session))))
+    (should-not isearch-hidden)))
+
+(ert-deftest romacs-search-moves-the-same-before-and-after-it-fills ()
+  "Where moves end is the same whether the set is found or not, and any
+command after them sets out from there."
+  (dolist (backward '(nil t))
+    (dolist (moves '((romacs-search-previous) (romacs-search-next) (romacs-search-next romacs-search-next romacs-search-next)
+                     (romacs-search-previous romacs-search-previous) (romacs-search-next romacs-search-previous)
+                     (romacs-search-previous romacs-search-next)))
+      (dolist (last '(isearch-exit isearch-repeat-forward isearch-repeat-backward romacs-search-narrow
+                      isearch-toggle-case-fold isearch-delete-char))
+        (cl-flet ((ends (filled)
+                    (romacs-search-tests--live "foo\nfoo a\nfoo\n"
+                      (when backward (goto-char (point-max)))
+                      (isearch-mode (not backward))
+                      (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open))
+                      (let ((session romacs-search--session))
+                        (when filled (romacs-search-tests--slices session))
+                        (romacs-search-tests--busy
+                         (dolist (move moves) (romacs-search-tests--command move)))
+                        (if filled (romacs-search-tests--slices session))
+                        (romacs-search-tests--busy
+                         (romacs-search-tests--command
+                          (or (command-remapping last nil isearch-mode-map) last)))
+                        (list (point) isearch-mode isearch-success isearch-forward isearch-string
+                              isearch-other-end)))))
+          (should (equal (list moves last (ends t)) (list moves last (ends nil)))))))))
+
+(ert-deftest romacs-search-ret-wraps-before-the-set-fills ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "foo")
+     (romacs-search-tests--key [down])
+     (romacs-search-tests--key [up])
+     (should isearch-mode)
+     (romacs-search-tests--key "\r"))
+    (should-not isearch-mode)
+    (should (= 12 (point)))))
+
+(ert-deftest romacs-search-a-pending-move-lands-in-a-slice ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+    (should (= 4 (point)))
+    (romacs-search-tests--slices romacs-search--session)
+    (should (= 12 (point)))
+    (should isearch-mode)))
+
+(ert-deftest romacs-search-c-g-while-a-command-waits-gives-the-search-up ()
+  (romacs-search-tests--live "a foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous)
+      (cl-letf (((symbol-function 'romacs-search-set--read) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq 'quit (condition-case nil (romacs-search-tests--command 'isearch-repeat-forward) (quit 'quit))))))
+    (should-not isearch-mode)
+    (should (= 1 (point)))))
+
+(ert-deftest romacs-search-ret-on-no-row-stays ()
+  (romacs-search-tests--with "one foo\ntwo foo\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-narrow)
+    (romacs-search-narrow-char ?z)
+    (should-error (romacs-search-tests--key "\r") :type 'user-error)
+    (should isearch-mode)
+    (should romacs-search--session)
+    (should (equal "0/0" (romacs-search-floater--count romacs-search--session)))
+    (romacs-search-narrow-delete)
+    (dolist (char (append "two" nil)) (romacs-search-narrow-char char))
+    (romacs-search-tests--key "\r")
+    (should-not isearch-mode)
+    (should (= 2 (romacs-search-tests--line))))
+  (romacs-search-tests--live "one foo\ntwo foo\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-tests--busy
+     (romacs-search-narrow)
+     (romacs-search-narrow-char ?z)
+     (should-error (romacs-search-tests--key "\r") :type 'user-error))
+    (should isearch-mode)))
+
+(ert-deftest romacs-search-sees-a-silent-write ()
+  "A chat's writes run no change hook: a set is asked whether it still holds."
+  (dolist (next (list #'romacs-search-open
+                      (lambda () (romacs-search-tests--command 'romacs-search-previous))
+                      (lambda () (romacs-search--before-redisplay (selected-window))
+                        (romacs-search-tests--slices romacs-search--session))))
+    (romacs-search-tests--live "foo\nfoo\n"
+      (romacs-agent-log-mode)
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (let ((session romacs-search--session))
+        (romacs-search-tests--slices session)
+        (setf (romacs-search-session-active session) (not (eq next #'romacs-search-open)))
+        (romacs-agent-log--writing
+          (save-excursion (goto-char 1) (insert "new\n") (goto-char (point-max)) (insert "foo three\n")))
+        (should-not (romacs-search-set-current-p (romacs-search-session-set session)))
+        (funcall next)
+        (should (romacs-search-set-current-p (romacs-search-session-set session)))
+        (romacs-search-tests--slices session)
+        (should (equal '(5 9 13) (mapcar #'car (romacs-search-tests--list (romacs-search--shown session)))))))))
+
+(ert-deftest romacs-search-ret-after-a-silent-write-lands-on-a-match ()
+  (romacs-search-tests--live "foo\nfoo\n"
+    (romacs-agent-log-mode)
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-tests--slices romacs-search--session)
+    (romacs-search-open)
+    (romacs-search-tests--busy
+     (romacs-search-previous)
+     (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "foo three\n")))
+     (romacs-search-next)
+     (romacs-search-tests--key "\r"))
+    (should (= 12 (point)))))
+
+(ert-deftest romacs-search-a-strict-repeat-has-a-strict-set ()
+  (dolist (start '(isearch-forward-word isearch-forward-symbol))
+    (romacs-search-tests--live "foobar\nfoobaz\nfoo\nfoo\n"
+      (call-interactively start)
+      (let ((this-command 'isearch-printing-char)) (isearch-process-search-string "foo" "foo"))
+      (let ((session romacs-search--session))
+        (cl-flet ((starts () (romacs-search-tests--slices session)
+                    (mapcar #'car (romacs-search-tests--list (romacs-search--shown session)))))
+          (should (equal '(1 8 15 19) (starts)))
+          ;; What searches nothing keeps what the last search found.
+          (let ((this-command 'recenter)) (isearch-update))
+          (should (equal '(1 8 15 19) (starts)))
+          (let ((this-command 'isearch-repeat-forward)) (isearch-repeat-forward))
+          (should (equal '(15 19) (starts)))
+          (romacs-search-open)
+          (romacs-search-tests--command 'romacs-search-next)
+          (should (equal '(15 19) (starts)))
+          (should (= 22 (point)))
+          ;; Back to what the lax search found.
+          (let ((this-command 'isearch-delete-char)) (isearch-delete-char) (isearch-delete-char))
+          (should (= 4 (point)))
+          (should (equal '(1 8 15 19) (starts))))))))
+
+(ert-deftest romacs-search-quitting-the-prompt-of-a-failing-search-goes-back ()
+  (dolist (keys '("C-s f o o z M-e C-g" "C-s f o o M-e C-g" "C-M-s f o \\ ( M-e C-g"))
+    (romacs-search-tests--with "prefix foo\nfoo\n"
+      (goto-char 3)
+      (push-mark 5 t)
+      (setq mark-ring nil)
+      (romacs-search-tests--keys keys)
+      (should-not isearch-mode)
+      (should-not romacs-search--session)
+      (should-not romacs-search--suspended)
+      (should (equal (list keys 3 5 nil) (list keys (point) (mark t) mark-ring))))))
+
+(defconst romacs-search-tests--overflow (concat "xac\nx" (make-string 400000 ?a) "\n")
+  "Text whose second line overflows the stack of \"x\\\\(?:a\\\\|b\\\\)*c\".")
+
+(defmacro romacs-search-tests--broken (&rest body)
+  "BODY in a search with one match, whose next read signals an error."
+  `(romacs-search-tests--live "foo a\nfoo a\n"
+     (let ((broken nil) (hidden 0))
+       (setq-local isearch-filter-predicate (lambda (start _) (if (and broken (> start 1)) (error "Broken") t)))
+       (isearch-forward nil t)
+       (romacs-search-tests--busy (isearch-yank-string "foo"))
+       (setq broken t)
+       (let ((session romacs-search--session))
+         (cl-letf (((symbol-function 'romacs-search--hide) (lambda (_) (setq hidden (1+ hidden)))))
+           ,@body
+           (should isearch-mode)
+           (should (eq session romacs-search--session))
+           (should-not (romacs-search-session-set session))
+           (should-not (romacs-search-session-active session))
+           (should-not (romacs-search-session-timer session))
+           (should (> hidden 0))
+           ;; What is typed is Isearch's, and C-g goes back.
+           (should-not (romacs-search--narrowing-p))
+           (should (= 4 (point))))
+         (condition-case nil (romacs-search-abort) (quit nil))
+         (should (= 1 (point)))))))
+
+(ert-deftest romacs-search-an-error-in-a-slice-retires-the-set ()
+  (romacs-search-tests--broken (romacs-search-tests--slice session))
+  (romacs-search-tests--broken (romacs-search-open))
+  (romacs-search-tests--broken (romacs-search-tests--busy (romacs-search-open))
+                               (romacs-search-tests--command 'romacs-search-next))
+  (romacs-search-tests--broken (romacs-search-tests--busy (romacs-search-open) (romacs-search-previous))
+                               (let ((this-command 'isearch-repeat-forward))
+                                 (romacs-search--before-command)))
+  (romacs-search-tests--broken (romacs-search-tests--busy (romacs-search-narrow))
+                               (romacs-search-narrow-char ?a))
+  (romacs-search-tests--broken (romacs-search-tests--busy (romacs-search-narrow) (romacs-search-narrow-char ?a))
+                               (should-error (romacs-search-tests--key "\r") :type 'user-error))
+  (romacs-search-tests--live romacs-search-tests--overflow
+    (let ((regexp "x\\(?:a\\|b\\)*c"))
+      (call-interactively #'isearch-forward-regexp)
+      (romacs-search-tests--busy (isearch-process-search-string regexp regexp))
+      (should isearch-success)
+      (romacs-search-tests--slice romacs-search--session)
+      (should isearch-mode)
+      (should (= 4 (point)))
+      (should-not (romacs-search-session-set romacs-search--session)))))
+
+(ert-deftest romacs-search-timers-leave-match-data ()
+  (romacs-search-tests--live "foo\nfoo b\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-narrow)
+    (romacs-search-tests--busy (romacs-search-narrow-char ?b))
+    (string-match "\\(y\\)" "xy")
+    (let ((data (match-data)) (session romacs-search--session))
+      (romacs-search-tests--slice session)
+      (should (= 8 (point)))
+      (should (equal data (match-data)))
+      (cl-letf (((symbol-function 'romacs-search-floater-fontify) (lambda (_) (string-match "b" "ab"))))
+        (romacs-search-tests--fire (romacs-search-session-faces session))
+        (should (equal data (match-data)))))
+    (isearch-done)
+    (goto-char 1)
+    (let ((romacs-search-floater 'pause))
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (string-match "\\(y\\)" "xy")
+      (let ((data (match-data)))
+        (cl-letf (((symbol-function 'romacs-search--beyond-p) (lambda (_) (string-match "b" "ab"))))
+          (romacs-search-tests--fire (romacs-search-session-pause romacs-search--session))
+          (should (romacs-search-session-active romacs-search--session))
+          (should (equal data (match-data))))))))
+
+;;; Found in the review of those
+
+(ert-deftest romacs-search-c-g-ends-a-wait-the-command-loop-holds-quits-in ()
+  "`pre-command-hook' runs with `inhibit-quit' set."
+  (romacs-search-tests--live "a foo\nfoo\nfoo\n"
+    (push-mark 4 t t)
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+    (let ((inhibit-quit t) (this-command 'isearch-repeat-forward) held)
+      (cl-letf (((symbol-function 'romacs-search-set--read)
+                 (lambda (&rest _) (setq held inhibit-quit) (signal 'quit nil))))
+        (romacs-search--before-command))
+      (should-not held)
+      (should (eq 'quit (condition-case nil (call-interactively this-command) (quit 'quit)))))
+    (should-not isearch-mode)
+    (should (= 1 (point)))
+    (should mark-active)))
+
+(ert-deftest romacs-search-help-waits-for-nothing ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+    (let ((isearch-allow-scroll t))
+      (dolist (command '(isearch-describe-bindings help-quit isearch-toggle-input-method menu-bar-open universal-argument scroll-up-command))
+        (let ((this-command command)) (romacs-search--before-command))
+        (should (= 4 (point)))))
+    (romacs-search-tests--slices romacs-search--session)
+    (should (= 12 (point)))))
+
+(ert-deftest romacs-search-a-set-started-again-is-always-read ()
+  "Whatever notices the changed text, a slice is due."
+  (dolist (notice (list #'romacs-search--faces #'romacs-search--pause #'romacs-search--refresh #'romacs-search--renew))
+    (romacs-search-tests--live "foo\nfoo\n"
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (let ((session romacs-search--session))
+        (romacs-search-tests--slices session)
+        (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "foo\n")))
+        (funcall notice session)
+        (romacs-search-tests--slices session)
+        (should (= 3 (romacs-search-set-count (romacs-search-session-set session))))))))
+
+(ert-deftest romacs-search-ret-leaves-a-row-the-terms-lost ()
+  (dolist (slices '(t nil))
+    (romacs-search-tests--live "foo good\nfoo good\n"
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (romacs-search-narrow)
+      (dolist (char (append "good" nil)) (romacs-search-narrow-char char))
+      (let ((session romacs-search--session))
+        (romacs-search-tests--slices session)
+        (should (= 4 (point)))
+        (romacs-agent-log--writing
+          (save-excursion (goto-char 5) (delete-char 4) (insert "gone")))
+        (romacs-search--before-redisplay (selected-window))
+        (when slices (romacs-search-tests--slices session))
+        (romacs-search-tests--key "\r")
+        (should-not isearch-mode)
+        (should (= 2 (romacs-search-tests--line)))))))
+
+(ert-deftest romacs-search-keeps-its-narrowed-row-as-text-arrives ()
+  (romacs-search-tests--live "foo good 1\nfoo good 2\nfoo good 3\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-narrow)
+    (dolist (char (append "good" nil)) (romacs-search-narrow-char char))
+    (let ((session romacs-search--session))
+      (romacs-search-next)
+      (should (= 2 (romacs-search-tests--line)))
+      (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "foo good 4\n")))
+      (romacs-search--before-redisplay (selected-window))
+      (romacs-search-tests--slices session)
+      (should (= 2 (romacs-search-tests--line)))
+      (should-not (romacs-search--pending-p session)))))
+
+(ert-deftest romacs-search-an-edited-word-search-has-a-strict-set ()
+  (dolist (word '("M-s w" "M-s _"))
+    (romacs-search-tests--with "foo\nfoobar\nfoo\n"
+      (romacs-search-tests--keys (concat word " f o o M-e RET <down> C-n RET"))
+      (should (= 3 (romacs-search-tests--line))))))
+
+(ert-deftest romacs-search-a-pending-move-outlives-a-suspension ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "foo")
+     (romacs-search-open)
+     (romacs-search-previous)
+     (with-isearch-suspended nil))
+    (romacs-search-tests--slices romacs-search--session)
+    (should (= 12 (point)))))
+
+(ert-deftest romacs-search-resumes-in-the-window-it-is-in ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (let ((first (selected-window)) (second (split-window)))
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (with-isearch-suspended (select-window second))
+      (should (eq second (selected-window)))
+      (romacs-search-open)
+      (romacs-search-next)
+      (should (eq second (selected-window)))
+      (should (= 8 (window-point second)))
+      (should (= 4 (window-point first)))
+      (condition-case nil (romacs-search-abort) (quit nil))
+      (should (= 1 (window-point first)))
+      (delete-window second))))
+
+(ert-deftest romacs-search-an-update-hook-s-error-is-its-own ()
+  "Only reading the matches may fail quietly."
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+    (let ((isearch-update-post-hook (cons (lambda () (error "Mine")) isearch-update-post-hook)))
+      (should-error (romacs-search-tests--slice romacs-search--session)))))
+
+;;; Found in the second review of those
+
+(ert-deftest romacs-search-del-leaves-empty-terms-as-it-fills ()
+  (romacs-search-tests--live (concat "foo\n" (mapconcat #'identity (make-list 3000 "foo\n") ""))
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (let* ((session romacs-search--session) (set (romacs-search-session-set session)))
+      (romacs-search-set-scan set nil (lambda () (> (romacs-search-set-count set) 5)))
+      (romacs-search-narrow)
+      (romacs-search-narrow-delete)
+      (should (eq set (romacs-search-session-set session)))
+      (should-not (romacs-search-session-terms session))
+      (should (romacs-search-session-active session)))))
+
+(ert-deftest romacs-search-a-pending-move-outlives-a-write-in-a-suspension ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "foo")
+     (romacs-search-open)
+     (romacs-search-previous)
+     (with-isearch-suspended (save-excursion (goto-char (point-max)) (insert "foo\n"))))
+    (romacs-search-tests--slices romacs-search--session)
+    (should (= 16 (point)))))
+
+(ert-deftest romacs-search-ret-ends-on-a-row-that-grew ()
+  (romacs-search-tests--live "foo good\nfoo good\n"
+    (isearch-forward-regexp nil t)
+    (isearch-process-search-string "foo.*" "foo.*")
+    (romacs-search-narrow)
+    (dolist (char (append "good" nil)) (romacs-search-narrow-char char))
+    (romacs-search-tests--slices romacs-search--session)
+    (romacs-agent-log--writing (save-excursion (goto-char 9) (insert " extra")))
+    (romacs-search-tests--key "\r")
+    (should (= 15 (point)))))
+
+(ert-deftest romacs-search-turned-off-in-a-suspension-keeps-nothing ()
+  (romacs-search-tests--with "foo\nfoo\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (with-isearch-suspended (romacs-search-mode -1))
+    (isearch-done)
+    (should-not romacs-search--suspended)
+    (romacs-search-mode 1)))
+
+(ert-deftest romacs-search-quitting-a-recursive-search-closes-what-opened ()
+  (romacs-search-tests--with "a\nbody foo\n"
+    (let ((fold (make-overlay 3 11)) (closed nil))
+      (overlay-put fold 'invisible t)
+      (overlay-put fold 'isearch-open-invisible #'ignore)
+      (overlay-put fold 'isearch-open-invisible-temporary
+                   (lambda (_ hide) (setq closed hide) (overlay-put fold 'invisible hide)))
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (should-not closed)
+      (cl-letf* ((done (symbol-function 'isearch-done))
+                 ((symbol-function 'isearch-done) (lambda (&rest args) (apply done args) (throw 'exit nil))))
+        (catch 'exit (romacs-search-abort)))
+      (should closed)
+      (should (invisible-p 8)))))
+
+;;; Found in the third review of those
+
+(ert-deftest romacs-search-del-past-the-terms-keeps-what-is-pending ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "foo")
+     (romacs-search-narrow)
+     (romacs-search-previous)
+     (romacs-search-narrow-delete)
+     (romacs-search-tests--key "\r"))
+    (should (= 12 (point))))
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "foo")
+     (romacs-search-narrow)
+     (romacs-search-narrow-char ?\s)
+     (romacs-search-previous)
+     (romacs-search-narrow-delete)
+     (romacs-search-narrow-delete)
+     (should-not (romacs-search-session-terms romacs-search--session))
+     (romacs-search-tests--key "\r"))
+    (should (= 12 (point)))))
+
+(ert-deftest romacs-search-moves-on-from-a-row-that-went-away ()
+  (romacs-search-tests--live "foo good 1\nfoo good 2\nfoo good 3\nfoo good 4\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-narrow)
+    (dolist (char (append "good" nil)) (romacs-search-narrow-char char))
+    (let ((session romacs-search--session))
+      (romacs-search-tests--slices session)
+      (romacs-search-next)
+      (should (= 2 (romacs-search-tests--line)))
+      (romacs-agent-log--writing (save-excursion (goto-char 12) (delete-char 3) (insert "bar")))
+      (romacs-search-tests--busy (romacs-search-next))
+      (romacs-search-tests--slices session)
+      (should (= 3 (romacs-search-tests--line))))))
+
+(ert-deftest romacs-search-moves-on-from-a-match-that-went-away ()
+  (dolist (case '((romacs-search-next 3) (romacs-search-previous 1)))
+    (romacs-search-tests--live "foo 1\nfoo 2\nfoo 3\n"
+      (isearch-forward nil t)
+      (isearch-yank-string "foo")
+      (let ((session romacs-search--session))
+        (romacs-search-tests--slices session)
+        (romacs-search-open)
+        (romacs-search-next)
+        (should (= 2 (romacs-search-tests--line)))
+        (romacs-agent-log--writing (save-excursion (goto-char 7) (delete-char 3) (insert "bar")))
+        (romacs-search-tests--busy (funcall (car case)))
+        (romacs-search-tests--slices session)
+        (should (= (cadr case) (romacs-search-tests--line)))))))
+
+(ert-deftest romacs-search-c-g-while-it-lands-gives-the-search-up ()
+  (romacs-search-tests--live "a foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+    (let* ((this-command 'isearch-repeat-forward) (quits 1)
+           (isearch-update-post-hook (cons (lambda () (when (= 0 (cl-decf quits)) (signal 'quit nil)))
+                                           isearch-update-post-hook)))
+      (romacs-search--before-command)
+      (should (eq 'quit (condition-case nil (call-interactively this-command) (quit 'quit)))))
+    (should-not isearch-mode)
+    (should (= 1 (point)))))
+
+(ert-deftest romacs-search-a-prefix-that-leaves-lands-first ()
+  (dolist (isearch-allow-prefix '(t nil))
+    (romacs-search-tests--live "foo\nfoo\nfoo\n"
+      (isearch-forward nil t)
+      (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-previous))
+      (let ((this-command 'universal-argument)) (romacs-search--before-command))
+      (should (= (if isearch-allow-prefix 4 12) (point))))))
+
+(ert-deftest romacs-search-pauses-though-the-text-just-changed ()
+  (romacs-search-tests--live (concat "foo\n" (make-string 200 ?\n) "foo\n")
+    (let ((romacs-search-floater 'pause))
+      (cl-letf (((symbol-function 'window-end) (lambda (&rest _) 100)))
+        (isearch-forward nil t)
+        (isearch-yank-string "foo")
+        (let ((session romacs-search--session))
+          (romacs-search-tests--slices session)
+          (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "x")))
+          (let ((first (romacs-search-session-pause session)))
+            (romacs-search-tests--busy (romacs-search-tests--fire first))
+            (should-not (romacs-search-session-active session))
+            (romacs-search-tests--slices session)
+            (should-not (eq first (romacs-search-session-pause session))))
+          (romacs-search-tests--fire (romacs-search-session-pause session))
+          (should (romacs-search-session-active session)))))))
+
+;;; Found in the fifth review of those
+
+(ert-deftest romacs-search-a-queued-move-goes-on-from-a-row-that-went-away ()
+  (romacs-search-tests--live "foo good 1\nfoo good 2\nfoo good 3\nfoo good 4\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-tests--busy
+     (romacs-search-narrow)
+     (dolist (char (append "good" nil)) (romacs-search-narrow-char char)))
+    (let ((session romacs-search--session))
+      ;; Landed on the first; the second is not found yet.
+      (romacs-search-set-scan (romacs-search-session-set session))
+      (cl-letf (((symbol-function 'romacs-search-set--read) #'ignore))
+        (let ((romacs-search-set--batch 1)) (romacs-search-set--filter (romacs-search-session-narrowed session)))
+        (romacs-search--settle session))
+      (romacs-search-tests--busy (romacs-search-next))
+      (should (equal '(1) (romacs-search-session-moves session)))
+      (romacs-agent-log--writing (save-excursion (goto-char 1) (delete-char 3) (insert "bar")))
+      (romacs-search-tests--slices session)
+      (should (= 2 (romacs-search-tests--line))))))
+
+(ert-deftest romacs-search-a-redrawn-search-keeps-the-match-a-write-moved ()
+  (romacs-search-tests--live "foo good\nfoo good\nfoo good\n"
+    (isearch-forward nil t)
+    (isearch-yank-string "foo")
+    (romacs-search-narrow)
+    (dolist (char (append "good" nil)) (romacs-search-narrow-char char))
+    (let ((session romacs-search--session))
+      (romacs-search-tests--slices session)
+      (romacs-search-next)
+      (romacs-search-next)
+      (should (= 3 (romacs-search-tests--line)))
+      (romacs-agent-log--writing (save-excursion (goto-char 1) (insert "some more\n")))
+      (let ((this-command 'isearch-describe-mode)) (isearch-update))
+      (romacs-search-tests--key "\r")
+      (should (= 4 (romacs-search-tests--line))))))
+
+;;; Found in the sixth review of those
+
+(ert-deftest romacs-search-a-queued-move-lands-in-a-text-that-keeps-changing ()
+  (romacs-search-tests--live "foo\nfoo\nfoo\n"
+    (isearch-forward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "foo") (romacs-search-open) (romacs-search-next))
+    (should (= 4 (point)))
+    (let ((session romacs-search--session))
+      (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "x\n")))
+      (romacs-search-tests--slice session)
+      (should (= 8 (point))))))
+
+;;; Found in the seventh review of those
+
+(ert-deftest romacs-search-a-move-back-lands-in-a-log-that-keeps-growing ()
+  "Each write starts the set again; what it takes is one slice's."
+  (romacs-search-tests--live (apply #'concat (make-list 3000 "a warning\n"))
+    (goto-char (point-max))
+    (isearch-backward nil t)
+    (romacs-search-tests--busy (isearch-yank-string "warning") (romacs-search-open) (romacs-search-previous))
+    (let ((session romacs-search--session) (romacs-search--slice 0.0005) (writes 0))
+      (while (and (romacs-search--pending-p session) (< (cl-incf writes) 14))
+        (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "more\n")))
+        (romacs-search-tests--slice session))
+      (should (= 2999 (romacs-search-tests--line)))
+      (romacs-agent-log--writing (save-excursion (goto-char (point-max)) (insert "more\n")))
+      (romacs-search--before-redisplay (selected-window))
+      (romacs-search-tests--slice session)
+      (should-not (romacs-search-session-slice session)))))
 
 ;;; Where it stays out
 
@@ -649,6 +1275,7 @@
           ;; The text changes under it: the set starts over.
           (should-not (romacs-search-session-timer session))
           (save-excursion (goto-char (point-max)) (insert "foo"))
+          (romacs-search--before-redisplay (selected-window))
           (should (timerp (romacs-search-session-timer session)))
           (romacs-search--work session)
           (cl-loop repeat 100 until (romacs-search-set-done-p (romacs-search-session-set session))

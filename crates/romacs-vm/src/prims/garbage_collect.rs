@@ -2,10 +2,7 @@
 use super::*;
 
 defsubr! { name = "garbage-collect", gnu = "alloc.c:6030", effect = Global,
-fn garbage_collect(cx) -> Step {
-    #[cfg(feature = "owner-heaps")]
-    cx.refuse_shared(crate::owner_thread::Kind::Collect, "garbage-collect");
-    let _ = cx;
+fn garbage_collect(_cx) -> Step {
     Ok(Step::Collect)
 }}
 
@@ -14,10 +11,7 @@ fn garbage_collect(cx) -> Step {
 // abandoned with nothing collected if a key press arrives while it is still
 // marking. t when it collected.
 defsubr! { name = "romacs--collect-idle", gnu = "keyboard.c:2880", effect = Global,
-fn collect_idle(cx) -> Step {
-    #[cfg(feature = "owner-heaps")]
-    cx.refuse_shared(crate::owner_thread::Kind::Collect, "romacs--collect-idle");
-    let _ = cx;
+fn collect_idle(_cx) -> Step {
     Ok(Step::CollectIdle)
 }}
 
@@ -32,8 +26,6 @@ fn safepoint(_cx) -> Step {
 
 defsubr! { name = "garbage-collect-maybe", gnu = "alloc.c:6110", effect = Global,
 fn garbage_collect_maybe(cx, factor: Value) -> Step {
-    #[cfg(feature = "owner-heaps")]
-    cx.refuse_shared(crate::owner_thread::Kind::Collect, "garbage-collect-maybe");
     let factor = factor.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", factor))?;
     let (allocated, budget) = cx.collection_budget();
     if factor >= 1 && allocated > budget / factor as f64 {

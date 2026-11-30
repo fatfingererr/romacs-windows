@@ -2,6 +2,8 @@
 //! encoding. The parser keeps nesting on an explicit stack, so its 10000-level
 //! limit cannot exhaust the native one.
 use super::*;
+mod reader;
+use reader::{Cursor, Number};
 
 #[derive(Clone, Copy, PartialEq)]
 enum ObjectType { HashTable, Alist, Plist }
@@ -18,6 +20,10 @@ fn plain(c: u8) -> bool {
     (0x20..=0x7f).contains(&c) && c != b'"' && c != b'\\'
 }
 
+fn plain_len(bytes: &[u8]) -> usize {
+    bytes.iter().position(|&c| !plain(c)).unwrap_or(bytes.len())
+}
+
 /// json_out_string: STRING's internal BYTES from SKIP, quoted and escaped;
 /// None when they are not Unicode text.
 fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> Option<()> {
@@ -25,8 +31,11 @@ fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> 
     out.push(b'"');
     let mut p = skip;
     while p < bytes.len() {
+        let end = p + plain_len(&bytes[p..]);
+        out.extend_from_slice(&bytes[p..end]);
+        p = end;
+        if p == bytes.len() { break; }
         let c = bytes[p];
-        if plain(c) { out.push(c); p += 1; continue; }
         if c > 0x7f {
             if !multibyte || c <= 0xc1 { return None; }
             let n = match c {
@@ -64,6 +73,23 @@ fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> 
     Some(())
 }
 
+fn out_fixnum(out: &mut Vec<u8>, n: i64) {
+    let mut digits = [0; 20];
+    let mut at = digits.len();
+    let mut magnitude = n.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    if n < 0 {
+        at -= 1;
+        digits[at] = b'-';
+    }
+    out.extend_from_slice(&digits[at..]);
+}
+
 /// The serializer's nesting budget left, and its values written, for the
 /// quit poll.
 struct Nest { depth: i32, steps: super::quit_poll::Steps }
@@ -75,10 +101,31 @@ enum Open {
     Object(Vec<(Value, Value)>, Value),
 }
 
+/// An input remains in its owner. A leaf can neither collect nor run Lisp,
+/// and each token finishes borrowing before the parser allocates a value.
+enum Input {
+    String(Value),
+    Buffer(usize, std::ops::Range<usize>),
+}
+
+impl Input {
+    fn bytes<'a>(&self, vm: &'a Vm) -> &'a [u8] {
+        match self {
+            Self::String(value) => vm.str_view(*value).map_or_else(
+                || unreachable!("validated JSON string"), |view| view.bytes()),
+            Self::Buffer(index, range) => match &vm.objects[*index] {
+                data::Object::Buffer(buffer) => &buffer.bytes()[range.clone()],
+                data::Object::ByteBuffer(buffer) => &buffer.bytes[range.clone()],
+                _ => unreachable!("validated JSON buffer"),
+            },
+        }
+    }
+}
+
 /// struct json_parser over one contiguous input.
 struct Parser<'l, 'a> {
     cx: &'l mut Leaf<'a>,
-    input: Vec<u8>,
+    input: Input,
     at: usize,
     multibyte: bool,
     depth: i32,
@@ -92,7 +139,7 @@ type Parsed<T> = std::result::Result<T, Fault>;
 impl Parser<'_, '_> {
     /// json_signal_error: (ERROR LINE nil POSITION) at the byte just read.
     fn fail(&mut self, condition: &str) -> Fault {
-        let before = &self.input[..self.at];
+        let before = &self.input.bytes(self.cx.vm)[..self.at];
         let line = before.iter().filter(|&&c| c == b'\n').count() as i64 + 1;
         let position = if self.multibyte { before.iter().filter(|&&c| c & 0xc0 != 0x80).count() } else { before.len() } as i64;
         let condition = self.cx.intern(condition);
@@ -101,172 +148,29 @@ impl Parser<'_, '_> {
         let data = self.cx.cons(Value::integer(line).expect("json line"), data);
         Fault::Signal(condition, data)
     }
-    fn at_eof(&self) -> bool {
-        self.at >= self.input.len()
+    fn read<T>(&mut self, scan: impl FnOnce(&mut Cursor<'_>) -> std::result::Result<T, &'static str>) -> Parsed<T> {
+        let mut cursor = Cursor { input: self.input.bytes(self.cx.vm), at: self.at };
+        let result = scan(&mut cursor);
+        self.at = cursor.at;
+        result.map_err(|kind| self.fail(kind))
     }
-    /// json_input_get: end of input signals json-end-of-file.
-    fn get(&mut self) -> Parsed<u8> {
-        let Some(&c) = self.input.get(self.at) else { return Err(self.fail("json-end-of-file")) };
-        self.at += 1;
-        Ok(c)
-    }
+
     fn get_if_possible(&mut self) -> Option<u8> {
-        let c = *self.input.get(self.at)?;
+        let byte = self.input.bytes(self.cx.vm).get(self.at).copied()?;
         self.at += 1;
-        Some(c)
+        Some(byte)
     }
+
     fn skip_whitespace(&mut self) -> Parsed<u8> {
-        loop {
-            let c = self.get()?;
-            if !matches!(c, b' ' | b'\t' | b'\r' | b'\n') { return Ok(c); }
-        }
+        self.read(|cursor| cursor.skip_whitespace())
     }
-    fn skip_whitespace_if_possible(&mut self) -> Option<u8> {
-        loop {
-            let c = self.get_if_possible()?;
-            if !matches!(c, b' ' | b'\t' | b'\r' | b'\n') { return Some(c); }
-        }
-    }
-    /// json_parse_unicode: the CCCC of 쳌.
-    fn unicode(&mut self) -> Parsed<u32> {
-        let mut v = 0;
-        for _ in 0..4 {
-            let digit = (self.get()? as char).to_digit(16);
-            v = v << 4 | digit.ok_or_else(|| self.fail("json-escape-sequence-error"))?;
-        }
-        Ok(v)
-    }
-    /// json_parse_string, after the opening quote: the UTF-8 contents.
-    fn string(&mut self) -> Parsed<Vec<u8>> {
-        let mut out = Vec::new();
-        // NOPOLL: one string's bytes, each copied once.
-        loop {
-            let c = self.get()?;
-            if plain(c) { out.push(c); continue; }
-            if c == b'"' { return Ok(out); }
-            if c & 0x80 != 0 {
-                // Strict UTF-8, whether the input is unibyte or multibyte.
-                out.push(c);
-                let c1 = self.get()?;
-                if c1 & 0xc0 != 0x80 { return Err(self.fail("json-utf8-decode-error")); }
-                out.push(c1);
-                match c {
-                    ..=0xc1 => return Err(self.fail("json-utf8-decode-error")),
-                    ..=0xdf => {}
-                    ..=0xef => {
-                        let c2 = self.get()?;
-                        if c2 & 0xc0 != 0x80 { return Err(self.fail("json-utf8-decode-error")); }
-                        let v = (u32::from(c & 0x0f) << 12) + (u32::from(c1 & 0x3f) << 6) + u32::from(c2 & 0x3f);
-                        if v < 0x800 || (0xd800..=0xdfff).contains(&v) { return Err(self.fail("json-utf8-decode-error")); }
-                        out.push(c2);
-                    }
-                    ..=0xf7 => {
-                        let (c2, c3) = (self.get()?, self.get()?);
-                        if c2 & 0xc0 != 0x80 || c3 & 0xc0 != 0x80 { return Err(self.fail("json-utf8-decode-error")); }
-                        let v = (u32::from(c & 0x07) << 18) + (u32::from(c1 & 0x3f) << 12)
-                            + (u32::from(c2 & 0x3f) << 6) + u32::from(c3 & 0x3f);
-                        if !(0x10000..=0x10ffff).contains(&v) { return Err(self.fail("json-utf8-decode-error")); }
-                        out.extend_from_slice(&[c2, c3]);
-                    }
-                    _ => return Err(self.fail("json-utf8-decode-error")),
-                }
-            } else if c == b'\\' {
-                let escaped = match self.get()? {
-                    c @ (b'"' | b'\\' | b'/') => c,
-                    b'b' => 0x08,
-                    b'f' => 0x0c,
-                    b'n' => b'\n',
-                    b'r' => b'\r',
-                    b't' => b'\t',
-                    b'u' => {
-                        let mut num = self.unicode()?;
-                        if (0xd800..0xdc00).contains(&num) {
-                            if self.get()? != b'\\' || self.get()? != b'u' { return Err(self.fail("json-invalid-surrogate-error")); }
-                            let low = self.unicode()?;
-                            if !(0xdc00..0xe000).contains(&low) { return Err(self.fail("json-invalid-surrogate-error")); }
-                            num = 0x10000 + ((num - 0xd800) << 10 | (low - 0xdc00));
-                        } else if (0xdc00..0xe000).contains(&num) {
-                            return Err(self.fail("json-invalid-surrogate-error"));
-                        }
-                        let mut encoded = [0; 4];
-                        out.extend_from_slice(char::from_u32(num).expect("scalar value").encode_utf8(&mut encoded).as_bytes());
-                        continue;
-                    }
-                    _ => return Err(self.fail("json-escape-sequence-error")),
-                };
-                out.push(escaped);
-            } else {
-                return Err(self.fail("json-parse-error"));
-            }
-        }
-    }
-    /// The digits after C, extending TEXT, until a non-digit (returned) or
-    /// the end of input (None).
-    fn digits(&mut self, text: &mut Vec<u8>) -> Parsed<Option<u8>> {
-        loop {
-            if self.at_eof() { return Ok(None); }
-            let c = self.get()?;
-            if !c.is_ascii_digit() { return Ok(Some(c)); }
-            text.push(c);
-        }
-    }
-    fn integer(&mut self, text: &[u8]) -> Value {
-        let n: num_bigint::BigInt = std::str::from_utf8(text).expect("ASCII digits").parse().expect("JSON integer");
-        self.cx.bigint(n)
-    }
-    /// json_create_float: strtod's overflow is json-number-out-of-range-error.
-    fn float(&mut self, text: &[u8]) -> Parsed<Value> {
-        let value: f64 = std::str::from_utf8(text).expect("ASCII number").parse().expect("JSON float");
-        if value.is_infinite() { return Err(self.fail("json-number-out-of-range-error")); }
-        Ok(self.cx.float(value))
-    }
-    /// json_parse_number from its first character C.
-    fn number(&mut self, mut c: u8) -> Parsed<Value> {
-        let mut text = vec![c];
-        if c == b'-' {
-            c = self.get()?;
-            text.push(c);
-        }
-        if !c.is_ascii_digit() { return Err(self.fail("json-parse-error")); }
-        if c == b'0' {
-            if self.at_eof() { return Ok(Value::integer(0).expect("zero")); }
-            c = self.get()?;
-        } else {
-            match self.digits(&mut text)? {
-                None => return Ok(self.integer(&text)),
-                Some(next) => c = next,
-            }
-        }
-        let mut float = false;
-        if c == b'.' {
-            float = true;
-            text.push(c);
-            c = self.get()?;
-            text.push(c);
-            if !c.is_ascii_digit() { return Err(self.fail("json-parse-error")); }
-            match self.digits(&mut text)? {
-                None => return self.float(&text),
-                Some(next) => c = next,
-            }
-        }
-        if c == b'e' || c == b'E' {
-            float = true;
-            text.push(c);
-            c = self.get()?;
-            text.push(c);
-            if c == b'-' || c == b'+' {
-                c = self.get()?;
-                text.push(c);
-            }
-            if !c.is_ascii_digit() { return Err(self.fail("json-parse-error")); }
-            match self.digits(&mut text)? {
-                None => return self.float(&text),
-                Some(_) => {}
-            }
-        }
-        // The character after the number is not part of it.
-        self.at -= 1;
-        if float { self.float(&text) } else { Ok(self.integer(&text)) }
+
+    fn number(&mut self, first: u8) -> Parsed<Value> {
+        Ok(match self.read(|cursor| cursor.number(first))? {
+            Number::Fixnum(value) => value,
+            Number::Integer(value) => self.cx.bigint(value),
+            Number::Float(value) => self.cx.float(value),
+        })
     }
     /// The literal LITERAL after its first letter, as RESULT. A following
     /// token character makes it a parse error.
@@ -282,12 +186,15 @@ impl Parser<'_, '_> {
     }
     /// An object key, after its opening quote, as the configured type wants.
     fn key(&mut self) -> Parsed<Value> {
-        let bytes = self.string()?;
+        let bytes = self.read(|cursor| cursor.string())?;
+        if self.conf.object == ObjectType::HashTable {
+            return Ok(self.cx.make_string(bytes, true));
+        }
         let name = std::str::from_utf8(&bytes).expect("validated UTF-8");
-        Ok(match self.conf.object {
-            ObjectType::HashTable => self.cx.make_string(bytes.clone(), true),
-            ObjectType::Alist => self.cx.intern(name),
-            ObjectType::Plist => self.cx.intern(&format!(":{name}")),
+        Ok(if self.conf.object == ObjectType::Plist {
+            self.cx.intern(&format!(":{name}"))
+        } else {
+            self.cx.intern(name)
         })
     }
     /// json_parse_object_member_value up to the value's first character.
@@ -302,7 +209,7 @@ impl Parser<'_, '_> {
     }
     fn array(&mut self, items: Vec<Value>) -> Value {
         match self.conf.array {
-            ArrayType::Array => self.cx.vector(&items),
+            ArrayType::Array => self.cx.vector_from(items),
             ArrayType::List => items.into_iter().rev().fold(Value::NIL, |tail, item| self.cx.cons(item, tail)),
         }
     }
@@ -330,7 +237,7 @@ impl Parser<'_, '_> {
     fn scalar(&mut self, first: u8) -> Parsed<Value> {
         match first {
             b'"' => {
-                let bytes = self.string()?;
+                let bytes = self.read(|cursor| cursor.string())?;
                 Ok(self.cx.make_string(bytes, true))
             }
             b'0'..=b'9' | b'-' => self.number(first),
@@ -465,8 +372,15 @@ impl Leaf<'_> {
         if v == conf.false_ { out.extend_from_slice(b"false"); return Ok(()); }
         if v == Value::TRUE { out.extend_from_slice(b"true"); return Ok(()); }
         if v == Value::NIL { out.extend_from_slice(b"{}"); return Ok(()); }
+        if let Some(n) = v.integer_value() {
+            out_fixnum(out, n);
+            return Ok(());
+        }
         match self.kind(v) {
-            Kind::Integer | Kind::Bignum => out.extend_from_slice(self.bigint_value(v).expect("integer").to_string().as_bytes()),
+            Kind::Bignum => {
+                let Some(data::Object::Bignum(n)) = self.vm.object_if(v) else { unreachable!("bignum") };
+                out.extend_from_slice(n.to_string().as_bytes());
+            }
             Kind::String | Kind::Bytes => self.json_out_string(out, v, 0)?,
             Kind::Cons => self.json_out_cons(out, depth, conf, v)?,
             Kind::Float => {
@@ -480,33 +394,43 @@ impl Leaf<'_> {
                 }
                 out.extend_from_slice(crate::numbers::print_float(x).as_bytes());
             }
-            Kind::HashTable => {
-                Self::json_nest(depth)?;
-                out.push(b'{');
-                let Some(data::Object::HashTable(table)) = self.vm.object_if(v) else { unreachable!("hash table") };
-                let entries: Vec<(Value, Value)> = table.entries().map(|(_, k, v)| (k, v)).collect();
-                for (i, (key, value)) in entries.into_iter().enumerate() {
-                    if i > 0 { out.push(b','); }
-                    // Keys are the caller's to keep unique.
-                    self.json_out_string(out, key, 0)?;
-                    out.push(b':');
-                    self.json_out(out, depth, conf, value)?;
-                }
-                out.push(b'}');
-                depth.depth += 1;
-            }
-            Kind::Vector => {
-                Self::json_nest(depth)?;
-                out.push(b'[');
-                for (i, item) in self.vector_values(v)?.into_iter().enumerate() {
-                    if i > 0 { out.push(b','); }
-                    self.json_out(out, depth, conf, item)?;
-                }
-                out.push(b']');
-                depth.depth += 1;
-            }
+            Kind::HashTable => self.json_out_table(out, depth, conf, v)?,
+            Kind::Vector => self.json_out_vector(out, depth, conf, v)?,
             _ => return Err(Fault::Wrong("json-value-p", v)),
         }
+        Ok(())
+    }
+
+    fn json_out_table(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, object: Value) -> Parsed<()> {
+        Self::json_nest(depth)?;
+        out.push(b'{');
+        let mut next = 0;
+        loop {
+            let Some(data::Object::HashTable(table)) = self.vm.object_if(object) else { unreachable!("hash table") };
+            let Some(index) = table.next_used(next) else { break };
+            let Some((key, value)) = table.entry(index) else { unreachable!("occupied hash slot") };
+            if next > 0 { out.push(b','); }
+            self.json_out_string(out, key, 0)?;
+            out.push(b':');
+            self.json_out(out, depth, conf, value)?;
+            next = index + 1;
+        }
+        out.push(b'}');
+        depth.depth += 1;
+        Ok(())
+    }
+
+    fn json_out_vector(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, object: Value) -> Parsed<()> {
+        Self::json_nest(depth)?;
+        out.push(b'[');
+        for i in 0..self.vector_len(object)? {
+            let Some(data::Object::Vector(items)) = self.vm.object_if(object) else { unreachable!("vector") };
+            let item = items[i];
+            if i > 0 { out.push(b','); }
+            self.json_out(out, depth, conf, item)?;
+        }
+        out.push(b']');
+        depth.depth += 1;
         Ok(())
     }
 
@@ -555,11 +479,11 @@ impl Leaf<'_> {
     }
 
     /// Parse INPUT, GNU internal bytes; the value and the bytes it used.
-    fn json_parse(&mut self, input: Vec<u8>, multibyte: bool, args: &[Value], whole: bool) -> std::result::Result<(Value, usize), Fault> {
+    fn json_parse(&mut self, input: Input, multibyte: bool, args: &[Value], whole: bool) -> std::result::Result<(Value, usize), Fault> {
         let conf = self.json_config(args, true)?;
         let mut parser = Parser { cx: self, input, at: 0, multibyte, depth: 10000, conf, steps: super::quit_poll::Steps::default() };
         let value = parser.parse()?;
-        if whole && parser.skip_whitespace_if_possible().is_some() {
+        if whole && parser.read(|cursor| Ok(cursor.skip_whitespace_if_possible()))?.is_some() {
             return Err(parser.fail("json-trailing-content"));
         }
         Ok((value, parser.at))
@@ -567,20 +491,19 @@ impl Leaf<'_> {
 
     pub fn json_parse_string(&mut self, string: Value, args: &[Value]) -> super::super::Out {
         let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
-        let (input, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
-        Ok(self.json_parse(input, multibyte, args, true)?.0)
+        Ok(self.json_parse(Input::String(string), view.is_multibyte(), args, true)?.0)
     }
 
     /// Fjson_parse_buffer: from point to the end of the accessible region;
     /// point moves past the value only on success.
     pub fn json_parse_buffer(&mut self, args: &[Value]) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (input, point, multibyte) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.bytes()[b.point.0..b.accessible().end.0].to_vec(), b.point.0, true),
-            data::Object::ByteBuffer(b) => (b.bytes[b.point.0..b.restriction.end.0].to_vec(), b.point.0, false),
+        let (point, end, multibyte) = match &self.vm.objects[index] {
+            data::Object::Buffer(b) => (b.point.0, b.accessible().end.0, true),
+            data::Object::ByteBuffer(b) => (b.point.0, b.restriction.end.0, false),
             _ => unreachable!("buffer_index validates"),
         };
-        let (value, used) = self.json_parse(input, multibyte, args, false)?;
+        let (value, used) = self.json_parse(Input::Buffer(index, point..end), multibyte, args, false)?;
         self.set_point_byte(point + used)?;
         Ok(value)
     }

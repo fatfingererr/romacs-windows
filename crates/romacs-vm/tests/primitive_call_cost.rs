@@ -9,6 +9,9 @@
 //! it in the middle of a measurement.
 use romacs_vm::Vm;
 
+#[path = "support/gnu_lisp.rs"]
+mod gnu_lisp;
+
 /// Held for a whole test, so no other test of this file writes a char table
 /// while it measures.
 fn alone() -> std::sync::MutexGuard<'static, ()> {
@@ -65,6 +68,42 @@ fn bitwise_on_fixnums_stays_in_machine_words() {
         eval(&mut vm, "(list (ash 1 61) (ash -1 -64) (ash most-negative-fixnum 1) (with-temp-buffer (logand (point-marker))) (lognot most-negative-fixnum))"),
         "(2305843009213693952 -1 -4611686018427387904 1 2305843009213693951)"
     );
+}
+
+/// `float-time` rounds its exact ratio in machine words; building the ratio
+/// as bignums cost more than the rest of the call.
+#[test]
+fn float_time_rounds_in_machine_words() {
+    let _alone = alone();
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let cost = per_call(&mut vm, "(float-time)");
+    eprintln!("(float-time): {cost:.0} instructions, (current-time): {:.0}", per_call(&mut vm, "(current-time)"));
+    // Pinned GNU's compiled call: 1,332.
+    assert!(cost < 1_300.0, "(float-time) costs {cost:.0} instructions a call");
+    // Pinned GNU's answers to the same forms: every argument form, the ties,
+    // a quotient past 128 bits, and the refusals.
+    for (form, answer) in [
+        ("(float-time 1764422400)", "1764422400.0"), ("(float-time 1764422400.5)", "1764422400.5"), ("(float-time '(1 2))", "65538.0"),
+        ("(float-time '(1 2 . 3))", "65538.000003"), ("(float-time '(1 2 3))", "65538.000003"),
+        ("(float-time '(27012 34567 123456 789000))", "1770292999.1234567"), ("(float-time '(-1 65535 999999 999999))", "-1e-12"),
+        ("(float-time '(1764422400123456789 . 1000000000))", "1764422400.1234567"), ("(float-time '(-1764422400123456789 . 1000000000))", "-1764422400.1234567"),
+        ("(float-time '(1 . 3))", "0.3333333333333333"), ("(float-time '(2 . 3))", "0.6666666666666666"),
+        ("(float-time '(1 . 10000000000))", "1e-10"), ("(float-time '(1000000004025 . 1000000000000))", "1.000000004025"),
+        ("(float-time (expt 2 70))", "1.1805916207174113e+21"), ("(float-time (- (expt 2 70)))", "-1.1805916207174113e+21"),
+        ("(float-time (cons (expt 2 70) 3))", "3.935305402391371e+20"), ("(float-time (cons 1 (expt 2 100)))", "7.888609052210118e-31"),
+        ("(float-time (list (expt 2 60) 5 6 7))", "7.555786372591432e+22"),
+        ("(float-time (cons (1+ (expt 2 53)) 1))", "9007199254740992.0"), ("(float-time (cons (+ 3 (expt 2 53)) 1))", "9007199254740996.0"),
+        ("(float-time (cons 9007199254740993 9007199254740992))", "1.0"), ("(float-time (cons (1- (expt 2 63)) 1000000000))", "9223372036.854776"),
+        ("(float-time '(0 . 5))", "0.0"),
+    ] {
+        assert_eq!(eval(&mut vm, form), answer, "{form}");
+    }
+    for form in ["(float-time t)", "(float-time '(5 . 0))", "(float-time '(5 . -1))", "(float-time '(5 . 1.5))", "(float-time '(a b))", "(float-time \"x\")",
+                 "(float-time '(1 2 x))", "(float-time '(1 2 3 x))", "(float-time '(1.5 2))"] {
+        assert_eq!(eval(&mut vm, &format!("(condition-case e {form} (error (list 'sig e)))")), "(sig (error \"Invalid time specification\"))", "{form}");
+    }
+    assert_eq!(eval(&mut vm, "(let ((a (float-time (current-time))) (n (float-time nil)) (m (float-time)) (b (float-time (current-time)))) (<= a n m b))"), "t");
 }
 
 /// A search whose pattern is already compiled finds it by the pattern
@@ -293,4 +332,42 @@ fn bare_symbol_eval_stays_close_to_quoted_eval() {
     // about 1,626 for quoted eval, over the same echo control.
     assert!(costs.into_iter().all(|cost| (0.0..3000.0).contains(&cost)),
         "bare-symbol eval costs {costs:.0?} instructions a call (t, nil)");
+}
+
+/// A read of a process's output costs what it reads, not its limit
+/// (`read-process-output-max'), and makes one string: the text. The buffer
+/// it read into was zeroed to the limit, and the text decoded from a string
+/// made only for that.
+#[test]
+fn a_process_read_costs_its_bytes_and_makes_one_string() {
+    let _alone = alone();
+    let mut vm = gnu_lisp::gnu_lisp(&["lisp/vm/process.el"]);
+    // Instructions and strings a read of 256 bytes, over 200 reads past the
+    // first 20.
+    let mut read = |limit: usize, coding: &str| -> (f64, f64) {
+        let text = eval(&mut vm, &format!(
+            r#"(let* ((read-process-output-max {limit}) (process-connection-type nil)
+                      (p (make-process :name "read-cost" :command '("/bin/cat") :noquery t :coding '{coding}))
+                      (text (concat (make-string 255 ?x) "\n")) (i 0) (cost 0) (strings 0) a s)
+                 (unwind-protect
+                     (while (< i 220)
+                       (process-send-string p text)
+                       (while (not (eq (romacs--proc-select p t 5 nil) p)))
+                       (setq s (nth 6 (memory-use-counts)) a (romacs-instructions))
+                       (let ((got (romacs--proc-read p)) (b (romacs-instructions)))
+                         (setq s (- (nth 6 (memory-use-counts)) s))
+                         (unless (equal (cdr got) text) (error "Read %S" got))
+                         (if (>= i 20) (setq cost (+ cost (- b a)) strings (+ strings s))))
+                       (setq i (1+ i)))
+                   (delete-process p))
+                 (format "%s %s" (/ cost 200.0) (/ strings 200.0)))"#));
+        let mut parts = text.trim_matches('"').split(' ').map(|n| n.parse().unwrap_or_else(|_| panic!("no counter: {text}")));
+        (parts.next().unwrap(), parts.next().unwrap())
+    };
+    for coding in ["utf-8-unix", "utf-8", "undecided", "binary"] {
+        let ((small, _), (large, strings)) = (read(512, coding), read(65536, coding));
+        println!("proc-read {coding}: {small:.0} at 512, {large:.0} at 65536, {strings} strings");
+        assert!(large < small + 400.0, "{coding}: a read costs {large:.0} instructions at a limit of 65536, {small:.0} at 512");
+        assert!(strings < 1.01, "{coding}: a read makes {strings} strings");
+    }
 }
