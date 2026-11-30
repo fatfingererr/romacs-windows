@@ -784,6 +784,22 @@ mod truncated_tail_tests {
         }
     }
 
+    /// Its passes use the window's limit, then a wider X-LIMIT, and come
+    /// back to FROM - 1, on the truncated row.
+    #[test]
+    fn truncated_tail_pixel_size_revisits_with_a_wider_limit() {
+        let mut vm = fixture(1024, "");
+        for k in 70..90 {
+            compare(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ nl 3) 1500)"), "wider limit");
+            compare(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ start 400) 1500)"), "wider limit, inside");
+        }
+        vm.set_layout_host(Some(Box::new(FixedCells)));
+        vm.display_apply_layout(&[]).unwrap();
+        for k in 70..90 {
+            compare_answer(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ nl 3) 1500)"), "wider limit, hosted");
+        }
+    }
+
     fn hosted_tail_fixture() -> Vm {
         let mut vm = fixture(100 * 1024, "(setq noninteractive nil mid (+ start 50000))");
         vm.set_layout_host(Some(Box::new(FixedCells)));

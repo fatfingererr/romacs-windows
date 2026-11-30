@@ -76,6 +76,8 @@ pub(super) struct Source<'l, 'a> {
     polls: u32,
     /// Which ASCII characters show as themselves (`plain_run'), once asked.
     plain: Option<[bool; 128]>,
+    /// Every character of a truncated line's tail is walked (`walk_tails').
+    walks_tails: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -111,7 +113,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let byte = leaf.buffer_byte(view.buffer, start)?;
         let rule = leaf.vm.width_rule().map_err(Fault::Error)?;
         Ok(Source { leaf, view, look, syms, slots: vec![], next: start, byte, run_end: start, stop_due: true,
-            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None })
+            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None, walks_tails: false })
     }
 
     /// Between steps of generating elements, which can walk far inside one
@@ -162,8 +164,8 @@ impl<'l, 'a> Source<'l, 'a> {
     /// generated ahead of the DELIVERED ones, which are dropped and made
     /// again if the iterator comes to them.
     pub(super) fn pass_tail(&mut self, delivered: usize) -> R<()> {
-        if self.ended || self.look.display_table.is_some() || !tails_allowed() { return Ok(()); }
-        let ahead = &self.slots[delivered..];
+        if self.ended || self.walks_tails || self.look.display_table.is_some() || !tails_allowed() { return Ok(()); }
+        let Some(ahead) = self.slots.get(delivered..) else { return Ok(()) };
         if !ahead.iter().all(|s| s.elem.is_some_and(|e| e.method == Method::Buffer && e.object == Value::NIL && e.ellipsis.is_none() && !e.from_display)) {
             return Ok(());
         }
@@ -180,7 +182,11 @@ impl<'l, 'a> Source<'l, 'a> {
         // newline can show its strings there.
         let bytes = from.saturating_sub(1)..(end + 1).min(zv);
         let keys = [self.syms.display, self.syms.invisible, self.syms.composition, self.syms.before, self.syms.after];
-        if !keys.iter().all(|&key| self.leaf.vm.char_property_absent(self.view.buffer, key, bytes.clone())) { return Ok(()); }
+        for key in keys {
+            // Each looks at every overlay there.
+            self.leaf.vm.native_poll()?;
+            if !self.leaf.vm.char_property_absent(self.view.buffer, key, bytes.clone()) { return Ok(()); }
+        }
         let next = self.text().char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1;
         self.slots.truncate(delivered);
         (self.next, self.byte, self.run_end, self.stop_due, self.pre) = (next, end, next, true, None);
@@ -198,6 +204,9 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(plain)
     }
 
+    /// Walk every character of a truncated line's tail, for a caller that
+    /// comes back to a row with a wider window's limit.
+    pub(super) fn walk_tails(&mut self) { self.walks_tails = true; }
     pub(super) fn begv(&self) -> i64 { self.view.begv }
     pub(super) fn window(&self) -> Value { self.view.window }
     /// The leaf the elements come from, for a host layout to measure them.

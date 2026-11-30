@@ -185,6 +185,8 @@ impl Leaf<'_> {
         let view = Self::view(area, buffer, begv, zv, cx.lnum);
         let (column, line) = if area.hosted { (1, 1) } else { (area.column, area.line) };
         let mut source = Source::new(self, view, begv)?;
+        // Its passes use the window's limit, then X-LIMIT.
+        source.walk_tails();
         let measure = |start, start_on_newline| Measure { start, end, begv, start_on_newline, x_limit: max_x.map(|x| x / column),
             max_y: max_y / line, ignore_line_at_end: args.ignore_line_at_end != Value::NIL };
         let (x, start_x, y, start) = if area.hosted {
