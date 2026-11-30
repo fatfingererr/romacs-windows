@@ -20,7 +20,7 @@
                         isearch-success t isearch-case-fold-search t isearch-invisible 'open)
                   (re-search-forward "foo")
                   (setq isearch-other-end (match-beginning 0))
-                  (let ((set (romacs-search-set-make (romacs-search-query) isearch-other-end)))
+                  (let ((set (romacs-search-set-make (romacs-search-query nil) isearch-other-end)))
                     (romacs-search-set-scan set)
                     (setq scaling--search (make-romacs-search-session :buffer buffer :window (selected-window) :set set
                                                                       :here (copy-marker isearch-other-end))
