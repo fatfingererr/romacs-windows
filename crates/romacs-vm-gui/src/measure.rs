@@ -431,6 +431,111 @@ mod tests {
         fn redisplay(&mut self, _: romacs_vm::HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
     }
 
+    fn count_layout(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>) -> Rc<std::cell::Cell<usize>> {
+        let measured = Rc::new(std::cell::Cell::new(0));
+        vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone() })));
+        measured
+    }
+
+    fn tail_cost(measured: &std::cell::Cell<usize>, work: impl FnOnce()) -> (usize, Option<u64>) {
+        measured.set(0);
+        let before = romacs_vm::host::instruction_count();
+        work();
+        let instructions = before.zip(romacs_vm::host::instruction_count()).map(|(a, b)| b - a);
+        (measured.get(), instructions)
+    }
+
+    fn check_tail_scaling(label: &str, small: (usize, Option<u64>), large: (usize, Option<u64>)) {
+        assert_eq!(small.0, large.0, "{label}: host measurements depend on tail length");
+        if let (Some(small), Some(large)) = (small.1, large.1) {
+            assert!(large <= small * 2, "{label}: retired instructions grew from {small} to {large}");
+        }
+    }
+
+    #[test]
+    fn truncated_tail_query_cost() {
+        let mut h = hosted();
+        let measured = count_layout(&mut h.vm, h.engine.clone());
+        let mut results = Vec::new();
+        for rows in [0, 8] {
+            for size in [100 << 10, 10 << 20] {
+                h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t romacs-display-check nil)
+                  (dotimes (_ {rows}) (insert "above\n"))
+                  (setq tail-start (point))
+                  (insert (make-string {size} ?x) "\n")
+                  (setq below (point)) (insert "below\nthird\n")
+                  (goto-char 1) (set-window-start nil 1))"#));
+                for form in ["(posn-at-point below)", "(pos-visible-in-window-p below nil t)",
+                             "(progn (goto-char tail-start) (vertical-motion 1) (= (point) below))"] {
+                    let cost = tail_cost(&measured, || assert_ne!(h.eval(form), "nil", "{form}"));
+                    eprintln!("{rows} preceding rows, {size} bytes, {form}: {cost:?} (host elements, instructions)");
+                    assert!(cost.0 > 0, "{form}: no hosted measurements");
+                    results.push((rows, form, cost));
+                }
+            }
+        }
+        for pair in results.chunks_exact(6) {
+            for ((rows, form, small), (_, _, large)) in pair[..3].iter().zip(&pair[3..]) {
+                check_tail_scaling(&format!("{rows} preceding rows, {form}"), *small, *large);
+                // Position lookup measures once for visibility and again
+                // for the coordinates. The other queries walk the tail once.
+                let walks = if form.starts_with("(posn-at-point") { 2 } else { 1 };
+                let budget = walks * (16_384 + 128);
+                assert!(large.0 <= budget, "{form}: {} elements exceed {walks} long-line batches", large.0);
+            }
+        }
+    }
+
+    fn tail_command_costs(sizes: &[usize]) -> Vec<(usize, Option<u64>)> {
+        let sizes = sizes.to_vec();
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(960, 800, 20, 10).unwrap();
+            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+            crate::test_home::private_home(&mut vm, "truncated-tail-command");
+            crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
+            let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+            let measured = count_layout(&mut vm, engine);
+            let mut costs = Vec::new();
+            for size in sizes {
+                vm.eval_source(&format!(r#"(progn (switch-to-buffer (get-buffer-create "truncated-tail"))
+                  (buffer-disable-undo) (erase-buffer) (setq truncate-lines t line-move-visual t noninteractive nil)
+                  (insert (make-string {size} ?x) "\nshort\n")
+                  (goto-char 1) (set-window-start nil 1))"#)).unwrap();
+                vm.display_apply_layout(&[]).unwrap();
+                for (key, command, point) in [(14, "next-line", size + 2), (16, "previous-line", 1)] {
+                    if size != 160 && key == 16 { break; }
+                    vm.set_host_input(Some(Box::new(Keys([key].into()))));
+                    let cost = tail_cost(&measured, || {
+                        let step = vm.host_command().unwrap();
+                        assert!(step.signal.is_none(), "{step:?}");
+                    });
+                    assert_eq!(vm.eval_source("(list last-command (point))").unwrap().display().unwrap(),
+                               format!("({command} {point})"));
+                    eprintln!("{command}, {size} bytes: {cost:?} (host elements, instructions)");
+                    assert!(cost.0 > 0, "{command}: no hosted measurements");
+                    costs.push(cost);
+                    vm.set_host_input(None);
+                }
+            }
+            costs
+        }).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn truncated_tail_command_cost() {
+        let costs = tail_command_costs(&[100 << 10, 10 << 20]);
+        // A measurement's batch or a few (the command asks several times),
+        // and no more for a longer line.
+        assert!(costs[1].0 <= costs[0].0 && costs[0].0 < 6 * 16_400, "C-n: host measurements depend on tail length: {costs:?}");
+    }
+
+    #[test]
+    fn truncated_tail_short_commands() {
+        let costs = tail_command_costs(&[160]);
+        assert_eq!(costs.len(), 2);
+    }
+
     /// C-x h M-w in the loaded-up session: M-w asks whether the mark, at
     /// the buffer's end, shows (`indicate-copied-region'), and lays out
     /// no more of a long buffer than of a short one.
