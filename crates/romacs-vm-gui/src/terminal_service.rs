@@ -278,6 +278,22 @@ struct Session {
     vm_consumes: bool,
 }
 
+impl Session {
+    fn send_input(&self, alternate: Option<bool>, bytes: &[u8]) -> Result<bool, String> {
+        let bytes = bytes.to_vec();
+        let shared = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = &shared.mirror.state;
+        if !state.running { return Err("Terminal session has exited".into()); }
+        if let Some(alternate) = alternate
+            && TermMode::from_bits_truncate(state.mode).contains(TermMode::ALT_SCREEN) != alternate
+        {
+            return Ok(false);
+        }
+        if !bytes.is_empty() { self.commands.send(kind::INPUT, bytes)?; }
+        Ok(true)
+    }
+}
+
 /// A helper this session spawned itself, seen to its end when let go:
 /// by a close, or by an attachment that failed.
 struct Owned(Option<spawn::Child>);
@@ -570,9 +586,11 @@ impl TerminalHost for Service {
     }
 
     fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String> {
-        let session = self.session(session)?;
-        if !session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).mirror.state.running { return Err("Terminal session has exited".into()); }
-        if bytes.is_empty() { Ok(()) } else { session.commands.send(kind::INPUT, bytes.to_vec()) }
+        self.session(session)?.send_input(None, bytes).map(drop)
+    }
+
+    fn send_on_screen(&mut self, session: u64, alternate: bool, bytes: &[u8]) -> Result<bool, String> {
+        self.session(session)?.send_input(Some(alternate), bytes)
     }
 
     fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String> {

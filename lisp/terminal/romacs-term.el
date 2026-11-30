@@ -277,13 +277,14 @@ kept."
   "The current buffer's route for a key sequence starting now: `away'
 where the selected window is free (does not follow the cursor), on any
 screen; else `alternate' or `passthrough' as the screen is a full-screen
-program's or not; or nil: not a running
-terminal in the selected window, or one whose local map another owns (a
-confirmation's answers)."
+program's or not.  Nil leaves the local map alone, including in a
+dormant screen or while another command owns the map."
   (when (and romacs-term-session (eq (window-buffer (selected-window)) (current-buffer))
              (eq (current-local-map) romacs-term-mode-map))
     (let ((state (romacs--term-state romacs-term-session)))
-      (cond ((not (plist-get state :running)) nil)
+      (cond ((not (and (plist-get state :running)
+                       (not (plist-get state :screen-pending))
+                       (eq (plist-get state :buffer) (current-buffer)))) nil)
             ((not (plist-get state :following)) 'away)
             ((plist-get state :alternate) 'alternate)
             (t 'passthrough)))))
@@ -347,19 +348,44 @@ work there (`romacs-term--away-keys').  A command's own message (M-<'s
 ;;;; Commands
 
 (defun romacs-term--session ()
-  "The current buffer's terminal session, or a `user-error'."
-  (or romacs-term-session (signal 'user-error '("Not a terminal buffer"))))
+  "The session shown by the selected window, or a `user-error'."
+  (unless romacs-term-session (signal 'user-error '("Not a terminal buffer")))
+  (let* ((state (romacs--term-state romacs-term-session))
+         (active (plist-get state :buffer)))
+    (when (plist-get state :screen-pending)
+      (signal 'user-error '("Wait for the active terminal screen")))
+    (unless (and (eq active (current-buffer))
+                 (eq active (window-buffer (selected-window))))
+      (signal 'user-error '("Use M-x romacs-term to select the active screen"))))
+  romacs-term-session)
 
 (defun romacs-term-input-mode ()
   "The selected window's mode in the current buffer's terminal: `input'
 while it follows the cursor and keys go to the program, `free' while it
 is a plain Emacs buffer, or nil where no terminal runs."
   (when (romacs-term-running-p)
-    (if (plist-get (romacs--term-state romacs-term-session) :following) 'input 'free)))
+    (let ((state (romacs--term-state romacs-term-session)))
+      (if (and (eq (plist-get state :buffer) (current-buffer))
+               (not (plist-get state :screen-pending))
+               (plist-get state :following))
+          'input
+        'free))))
 
-(defun romacs-term--snap ()
-  "Put the selected window back on the terminal's cursor."
-  (romacs--term-follow (romacs-term--session) t))
+(defun romacs-term--input-origin ()
+  "The window, screen and session which began this input."
+  (list (selected-window) (current-buffer) (romacs-term--session)))
+
+(defun romacs-term--snap (&optional origin)
+  "Put the selected window back on the terminal's cursor, and return its session.
+When ORIGIN is given, require the window and screen which began the input."
+  (let ((session (romacs-term--session)))
+    (when (and origin
+               (not (and (eq (nth 0 origin) (selected-window))
+                         (eq (nth 1 origin) (current-buffer))
+                         (eq (nth 2 origin) session))))
+      (signal 'user-error '("The terminal view changed while reading input")))
+    (romacs--term-follow session t)
+    session))
 
 (defun romacs-term-leave ()
   "Switch the selected window between input mode and free mode.
@@ -382,15 +408,13 @@ Typing, or this command again, returns to input mode."
 bytes for it: an ESC prefix before it (a meta key typed as ESC KEY)
 makes it a meta key.  The selected window follows the cursor again."
   (interactive nil romacs-term-mode)
-  (let* ((session (romacs-term--session))
-         (keys (this-command-keys-vector))
+  (let* ((keys (this-command-keys-vector))
          (event last-command-event))
     (when (and (> (length keys) 1) (eq (aref keys (- (length keys) 2)) 27))
       (setq event (if (integerp event)
                       (logior event #x8000000)
                     (intern (concat "M-" (symbol-name event))))))
-    (romacs-term--snap)
-    (romacs--term-send-event session event)))
+    (romacs--term-send-event (romacs-term--snap) event)))
 
 (defun romacs-term-send-next-key ()
   "Read a key and send it to the terminal as it is, whatever Emacs binds
@@ -399,42 +423,43 @@ it to: \\[romacs-term-send-next-key] C-x gives a program C-x, and
 is read, not a quit.  The selected window follows the cursor again."
   (interactive nil romacs-term-mode)
   (unless (romacs-term-running-p) (signal 'user-error '("The terminal has exited")))
-  (let ((session (romacs-term--session))
+  (let ((origin (romacs-term--input-origin))
         (event (let ((inhibit-quit t)) (read-event "Send key: "))))
-    (romacs-term--snap)
-    (romacs--term-send-event session event)))
+    (romacs--term-send-event (romacs-term--snap origin) event)))
 
-(defun romacs-term--paste (text)
-  "Send TEXT to the terminal as a paste, after `yank-transform-functions'."
-  (let ((session (romacs-term--session))
-        (functions (and (boundp 'yank-transform-functions) yank-transform-functions)))
+(defun romacs-term--paste (text origin)
+  "Send TEXT to ORIGIN's view, after `yank-transform-functions'."
+  (let ((functions (and (boundp 'yank-transform-functions) yank-transform-functions)))
     (while functions
       (setq text (funcall (car functions) text)
             functions (cdr functions)))
-    (romacs-term--snap)
-    (romacs--term-paste session text)))
+    (romacs--term-paste (romacs-term--snap origin) text)))
 
 (defun romacs-term-yank (&optional arg)
   "Send the most recent kill to the terminal, as `yank' would insert it:
 the clipboard first, through `interprogram-paste-function'.  With ARG,
 the ARGth most recent kill.  Bracketed when the program asked for it."
   (interactive "P" romacs-term-mode)
-  (romacs-term--paste (current-kill (cond ((listp arg) 0) ((eq arg '-) -2) (t (1- arg))))))
+  (let ((origin (romacs-term--input-origin)))
+    (romacs-term--paste (current-kill (cond ((listp arg) 0) ((eq arg '-) -2) (t (1- arg))))
+                        origin)))
 
 (defun romacs-term-yank-pop ()
   "Choose a kill from the kill ring and send it to the terminal.
 Text sent to a program cannot be taken back, so nothing is replaced."
   (interactive nil romacs-term-mode)
-  (romacs-term--paste
-   (if (fboundp 'read-from-kill-ring)
-       (read-from-kill-ring "Send from kill-ring: ")
-     (completing-read "Send from kill-ring: " kill-ring nil t))))
+  (let ((origin (romacs-term--input-origin)))
+    (romacs-term--paste
+     (if (fboundp 'read-from-kill-ring)
+         (read-from-kill-ring "Send from kill-ring: ")
+       (completing-read "Send from kill-ring: " kill-ring nil t))
+     origin)))
 
 (defun romacs-term-interrupt ()
   "Send Ctrl-C (ETX) to the terminal; its line discipline normally
 delivers SIGINT."
   (interactive nil romacs-term-mode)
-  (romacs--term-send (romacs-term--session) "\003"))
+  (romacs--term-send-event (romacs-term--session) 3))
 
 (defun romacs-term--kill-query ()
   "Ask before killing a buffer whose terminal still runs, as GNU's
@@ -495,8 +520,10 @@ exited.  Any other buffer of that name is someone's text: a `user-error'."
     (when buffer
       (with-current-buffer buffer
         (when (romacs-term-running-p)
-          (or (plist-get (romacs--term-state (romacs-term--session)) :buffer)
-              buffer))))))
+          (let ((state (romacs--term-state romacs-term-session)))
+            (when (plist-get state :screen-pending)
+              (signal 'user-error '("Wait for the active terminal screen")))
+            (or (plist-get state :buffer) buffer)))))))
 
 (defun romacs-term (&optional shell arg)
   "Switch to the terminal *romacs-term*, or start it running SHELL in

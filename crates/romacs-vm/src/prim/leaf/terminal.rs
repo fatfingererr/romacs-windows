@@ -94,13 +94,30 @@ impl Leaf<'_> {
         let bytes = self.string_view(bytes)?.bytes;
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
         let snapshot = self.vm.terminal_input_state(id).map_err(Fault::Error)?;
-        if !snapshot.running {
-            let condition = self.intern("romacs-terminal-not-running");
-            let data = self.cons(Value::integer(session).unwrap(), Value::NIL);
-            return Err(Fault::Signal(condition, data));
-        }
+        if !snapshot.running { return Err(self.terminal_not_running(session)); }
         self.vm.terminal_send(id, &bytes).map_err(Fault::Error)?;
         Ok(Value::NIL)
+    }
+
+    fn terminal_not_running(&mut self, session: i64) -> Fault {
+        let condition = self.intern("romacs-terminal-not-running");
+        let data = self.cons(Value::integer(session).unwrap(), Value::NIL);
+        Fault::Signal(condition, data)
+    }
+
+    fn send_terminal_view(&mut self, id: u64, state: crate::TerminalInputState, bytes: &[u8]) -> Out {
+        if !state.running { return Err(self.terminal_not_running(i64::try_from(id).expect("Lisp session id"))); }
+        let window = self.vm.selected_window_value().map_err(Fault::Error)?;
+        let shown = self.vm.window(window).map_err(Fault::Error)?.buffer;
+        let ready = self.vm.terminal_bindings.iter().any(|binding| {
+            binding.session == id && binding.buffer == shown && binding.alternate == state.alternate_screen
+        });
+        if ready && self.vm.terminal_send_on_screen(id, state.alternate_screen, bytes).map_err(Fault::Error)? {
+            return Ok(Value::NIL);
+        }
+        let condition = self.intern("user-error");
+        let message = self.string("Wait for the active terminal screen");
+        Err(Fault::Signal(condition, self.cons(message, Value::NIL)))
     }
 
     /// Make WINDOW (the selected one when nil) follow SESSION's terminal
@@ -143,8 +160,7 @@ impl Leaf<'_> {
         } else {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
         };
-        let string = self.vm.make_lisp_string(bytes, false);
-        self.terminal_send(session, string)
+        self.send_terminal_view(id, state, &bytes)
     }
 
     pub(crate) fn terminal_close(&mut self, session: i64) -> Out {
@@ -183,8 +199,7 @@ impl Leaf<'_> {
         if bytes.is_empty() {
             return Ok(Value::NIL);
         }
-        let string = self.vm.make_lisp_string(bytes, false);
-        self.terminal_send(session, string)
+        self.send_terminal_view(id, state, &bytes)
     }
 
     /// SESSION's state, as a plist: `:running', `:alternate',
@@ -200,9 +215,13 @@ impl Leaf<'_> {
         let binding = self.vm.terminal_bindings.iter().find(|b| b.session == id)
             .ok_or_else(|| Fault::Error("Unknown terminal session".into()))?;
         let (buffer, published, cursor, screen) = (binding.buffer, binding.revision.is_some(), binding.cursor_byte, binding.screen_start_byte);
+        let screen_pending = binding.alternate != state.alternate_screen;
         let following = !binding.away.contains(&selected);
         let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let mut items = vec![self.intern(":buffer"), buffer];
+        if screen_pending {
+            items.extend([self.intern(":screen-pending"), Value::TRUE]);
+        }
         for (key, on) in [(":running", state.running), (":alternate", state.alternate_screen), (":bracketed-paste", state.bracketed_paste),
                           (":application-cursor", state.application_cursor), (":following", following), (":shell-foreground", state.shell_foreground)] {
             items.push(self.intern(key));

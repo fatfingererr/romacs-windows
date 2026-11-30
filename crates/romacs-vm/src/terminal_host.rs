@@ -167,6 +167,13 @@ pub trait TerminalHost {
         Err("This terminal host adopts no helper process".into())
     }
     fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String>;
+    /// Send a key or paste from a displayed screen. False if the host has
+    /// already seen a transition to the other screen.
+    fn send_on_screen(&mut self, session: u64, alternate: bool, bytes: &[u8]) -> Result<bool, String> {
+        if self.input_state(session)?.alternate_screen != alternate { return Ok(false); }
+        self.send(session, bytes)?;
+        Ok(true)
+    }
     fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String>;
     fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String>;
     /// Drain identities whose native state changed since the last publication pass.
@@ -335,6 +342,11 @@ impl Vm {
     pub fn terminal_send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String> {
         self.with_terminal_host(|host| host.send(session, bytes))?
     }
+
+    pub(crate) fn terminal_send_on_screen(&mut self, session: u64, alternate: bool, bytes: &[u8]) -> Result<bool, String> {
+        self.with_terminal_host(|host| host.send_on_screen(session, alternate, bytes))?
+    }
+
 
     /// Resize the terminal grid and PTY as one native operation.
     pub fn terminal_resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String> {
@@ -813,7 +825,6 @@ impl Vm {
     /// scroll from another (`scroll-other-window') included, counts.
     pub(crate) fn terminal_track(&mut self) -> Result<(), String> {
         if self.terminal_bindings.is_empty() { return Ok(()); }
-        let leaves = self.leaf_windows()?;
         let selected = self.selected_window_value()?;
         for index in 0..self.terminal_bindings.len() {
             let binding = &self.terminal_bindings[index];
@@ -824,8 +835,8 @@ impl Vm {
                     text.newline_before(cursor, screen).map_or(screen, |i| i + 1),
                 _ => continue,
             };
-            for &w in &leaves {
-                if self.window(w)?.buffer != buffer || self.terminal_bindings[index].away.contains(&w) { continue; }
+            for w in self.terminal_windows(buffer)? {
+                if self.terminal_bindings[index].away.contains(&w) { continue; }
                 let Some((point, start)) = self.window_place(w, buffer, w == selected)? else { continue };
                 if point != cursor || start < screen || start > line.max(screen) {
                     self.terminal_bindings[index].away.push(w);
@@ -1000,7 +1011,7 @@ impl Vm {
             }
         }
         let state = self.terminal_input_state(session)?;
-        if !state.running { return Ok(false); }
+        if !state.running || state.alternate_screen != alternate { return Ok(false); }
         let key = if let Some(code) = event.integer_value() {
             match crate::terminal_keys::character_event(code) { Some(key) => key, None => return Ok(false) }
         } else {
@@ -1009,11 +1020,10 @@ impl Vm {
                 Ok(bytes) if !bytes.is_empty() => bytes,
                 _ => return Ok(false),
             };
-            self.terminal_send(session, &bytes)?;
-            return Ok(true);
+            return self.terminal_send_on_screen(session, alternate, &bytes);
         };
         match crate::terminal_keys::encode(key, state.application_cursor) {
-            Ok(bytes) if !bytes.is_empty() => { self.terminal_send(session, &bytes)?; Ok(true) }
+            Ok(bytes) if !bytes.is_empty() => self.terminal_send_on_screen(session, alternate, &bytes),
             _ => Ok(false),
         }
     }

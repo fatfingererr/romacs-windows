@@ -2,7 +2,7 @@
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
 use romacs_vm_gui::startup;
 use romacs_vm::{CommandEvent, TerminalHost, TerminalSnapshot, Vm};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 #[path = "support/home.rs"]
 mod home;
 
@@ -28,6 +28,7 @@ impl TerminalHost for Host {
 }
 struct Keyboard(std::collections::VecDeque<CommandEvent>);
 impl romacs_vm::HostInput for Keyboard {
+    fn top_level_frames(&mut self) -> bool { true }
     fn input_pending(&mut self) -> bool { !self.0.is_empty() }
     fn redisplay(&mut self, _: romacs_vm::HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
     fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
@@ -126,3 +127,123 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
 }
 
 
+
+
+fn real_terminal() -> Vm {
+    let mut vm = Vm::new();
+    vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
+    vm.set_terminal_host(Some(Box::new(romacs_vm_gui::terminal_service::Service::new()))).unwrap();
+    let home = home::private_home(&mut vm, "terminal-publication");
+    startup::initialize_files(&mut vm, &[]).unwrap();
+    let directory = serde_json::to_string(&format!("{}/", home.display())).unwrap();
+    vm.eval_source(&format!("(setq romacs-keeper-enabled nil default-directory {directory}) (setq terminal (romacs-term \"/bin/sh\"))")).unwrap();
+    vm
+}
+
+fn send(vm: &mut Vm, bytes: &[u8]) {
+    vm.terminal_send(1, bytes).unwrap();
+}
+
+fn terminal_has(vm: &mut Vm, buffer: &str, text: &str) -> bool {
+    let text = serde_json::to_string(text).unwrap();
+    printed(vm, &format!("(with-current-buffer {buffer} (save-excursion (goto-char (point-min)) (search-forward {text} nil t)))")) != "nil"
+}
+
+fn wait_for_terminal(vm: &mut Vm, buffer: &str, text: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let repaint = vm.poll_terminal_output().unwrap();
+        if terminal_has(vm, buffer, text) { return repaint; }
+        assert!(Instant::now() < deadline, "PTY did not publish {text}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn keys_in_a_dormant_terminal_view_stay_in_the_editor() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty raw -echo; printf '\033[?1049h\033[HALT_%s\r\n' LIVE; key=$(dd bs=1 count=1 2>/dev/null); printf 'KEY_%s\r\n' "$key"; read done
+"#);
+    let active = "(window-buffer (selected-window))";
+    wait_for_terminal(&mut vm, active, "ALT_LIVE");
+    vm.eval_source("(set-window-buffer (selected-window) terminal) (set-buffer terminal)").unwrap();
+    assert!(!terminal_has(&mut vm, active, "ALT_LIVE"));
+    let dormant = type_keys(&mut vm, chars("g"), 1);
+    assert_eq!(printed(&mut vm, "(romacs-term-input-mode)"), "free");
+    assert!(dormant[0].as_ref().is_some_and(|signal| signal.starts_with("buffer-read-only")), "{dormant:?}");
+    let ignored = type_keys(&mut vm, vec![CommandEvent::Character(3), CommandEvent::Character(3)], 1);
+    assert!(ignored[0].as_ref().is_some_and(|signal| signal.starts_with("user-error")), "{ignored:?}");
+    assert_eq!(printed(&mut vm, "(eq (romacs-term) terminal)"), "nil");
+    assert!(terminal_has(&mut vm, active, "ALT_LIVE"));
+    assert_eq!(type_keys(&mut vm, chars("h"), 1), vec![None]);
+    wait_for_terminal(&mut vm, active, "KEY_h");
+}
+
+#[test]
+fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty raw -echo; printf 'KEY_%s\r\n' READY; read first; printf '\033[?1049h\033[HALT_%s\r\n' OPEN; key=$(dd bs=1 count=1 2>/dev/null); printf 'SEEN_%s\r\n' "$key"; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "KEY_READY");
+    // The shell's read uses raw mode, so a literal LF ends it.
+    send(&mut vm, b"go\n");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !vm.terminal_input_state(1).unwrap().alternate_screen {
+        assert!(Instant::now() < deadline, "helper did not publish the alternate mode");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(printed(&mut vm, "(eq (current-buffer) terminal)"), "t");
+    assert!(!vm.terminal_passthrough_key(&CommandEvent::Character('g' as i64)).unwrap());
+    assert_eq!(printed(&mut vm, "(condition-case nil (romacs-term-interrupt) (user-error 'cancelled))"), "cancelled");
+    let active = "(window-buffer (selected-window))";
+    wait_for_terminal(&mut vm, active, "ALT_OPEN");
+    assert_eq!(type_keys(&mut vm, chars("h"), 1), vec![None]);
+    wait_for_terminal(&mut vm, active, "SEEN_h");
+}
+
+#[test]
+fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
+    let mut vm = real_terminal();
+    vm.eval_source(r#"(setq other (romacs-term "/bin/sh" 2))
+                      (defvar yank-transform-functions nil)
+                      (switch-to-buffer terminal)"#).unwrap();
+    assert_eq!(printed(&mut vm, r#"
+        (let ((original (symbol-function 'read-event)))
+          (unwind-protect
+              (progn
+                (fset 'read-event (lambda (&rest _) (switch-to-buffer other) ?g))
+                (condition-case nil (romacs-term-send-next-key) (user-error 'cancelled)))
+            (fset 'read-event original)))"#), "cancelled");
+    vm.eval_source("(switch-to-buffer terminal)").unwrap();
+    assert_eq!(printed(&mut vm, r#"
+        (let ((yank-transform-functions (list (lambda (text) (switch-to-buffer other) text))))
+          (condition-case nil (romacs-term--paste "x" (romacs-term--input-origin)) (user-error 'cancelled)))"#), "cancelled");
+}
+
+#[test]
+fn terminal_publication_respects_scrollback_in_another_frame() {
+    let mut vm = real_terminal();
+    vm.set_host_input(Some(Box::new(Keyboard(Default::default()))));
+    vm.eval_source("(setq first (selected-frame) second (romacs--create-frame nil))
+                    (setq pane (frame-first-window second))
+                    (set-window-buffer pane terminal) (select-frame first)").unwrap();
+    send(&mut vm, br#"stty -echo; seq -f 'FRAME_%04g' 250; read first; printf 'FRAME_%s\n' NEXT; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "FRAME_0250");
+    // Like mwheel: move the other frame's pane, restore the selection, then
+    // let the terminal's post-command tracker run in the selected frame.
+    vm.eval_source(r#"
+        (unwind-protect
+            (progn (select-window pane) (goto-char (point-min))
+                   (search-forward "FRAME_0030") (beginning-of-line)
+                   (set-window-start pane (point)))
+          (select-frame first))
+        (romacs-term--track)
+    "#).unwrap();
+    let row = "(with-current-buffer terminal (save-excursion (goto-char (window-start pane))
+                  (buffer-substring-no-properties (point) (+ (point) 10))))";
+    assert_eq!(printed(&mut vm, row), "\"FRAME_0030\"");
+    send(&mut vm, b"go\n");
+    wait_for_terminal(&mut vm, "terminal", "FRAME_NEXT");
+    assert_eq!(printed(&mut vm, row), "\"FRAME_0030\"");
+}

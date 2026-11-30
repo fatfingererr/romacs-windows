@@ -74,7 +74,7 @@ const SIDES: &[(&str, Side)] = &[
     // terminal_service.rs: each session's mirror is locked against the
     // thread that reads its helper's pushes, and the mailbox against every
     // session's.
-    ("terminal.create", Cross), ("terminal.adopt", Cross), ("terminal.send", Cross), ("terminal.resize", Cross),
+    ("terminal.create", Cross), ("terminal.adopt", Cross), ("terminal.send", Cross), ("terminal.send_on_screen", Cross), ("terminal.resize", Cross),
     ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross), ("terminal.snapshot", Cross),
     ("terminal.close", Cross), ("terminal.transport_counts", Cross), ("terminal.helper_version", Cross),
     // paint_host.rs, one-way commands queued for the render thread:
@@ -213,6 +213,7 @@ impl TerminalHost for Counted<Box<dyn TerminalHost>> {
         fn create(&mut self, shell: &str, directory: &str, columns: u16, rows: u16) -> Result<u64, String>;
         fn adopt(&mut self, control: std::os::fd::OwnedFd, pty: Option<std::os::fd::OwnedFd>, columns: u16, rows: u16) -> Result<u64, String>;
         fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String>;
+        fn send_on_screen(&mut self, session: u64, alternate: bool, bytes: &[u8]) -> Result<bool, String>;
         fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String>;
         fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String>;
         fn changed_sessions(&mut self) -> Vec<u64>;
