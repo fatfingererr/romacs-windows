@@ -22,7 +22,7 @@ romacs-imaging.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-display-runtime = { path = "../romacs-display-runtime" }
 serde_json.workspace = true
-rustix = { workspace = true, features = ["process", "termios", "time"] }
+rustix = { workspace = true, features = ["net", "process", "termios", "time"] }
 libc.workspace = true
 crossbeam-channel.workspace = true
 romacs-record = { path = "../romacs-record" }

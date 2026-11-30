@@ -26,6 +26,7 @@ use romacs_keeper::spawn::{self, End, Spec};
 use romacs_record::{Decoder, Hello, Writer, channel, record};
 use romacs_vm::{TerminalBatch, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPublication, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 
+use crate::terminal_commands::Commands;
 use crate::terminal_proto::{self as proto, Cell, Push, Row, default_color, dim, kind};
 use crate::terminal_projection::Projection;
 
@@ -284,79 +285,6 @@ struct Owned(Option<spawn::Child>);
 impl Drop for Owned {
     fn drop(&mut self) {
         if let Some(child) = self.0.take() { reap(child); }
-    }
-}
-
-fn send(mut stream: &UnixStream, kind: u16, payload: &[u8]) -> Result<(), String> {
-    let mut wire = Vec::new();
-    record::encode(0, proto::CLASS, kind, payload, &mut wire);
-    stream.write_all(&wire).map_err(|_| "Terminal session has exited".to_string())
-}
-
-enum Command {
-    Record(u16, Vec<u8>),
-    LegacyRefresh(Vec<u8>),
-}
-
-impl Command {
-    fn write(self, stream: &UnixStream) -> Result<bool, String> {
-        match self {
-            Self::Record(kind, bytes) => {
-                send(stream, kind, &bytes)?;
-                Ok(kind != kind::CLOSE)
-            }
-            Self::LegacyRefresh(size) => {
-                send(stream, kind::OPEN, &size)?;
-                send(stream, kind::ACK, &[])?;
-                Ok(true)
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-struct Commands {
-    input: crossbeam_channel::Sender<Command>,
-    control: crossbeam_channel::Sender<Command>,
-}
-
-impl Commands {
-    fn start(stream: UnixStream, id: u64) -> std::io::Result<Self> {
-        let (input, keys) = crossbeam_channel::bounded::<Command>(64);
-        // One publication response and a close can be queued independently
-        // of input and resize traffic.
-        let (control, updates) = crossbeam_channel::bounded::<Command>(2);
-        std::thread::Builder::new().name(format!("term-send-{id}")).spawn(move || {
-            loop {
-                let next = crossbeam_channel::select_biased! {
-                    recv(updates) -> next => next,
-                    recv(keys) -> next => next,
-                };
-                let Ok(command) = next else { break };
-                if command.write(&stream) != Ok(true) { break; }
-            }
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        })?;
-        Ok(Self { input, control })
-    }
-
-    fn send(&self, kind: u16, bytes: Vec<u8>) -> Result<(), String> {
-        let tx = match kind {
-            kind::ACK | kind::REFRESH | kind::CLOSE => &self.control,
-            _ => &self.input,
-        };
-        Self::queue(tx, Command::Record(kind, bytes))
-    }
-
-    fn legacy_refresh(&self, size: Vec<u8>) -> Result<(), String> {
-        Self::queue(&self.control, Command::LegacyRefresh(size))
-    }
-
-    fn queue(tx: &crossbeam_channel::Sender<Command>, command: Command) -> Result<(), String> {
-        tx.try_send(command).map_err(|error| match error {
-            crossbeam_channel::TrySendError::Full(_) => "Terminal command queue is full".into(),
-            crossbeam_channel::TrySendError::Disconnected(_) => "Terminal session has exited".into(),
-        })
     }
 }
 
@@ -741,22 +669,5 @@ impl TerminalHost for Service {
         let session = self.sessions.remove(&session).ok_or_else(|| format!("Unknown terminal session {session}"))?;
         let _ = session.commands.send(kind::CLOSE, Vec::new());
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Command, Commands, kind};
-
-    #[test]
-    fn queued_resizes_cannot_consume_the_publication_response_slot() {
-        let (input, keys) = crossbeam_channel::bounded(2);
-        let (control, updates) = crossbeam_channel::bounded(2);
-        let commands = Commands { input, control };
-        commands.send(kind::OPEN, vec![1]).unwrap();
-        commands.send(kind::OPEN, vec![2]).unwrap();
-        commands.send(kind::ACK, vec![3]).unwrap();
-        assert!(matches!(updates.try_recv(), Ok(Command::Record(kind::ACK, payload)) if payload == [3]));
-        assert_eq!(keys.len(), 2);
     }
 }

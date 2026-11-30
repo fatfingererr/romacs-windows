@@ -15,6 +15,7 @@ pub mod owner_display;
 pub mod presentation;
 pub mod startup;
 pub mod stderr;
+mod terminal_commands;
 pub mod terminal_helper;
 pub mod terminal_proto;
 mod terminal_projection;
