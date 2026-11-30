@@ -11,9 +11,12 @@ GRACE_NS = 1_000_000
 BG = (24, 24, 24)
 CURSOR = (255, 0, 255)
 TOLERANCE = 8
+# Antialiased fringes stay below this channel distance from the background,
+# so recolouring a glyph keeps its ink mask.
+INK_DELTA = 48
 Box = tuple[int, int, int, int]
 # Scan the large calibration region in C. Alpha is immaterial.
-MAGENTA = re.compile(rb"[\xf7-\xff][\x00-\x08][\xf7-\xff].", re.DOTALL)
+MAGENTA = re.compile(rb"[\xf7-\xff][\x00-\x08][\xf7-\xff]")
 
 
 @dataclass(frozen=True)
@@ -31,8 +34,8 @@ def near(rgb, color):
 
 
 def ink(cell: bytes) -> bytes:
-    return bytes(not (near(cell[i:i+3], BG) or near(cell[i:i+3], CURSOR))
-                 for i in range(0, len(cell), 4))
+    return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], BG)) > INK_DELTA
+                 and not near(cell[i:i+3], CURSOR) for i in range(0, len(cell), 4))
 
 
 def cursor(frame: Frame) -> Box | None:
@@ -65,20 +68,40 @@ def under_cursor(frame: Frame, cell: Box) -> list[bool] | None:
     return [bx <= x+i % w < bx+bw and by <= y+i // w < by+bh for i in range(w*h)]
 
 
-def cursor_excluded(frame: Frame, mask: bytes, final: bytes, cell: Box) -> int | None:
-    """Pixels the caret hides when the rest of the cell shows FINAL, else None.
+def mismatches(mask: bytes, final: bytes, pixels) -> int:
+    return sum(mask[i] != final[i] for i in pixels)
 
-    A frame shows the letter when every pixel outside its caret box matches
-    the settled mask and at least half the settled ink lies outside the box."""
-    if mask == final:
+
+def shows_letter(frame: Frame, mask: bytes, final: bytes, cell: Box) -> int | None:
+    """Cell pixels the caret hides when the frame shows FINAL's letter, else None.
+
+    A frame shows the letter when its ink is within a few pixels of the
+    settled mask. Pixels inside the frame's caret box count as unknown when
+    at least half the settled ink lies outside the box."""
+    if not any(mask):
+        return None
+    allowed = max(3, sum(final) // 10)
+    if mismatches(mask, final, range(len(final))) <= allowed:
         return 0
     hidden = under_cursor(frame, cell)
     if hidden is None:
         return None
     known = [i for i, h in enumerate(hidden) if not h]
-    if any(mask[i] != final[i] for i in known) or 2 * sum(final[i] for i in known) < sum(final):
+    if mismatches(mask, final, known) > allowed or 2 * sum(final[i] for i in known) < sum(final):
         return None
     return len(hidden) - len(known)
+
+
+def settled_window(after: list[Frame], masks: list, settle_by: int | None) -> int:
+    """How many frames after the key decide its settled mask.
+
+    The frames before SETTLE_BY (the next key) when the cell settled among
+    them, so a later key's recolouring cannot move this key's endpoint;
+    otherwise every frame."""
+    own = sum(f.ns < settle_by for f in after) if settle_by is not None else 0
+    if own >= 2 and masks[own-1] is not None and masks[own-2] == masks[own-1] and any(masks[own-1]):
+        return own
+    return len(after)
 
 
 def frame_slots(stamps: list[int], t0: int, letter: int | None):
@@ -90,7 +113,7 @@ def frame_slots(stamps: list[int], t0: int, letter: int | None):
                              if letter is not None and second < len(stamps) else None))
 
 
-def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
+def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_by=None):
     before = [f for f in frames if f.ns < t0]
     after = [f for f in frames if f.ns >= t0]
     record = dict(t0_ns=t0, cell=cell, tC_ns=None, tL_ns=None)
@@ -99,10 +122,13 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
     if baseline is None or len(cells) < 2 or any(value is None for value in cells[-2:]):
         return record | dict(reason="missing baseline, settle frames or cell pixels")
     masks = [ink(value) if value is not None else None for value in cells]
-    final = masks[-1]
     changed = next((f.ns for f, value in zip(after, cells) if value is not None and value != baseline), None)
+    stamps = [f.ns for f in after]
+    window = settled_window(after, masks, None if blank else settle_by)
+    after, masks = after[:window], masks[:window]
+    final = masks[-1]
     record |= dict(tC_ns=changed, settled_mask_sha256=sha256(final).hexdigest(),
-                   settled_ink_pixels=sum(final))
+                   settled_ink_pixels=sum(final), settled_before_next_key=window < len(cells))
     if masks[-2] != final:
         return record | dict(reason="insertion cell did not settle")
     if any(ink(baseline)):
@@ -114,12 +140,12 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
     for frame, mask in zip(after, masks):
         if mask is None:
             return record | dict(reason="missing pixels before the first matching present")
-        excluded = cursor_excluded(frame, mask, final, cell)
+        excluded = shows_letter(frame, mask, final, cell)
         if excluded is not None:
             break
     letter = frame.ns
     return (record | dict(tL_ns=letter, tL_cursor_pixels=excluded, reason=None)
-            | frame_slots([f.ns for f in after], t0, letter))
+            | frame_slots(stamps, t0, letter))
 
 
 def percentile(values, p):

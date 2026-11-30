@@ -172,7 +172,7 @@ def score_tap(frames, event, end, marker, column, previous=None):
         if baseline is not None and not any(ink(baseline)):
             cell = observed
     blank = event["char"] == " "
-    result = key_record(scope, t0, cell, blank=blank)
+    result = key_record(scope, t0, cell, blank=blank, settle_by=end)
     final_caret = cursor(scope[-1]) if scope else None
     if blank and not result["reason"] and (not final_caret or final_caret[0] < cell[0]+marker.pitch):
         result["reason"] = "space did not advance the caret"
