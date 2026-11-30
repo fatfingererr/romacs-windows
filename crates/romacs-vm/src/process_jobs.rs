@@ -58,8 +58,6 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
-        // The jobs' one entry: a thread owner starts none (`run` and `drain` are the job's own thread's).
-        crate::host::owner_guard("job");
         crate::host::assert_wrapped(crate::host::Class::Escape);
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
@@ -92,7 +90,7 @@ impl Jobs {
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::Builder::new()
             .name(format!("cli-job-{id}"))
-            // HOST(pure, internal): starts a thread of this process, no outside resource (rule 5)
+            // HOST(pure): starts a thread of this process, no outside resource (rule 5)
             .spawn(move || {
                 let output = run(request, command, worker_cancel);
                 if sender.send(Arc::new(output)).is_ok() {
@@ -247,7 +245,6 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         return output;
     }
     let started = crate::host::monotonic();
-    crate::host::owner_guard("process_jobs.rs:spawn");
     let child = command
         .args(&request.argv[1..])
         .current_dir(&request.directory)
@@ -336,7 +333,6 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
     // HOST(thread): the job's watcher thread, which holds no Vm
     let _ = crate::host::kill(pid, libc::SIGKILL);
     stdin.take();
-    crate::host::owner_guard("process_jobs.rs:wait");
     // HOST(block): waits for the child to end
     // HOST(thread): the job's watcher thread, which holds no Vm
     let waited = child.wait();

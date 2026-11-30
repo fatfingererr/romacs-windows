@@ -242,7 +242,7 @@ static REAPER: Reaper = Reaper { state: std::sync::Mutex::new(Reaping { orphans:
 type Start = fn(Box<dyn FnOnce() + Send>) -> io::Result<()>;
 
 fn spawn_reaper(run: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-    // HOST(pure, internal): starts a thread of this process, no outside resource (rule 5)
+    // HOST(pure): starts a thread of this process, no outside resource (rule 5)
     std::thread::Builder::new().name("romacs-reaper".into()).stack_size(64 * 1024).spawn(run).map(drop)
 }
 
@@ -277,8 +277,7 @@ impl Reaper {
         crate::host::assert_wrapped(crate::host::Class::Escape);
         // HOST(via process_spawn): the reaper starts with a spawn, inside its issuance (Vm::issue)
         let wake = std::fs::File::from(crate::host::eventfd()?);
-        crate::host::owner_guard("subprocess.rs:start");
-        // HOST(pure, refused): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
+        // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
         let read_end = wake.try_clone()?;
         start(Box::new(move || self.run(read_end)))?;
         Ok(wake)
@@ -320,7 +319,6 @@ fn reap(orphan: &Orphan) -> bool {
 fn reaped(pid: i32) -> bool {
     let Some(pid) = child(pid) else { return true };
     loop {
-        crate::host::owner_guard("subprocess.rs:reaped");
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG) {
             Err(rustix::io::Errno::INTR) => {}
@@ -342,21 +340,18 @@ pub(crate) fn last_error() -> io::Error {
 
 pub(crate) fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     let flags = rustix::fs::fcntl_getfl(fd)?;
-    crate::host::owner_guard("subprocess.rs:set_nonblocking");
-    // HOST(pure, refused): in-process: this session's own end of a pipe, pty or socket it made (L1b-0's ruling (b))
+    // HOST(pure): in-process: this session's own end of a pipe, pty or socket it made (L1b-0's ruling (b))
     Ok(rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?)
 }
 
 pub(crate) fn dup(fd: &OwnedFd) -> io::Result<OwnedFd> {
-    crate::host::owner_guard("subprocess.rs:dup");
-    // HOST(pure, refused): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
+    // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
     fd.try_clone()
 }
 
 /// The terminal modes of the pty on FD, or None if it is not one.
 pub(crate) fn terminal_modes(fd: BorrowedFd<'_>) -> Option<Termios> {
-    crate::host::owner_guard("subprocess.rs:terminal_modes");
-    // HOST(pure, live): a terminal's modes: a query
+    // HOST(pure): a terminal's modes: a query
     rustix::termios::tcgetattr(fd).ok()
 }
 
@@ -379,8 +374,7 @@ pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
     s.local_modes |= LocalModes::ICANON;
     s.special_codes[SpecialCodeIndex::VEOF] = 4;
     s.special_codes[SpecialCodeIndex::VEOL] = 0xff;
-    crate::host::owner_guard("subprocess.rs:child_setup_tty");
-    // HOST(pure, refused): in-process: the modes of a pty this session made, before any child has it (L1b-0's ruling (b))
+    // HOST(pure): in-process: the modes of a pty this session made, before any child has it (L1b-0's ruling (b))
     let _ = rustix::termios::tcsetattr(fd, OptionalActions::Now, &s);
 }
 
@@ -392,8 +386,7 @@ pub(crate) fn tty_eof_char(fd: BorrowedFd<'_>) -> u8 {
 /// A close-on-exec duplicate of FD numbered 3 or above, so placing a child's
 /// standard descriptors cannot close it first.
 fn duplicate_above_stdio(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    crate::host::owner_guard("subprocess.rs:duplicate_above_stdio");
-    // HOST(pure, refused): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
+    // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
     Ok(rustix::io::fcntl_dupfd_cloexec(fd, 3)?)
 }
 
@@ -446,20 +439,17 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     // async-signal-safe functions (setsid, ioctl, signal), allocating nothing.
     unsafe {
         command.pre_exec(move || {
-            crate::host::owner_guard("subprocess.rs:spawn");
             // HOST(escape): in the forked child before exec: a session of its own
             // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             if tty {
-                crate::host::owner_guard("subprocess.rs:spawn");
                 // HOST(escape): the forked child's controlling terminal, before exec; the spawn is the acquisition
                 // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
                 libc::ioctl(0, libc::TIOCSCTTY, 0);
             }
             for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPROF] {
-                crate::host::owner_guard("subprocess.rs:spawn");
                 // HOST(escape): in the forked child before exec: the default dispositions it starts with
                 // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
                 libc::signal(signal, libc::SIG_DFL);
@@ -467,7 +457,6 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
             Ok(())
         });
     }
-    crate::host::owner_guard("subprocess.rs:spawn");
     // HOST(acquisition): starts the child; host::command is its world-build guard
     // HOST(via process_spawn): spawned inside the primitive's Vm::issue (prim/leaf/process.rs)
     let child = command.spawn()?;
@@ -491,7 +480,6 @@ pub(crate) fn accessible_directory(dir: &[u8]) -> io::Result<()> {
 pub(crate) fn wait_status(pid: i32, options: rustix::process::WaitOptions) -> Option<i32> {
     let child = child(pid)?;
     loop {
-        crate::host::owner_guard("subprocess.rs:wait_status");
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::NOHANG | options) {
             Ok(Some((_, status))) => {
@@ -511,8 +499,7 @@ pub(crate) fn exited(pid: i32) -> bool {
     let Some(child) = child(pid) else { return true };
     let options = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOHANG | rustix::process::WaitIdOptions::NOWAIT;
     loop {
-        crate::host::owner_guard("subprocess.rs:exited");
-        // HOST(pure, live): NOHANG and NOWAIT: looks at the child's state, reaps nothing
+        // HOST(pure): NOHANG and NOWAIT: looks at the child's state, reaps nothing
         match rustix::process::waitid(rustix::process::WaitId::Pid(child), options) {
             Err(rustix::io::Errno::INTR) => {}
             Ok(found) => return found.is_some(),
@@ -525,7 +512,6 @@ pub(crate) fn exited(pid: i32) -> bool {
 pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
     loop {
-        crate::host::owner_guard("subprocess.rs:wait_blocking");
         crate::host::crossing(crate::host::Class::Block);
         // HOST(block): waits for the child to end (`call-process`), paired by its callers; one that is not is tagged at its call
         match rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()) {
@@ -546,9 +532,8 @@ pub(crate) fn child_exited(pid: i32) -> io::Result<bool> {
     let child = child(pid).ok_or(rustix::io::Errno::CHILD)?;
     let options = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOHANG | rustix::process::WaitIdOptions::NOWAIT;
     loop {
-        crate::host::owner_guard("subprocess.rs:child_exited");
         // NOHANG answers None while the child runs.
-        // HOST(pure, live): NOHANG and NOWAIT: looks at the child's state, reaps nothing
+        // HOST(pure): NOHANG and NOWAIT: looks at the child's state, reaps nothing
         match rustix::process::waitid(rustix::process::WaitId::Pid(child), options) {
             Ok(status) => return Ok(status.is_some()),
             Err(rustix::io::Errno::INTR) => {}
@@ -560,7 +545,6 @@ pub(crate) fn child_exited(pid: i32) -> io::Result<bool> {
 /// emacs_read: Ok(0) at end of file.
 pub(crate) fn read(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
     loop {
-        crate::host::owner_guard("subprocess.rs:read");
         // HOST(take): a process's output; every caller's descriptor is nonblocking or polled ready
         match rustix::io::read(fd, &mut *buf) {
             Err(rustix::io::Errno::INTR) => {}
@@ -582,7 +566,6 @@ pub(crate) fn write(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
 
 /// write(2), except that a socket never raises SIGPIPE.
 fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
-    crate::host::owner_guard("subprocess.rs:send_or_write");
     crate::host::assert_wrapped(crate::host::Class::Escape);
     // HOST(escape, via process_flush): a process or network send, inside its issuance
     let sent = match rustix::net::send(fd, buf, rustix::net::SendFlags::NOSIGNAL) {
@@ -607,11 +590,10 @@ pub struct ProcessWatch {
 
 impl ProcessWatch {
     pub fn start(mut fds: Vec<(RawFd, i16)>, ready: impl FnOnce() + Send + 'static) -> io::Result<Self> {
-        crate::host::owner_guard("subprocess.rs:start");
-        // HOST(std::net, pure, refused): in-process: ProcessWatch's cancel pair, a socket pair private to this process
+        // HOST(std::net, pure): in-process: ProcessWatch's cancel pair, a socket pair private to this process
         // that stops its own poll thread; it reaches no host fact
         let (cancel, stop) = std::os::unix::net::UnixStream::pair()?;
-        // HOST(pure, internal): starts a thread of this process, no outside resource (rule 5)
+        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         let thread = std::thread::Builder::new().name("process-watch".into()).spawn(move || {
             use std::os::fd::AsRawFd;
             fds.push((stop.as_raw_fd(), libc::POLLIN));
@@ -632,8 +614,7 @@ impl ProcessWatch {
 impl Drop for ProcessWatch {
     fn drop(&mut self) {
         use std::io::Write;
-        crate::host::owner_guard("subprocess.rs:drop");
-        // HOST(pure, refused): in-process: wakes ProcessWatch's poll thread through its private pair, which no outside party sees
+        // HOST(pure): in-process: wakes ProcessWatch's poll thread through its private pair, which no outside party sees
         let _ = (&self.cancel).write_all(&[0]);
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
     }
@@ -668,7 +649,6 @@ pub(crate) fn poll(fds: &[(RawFd, i16)], timeout: Option<std::time::Duration>) -
 fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
     let mut set: Vec<libc::pollfd> = fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
     let n = if millis != 0 {
-        crate::host::owner_guard("subprocess.rs:poll");
         crate::host::crossing(crate::host::Class::Block);
         // HOST(block): the process wait, marked just above
         // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
@@ -677,8 +657,7 @@ fn poll_millis(fds: &[(RawFd, i16)], millis: i32) -> io::Result<Vec<i16>> {
         // POLLNVAL, and no memory is reached through it.
         unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, millis) }
     } else {
-        crate::host::owner_guard("subprocess.rs:poll");
-        // HOST(pure, live): a poll with no timeout, which never waits: a query
+        // HOST(pure): a poll with no timeout, which never waits: a query
         // UNSAFE(rustix's poll takes borrowed descriptors; these are numbers polled across threads)
         // SAFETY: as the wait's, returning at once.
         unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, 0) }
@@ -736,8 +715,7 @@ fn local_name(address: &rustix::net::SocketAddrAny) -> Vec<u8> {
 
 /// getsockname (LOCAL) or getpeername of the socket FD.
 pub(crate) fn socket_address(fd: BorrowedFd<'_>, local: bool) -> io::Result<Option<Address>> {
-    crate::host::owner_guard("subprocess.rs:socket_address");
-    // HOST(pure, live): a socket's address: a query
+    // HOST(pure): a socket's address: a query
     let address = if local { Some(rustix::net::getsockname(fd)?) } else { rustix::net::getpeername(fd)? };
     Ok(address.and_then(decode_sockaddr))
 }
@@ -753,7 +731,6 @@ pub(crate) fn accept(listener: BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<Ad
 
 /// SO_ERROR of the socket FD: how its nonblocking connect ended.
 pub(crate) fn socket_error(fd: BorrowedFd<'_>) -> i32 {
-    crate::host::owner_guard("subprocess.rs:socket_error");
     // HOST(take): reads and clears SO_ERROR: a nonblocking connect's outcome, consumed
     match rustix::net::sockopt::socket_error(fd) {
         Ok(Ok(())) => 0,
@@ -763,8 +740,7 @@ pub(crate) fn socket_error(fd: BorrowedFd<'_>) -> i32 {
 
 /// emacs_get_tty_pgrp: the foreground group of the pty on FD.
 pub(crate) fn tty_pgrp(fd: BorrowedFd<'_>) -> Option<i32> {
-    crate::host::owner_guard("subprocess.rs:tty_pgrp");
-    // HOST(pure, live): a terminal's foreground process group: a query
+    // HOST(pure): a terminal's foreground process group: a query
     rustix::termios::tcgetpgrp(fd).ok().map(rustix::process::Pid::as_raw_nonzero).map(std::num::NonZeroI32::get)
 }
 

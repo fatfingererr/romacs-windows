@@ -60,7 +60,7 @@ fn main() {
         args.remove(0);
     }
     let warm = !preload.is_empty();
-    // HOST(std::fs, pure, live): bin adapter that builds no worlds
+    // HOST(std::fs, pure): bin adapter that builds no worlds
     let file = std::fs::canonicalize(&args[0]).unwrap();
     let mut vm = Vm::new();
     // GNU's census oracle runs `--batch`, as the ERT runner's regime does.
@@ -79,7 +79,7 @@ fn main() {
         } else {
             for (is_form, input) in &preload {
                 let path = std::path::PathBuf::from(input);
-                // HOST(std::fs, pure, live): bin adapter that builds no worlds
+                // HOST(std::fs, pure): bin adapter that builds no worlds
                 let link = if *is_form { path } else { std::fs::canonicalize(&path).unwrap_or(path) };
                 let from = vm.load_report()["steps"].as_array().map_or(0, Vec::len);
                 let result = match vm.catching(|vm| {
