@@ -160,6 +160,13 @@
 (defun documents--open ()
   "Show this buffer's document in a new view, the size of its window."
   (documents--close)
+  (if (display-graphic-p)
+      (documents--show)
+    (setq documents--problem "Documents are shown on a graphical display; the agent tools still read them")
+    (documents--draw)))
+
+(defun documents--show ()
+  "Make this buffer's view, the size of its window."
   (let ((size (documents--window-size (or (documents--window) (selected-window)))))
     (setq documents--size size
           documents--problem nil
@@ -742,10 +749,7 @@ A file Romacs does not view goes to `org-docview-open', with ARGUMENT."
   (add-hook 'after-set-visited-file-name-hook #'documents--renamed nil t)
   (add-hook 'window-size-change-functions #'documents--resized nil t)
   (add-hook 'window-buffer-change-functions #'documents--resized nil t)
-  (cond ((not buffer-file-name))
-        ((display-graphic-p) (documents--open))
-        (t (setq documents--problem "Documents are shown on a graphical display; the agent tools still read them")
-           (documents--draw))))
+  (when buffer-file-name (documents--open)))
 
 (put 'documents-mode 'mode-class 'special)
 
