@@ -454,9 +454,12 @@ argument ALL, what every turn of the session did."
 
 (defun romacs-agent-menu--link (file)
   "Put a link to FILE at the composer's end, the chat's current."
-  (goto-char (point-max))
-  (unless (or (= (point) romacs-agent-log--input) (memq (char-before) '(?\s ?\n))) (insert " "))
-  (insert (romacs-agent-log-images-link file)))
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (goto-char (point-max))
+     (unless (or (= (point) romacs-agent-log--input) (memq (char-before) '(?\s ?\n))) (insert " "))
+     (insert (romacs-agent-log-images-link file)))
+   :show 'open))
 
 (defun romacs-agent-chat-attach (&optional ask)
   "Link a file in the composer, [image](PATH) for an image: the agent
@@ -468,7 +471,9 @@ session takes no commands from here, read a file name with image previews."
   (interactive "P" romacs-agent-log-mode)
   (if-let* ((type (and (not ask) (romacs-agent-log--commands-p) (romacs-attach-clipboard-image-type))))
       ;; At the composer's end, unless the draft is sent meanwhile.
-      (when (romacs-agent-log-attach-paste type (point-max) t)
+      (when (romacs-agent-log--edit-draft
+             (lambda () (romacs-agent-log-attach-paste type (point-max) t))
+             :show 'open)
         (message "Attaching the clipboard's image…"))
     (let* ((romacs-complete-file-preview t)
            (cwd (and (romacs-agent-log--commands-p) (romacs-agent-cwd romacs-agent-log--session)))

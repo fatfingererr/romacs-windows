@@ -244,10 +244,10 @@ text size, in pixels."
        ;; At LEFT TOP of the root frame, outer: a key-hint card's corner.
        (list left top width height))
       (`(window-bottom ,window)
-       ;; At the bottom left of WINDOW's text, a margin inside it.
+       ;; At the bottom left of WINDOW's text, balanced against side chrome.
        (pcase-let ((`(,left ,_ ,right ,bottom) (window-edges window t nil t)))
-         (let ((width (min width (- right left 24 (* 2 border)))))
-           (list (+ left 12) (- bottom 12 outer-height) (max cw width) height))))
+         (let ((width (min width (- right left 32 (* 2 border)))))
+           (list (+ left 16) (- bottom 22 outer-height) (max cw width) height))))
       ('point
        (let* ((edges (window-edges nil t nil t))
               (posn (posn-x-y (posn-at-point)))
@@ -302,8 +302,11 @@ text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
          (set-frame-size frame width height t)
          (set-frame-position frame left top))
        ;; The edge it slides in from and grows away from.
-       (set-frame-parameter frame 'romacs-layer-edge
-                            (if (memq (or position romacs-layer-position) '(bottom float)) 'bottom 'top))
+       (let ((pos (or position romacs-layer-position)))
+         (set-frame-parameter frame 'romacs-layer-edge
+                              (if (or (memq pos '(bottom float))
+                                      (eq (car-safe pos) 'window-bottom))
+                                  'bottom 'top)))
        ;; A layer shown anew starts at its text's top; one re-placed while
        ;; shown keeps its viewport (a scrolled popup refitting).
        (let ((anew (not (frame-visible-p frame))))

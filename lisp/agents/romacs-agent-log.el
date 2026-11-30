@@ -48,6 +48,7 @@
 (require 'romacs-working)
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-log-activity)
+(require 'romacs-agent-composer)
 
 ;; The actions the chat's menu offers on its session are the chat's of
 ;; before (romacs-agent-ui.el), which read the session from here too.
@@ -1692,16 +1693,20 @@ face, which each window showing it extends to that window's edge."
          (start (marker-position marker))
          (end (marker-position romacs-agent-log--end))
          (old (- romacs-agent-log--input start))
-         (prompt (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
-                                          'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
-                                                  'romacs-agent-log-prompt)))))
+         (prompt (if romacs-agent-log--floating
+                     rows
+                   (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
+                                            'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
+                                                    'romacs-agent-log-prompt))))))
     (goto-char start)
     (insert (romacs-agent-log--separator-field (concat divider prompt)))
     (delete-region (point) (+ (point) old))
     (set-marker romacs-agent-log--input (point))
     (set-marker marker start)
     (when-let* ((bounds (romacs-agent-log-activity-bounds))) (set-marker (cdr bounds) start))
-    (set-marker romacs-agent-log--end end)))
+    (set-marker romacs-agent-log--end end)
+    (when romacs-agent-log--floating
+      (romacs-agent-composer-refresh-header (current-buffer)))))
 
 (defun romacs-agent-log--activity-refresh ()
   "Show the session's unsettled threads and active subagents above the divider."
@@ -2089,7 +2094,7 @@ session, this editor's by default."
                         (memq romacs-agent-log-queue--editing
                               (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session)))
                    ""
-                 (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+                 (romacs-agent-log--draft-raw))))
 
 (defun romacs-agent-log-desktop-restore (_file _name misc)
   "The chat of MISC's session with its draft, drawn when a window first
@@ -2099,8 +2104,12 @@ shows it; its session loaded only then, as its records are read."
               (buffer (romacs-agent-log-chat session t)))
     (with-current-buffer buffer
       ;; A chat sending its draft has one already: the one it sends.
-      (unless romacs-agent-log--sending
-        (save-excursion (goto-char (point-max)) (insert (or (plist-get misc :draft) "")))))
+      (let ((draft (or (plist-get misc :draft) "")))
+        (unless (or romacs-agent-log--sending (string-empty-p draft))
+          (romacs-agent-log--edit-draft
+           (lambda () (save-excursion (goto-char (point-max)) (insert draft))))
+          (when romacs-agent-log--floating
+            (romacs-agent-composer-sync-pill (current-buffer))))))
     buffer))
 
 (defvar desktop-buffer-mode-handlers)
@@ -2165,35 +2174,83 @@ shows it; its session loaded only then, as its records are read."
   "Run in a chat whose composer was emptied, sent or replaced by a
 recalled prompt: what was pending on its draft lands nowhere.")
 
+(defvar-local romacs-agent-log--floating nil
+  "Non-nil when this chat uses a floating glass composer instead of inline.")
+
+(defvar-local romacs-agent-log--composer nil
+  "Companion floating composer buffer owned by this agent chat buffer.")
+(put 'romacs-agent-log--composer 'permanent-local t)
+
+(defun romacs-agent-log--draft-buffer ()
+  "The buffer holding this chat's composer draft."
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-buffer (current-buffer))
+    (current-buffer)))
+
+(cl-defun romacs-agent-log--edit-draft (fn &key show replaced)
+  "Run FN in this chat's composer draft buffer.
+When REPLACED is non-nil, run `romacs-agent-log-draft-replaced-hook' once
+in the draft buffer.  SHOW controls the floating composer when active:
+`open' opens and focuses it, `ensure' opens it if not already visible,
+`hide' hides it (without stealing focus if the user switched away)."
+  (let* ((chat (current-buffer))
+         (draft-buf (romacs-agent-log--draft-buffer))
+         (result (with-current-buffer draft-buf
+                   (prog1 (funcall fn)
+                     (when replaced (run-hooks 'romacs-agent-log-draft-replaced-hook))))))
+    (when romacs-agent-log--floating
+      (pcase show
+        ('open (romacs-agent-composer-open chat (get-buffer-window chat t)))
+        ('ensure (unless (romacs-agent-composer-visible-p chat)
+                   (romacs-agent-composer-open chat (get-buffer-window chat t))))
+        ('hide (romacs-agent-composer-hide chat nil))))
+    result))
+
+(defun romacs-agent-log--draft-raw ()
+  "Untrimmed composer text of this chat, wherever its composer lives."
+  (if romacs-agent-log--floating
+      (if (buffer-live-p romacs-agent-log--composer)
+          (with-current-buffer romacs-agent-log--composer
+            (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max))))
+        "")
+    (save-restriction
+      (widen)
+      (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+
 (defun romacs-agent-log--draft ()
   "The composer's text, trimmed, all of it however the chat is narrowed."
-  (save-restriction
-    (widen)
-    (string-trim (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+  (string-trim (romacs-agent-log--draft-raw)))
 
 (declare-function romacs-agent-log-queue-put-back "romacs-agent-log-queue" ())
 
 (defun romacs-agent-log--lock (on)
   "Make the composer's draft read-only when ON, else writable again, all
 of it however the chat is narrowed: no undo kept, no edit of the user's."
-  (save-restriction
-    (widen)
-    (with-silent-modifications
-      (if on
-          (add-text-properties romacs-agent-log--input (point-max)
-                               '(read-only romacs-agent-log-sending front-sticky (read-only) rear-nonsticky nil))
-        (remove-text-properties romacs-agent-log--input (point-max)
-                                '(read-only nil front-sticky nil rear-nonsticky nil))))))
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (save-restriction
+       (widen)
+       (with-silent-modifications
+         (if on
+             (add-text-properties romacs-agent-log--input (point-max)
+                                  '(read-only romacs-agent-log-sending front-sticky (read-only) rear-nonsticky nil))
+           (remove-text-properties romacs-agent-log--input (point-max)
+                                   '(read-only nil front-sticky nil rear-nonsticky nil)))))))
+  (when romacs-agent-log--floating
+    (romacs-agent-composer-refresh-header (current-buffer))))
 
 (defun romacs-agent-log--sent ()
   "Empty the composer of the draft its session accepted, all of it however
 the chat is narrowed, as an edit undo can take back, and forget its id
 and what M-p went through."
   (setq romacs-agent-log--draft-id nil romacs-agent-log--recalled nil)
-  (save-restriction (widen) (delete-region romacs-agent-log--input (point-max)))
-  (run-hooks 'romacs-agent-log-draft-replaced-hook)
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (save-restriction (widen) (delete-region romacs-agent-log--input (point-max)))
+     (set-buffer-modified-p nil))
+   :replaced t :show 'hide)
   ;; Sent: nothing typed is left.
-  (set-buffer-modified-p nil))
+  (when romacs-agent-log--floating (set-buffer-modified-p nil)))
 
 (defun romacs-agent-log--not-sent (answer)
   "Say what ANSWER, not an acceptance, means for its draft: why a refusal
@@ -2253,12 +2310,13 @@ queued message the composer holds to edit goes back in its place instead
   (memq (romacs-agent-state (or session romacs-agent-log--session)) '(starting running waiting-approval)))
 
 (defun romacs-agent-log-send ()
-  "On the transcript, open the entry at point; in the composer, send its
-text (`romacs-agent-log-steer')."
+  "On the transcript, open the entry at point.
+Past the transcript, open the floating composer when floating, else send
+the inline composer's text (`romacs-agent-log-steer')."
   (interactive nil romacs-agent-log-mode)
-  (if (< (point) romacs-agent-log--input)
-      (romacs-agent-log-open)
-    (romacs-agent-log-steer)))
+  (cond ((< (point) romacs-agent-log--input) (romacs-agent-log-open))
+        (romacs-agent-log--floating (romacs-agent-composer-open (current-buffer) (selected-window)))
+        (t (romacs-agent-log-steer))))
 
 (defun romacs-agent-log-steer ()
   "Send the composer's text now, wherever point is: into the turn under
@@ -2518,11 +2576,28 @@ When MODE is one of those symbols, set it directly."
     (message "Copied")))
 
 (defun romacs-agent-log-type (n)
-  "Type the key's character N times at the composer's end: typed on the
-transcript, it goes there."
+  "Type the key's character N times into the composer.
+With the floating composer active, opens it and inserts there; in inline
+mode, jumps to the composer end when point is on the transcript."
   (interactive "p" romacs-agent-log-mode)
-  (goto-char (point-max))
-  (self-insert-command n))
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-open (current-buffer) (selected-window)
+                                  (and (characterp last-command-event)
+                                       (make-string n last-command-event)))
+    (unless (and (markerp romacs-agent-log--input) (>= (point) romacs-agent-log--input))
+      (goto-char (point-max)))
+    (self-insert-command n)))
+
+(defun romacs-agent-log-yank-to-composer (&optional arg)
+  "Yank into the composer, opening the floating composer when active."
+  (interactive "P" romacs-agent-log-mode)
+  (if romacs-agent-log--floating
+      (let ((chat (current-buffer)))
+        (romacs-agent-composer-open chat (selected-window))
+        (with-current-buffer (romacs-agent-composer-buffer chat)
+          (goto-char (point-max))
+          (romacs-agent-log-attach-yank arg)))
+    (romacs-agent-log-attach-yank arg)))
 
 (defvar romacs-agent-log--recalling nil
   "Non-nil while M-p or M-n replaces the draft (`romacs-agent-log--recall'):
@@ -2534,15 +2609,26 @@ Not as M-p or M-n replaces the draft; and undo, giving the text back,
 gives its id back (`romacs-agent-log--draft-id-again')."
   (when (and romacs-agent-log--draft-id (not romacs-agent-log--sending) (not romacs-agent-log--recalling)
              (markerp romacs-agent-log--input)
-             ;; All of it, however the chat is narrowed.
-             (= romacs-agent-log--input (save-restriction (widen) (point-max))))
-    (when (listp buffer-undo-list)
-      (push (list 'apply #'romacs-agent-log--draft-id-again romacs-agent-log--draft-id) buffer-undo-list))
+             (if romacs-agent-log--floating
+                 (or (not (buffer-live-p romacs-agent-log--composer))
+                     (zerop (buffer-size romacs-agent-log--composer)))
+               (= romacs-agent-log--input (save-restriction (widen) (point-max)))))
+    (let ((id romacs-agent-log--draft-id)
+          (chat (current-buffer))
+          (draft-buf (romacs-agent-log--draft-buffer)))
+      (with-current-buffer draft-buf
+        (when (listp buffer-undo-list)
+          (push (if (eq draft-buf chat)
+                    (list 'apply #'romacs-agent-log--draft-id-again id)
+                  (list 'apply #'romacs-agent-log--draft-id-again id chat))
+                buffer-undo-list))))
     (setq romacs-agent-log--draft-id nil)))
 
-(defun romacs-agent-log--draft-id-again (id)
+(defun romacs-agent-log--draft-id-again (id &optional chat)
   "Make ID the composer's draft id again: undo gave back the text it named."
-  (setq romacs-agent-log--draft-id id))
+  (if (and chat (buffer-live-p chat))
+      (with-current-buffer chat (setq romacs-agent-log--draft-id id))
+    (setq romacs-agent-log--draft-id id)))
 
 (defun romacs-agent-log--composer-plain (beg end _length)
   "Text typed or yanked into the composer is plain: nothing of the
@@ -2554,22 +2640,26 @@ transcript's comes with it."
     (let ((inhibit-modification-hooks t) (inhibit-read-only t)) (set-text-properties beg end nil))))
 
 (defun romacs-agent-log-composer ()
-  "Go to the composer."
+  "Go to or open the composer."
   (interactive nil romacs-agent-log-mode)
-  (goto-char (point-max)))
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-open (current-buffer) (selected-window))
+    (goto-char (point-max))))
 
 (defun romacs-agent-log--recall (cells)
   "Show the prompt of the first of CELLS in the composer, or the draft;
 nothing while the draft is sent (`romacs-agent-log--sending')."
   (unless romacs-agent-log--sending
     (unless romacs-agent-log--recalled
-      (setq romacs-agent-log--draft-kept (buffer-substring-no-properties romacs-agent-log--input (point-max))))
+      (setq romacs-agent-log--draft-kept (romacs-agent-log--draft-raw)))
     (setq romacs-agent-log--recalled cells)
     (let ((romacs-agent-log--recalling t))
-      (delete-region romacs-agent-log--input (point-max))
-      (run-hooks 'romacs-agent-log-draft-replaced-hook)
-      (goto-char (point-max))
-      (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))))
+      (romacs-agent-log--edit-draft
+       (lambda ()
+         (delete-region romacs-agent-log--input (point-max))
+         (goto-char (point-max))
+         (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))
+       :replaced t :show 'ensure))))
 
 (defun romacs-agent-log-history-previous ()
   "Put the previous prompt in the composer."
@@ -2612,6 +2702,7 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
   :doc "Keys of a chat's transcript: a `keymap' text property, as a view's.
 A character typed on it goes to the composer."
   "<remap> <self-insert-command>" #'romacs-agent-log-type
+  "<remap> <yank>" #'romacs-agent-log-yank-to-composer
   "SPC" #'scroll-up-command
   "DEL" #'scroll-down-command
   "?" #'romacs-agent-menu-map-popup
@@ -2647,7 +2738,9 @@ The session's commands are the menu's (romacs-agent-menu.el), here
 under C-c as well."
   "RET" #'romacs-agent-log-send
   "DEL" #'romacs-agent-log-attach-delete-backward
-  "<remap> <yank>" #'romacs-agent-log-attach-yank
+  "<remap> <self-insert-command>" '(menu-item "" romacs-agent-log-type
+                                              :filter (lambda (cmd) (and romacs-agent-log--floating cmd)))
+  "<remap> <yank>" #'romacs-agent-log-yank-to-composer
   "C-j" #'newline
   "S-<return>" #'newline
   ;; The turn.
@@ -2712,7 +2805,11 @@ for each message cost a realization each redraw (romacs#377).")
 On the transcript's text:
 \\{romacs-agent-log-transcript-map}"
   :interactive nil
-  (setq-local truncate-lines nil word-wrap t)
+  (setq-local truncate-lines nil word-wrap t
+              romacs-agent-log--floating (romacs-agent-composer-active-p))
+  ;; Floating mode keeps the chat buffer a pure read-only transcript so
+  ;; stray keys (C-j, S-RET, quoted-insert) never insert past `--input'.
+  (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
   (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display)

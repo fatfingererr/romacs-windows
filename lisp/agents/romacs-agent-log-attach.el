@@ -35,7 +35,15 @@
 (defvar romacs-agent-log--input)
 (defvar romacs-agent-log--sending)
 (defvar romacs-agent-log-draft-replaced-hook)
+(defvar romacs-agent-composer--chat)
 (declare-function romacs-agent-log--commands-p "romacs-agent-log" ())
+
+(defun romacs-agent-log-attach--owner ()
+  "The chat buffer owning the current draft (this buffer or a composer's chat)."
+  (if (and (boundp 'romacs-agent-composer--chat)
+           (buffer-live-p romacs-agent-composer--chat))
+      romacs-agent-composer--chat
+    (current-buffer)))
 
 (romacs-attach-define-consumer 'agent-chat
   :display "The chat" :rules '(("\\`image/" image) ("" path)))
@@ -307,7 +315,7 @@ the separator, written again, takes that line's start with it."
   "Delete backward, or delete the active region as usual.
 At the composer's start, edit the attachment chips if present.
 With neither chips nor an active region, do nothing there."
-  (interactive nil romacs-agent-log-mode)
+  (interactive nil romacs-agent-log-mode romacs-agent-composer-mode)
   (let ((at-start (and romacs-agent-log--input
                        (= (point) romacs-agent-log--input))))
     (cond ((and at-start romacs-attach-items)
@@ -331,7 +339,9 @@ still, after a space when SPACED and the text before it needs one."
         (unwind-protect
             (if (not file) (message "Could not read the clipboard's image")
               ;; Not into a draft being sent (`romacs-agent-log--sending').
-              (when (and (>= paste romacs-agent-log--input) (not romacs-agent-log--sending))
+              (when (and (>= paste romacs-agent-log--input)
+                         (not (buffer-local-value 'romacs-agent-log--sending
+                                                  (romacs-agent-log-attach--owner))))
                 (let ((link (concat (and spaced (> paste romacs-agent-log--input)
                                          (not (memq (char-before paste) '(?\s ?\n)))
                                          " ")
@@ -361,11 +371,12 @@ replaced first; one paste at a time.  Nil when one is under way."
   "C-y: with an image on the clipboard and point in the composer, the
 image saved once and its link put in where C-y was typed; else a yank,
 as ever (ARG).  One paste at a time."
-  (interactive "*P" romacs-agent-log-mode)
+  (interactive "*P" romacs-agent-log-mode romacs-agent-composer-mode)
   (if-let* (((not arg))
             ((>= (point) romacs-agent-log--input))
             ;; A chat whose agent runs elsewhere would get a path it cannot read.
-            ((romacs-agent-log--commands-p))
+            ((with-current-buffer (romacs-agent-log-attach--owner)
+               (romacs-agent-log--commands-p)))
             (type (romacs-attach-clipboard-image-type)))
       (romacs-agent-log-attach-paste type (point))
     (yank arg)))

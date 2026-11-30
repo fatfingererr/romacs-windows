@@ -32,6 +32,9 @@ store, MCP bridge, and chat/board UI.
 - Chat reasoning in `lisp/agents/romacs-agent-log.el` keeps full text in
   the buffer and folds via `buffer-invisibility-spec` (`summary`, `full`,
   `hide`), so streaming stays O(1) per chunk and copy keeps full text.
+- Floating chat drafts live in a companion buffer (`lisp/agents/romacs-agent-composer.el`);
+  read drafts through `romacs-agent-log--draft-raw` and mutate them through
+  `romacs-agent-log--edit-draft`, never as `--input`..`point-max` in the chat.
 
 ## Tests
 
