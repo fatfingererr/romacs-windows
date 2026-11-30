@@ -282,5 +282,18 @@ journals what its harness writes."
           (should (equal (gethash "method" cancel) "session/cancel"))
           (should-not (gethash "id" cancel)))))))
 
+(ert-deftest romacs-agent-agy-mcp-tool-list-normalizes-array-items ()
+  (cl-labels ((check (node)
+                (when (hash-table-p node)
+                  (when (equal (gethash "type" node) "array")
+                    (should (hash-table-p (gethash "items" node))))
+                  (when-let* ((props (gethash "properties" node)))
+                    (when (hash-table-p props)
+                      (maphash (lambda (_k v) (check v)) props)))
+                  (when-let* ((items (gethash "items" node)))
+                    (check items)))))
+    (cl-loop for tool across (romacs-mcp--tool-list)
+             do (check (gethash "inputSchema" tool)))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here
