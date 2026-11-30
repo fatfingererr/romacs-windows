@@ -25,6 +25,22 @@ impl Leaf<'_> {
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<i64, Fault> {
         self.vm.insert_change(arg, inherit, before_markers)
     }
+    /// `buffer-undo-list' of live BUFFER, as `with-current-buffer' reads
+    /// it; None for a buffer not live.
+    pub(crate) fn buffer_undo_list(&mut self, buffer: Value) -> Option<Value> {
+        if !self.vm.live_buffer_value(buffer) { return None; }
+        let index = buffer.index(0).ok()? - 1;
+        Some(self.vm.undo_list_of(index))
+    }
+    /// `setq' of live BUFFER's `buffer-undo-list'; false when a watcher
+    /// would hear it, for the Lisp `setq'.
+    pub(crate) fn set_buffer_undo_list(&mut self, buffer: Value, value: Value) -> bool {
+        let Some(&slot) = self.vm.names.get("buffer-undo-list") else { return false };
+        if self.vm.variable_trapped(self.vm.indirect_variable(slot)) || !self.vm.live_buffer_value(buffer) { return false; }
+        let Ok(index) = buffer.index(0) else { return false };
+        self.vm.set_undo_list_of(index - 1, value);
+        true
+    }
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_str(s)
     }

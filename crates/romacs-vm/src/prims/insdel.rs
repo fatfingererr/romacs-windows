@@ -230,9 +230,8 @@ fn combine_after_change_execute(cx) -> Step {
 defsubr! { name = "delete-char", gnu = "cmds.c:221", effect = Global,
 fn delete_char(cx, n: Value; optional killflag: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
-    let amalgamate = cx.intern("undo-auto-amalgamate");
-    if count.abs() < 2 && cx.symbol_function(amalgamate)? != Value::NIL {
-        return Ok(Step::Call { f: amalgamate, args: vec![], then: delete_chars, saved: vec![n, killflag] });
+    if count.abs() < 2 && !amalgamate(cx)? {
+        return Ok(Step::Call { f: cx.intern("undo-auto-amalgamate"), args: vec![], then: delete_chars, saved: vec![n, killflag] });
     }
     delete_chars(cx, Value::NIL, &[n, killflag])
 }}
@@ -278,15 +277,72 @@ fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
     let table = cx.intern("translation-table-for-input");
     if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
-        let amalgamate = cx.intern("undo-auto-amalgamate");
-        if cx.symbol_function(amalgamate)? != Value::NIL {
-            return Ok(Step::Call { f: amalgamate, args: vec![], then: self_insert_char, saved: vec![c] });
+        if !amalgamate(cx)? {
+            return Ok(Step::Call { f: cx.intern("undo-auto-amalgamate"), args: vec![], then: self_insert_char, saved: vec![c] });
         }
         return self_insert_char(cx, Value::NIL, &[c]);
     }
     if half_missing(cx)? { return install_half(cx, self_insert, vec![n, c]); }
     self_insert(cx, Value::NIL, &[n, c])
 }}
+
+/// cmds.c's call of `undo-auto-amalgamate', done here while it and its
+/// helper are simple.el's own (`romacs--written-p'): true when done or
+/// unbound, false for the Lisp call. It decides before it writes, so a
+/// case it leaves to Lisp has changed nothing.
+fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    let function = cx.intern("undo-auto-amalgamate");
+    if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
+    for name in ["undo-auto-amalgamate", "undo-auto--last-boundary-amalgamating-number"] {
+        let symbol = cx.intern(name);
+        if cx.symbol_written_p(symbol)? != Value::NIL || cx.symbol_function(symbol)? == Value::NIL { return Ok(false); }
+    }
+    let value = |cx: &mut Leaf<'_>, name: &str| -> std::result::Result<Option<Value>, Fault> {
+        let symbol = cx.intern(name);
+        cx.variable_value(symbol)
+    };
+    let cause_symbol = cx.intern("undo-auto--last-boundary-cause");
+    let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
+    let (count, buffers) = cx.pair(cause).unwrap_or((Value::NIL, Value::NIL));
+    // What the Lisp does after setting the flag: pop each changed buffer's
+    // leading boundary, or reset the cause, or nothing.
+    let mut pop = false;
+    let mut reset = false;
+    if count != Value::NIL {
+        let limit = value(cx, "amalgamating-undo-limit")?.and_then(|v| v.integer_value());
+        let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(false) };
+        let this = value(cx, "this-command")?.unwrap_or(Value::NIL);
+        let last = value(cx, "last-command")?.unwrap_or(Value::NIL);
+        if count < limit && this == last {
+            let mut tail = buffers;
+            for _ in 0..4096 {
+                let Some((_, rest)) = cx.pair(tail) else { break };
+                tail = rest;
+            }
+            if tail != Value::NIL { return Ok(false); }
+            pop = true;
+        } else {
+            reset = true;
+        }
+    }
+    let flag = cx.intern("undo-auto--this-command-amalgamating");
+    cx.variable_set(flag, Value::TRUE)?;
+    if pop {
+        // A watched `buffer-undo-list' refuses the first pop, before any.
+        let mut tail = buffers;
+        while let Some((buffer, rest)) = cx.pair(tail) {
+            if let Some(list) = cx.buffer_undo_list(buffer)
+                && let Some((head, after)) = cx.pair(list)
+                && head == Value::NIL
+                && !cx.set_buffer_undo_list(buffer, after) {
+                return Ok(false);
+            }
+            tail = rest;
+        }
+    }
+    if reset { cx.variable_set(cause_symbol, fixnum(0))?; }
+    Ok(true)
+}
 
 fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: done, saved: vec![] })
