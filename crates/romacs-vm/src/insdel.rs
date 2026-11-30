@@ -931,29 +931,31 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
 ];
 
 impl Vm {
-    /// The symbol S names, its slot resolved once for the VM.
+    /// The symbol S names, its slot resolved on first use, one by one: a
+    /// VM interns only the names its typing reaches.
     pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
-        if self.typing_slots.is_none() {
-            let slots = TYPING_NAMES.map(|name| self.slot(name));
-            self.typing_slots = Some(slots);
-        }
-        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
-        Value::reference(slot + 1, 7)
+        Value::reference(self.typing_slot(s) + 1, 7)
+    }
+
+    fn typing_slot(&mut self, s: Typing) -> usize {
+        let slot = self.typing_slots[s as usize];
+        if slot != usize::MAX { return slot; }
+        let slot = self.slot(TYPING_NAMES[s as usize]);
+        self.typing_slots[s as usize] = slot;
+        slot
     }
 
     /// Whether a native write of the variable S names would be a plain
     /// store: no watcher hears it, and no watched write waits before it.
     pub(crate) fn typing_variable_plain(&mut self, s: Typing) -> bool {
-        self.typing_symbol(s);
-        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
+        let slot = self.typing_slot(s);
         self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
     }
 
     /// Whether the function S names is still its world's own: defined and
     /// not written since the world was restored (`romacs--written-p' nil).
     pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
-        self.typing_symbol(s);
-        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
+        let slot = self.typing_slot(s);
         let cell = &self.slots[slot];
         !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
     }

@@ -57,7 +57,7 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
         let next = saved[1].integer_value().expect("argument index") as usize;
         let Some(&arg) = saved.get(ARGS + next) else {
-            return insert_finished(cx, saved[0].integer_value().expect("insert kind"));
+            return insert_finished(cx, saved[0].integer_value().unwrap_or(0));
         };
         let character = arg.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
         if !character {
@@ -297,57 +297,62 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     for name in [Typing::UndoAutoAmalgamate, Typing::UndoAutoLastBoundaryAmalgamatingNumber] {
         if !cx.typing_function_own(name) { return Ok(false); }
     }
-    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
-        let symbol = cx.typing_symbol(name);
-        cx.variable_value(symbol)
-    };
     let cause_symbol = cx.typing_symbol(Typing::UndoAutoLastBoundaryCause);
     let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
     let (count, buffers) = cx.pair(cause).unwrap_or((Value::NIL, Value::NIL));
-    // What the Lisp does after setting the flag: pop each changed buffer's
-    // leading boundary, or reset the cause, or nothing.
-    let mut pop = false;
-    let mut reset = false;
-    if count != Value::NIL {
-        let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
-        let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(false) };
-        let (Some(this), Some(last)) = (value(cx, Typing::ThisCommand)?, value(cx, Typing::LastCommand)?) else {
-            return Ok(false);
-        };
-        if count < limit && this == last {
-            let mut tail = buffers;
-            for _ in 0..4096 {
-                let Some((_, rest)) = cx.pair(tail) else { break };
-                tail = rest;
-            }
-            if tail != Value::NIL { return Ok(false); }
-            pop = true;
-        } else {
-            reset = true;
-        }
-    }
+    let Some(plan) = amalgamation_plan(cx, count, buffers)? else { return Ok(false) };
     // A watched variable among those written is left to the Lisp, whose
     // setqs its watchers hear in order: decided before anything is written.
     if !cx.typing_variable_plain(Typing::UndoAutoThisCommandAmalgamating)
-        || (pop && !cx.typing_variable_plain(Typing::BufferUndoList))
-        || (reset && !cx.typing_variable_plain(Typing::UndoAutoLastBoundaryCause)) {
+        || (plan == Amalgamation::Pop && !cx.typing_variable_plain(Typing::BufferUndoList))
+        || (plan == Amalgamation::Reset && !cx.typing_variable_plain(Typing::UndoAutoLastBoundaryCause)) {
         return Ok(false);
     }
     let flag = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
     cx.variable_set(flag, Value::TRUE)?;
-    if pop {
-        let mut tail = buffers;
-        while let Some((buffer, rest)) = cx.pair(tail) {
-            if let Some(list) = cx.buffer_undo_list(buffer)
-                && let Some((head, after)) = cx.pair(list)
-                && head == Value::NIL {
-                cx.set_buffer_undo_list(buffer, after);
+    match plan {
+        Amalgamation::Pop => {
+            let mut tail = buffers;
+            while let Some((buffer, rest)) = cx.pair(tail) {
+                if let Some(list) = cx.buffer_undo_list(buffer)
+                    && let Some((head, after)) = cx.pair(list)
+                    && head == Value::NIL {
+                    cx.set_buffer_undo_list(buffer, after);
+                }
+                tail = rest;
             }
-            tail = rest;
         }
+        Amalgamation::Reset => cx.variable_set(cause_symbol, fixnum(0))?,
+        Amalgamation::Flag => {}
     }
-    if reset { cx.variable_set(cause_symbol, fixnum(0))?; }
     Ok(true)
+}
+
+/// What `undo-auto-amalgamate' does after setting its flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Amalgamation { Flag, Pop, Reset }
+
+/// The amalgamation for a cause of COUNT amalgamating commands and the
+/// changed BUFFERS: pop each one's leading boundary while under the limit
+/// and the command repeats, else reset the cause; None for the Lisp.
+fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::result::Result<Option<Amalgamation>, Fault> {
+    if count == Value::NIL { return Ok(Some(Amalgamation::Flag)); }
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
+        let symbol = cx.typing_symbol(name);
+        cx.variable_value(symbol)
+    };
+    let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
+    let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(None) };
+    let (Some(this), Some(last)) = (value(cx, Typing::ThisCommand)?, value(cx, Typing::LastCommand)?) else {
+        return Ok(None);
+    };
+    if !(count < limit && this == last) { return Ok(Some(Amalgamation::Reset)); }
+    let mut tail = buffers;
+    for _ in 0..4096 {
+        let Some((_, rest)) = cx.pair(tail) else { break };
+        tail = rest;
+    }
+    Ok((tail == Value::NIL).then_some(Amalgamation::Pop))
 }
 
 fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -394,7 +399,7 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
     if value(cx, Typing::AbbrevMode)? != Value::NIL { return Ok(false); }
     if value(cx, Typing::AutoFillFunction)? == Value::NIL { return Ok(true); }
     let chars = value(cx, Typing::AutoFillChars)?;
-    let code = c.integer_value().expect("checked character");
+    let Some(code) = c.integer_value() else { return Ok(false) };
     let fills = if cx.kind(chars) == Kind::CharTable {
         cx.char_table_element(chars, code as usize)? != Value::NIL
     } else {

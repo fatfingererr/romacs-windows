@@ -340,7 +340,7 @@ fn self_insert_spec(cx: &mut Leaf<'_>, mut function: Value, property: Value) -> 
 
 fn spec_variable(cx: &mut Leaf<'_>, name: Typing) -> std::result::Result<Value, Fault> {
     let symbol = cx.typing_symbol(name);
-    cx.variable_value(symbol)?.ok_or(Fault::VoidVariable(symbol))
+    cx.variable_value(symbol)?.ok_or_else(|| Fault::VoidVariable(symbol))
 }
 
 fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
