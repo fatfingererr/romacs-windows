@@ -1816,8 +1816,8 @@ impl Vm {
     /// obarrays of their own included; the functions changed since
     /// (`Functions`); every lexical pair; and every other root. Nothing a full reclaims beside
     /// table entries and the regions attached since goes: no code is retired, no older
-    /// region, obarray symbol or local binding freed, and nothing moves (a table's dead tail is cut,
-    /// as any sweep cuts it). Like a full it has spare programs forget their
+    /// region, obarray symbol or local binding freed, and nothing moves (a table's dead tail stays,
+    /// for the next young: a full cuts it). Like a full it has spare programs forget their
     /// lowered code first. With a log or the functions' record lost, it
     /// promotes everything instead.
     /// Whether it collected.

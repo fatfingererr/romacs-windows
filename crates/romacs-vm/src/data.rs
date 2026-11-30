@@ -543,8 +543,8 @@ impl Vm {
     pub(super) fn charge_payload(&mut self, bytes: usize) {
         self.gc_payload_bytes = self.gc_payload_bytes.saturating_add(bytes);
     }
-    /// A new object: the lowest free entry of the table, else a new one
-    /// (`table.rs'). Every object enters here.
+    /// A new object: the lowest free entry of an open card of the table,
+    /// else a new one (`table/open.rs'). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
         self.charge_payload(payload_bytes(&object));
         self.allocation.allocated += profiled_bytes(&object) as u64;

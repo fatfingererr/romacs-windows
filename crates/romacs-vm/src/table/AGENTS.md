@@ -1,7 +1,8 @@
 # crates/romacs-vm/src/table
 A table's entries, colours and cards, and the owner heaps over them:
 `crates/romacs-vm/src/table.rs` holds the table, `crates/romacs-vm/src/table/storage.rs`
-its elements, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heaps`).
+its elements, `crates/romacs-vm/src/table/open.rs` where allocation takes free
+entries, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heaps`).
 
 ## Boundary
 - Every element is reached through `Storage`: one at a time by `at` and
@@ -20,3 +21,10 @@ its elements, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heap
 ## Unsafe sites
 `store_parts`' unchecked card and colour are kept for cost: the checked path
 measured +0.35% on keys-c, and one assert of both bounds +0.23%.
+
+## Decisions
+- Allocation takes free entries only in cards a sweep left at least half
+  free, and pushes at the end otherwise: a minor then sweeps at most one old
+  entry per young one, whatever holes a full scattered. The cost is memory:
+  a table may hold up to about twice its entries in use, and nothing in a
+  session compacts. The threshold is `OPEN_FREE`.
