@@ -1,11 +1,11 @@
 //! The native line plans (`romacs--line-events`,
 //! `romacs--duplicate-line-events`) and their protection check, on the
 //! cases where GNU's loops feed on their own deletions. A plan is
-//! `[SPANS COUNT FIRST FINAL LATE RESUME]`: the deletions in the order and
-//! the coordinates `delete-region` applies them, with point where GNU's
-//! loop has it, the command's count, the match data in force at the first
-//! deletion and at the end, whether the last search came after the last
-//! deletion, and the loop's state after the first deletion.
+//! `[SPANS COUNT FIRST FINAL LATE]`: the deletions in the order and the
+//! coordinates `delete-region` applies them, with point where GNU's loop
+//! has it, the command's count, the match data in force at the first
+//! deletion and at the end, and whether the last search came after the
+//! last deletion.
 use romacs_vm::Vm;
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
@@ -28,37 +28,37 @@ fn keep(text: &str, pattern: &str) -> String {
 fn flush_searches_after_its_own_deletions() {
     // Pinned GNU flushes `\`a' from a\na\nz\n twice: the second line
     // starts the accessible text once the first is gone.
-    assert_eq!(flush("a\na\nz\n", "\\`a"), "[[1 3 3 1 3 3] 2 (1 2) (1 2) nil (1)]");
-    assert_eq!(flush("a\n\n \t\nb\n\n", "^[ \t]*$"), "[[3 4 4 3 6 6 5 6 6] 3 (3 3) (5 5) nil (3)]");
+    assert_eq!(flush("a\na\nz\n", "\\`a"), "[[1 3 3 1 3 3] 2 (1 2) (1 2) nil]");
+    assert_eq!(flush("a\n\n \t\nb\n\n", "^[ \t]*$"), "[[3 4 4 3 6 6 5 6 6] 3 (3 3) (5 5) nil]");
 }
 
 #[test]
 fn flush_counts_an_empty_hit_at_the_end() {
     // GNU's delete-region of an empty span runs nothing, but counts.
-    assert_eq!(flush("x\n", "\\'"), "[[] 1 nil (3 3) t nil]");
+    assert_eq!(flush("x\n", "\\'"), "[[] 1 nil (3 3) t]");
 }
 
 #[test]
 fn keep_resumes_at_the_match_end() {
-    assert_eq!(keep("a\nx\nb\nx\nc\n", "x"), "[[1 3 4 3 5 6 5 7 7] 0 (3 4) (5 6) nil (2 3)]");
+    assert_eq!(keep("a\nx\nb\nx\nc\n", "x"), "[[1 3 4 3 5 6 5 7 7] 0 (3 4) (5 6) nil]");
     // Folded `[a-z]': each kept line's later matches are skipped, the
     // match data still that of GNU's last search.
-    assert_eq!(keep("ab\n\nCD\n!\nx", "[a-z]"), "[[4 5 6 7 9 10] 0 (5 6) (9 10) nil (5 7)]");
+    assert_eq!(keep("ab\n\nCD\n!\nx", "[a-z]"), "[[4 5 6 7 9 10] 0 (5 6) (9 10) nil]");
 }
 
 #[test]
 fn keep_steps_past_empty_matches() {
-    assert_eq!(keep("ab\n\ncd", "^"), "[[] 0 nil (5 5) t nil]");
-    assert_eq!(keep("ab\n", "[a-z]"), "[[] 0 nil (2 3) t nil]");
+    assert_eq!(keep("ab\n\ncd", "^"), "[[] 0 nil (5 5) t]");
+    assert_eq!(keep("ab\n", "[a-z]"), "[[] 0 nil (2 3) t]");
 }
 
 #[test]
 fn searches_read_past_a_window() {
     // A search reads 64 KiB at a time, so that a quit reaches it.
     let text = format!("{}x\nab\n", "ab\n".repeat(30000));
-    assert_eq!(keep(&text, "x"), "[[1 90001 90002 3 6 6] 0 (90001 90002) (90001 90002) nil (2 3)]");
-    assert_eq!(flush(&text, "x"), "[[90001 90003 90003] 1 (90001 90002) (90001 90002) nil (90001)]");
-    assert_eq!(flush(&text, "\\'"), "[[] 1 nil (90006 90006) t nil]");
+    assert_eq!(keep(&text, "x"), "[[1 90001 90002 3 6 6] 0 (90001 90002) (90001 90002) nil]");
+    assert_eq!(flush(&text, "x"), "[[90001 90003 90003] 1 (90001 90002) (90001 90002) nil]");
+    assert_eq!(flush(&text, "\\'"), "[[] 1 nil (90006 90006) t]");
 }
 
 #[test]
@@ -78,9 +78,9 @@ fn modification_hooks_decline() {
 #[test]
 fn duplicate_lines_forward_and_backward() {
     assert_eq!(run("a\na\nb\nb\n", "(romacs--duplicate-line-events 1 (point-max) nil nil nil)"),
-               "[[3 5 5 5 7 7] 2 nil nil nil (3)]");
+               "[[3 5 5 5 7 7] 2 nil nil nil]");
     assert_eq!(run("c\nd\nc\n", "(romacs--duplicate-line-events 1 (point-max) t nil nil)"),
-               "[[1 3 3] 1 nil nil nil nil]");
+               "[[1 3 3] 1 nil nil nil]");
 }
 
 #[test]
@@ -91,4 +91,33 @@ fn protection_check_reads_each_span_where_it_will_lie() {
     let protected = "(put-text-property 7 8 'read-only t)";
     assert_eq!(run(text, &format!("{protected} (romacs--line-events-check [3 5 5 5 7 7] 0 nil)")), "protected");
     assert!(run(text, &format!("{protected} (romacs--line-events-check [3 5 5 5 7 7] 0 t)")).contains("text-read-only"));
+}
+
+/// The spans and count of FORM's plan over TEXT.
+fn spans(text: &str, form: &str) -> String {
+    run(text, &format!("(let ((p {form})) (and p (list (aref p 0) (aref p 1))))"))
+}
+
+/// A line as long as a poll's budget, one byte either side of it, or far
+/// longer, ends in one step: each scan goes on past it.
+#[test]
+fn a_line_longer_than_a_budget_ends() {
+    for long in [65_534, 65_535, 65_536, 65_537, 10_000_000] {
+        let before = format!("{}\nx\nx\n", "a".repeat(long));
+        let after = format!("x\nx\n{}\n", "a".repeat(long));
+        let (x1, x2, end) = (long + 2, long + 4, long + 6);
+        let dedup = |reverse: &str| format!("(romacs--duplicate-line-events 1 (point-max) {reverse} nil nil)");
+        assert_eq!(spans(&before, &dedup("nil")), format!("([{x2} {end} {end}] 1)"), "forward, {long} first");
+        assert_eq!(spans(&after, &dedup("nil")), "([3 5 5] 1)", "forward, {long} last");
+        assert_eq!(spans(&before, &dedup("t")), format!("([{x1} {x2} {x2}] 1)"), "backward, {long} first");
+        assert_eq!(spans(&after, &dedup("t")), "([1 3 3] 1)", "backward, {long} last");
+        assert_eq!(spans(&before, "(romacs--line-events \"x\" 'flush 1 nil (point-max))"),
+                   format!("([{x1} {x2} {x2} {x1} {x2} {x2}] 2)"), "flush, {long} first");
+        assert_eq!(spans(&after, "(romacs--line-events \"x\" 'flush 1 nil (point-max))"),
+                   "([1 3 3 1 3 3] 2)", "flush, {long} last");
+        assert_eq!(spans(&before, "(romacs--line-events \"x\" 'keep 1 1 (point-max))"),
+                   format!("([1 {x1} {}] 0)", x1 + 1), "keep, {long} first");
+        assert_eq!(spans(&after, "(romacs--line-events \"x\" 'keep 1 1 (point-max))"),
+                   format!("([5 {0} {0}] 0)", long + 6), "keep, {long} last");
+    }
 }

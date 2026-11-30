@@ -262,6 +262,18 @@ fn line_plans_quit_at_their_poll() {
     reaches("romacs--duplicate-line-events", lines, "(list 1 (point-max) nil nil nil)", check);
 }
 
+/// A line far longer than a poll's budget: the pass quits at its poll, and
+/// with the quit held it ends.
+#[test]
+fn line_plans_quit_and_end_on_one_long_line() {
+    let long = "(progn (insert (make-string 10000000 ?a)) (insert \"\\nx\\nx\\n\"))";
+    let check = "(= (buffer-size) 10000005)";
+    reaches("romacs--line-events", long, "(list \"x\" 'keep 1 1 (point-max))", check);
+    reaches("romacs--line-events", long, "(list \"x\" 'flush 1 nil (point-max))", check);
+    reaches("romacs--duplicate-line-events", long, "(list 1 (point-max) nil nil nil)", check);
+    reaches("romacs--duplicate-line-events", long, "(list 1 (point-max) t nil nil)", check);
+}
+
 /// Comparing 5 and 4 occurs only when the two runs merge.
 #[test]
 fn a_native_sort_quits_in_its_merge() {

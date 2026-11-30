@@ -589,8 +589,8 @@ Without a hook in OPTIONS, check one undo and the change notices too."
           (edit-loops--check-differential command text (list pattern)
                                           :narrow (list 2 (1- (length text)))))))))
 
-;; The hooks send the rest of the command through each way the native
-;; path can go on from its first deletion: a second plan, or the Lisp loop.
+;; The hooks send the rest of the command through the Lisp loop, which
+;; goes on from where the first deletion left it.
 (defconst edit-loops--resuming-hooks
   '(clear-modified clear-modified-after retouch-cover retouch-after))
 
@@ -626,5 +626,147 @@ region the native plan leaves to the Lisp loop."
           (should (vectorp (apply #'romacs--duplicate-line-events 1 (point-max) options)))))
       (edit-loops--check-differential 'delete-duplicate-lines text
                                       (append '(:beg :end) options)))))
+
+;; Hooks that act between a command's deletions. Romacs's own loops go on
+;; from where the hook left point, the buffer and the restriction, so a
+;; command ends as GNU's loop does, its change notices apart.
+(defun edit-loops--hooked (function text args kind hook &optional at)
+  "What FUNCTION on TEXT with ARGS leaves when HOOK acts in change hooks.
+KIND is `before' or `after'; HOOK takes the hook's call count, then the
+hook's arguments. Point starts at AT, or the start. Return the result,
+an error's symbol for one, the text, point and the restriction."
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert text)
+    (set-buffer-modified-p nil)
+    (setq buffer-undo-list nil)
+    (goto-char (or at (point-min)))
+    (let* ((calls 0)
+           (case-fold-search nil)
+           (args (mapcar (lambda (arg) (pcase arg (:beg (point-min)) (:end (point-max)) (_ arg))) args))
+           (run (lambda (&rest change) (apply hook (cl-incf calls) change)))
+           (before-change-functions (and (eq kind 'before) (list run)))
+           (after-change-functions (and (eq kind 'after) (list run)))
+           (result (condition-case err (apply function args) (error (car err)))))
+      (list result (buffer-string) (point) (point-min) (point-max)))))
+
+(defun edit-loops--once (n action)
+  "A hook that calls ACTION on its Nth call."
+  (lambda (calls &rest _) (when (= calls n) (funcall action))))
+
+(defun edit-loops--insert-at (where text)
+  "An action that inserts TEXT at WHERE, `min' or `max', with point kept."
+  (lambda () (save-excursion (goto-char (if (eq where 'min) (point-min) (point-max))) (insert text))))
+
+(defun edit-loops--check-hooked (command text args kind hook &optional at)
+  "Check COMMAND on TEXT with ARGS and HOOK of KIND against its copied GNU loop."
+  (let ((oracle (intern (format "edit-loops--gnu-%s" command))))
+    (ert-info ((format "%s on %S with %S, %s" command text args kind))
+      (should (equal (edit-loops--hooked command text args kind hook at)
+                     (edit-loops--hooked oracle text args kind hook at))))))
+
+(ert-deftest edit-loops-hook-edits-after-first-deletion ()
+  (let ((once (lambda (action) (edit-loops--once 1 action))))
+    (dolist (where '(min max))
+      (dolist (insert '("w\n" "x\nx\n" "x" "k"))
+        (let ((hook (funcall once (edit-loops--insert-at where insert))))
+          (dolist (text '("x\nsafe\n" "x\nd\nx\n" "p\nx\np\nx\n" "k\nx\nk\nx\n" "x"))
+            (edit-loops--check-hooked 'flush-lines text '("^x") 'after hook)
+            (edit-loops--check-hooked 'keep-lines text '("^k") 'after hook)))))
+    (edit-loops--check-hooked 'flush-lines "Z\nx\nd\nx\n" '("^x") 'after
+                              (funcall once (lambda () (narrow-to-region 1 5))) 3)
+    (edit-loops--check-hooked 'keep-lines "Z\nx\nd\nx\nd\n" '("^d") 'after
+                              (funcall once (lambda () (narrow-to-region 1 6))) 3)))
+
+(ert-deftest edit-loops-hook-edits-the-cover ()
+  (let ((hook (edit-loops--once 2 (lambda () (save-excursion (goto-char (point-min)) (insert "W\n"))))))
+    (edit-loops--check-hooked 'flush-lines "x\nd\nx\nx\n" '("^x") 'before hook)
+    (edit-loops--check-hooked 'keep-lines "x\nd\nx\nd\nx\n" '("^d") 'before hook)))
+
+(ert-deftest edit-loops-hook-edits-dedup ()
+  (dolist (reverse '(nil t))
+    (dolist (text '("a\na\nb\nb\nc\nc\n" "c\nd\nc\nd\n"))
+      (edit-loops--check-hooked 'delete-duplicate-lines text (list :beg :end reverse) 'after
+                                (edit-loops--once 1 (edit-loops--insert-at 'max "z\n"))))))
+
+(ert-deftest edit-loops-hook-moves-point-after-first-deletion ()
+  (dolist (where '(min max))
+    (let ((hook (edit-loops--once 1 (lambda () (goto-char (if (eq where 'min) (point-min) (point-max)))))))
+      (edit-loops--check-hooked 'flush-lines "p\nx\np\nx\n" '("^x") 'after hook)
+      (edit-loops--check-hooked 'keep-lines "p\nx\np\nx\n" '("^x") 'after hook))))
+
+(ert-deftest edit-loops-hook-error-after-a-declined-body-is-signalled ()
+  (let* ((before (edit-loops--once 2 (lambda ()
+                                       (let ((inhibit-modification-hooks t))
+                                         (save-excursion (goto-char 3) (delete-char 1) (insert "S"))))))
+         (text "x\nx\ns\nx\n")
+         (calls 0)
+         (after (lambda (&rest _) (when (= (cl-incf calls) 2) (error "Edit-loops hook error"))))
+         (outcome (lambda (function)
+                    (setq calls 0)
+                    (with-temp-buffer
+                      (insert text)
+                      (goto-char (point-min))
+                      (let* ((count 0)
+                             (before-change-functions (list (lambda (&rest _) (funcall before (cl-incf count)))))
+                             (after-change-functions (list after)))
+                        (condition-case err (funcall function "^x") (error (error-message-string err))))))))
+    (should (equal (funcall outcome #'edit-loops--gnu-flush-lines) "Edit-loops hook error"))
+    (should (equal (funcall outcome #'flush-lines) "Edit-loops hook error"))))
+
+;; What a hook that edits mid-command leaves, ruled divergences of the
+;; native plan (VM2-LINE-PLANS1): each is checked against both loops, so
+;; that neither changes unnoticed.
+(defun edit-loops--check-divergence (command text args kind hook gnu romacs)
+  "Check that HOOK of KIND leaves COMMAND's copied loop as GNU and Romacs's as ROMACS.
+Each names the result and the text."
+  (let ((oracle (intern (format "edit-loops--gnu-%s" command))))
+    (should (equal (seq-take (edit-loops--hooked oracle text args kind hook) 2) gnu))
+    (should (equal (seq-take (edit-loops--hooked command text args kind hook) 2)
+                   (if (fboundp 'romacs-instructions) romacs gnu)))))
+
+(ert-deftest edit-loops-divergence-dedup-hook-rewrites-a-kept-line ()
+  (edit-loops--check-divergence
+   'delete-duplicate-lines "a\na\nb\na\nb\n" '(:beg :end) 'after
+   (edit-loops--once 1 (lambda () (save-excursion (goto-char (point-min)) (delete-char 1) (insert "q"))))
+   '(3 "q\nb\n") '(2 "q\nb\na\n")))
+
+(ert-deftest edit-loops-divergence-cover-hook-reenters ()
+  (let ((depth 0))
+    (edit-loops--check-divergence
+     'flush-lines "x\nd\nx\nx\n" '("^x") 'after
+     (lambda (calls &rest _)
+       (when (> depth 0) (error "Recursive notification"))
+       (unless (= calls 1)
+         (setq depth (1+ depth))
+         (unwind-protect (save-excursion (goto-char (point-min)) (insert "!"))
+           (setq depth (1- depth)))))
+     '(3 "!!d\n") '(error "!d\n"))))
+
+(ert-deftest edit-loops-divergence-cover-hook-switches-buffer ()
+  (skip-unless (fboundp 'romacs-instructions))
+  (let ((run (lambda (function)
+               (let ((source (generate-new-buffer " edit-loops-source"))
+                     (target (generate-new-buffer " edit-loops-target"))
+                     (calls 0))
+                 (unwind-protect
+                     (progn
+                       (dolist (buffer (list source target))
+                         (with-current-buffer buffer
+                           (insert "x\nd\nx\nx\n")
+                           (set-buffer-modified-p nil)
+                           (goto-char (point-min))))
+                       (with-current-buffer target (delete-region 1 3))
+                       (with-current-buffer source
+                         (let* ((before-change-functions
+                                 (list (lambda (&rest _)
+                                         (when (= (cl-incf calls) 2) (set-buffer target)))))
+                                (result (condition-case err (funcall function "^x") (error (car err)))))
+                           (list result (with-current-buffer source (buffer-string))
+                                 (with-current-buffer target (buffer-string))))))
+                   (kill-buffer source)
+                   (kill-buffer target))))))
+    (should (equal (funcall run #'edit-loops--gnu-flush-lines) '(3 "d\n" "d\nx\nx\n")))
+    (should (equal (funcall run #'flush-lines) '(error "d\nx\nx\n" "d\n")))))
 
 ;;; edit-loops-tests.el ends here
