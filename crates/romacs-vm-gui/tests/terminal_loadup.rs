@@ -193,7 +193,10 @@ fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(printed(&mut vm, "(eq (current-buffer) terminal)"), "t");
-    assert!(!vm.terminal_passthrough_key(&CommandEvent::Character('g' as i64)).unwrap());
+    // Editor prefixes still enter the command loop. A data key already
+    // classified as terminal input is consumed without sending it.
+    assert!(!vm.terminal_passthrough_key(&CommandEvent::Character(24)).unwrap());
+    assert!(vm.terminal_passthrough_key(&CommandEvent::Character('g' as i64)).unwrap());
     assert_eq!(printed(&mut vm, "(condition-case nil (romacs-term-interrupt) (user-error 'cancelled))"), "cancelled");
     let active = "(window-buffer (selected-window))";
     wait_for_terminal(&mut vm, active, "ALT_OPEN");

@@ -922,9 +922,10 @@ impl Vm {
     /// key); no text property, emulation or minor-mode
     /// map binds or remaps the key; and the route's map (romacs-term's
     /// generated one, under `romacs-term-mode-map') or the global map
-    /// through it gives `romacs-term-send-key'.  Then the bytes are written
-    /// and true returned; else false, and the command loop reads the key as
-    /// usual.  Lisp never runs here.
+    /// through it gives `romacs-term-send-key'. Then handle the key and return
+    /// true. If the screen changed at the host, consume the key without sending:
+    /// the command reader must not reinterpret it against the new screen.
+    /// False leaves the key for the command loop. Lisp never runs here.
     pub fn terminal_passthrough_key(&mut self, event: &crate::CommandEvent) -> Result<bool, String> {
         if self.terminal_bindings.is_empty() { return Ok(false); }
         // A minibuffer or recursive edit reads its own keys, whichever
@@ -1058,21 +1059,20 @@ impl Vm {
             }
         }
         let state = self.terminal_input_state(session)?;
-        if !state.running || state.alternate_screen != alternate { return Ok(false); }
-        let key = if let Some(code) = event.integer_value() {
-            match crate::terminal_keys::character_event(code) { Some(key) => key, None => return Ok(false) }
+        if !state.running { return Ok(false); }
+        let bytes = if let Some(code) = event.integer_value() {
+            let Some(key) = crate::terminal_keys::character_event(code) else { return Ok(false) };
+            crate::terminal_keys::encode(key, state.application_cursor)
         } else {
-            let name = self.symbol_names[event.index(7)? - 1].clone();
-            let bytes = match crate::terminal_keys::encode(crate::terminal_keys::symbol_event(&name), state.application_cursor) {
-                Ok(bytes) if !bytes.is_empty() => bytes,
-                _ => return Ok(false),
-            };
-            return self.terminal_send_on_screen(session, alternate, &bytes);
+            let name = &self.symbol_names[event.index(7)? - 1];
+            crate::terminal_keys::encode(crate::terminal_keys::symbol_event(name), state.application_cursor)
         };
-        match crate::terminal_keys::encode(key, state.application_cursor) {
-            Ok(bytes) if !bytes.is_empty() => self.terminal_send_on_screen(session, alternate, &bytes),
-            _ => Ok(false),
+        let Ok(bytes) = bytes else { return Ok(false) };
+        if bytes.is_empty() { return Ok(false); }
+        if state.alternate_screen == alternate {
+            self.terminal_send_on_screen(session, alternate, &bytes)?;
         }
+        Ok(true)
     }
 
     /// Whether idle/background service work is needed, including hidden terminals.
