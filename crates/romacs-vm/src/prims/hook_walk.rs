@@ -91,10 +91,7 @@ fn twin(cx: &mut Leaf<'_>, member: Value) -> std::result::Result<bool, Fault> {
     for (name, helpers, idle) in twins {
         if member != cx.typing_symbol(name) { continue; }
         for &symbol in std::iter::once(&name).chain(helpers.iter()) {
-            let symbol = cx.typing_symbol(symbol);
-            if cx.symbol_written_p(symbol)? != Value::NIL || cx.symbol_function(symbol)? == Value::NIL {
-                return Ok(false);
-            }
+            if !cx.typing_function_own(symbol) { return Ok(false); }
         }
         return idle(cx);
     }

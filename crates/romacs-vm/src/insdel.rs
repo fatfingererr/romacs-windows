@@ -927,14 +927,20 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
 impl Vm {
     /// The symbol S names, its slot resolved once for the VM.
     pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
-        let slots = match self.typing_slots {
-            Some(slots) => slots,
-            None => {
-                let slots = TYPING_NAMES.map(|name| self.slot(name));
-                self.typing_slots = Some(slots);
-                slots
-            }
-        };
-        Value::reference(slots[s as usize] + 1, 7)
+        if self.typing_slots.is_none() {
+            let slots = TYPING_NAMES.map(|name| self.slot(name));
+            self.typing_slots = Some(slots);
+        }
+        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
+        Value::reference(slot + 1, 7)
+    }
+
+    /// Whether the function S names is still its world's own: defined and
+    /// not written since the world was restored (`romacs--written-p' nil).
+    pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
+        self.typing_symbol(s);
+        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
+        let cell = &self.slots[slot];
+        !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
     }
 }

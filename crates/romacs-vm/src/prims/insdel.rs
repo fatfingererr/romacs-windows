@@ -295,8 +295,7 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let function = cx.typing_symbol(Typing::UndoAutoAmalgamate);
     if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
     for name in [Typing::UndoAutoAmalgamate, Typing::UndoAutoLastBoundaryAmalgamatingNumber] {
-        let symbol = cx.typing_symbol(name);
-        if cx.symbol_written_p(symbol)? != Value::NIL || cx.symbol_function(symbol)? == Value::NIL { return Ok(false); }
+        if !cx.typing_function_own(name) { return Ok(false); }
     }
     let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
         let symbol = cx.typing_symbol(name);
