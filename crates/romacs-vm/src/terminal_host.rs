@@ -542,7 +542,8 @@ impl Vm {
                                   ("romacs-term-handle", Value::NIL), ("desktop-save-buffer", Value::NIL)] {
             let slot = self.slot(variable);
             self.make_local_variable(slot)?;
-            self.set_variable_value(slot, value)?;
+            // The new buffer is still being initialized. A watcher could reenter the VM.
+            self.assign_variable(slot, value)?;
         }
         Ok(())
     }

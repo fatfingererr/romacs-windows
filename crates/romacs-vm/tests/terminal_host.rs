@@ -153,6 +153,10 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
         (set-marker (mark-marker) 7 terminal-buffer)
         (setq romacs-term-mode-map (make-sparse-keymap)
               romacs-term--passthrough (make-sparse-keymap))
+        (defvar romacs-term--primary-buffer nil)
+        (setq owner-watch-called nil)
+        (add-variable-watcher 'romacs-term--primary-buffer
+          (lambda (&rest args) (setq owner-watch-called t)))
         (use-local-map romacs-term--passthrough)
         (setq unrelated (get-buffer-create "unrelated"))
         (set-buffer unrelated)
@@ -175,8 +179,8 @@ fn alternate_round_trip_keeps_primary_text_and_view() {
     assert_eq!(look(&mut vm, r#"(list (eq (window-buffer) terminal-buffer)
         (eq (current-buffer) unrelated) (with-current-buffer (window-buffer) (buffer-string))
         (with-current-buffer (window-buffer) (eq (current-local-map) romacs-term-mode-map))
-        (with-current-buffer terminal-buffer (buffer-string)) (marker-position saved))"#),
-        r#"(nil t "ALT" t "one\nλtwo" 6)"#);
+        (with-current-buffer terminal-buffer (buffer-string)) (marker-position saved) owner-watch-called)"#),
+        r#"(nil t "ALT" t "one\nλtwo" 6 nil)"#);
     vm.collect_garbage();
     {
         let mut state = state.borrow_mut();
