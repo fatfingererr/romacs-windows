@@ -817,6 +817,8 @@ Later recolouring with the same raster mask leaves the endpoint intact.
 The sentence starts at the mode's indentation. Its expected cells are
 spaced from the calibrated caret by the fixed input string. A stable
 observed insertion shift is recorded with the expected and scored cells.
+The native keyboard queues the sentence and spaces physical presses by
+100 ms. The report includes the actual spacing when the host runs late.
 Spaces retain advance and first-change evidence. Individual keys with
 ambiguous pixels or missing presents keep a refusal reason and are
 excluded from latency statistics. A row with more than 5% refused keys

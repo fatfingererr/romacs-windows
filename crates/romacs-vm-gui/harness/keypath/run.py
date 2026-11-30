@@ -14,9 +14,9 @@ import time
 
 import apps
 import lisp_share
-from lab import Lab, private_env, spawn, wait
-from receipts import join
-from score import latency_summary, refresh_summary
+from lab import Lab, marker_text, private_env, spawn, wait
+from receipts import join, sentence_trains
+from score import held_summary, latency_summary, refresh_summary
 from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
@@ -83,8 +83,8 @@ def readiness(spec, root, app):
         wait((root / "pty-ready").is_file, "raw PTY cat", 55, app)
     if spec.app in ("gnu", "romacs", "romacs-term"):
         ready = root / "ready"
-        wait(ready.is_file, "Emacs fixture startup", 45, app)
-        status, _, detail = ready.read_text().strip().partition(" ")
+        text = wait(lambda: marker_text(ready), "Emacs fixture startup", 45, app)
+        status, _, detail = text.partition(" ")
         if status != "ready":
             return status, detail
     return None
@@ -105,12 +105,16 @@ def drive(result, lab, marker, app, app_root, spec, args):
     for name in PHASES:
         if not spec.smoke and not HOLD.is_file():
             return "refused", "quiet.HOLD disappeared during the timed window"
+        keys = result["phases"][name] = []
         try:
-            keys = phase(lab, marker, app, app_root, spec, name, seed)
+            keys.extend(phase(lab, marker, app, app_root, spec, name, seed))
         except (RuntimeError, OSError, ValueError) as exc:
             result["errors"][name] = str(exc)
-            break
-        result["phases"][name] = keys
+            if not keys:
+                break
+        if name == "sentence":
+            result["sentence_input"] = held_summary([
+                stamp for train in sentence_trains(keys) for stamp in (*[key["t0_ns"] for key in train], None)])
         # Assess cadence within each trial, excluding idle reset time between trials.
         gaps = {(a["present_ns"], b["present_ns"]) for key in keys
                 for a, b in zip(key["presents"], key["presents"][1:])}
@@ -119,6 +123,8 @@ def drive(result, lab, marker, app, app_root, spec, args):
             offsets.append(offsets[-1] + b-a)
         observed = refresh_summary(offsets, spec.refresh)
         result["phase_refresh"][name] = observed
+        if name in result["errors"]:
+            break
         if not (spec.smoke or observed["verified"]):
             result["errors"][name] = "compositor cadence drifted during workload"
     if not spec.smoke and not HOLD.is_file():
@@ -261,6 +267,8 @@ def phase_report(result, name):
         summary["n"] = held["n"]
     if problem := next((key["receipt_problem"] for key in keys if key.get("receipt_problem")), None):
         details.append(problem)
+    if name == "sentence" and (cadence := result.get("sentence_input")):
+        details.append(f"physical key gap p50/max {display(cadence['p50_ms'])}/{display(cadence['max_ms'])} ms")
     drawn = f"{summary['drawn_n']} / {display(summary['drawn_p50_ms'])} / {display(summary['drawn_p99_ms'])}"
     return [result["app"], result["fixture"], name, counts["status"], str(summary["n"]),
             f"{counts['refused']}/{counts['attempted']}",
@@ -316,6 +324,8 @@ def report(data):
             row = phase_report(result, name)
             if cadence := result.get("phase_refresh", {}).get(name):
                 row[-1] += f" · presents {display(cadence['mean_hz'])} Hz mean"
+                if not cadence["verified"]:
+                    row[-1] += " (unverified)"
             lines.append(table_row(row))
     if "lisp_share" in data:
         lines.extend(share_report(data["lisp_share"]))

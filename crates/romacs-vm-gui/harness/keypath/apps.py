@@ -49,7 +49,7 @@ def make_fixture(root, name):
         "c-ts": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
         "c-classic": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
         "rust": ("fn keypath_fixture() {", "    // fixture body", "// sentence", "}"),
-        "python": ("def keypath_fixture():", "    pass", "# sentence", ""),
+        "python": ("def keypath_fixture():", "    value = 0", "# sentence", ""),
         "elisp": ("(progn", "  (ignore)", ";; sentence", ")"),
     }.get(name)
     if body:

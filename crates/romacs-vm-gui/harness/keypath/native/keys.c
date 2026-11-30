@@ -87,16 +87,19 @@ int main(void) {
     wl_keyboard_release(client);
     fflush(stdout);
     char line[128];
+    uint64_t previous_sent = 0;
     while (fgets(line,sizeof line,stdin)) {
-        uint64_t id, target, hold_ns;
+        uint64_t id, target, hold_ns, spacing;
         uint32_t code, shifted;
-        if (sscanf(line, "%"SCNu64" %"SCNu64" %"SCNu32" %"SCNu32" %"SCNu64,
-                   &id, &target, &code, &shifted, &hold_ns) != 5 || code > 767 ||
-            shifted > 1 || hold_ns > UINT64_C(10000000000))
-            die("key command: id monotonic_ns evdev_code shift hold_ns");
-        dispatch_before(&w, target);
+        if (sscanf(line, "%"SCNu64" %"SCNu64" %"SCNu32" %"SCNu32" %"SCNu64" %"SCNu64,
+                   &id, &target, &code, &shifted, &hold_ns, &spacing) != 6 || code > 767 ||
+            shifted > 1 || hold_ns > UINT64_C(10000000000) || spacing > UINT64_C(10000000000))
+            die("key command: id monotonic_ns evdev_code shift hold_ns minimum_spacing_ns");
+        uint64_t earliest = previous_sent + spacing;
+        dispatch_before(&w, earliest > target ? earliest : target);
         zwp_virtual_keyboard_v1_modifiers(keyboard, shifted ? shift : 0, 0, 0, 0);
         uint64_t sent = now_ns();
+        previous_sent = sent;
         zwp_virtual_keyboard_v1_key(keyboard, (uint32_t)(sent / 1000000),
                                    code, WL_KEYBOARD_KEY_STATE_PRESSED);
         flush_wayland(&w);

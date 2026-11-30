@@ -71,6 +71,13 @@ def wait(check, label, timeout=10, process=None):
     raise RuntimeError(f"timeout waiting for {label}")
 
 
+def marker_text(path):
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return None
+
+
 class Keys:
     def __init__(self, stack, native, root, env):
         self.proc = spawn(stack, [native / "keys"], root, "keys", env,
@@ -100,14 +107,26 @@ class Keys:
         print(line.decode(), file=self.log)
         return json.loads(line)
 
-    def press(self, code, *, shifted=False, target=None, hold_ns=8_000_000):
-        self.seq += 1
-        when = time.monotonic_ns() if target is None else target
-        self.proc.stdin.write(f"{self.seq} {when} {code} {int(shifted)} {hold_ns}\n".encode())
+    def receipt(self, key_id):
         down, up = self.read(), self.read()
-        if [(row["id"], row["type"]) for row in (down, up)] != [(self.seq, "down"), (self.seq, "up")]:
+        if [(row["id"], row["type"]) for row in (down, up)] != [(key_id, "down"), (key_id, "up")]:
             raise RuntimeError("virtual keyboard replies out of order")
         return down | {"released_ns": up["sent_ns"]}
+
+    def presses(self, keys, target, hold_ns=8_000_000, cadence_ns=0):
+        first = self.seq+1
+        commands = []
+        for offset, (code, shifted) in enumerate(keys):
+            self.seq += 1
+            when = target + offset*cadence_ns
+            spacing = cadence_ns if offset else 0
+            commands.append(f"{self.seq} {when} {code} {int(shifted)} {hold_ns} {spacing}\n")
+        self.proc.stdin.write("".join(commands).encode())
+        return [self.receipt(key_id) for key_id in range(first, self.seq+1)]
+
+    def press(self, code, *, shifted=False, target=None, hold_ns=8_000_000):
+        when = time.monotonic_ns() if target is None else target
+        return self.presses([(code, shifted)], when, hold_ns)[0]
 
 
 def tape_records(view, offset):

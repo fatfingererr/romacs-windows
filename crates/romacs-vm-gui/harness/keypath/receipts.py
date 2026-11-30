@@ -75,7 +75,7 @@ def terminal_draws(path):
 
 def terminal_receipts(ingress, key, draws):
     letters = key.get("letters", [key])
-    targets = ([draws.get(letter["tL_ns"]) for letter in letters]
+    targets = ([draws.get(letter["tL_ns"]) if not letter.get("reason") else None for letter in letters]
                if len(ingress) == len(letters) else [None] * len(ingress))
     receipts = []
     for stamp, target in zip(ingress, targets):
@@ -86,6 +86,37 @@ def terminal_receipts(ingress, key, draws):
                            key_to_drawn_ns=done-stamp, source="native present return matched by Wayland feedback")
         receipts.append(receipt)
     return receipts
+
+
+def sentence_trains(keys):
+    start = 0
+    for index, (left, right) in enumerate(zip(keys, keys[1:]), start=1):
+        if left["end_ns"] != right["t0_ns"]:
+            yield keys[start:index]
+            start = index
+    if keys:
+        yield keys[start:]
+
+
+def ingress_windows(name, keys, ingress):
+    def between(start, end):
+        return ingress[bisect_left(ingress, start):bisect_left(ingress, end)]
+
+    if name != "sentence":
+        for key in keys:
+            yield key, between(key["t0_ns"], key["end_ns"]), None
+        return
+    for train in sentence_trains(keys):
+        # Wayland delivers a single focused seat's keys in order. A loaded
+        # client can receive several together after later physical presses.
+        stamps = between(train[0]["t0_ns"], train[-1]["end_ns"])
+        if len(stamps) == len(train) and all(key["t0_ns"] <= stamp for key, stamp in zip(train, stamps)):
+            for key, stamp in zip(train, stamps):
+                yield key, [stamp], None
+        else:
+            problem = f"sentence ingress cannot be matched in order: {len(stamps)} stamps for {len(train)} keys"
+            for key in train:
+                yield key, between(key["t0_ns"], key["end_ns"]), problem
 
 
 def join(path, phases, surface=None):
@@ -99,8 +130,11 @@ def join(path, phases, surface=None):
     else:
         matched, reason = map_settlements(ingress, events)
     for name, keys in phases.items():
-        for key in keys:
-            times = ingress[bisect_left(ingress, key["t0_ns"]):bisect_left(ingress, key["end_ns"])]
+        for key, times, problem in ingress_windows(name, keys, ingress):
+            if problem:
+                key["receipts"] = [draw_receipt(t, None, ()) for t in times]
+                key["receipt_problem"] = problem
+                continue
             key["receipts"] = (terminal_receipts(times, key, feedback) if surface else
                                [draw_receipt(t, matched.get(t), draws) for t in times])
             if not times or name != "held" and len(times) != 1:

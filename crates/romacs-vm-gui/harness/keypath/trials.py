@@ -4,7 +4,7 @@ import os
 import socket
 import time
 
-from lab import HEIGHT, WIDTH, wait
+from lab import HEIGHT, WIDTH, marker_text, wait
 from score import Box, crop, cursor, held_summary, ink, key_record, refresh_summary
 
 SENTENCE = 'if ("cats run'
@@ -14,6 +14,7 @@ EVDEV.update({" ": 57, "(": 10, '"': 40})
 BACKSPACE = 14
 WARMUP = 66  # F8, private Emacs parse/fontification barrier
 HELD_NS = 710_000_000
+HELD_SETTLE_NS = 500_000_000
 CADENCE_NS = 100_000_000
 SETTLE_NS = 150_000_000
 MAX_SETTLE_NS = 1_500_000_000
@@ -127,11 +128,19 @@ def frame_problem(frames):
 
 
 def settle(lab, marker, start, stop, app):
-    wait(lambda: (frames := lab.tape.frames(marker.roi, stop))
-         and len(frames) >= 3 and frames[-1].pixels is not None,
-         "post-key compositor presents", 3, lab.heartbeat)
-    if app.poll() is not None:
-        raise RuntimeError(f"app exited {app.returncode}")
+    # Drain the window's last readbacks. A missing frame is evidence for the
+    # key scorer, even when the compositor cannot deliver another frame yet.
+    deadline = max(time.monotonic_ns(), stop) + 1_000_000_000
+    while time.monotonic_ns() < deadline:
+        for process in (app, lab.heartbeat):
+            if process.poll() is not None:
+                raise RuntimeError(f"{process.args[0]} exited {process.returncode}")
+        frames = lab.tape.frames(marker.roi, start)
+        if frames and frames[-1].ns >= stop:
+            tail = [f for f in frames if f.ns < stop][-2:]
+            if all(f.pixels is not None or f.losses for f in tail):
+                break
+        time.sleep(.006)
     return lab.tape.frames(marker.roi, start, stop)
 
 
@@ -190,7 +199,8 @@ def tap_end(lab, marker, event, column):
 
 def tap_trial(lab, marker, app, text, target):
     start = time.monotonic_ns()
-    events = [press(lab.keys, char, target=target+i*CADENCE_NS) for i, char in enumerate(text)]
+    replies = lab.keys.presses([(EVDEV[char], char in '("') for char in text], target, cadence_ns=CADENCE_NS)
+    events = [reply | {"char": char} for reply, char in zip(replies, text, strict=True)]
     stop = tap_end(lab, marker, events[-1], len(text)-1)
     frames = settle(lab, marker, start - 70_000_000, stop, app)
     ends = [e["sent_ns"] for e in events[1:]] + [stop]
@@ -220,7 +230,7 @@ def held_letters(frames, t0, marker):
 def held_trial(lab, marker, app, target):
     event = press(lab.keys, "a", target=target, hold_ns=HELD_NS)
     t0 = event["sent_ns"]
-    stop = event["released_ns"] + SETTLE_NS
+    stop = event["released_ns"] + HELD_SETTLE_NS
     frames = around(settle(lab, marker, t0 - 70_000_000, stop, app), t0, stop)
     letters = held_letters(frames, t0, marker)
     stamps = [letter["tL_ns"] if not letter["reason"] else None for letter in letters]
@@ -250,18 +260,16 @@ def target_time(seed, hz):
 def phase(lab, marker, app, root, spec, row, seed):
     repetitions = {"single": 20 if spec.smoke else 120, "sentence": 1 if spec.smoke else 12, "held": 1}
     text = "a" if row == "single" else TERMINAL_SENTENCE if spec.terminal else SENTENCE
-    output = []
-    for i in range(repetitions[row]):
+    for _ in range(repetitions[row]):
         ensure_baseline(lab, marker, time.monotonic_ns())
         target = target_time(seed, spec.refresh)
         if row == "held":
-            output.append(held_trial(lab, marker, app, target))
+            yield held_trial(lab, marker, app, target)
         else:
-            output.extend(tap_trial(lab, marker, app, text, target))
+            yield from tap_trial(lab, marker, app, text, target)
         lab.tape.discard_before(time.monotonic_ns())
         if row != "held":
             reset(lab, spec.terminal, len(text), root)
-    return output
 
 
 def warmup(lab, marker, process, root, spec):
@@ -269,8 +277,8 @@ def warmup(lab, marker, process, root, spec):
     if spec.app in ("gnu", "romacs"):
         lab.keys.press(WARMUP)
         ready = root / "warm"
-        wait(ready.is_file, "editor parse and fontification barrier", 45, process)
-        if (status := ready.read_text().strip()) != "ready":
+        status = wait(lambda: marker_text(ready), "editor parse and fontification barrier", 45, process)
+        if status != "ready":
             raise RuntimeError(f"editor warmup failed: {status}")
     ensure_baseline(lab, marker, time.monotonic_ns())
 

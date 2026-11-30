@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import apps
-from receipts import draw_receipt, map_settlements, terminal_draws, terminal_receipts
+from receipts import draw_receipt, ingress_windows, map_settlements, terminal_draws, terminal_receipts
 
 
 class Receipts(unittest.TestCase):
@@ -47,6 +47,20 @@ class Receipts(unittest.TestCase):
         self.assertEqual(identity["version"], "32.0.50")
         self.assertEqual(run.call_args.kwargs["env"]["ROMACS_RUNTIME_ROOT"], str(script.parent))
         self.assertEqual(original, {"HOME": "private"})
+
+
+class SentenceIngress(unittest.TestCase):
+    def test_delayed_ingress_is_joined_by_order_within_one_train(self):
+        keys = [dict(t0_ns=0, end_ns=10), dict(t0_ns=10, end_ns=20),
+                dict(t0_ns=40, end_ns=50)]
+        matches = list(ingress_windows("sentence", keys, [13, 16, 25, 44]))
+        self.assertEqual(matches, list(zip(keys, [[13], [16], [44]], [None]*3)))
+
+    def test_missing_receipt_refuses_the_train_instead_of_shifting_keys(self):
+        keys = [dict(t0_ns=0, end_ns=10), dict(t0_ns=10, end_ns=20)]
+        matches = list(ingress_windows("sentence", keys, [13]))
+        self.assertEqual([stamps for _, stamps, _ in matches], [[], [13]])
+        self.assertTrue(all(problem for _, _, problem in matches))
 
 
 if __name__ == "__main__":
