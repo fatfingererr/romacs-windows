@@ -142,8 +142,10 @@
   (if (eq (window-buffer) (current-buffer)) (selected-window) (get-buffer-window nil t)))
 
 (defun documents--window-size (window)
-  "WINDOW's text area, (WIDTH . HEIGHT) in pixels."
-  (cons (max 32 (window-body-width window t)) (max 32 (window-body-height window t))))
+  "WINDOW's text area, (WIDTH . HEIGHT) in pixels.
+The width leaves a column for the line's end, which would truncate it."
+  (cons (max 32 (- (window-body-width window t) (frame-char-width (window-frame window))))
+        (max 32 (window-body-height window t))))
 
 (defun documents--draw ()
   "Show the view in the buffer, or why there is none."
