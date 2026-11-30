@@ -301,3 +301,14 @@ fn terminal_refresh_publishes_complete_history() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn terminal_publication_repaints_its_indirect_buffer() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "CLONE_READY");
+    vm.eval_source("(setq clone (make-indirect-buffer terminal \"clone\" t)) (switch-to-buffer clone)").unwrap();
+    send(&mut vm, b"go\n");
+    assert!(wait_for_terminal(&mut vm, "clone", "CLONE_NEXT"), "visible indirect buffer needs a repaint");
+}

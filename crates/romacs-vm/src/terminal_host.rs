@@ -367,13 +367,19 @@ impl Vm {
             let (buffer, session, revision) = (binding.buffer, binding.session, binding.revision);
             if !self.live_buffer_value(buffer) {
                 self.close_terminal_binding(session)?;
-                changed |= self.buffer_is_displayed(buffer)?;
+                changed |= self.buffer_text_is_displayed(buffer)?;
                 continue;
             }
             if revision.is_none() || ready.contains(&session) {
                 let update = self.with_terminal_host(|host| host.publication(session))??;
+                let updates_dormant = matches!(&update, TerminalPublication::Delta(batch)
+                    if batch.grids.iter().any(|grid| grid.alternate_screen != batch.alternate_screen));
                 if self.apply_terminal_output(index, update)? {
-                    changed |= self.buffer_is_displayed(self.terminal_bindings[index].buffer)?;
+                    let binding = &self.terminal_bindings[index];
+                    changed |= self.buffer_text_is_displayed(binding.buffer)?;
+                    if updates_dormant && !changed && let Some(screen) = &binding.dormant {
+                        changed |= self.buffer_text_is_displayed(screen.buffer)?;
+                    }
                 }
             }
             index += 1;
