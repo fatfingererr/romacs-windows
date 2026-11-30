@@ -4,12 +4,9 @@
 
 ;;; Commentary:
 
-;; A reply's top-level pipe tables are drawn as grids once the reply ends
-;; (`romacs-markdown-table-grid': columns share the width, cells wrap, a
-;; table too wide is drawn as panels), each keeping its source and the
-;; width it was drawn at in `romacs-agent-log-table'.  A table drawn at
-;; another width than the chat's now is drawn again: as windows resize,
-;; and after earlier turns are put above.
+;; A reply's top-level pipe tables are drawn as grids once it ends.
+;; Their source, width state and grid length are in `romacs-agent-log-table'.
+;; On a width change the windows' spans refit first, then the rest at idle.
 
 ;;; Code:
 
@@ -17,11 +14,18 @@
 (require 'romacs-agent-log)
 (require 'romacs-markdown)
 
+(defvar-local romacs-agent-log-tables--target nil
+  "The chat's last width requested for refitting.")
+(defvar-local romacs-agent-log-tables--next nil
+  "Where the idle table pass resumes, nil when it has finished.")
+(defvar-local romacs-agent-log-tables--timer nil
+  "The idle timer for the next slice.")
+
 (defun romacs-agent-log-tables--window-width ()
-  "The body width of the narrowest window showing the chat, 80 when none."
+  "The narrowest window body width, or the last layout width when hidden."
   (if-let* ((windows (get-buffer-window-list nil nil t)))
       (apply #'min (mapcar #'window-body-width windows))
-    80))
+    (+ 2 (or romacs-agent-log-tables--target 78))))
 
 (defun romacs-agent-log-tables--width ()
   "The columns a table may take: the narrowest window showing the chat,
@@ -42,12 +46,14 @@ less a margin."
   grid)
 
 (defun romacs-agent-log-tables--grid (source width)
-  "SOURCE, a pipe table, as a grid within WIDTH that keeps SOURCE and
-WIDTH in `romacs-agent-log-table', ending in a newline as SOURCE does;
-nil when SOURCE holds no table."
-  (when-let* ((grid (romacs-markdown-table-grid source width)))
+  "Draw SOURCE at WIDTH, keeping the source and (NATURAL . SQUEEZED).
+SQUEEZED is the drawn width when the grid needs more room."
+  (when-let* ((rendered (romacs-markdown-table-grid source width t))
+              (grid (car rendered))
+              (natural (cdr rendered)))
     (unless (string-suffix-p "\n" source) (setq grid (string-remove-suffix "\n" grid)))
-    (propertize (romacs-agent-log-tables--pad-markup grid) 'romacs-agent-log-table (list source width (length grid)))))
+    (propertize (romacs-agent-log-tables--pad-markup grid)
+                'romacs-agent-log-table (list source (cons natural (and (< width natural) width)) (length grid)))))
 
 (defconst romacs-agent-log-tables--drawn
   '(face invisible display fontified composition romacs-agent-log-table)
@@ -68,14 +74,15 @@ its entry and round on the first character, the rest throughout."
       (add-face-text-property 0 (length grid) 'romacs-agent-log-note nil grid))
     (setq grid (romacs-agent-log--sealed grid))
     (romacs-agent-log--writing
-      ;; Diff the text so point, mark, and narrowing follow the surviving cells.
-      (replace-region-contents beg end grid)
-      ;; Matching characters keep old properties in `replace-region-contents'.
-      (let ((at 0))
-        (while (< at (length grid))
-          (let ((next (next-property-change at grid (length grid))))
-            (set-text-properties (+ beg at) (+ beg next) (text-properties-at at grid))
-            (setq at next)))))
+      (let ((inhibit-quit t))
+        ;; Diff the text so point, mark, and narrowing follow the surviving cells.
+        (replace-region-contents beg end grid)
+        ;; Matching characters keep old properties in `replace-region-contents'.
+        (let ((at 0))
+          (while (< at (length grid))
+            (let ((next (next-property-change at grid (length grid))))
+              (set-text-properties (+ beg at) (+ beg next) (text-properties-at at grid))
+              (setq at next))))))
     (length grid)))
 
 (defun romacs-agent-log-tables-draw (start end)
@@ -90,22 +97,110 @@ the chat's width."
         (when-let* ((grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width)))
           (romacs-agent-log-tables--put beg stop grid))))))
 
+(defun romacs-agent-log-tables--refit-next (from to width)
+  "Check the first table in FROM..TO at WIDTH and return its new end."
+  (when-let* (((< from to))
+              (at (text-property-not-all from to 'romacs-agent-log-table nil))
+              (table (get-text-property at 'romacs-agent-log-table)))
+    (let* ((beg (if (and (> at (point-min))
+                         (eq table (get-text-property (1- at) 'romacs-agent-log-table)))
+                    (previous-single-property-change at 'romacs-agent-log-table nil (point-min))
+                  at))
+           (end (next-single-property-change at 'romacs-agent-log-table nil romacs-agent-log--end))
+           (state (nth 1 table))
+           (needs (if (consp state)
+                      (if (cdr state) (/= width (cdr state)) (< width (car state)))
+                    (/= width state))))
+      (if-let* ((needs) (grid (romacs-agent-log-tables--grid (car table) width)))
+          (+ beg (romacs-agent-log-tables--put beg end grid))
+        end))))
+
+(defun romacs-agent-log-tables--refit-range (span width)
+  "Refit every table intersecting SPAN at WIDTH, following its moving end."
+  (let ((at (car span)) (end (copy-marker (min (cdr span) romacs-agent-log--end) t)))
+    (unwind-protect
+        (while (setq at (romacs-agent-log-tables--refit-next at end width)))
+      (set-marker end nil))))
+
+(defun romacs-agent-log-tables--span (from above below)
+  "The logical lines from ABOVE before FROM through BELOW after it."
+  (save-excursion
+    (goto-char from)
+    (forward-line (- above))
+    (cons (point) (progn (goto-char from) (forward-line below) (point)))))
+
+(defun romacs-agent-log-tables--shown (window width)
+  "Refit the lines WINDOW could show at WIDTH, also around its point."
+  (save-restriction
+    (widen)
+    (let* ((height (window-body-height window))
+           (start (romacs-agent-log-tables--span (window-start window) height (* 2 height)))
+           (point (romacs-agent-log-tables--span (window-point window) height height)))
+      (if (and (<= (car start) (cdr point)) (<= (car point) (cdr start)))
+          (romacs-agent-log-tables--refit-range
+           (cons (min (car start) (car point)) (max (cdr start) (cdr point))) width)
+        ;; A replacement later in the buffer leaves the earlier span's positions.
+        (when (< (car start) (car point))
+          (cl-rotatef start point))
+        (romacs-agent-log-tables--refit-range start width)
+        (romacs-agent-log-tables--refit-range point width)))))
+
+(defun romacs-agent-log-tables--before-redisplay (window)
+  "Refit tables reached while the pass at the current width is pending."
+  ;; A start moved beyond the span or a deferred tree-sitter frame can draw an old grid until redisplay or idle.
+  (when (and romacs-agent-log-tables--next
+             (= romacs-agent-log-tables--target (romacs-agent-log-tables--width)))
+    (romacs-agent-log-tables--shown window romacs-agent-log-tables--target)))
+
+(defun romacs-agent-log-tables--cancel ()
+  "Stop this chat's pending pass and remove its redisplay hook."
+  (when romacs-agent-log-tables--timer (cancel-timer romacs-agent-log-tables--timer))
+  (when romacs-agent-log-tables--next (set-marker romacs-agent-log-tables--next nil))
+  (setq romacs-agent-log-tables--timer nil romacs-agent-log-tables--next nil)
+  (remove-hook 'pre-redisplay-functions #'romacs-agent-log-tables--before-redisplay t))
+
+(defun romacs-agent-log-tables--schedule ()
+  (setq romacs-agent-log-tables--timer
+        (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.01) nil
+                             #'romacs-agent-log-tables--slice (current-buffer))))
+
+(defun romacs-agent-log-tables--slice (buffer)
+  "Refit another short slice in BUFFER, stopping for pending input."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq romacs-agent-log-tables--timer nil)
+      (if (not (get-buffer-window buffer 'visible))
+          (progn
+            (setq romacs-agent-log-tables--target nil)
+            (romacs-agent-log-tables--cancel))
+        (save-restriction
+          (widen)
+          (let ((deadline (+ (float-time) 0.002)))
+            (while (and romacs-agent-log-tables--next (not (input-pending-p))
+                        (< (float-time) deadline))
+              (if-let* ((next (romacs-agent-log-tables--refit-next
+                               romacs-agent-log-tables--next romacs-agent-log--end
+                               romacs-agent-log-tables--target)))
+                  (set-marker romacs-agent-log-tables--next next)
+                (romacs-agent-log-tables--cancel)))))
+        (when romacs-agent-log-tables--next (romacs-agent-log-tables--schedule))))))
+
 (defun romacs-agent-log-tables-refit (&rest _)
-  "Draw again each table of the chat drawn at another width than its
-own now.  They are found by their property: a resize is rare, and no
-record of them can go stale."
+  "At a new width refit the shown spans, then schedule a pass at idle."
   (when romacs-agent-log--end
-    (save-restriction
-      (widen)
-      (let ((width (romacs-agent-log-tables--width))
-            (at (point-min)))
-        (while (setq at (text-property-not-all at romacs-agent-log--end 'romacs-agent-log-table nil))
-          (pcase-let* ((`(,source ,drawn ,_) (get-text-property at 'romacs-agent-log-table))
-                       (end (next-single-property-change at 'romacs-agent-log-table nil romacs-agent-log--end)))
-            (setq at (if-let* (((not (eql drawn width)))
-                               (grid (romacs-agent-log-tables--grid source width)))
-                         (+ at (romacs-agent-log-tables--put at end grid))
-                       end))))))))
+    (let ((width (romacs-agent-log-tables--width)))
+      (unless (eql width romacs-agent-log-tables--target)
+        (romacs-agent-log-tables--cancel)
+        (setq romacs-agent-log-tables--target nil)
+        (dolist (window (get-buffer-window-list nil nil 'visible))
+          (romacs-agent-log-tables--shown window width))
+        (let ((inhibit-quit t))
+          (save-restriction
+            (widen)
+            (setq romacs-agent-log-tables--next (copy-marker (point-min) t)))
+          (add-hook 'pre-redisplay-functions #'romacs-agent-log-tables--before-redisplay nil t)
+          (romacs-agent-log-tables--schedule)
+          (setq romacs-agent-log-tables--target width))))))
 
 (defun romacs-agent-log-tables-source (text)
   "Restore complete grids in TEXT to their original Markdown.
