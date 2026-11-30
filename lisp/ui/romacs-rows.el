@@ -11,8 +11,10 @@
 ;;
 ;; A source's ASK is called with VIEW, ANCHOR, N and LAND:
 ;;
-;;   VIEW    what is shown, a plist: :filter (any value the source takes)
-;;           and :order ((COLUMN . DIRECTION)...), DIRECTION `asc' or `desc'
+;;   VIEW    what is shown, a plist: :filter, words its rows must match
+;;           (`romacs-match-rows', over their :cells, indices in a row), or
+;;           what a source that filters itself takes, and :order ((COLUMN .
+;;           DIRECTION)...), DIRECTION `asc' or `desc'
 ;;   ANCHOR  `first' or `last'; (after ID . KEY), (before ID . KEY) or
 ;;           (at ID . KEY), next to or from a row of a page before, KEY its
 ;;           place in the order as the page gave it (ID nil: from KEY on)
@@ -35,6 +37,12 @@
 ;;           change: a page stamped otherwise is not added to one read before
 ;;
 ;; A row that has gone anchors by its KEY: `at' it are the rows after it.
+;; A page may have no row, or fewer than N, and :more t (:less t, backward)
+;; with a :last (:first): nothing in what was looked at, and the rows after
+;; that KEY are still to see.
+;;
+;; A source that is not :filters is asked for its rows without a filter,
+;; and those that match are the page (`romacs-rows-ask').
 
 ;;; Code:
 
@@ -42,7 +50,7 @@
 
 (cl-defstruct (romacs-rows-source (:constructor romacs-rows--make) (:copier nil))
   "A source of rows (romacs-rows.el)."
-  ask (id 0) key cancel listeners)
+  ask (id 0) key cancel listeners filters)
 
 (define-error 'romacs-rows-unsupported "This source of rows can't show that")
 
@@ -50,13 +58,53 @@
   "A source whose pages ASK gives (romacs-rows.el).
 PROPS: :id, the index in a row of what names it (0), :key, a function of a
 row, the KEY of the first one shown and how many rows after it, to the row's
-KEY when it was read, and :cancel, called with a ticket no longer wanted."
+KEY when it was read, :cancel, called with a ticket no longer wanted, and
+:filters, non-nil when ASK filters by VIEW's :filter itself."
   (apply #'romacs-rows--make :ask ask props))
+
+(defconst romacs-rows--budget 0.002 "The seconds one ask looks for rows that match.")
+(defconst romacs-rows--chunk 2000 "The most rows looked at, at once, for those that match.")
 
 (defun romacs-rows-ask (source view anchor n land)
   "Ask SOURCE for N rows of VIEW at ANCHOR: their page, or a ticket, LAND
-called with the page later."
-  (funcall (romacs-rows-source-ask source) view anchor n land))
+called with the page later.  A page of filtered rows may have more."
+  (if (and (plist-get view :filter) (not (romacs-rows-source-filters source)))
+      (romacs-rows--ask-filtered source view anchor n land)
+    (funcall (romacs-rows-source-ask source) view anchor n land)))
+
+(defun romacs-rows--kept (page view)
+  "PAGE's rows that match VIEW's filter."
+  (romacs-match-rows (plist-get page :rows) (plist-get view :filter) (plist-get view :cells)
+                     (plist-get page :start) (plist-get page :n)))
+
+(defun romacs-rows--ask-filtered (source view anchor n land)
+  "`romacs-rows-ask' of SOURCE, which does not filter: its rows' matches,
+looked for until there are N or for `romacs-rows--budget' seconds."
+  (let* ((plain (plist-put (copy-sequence view) :filter nil))
+         (ask (romacs-rows-source-ask source))
+         (backward (or (eq anchor 'last) (eq (car-safe anchor) 'before)))
+         (until (+ (float-time) romacs-rows--budget))
+         (chunk n) (kept nil) (ends nil) (ticket nil))
+    (cl-flet ((result (rows first last)
+                (let ((less (plist-get first :less)) (more (plist-get last :more)))
+                  (list :rows rows :first (plist-get first :first) :last (plist-get last :last) :less less :more more
+                        :stamp (if (equal (plist-get first :stamp) (plist-get last :stamp)) (plist-get last :stamp) 'changed)))))
+      (while
+          (let* ((page (funcall ask plain anchor chunk
+                                (lambda (page) (funcall land (result (romacs-rows--kept page view) page page))))))
+            (if (not (romacs-rows-page-p page))
+                ;; What was found so far is a page; the ticket's comes with the next ask.
+                (progn (if ends (romacs-rows-cancel source page) (setq ticket page)) nil)
+              (let ((rows (romacs-rows--kept page view)))
+                (setq kept (if backward (nconc rows kept) (nconc kept rows))
+                      ends (cons (if backward page (or (car ends) page)) (if backward (or (cdr ends) page) page))
+                      chunk (min romacs-rows--chunk (* 2 chunk))
+                      anchor (if backward `(before nil . ,(plist-get page :first)) `(after nil . ,(plist-get page :last)))))
+              (and (plist-get page (if backward :less :more))
+                   (> (or (plist-get page :n) (length (plist-get page :rows))) 0)
+                   (< (length kept) n)
+                   (< (float-time) until)))))
+      (if ends (result kept (car ends) (cdr ends)) ticket))))
 
 (defun romacs-rows-page-p (page)
   "Whether PAGE is a page, else a ticket."
@@ -99,7 +147,7 @@ PROPS are `romacs-rows-source''s.  A row's KEY is its index."
     (setf (romacs-rows-source-key source) (lambda (_row first n) (+ first n)))
     (setf (romacs-rows-source-ask source)
           (lambda (view anchor n _land)
-            (when (or (plist-get view :filter) (plist-get view :order)) (signal 'romacs-rows-unsupported (list view)))
+            (when (plist-get view :order) (signal 'romacs-rows-unsupported (list view)))
             (pcase-let* ((`(,start . ,n)
                           (pcase anchor
                             ('first (romacs-rows--span 0 n size))
@@ -193,7 +241,6 @@ read in, defines FROM anew, or attaches or detaches what it reads, says so
          (source (romacs-rows-source nil :key (lambda (row &rest _) (funcall key-of row)))))
     (setf (romacs-rows-source-ask source)
           (lambda (view anchor n _land)
-            (when (plist-get view :filter) (signal 'romacs-rows-unsupported (list view)))
             (let* ((order (romacs-rows--sql-order (or (plist-get view :order) order) id))
                    (select (string-join (append (list id) columns (mapcar #'car order)) ", "))
                    (backward (or (eq anchor 'last) (eq (car-safe anchor) 'before))))

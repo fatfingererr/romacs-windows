@@ -2237,6 +2237,7 @@ mod leaf {
     mod labeled_restrictions;
     mod hash_walk;
     mod insert_rows;
+    mod match_rows;
     mod width;
     pub(crate) mod graphics;
     mod coding_safe;
