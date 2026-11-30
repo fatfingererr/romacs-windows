@@ -80,5 +80,86 @@
               (should (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
           (when (timerp romacs-fontify--timer) (cancel-timer romacs-fontify--timer)))))))
 
+(defun romacs-fontify-tests--visit (dir count)
+  "COUNT Emacs Lisp files in DIR, visited as a session visits them (Font
+Lock on) and not shown."
+  (let (buffers)
+    (dotimes (i count)
+      (let ((file (expand-file-name (format "f%d.el" i) dir)))
+        (with-temp-file file (insert "(defun f (x)\n  \"Doc.\"\n  (list x 'a \"s\"))\n"))
+        ;; Font Lock on as a session's `global-font-lock-mode' turns it
+        ;; on, before `find-file-hook' runs.
+        (let ((noninteractive nil)
+              (after-change-major-mode-hook (cons (lambda () (font-lock-mode 1)) after-change-major-mode-hook)))
+          (push (find-file-noselect file) buffers))))
+    (nreverse buffers)))
+
+(defun romacs-fontify-tests--kill (buffers dir)
+  (dolist (buffer buffers)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer (romacs-fontify--drop))
+      (kill-buffer buffer)))
+  (delete-directory dir t))
+
+(ert-deftest romacs-fontify-starts-for-shown-buffers-only ()
+  (let ((dir (make-temp-file "romacs-fontify" t))
+        (isolate-boot 'world) (isolate-world t)
+        (romacs-fontify-isolate t) (romacs-fontify-isolate-size 1)
+        (jit-lock-stealth-time nil)
+        (submitted nil) (buffers nil))
+    (cl-letf (((symbol-function 'isolate-pooled-worker) (lambda (&rest _) 'worker))
+              ((symbol-function 'romacs-fontify--submit)
+               (lambda (&rest _) (push (current-buffer) submitted))))
+      (unwind-protect
+          (progn
+            (setq buffers (romacs-fontify-tests--visit dir 20))
+            ;; Redisplay's window change step: no window shows them.
+            (romacs--run-window-change-functions)
+            (dolist (buffer buffers)
+              (with-current-buffer buffer
+                (should (and font-lock-mode jit-lock-mode))
+                (should-not romacs-fontify--timer)
+                ;; A timer armed before (a retry, an edit) starts nothing.
+                (romacs-fontify--start)
+                (should-not romacs-fontify--timer)))
+            (should-not submitted)
+            (set-window-buffer (selected-window) (car buffers))
+            (romacs--run-window-change-functions)
+            (dolist (buffer (cdr buffers))
+              (should-not (buffer-local-value 'romacs-fontify--timer buffer)))
+            (let ((timer (buffer-local-value 'romacs-fontify--timer (car buffers))))
+              (should (timerp timer))
+              (should (timer--idle-delay timer))
+              (apply (timer--function timer) (timer--args timer)))
+            (should (equal submitted (list (car buffers)))))
+        (romacs-fontify-tests--kill buffers dir)))))
+
+(ert-deftest romacs-fontify-leaves-stealth-to-jit-lock ()
+  ;; A user's `jit-lock-stealth-time' fontifies hidden buffers in the
+  ;; session, as GNU's.
+  (let ((dir (make-temp-file "romacs-fontify" t))
+        (jit-lock-stealth-time 0.1) (jit-lock-stealth-load nil) (jit-lock-stealth-nice nil)
+        (buffers nil))
+    (unwind-protect
+        (let (buffer)
+          (setq buffers (romacs-fontify-tests--visit dir 1) buffer (car buffers))
+          (should (timerp jit-lock-stealth-timer))
+          (should-not (get-buffer-window buffer t))
+          (should-not (with-current-buffer buffer (get-text-property (point-min) 'fontified)))
+          (jit-lock-stealth-fontify)
+          (let ((n 0))
+            ;; Each step as its repeat timer runs it, once idle.
+            (while (and jit-lock-stealth-buffers (< n 100))
+              (cancel-timer jit-lock-stealth-repeat-timer)
+              (jit-lock-stealth-fontify t)
+              (setq n (1+ n))))
+          (with-current-buffer buffer
+            (should (eq (get-text-property (point-min) 'fontified) t))
+            (should (text-property-not-all (point-min) (point-max) 'face nil))))
+      (dolist (timer (list jit-lock-stealth-timer jit-lock-stealth-repeat-timer))
+        (when (timerp timer) (cancel-timer timer)))
+      (setq jit-lock-stealth-timer nil jit-lock-stealth-repeat-timer nil)
+      (romacs-fontify-tests--kill buffers dir))))
+
 (provide 'romacs-fontify-tests)
 ;;; romacs-fontify-tests.el ends here

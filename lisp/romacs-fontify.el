@@ -5,8 +5,9 @@
 
 ;;; Commentary:
 
-;; A large visited buffer is fontified ahead of redisplay in a worker
-;; isolate (lisp/vm/isolate.el) from a snapshot of its text: the worker
+;; A large buffer a window shows is fontified ahead of redisplay in a
+;; worker isolate (lisp/vm/isolate.el) from a snapshot of its text, once
+;; the session idles after a window first shows it: the worker
 ;; runs the buffer's major mode on its own copy, turns on Font Lock and
 ;; calls `jit-lock-function' over it chunk by chunk, as this session's
 ;; redisplay would, starting where the window's text ends.  It
@@ -25,7 +26,11 @@
 ;; the worker's Font Lock setup is the session's (a fingerprint of the
 ;; keywords and region functions, so a user's mode hooks that add
 ;; keywords make the buffer fontify here); an edit drops them and the
-;; buffer is snapshotted again once the session idles.  Property values
+;; buffer is snapshotted again once the session idles.  A buffer no
+;; window shows is never snapshotted: redisplay fontifies it once shown,
+;; as GNU's jit-lock does, and its job starts then.  GNU's stealth
+;; fontification, a user's opt-in (`jit-lock-stealth-time'), still
+;; fontifies hidden buffers in the session.  Property values
 ;; that are not plain data (keymaps, functions, nested lists) are not
 ;; sent: such a run stays a hole the session fontifies itself.
 ;; ledger/divergences VM2-FONTIFY-ISOLATE.
@@ -37,8 +42,9 @@
   :group 'font-lock)
 
 (defcustom romacs-fontify-isolate t
-  "Whether large buffers are fontified ahead of redisplay in a worker.
-Only when this session restored from a world, so a worker adopts it."
+  "Whether large buffers a window shows are fontified in a worker.
+The worker runs ahead of redisplay, and only when this session restored
+from a world, so a worker adopts it."
   :type 'boolean)
 
 (defcustom romacs-fontify-isolate-modes
@@ -210,11 +216,14 @@ place): compared before results are used, so a change made since
 ;;;; Starting and dropping
 
 (defun romacs-fontify--wanted-p ()
-  "Whether the current buffer should be fontified in a worker now."
+  "Whether the current buffer should be fontified in a worker now: a
+window shows it, and it is large, in a mode of
+`romacs-fontify-isolate-modes', with jit-lock on and no job yet."
   (and romacs-fontify-isolate
        (fboundp 'isolate-spawn)
        (eq isolate-boot 'world) isolate-world
        (not romacs-fontify--state) (not romacs-fontify--refused)
+       (get-buffer-window nil t)
        (not (buffer-base-buffer))
        font-lock-mode (bound-and-true-p jit-lock-mode)
        (assq major-mode romacs-fontify-isolate-modes)
@@ -428,16 +437,18 @@ cover BEG..END, else ORIGINAL with LOUDLY."
         (progn (romacs-fontify--apply beg (min end (point-max)) blocks) nil)
       (funcall original beg end loudly))))
 
-(defun romacs-fontify--visited ()
-  "On visiting a file: fontify it in a worker once the session idles."
-  (when (romacs-fontify--wanted-p)
-    (when (timerp romacs-fontify--timer) (cancel-timer romacs-fontify--timer))
-    (setq romacs-fontify--timer (run-with-idle-timer 0.2 nil #'romacs-fontify--start (current-buffer)))))
+(defun romacs-fontify--shown (frame)
+  "After FRAME's windows changed buffers: fontify each buffer they show
+that wants it in a worker, once the session idles, unless one is due."
+  (dolist (window (window-list frame 'nomini))
+    (with-current-buffer (window-buffer window)
+      (when (and (not (timerp romacs-fontify--timer)) (romacs-fontify--wanted-p))
+        (setq romacs-fontify--timer (run-with-idle-timer 0.2 nil #'romacs-fontify--start (current-buffer)))))))
 
 (when (fboundp 'advice-add)
   (advice-add 'font-lock-fontify-region :around #'romacs-fontify--region)
   (add-hook 'isolate-message-functions #'romacs-fontify--receive)
-  (add-hook 'find-file-hook #'romacs-fontify--visited))
+  (add-hook 'window-buffer-change-functions #'romacs-fontify--shown))
 
 (provide 'romacs-fontify)
 ;;; romacs-fontify.el ends here
