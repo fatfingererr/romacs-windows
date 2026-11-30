@@ -208,6 +208,12 @@ impl Tree {
         self.reparse_checks
     }
 
+    /// Forget what the reparse that made this tree took: it was a large
+    /// edit's, no measure of a small one's.
+    pub(crate) fn forget_reparse_checks(&mut self) {
+        self.reparse_checks = 0;
+    }
+
     pub(crate) fn revision(&self) -> Revision {
         self.revision.clone()
     }

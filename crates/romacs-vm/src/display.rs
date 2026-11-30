@@ -3066,6 +3066,14 @@ impl Vm {
         if self.treesit_deferred.as_ref().is_some_and(|kept| kept.contains(&id)) {
             return Ok(Plain::Kept);
         }
+        // A frame that skips `pre-redisplay-functions' fontifies no buffer
+        // still to reparse, its reparse landed or not: fontifying would
+        // take the reparse without `treesit--pre-redisplay', and lose the
+        // ranges it changed. The window keeps its faces for the next frame.
+        if self.treesit_deferred.is_some() && self.treesit_reparse_pending(buffer)? {
+            self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            return Ok(Plain::Kept);
+        }
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
         text.treesit.fontified();
         if self.process_jobs.wake().is_none() {
@@ -3092,16 +3100,18 @@ impl Vm {
     /// `romacs-treesit-show-before-parse': the largest edit a frame shows
     /// before parsing it, in bytes; nothing is shown so when it is not a
     /// positive number.
-    fn treesit_show_limit(&mut self) -> i64 {
+    pub(crate) fn treesit_show_limit(&mut self) -> i64 {
         let slot = self.slot("romacs-treesit-show-before-parse");
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
     /// `romacs-treesit-parse-budget': the parser's progress checks (a
     /// hundred parser operations each) a frame may spend parsing a small
-    /// edit before it shows it; none when it is not a positive number.
+    /// edit before it shows it; none when it is not a positive number, the
+    /// most a parse can count when it is larger.
     fn treesit_parse_budget(&mut self) -> u32 {
         let slot = self.slot("romacs-treesit-parse-budget");
-        self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+        let budget = self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).unwrap_or(0);
+        u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
     }
     /// Parse a small edit due in a shown buffer before the next frame, if
     /// its parse fits `romacs-treesit-parse-budget' (`treesit_parse_now'):

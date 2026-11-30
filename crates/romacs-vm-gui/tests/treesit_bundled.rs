@@ -290,6 +290,112 @@ fn settled(vm: &mut Vm) {
     panic!("the parse never settled");
 }
 
+/// ROUNDS times, KEY typed at point and taken back, each settled: the
+/// face its frame showed the character in, whether that frame left the
+/// edit to the next, and the face it settled to.
+fn typed_rounds(vm: &mut Vm, key: char, rounds: usize) -> Vec<(String, bool, String)> {
+    (0..rounds).map(|_| {
+        vm.eval_source(&format!("(let ((last-command-event ?{key})) (self-insert-command 1))")).unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let shown = printed(vm, "(get-text-property (1- (point)) 'face)");
+        let left = vm.deferred_parse_done();
+        settled(vm);
+        let last = printed(vm, "(get-text-property (1- (point)) 'face)");
+        vm.eval_source("(delete-char -1)").unwrap();
+        settled(vm);
+        (shown, left, last)
+    }).collect()
+}
+
+/// A C buffer whose comment `/* ... *' runs over the lines after it, point
+/// after its last `*', the window showing it: a `/' closes it.
+const OPEN_COMMENT: &str = "int a;\n/* start\nint b;\nint c; *\nint d;\n";
+
+/// The face of OPEN_COMMENT's `int b' once a `/' closed the comment, its
+/// frame built as `frame' builds it, then settled.
+fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
+    vm.eval_source("(let ((last-command-event ?/)) (self-insert-command 1))").unwrap();
+    frame(vm);
+    vm.deferred_parse_done();
+    settled(vm);
+    printed(vm, "(save-excursion (goto-char (point-min)) (search-forward \"int b\") (get-text-property (1- (point)) 'face))")
+}
+
+/// A frame that skips `pre-redisplay-functions' fontifies no buffer whose
+/// reparse is due, so the ranges the reparse changed are not lost: lines
+/// a `/' turns into a comment take the comment's face, whether the
+/// reparse landed from its thread before the frame laid the window out,
+/// or ran before the frame while another window deferred it.
+#[test]
+fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
+    let user = scratch("changed-ranges");
+    let faces = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        // A: the reparse on its thread lands before the frame's layout.
+        typing_buffer_after(&mut vm, "c-ts-mode", "c-ts-mode", OPEN_COMMENT, "int c; *");
+        settled(&mut vm);
+        vm.eval_source("(setq romacs-treesit-parse-budget 0)").unwrap();
+        let landed = closed_comment_face(&mut vm, |vm| {
+            vm.defer_parse().unwrap();
+            for _ in 0..20_000 {
+                if printed(vm, "(romacs--treesit-parsing-p)") == "nil" { break; }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            vm.frame_snapshot(800, 600).unwrap();
+        });
+        vm.eval_source("(progn (setq romacs-treesit-parse-budget 50) (kill-buffer \"typed\"))").unwrap();
+        // B: another window's edit, whose parser tracks lines and columns
+        // and so parses on no thread, defers the frame.
+        vm.eval_source("(progn (set-window-buffer nil (get-buffer-create \"other\")) (set-buffer \"other\") (insert \"int z;\\n\") \
+            (let ((treesit-languages-require-line-column-tracking '(c))) (c-ts-mode)) \
+            (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+            (setq-local fontification-functions '(jit-lock-function)) \
+            (select-window (split-window)))").unwrap();
+        typing_buffer_after(&mut vm, "c-ts-mode", "c-ts-mode", OPEN_COMMENT, "int c; *");
+        settled(&mut vm);
+        vm.eval_source("(with-current-buffer \"other\" (goto-char (point-max)) (insert \"x\"))").unwrap();
+        let beside = closed_comment_face(&mut vm, |vm| {
+            vm.defer_parse().unwrap();
+            vm.frame_snapshot(800, 600).unwrap();
+        });
+        (landed, beside)
+    });
+    assert_eq!(faces, ("font-lock-comment-face".into(), "font-lock-comment-face".into()));
+}
+
+/// An embedded parser nothing asks once its text is out of view (JSDoc in
+/// `js-ts-mode'), and the parser of a killed indirect buffer, hold no key
+/// of the buffer back from its parse before its frame.
+#[test]
+fn parsers_nothing_asks_hold_no_key_back() {
+    let user = scratch("unasked");
+    let runs = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        let text = format!("/** Add.\n * @param {{number}} x the thing\n */\nfunction f(x) {{\n  return x;\n}}\n{}function g(y) {{\n  retur y;\n}}\n",
+                           "const k = 1;\n".repeat(300));
+        typing_buffer_after(&mut vm, "js", "js-ts-mode", &text, "@param");
+        settled(&mut vm);
+        vm.eval_source("(progn (goto-char (point-max)) (search-backward \"retur\") (forward-char 5))").unwrap();
+        settled(&mut vm);
+        let embedded = printed(&mut vm, "(length (treesit-parser-list nil 'jsdoc t))");
+        let alone = typed_rounds(&mut vm, 'n', 6);
+        vm.eval_source("(let ((indirect (clone-indirect-buffer \"indirect\" nil))) \
+            (with-current-buffer indirect (treesit-parser-root-node (treesit-parser-create 'javascript nil t))) \
+            (kill-buffer indirect))").unwrap();
+        settled(&mut vm);
+        let killed = typed_rounds(&mut vm, 'n', 6);
+        (embedded, alone, killed)
+    });
+    let (embedded, alone, killed) = runs;
+    assert_ne!(embedded, "0", "the JSDoc comment made an embedded parser");
+    for (round, (shown, left, last)) in alone.into_iter().chain(killed).enumerate() {
+        assert!(!left && shown == "font-lock-keyword-face" && shown == last, "round {round}: shown {shown}, settled {last}, left {left}");
+    }
+}
+
 /// In a session that can be woken, as a live one is, each key of a run
 /// typed and taken back shows in its own frame the face its text settles
 /// to: a character completing `return' as a keyword, one typed right after
@@ -306,19 +412,7 @@ fn keys_in_a_woken_session_show_their_settled_faces() {
             .map(|(feature, mode, text, after, key)| {
                 typing_buffer_after(&mut vm, feature, mode, text, after);
                 settled(&mut vm);
-                let mut rounds = Vec::new();
-                for _ in 0..16 {
-                    vm.eval_source(&format!("(let ((last-command-event ?{key})) (self-insert-command 1))")).unwrap();
-                    vm.defer_parse().unwrap();
-                    vm.frame_snapshot(800, 600).unwrap();
-                    let shown = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
-                    let left = vm.deferred_parse_done();
-                    settled(&mut vm);
-                    let last = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
-                    rounds.push((shown, left, last));
-                    vm.eval_source("(delete-char -1)").unwrap();
-                    settled(&mut vm);
-                }
+                let rounds = typed_rounds(&mut vm, key, 16);
                 vm.eval_source("(kill-buffer \"typed\")").unwrap();
                 (mode, key, rounds)
             })

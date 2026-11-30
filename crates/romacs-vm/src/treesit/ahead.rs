@@ -328,44 +328,56 @@ impl Vm {
         }
         Ok(state)
     }
+    /// BUFFER's own live parsers, each with its native parser and whether
+    /// it is within its notifiers: not those of another buffer sharing the
+    /// text (an indirect one, shown or not, live or killed).
+    fn treesit_own_parsers(&mut self, buffer: Value) -> crate::Result<Vec<(Rc<RefCell<native::Parser>>, Rc<RefCell<Core>>, bool)>> {
+        let mut own = Vec::new();
+        for (parser, core) in self.treesit_cores(buffer)? {
+            if let data::Object::Treesit(object) = self.object(parser)?
+                && let super::Object::Parser(p) = &**object
+                && p.buffer == buffer && !p.deleted {
+                own.push((p.native.clone(), core, p.within_reparse));
+            }
+        }
+        Ok(own)
+    }
+    /// Whether a parser of BUFFER's own is still to reparse, its reparse
+    /// landed or not: `treesit--pre-redisplay' would take it, with the
+    /// ranges it changed.
+    pub(crate) fn treesit_reparse_pending(&mut self, buffer: Value) -> crate::Result<bool> {
+        let shared = self.treesit_shared(buffer)?;
+        Ok(self.treesit_own_parsers(buffer)?.iter().any(|(_, core, _)| {
+            let c = core.borrow();
+            c.need_reparse && c.can_parse_ahead(shared)
+        }))
+    }
     /// Parse BUFFER's text for its small edit here, before the frame that
-    /// shows it, if its parsers' reparses fit in BUDGET of the parser's
+    /// shows it, if its own parsers' reparses fit in BUDGET of the parser's
     /// progress checks (`native::Parser::parse_within`): each tree waits as
     /// a landed reparse for its parser to take when asked (`ts_reparse`),
-    /// so the frame shows the edit with its final faces. False past the
-    /// budget, or for a parser that reparses only on a thread or when
-    /// asked (a first parse, one that tracks lines and columns, one with a
-    /// reparse on a thread, one whose last reparse took more than the
-    /// budget, as an edit of a large file full of errors does): the frame
-    /// then shows the edit before its parse (`Vm::defer_parse`). Twins
-    /// share one parse.
+    /// so the frame shows the edit with its final faces. A parser whose
+    /// reparse landed for the text as it stands (an embedded one nothing
+    /// asked) needs none. False past the budget, or for a parser that
+    /// reparses only on a thread or when asked (`treesit_parse_base`): the
+    /// frame then shows the edit before its parse (`Vm::defer_parse`).
+    /// Twins share one parse.
     pub(crate) fn treesit_parse_now(&mut self, buffer: Value, mut budget: u32) -> crate::Result<bool> {
-        let shared = self.treesit_shared(buffer)?;
         let mut parsed: Vec<(View, native::Tree)> = Vec::new();
-        for (parser, core) in self.treesit_cores(buffer)? {
-            {
-                let c = core.borrow();
-                if !c.need_reparse { continue; }
-                let Some(tree) = &c.tree else { return Ok(false) };
-                if tree.reparse_checks() > budget || c.linecols.is_some() || c.ahead.is_some() || !c.can_parse_ahead(shared) { return Ok(false); }
+        for (native, core, within) in self.treesit_own_parsers(buffer)? {
+            if !core.borrow().need_reparse || core.borrow_mut().ahead.as_mut().is_some_and(Ahead::current) {
+                continue;
             }
-            let (native, owner) = match self.object(parser)? {
-                data::Object::Treesit(object) => match &**object {
-                    super::Object::Parser(p) if !p.deleted && !p.within_reparse => (p.native.clone(), p.buffer),
-                    _ => return Ok(false),
-                },
-                _ => return Ok(false),
-            };
+            let Some(old) = self.treesit_parse_base(buffer, &core, within, budget)? else { return Ok(false) };
             let Some(language) = native.borrow().language() else { return Ok(false) };
-            let view = View { owner, language, ranges: native.borrow().included_ranges(), visible: core.borrow().visible };
+            let view = View { owner: buffer, language, ranges: native.borrow().included_ranges(), visible: core.borrow().visible };
             let tree = match parsed.iter().find(|(seen, _)| *seen == view) {
                 Some((_, tree)) => tree.duplicate(),
                 None => {
                     let Some(text) = self.treesit_text_of(buffer)? else { return Ok(false) };
                     let offset = |position: i64| usize::try_from(position - 1).unwrap_or(0);
                     let reader = Reader::new(Some(text.body()), (offset(view.visible.0), offset(view.visible.1)));
-                    let old = core.borrow();
-                    let Ok(Some(tree)) = native.borrow_mut().parse_within(old.tree.as_ref(), &reader, &mut budget) else { return Ok(false) };
+                    let Ok(Some(tree)) = native.borrow_mut().parse_within(Some(&old), &reader, &mut budget) else { return Ok(false) };
                     parsed.push((view.clone(), tree.duplicate()));
                     tree
                 }
@@ -373,6 +385,28 @@ impl Vm {
             core.borrow_mut().ahead = Some(Ahead::landed(view.visible, tree));
         }
         Ok(true)
+    }
+    /// The tree CORE's reparse in `treesit_parse_now' starts from: a
+    /// landed reparse that fell behind the text, edited up to it, else the
+    /// parser's own tree. None for a parser that reparses only on a thread
+    /// or when asked: one with no tree, one that tracks lines and columns,
+    /// one WITHIN its notifiers, one whose reparse is still on a thread,
+    /// and one whose last reparse took more than BUDGET, as an edit of a
+    /// large file full of errors does.
+    fn treesit_parse_base(&mut self, buffer: Value, core: &Rc<RefCell<Core>>, within: bool, budget: u32) -> crate::Result<Option<native::Tree>> {
+        {
+            let mut c = core.borrow_mut();
+            let costly = c.tree.as_ref().is_none_or(|tree| tree.reparse_checks() > budget);
+            if within || costly || c.linecols.is_some() || c.ahead.as_mut().is_some_and(|ahead| !ahead.ready()) {
+                return Ok(None);
+            }
+        }
+        let behind = core.borrow_mut().ahead.take();
+        let visible = core.borrow().visible;
+        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(None) };
+        let behind = behind.and_then(|ahead| ahead.finish(text.body()))
+            .filter(|(_, region, _)| *region == visible).map(|(tree, _, _)| tree);
+        Ok(behind.or_else(|| core.borrow().tree.as_ref().map(native::Tree::duplicate)))
     }
     /// BUFFER's accessible region now, as a parser's view: 1-based bytes.
     fn treesit_view(&mut self, buffer: Value) -> crate::Result<Option<(i64, i64)>> {
