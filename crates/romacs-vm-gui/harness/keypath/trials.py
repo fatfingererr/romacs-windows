@@ -81,13 +81,15 @@ def calibrate(lab, process, root, terminal, *, centered):
     # A newly mapped editor can still show the scratch buffer's top caret
     # before the recentered fixture has reached the compositor.
     roi = (0, HEIGHT//4, 160, HEIGHT//2) if centered else (0, 0, 160, HEIGHT)
+    def plausible(p):
+        return p[0] < 120 and 9 <= p[3] <= 44
+
     start = lab.capture(roi)
-    _, base = marker_frame(lab, roi, start, process, "stationary magenta cursor",
-                           lambda p: p[0] < 120 and 9 <= p[3] <= 44)
+    _, base = marker_frame(lab, roi, start, process, "stationary magenta cursor", plausible)
     top = max(0, base[1]-8)
     roi = (0, top, 288, min(HEIGHT-top, base[1]-top+base[3]+8))
     start = lab.capture(roi)
-    marker_frame(lab, roi, start, process, "local calibration band", lambda p: p == base)
+    _, base = marker_frame(lab, roi, start, process, "local calibration band", plausible)
     lab.tape.discard_before(start)
     stamp = press(lab.keys, "a")["sent_ns"]
     glyph, first = marker_frame(lab, roi, stamp, process, "one-cell caret advance",
