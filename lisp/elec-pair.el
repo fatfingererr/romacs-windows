@@ -308,47 +308,64 @@ pair.  UNCONDITIONAL indicates that the variables `electric-pair-pairs'
 or `electric-pair-text-pairs' were used to look up syntax.
 STRING-OR-COMMENT-START indicates that point is inside a comment or
 string."
-  (let* ((pre-string-or-comment (or (bobp)
-                                    (nth 8 (save-excursion
-                                             (syntax-ppss (1- (point)))))))
-         (post-string-or-comment (nth 8 (syntax-ppss (point))))
-         (string-or-comment (and post-string-or-comment
-                                 pre-string-or-comment))
-         (table-syntax-and-pair
-          (electric-pair--with-syntax string-or-comment
-            (list (char-syntax command-event)
-                  (or (matching-paren command-event)
-                      command-event))))
-         (fallback (if string-or-comment
-                       (append electric-pair-text-pairs
-                               electric-pair-pairs)
-                     electric-pair-pairs))
-         (direct (assq command-event fallback))
-         (reverse (rassq command-event fallback)))
-    (cond
-     ((cl-loop
-       for pairs in fallback
-       if (and
-	   (stringp (car pairs))
-	   (looking-back (car pairs) (pos-bol)))
-         return (list
-                 'str
-                 ;; Get pair ender
-                 (if (proper-list-p pairs)
-                     (nth 1 pairs)
-                   (cdr pairs))
-                 nil
-                 ;; Check if pairs have to insert a space after
-                 ;; first pair was inserted.
-                 (if (proper-list-p pairs)
-                     (nth 2 pairs)))))
-     ((memq (car table-syntax-and-pair)
-            '(?\" ?\( ?\) ?\$))
-      (append table-syntax-and-pair (list nil string-or-comment)))
-     (direct (if (eq (car direct) (cdr direct))
-                 (list ?\" command-event t string-or-comment)
-               (list ?\( (cdr direct) t string-or-comment)))
-     (reverse (list ?\) (car reverse) t string-or-comment)))))
+  ;; A string opener can match regardless of the inserted character.
+  (when (or (not (characterp command-event))
+            (memq (char-syntax command-event) '(?\" ?\( ?\) ?\$))
+            (not (and (boundp 'electric-pair-text-syntax-table)
+                      (syntax-table-p electric-pair-text-syntax-table)
+                      (boundp 'electric-pair-pairs)
+                      (boundp 'electric-pair-text-pairs)))
+            (with-syntax-table electric-pair-text-syntax-table
+              (memq (char-syntax command-event) '(?\" ?\( ?\) ?\$)))
+            (cl-loop for alist in (list electric-pair-pairs electric-pair-text-pairs)
+                     thereis
+                     (or (not (proper-list-p alist))
+                         (cl-loop for pair in alist
+                                  thereis (or (not (listp pair))
+                                              (stringp (car pair))
+                                              (eq (car pair) command-event)
+                                              (eq (cdr pair) command-event))))))
+    (let* ((pre-string-or-comment (or (bobp)
+                                      (nth 8 (save-excursion
+                                               (syntax-ppss (1- (point)))))))
+           (post-string-or-comment (nth 8 (syntax-ppss (point))))
+           (string-or-comment (and post-string-or-comment
+                                   pre-string-or-comment))
+           (table-syntax-and-pair
+            (electric-pair--with-syntax string-or-comment
+              (list (char-syntax command-event)
+                    (or (matching-paren command-event)
+                        command-event))))
+           (fallback (if string-or-comment
+                         (append electric-pair-text-pairs
+                                 electric-pair-pairs)
+                       electric-pair-pairs))
+           (direct (assq command-event fallback))
+           (reverse (rassq command-event fallback)))
+      (cond
+       ((cl-loop
+         for pairs in fallback
+         if (and
+             (stringp (car pairs))
+             (looking-back (car pairs) (pos-bol)))
+           return (list
+                   'str
+                   ;; Get pair ender
+                   (if (proper-list-p pairs)
+                       (nth 1 pairs)
+                     (cdr pairs))
+                   nil
+                   ;; Check if pairs have to insert a space after
+                   ;; first pair was inserted.
+                   (if (proper-list-p pairs)
+                       (nth 2 pairs)))))
+       ((memq (car table-syntax-and-pair)
+              '(?\" ?\( ?\) ?\$))
+        (append table-syntax-and-pair (list nil string-or-comment)))
+       (direct (if (eq (car direct) (cdr direct))
+                   (list ?\" command-event t string-or-comment)
+                 (list ?\( (cdr direct) t string-or-comment)))
+       (reverse (list ?\) (car reverse) t string-or-comment))))))
 
 (defun electric-pair--insert (char times)
   (let ((last-command-event char)

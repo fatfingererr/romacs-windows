@@ -658,7 +658,7 @@ impl Vm {
         let mut point = point.clamp(accessible.start.0, accessible.end.0);
         while text.char_of_byte(ByteOffset(point)).is_err() { point -= 1; }
         text.point = ByteOffset(point);
-        // HOST(pure, internal): the buffer's modified flag, not a file's
+        // HOST(pure): the buffer's modified flag, not a file's
         text.state.set_modified(false);
         Ok(text.edits_revision())
     }

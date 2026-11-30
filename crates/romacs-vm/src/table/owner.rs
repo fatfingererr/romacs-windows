@@ -24,12 +24,6 @@ pub(crate) const OWNER: u8 = 0x04;
 /// A heap's flag byte: the world heap while an owner's turn is open. A store
 /// into a world holder takes the slow path.
 pub(crate) const WORLD: u8 = 0x08;
-/// A heap's flag byte in shared mode (`owner_thread.rs`): the heap is not
-/// this mutator's home, so a store into one of its holders takes the slow
-/// path, which refuses it. `H_BUF` has it too: every buffer's handle is
-/// there, and only the home buffer's is this mutator's (`Storage::view`'s
-/// handle owner), so its stores pass the slow path and no other's do.
-pub(crate) const FOREIGN: u8 = 0x10;
 
 /// What a free entry of a new card holds: an entry kind owner heaps
 /// allocate (with the feature off, every type, and nothing asked).
@@ -96,15 +90,6 @@ pub(crate) struct Heaps {
     /// frees some, or a new card's padding adds some, none is searched for
     /// again (each search would cross the owners' free entries anew).
     world_full: bool,
-    /// Shared mode is on (`owner_thread.rs`): every heap but the open
-    /// owner's is `FOREIGN`, and growth is refused.
-    shared: bool,
-    /// In shared mode, the home buffer's entry (the objects table's), whose
-    /// stores pass in whatever card it sits; else `usize::MAX`.
-    home_buffer: usize,
-    /// In shared mode, the entries of the buffers in world cards, sorted
-    /// (`note_world_buffers`): no side, refused their reads.
-    world_buffers: Vec<usize>,
     pub(super) stats: Stats,
     /// Cards a world allocation's searches entered, for tests.
     #[cfg(test)]
@@ -131,7 +116,7 @@ pub(crate) struct Stats {
 impl Default for Heaps {
     fn default() -> Self {
         Self { card: Vec::new(), flags: [0; 256], owner: WORLD_HEAP, bump: (0, 0), cursors: Box::new([(0, 0); 256]), cards: Vec::new(),
-            owned_end: 0, world_full: false, shared: false, home_buffer: usize::MAX, world_buffers: Vec::new(), stats: Stats::default(),
+            owned_end: 0, world_full: false, stats: Stats::default(),
             #[cfg(test)]
             searched: 0 }
     }
@@ -141,30 +126,8 @@ impl<T> Table<T> {
     /// The flag byte a store into entry I tests: its card's heap's, and the
     /// colour's `FROZEN`. One branch decides the slow path.
     #[inline(always)]
-    /// `holder_flags` while entry I's colour is inline, else every bit (the
-    /// caller's slow path then decides): no cold call.
-    #[inline(always)]
-    pub(super) fn holder_flags_inline(&self, i: usize) -> u8 {
-        match self.colors.exclusive_get(i) {
-            Some(&color) => self.heaps.flags[usize::from(self.heaps.card[i / CARD])] | (color & super::FROZEN),
-            None => u8::MAX,
-        }
-    }
     pub(super) fn holder_flags(&self, i: usize) -> u8 {
-        // The heap first, from this table's own card map: an entry of no side
-        // (`Storage::view`) gives its flags with no borrow of its colour, and
-        // its store takes the slow path, which refuses it.
-        let flags = self.heaps.flags[usize::from(self.heaps.card[i / CARD])];
-        if self.foreign(flags, i) {
-            return flags;
-        }
-        flags | (self.colors[i] & super::FROZEN)
-    }
-    /// Whether entry I, its heap's flags FLAGS, is another side's in shared
-    /// mode: a `FOREIGN` heap's, but for the home buffer's handle.
-    #[inline(always)]
-    fn foreign(&self, flags: u8, i: usize) -> bool {
-        flags & FOREIGN != 0 && i != self.heaps.home_buffer
+        self.heaps.flags[usize::from(self.heaps.card[i / CARD])] | (self.colors[i] & super::FROZEN)
     }
     /// The card map follows the cards (`push`, `cut`, `collector_prepend`,
     /// `dense`): a new card is the world's.
@@ -178,100 +141,6 @@ impl<T> Table<T> {
         self.heaps.flags = [common; 256];
         if self.flags & OWNER != 0 {
             self.heaps.flags[usize::from(WORLD_HEAP)] |= WORLD;
-        }
-        if self.heaps.shared {
-            let home = (self.flags & OWNER != 0).then_some(usize::from(self.heaps.owner));
-            for (heap, flags) in self.heaps.flags.iter_mut().enumerate() {
-                if Some(heap) != home {
-                    *flags |= FOREIGN;
-                }
-            }
-        }
-    }
-    /// Turn shared mode on or off for this table (`owner_thread.rs`), the
-    /// open owner's heap its home, HOME_BUFFER the home buffer's entry when
-    /// this is the objects table (else `usize::MAX`).
-    pub(crate) fn set_shared(&mut self, on: bool, home_buffer: usize) {
-        self.heaps.shared = on;
-        // Shared, the master's own elements are parked too: every access, its
-        // own, takes the storage's cold path, where the reader rule runs. The
-        // entries park first and come back last, so they are never inline
-        // while the colours or cards are parked: `store_parts`' unchecked
-        // block indexes those whenever an entry is inline.
-        if on {
-            self.entries.park();
-            self.assert_parked_in_order();
-            self.colors.park();
-            self.assert_parked_in_order();
-            self.cards.park();
-        } else {
-            self.cards.unshare();
-            self.assert_parked_in_order();
-            self.colors.unshare();
-            self.assert_parked_in_order();
-            self.entries.unshare();
-        }
-        self.assert_parked_in_order();
-        self.heaps.home_buffer = if on { home_buffer } else { usize::MAX };
-        self.sync_heap_flags();
-    }
-    /// Inline entries mean inline colours and cards (`set_shared`'s order).
-    fn assert_parked_in_order(&self) {
-        assert!(
-            !self.entries.is_exclusive() || (self.colors.is_exclusive() && self.cards.is_exclusive()),
-            "a table's entries are inline only while its colours and cards are"
-        );
-    }
-    /// The reader rule (owner-heaps P1 rule 4), in shared mode, before entry I
-    /// is reached: the world's entries and the home heap's may be read, and of
-    /// `H_BUF`'s the home buffer's alone; any other is refused, before a
-    /// reference to it is formed. Every shared-mode read comes here: the
-    /// elements are parked, so none is indexed inline.
-    #[cold]
-    #[inline(never)]
-    fn reader_check(&self, i: usize) {
-        if !self.heaps.shared {
-            return;
-        }
-        let Some(&heap) = self.heaps.card.get(i / CARD) else { return };
-        let home = (self.flags & OWNER != 0).then_some(self.heaps.owner);
-        let readable = heap == WORLD_HEAP || Some(heap) == home || (heap == H_BUF && i == self.heaps.home_buffer);
-        if !readable {
-            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("read heap {heap} entry {i}"));
-        }
-        // A buffer is read by its owner, not its card: one in a world card
-        // (made before any owner's heap) is no side for either mutator.
-        if heap == WORLD_HEAP && self.heaps.world_buffers.binary_search(&i).is_ok() {
-            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("read world buffer {i}"));
-        }
-    }
-    /// `Index` past the inline elements: the reader rule, then the element.
-    #[cold]
-    #[inline(never)]
-    #[track_caller]
-    pub(super) fn index_cold(&self, i: usize) -> &T {
-        self.reader_check(i);
-        self.entries.at(i)
-    }
-    /// `get` past the inline elements: the reader rule, then the element.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn get_cold(&self, i: usize) -> Option<&T> {
-        if i >= self.entries.len() {
-            return None;
-        }
-        self.reader_check(i);
-        Some(self.entries.at(i))
-    }
-    /// In shared mode, refuse WHAT: growth of this table's storage, a world
-    /// allocation. WHAT's name is made out of line: a `String` in an
-    /// allocating handler's frame would keep its dispatch from being a jump,
-    /// so WHAT captures by value.
-    #[inline]
-    #[track_caller]
-    pub(super) fn refuse_if_shared(&self, what: impl FnOnce() -> String) {
-        if self.heaps.shared {
-            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, what);
         }
     }
     /// Open OWNER's turn: allocation goes to its heap, and the world's
@@ -348,28 +217,11 @@ impl<T> Table<T> {
 }
 
 impl<T: Fill> Table<T> {
-    /// Note, before shared mode parks the elements, the entries of the
-    /// buffers in world cards (`Heaps::world_buffers`), or (OFF) forget them.
-    pub(crate) fn note_world_buffers(&mut self, on: bool) {
-        self.heaps.world_buffers = if on {
-            (0..self.entries.len()).filter(|&i| self.heaps.card.get(i / CARD) == Some(&WORLD_HEAP) && self.entries[i].buffer()).collect()
-        } else {
-            Vec::new()
-        };
-    }
     /// The slow path's own part for entry I: what made the store slow. On
     /// one mutator the store then goes ahead, a world holder's too.
     #[cold]
     pub(super) fn owner_slow_store(&mut self, i: usize) {
         let flags = self.holder_flags(i);
-        if self.heaps.shared {
-            if flags & FOREIGN != 0 && i != self.heaps.home_buffer {
-                crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("store heap {} entry {i}", self.heaps.card[i / CARD]));
-            }
-            if flags & super::FROZEN != 0 {
-                crate::owner_thread::refuse_with(crate::owner_thread::Kind::Owner, || format!("store frozen entry {i}"));
-            }
-        }
         if flags & WORLD != 0 {
             self.heaps.stats.world_stores += 1;
             if self.entries[i].buffer() {
@@ -412,7 +264,6 @@ impl<T: Fill> Table<T> {
             self.heaps.stats.handles += 1;
         }
         if heap == WORLD_HEAP {
-            self.refuse_if_shared(|| "world handle".to_owned());
             return self.alloc_stamped(value, stamp);
         }
         debug_assert!(heap == H_BUF, "a handle's heap is no owner's");
@@ -463,9 +314,6 @@ impl<T: Fill> Table<T> {
     /// A new card of HEAP at the table's end, every entry free; its first.
     /// What the last card left short of a whole card is padded free.
     fn new_card(&mut self, heap: u8) -> usize {
-        // The table's storage grows: shared mode's heaps use cards claimed
-        // before it (`preclaim`).
-        self.refuse_if_shared(move || format!("card-claim {heap}"));
         let start = self.entries.len().next_multiple_of(CARD);
         let added = start + CARD - self.entries.len();
         // The cards and the colours before the entries (`store_parts`).
@@ -487,24 +335,5 @@ impl<T: Fill> Table<T> {
         self.heaps.owned_end = start + CARD;
         self.heaps.stats.cards += 1;
         start
-    }
-    /// Claim CARDS new cards for the open owner's heap, every entry free,
-    /// before shared mode: its allocations then fill them by the bump cursor
-    /// and the claim of a card already the heap's, growing nothing.
-    pub(crate) fn preclaim(&mut self, cards: usize) {
-        if self.flags & OWNER == 0 {
-            return;
-        }
-        let (heap, h) = (self.heaps.owner, usize::from(self.heaps.owner));
-        if self.heaps.cards.len() <= h {
-            self.heaps.cards.resize_with(h + 1, || (Vec::new(), 0));
-        }
-        let from = self.heaps.cards[h].1;
-        for _ in 0..cards {
-            self.new_card(heap);
-        }
-        // The search for a free entry starts where it did, so the first new
-        // card is found first.
-        self.heaps.cards[h].1 = from;
     }
 }

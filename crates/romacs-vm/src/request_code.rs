@@ -382,13 +382,7 @@ impl Vm {
         // unless it holds collection (`Vm::may_collect`). Only an outermost
         // request retires request code, so only one collects for its count.
         let outermost = self.mutator.stack.depth() == 0;
-        // Shared mode defers the boundary's collection to its end, code
-        // retirement's too (`owner_thread.rs`).
-        #[cfg(feature = "owner-heaps")]
-        let deferred = self.shared();
-        #[cfg(not(feature = "owner-heaps"))]
-        let deferred = false;
-        if !deferred && self.may_collect(0)
+        if self.may_collect(0)
             && self.mutator.stack.is_empty()
             && (self.collection_due()
                 || (outermost && self.request_code.since_collection >= self.code_collection_threshold()))

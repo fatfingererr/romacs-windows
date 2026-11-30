@@ -509,13 +509,8 @@ impl Vm {
     }
 
     /// print.c PVEC_PROCESS: VALUE's name if it is a process, inside
-    /// #<process ...> when QUOTED. A thread owner reaches no process (census
-    /// row Process): the refusal comes before any `&Process`.
+    /// #<process ...> when QUOTED.
     fn printed_process(&self, value: Value, quoted: bool) -> Option<String> {
-        if matches!(self.object_if(value), Some(data::Object::Process(_))) {
-            #[cfg(feature = "owner-heaps")]
-            crate::owner_thread::refuse_host("process");
-        }
         let Some(data::Object::Process(process)) = self.object_if(value) else { return None };
         let name = crate::symkey::escape_text(&self.process_name_text(process)).into_owned();
         Some(if quoted { format!("#<process {name}>") } else { name })
