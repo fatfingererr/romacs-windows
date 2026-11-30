@@ -48,21 +48,22 @@ impl<T> Table<T> {
         }
         Some(word * 64 + bits.trailing_zeros() as usize)
     }
-    /// After a sweep's books, before its cards are cleared: each card it
-    /// swept (a minor's set cards, a full's every card) opened if it has
-    /// `OPEN_FREE` free entries, the last card's part past the table's end
-    /// counted free, and closed if not. The cursor goes down to the lowest
-    /// opened, a full's to it whatever it was.
-    pub(super) fn open_swept(&mut self, minor: bool) {
+    /// After a sweep's books: each card of RUNS, what it swept (a minor's
+    /// set cards, a full's every card), opened if it has `OPEN_FREE` free
+    /// entries, the last card's part past the table's end counted free, and
+    /// closed if not. The cursor goes down to the lowest opened, a full's to
+    /// it whatever it was.
+    pub(super) fn open_swept(&mut self, runs: &[std::ops::Range<usize>], minor: bool) {
         let cards = self.cards.len();
         self.open.resize(cards.div_ceil(64), 0);
         if !cards.is_multiple_of(64) && let Some(last) = self.open.last_mut() {
             *last &= (1 << (cards % 64)) - 1;
         }
-        // Runs of whole cards, the last cut at the table's end.
-        let runs = if minor { self.touched() } else { std::iter::once(0..self.colors.len()).collect() };
+        // Runs of whole cards, the last cut at the table's end, which a
+        // full may have cut lower since.
+        let len = self.colors.len();
         let mut lowest = usize::MAX;
-        for run in runs {
+        for run in runs.iter().map(|run| run.start.min(len)..run.end.min(len)) {
             for (k, colors) in self.colors[run.clone()].chunks(CARD).enumerate() {
                 let card = run.start / CARD + k;
                 let bit = 1 << (card % 64);

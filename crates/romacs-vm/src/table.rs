@@ -109,6 +109,22 @@ fn word_of(bytes: &[u8]) -> u64 {
     }
 }
 
+/// RUNS, the entries of the set cards so far, with those of the cards SET
+/// says are set, word W's eight, each card ended at the table's LEN.
+fn add_cards(runs: &mut Vec<std::ops::Range<usize>>, w: usize, mut set: u64, len: usize) {
+    while set != 0 {
+        let k = set.trailing_zeros() as usize / 8;
+        set &= !(0xFF << (k * 8));
+        let card = w * 8 + k;
+        let range = card * CARD..((card + 1) * CARD).min(len);
+        if range.is_empty() { return; }
+        match runs.last_mut() {
+            Some(run) if run.end == range.start => run.end = range.end,
+            _ => runs.push(range),
+        }
+    }
+}
+
 /// Whether an entry of colour COLOR is in use and no mark has reached it.
 /// STICKY is `OLD` in a minor collection's mark, to which every old entry
 /// counts as reached already, and 0 in any other (to which the image's
@@ -189,6 +205,8 @@ impl<T> RawTable<T> {
     pub(crate) fn is_free(&self, i: usize) -> bool {
         self.color(i).load(Ordering::Relaxed) & IN_USE == 0
     }
+    /// The entries it holds, for a test's whole sweep.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -934,7 +952,7 @@ impl<T> Table<T> {
         }
         (self.free, self.quarantined, self.marking, self.sticky, self.image_reached) = (free, quarantined, false, 0, false);
         // What a sweep stopped part way freed is handed out as a full's is.
-        self.open_swept(false);
+        self.open_swept(&self.whole(), false);
         #[cfg(feature = "owner-heaps")]
         self.owner_cards_swept();
         self.generation += 1;
@@ -947,12 +965,13 @@ impl<T> Table<T> {
         let raw = tests::raw_of(self);
         let mut destroy = destroy;
         let swept = tests::sweep_whole(&raw, quarantine, |_, entry| destroy(entry));
-        self.swept(swept, quarantine);
+        self.swept(swept, quarantine, &self.whole());
         swept.freed
     }
     /// The books of a sweep in ranges (`RawTable::sweep_range'), SWEPT in
-    /// all: a full's of every entry, a minor's of the set cards (`touched`).
-    pub(crate) fn swept(&mut self, swept: RangeSwept, quarantine: bool) {
+    /// all, of RUNS: a full's every entry (`whole`), a minor's set cards
+    /// (`touched`).
+    pub(crate) fn swept(&mut self, swept: RangeSwept, quarantine: bool, runs: &[std::ops::Range<usize>]) {
         if quarantine { self.quarantined += swept.freed } else { self.free += swept.freed }
         let minor = self.sticky == OLD;
         (self.marking, self.sticky, self.image_reached) = (false, 0, false);
@@ -971,8 +990,8 @@ impl<T> Table<T> {
             let last = swept.last;
             self.cut(last);
         }
-        // The cards it swept are still set: which are open now.
-        self.open_swept(minor);
+        // Which of the cards it swept are open now.
+        self.open_swept(runs, minor);
         self.cards.fill(0);
     }
     /// Drop the entries from LEN on, all free tombstones.
@@ -1092,26 +1111,28 @@ impl<T> Table<T> {
     /// and read as it does the young; being roots, all survive, and the
     /// sweep leaves them old again. No other colour is written. A minor that
     /// ends any other way promotes everything (`Vm::promote_all`), which
-    /// ages them again. Only the cards stored into are looked at (`STORED`),
-    /// and in them a word of eight colours with none dirty is passed at one
-    /// test.
-    pub(crate) fn read_again(&mut self) -> Vec<usize> {
+    /// ages them again. Only the cards of RUNS (`touched`) stored into are
+    /// looked at (`STORED`), and in them a word of eight colours with none
+    /// dirty is passed at one test.
+    pub(crate) fn read_again(&mut self, runs: &[std::ops::Range<usize>]) -> Vec<usize> {
         let mut again = Vec::new();
-        let runs = self.set_cards(STORED);
-        let image = &mut self.image;
+        let (cards, image) = (&self.cards, &mut self.image);
         let dirty = LOW_BITS * u64::from(DIRTY);
         for run in runs {
-            let colors = &mut self.colors[run.clone()];
-            for (w, word) in colors.chunks_mut(8).enumerate() {
-                if word_of(word) & dirty == 0 { continue; }
-                for (k, color) in word.iter_mut().enumerate() {
-                    if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
-                        let i = run.start + w * 8 + k;
-                        // A store into an image entry, recorded before the
-                        // sweep clears its DIRTY.
-                        if i < image.len { image.remember(i); }
-                        *color &= !OLD;
-                        again.push(i);
+            for card in run.start / CARD..run.end.div_ceil(CARD) {
+                if cards[card] & STORED == 0 { continue; }
+                let start = card * CARD;
+                for (w, word) in self.colors[start..(start + CARD).min(run.end)].chunks_mut(8).enumerate() {
+                    if word_of(word) & dirty == 0 { continue; }
+                    for (k, color) in word.iter_mut().enumerate() {
+                        if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
+                            let i = start + w * 8 + k;
+                            // A store into an image entry, recorded before the
+                            // sweep clears its DIRTY.
+                            if i < image.len { image.remember(i); }
+                            *color &= !OLD;
+                            again.push(i);
+                        }
                     }
                 }
             }
@@ -1119,30 +1140,23 @@ impl<T> Table<T> {
         again
     }
     /// The entries of the set cards, in runs of whole cards (the last cut
-    /// at the table's end): all of the table a minor sweeps.
+    /// at the table's end): all of the table a minor reads again or sweeps,
+    /// found once, a word of eight cards at a time: a table's are mostly
+    /// clear.
     pub(crate) fn touched(&self) -> Vec<std::ops::Range<usize>> {
-        self.set_cards(STORED | FRESH)
-    }
-    /// The entries of the cards with any of BITS, as `touched`. The cards
-    /// are read eight at a word: a table's are mostly clear.
-    fn set_cards(&self, bits: u8) -> Vec<std::ops::Range<usize>> {
         let len = self.entries.len();
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        for (w, word) in self.cards.chunks(8).enumerate() {
-            let mut set = word_of(word) & (LOW_BITS * u64::from(bits));
-            while set != 0 {
-                let k = set.trailing_zeros() as usize / 8;
-                set &= !(0xFF << (k * 8));
-                let card = w * 8 + k;
-                let range = card * CARD..((card + 1) * CARD).min(len);
-                if range.is_empty() { return runs; }
-                match runs.last_mut() {
-                    Some(run) if run.end == range.start => run.end = range.end,
-                    _ => runs.push(range),
-                }
-            }
+        let (words, rest) = self.cards.as_slice().as_chunks::<8>();
+        for (w, word) in words.iter().enumerate() {
+            let set = u64::from_le_bytes(*word);
+            if set != 0 { add_cards(&mut runs, w, set, len); }
         }
+        add_cards(&mut runs, words.len(), word_of(rest), len);
         runs
+    }
+    /// The whole table as one run: what a full sweeps.
+    pub(crate) fn whole(&self) -> Vec<std::ops::Range<usize>> {
+        std::iter::once(0..self.entries.len()).collect()
     }
     /// Under verify, at a minor's start: every entry in use outside a set
     /// card is exactly old and clean, which is what lets a minor pass the

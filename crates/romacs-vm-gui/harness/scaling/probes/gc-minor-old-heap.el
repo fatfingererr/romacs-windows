@@ -14,8 +14,9 @@
 ;; instructions per old item over the eight minors: a pass over every
 ;; table entry or colour shows here, however small its cost an entry
 ;; (608 when a minor swept and scanned whole tables, 41 when the young took
-;; the lowest free entry anywhere).  What is left, 16, is not attributed
-;; yet; reading every table's card bytes, eight at a word, is part of it.
+;; the lowest free entry anywhere, 16 when it read the card bytes three
+;; times).  What is left, 3, is mostly its one read of every table's card
+;; bytes, eight at a word: about 0.8 instructions a card.
 (scaling-probe gc-minor-old-heap :n 50000 :slope 40
   :setup (let ((all nil))
            (dotimes (i (* 4 n))

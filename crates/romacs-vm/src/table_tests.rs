@@ -164,8 +164,8 @@ fn minor_sweep(t: &mut Table<Value>, live: &[usize]) -> RangeSwept {
     let runs = t.touched();
     let raw = raw_for(t, true);
     for &i in live { assert!(raw.claim(i), "{i} young and unclaimed"); }
-    let swept = runs.into_iter().fold(RangeSwept::default(), |all, run| all.and(sweep_in(&raw, run, false, |_, v| *v = Value::NIL)));
-    t.swept(swept, false);
+    let swept = runs.iter().fold(RangeSwept::default(), |all, run| all.and(sweep_in(&raw, run.clone(), false, |_, v| *v = Value::NIL)));
+    t.swept(swept, false, &runs);
     swept
 }
 
@@ -180,13 +180,13 @@ fn a_minor_meets_only_the_cards_changed_since_the_last_collection() {
     let raw = raw_of(&mut t);
     for i in 0..256 { if i != 130 { assert!(raw.claim(i)); } }
     let swept = tests::sweep_whole(&raw, false, |_, v| *v = Value::NIL);
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert!(t.settled() && t.touched().is_empty(), "a full leaves no card set");
     t.set(70, Value::TRUE);
     let (young, end) = (t.alloc(Value::NIL), t.alloc(Value::NIL));
     assert_eq!((young, end), (256, 257), "past the lone hole, in a card mostly in use: at the end");
     assert_eq!(t.touched(), [64..128, 256..258]);
-    assert_eq!(t.read_again(), [70], "the old entry stored into, and no other");
+    assert_eq!(t.read_again(&t.touched()), [70], "the old entry stored into, and no other");
     // The young at the end dies, and stays the table's: the next young
     // take it again. A full cuts it.
     assert_eq!(minor_sweep(&mut t, &[70, young]).freed, 1, "the young dead");
@@ -382,7 +382,7 @@ fn a_minor_reads_again_only_the_cards_stored_into() {
     // Half of cards 0 and 2 free: both open.
     for i in (0..320).filter(|i| !(0..32).contains(i) && !(160..192).contains(i)) { assert!(raw.claim(i)); }
     let swept = tests::sweep_whole(&raw, false, |_, v| *v = Value::NIL);
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     let young: Vec<usize> = (0..32).map(|_| t.alloc(Value::NIL)).collect();
     assert_eq!(young, (0..32).collect::<Vec<_>>(), "into a card no store reached");
     t.set(130, Value::TRUE);
@@ -390,8 +390,9 @@ fn a_minor_reads_again_only_the_cards_stored_into() {
     assert_eq!(stored, 160, "a handout into the card stored into");
     t.set(260, Value::TRUE);
     assert_eq!(t.touched(), [0..64, 128..192, 256..320], "every card changed is swept");
-    assert_eq!(t.set_cards(STORED), [128..192, 256..320], "only those stored into are read");
-    assert_eq!(t.read_again(), [130, 260]);
+    let stored: Vec<usize> = (0..t.cards.len()).filter(|&card| t.cards[card] & STORED != 0).collect();
+    assert_eq!(stored, [2, 4], "only those stored into are read");
+    assert_eq!(t.read_again(&t.touched()), [130, 260]);
 }
 
 /// Allocation takes free entries in the cards a sweep left at least half
@@ -680,6 +681,6 @@ fn a_changed_table_is_not_held() {
     let raw = raw_of(&mut t);
     for i in 0..100 { assert!(raw.claim(i)); }
     let swept = sweep_whole(&raw, false, |_, _| {});
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert!(!raw.holds(&t), "swept with every entry kept");
 }

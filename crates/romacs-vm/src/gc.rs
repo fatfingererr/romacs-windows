@@ -1489,7 +1489,7 @@ impl Vm {
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
-            self.sweep_in_place(&marking, own);
+            self.sweep_in_place(&marking, own, &self.whole_tables());
             lap.lap(&mut self.gc_times, Phase::Sweep);
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
@@ -1782,11 +1782,16 @@ impl Vm {
     }
     /// Free in place what MARKING left unmarked: every survivor is left old
     /// and clean, and the logs empty.
-    fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker) {
+    /// Every table as one run, what a full sweeps.
+    fn whole_tables(&self) -> [Vec<std::ops::Range<usize>>; 4] {
+        [self.conses.whole(), self.closures.whole(), self.cells.whole(), self.objects.whole()]
+    }
+    /// Sweep the tables' RUNS, a full's each whole, a minor's set cards.
+    fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker, runs: &[Vec<std::ops::Range<usize>>; 4]) {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));
         let verify = self.gc_stress.verify;
-        let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own);
+        let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
         // The dead with side effects, still where they were, end here, on
         // this thread, before the books may cut a table's dead tail: markers
         // leave their buffers, the referrers index lets them go, and the
@@ -1797,10 +1802,10 @@ impl Vm {
         for &i in &dead {
             self.objects.collector_entries_mut()[i as usize] = data::Object::Free;
         }
-        self.conses.swept(swept[0], verify);
-        self.closures.swept(swept[1], verify);
-        self.cells.swept(swept[2], verify);
-        self.objects.swept(swept[3], verify);
+        self.conses.swept(swept[0], verify, &runs[0]);
+        self.closures.swept(swept[1], verify, &runs[1]);
+        self.cells.swept(swept[2], verify, &runs[2]);
+        self.objects.swept(swept[3], verify, &runs[3]);
         marking.finish(own);
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
@@ -1866,11 +1871,15 @@ impl Vm {
             self.objects.check_cards("object");
         }
         let mut again: Vec<Value> = roots.to_vec();
-        again.extend(self.conses.read_again().into_iter().map(|i| Value::reference(i, 3)));
-        again.extend(self.closures.read_again().into_iter().map(|i| Value::reference(i, 4)));
-        again.extend(self.cells.read_again().into_iter().map(|i| Value::reference(i, 5)));
-        let mut objects = self.objects.read_again();
+        // The set cards, found once: what is read again and swept.
+        let mut runs = [self.conses.touched(), self.closures.touched(), self.cells.touched(), self.objects.touched()];
+        again.extend(self.conses.read_again(&runs[0]).into_iter().map(|i| Value::reference(i, 3)));
+        again.extend(self.closures.read_again(&runs[1]).into_iter().map(|i| Value::reference(i, 4)));
+        again.extend(self.cells.read_again(&runs[2]).into_iter().map(|i| Value::reference(i, 5)));
+        let mut objects = self.objects.read_again(&runs[3]);
         let (read, holders) = self.node_holders();
+        // Holders read again set cards of their own, for the sweep to meet.
+        if !read.is_empty() { runs[3] = self.objects.touched(); }
         objects.extend(read);
         // Old, and marked as the young are: what they hold is no growth.
         let old_payload: usize = objects.iter().map(|&i| data::payload_bytes(&self.objects[i])).sum();
@@ -1913,7 +1922,7 @@ impl Vm {
         self.sweep_young_regions(&regions);
         lap.lap(&mut self.gc_times, Phase::Weak);
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
-        self.sweep_in_place(&marking, own);
+        self.sweep_in_place(&marking, own, &runs);
         // The next full is paced by what the old generation grew by: the
         // payload the young that survived hold now, beside what earlier
         // minors since the last full promoted. Neither what the dead were
