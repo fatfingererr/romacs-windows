@@ -387,6 +387,11 @@ pub(crate) struct StringMatcher {
     syntax: syntax::SyntaxSource,
 }
 
+enum MatcherText<'a> {
+    String(Value),
+    Multibyte(&'a [u8]),
+}
+
 impl StringMatcher {
     fn new(sources: &[Value], key: Translation, translation: Option<regex::CaseTranslation>, syntax: syntax::SyntaxSource) -> Self {
         Self { sources: sources.to_vec(), patterns: vec![None; sources.len()], key, translation, syntax }
@@ -418,11 +423,7 @@ impl Vm {
     pub(crate) fn string_matcher_matches_bytes(&mut self, matcher: &mut StringMatcher, bytes: &[u8])
         -> std::result::Result<bool, prim::Fault> {
         for i in 0..matcher.sources.len() {
-            let id = self.string_matcher_pattern(matcher, i)?;
-            self.regexp_aim(id, true).map_err(|fault| self.regexp_fault(fault))?;
-            let found = self.string_matcher_search_bytes(matcher, id, bytes)
-                .map_err(|fault| self.regexp_fault(fault))?;
-            if found.is_none() { return Ok(false); }
+            if self.string_matcher_search(matcher, i, MatcherText::Multibyte(bytes))?.is_none() { return Ok(false); }
         }
         Ok(true)
     }
@@ -444,7 +445,7 @@ impl Vm {
     /// Whether STRING matches every pattern of MATCHER, in order.
     pub(crate) fn string_matcher_matches(&mut self, matcher: &mut StringMatcher, string: Value) -> std::result::Result<bool, prim::Fault> {
         for i in 0..matcher.sources.len() {
-            if self.string_matcher_search(matcher, i, string)?.is_none() { return Ok(false); }
+            if self.string_matcher_search(matcher, i, MatcherText::String(string))?.is_none() { return Ok(false); }
         }
         Ok(true)
     }
@@ -453,21 +454,38 @@ impl Vm {
     /// MATCHER's pattern I in STRING; None when it does not match.
     pub(crate) fn string_matcher_groups(&mut self, matcher: &mut StringMatcher, i: usize, string: Value)
         -> std::result::Result<Option<Vec<Option<(usize, usize)>>>, prim::Fault> {
-        let Some(registers) = self.string_matcher_search(matcher, i, string)? else { return Ok(None) };
+        let Some(registers) = self.string_matcher_search(matcher, i, MatcherText::String(string))? else { return Ok(None) };
         let view = self.str_view(string).ok_or_else(|| prim::Fault::Wrong("stringp", string))?;
         let input = Input::new(view.bytes(), view.chars, view.is_multibyte());
         let groups = register_spans(&registers, |byte| Ok(input.character(byte)));
         Ok(Some(groups.map_err(|fault| self.regexp_fault(fault))?))
     }
 
-    fn string_matcher_search(&mut self, matcher: &mut StringMatcher, i: usize, string: Value)
+    fn string_matcher_search(&mut self, matcher: &mut StringMatcher, i: usize, text: MatcherText<'_>)
         -> std::result::Result<Option<MatchRegisters>, prim::Fault> {
         let id = self.string_matcher_pattern(matcher, i)?;
-        let view = || prim::Fault::Wrong("stringp", string);
-        let multibyte = self.str_view(string).ok_or_else(view)?.is_multibyte();
-        self.regexp_aim(id, multibyte).map_err(|fault| self.regexp_fault(fault))?;
-        let bytes = self.str_view(string).ok_or_else(view)?.bytes();
-        self.string_matcher_search_bytes(matcher, id, bytes).map_err(|fault| self.regexp_fault(fault))
+        let run = |vm: &mut Self| -> SearchResult<Option<MatchRegisters>> {
+            let multibyte = match text {
+                MatcherText::String(string) => vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?.is_multibyte(),
+                MatcherText::Multibyte(_) => true,
+            };
+            vm.regexp_aim(id, multibyte)?;
+            let armed = vm.arm_regexp_quit();
+            let bytes = match text {
+                MatcherText::String(string) => vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?.bytes(),
+                MatcherText::Multibyte(bytes) => bytes,
+            };
+            let pattern = vm.regexp_cached(id)?;
+            let syntax = syntax::VmSyntax::new(vm, matcher.syntax.clone());
+            let found = regex::re_search(pattern, bytes, 0, bytes.len() as isize, &syntax, usize::MAX);
+            vm.regexp_quit(armed)?;
+            if regex::take_matcher_overflow() {
+                return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
+            }
+            Ok(found.map(|(_, registers)| registers))
+        };
+        let found = if crate::host::inspect_enabled() { self.with_site_leaf(run) } else { run(self) };
+        found.map_err(|fault| self.regexp_fault(fault))
     }
 
     fn string_matcher_pattern(&mut self, matcher: &mut StringMatcher, i: usize)
@@ -483,17 +501,6 @@ impl Vm {
             }
         };
         Ok(id)
-    }
-
-    fn string_matcher_search_bytes(&self, matcher: &StringMatcher, id: PatternId, bytes: &[u8])
-        -> SearchResult<Option<MatchRegisters>> {
-        let pattern = self.regexp_cached(id)?;
-        let syntax = syntax::VmSyntax::new(self, matcher.syntax.clone());
-        let found = regex::re_search(pattern, bytes, 0, bytes.len() as isize, &syntax, usize::MAX);
-        if regex::take_matcher_overflow() {
-            return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
-        }
-        Ok(found.map(|(_, registers)| registers))
     }
 
     /// PATTERN compiled, for the longest match when POSIX, with the

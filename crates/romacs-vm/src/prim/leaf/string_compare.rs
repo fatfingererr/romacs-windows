@@ -70,6 +70,8 @@ pub(crate) struct BufferNamePrefix {
 }
 
 impl BufferNamePrefix {
+    pub(crate) fn is_empty(&self) -> bool { self.input.is_empty() }
+
     pub(crate) fn matches(&self, cx: &Leaf<'_>, name: &str) -> std::result::Result<bool, Fault> {
         let length = self.input.len();
         if length == 0 { return Ok(true); }

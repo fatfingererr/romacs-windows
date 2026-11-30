@@ -4209,7 +4209,7 @@ See `read-file-name' for the meaning of the arguments."
 	val))))
 
 (declare-function romacs--buffer-name-completions "crates/romacs-vm/src/prims/completion.rs"
-                  (string predicate &optional except))
+                  (string &optional except))
 
 (defun internal-complete-buffer-except (&optional buffer)
   "Perform completion on all buffers excluding BUFFER.
@@ -4221,7 +4221,7 @@ Like `internal-complete-buffer', but removes BUFFER from the completion list."
       (if (and (eq action t) (null predicate)
                (fboundp 'romacs--buffer-name-completions)
                (subrp (symbol-function 'internal-complete-buffer)))
-          (romacs--buffer-name-completions string nil except)
+          (romacs--buffer-name-completions string except)
         (completion-table-with-predicate #'internal-complete-buffer filter nil
                                          string predicate action)))))
 

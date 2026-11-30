@@ -344,11 +344,20 @@ prompt's field; elsewhere `point-min'."
   (cond
    ((eq flag 'metadata)
     '(metadata (category . buffer) (cycle-sort-function . identity)))
-   ((eq flag t) (romacs--buffer-name-completions string predicate))
-   ((memq flag '(nil lambda))
+   ((and (eq flag t) (null predicate)) (romacs--buffer-name-completions string))
+   ((memq flag '(nil lambda t))
     (let ((alist (mapcar (lambda (buffer) (cons (buffer-name buffer) buffer)) (buffer-list))))
-      (if flag (test-completion string alist predicate)
-        (try-completion string alist predicate))))))
+      (cond
+       ((null flag) (try-completion string alist predicate))
+       ((eq flag 'lambda) (test-completion string alist predicate))
+       (t
+        (let ((names (all-completions string alist predicate)))
+          (if (> (length string) 0)
+              names
+            (let ((visible (delq nil (mapcar (lambda (name) (unless (eq (aref name 0) ?\s) name))
+                                             names))))
+              (cond (visible visible)
+                    ((= (length names) (length alist)) names)))))))))))
 
 (defun romacs--yes-or-no-p (prompt)
   "fns.c Fyes_or_no_p, without dialog boxes: ask until the answer read

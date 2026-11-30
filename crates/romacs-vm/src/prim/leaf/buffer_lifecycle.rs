@@ -166,9 +166,11 @@ impl Leaf<'_> {
             .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
         order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
     }
-    /// The buffer order for a walk that makes Lisp values as it advances.
-    pub(crate) fn buffer_order(&self) -> Vec<Value> {
-        self.vm.buffer_order()
+    pub(crate) fn buffer_order_walk(&self) -> crate::buffer_order::BufferOrderWalk {
+        self.vm.buffer_order.walk()
+    }
+    pub(crate) fn buffer_order_next(&self, walk: &mut crate::buffer_order::BufferOrderWalk) -> Option<Value> {
+        self.vm.buffer_order.advance(walk)
     }
     /// The name of a live BUFFER, still in the buffer model.
     pub(crate) fn live_buffer_name(&self, buffer: Value) -> Option<&str> {
@@ -179,17 +181,12 @@ impl Leaf<'_> {
         let name = crate::buffer::buffer_name_object(self.live_buffer_name(buffer)?);
         Some(self.vm.allocate_object(name))
     }
-    /// The (name . buffer) entries required by a Lisp completion predicate.
-    pub(crate) fn buffer_completion_entries(&mut self) -> (Value, usize) {
-        let mut entries = Value::NIL;
-        let mut count = 0;
-        for buffer in self.buffer_order().into_iter().rev() {
-            let Some(name) = self.buffer_completion_name(buffer) else { continue };
-            let entry = self.cons(name, buffer);
-            entries = self.cons(entry, entries);
-            count += 1;
-        }
-        (entries, count)
+    /// EXCEPT in the model's name encoding, when it can equal a buffer name.
+    pub(crate) fn buffer_completion_exclusion(&self, except: Value) -> Option<String> {
+        let view = self.vm.str_view(except)?;
+        let name = crate::buffer::buffer_name_from_view(&view);
+        (name.chars().count() == view.chars && crate::buffer::buffer_name_bytes(&name).as_ref() == view.bytes)
+            .then_some(name)
     }
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
         self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
