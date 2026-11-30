@@ -717,7 +717,6 @@ fn main() {
     // Its workers, and itself as one, are this build (`ROMACS_BUILD_ID`,
     // build.rs): a worker whose hello names another is refused.
     romacs_vm::isolate_set_build_id(env!("ROMACS_BUILD_ID"));
-    romacs_vm::process_start();
     // A session's every end says why (exit.rs); other modes keep their own.
     let end = match std::panic::catch_unwind(run) {
         Ok(Ok(None)) => return,
@@ -1328,6 +1327,22 @@ fn record_painted(shared: &mut prompt::Shared, shown: Shown) -> Shown {
     shown
 }
 
+/// EVENT as the command loop's input: the event to lend it for the Lisp
+/// reader, if LIVE, and the key or pointer it stands for. A pointer's is
+/// nothing without a host keyboard, or outside the windows of PAINTED, where
+/// the loop's own clicks have run; but a release ends a PRESSED one anywhere.
+fn command_input(event: InputEvent, live: bool, painted: &romacs_layout_input::FrameSnapshot, pressed: bool) -> (Option<InputEvent>, Option<romacs_vm::CommandEvent>) {
+    let read = native::reaches_reader(&event, Some(painted), pressed);
+    if matches!(event, InputEvent::PositionedPointer(_)) && !(live && read) { return (None, None); }
+    let raw = match &event {
+        &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } if live =>
+            Some(InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id }),
+        InputEvent::PositionedPointer(_) => Some(event.clone()),
+        _ => None,
+    };
+    (raw, native::translate(event))
+}
+
 /// A mouse button event over the root frame's tab bar as the Lisp that
 /// runs its binding (`romacs--tab-bar-click'): the column of the painted
 /// character under the pointer, past the last one when none is.
@@ -1452,7 +1467,7 @@ fn native_admission(event: InputEvent)
     let ingress = delivery.as_ref().and_then(romacs_display_protocol::input_progress::InputDelivery::ingress);
     // Each pressed key's ingress on CLOCK_MONOTONIC, for latency to a
     // point outside the editor (terminal_latency_live.py).
-    if tracing() && let Some(at) = ingress {
+    if tracing() && matches!(event, InputEvent::Key { .. }) && let Some(at) = ingress {
         crate::diagnostic_line(&json!({"diagnostic":"key-ingress","monotonic_ns":latency::monotonic_ns(at.into_instant())}));
     }
     (event, delivery, ingress)
@@ -1838,7 +1853,7 @@ fn evaluate(
                 let (event, delivery, ingress) = native_admission(event);
                 received = ingress;
                 // read_char's timer_stop_idle: Emacs is idle until a key arrives.
-                if live && timers::ends_idle(&event) { vm.timer_stop_idle(); }
+                if live && timers::ends_idle(&event, Some(&previous.frame.snapshot)) { vm.timer_stop_idle(); }
                 command_start = Instant::now();
                 if live && let InputEvent::WindowResize { width: w, height: h, scale_factor, .. } = event {
                     // A HiDPI output: images decode at its device pixels.
@@ -1855,8 +1870,9 @@ fn evaluate(
                     continue;
                 }
                 // A click on the tab bar or the status bar runs its binding
-                // there and then.
-                if live && let Some(click) = tab_bar_click(&previous, &event).or_else(|| status_bar_click(&previous, &event)) {
+                // there and then; a window's press ends in its release.
+                let held = host.borrow().pressed && native::releases(&event);
+                if live && !held && let Some(click) = tab_bar_click(&previous, &event).or_else(|| status_bar_click(&previous, &event)) {
                     if let Err(error) = vm.eval_source(&click) { echo::show(&mut vm, &error)?; }
                     live_presentation.changed();
                     continue;
@@ -1907,12 +1923,7 @@ fn evaluate(
                 }
                 // The Lisp command loop reads the key itself, from the queue
                 // lent to the host keyboard.
-                let raw = match &event {
-                    &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } if live =>
-                        Some(InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id }),
-                    _ => None,
-                };
-                let key = native::translate(event);
+                let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
             };

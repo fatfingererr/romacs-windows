@@ -308,47 +308,64 @@ pair.  UNCONDITIONAL indicates that the variables `electric-pair-pairs'
 or `electric-pair-text-pairs' were used to look up syntax.
 STRING-OR-COMMENT-START indicates that point is inside a comment or
 string."
-  (let* ((pre-string-or-comment (or (bobp)
-                                    (nth 8 (save-excursion
-                                             (syntax-ppss (1- (point)))))))
-         (post-string-or-comment (nth 8 (syntax-ppss (point))))
-         (string-or-comment (and post-string-or-comment
-                                 pre-string-or-comment))
-         (table-syntax-and-pair
-          (electric-pair--with-syntax string-or-comment
-            (list (char-syntax command-event)
-                  (or (matching-paren command-event)
-                      command-event))))
-         (fallback (if string-or-comment
-                       (append electric-pair-text-pairs
-                               electric-pair-pairs)
-                     electric-pair-pairs))
-         (direct (assq command-event fallback))
-         (reverse (rassq command-event fallback)))
-    (cond
-     ((cl-loop
-       for pairs in fallback
-       if (and
-	   (stringp (car pairs))
-	   (looking-back (car pairs) (pos-bol)))
-         return (list
-                 'str
-                 ;; Get pair ender
-                 (if (proper-list-p pairs)
-                     (nth 1 pairs)
-                   (cdr pairs))
-                 nil
-                 ;; Check if pairs have to insert a space after
-                 ;; first pair was inserted.
-                 (if (proper-list-p pairs)
-                     (nth 2 pairs)))))
-     ((memq (car table-syntax-and-pair)
-            '(?\" ?\( ?\) ?\$))
-      (append table-syntax-and-pair (list nil string-or-comment)))
-     (direct (if (eq (car direct) (cdr direct))
-                 (list ?\" command-event t string-or-comment)
-               (list ?\( (cdr direct) t string-or-comment)))
-     (reverse (list ?\) (car reverse) t string-or-comment)))))
+  ;; A string opener can match regardless of the inserted character.
+  (when (or (not (characterp command-event))
+            (memq (char-syntax command-event) '(?\" ?\( ?\) ?\$))
+            (not (and (boundp 'electric-pair-text-syntax-table)
+                      (syntax-table-p electric-pair-text-syntax-table)
+                      (boundp 'electric-pair-pairs)
+                      (boundp 'electric-pair-text-pairs)))
+            (with-syntax-table electric-pair-text-syntax-table
+              (memq (char-syntax command-event) '(?\" ?\( ?\) ?\$)))
+            (cl-loop for alist in (list electric-pair-pairs electric-pair-text-pairs)
+                     thereis
+                     (or (not (proper-list-p alist))
+                         (cl-loop for pair in alist
+                                  thereis (or (not (listp pair))
+                                              (stringp (car pair))
+                                              (eq (car pair) command-event)
+                                              (eq (cdr pair) command-event))))))
+    (let* ((pre-string-or-comment (or (bobp)
+                                      (nth 8 (save-excursion
+                                               (syntax-ppss (1- (point)))))))
+           (post-string-or-comment (nth 8 (syntax-ppss (point))))
+           (string-or-comment (and post-string-or-comment
+                                   pre-string-or-comment))
+           (table-syntax-and-pair
+            (electric-pair--with-syntax string-or-comment
+              (list (char-syntax command-event)
+                    (or (matching-paren command-event)
+                        command-event))))
+           (fallback (if string-or-comment
+                         (append electric-pair-text-pairs
+                                 electric-pair-pairs)
+                       electric-pair-pairs))
+           (direct (assq command-event fallback))
+           (reverse (rassq command-event fallback)))
+      (cond
+       ((cl-loop
+         for pairs in fallback
+         if (and
+             (stringp (car pairs))
+             (looking-back (car pairs) (pos-bol)))
+           return (list
+                   'str
+                   ;; Get pair ender
+                   (if (proper-list-p pairs)
+                       (nth 1 pairs)
+                     (cdr pairs))
+                   nil
+                   ;; Check if pairs have to insert a space after
+                   ;; first pair was inserted.
+                   (if (proper-list-p pairs)
+                       (nth 2 pairs)))))
+       ((memq (car table-syntax-and-pair)
+              '(?\" ?\( ?\) ?\$))
+        (append table-syntax-and-pair (list nil string-or-comment)))
+       (direct (if (eq (car direct) (cdr direct))
+                   (list ?\" command-event t string-or-comment)
+                 (list ?\( (cdr direct) t string-or-comment)))
+       (reverse (list ?\) (car reverse) t string-or-comment))))))
 
 (defun electric-pair--insert (char times)
   (let ((last-command-event char)
@@ -388,6 +405,60 @@ when to fall back to `parse-partial-sexp'."
           (parse-partial-sexp (point-min) pos)
         quick-ppss))))
 
+;; `scan-sexps' finds each list enclosing point by reading back to its
+;; opener, and that none is left by reading back to the beginning of the
+;; buffer.  That last question a parse up to point answers too.
+(defvar-local electric-pair--scan-table nil
+  "The syntax table last scanned under, consed to what the scan read of it.
+That is a child of it in which every multibyte character is a symbol
+constituent, as `multibyte-syntax-as-symbol' has it.")
+
+(defun electric-pair--scan-table ()
+  "Return the syntax table that `scan-sexps' reads multibyte characters by."
+  (unless (eq (car electric-pair--scan-table) (syntax-table))
+    (let ((table (make-syntax-table (syntax-table))))
+      (set-char-table-range table (cons 128 (max-char)) '(3))
+      (setq electric-pair--scan-table (cons (syntax-table) table))))
+  (cdr electric-pair--scan-table))
+
+(defun electric-pair--scan-state ()
+  "Return the parse state at point of the text as `scan-sexps' reads it.
+That is under the syntax table in use, not `syntax-ppss-table', and by
+the `syntax-table' properties there are: a backward scan sets none."
+  (with-syntax-table (if (and multibyte-syntax-as-symbol
+                              (/= (position-bytes (point)) (point)))
+                         (electric-pair--scan-table)
+                       (syntax-table))
+    (let ((syntax-propertize--done most-positive-fixnum))
+      (save-excursion (parse-partial-sexp (point-min) (point))))))
+
+(defun electric-pair--scans-alike-p ()
+  "Return non-nil if scans and parses read this buffer's code in one way."
+  (and (not (buffer-narrowed-p))
+       parse-sexp-ignore-comments
+       ;; See `electric-pair--syntax-ppss'.
+       (not (bound-and-true-p c-buffer-is-cc-mode))
+       ;; Whoever changed the scan is asked what encloses point.
+       (subrp (symbol-function 'scan-sexps))))
+
+(defun electric-pair--open-lists ()
+  "Return where the lists that enclose point seem to be, innermost first.
+If nothing is known of them, return t."
+  (if (and (electric-pair--scans-alike-p)
+           (>= syntax-propertize--done (point)))
+      (let ((syntax-propertize--done most-positive-fixnum))
+        (reverse (nth 9 (save-excursion (syntax-ppss)))))
+    t))
+
+(defun electric-pair--outermost-p ()
+  "Return non-nil if scanning back from point would find no list open."
+  (let ((state (electric-pair--scan-state)))
+    (and (not (nth 8 state))
+         (not (nth 5 state))
+         ;; However many closers had no opener, and however many open
+         ;; lists the parse kept.
+         (= (nth 0 state) (nth 6 state)))))
+
 ;; Balancing means controlling pairing and skipping of delimiters
 ;; so that, if possible, the buffer ends up at least as balanced as
 ;; before, if not more.  The algorithm is slightly complex because
@@ -411,6 +482,11 @@ If the outermost list is matched, don't rely on its PAIR.
 If point is not enclosed by any lists, return ((t) . (t))."
   (let* (innermost
          outermost
+         ;; The lists that seem to enclose point still, or t while only
+         ;; `scan-sexps' tells.
+         (open-lists (if (or (> direction 0) string-or-comment)
+                         t
+                       (electric-pair--open-lists)))
          (at-top-level-or-equivalent-fn
           ;; Called when `scan-sexps' ran perfectly, when it found
           ;; a parenthesis pointing in the direction of travel.
@@ -465,9 +541,10 @@ If point is not enclosed by any lists, return ((t) . (t))."
       (while (not outermost)
         (condition-case err
             (electric-pair--with-syntax string-or-comment
-              (scan-sexps (point) (if (> direction 0)
-                                      (point-max)
-                                    (- (point-max))))
+              (unless (and (null open-lists) (electric-pair--outermost-p))
+                (scan-sexps (point) (if (> direction 0)
+                                        (point-max)
+                                      (- (point-max)))))
               (funcall at-top-level-or-equivalent-fn))
           (scan-error
            (cond ((or
@@ -482,6 +559,9 @@ If point is not enclosed by any lists, return ((t) . (t))."
                  (t
                   ;; Exit the sexp.
                   (goto-char (nth 3 err))
+                  (let ((named (and (consp open-lists)
+                                    (memq (point) open-lists))))
+                    (setq open-lists (if named (cdr named) t)))
                   (funcall ended-prematurely-fn)))))))
     (cons innermost outermost)))
 

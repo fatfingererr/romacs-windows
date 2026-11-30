@@ -56,6 +56,8 @@ const LONG: &[(&str, &str)] = &[
     ("prims/fns_distance.rs", "fn string_distance(cx"),
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),
     ("annotation_primitives.rs", "fn property_single_change("),
+    // 500 rows a call from a list, any number from Lisp.
+    ("prim/leaf/insert_rows.rs", "fn print_rows_until("),
     ("reader/parse.rs", "fn form_inner(&mut self"),
     ("reader/parse.rs", "fn aggregate(&mut self"),
 ];

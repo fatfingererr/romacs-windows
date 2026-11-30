@@ -1,6 +1,6 @@
 //! A text body's properties with a record of what was stored into them
 //! since the last collection, and the store a property plan writes through.
-use super::{Key, Properties, SyntaxChanges};
+use super::{Key, Properties, Runs, SyntaxChanges};
 use crate::{Value, coordinates::ByteOffset};
 use std::ops::Range;
 
@@ -97,6 +97,11 @@ impl BodyProperties {
     pub fn put(&mut self, range: Range<ByteOffset>, key: Key, value: Value) {
         self.record([value]);
         self.store.put(range, key, value);
+    }
+    /// `Properties::graft`.
+    pub(crate) fn graft(&mut self, at: ByteOffset, len: usize, layers: Vec<(Key, Runs)>) {
+        self.record(layers.iter().flat_map(|(_, runs)| runs.values()));
+        self.store.graft(at, len, layers);
     }
     pub fn inherit_inserted(&mut self, range: Range<ByteOffset>, inherited: &[(Key, Value)]) {
         self.record(inherited.iter().map(|&(_, value)| value));

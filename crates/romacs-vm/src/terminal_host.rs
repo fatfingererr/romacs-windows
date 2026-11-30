@@ -296,7 +296,7 @@ impl Vm {
             while !snapshot.text.is_char_boundary(next_point) { next_point -= 1; }
             let accessible = text.accessible();
             text.point = ByteOffset(next_point.clamp(accessible.start.0, accessible.end.0));
-            // HOST(pure, internal): the buffer's modified flag, not a file's
+            // HOST(pure): the buffer's modified flag, not a file's
             text.state.set_modified(false);
             if prefix != end || prefix != inserted_end {
                 self.evaporate_overlays_at(buffer, ByteOffset(prefix)..ByteOffset(inserted_end))?;
@@ -520,10 +520,7 @@ impl Vm {
         }
         // A translation of the key, or one it begins, is the reader's
         // (`input-decode-map', `key-translation-map').
-        if let Ok(key) = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code),
-            crate::CommandEvent::Named(name) => Ok(self.intern(name)),
-        } {
+        if let Some(Ok(key)) = event.key_value(self) {
             for name in ["input-decode-map", "key-translation-map"] {
                 let map = value(self, name)?;
                 let Some(map) = self.resolve_keymap(map) else { continue };
@@ -553,10 +550,8 @@ impl Vm {
         let mode_map = value(self, "romacs-term-mode-map")?;
         let index_of = buffer.index(0)? - 1;
         if *self.local_keymap(index_of) != mode_map || mode_map == Value::NIL { return Ok(false); }
-        let event = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code)?,
-            crate::CommandEvent::Named(name) => self.intern(name),
-        };
+        let Some(event) = event.key_value(self) else { return Ok(false) };
+        let event = event?;
         let send = self.intern("romacs-term-send-key");
         // A keymap or local-map property at point comes first: the
         // character's (`get-char-property'), or the one an insertion there

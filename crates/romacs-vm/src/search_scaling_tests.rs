@@ -174,3 +174,29 @@ fn keys_at_the_top_after_a_whole_text_read_copy_linearly() {
                (setq i (1+ i))))"#,
     );
 }
+
+/// A line's edge inside a field reads the text between it and the field's:
+/// it copies nothing, and leaves no whole-text copy for the next edit to
+/// keep up to date.
+#[test]
+fn line_edges_in_a_field_copy_nothing() {
+    for (form, end) in [("(line-beginning-position)", "(- (point-max) 2)"), ("(line-end-position)", "(- (point-max) 9)"),
+                        ("(field-beginning)", "(- (point-max) 2)"), ("(field-end)", "(- (point-max) 9)"),
+                        ("(constrain-to-field (point-min) (point) nil t)", "(- (point-max) 2)")] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source(
+            r#"(let ((i 0))
+                 (while (< i 20000) (insert "word" (number-to-string i) "/ABC (x)\n") (setq i (1+ i)))
+                 (insert "prompt> in")
+                 (put-text-property (- (point-max) 10) (- (point-max) 2) 'field 'prompt)
+                 (goto-char (point-min)) (insert "x"))"#,
+        ).unwrap();
+        vm.eval_source(&format!("(goto-char {end})")).unwrap();
+        let before = crate::text::copied_bytes();
+        vm.eval_source(form).unwrap();
+        assert_eq!(crate::text::copied_bytes() - before, 0, "{form}");
+        vm.eval_source("(progn (goto-char (point-min)) (insert \"y\"))").unwrap();
+        assert_eq!(crate::text::copied_bytes() - before, 0, "an edit after {form}");
+    }
+}

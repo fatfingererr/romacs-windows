@@ -340,6 +340,17 @@ This will generate compile-time constants from BINDINGS."
                            '(?\s ?\n ?\t))))
         (throw 'found t)))))
 
+(defun lisp--definition-face ()
+  "Return the face for the name in the current Lisp definition match."
+  (let ((type (get (intern-soft (match-string 1)) 'lisp-define-type)))
+    (cond ((eq type 'var) 'font-lock-variable-name-face)
+          ((eq type 'type) 'font-lock-type-face)
+          ;; A parenthesized name may be computed, as in defalias.
+          ;; A name of the form (setf NAME) still names a function.
+          ((or (not (match-string 2))
+               (and (match-string 2) (match-string 4)))
+           'font-lock-function-name-face))))
+
 (let-when-compile
     ((lisp-fdefs '("defmacro" "defun"))
      (lisp-vdefs '("defvar"))
@@ -436,19 +447,7 @@ This will generate compile-time constants from BINDINGS."
                   "\\(\\(setf\\)[ \t]+" (rx lisp-mode-symbol)
                   "\\|" (rx lisp-mode-symbol) "\\)?")
           (1 'font-lock-keyword-face)
-          (3 (let ((type (get (intern-soft (match-string 1))
-                              'lisp-define-type)))
-               (cond ((eq type 'var) 'font-lock-variable-name-face)
-                     ((eq type 'type) 'font-lock-type-face)
-                     ;; If match-string 2 is non-nil, we encountered a
-                     ;; form like (defalias (intern (concat s "-p"))),
-                     ;; unless match-string 4 is also there.  Then its a
-                     ;; defmethod with (setf foo) as name.
-                     ((or (not (match-string 2)) ;; Normal defun.
-                          (and (match-string 2)  ;; Setf method.
-                               (match-string 4)))
-                      'font-lock-function-name-face)))
-             nil t))
+          (3 (lisp--definition-face) nil t))
         ;; Emacs Lisp autoload cookies.  Supports the slightly different
         ;; forms used by mh-e, calendar, etc.
         (,lisp-mode-autoload-regexp (3 'font-lock-warning-face prepend)
@@ -465,15 +464,7 @@ This will generate compile-time constants from BINDINGS."
                   "\\(\\(setf\\)[ \t]+" (rx lisp-mode-symbol)
                   "\\|" (rx lisp-mode-symbol) "\\)?")
           (1 'font-lock-keyword-face)
-          (3 (let ((type (get (intern-soft (match-string 1))
-                              'lisp-define-type)))
-               (cond ((eq type 'var) 'font-lock-variable-name-face)
-                     ((eq type 'type) 'font-lock-type-face)
-                     ((or (not (match-string 2)) ;; Normal defun.
-                          (and (match-string 2)  ;; Setf function.
-                               (match-string 4)))
-                      'font-lock-function-name-face)))
-             nil t)))
+          (3 (lisp--definition-face) nil t)))
       "Subdued level highlighting for Lisp modes.")
 
     (define-obsolete-variable-alias 'lisp-font-lock-keywords-2

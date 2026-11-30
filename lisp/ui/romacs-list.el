@@ -121,24 +121,36 @@ board's is `thread')."
 
 ;;; Rows in the buffer
 
+(defun romacs-list--row-at (position)
+  "The row whose line POSITION is on, as its properties there say, or nil.
+A line of a source's row (romacs-list-rows.el) holds the row itself, and
+what names it: the row is made a plist, its :cells the source's."
+  (let ((row (get-text-property position 'romacs-list-row)))
+    (if (and row (plist-member (text-properties-at position) 'romacs-list-id))
+        (list :id (get-text-property position 'romacs-list-id) :kind 'row :cells row)
+      row)))
+
 (defun romacs-list-row ()
   "The row on point's line, or nil: anywhere on it, its newline too, as a
 mark put over its first columns (`tabulated-list-put-tag') carries none."
   (let ((start (pos-bol)))
-    (or (get-text-property start 'romacs-list-row)
+    (or (romacs-list--row-at start)
         (let* ((end (min (point-max) (1+ (pos-eol))))
                (at (next-single-property-change start 'romacs-list-row nil end)))
-          (and (< at end) (get-text-property at 'romacs-list-row))))))
+          (and (< at end) (romacs-list--row-at at))))))
 
 (defun romacs-list--find (id)
   "Where the line of the row named ID starts, or nil."
   (when id
-    (save-excursion
-      (goto-char (point-min))
-      (when-let* ((at (text-property-search-forward 'romacs-list-row id
-                                                    (lambda (id row) (equal id (plist-get row :id))))))
-        (goto-char (prop-match-beginning at))
-        (pos-bol)))))
+    (or (text-property-any (point-min) (point-max) 'romacs-list-id id)
+        (save-excursion
+          (goto-char (point-min))
+          (when-let* ((at (if (get-text-property (point) 'romacs-list-id)
+                              (text-property-search-forward 'romacs-list-id id #'equal)
+                            (text-property-search-forward 'romacs-list-row id
+                                                          (lambda (id row) (equal id (plist-get row :id)))))))
+            (goto-char (prop-match-beginning at))
+            (pos-bol))))))
 
 (defun romacs-list-goto (id)
   "Move to the row named ID, when it shows; return where it starts."

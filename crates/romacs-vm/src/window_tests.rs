@@ -418,19 +418,20 @@ fn an_overlay_change_redisplays_only_its_own_buffers_windows() {
     assert_eq!(rebuilt("nil"), 0, "nothing changed");
     // In a buffer no window shows, and in one sharing a shown buffer's text.
     for buffer in ["hidden", "indirect"] {
-        for change in ["(setq o (make-overlay 1 3 BUFFER))", "(overlay-put o 'face 'bold)", "(move-overlay o 2 4)",
+        for change in ["(setq o (make-overlay 1 3 BUFFER))", "(overlay-put o 'face 'bold)", "(move-overlay o 2 4)", "(move-overlay o 4 2)",
                        "(with-current-buffer BUFFER (remove-overlays 3 4))", "(delete-overlay o)",
                        "(progn (overlay-put (make-overlay 1 3 BUFFER) 'face 'bold) (with-current-buffer BUFFER (delete-all-overlays)))"] {
             let change = change.replace("BUFFER", buffer);
             assert_eq!(rebuilt(&change), 0, "{change} is shown in no window");
         }
     }
-    // In the other window's buffer: that window, and only when the change shows.
-    for (change, windows) in [("(setq o (make-overlay 1 3 other))", 1), ("(overlay-put o 'face 'bold)", 1), ("(overlay-put o 'face 'bold)", 0),
+    // In the other window's buffer: only that window sees its invalidation.
+    for (change, windows) in [("(setq o (make-overlay 1 3 other))", 1), ("(move-overlay o 1 3)", 0),
+                              ("(overlay-put o 'face 'bold)", 1), ("(overlay-put o 'face 'bold)", 0),
                               ("(move-overlay o 2 4)", 1), ("(move-overlay o 1 3 hidden)", 1), ("(move-overlay o 2 4)", 0),
                               ("(move-overlay o 1 3 other)", 1),
-                              // To the buffer and range it has: nothing to show anew (a timer's refresh).
-                              ("(move-overlay o 1 3)", 0), ("(move-overlay o 3 1 other)", 0), ("(overlay-put o 'face 'bold)", 0),
+                              // GNU marks a decorated overlay's buffer even when its range stays put.
+                              ("(move-overlay o 1 3)", 1), ("(move-overlay o 3 1 other)", 1), ("(overlay-put o 'face 'bold)", 0),
                               ("(with-current-buffer other (remove-overlays 2 3))", 1),
                               ("(delete-overlay o)", 1), ("(delete-overlay o)", 0),
                               ("(overlay-put (make-overlay 1 3 other) 'face 'bold)", 1),
