@@ -28,6 +28,8 @@ pub(crate) struct LineScan {
     end: usize,
     /// Where the search under way has read to.
     cursor: usize,
+    /// The end of the window searches read to, while the cursor is in it.
+    limit: Option<usize>,
     /// Keep: the first byte no match has kept.
     start: usize,
     /// Flush: where the text its deletions leave starts.
@@ -48,7 +50,7 @@ enum Seek { Found((usize, usize), Registers), Absent, More }
 
 impl LineScan {
     pub(crate) fn new(kind: LineKind, lines: Lines<'_>, at: usize, start: usize, end: usize) -> Self {
-        Self { kind, at, end, cursor: at, start, begv: lines.low, skip: kind == LineKind::Keep, skipping: false,
+        Self { kind, at, end, cursor: at, limit: None, start, begv: lines.low, skip: kind == LineKind::Keep, skipping: false,
                done: at >= end, plan: Planned::default() }
     }
 
@@ -72,12 +74,20 @@ impl LineScan {
     /// The search under way, from the cursor over at most one window: to
     /// the bound, or to the end of the line POLL_BYTES on. A match holds no
     /// newline, so one that starts at or before that line's end ends by
-    /// it, and the window changes no answer. The matcher's own quit probe
-    /// stays unarmed: a match it abandoned would read as none here, and
-    /// keep's loop deletes what has no match.
+    /// it, and the window changes no answer. Searches share the window
+    /// until one passes it: a line's end is found once, however many
+    /// matches lie before it. The matcher's own quit probe stays unarmed:
+    /// a match it abandoned would read as none here, and keep's loop
+    /// deletes what has no match.
     fn seek(&mut self, lines: Lines<'_>, pattern: &regex::CompiledPattern) -> Result<Seek, Declined> {
-        let far = self.cursor + POLL_BYTES;
-        let limit = if far < self.end { lines.eol(far).min(self.end) } else { self.end };
+        let limit = match self.limit {
+            Some(limit) if self.cursor <= limit => limit,
+            _ => {
+                let far = self.cursor + POLL_BYTES;
+                if far < self.end { lines.eol(far).min(self.end) } else { self.end }
+            }
+        };
+        self.limit = Some(limit);
         let text = &lines.text[self.begv - lines.low..];
         let range = (limit - self.cursor).cast_signed();
         let found = regex::re_search(pattern, text, self.cursor - self.begv, range, &regex::DefaultSyntaxLookup, 0);
@@ -100,8 +110,12 @@ impl LineScan {
     /// Keep's loop after a search found FROM..TO, with REGISTERS.
     fn keep(&mut self, lines: Lines<'_>, (from, to): (usize, usize), registers: Registers) {
         self.plan.found(registers);
-        self.plan.delete(self.start..lines.bol(from), to);
-        self.start = lines.next_bol(to);
+        // A later match on the line the last one kept deletes nothing and
+        // keeps nothing more.
+        if to >= self.start {
+            self.plan.delete(self.start..lines.bol(from), to);
+            self.start = lines.next_bol(to);
+        }
         self.at = if to < self.end && from == to { lines.next_char(to) } else { to };
         // A line-local pattern's later matches on this line keep nothing
         // more: the next that matters starts on a later line.
@@ -126,7 +140,7 @@ impl LineScan {
     /// the rest of the loop runs search by search.
     fn absent(&mut self) {
         if self.skipping {
-            (self.skip, self.skipping, self.cursor) = (false, false, self.at);
+            (self.skip, self.skipping, self.cursor, self.limit) = (false, false, self.at, None);
             return;
         }
         if self.kind == LineKind::Keep { self.plan.delete(self.start..self.end, self.end); }
