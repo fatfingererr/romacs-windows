@@ -476,7 +476,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], tables: vec![], images: (0, 0), header: Value::NIL };
+            variables: vec![], tables: vec![], header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -606,7 +606,7 @@ impl DisplayState {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 42] = [
+const DISPLAY_VARIABLES: [&str; 40] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -618,18 +618,33 @@ const DISPLAY_VARIABLES: [&str; 42] = [
     "hscroll-margin", "maximum-scroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
-    // What the iterator shows a character as (`Look`), the prefixes rows
-    // start with, and what text reads its properties by.
-    "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex", "glyphless-char-display",
-    "unibyte-display-via-language-environment", "standard-display-table", "char-width-table", "word-wrap-by-category",
-    "line-prefix", "wrap-prefix", "char-property-alias-alist", "default-text-properties",
+    // What the iterator shows a character as (`Look`) and what text reads its
+    // properties by. The prefixes rows start with are watched by frame.el
+    // (`set-buffer-redisplay'), which republishes every window.
+    "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex",
+    "unibyte-display-via-language-environment", "word-wrap-by-category", "char-property-alias-alist", "default-text-properties",
+    "standard-display-table", "glyphless-char-display", "char-width-table",
 ];
+/// NAME's index in `DISPLAY_VARIABLES`.
+const fn display_variable(name: &str) -> usize {
+    let mut i = 0;
+    while i < DISPLAY_VARIABLES.len() {
+        let (a, b) = (DISPLAY_VARIABLES[i].as_bytes(), name.as_bytes());
+        let mut same = a.len() == b.len();
+        let mut k = 0;
+        while same && k < a.len() { same = a[k] == b[k]; k += 1; }
+        if same { return i; }
+        i += 1;
+    }
+    panic!("no such display variable")
+}
 /// The display variables whose lists rows read, changed in place as their
-/// values are: a list elsewhere (`mode-line-format', expanded each time)
-/// is its band's.
-const ROW_LISTS: [&str; 6] = ["buffer-invisibility-spec", "face-remapping-alist", "fringe-indicator-alist", "char-property-alias-alist", "default-text-properties", "cursor-type"];
+/// values are (`remove-from-invisibility-spec' deletes from its list). The
+/// remapping's table is keyed on its contents, and the cursor is read again
+/// at each reuse.
+const ROW_LISTS: [usize; 3] = [display_variable("buffer-invisibility-spec"), display_variable("char-property-alias-alist"), display_variable("default-text-properties")];
 /// The display variables that name char tables rows read.
-const ROW_TABLES: [&str; 4] = ["buffer-display-table", "standard-display-table", "glyphless-char-display", "char-width-table"];
+const ROW_TABLES: [usize; 4] = [display_variable("buffer-display-table"), display_variable("standard-display-table"), display_variable("glyphless-char-display"), display_variable("char-width-table")];
 const MARK_ACTIVE: usize = 6;
 const TRANSIENT_MARK_MODE: usize = 7;
 
@@ -706,9 +721,6 @@ struct ShownKey {
     /// The char tables its variables name and their parents, and the edits
     /// of each: one is changed in place (`Vm::table_edits').
     tables: Vec<(u64, u64)>,
-    /// How many of the images it published are cached still, and the
-    /// removals where one was a placeholder: a flushed image is decoded again.
-    images: (u64, u64),
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
@@ -759,6 +771,9 @@ struct Shown {
     /// The in-place writes to strings (`DisplayState::string_writes') when
     /// it showed one, before, after or in place of text.
     strings: Option<u64>,
+    /// The image cache's removals (`ImageCache::removals') when it showed
+    /// an image or its placeholder: a flushed image is decoded again.
+    images: Option<u64>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -2004,11 +2019,10 @@ impl Vm {
         let snapshot = self.publish_window(snapshot);
         let point = self.window_point_value(window)?.as_integer()?;
         let key = self.shown_key(window, width, height)?;
-        let read = self.read_copies(&key);
-        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
+        let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2633,7 +2647,6 @@ impl Vm {
             table: self.display_faces_for(window, buffer)?.id(),
             tables: self.table_edits(&variables),
             variables,
-            images: self.published_images(self.window(window)?.id),
             header,
         })
     }
@@ -2641,8 +2654,8 @@ impl Vm {
     /// from, each with its edits.
     fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
         let mut edits = vec![];
-        for (_, &value) in DISPLAY_VARIABLES.iter().zip(variables).filter(|(name, _)| ROW_TABLES.contains(name)) {
-            let mut table = value;
+        for index in ROW_TABLES {
+            let mut table = variables[index];
             // `set-char-table-parent' refuses a cycle.
             while let Some(Object::CharTable(t)) = self.object_if(table) {
                 edits.push(t.edits());
@@ -2655,7 +2668,7 @@ impl Vm {
     /// window to be reused only while it is as it was (`read_as_published').
     pub(crate) fn note_read(&mut self, value: Value) {
         let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
-        if mutable && self.display_state.converting.is_some() && !self.display_state.read.contains(&value) {
+        if mutable && self.display_state.converting.is_some() {
             self.display_state.read.push(value);
         }
     }
@@ -2685,25 +2698,28 @@ impl Vm {
     /// lists KEY's variables name, with their values: none where one has no
     /// copy, and the window is not reused.
     fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
-        let lists: Vec<Value> = DISPLAY_VARIABLES.iter().zip(&key.variables).filter(|(name, value)| ROW_LISTS.contains(name) && self.cons_pair(**value).is_ok()).map(|(_, value)| *value).collect();
-        let read = std::mem::take(&mut self.display_state.read);
+        let lists: Vec<Value> = ROW_LISTS.iter().map(|&index| key.variables[index]).filter(|&value| self.cons_pair(value).is_ok()).collect();
+        let mut read = std::mem::take(&mut self.display_state.read);
+        read.sort_unstable_by_key(|value| value.0);
+        read.dedup();
         if std::mem::take(&mut self.display_state.read_unknown) { return None; }
         read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
+    }
+    /// What the conversion that published SNAPSHOT under KEY read that changes
+    /// in place: copies of its lists (`read_copies'), and the string writes and
+    /// image removals so far where it showed a string or an image.
+    fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<Vec<(Value, BoundedDatum)>>, Option<u64>, Option<u64>) {
+        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
+        let images = snapshot.images.iter().any(|image| image.surface == 0).then(|| self.images.removals());
+        (self.read_copies(key), strings, images)
     }
     /// What the window's last conversion read in lists, vectors and strings
     /// is as it was. Their values are not rooted: a collection that could have moved
     /// or freed one moved the key (`ShownKey::collections').
     pub(crate) fn read_as_published(&self, id: u64) -> bool {
         self.display_state.shown.get(&id).is_some_and(|shown| shown.strings.is_none_or(|writes| writes == self.display_state.string_writes)
+            && shown.images.is_none_or(|removals| removals == self.images.removals())
             && shown.read.as_ref().is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy))))
-    }
-    /// How many of the images window ID published are cached, and the cache's
-    /// removals when one it published was no image but a placeholder.
-    fn published_images(&self, id: u64) -> (u64, u64) {
-        let Some(published) = self.display_state.previous.get(&id) else { return (0, 0) };
-        let images: Vec<u32> = published.images.iter().filter(|image| image.surface == 0).map(|image| image.image).collect();
-        let cached = images.iter().filter(|&&image| image != 0 && self.images.holds(u64::from(image))).count() as u64;
-        (cached, if images.contains(&0) { self.images.removals() } else { 0 })
     }
     /// GNU redisplay's shortcut for the window in ROOT when nothing it shows
     /// changed since its last full snapshot (`ShownKey`) and point is where

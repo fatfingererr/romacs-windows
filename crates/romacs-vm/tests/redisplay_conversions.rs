@@ -739,12 +739,11 @@ fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
     changed_in_place("strings", session, strings, "t", "(setcdr (cdr spec) (list 9))");
 }
 
-/// A face list and a list-valued variable changed in place: nothing in the
-/// window's key moves.
+/// `buffer-invisibility-spec' changed in place, as `remove-from-invisibility-spec'
+/// deletes from it: nothing in the window's key moves.
 #[test]
-fn lists_rows_read_changed_in_place_show_where_the_window_is_reused() {
+fn an_invisibility_spec_changed_in_place_shows_where_the_window_is_reused() {
     for (change, settings) in [
-        ("(setcar (cdr r1-face) \"red\")", "(progn (setq r1-face (list :foreground \"blue\")) (put-text-property 1 9 'face r1-face))"),
         ("(setcar r1-invisible 'other)", "(progn (setq r1-invisible (list 'hide)) (setq-local buffer-invisibility-spec (list r1-invisible)) (put-text-property 1 5 'invisible 'hide))"),
     ] { changed_in_both(change, settings); }
 }

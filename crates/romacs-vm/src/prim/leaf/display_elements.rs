@@ -774,8 +774,10 @@ impl<'l, 'a> Source<'l, 'a> {
     /// IN_STRING stops at the first one, as for a string's own property.
     /// In a string from a display property (NESTED) nothing replaces.
     fn display_spec(&mut self, spec: Value, in_string: bool, nested: bool) -> R<Option<Replacement>> {
-        self.leaf.vm.note_read(spec);
         let s = self.syms;
+        // image.el changes an animated image's spec in place, and forces the
+        // window itself (`image-show-frame').
+        if !self.leaf.pair(spec).is_some_and(|(head, _)| head == s.image) { self.leaf.vm.note_read(spec); }
         let mut spec = spec;
         let mut eval = true;
         if let Some((head, tail)) = self.leaf.pair(spec) && head == s.disable_eval {

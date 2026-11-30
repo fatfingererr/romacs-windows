@@ -188,10 +188,6 @@ impl ImageCache {
         self.pending.retain(|_, key| entries.contains_key(key));
         released
     }
-    /// Whether the image a display host knows as ID is cached.
-    pub(crate) fn holds(&self, id: u64) -> bool {
-        self.entries.values().any(|entry| !entry.failed && entry.facts.id == id)
-    }
     /// How often an image left the cache.
     pub(crate) fn removals(&self) -> u64 {
         self.removals
