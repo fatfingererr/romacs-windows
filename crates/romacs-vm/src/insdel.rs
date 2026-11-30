@@ -541,6 +541,8 @@ impl Vm {
     /// one (threaded.rs `quiet_insert`): false when the insertion would run
     /// Lisp or the text is shared, for the general path.
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
+        // A watched write waiting to run goes first, on the general path.
+        if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
@@ -880,9 +882,11 @@ pub(crate) enum Typing {
     List,
     PrefixNumericValue,
     CurrentPrefixArg,
+    SyntaxTable,
+    BufferUndoList,
 }
 
-pub(crate) const TYPING_COUNT: usize = 37;
+pub(crate) const TYPING_COUNT: usize = 39;
 
 const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "post-self-insert-hook",
@@ -922,6 +926,8 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "list",
     "prefix-numeric-value",
     "current-prefix-arg",
+    "syntax-table",
+    "buffer-undo-list",
 ];
 
 impl Vm {
@@ -933,6 +939,14 @@ impl Vm {
         }
         let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
         Value::reference(slot + 1, 7)
+    }
+
+    /// Whether a native write of the variable S names would be a plain
+    /// store: no watcher hears it, and no watched write waits before it.
+    pub(crate) fn typing_variable_plain(&mut self, s: Typing) -> bool {
+        self.typing_symbol(s);
+        let slot = self.typing_slots.as_ref().map_or(0, |slots| slots[s as usize]);
+        self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
     }
 
     /// Whether the function S names is still its world's own: defined and

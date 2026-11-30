@@ -311,8 +311,9 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     if count != Value::NIL {
         let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
         let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(false) };
-        let this = value(cx, Typing::ThisCommand)?.unwrap_or(Value::NIL);
-        let last = value(cx, Typing::LastCommand)?.unwrap_or(Value::NIL);
+        let (Some(this), Some(last)) = (value(cx, Typing::ThisCommand)?, value(cx, Typing::LastCommand)?) else {
+            return Ok(false);
+        };
         if count < limit && this == last {
             let mut tail = buffers;
             for _ in 0..4096 {
@@ -325,17 +326,22 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
             reset = true;
         }
     }
+    // A watched variable among those written is left to the Lisp, whose
+    // setqs its watchers hear in order: decided before anything is written.
+    if !cx.typing_variable_plain(Typing::UndoAutoThisCommandAmalgamating)
+        || (pop && !cx.typing_variable_plain(Typing::BufferUndoList))
+        || (reset && !cx.typing_variable_plain(Typing::UndoAutoLastBoundaryCause)) {
+        return Ok(false);
+    }
     let flag = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
     cx.variable_set(flag, Value::TRUE)?;
     if pop {
-        // A watched `buffer-undo-list' refuses the first pop, before any.
         let mut tail = buffers;
         while let Some((buffer, rest)) = cx.pair(tail) {
             if let Some(list) = cx.buffer_undo_list(buffer)
                 && let Some((head, after)) = cx.pair(list)
-                && head == Value::NIL
-                && !cx.set_buffer_undo_list(buffer, after) {
-                return Ok(false);
+                && head == Value::NIL {
+                cx.set_buffer_undo_list(buffer, after);
             }
             tail = rest;
         }
