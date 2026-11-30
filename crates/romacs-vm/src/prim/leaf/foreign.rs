@@ -18,7 +18,7 @@ impl Leaf<'_> {
     /// first that opens, or nil for the process.
     pub(crate) fn foreign_address(&mut self, function: Value) -> Result<usize> {
         if function.integer_value().is_some() || self.bigint_value(function).is_some() { return self.foreign_pointer(function); }
-        let (library, name) = self.pair(function).ok_or(Fault::Wrong("consp", function))?;
+        let (library, name) = self.pair(function).ok_or_else(|| Fault::Wrong("consp", function))?;
         let libraries = match (library, self.is_string(library)) {
             (Value::NIL, _) => vec![],
             (one, true) => vec![self.string_bytes(one)?],
@@ -38,7 +38,6 @@ impl Leaf<'_> {
         let signature = self.foreign_signature(result, types)?;
         let arguments = arguments.iter().map(|&v| self.foreign_datum(v)).collect::<Result<Vec<_>>>()?;
         let address = self.foreign_address(function)?;
-        // HOST(acquisition): whatever the C function does; host::foreign is its guard
         let (value, errno) = self.foreign_effect(b"call", || native::call(address, &signature, &arguments))?;
         Ok((self.foreign_value(value), Value::integer(i64::from(errno)).unwrap_or(Value::NIL)))
     }
@@ -59,7 +58,7 @@ impl Leaf<'_> {
 
     pub(crate) fn foreign_read_bytes(&mut self, address: Value, length: Value) -> Out {
         let at = self.foreign_pointer(address)?;
-        let length = length.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or(Fault::Wrong("natnump", length))?;
+        let length = length.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", length))?;
         let bytes = self.foreign_effect(b"read", || Ok(native::read_bytes(at, length)))?;
         Ok(self.make_string(bytes, false))
     }
@@ -94,7 +93,7 @@ impl Leaf<'_> {
     fn foreign_place(&mut self, address: Value, offset: Value) -> Result<usize> {
         let at = self.foreign_pointer(address)?;
         if offset == Value::NIL { return Ok(at); }
-        let offset = offset.integer_value().and_then(|n| isize::try_from(n).ok()).ok_or(Fault::Wrong("integerp", offset))?;
+        let offset = offset.integer_value().and_then(|n| isize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("integerp", offset))?;
         at.checked_add_signed(offset).ok_or_else(|| error("A foreign address out of range"))
     }
 

@@ -139,8 +139,8 @@ pub(crate) fn decode(ty: &Type, bytes: &[u8]) -> Datum {
     match ty {
         Type::Void => Datum::Nil,
         Type::Integer { signed, .. } => Datum::Integer(widened(bytes, *signed)),
-        Type::Float => Datum::Real(f64::from(f32::from_ne_bytes(bytes.try_into().expect("a float's bytes")))),
-        Type::Double => Datum::Real(f64::from_ne_bytes(bytes.try_into().expect("a double's bytes"))),
+        Type::Float => Datum::Real(f64::from(f32::from_ne_bytes(array(bytes)))),
+        Type::Double => Datum::Real(f64::from_ne_bytes(array(bytes))),
         Type::Pointer | Type::Text | Type::Bytes => match widened(bytes, false) {
             0 => Datum::Nil,
             address => Datum::Integer(address),
@@ -167,7 +167,12 @@ fn widened(bytes: &[u8], signed: bool) -> i128 {
     if cfg!(target_endian = "big") { little.reverse(); }
     let fill = if signed && little.last().is_some_and(|b| b & 0x80 != 0) { 0xff } else { 0 };
     little.resize(size_of::<i128>(), fill);
-    i128::from_le_bytes(little.try_into().expect("sixteen bytes"))
+    i128::from_le_bytes(array(&little))
+}
+
+/// BYTES as N of them, zeros past their end.
+fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    std::array::from_fn(|i| bytes.get(i).copied().unwrap_or(0))
 }
 
 fn keep(bytes: Vec<u8>, kept: &mut Kept) -> Vec<u8> {
