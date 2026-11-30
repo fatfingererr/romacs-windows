@@ -38,7 +38,7 @@
            (job (cond
                  ((string-match "\\`forge-watch-[0-9]\\{8\\}T[0-9]\\{6\\}-\\(.+\\)-[[:xdigit:]]\\{8\\}-[[:xdigit:]]+\\'" name)
                   (concat "landing of " (match-string 1 name)))
-                 ((string-match-p "dev-?check" name) "dev-check")
+                 ((string-match-p "\\(?:\\`\\|-\\)dev-?check\\(?:-\\|\\'\\)" name) "dev-check")
                  ((and (string-match "\\`forge-\\(?:queued-\\)?\\([^-]+\\)-\\(.+\\)\\'" name)
                        (not (member (match-string 1 name) '("watch" "queued"))))
                   (subst-char-in-string ?- ?\s (match-string 2 name)))

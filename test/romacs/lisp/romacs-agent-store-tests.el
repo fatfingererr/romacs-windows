@@ -124,6 +124,77 @@ journal one turn long."
                              expected)
                      (mapcar #'cdr expected))))))
 
+(defmacro romacs-agent-store-tests--with-resume (&rest body)
+  "Run BODY with a recorded running child SESSION, its ID and private ROOT."
+  (declare (indent 0))
+  `(romacs-agent-store-tests--with
+     (let* ((id "aaaaaaaa-0000-4000-8000-000000000001")
+            (session (romacs-agent--make :id id :harness 'claude :state 'running :cwd root
+                                         :dir (expand-file-name id root) :seq 3 :options '(:parent "parent")
+                                         :host-socket (romacs-agent--host-socket id)))
+            (romacs-agent--attempts (make-hash-table :test #'eq))
+            (romacs-agent--launched (make-hash-table :test #'equal))
+            (romacs-agent--resuming (make-hash-table :test #'equal))
+            (romacs-agent-events-store nil))
+       (record id "child")
+       (puthash id session romacs-agent--sessions)
+       (romacs-agent--keep session)
+       ,@body)))
+
+(defun romacs-agent-store-tests--resume (session &optional fail)
+  "Resume SESSION with a stubbed supervisor, whose launch errors if FAIL."
+  (cl-letf (((symbol-function 'romacs-agent--check-resume) #'ignore)
+            ((symbol-function 'romacs-agent-relay-claimed) #'ignore)
+            ((symbol-function 'romacs-agent--attach) #'ignore)
+            ((symbol-function 'romacs-agent--argv) (lambda (&rest _) '("true")))
+            ((symbol-function 'run-at-time) #'ignore)
+            ((symbol-function 'call-process)
+             (lambda (program &rest _)
+               (should (equal program "systemd-run"))
+               (when fail (error "Could not start test supervisor"))
+               0)))
+    (romacs-agent-resume session)))
+
+(ert-deftest romacs-agent-store-resume-publishes-a-live-row-before-keep ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent-stop session)
+    (should (equal (nth 8 (romacs-agent-store-row id)) "ended"))
+    (romacs-agent-store-tests--resume session)
+    (should-not (romacs-agent-stopped session))
+    (should (= (romacs-agent-seq session) 3))
+    (let ((unloaded (romacs-agent-store-row-session id)))
+      (should (eq (romacs-agent-state unloaded) 'starting))
+      (should (eq (romacs-agent-ui--state-key unloaded) 'working)))))
+
+(ert-deftest romacs-agent-store-resume-wins-over-an-in-flight-repair ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent--set-stopped session t)
+    (let ((reader (sqlite-open (romacs-agent-store--file)))
+          (execute (symbol-function 'sqlite-execute))
+          (resumed nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'sqlite-execute)
+                     (lambda (db sql &optional values)
+                       (when (and (eq db reader) (not resumed))
+                         (setq resumed t)
+                         (romacs-agent-store-tests--resume session))
+                       (funcall execute db sql values))))
+            (romacs-agent-store--repair-stopped reader)
+            (should resumed)
+            (should-not (romacs-agent-stopped session))
+            (should (equal (nth 8 (romacs-agent-store-row id)) "starting")))
+        (sqlite-close reader)))))
+
+(ert-deftest romacs-agent-store-failed-resume-publishes-unstarted ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with-resume
+    (romacs-agent-stop session)
+    (should-error (romacs-agent-store-tests--resume session t))
+    (should (eq (romacs-agent-state session) 'unstarted))
+    (should (equal (nth 8 (romacs-agent-store-row id)) "unstarted"))))
+
 (ert-deftest romacs-agent-store-fill-refreshes-retained-worker-rows ()
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (romacs-agent-store-tests--with

@@ -543,9 +543,10 @@ every worker by title and state."
     (when parts
       (let ((text (mapconcat #'identity parts (propertize (if romacs-agent-glyphs " " " · ") 'face 'romacs-agent-dim)))
             (listing (mapconcat (lambda (row)
-                                  (let ((key (plist-get row :key)))
+                                  (let* ((key (plist-get row :key))
+                                         (activity (and (eq key 'watching) (plist-get row :activity))))
                                     (format "%s: %s" (or (plist-get row :title) "task")
-                                            (or (and (eq key 'watching) (plist-get row :activity))
+                                            (or (and activity (or (get-text-property 0 'help-echo activity) activity))
                                                 (downcase (nth 2 (romacs-agent-ui--state-of key)))))))
                                 (seq-take rows 20) "\n")))
         (add-text-properties 0 (length text) (list 'help-echo listing) text)

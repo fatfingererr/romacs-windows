@@ -4767,11 +4767,15 @@ come up."
                          romacs-agent-start-deadline)
          ran)))))
 
+(declare-function romacs-agent-store-put "romacs-agent-store" (session &optional state again))
+
 (defun romacs-agent--unstarted (session why &optional running)
   "End SESSION unstarted and failed, WHY its reason: shown in its view,
 logged (`romacs-agent-issues-record', the usage log), its held notes
 sent through another host, unless its supervisor is RUNNING."
   (romacs-agent--raise session (list :type 'unstarted :seq (1+ (romacs-agent-seq session)) :text why))
+  (when (romacs-agent-dir session)
+    (romacs-agent-store-put session))
   (when (fboundp 'romacs-usage-log-note)
     (romacs-usage-log-note "agent-unstarted" :session (romacs-agent-id session) :reason why))
   (unless running (romacs-agent--no-supervisor session)))
@@ -5428,7 +5432,8 @@ shows on a command line other users can read."
   (romacs-agent--end-notes-host session)
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
-  (romacs-agent--set-stopped session nil)
+  (when (romacs-agent--set-stopped session nil)
+    (romacs-agent-store-put session))
   ;; Its records move to SQLite before a supervisor writes any more of them.
   (romacs-agent-events-own session))
 
@@ -6438,12 +6443,15 @@ record: a record an earlier definition made reads it the same."
 
 (defun romacs-agent--set-stopped (session stopped)
   "Mark SESSION STOPPED by this editor, or not; STOPPED `reaped' when it
-was put to sleep (`romacs-agent-reaped-p')."
+was put to sleep (`romacs-agent-reaped-p').
+Return non-nil when an existing stop marker was removed."
   (when-let* ((dir (romacs-agent-dir session)))
     (let ((file (expand-file-name "stopped" dir)))
       (if stopped
           (with-temp-file file (when (eq stopped 'reaped) (insert "reaped")))
-        (when (file-exists-p file) (delete-file file))))))
+        (when (file-exists-p file)
+          (delete-file file)
+          t)))))
 
 (defun romacs-agent--stopped-state (dir)
   "Return the state recorded by the stop marker in DIR, or nil."
@@ -6465,7 +6473,6 @@ else ended."
       (if (romacs-agent--per-turn-p session) 'idle 'ended)))
 
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
-(declare-function romacs-agent-store-put "romacs-agent-store" (session &optional state again))
 
 (defun romacs-agent-stop (session &optional reaped)
   "End SESSION: its unit stops, ending the harness and everything it started.

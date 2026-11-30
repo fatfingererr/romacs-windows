@@ -33,6 +33,20 @@
     (should-not (string-search unit header))
     (should (string-search unit (get-text-property at 'help-echo header)))))
 
+(ert-deftest romacs-agent-header-parent-worker-hover-has-the-unit ()
+  (let* ((romacs-agent-glyphs nil)
+         (romacs-agent-watch--watches (make-hash-table :test #'equal))
+         (unit "forge-watch-20261130T123602-tf-autorevert-10bc5cb2-9e9627308a.service")
+         (child (romacs-agent--make :id "child" :title "Worker" :harness 'claude :state 'idle
+                                    :options '(:parent "parent"))))
+    (puthash "child" (list (list :unit unit)) romacs-agent-watch--watches)
+    (let* ((workers (romacs-agent-ui--workers-summary (list (romacs-agent-ui--child-row child))))
+           (header (romacs-agent-ui--header-text (list :harness 'claude :state 'waiting :workers workers)))
+           (at (string-search workers header)))
+      (should at)
+      (should (equal (get-text-property at 'help-echo header)
+                     (concat "Worker: waiting: landing of tf-autorevert · " unit))))))
+
 (defmacro romacs-agent-header-tests--with (&rest body)
   "BODY in the chat of `session', registered and live, its header made;
 `written' counts what is written to display from then on: the header's
