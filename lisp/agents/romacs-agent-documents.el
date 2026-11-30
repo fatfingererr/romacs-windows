@@ -15,8 +15,11 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 
-(declare-function documents-visit "documents" (file))
-(declare-function documents-goto-page "documents" (page))
+(declare-function documents-viewable-p "documents" (file))
+(declare-function documents-directory "documents" ())
+(declare-function documents--source "documents" ())
+(declare-function documents--start "documents" ())
+(declare-function documents-goto-page "documents" (page &optional place))
 (declare-function documents-mark "documents" (page areas))
 (declare-function documents-cancel "documents" ())
 (declare-function documents-keep-note "documents" (page &rest note))
@@ -29,7 +32,7 @@
 (defvar documents--notes)
 (defvar documents--page)
 (defvar documents--problem)
-(defvar documents--source)
+(defvar documents--reading)
 (defvar documents-text--origin)
 
 (defcustom documents-ocr-language "eng"
@@ -61,9 +64,17 @@
   "The buffer of the document ARGUMENTS name, or the one the user looks at."
   (require 'documents)
   (if-let* ((file (romacs-agent-documents--arg arguments "file")))
-      (or (documents-visit file) (user-error "Not a document Romacs views: %s" file))
+      (romacs-agent-documents--visit (expand-file-name file))
     (or (car (romacs-agent-documents--seen))
         (user-error "The user is looking at no document; give a file"))))
+
+(defun romacs-agent-documents--visit (file)
+  "The buffer that views the document FILE, reading it."
+  (unless (documents-viewable-p file) (user-error "Not a document Romacs views: %s" file))
+  (with-current-buffer (find-file-noselect file t)
+    (unless (derived-mode-p 'documents-mode) (user-error "%s is open otherwise, in %s" file (buffer-name)))
+    (unless documents--reading (documents--start))
+    (current-buffer)))
 
 ;;;; Waiting
 
@@ -83,7 +94,7 @@ and one that takes an error message."
 (defun romacs-agent-documents--ask (buffer done failed operation &rest arguments)
   "Ask the engine for OPERATION on BUFFER's document with ARGUMENTS.
 DONE gets its value, FAILED the message of its error."
-  (apply #'documents-engine-request (buffer-local-value 'documents--source buffer)
+  (apply #'documents-engine-request (with-current-buffer buffer (documents--source))
          (pcase-lambda (`(,state . ,value))
            (if (eq state 'ok)
                (condition-case err (funcall done value)
@@ -116,7 +127,7 @@ DONE gets its value, FAILED the message of its error."
   (with-current-buffer buffer
     (let ((facts (documents-page-facts)))
       (romacs-mcp--object
-       "file" (car documents--source)
+       "file" buffer-file-name
        "title" (or (plist-get documents--facts :title) "")
        "page" documents--page
        "label" (or (plist-get facts :label) :null)
@@ -255,33 +266,48 @@ DONE gets its value, FAILED the message of its error."
 
 (defun romacs-agent-documents--picture (buffer page width done failed)
   "Make PAGE of BUFFER a PNG WIDTH pixels wide; DONE gets its :file."
-  (romacs-agent-documents--ask
-   buffer done failed 'documents-backend-render page (list :width width :type 'png)
-   (make-temp-file "romacs-page-" nil ".png")))
+  (let ((file (concat (make-temp-name (expand-file-name (format "page-%d-" page) (documents-directory))) ".png")))
+    (romacs-agent-documents--ask
+     buffer done
+     (lambda (message) (ignore-errors (delete-file file)) (funcall failed message))
+     'documents-backend-render page (list :width width :type 'png) file)))
 
 (defun romacs-agent-documents--ocr (buffer page done failed)
   "Read PAGE of BUFFER by tesseract."
   (unless (executable-find "tesseract") (error "Tesseract is not installed"))
   (romacs-agent-documents--picture
    buffer page 2400
-   (lambda (picture) (romacs-agent-documents--tesseract (plist-get picture :file) page done failed))
+   (lambda (picture)
+     (let ((file (plist-get picture :file)))
+       (romacs-agent-documents--tesseract
+        file
+        (lambda (text)
+          (ignore-errors (delete-file file))
+          (if (stringp text)
+              (funcall done (romacs-mcp--object
+                             "pages" (vector (romacs-agent-documents--text (list page nil text))) "ocr" t))
+            (funcall failed (format "Tesseract failed: %s" text)))))))
    failed))
 
-(defun romacs-agent-documents--tesseract (file page done failed)
-  "Read FILE, PAGE's picture, by tesseract, and delete it."
-  (let ((output (generate-new-buffer " *document ocr*" t)))
-    (make-process
-     :name "document-ocr" :buffer output :stderr (get-buffer-create " *document ocr errors*") :noquery t
-     :command (list "tesseract" file "-" "-l" documents-ocr-language)
-     :sentinel (lambda (process _event)
-                 (unless (process-live-p process)
-                   (let ((text (with-current-buffer output (buffer-string))) (status (process-exit-status process)))
-                     (kill-buffer output)
-                     (ignore-errors (delete-file file))
-                     (if (= status 0)
-                         (funcall done (romacs-mcp--object
-                                        "pages" (vector (romacs-agent-documents--text (list page nil text))) "ocr" t))
-                       (funcall failed (format "Tesseract failed (%d)" status)))))))))
+(defun romacs-agent-documents--tesseract (file callback)
+  "Read FILE by tesseract; CALLBACK gets its text, or a list of what went wrong."
+  (condition-case err
+      (let* ((output (generate-new-buffer " *document ocr*" t))
+             (process (make-process
+                       :name "document-ocr" :buffer output :stderr (get-buffer-create " *document ocr errors*" t)
+                       :noquery t :command (list "tesseract" file "-" "-l" documents-ocr-language)
+                       :sentinel (lambda (process _event) (romacs-agent-documents--ocr-ended process callback)))))
+        (run-at-time romacs-agent-documents--wait nil
+                     (lambda () (when (process-live-p process) (delete-process process)))))
+    (error (funcall callback (list err)))))
+
+(defun romacs-agent-documents--ocr-ended (process callback)
+  "Give CALLBACK what PROCESS, a tesseract, read once it has ended."
+  (unless (process-live-p process)
+    (let* ((output (process-buffer process))
+           (text (with-current-buffer output (buffer-string))))
+      (kill-buffer output)
+      (funcall callback (if (= 0 (process-exit-status process)) text (list (process-exit-status process)))))))
 
 (defun romacs-agent-documents--page-image (arguments)
   "The path of a picture of the page ARGUMENTS name."
@@ -407,7 +433,7 @@ DONE gets its value, FAILED the message of its error."
      (lambda (identity)
        (with-current-buffer buffer (unless documents--identity (documents--identified identity)))
        (funcall done))
-     failed 'documents-engine-identity (car (buffer-local-value 'documents--source buffer)))))
+     failed 'documents-engine-identity (buffer-file-name buffer))))
 
 (declare-function documents--identified "documents" (identity))
 

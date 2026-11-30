@@ -134,7 +134,7 @@
 
 (ert-deftest documents-find-file-reads-none-of-the-file ()
   (documents-tests--with-pdf file
-    (cl-letf (((symbol-function 'documents--start) #'ignore))
+    (progn
       (let ((buffer (find-file-noselect file)))
         (unwind-protect
             (with-current-buffer buffer
@@ -151,7 +151,7 @@
 
 (ert-deftest documents-buffer-never-writes-its-document ()
   (documents-tests--with-pdf file
-    (cl-letf (((symbol-function 'documents--start) #'ignore))
+    (progn
       (let ((buffer (find-file-noselect file)) (size (file-attribute-size (file-attributes file))))
         (unwind-protect
             (with-current-buffer buffer
@@ -160,5 +160,49 @@
               (should (= size (file-attribute-size (file-attributes file)))))
           (with-current-buffer buffer (set-buffer-modified-p nil))
           (kill-buffer buffer))))))
+
+(ert-deftest documents-buffer-is-guarded-in-any-mode ()
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)) (size (file-attribute-size (file-attributes file))))
+      (unwind-protect
+          (with-current-buffer buffer
+            (text-mode)
+            (let ((inhibit-read-only t)) (insert "x"))
+            (should-error (basic-save-buffer) :type 'user-error)
+            (should (= size (file-attribute-size (file-attributes file))))
+            (normal-mode t)
+            (should (eq major-mode 'documents-mode))
+            (should-error (documents--refuse-save) :type 'user-error))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest documents-buffer-follows-a-rename ()
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)) (new (concat file "-new.pdf")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (rename-file file new)
+            (set-visited-file-name new t t)
+            (should (equal new (car (documents--source))))
+            (should (eq revert-buffer-function #'documents--revert))
+            (should buffer-read-only)
+            (set-buffer-modified-p t)
+            (should-error (basic-save-buffer) :type 'user-error))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest documents-unreadable-file-is-gnus-to-report ()
+  (documents-tests--with-pdf file
+    (delete-file file)
+    (should-not (documents-visit file))
+    (should-not (documents-visit (file-name-directory file)))))
+
+(ert-deftest documents-engine-goes-on-after-an-error ()
+  (let ((documents-engine--waiting nil) (documents-engine--running nil) (got nil))
+    (cl-letf (((symbol-function 'documents-engine--send) (lambda (_) (error "No process"))))
+      (documents-engine-request '("a.pdf") (lambda (outcome) (push outcome got)) 'ignore)
+      (documents-engine-request '("b.pdf") (lambda (outcome) (push outcome got)) 'ignore))
+    (should (equal '((error error "No process") (error error "No process")) got))
+    (should-not documents-engine--running)))
 
 ;;; documents-tests.el ends here

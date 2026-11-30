@@ -84,13 +84,13 @@ window's (WIDTH . HEIGHT), and SCALE the device's pixels a logical one."
 (defun documents-engine-texts (backend document first last)
   "The texts of BACKEND's DOCUMENT's pages FIRST to LAST: each (PAGE LABEL TEXT)."
   (cl-loop for page from first to last
-           collect (list page (plist-get (documents-backend-page backend document page) :label)
+           collect (list page (documents-backend-label backend document page)
                          (documents-backend-text backend document page))))
 
 (defun documents-engine-labels (backend document)
   "The labels of BACKEND's DOCUMENT's pages, in order."
   (cl-loop for page from 1 to (plist-get (documents-backend-info backend document) :pages)
-           collect (plist-get (documents-backend-page backend document page) :label)))
+           collect (documents-backend-label backend document page)))
 
 (defun documents-engine-identity (_backend _document file)
   "What FILE is wherever it lies: a digest of its size and its two ends."
@@ -108,6 +108,10 @@ window's (WIDTH . HEIGHT), and SCALE the device's pixels a logical one."
 ;;;; Romacs's side
 
 (defvar documents-engine--owner nil "The engine's process, an owner, or nil.")
+(defvar documents-engine--waiting nil
+  "Requests not sent yet, oldest first.
+Each is (SOURCE CALLBACK OPERATION . ARGUMENTS).")
+(defvar documents-engine--running nil "The request the engine is on, or nil.")
 
 (declare-function owner--spawn "owner" (&optional require))
 (declare-function owner-state "owner" (owner))
@@ -138,15 +142,36 @@ window's (WIDTH . HEIGHT), and SCALE the device's pixels a logical one."
 (defun documents-engine-request (source callback operation &rest arguments)
   "Run OPERATION on SOURCE with ARGUMENTS in the engine.
 SOURCE is (FILE . PASSWORD).  CALLBACK gets (ok . VALUE) or
-\(error . CONDITION), at a wait point.  OPERATION is a `documents-backend-'
-generic, or a function that takes a backend and its document likewise."
-  (let* ((owner (documents-engine--process))
-         (future (owner-call owner 'documents-engine--serve (car source) (cdr source) operation arguments))
-         (watch (run-at-time documents-engine-timeout nil
-                             (lambda () (when (eq owner documents-engine--owner) (documents-engine-stop))))))
+\(error . CONDITION).  OPERATION is a `documents-backend-' generic, or a
+function that takes a backend and its document likewise.  The engine gets
+one request at a time, so `documents-engine-timeout' counts its own work."
+  (setq documents-engine--waiting
+        (append documents-engine--waiting (list (cl-list* source callback operation arguments))))
+  (documents-engine--next))
+
+(defun documents-engine--next ()
+  "Send the next request, if the engine is on none."
+  (unless documents-engine--running
+    (when-let* ((request (pop documents-engine--waiting)))
+      (setq documents-engine--running request)
+      (condition-case err (documents-engine--send request)
+        (error (documents-engine--done request (cons 'error err)))))))
+
+(defun documents-engine--send (request)
+  "Send REQUEST to the engine, whose process is ended if it takes too long."
+  (pcase-let* ((`((,file . ,password) ,_ ,operation . ,arguments) request)
+               (future (owner-call (documents-engine--process) 'documents-engine--serve
+                                   file password operation arguments))
+               (watch (run-at-time documents-engine-timeout nil #'documents-engine-stop)))
     (isolate-on-done future (lambda (done)
                               (cancel-timer watch)
-                              (funcall callback (documents-engine--settled done))))))
+                              (documents-engine--done request (documents-engine--settled done))))))
+
+(defun documents-engine--done (request outcome)
+  "Give REQUEST's callback its OUTCOME, and go on."
+  (setq documents-engine--running nil)
+  (unwind-protect (funcall (nth 1 request) outcome)
+    (documents-engine--next)))
 
 (provide 'documents-engine)
 ;;; documents-engine.el ends here

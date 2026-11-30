@@ -24,7 +24,8 @@
   :group 'documents)
 
 (defcustom documents-pictures-kept 8
-  "How many pages' pictures a buffer keeps."
+  "How many pages' pictures a buffer keeps.
+It keeps the page's and its neighbours' whatever this is."
   :type 'natnum
   :group 'documents)
 
@@ -46,7 +47,9 @@
 (defface documents-problem '((t :inherit error)) "Why a page is not shown."
   :group 'documents)
 
-(defvar-local documents--source nil "(FILE . PASSWORD) of this buffer's document.")
+(defvar-local documents--password nil "The document's password, or nil.")
+(defvar-local documents--reading nil
+  "What tells this reading of the document from an earlier one, or nil.")
 (defvar-local documents--identity nil "The document's identity, or nil while unknown.")
 (defvar-local documents--facts nil "The document's (:pages N :title TITLE), or nil while unknown.")
 (defvar-local documents--outline 'unknown "The document's outline, or `unknown'.")
@@ -63,6 +66,10 @@
 (defvar-local documents--sought nil "The text last searched for, or nil.")
 (defvar-local documents--seeking nil "What identifies the search running, or nil.")
 (defvar-local documents--problem nil "Why the page is not shown, or nil.")
+(defvar-local documents--chosen nil "Whether a page was asked for, so the place left is not gone to.")
+(defvar-local documents--place nil
+  "Where on the page to scroll once it is shown, or nil.
+It is `top', `bottom' or a height in points.")
 
 (defvar documents-shown-functions nil
   "Called with no argument in a document's buffer whenever a page is shown.")
@@ -105,78 +112,119 @@
 (defun documents--title ()
   "The document's title, or its file's name."
   (let ((title (plist-get documents--facts :title)))
-    (if (or (null title) (string-blank-p title)) (file-name-base (car documents--source)) title)))
+    (if (or (null title) (string-blank-p title)) (file-name-base (or buffer-file-name (buffer-name))) title)))
 
 ;;;; Asking the engine
 
-(defun documents--request (callback operation &rest arguments)
+(defun documents--source ()
+  "This buffer's (FILE . PASSWORD)."
+  (cons buffer-file-name documents--password))
+
+(defun documents--ask (callback operation &rest arguments)
   "Ask the engine for OPERATION on this document with ARGUMENTS.
-CALLBACK gets the value here, if this buffer still shows the document; an
-error becomes the page's problem."
-  (let ((buffer (current-buffer)) (source documents--source))
-    (apply #'documents-engine-request source
+CALLBACK gets the outcome here, or nil elsewhere if this reading is over."
+  (let ((buffer (current-buffer)) (reading documents--reading))
+    (apply #'documents-engine-request (documents--source)
            (lambda (outcome)
-             (when (and (buffer-live-p buffer) (eq source (buffer-local-value 'documents--source buffer)))
-               (with-current-buffer buffer (documents--answered outcome callback))))
+             (if (and (buffer-live-p buffer) (eq reading (buffer-local-value 'documents--reading buffer)))
+                 (with-current-buffer buffer (funcall callback outcome))
+               (with-temp-buffer (funcall callback nil))))
            operation arguments)))
 
-(defun documents--answered (outcome callback)
-  "Give OUTCOME's value to CALLBACK, or show its error."
-  (pcase outcome
-    (`(ok . ,value) (funcall callback value))
-    (`(error documents-error ,_ ,_ 1) (documents--ask-password))
-    (`(error . ,condition)
-     (setq documents--asked nil
-           documents--problem (error-message-string condition))
-     (documents--draw))))
+(defun documents--request (callback operation &rest arguments)
+  "Ask for OPERATION with ARGUMENTS; CALLBACK gets its value, the user its error."
+  (apply #'documents--ask
+         (pcase-lambda (`(,state . ,value))
+           (pcase state
+             ('ok (funcall callback value))
+             ('error (message "%s" (error-message-string value)))))
+         operation arguments))
 
-(defun documents--ask-password ()
-  "Open this document again with a password the user gives."
-  (setq documents--asked nil documents--problem (substitute-command-keys
-                                                 "It needs a password: \\<documents-mode-map>\\[documents-password]"))
+(defun documents--show-problem (condition)
+  "Say in the page's stead that CONDITION keeps it from being shown."
+  (setq documents--problem (if (eq (nth 3 condition) 1)
+                               (substitute-command-keys
+                                "It needs a password: \\<documents-mode-map>\\[documents-password]")
+                             (error-message-string condition)))
   (documents--draw))
 
 (defun documents-password (password)
   "Open this document with PASSWORD."
   (interactive (list (read-passwd "Password: ")) documents-mode)
-  (setq documents--source (cons (car documents--source) password))
+  (setq documents--password password)
   (documents--start))
 
 (defun documents--start ()
   "Learn of this buffer's document, then show the page it was left at."
-  (setq documents--problem nil)
-  (documents--request #'documents--learned 'documents-backend-info)
-  (documents--request #'documents--identified 'documents-engine-identity (car documents--source)))
+  (setq documents--reading (list buffer-file-name (float-time)) documents--problem nil documents--asked nil
+        documents--seeking nil)
+  (documents--ask (pcase-lambda (`(,state . ,value))
+                    (pcase state
+                      ('ok (documents--learned value))
+                      ('error (documents--show-problem value))))
+                  'documents-backend-info)
+  (documents--ask (pcase-lambda (`(,state . ,value)) (when (eq state 'ok) (documents--identified value)))
+                  'documents-engine-identity buffer-file-name))
 
 (defun documents--learned (facts)
   "Keep FACTS of the document, and show its page."
   (setq documents--facts facts
+        documents--problem nil
         documents--page (documents--clamp documents--page (plist-get facts :pages)))
   (documents--refresh))
 
 (defun documents--identified (identity)
   "Keep the document's IDENTITY; go to its place, and read its notes."
-  (let ((page (documents-store-page identity)))
-    (setq documents--identity identity
-          documents--notes (documents-store-notes identity))
-    (when (and page (= documents--page 1) (null documents--back)) (setq documents--page page))
-    (when documents--facts (documents--learned documents--facts))))
+  (setq documents--identity identity
+        documents--notes (documents-store-notes identity))
+  (when-let* ((page (and (not documents--chosen) (documents-store-page identity))))
+    (setq documents--page page))
+  (when documents--facts (documents--learned documents--facts)))
+
+(defun documents--pages ()
+  "How many pages the document has."
+  (or (plist-get documents--facts :pages) (user-error "The document is still opening")))
+
+;;;; Places
+
+(defvar documents--place-timer nil "The timer that records places, or nil.")
 
 (defun documents--leave ()
-  "Record where this document is left."
-  (when (and documents--identity documents--facts)
-    (documents-store-visit documents--identity (car documents--source) (documents--title) documents--page)))
+  "Record the page this document is at."
+  (when (and documents--identity documents--facts buffer-file-name)
+    (documents-store-visit documents--identity buffer-file-name (documents--title) documents--page)))
+
+(defun documents--leave-all ()
+  "Record the page each document is at."
+  (setq documents--place-timer nil)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'documents-mode) (documents--leave)))))
+
+(defun documents--leave-soon ()
+  "Record the pages documents are at once Romacs is idle."
+  (unless documents--place-timer
+    (setq documents--place-timer (run-with-idle-timer 2 nil #'documents--leave-all))))
 
 ;;;; Pictures
 
 (defvar documents--directory nil "Where pictures are kept, made as it is needed.")
 
-(defun documents--directory ()
-  "The directory pictures are kept in, in memory where the system has one."
+(defun documents-directory ()
+  "The private directory pictures are kept in, in memory where the system has one."
   (unless (and documents--directory (file-directory-p documents--directory))
-    (let ((temporary-file-directory (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
-      (setq documents--directory (make-temp-file "romacs-documents-" t))))
+    (let ((runtime (getenv "XDG_RUNTIME_DIR")))
+      (let ((temporary-file-directory (if (and runtime (file-writable-p runtime)) runtime temporary-file-directory)))
+        (setq documents--directory (make-temp-file "romacs-documents-" t)))))
   documents--directory)
+
+(defun documents--end ()
+  "Record every place and drop every picture, as Romacs ends."
+  (with-demoted-errors "Documents: %S" (documents--leave-all))
+  (when documents--directory
+    (with-demoted-errors "Documents: %S" (delete-directory documents--directory t))))
+
+(add-hook 'kill-emacs-hook #'documents--end)
 
 (defun documents--picture-options (window)
   "How pages are made for WINDOW."
@@ -185,7 +233,7 @@ error becomes the page's problem."
 
 (defun documents--picture-key (page window)
   "What tells PAGE's picture in WINDOW from any other."
-  (append (list page :marks (documents--page-marks page)) (documents--picture-options window)))
+  (append (list page documents--reading :marks (documents--page-marks page)) (documents--picture-options window)))
 
 (defun documents--window ()
   "The window this buffer is shown in, or nil."
@@ -193,30 +241,43 @@ error becomes the page's problem."
 
 (defun documents--refresh ()
   "Show the page, making its picture if there is none, and those beside it."
-  (when-let* ((window (documents--window)) (pages (plist-get documents--facts :pages)))
-    (documents--draw)
-    (unless documents--asked
-      (when-let* ((key (cl-loop for page in (list documents--page (1+ documents--page) (1- documents--page))
-                                for key = (and (<= 1 page pages) (documents--picture-key page window))
-                                when (and key (not (assoc key documents--pictures))) return key)))
-        (documents--make key)))))
+  (when-let* ((window (documents--window)))
+    (cond ((null documents--reading) (documents--start))
+          (documents--facts
+           (documents--draw)
+           (unless documents--asked
+             (when-let* ((key (documents--missing window))) (documents--make key)))))))
+
+(defun documents--missing (window)
+  "The key of the next picture to make for WINDOW, or nil."
+  (cl-loop for page in (list documents--page (1+ documents--page) (1- documents--page))
+           for key = (and (<= 1 page (documents--pages)) (documents--picture-key page window))
+           when (and key (not (assoc key documents--pictures))) return key))
 
 (defun documents--make (key)
   "Ask for the picture KEY names."
-  (setq documents--asked key)
-  (apply #'documents--request (lambda (picture) (documents--made key picture))
-         'documents-engine-show (car key)
-         (make-temp-name (expand-file-name "page-" (documents--directory)))
-         (cdr key)))
+  (let ((file (make-temp-name (expand-file-name "page-" (documents-directory)))))
+    (setq documents--asked key)
+    (apply #'documents--ask (lambda (outcome) (documents--made key file outcome))
+           'documents-engine-show (car key) file (cddr key))))
 
-(defun documents--made (key picture)
-  "Keep PICTURE, the one KEY names, and show the page."
-  (let ((kept (cons (cons key picture) documents--pictures)))
-    (mapc #'documents--drop-picture (nthcdr documents-pictures-kept kept))
-    (setq documents--asked nil
-          documents--problem nil
-          documents--pictures (take documents-pictures-kept kept)))
-  (documents--refresh))
+(defun documents--made (key file outcome)
+  "Keep OUTCOME's picture in FILE, the one KEY names, and show the page."
+  (unless (eq (car outcome) 'ok) (ignore-errors (delete-file file)))
+  (when outcome (setq documents--asked nil))
+  (pcase outcome
+    (`(ok . ,picture)
+     (setq documents--problem nil)
+     (documents--keep (cons key picture))
+     (documents--refresh))
+    (`(error . ,condition)
+     (when (eql (car key) documents--page) (documents--show-problem condition)))))
+
+(defun documents--keep (entry)
+  "Keep ENTRY, a (KEY . PICTURE), as the latest used; drop what is past the limit."
+  (let ((kept (cons entry (remq entry documents--pictures))) (limit (max 4 documents-pictures-kept)))
+    (mapc #'documents--drop-picture (nthcdr limit kept))
+    (setq documents--pictures (take limit kept))))
 
 (defun documents--drop-picture (entry)
   "Forget ENTRY, a (KEY . PICTURE)."
@@ -245,25 +306,43 @@ error becomes the page's problem."
   "Show the page's picture, or why there is none; keep the old one meanwhile."
   (let ((picture (documents--picture)) (inhibit-read-only t))
     (cond (picture (documents--draw-picture picture))
-          (documents--problem
-           (with-silent-modifications
-             (erase-buffer)
-             (insert (propertize documents--problem 'face 'documents-problem) "\n")))
-          ((= (buffer-size) 0)
-           (with-silent-modifications (insert (propertize "Opening…\n" 'face 'documents-page)))))
+          (documents--problem (documents--draw-text documents--problem 'documents-problem))
+          ((= (buffer-size) 0) (documents--draw-text "Opening…" 'documents-page)))
     (force-mode-line-update)))
 
+(defun documents--draw-text (text face)
+  "Show TEXT in FACE in the page's stead."
+  (with-silent-modifications
+    (erase-buffer)
+    (insert (propertize text 'face face) "\n")))
+
 (defun documents--draw-picture (picture)
-  "Show PICTURE, centred."
+  "Show PICTURE, centred, scrolled to where it is to be."
   (let* ((image (documents--image picture))
          (spare (- (window-body-width (documents--window) t) (plist-get (cdr image) :width))))
+    (documents--keep (rassq picture documents--pictures))
     (unless (equal image (get-text-property (max 1 (1- (point-max))) 'display))
       (with-silent-modifications
         (erase-buffer)
         (when (> spare 1) (insert (propertize " " 'display `(space :width (,(/ spare 2))))))
         (insert (propertize " " 'display image 'pointer 'arrow)))
       (goto-char (point-min))
-      (run-hooks 'documents-shown-functions))))
+      (run-hooks 'documents-shown-functions))
+    (documents--settle picture)))
+
+(defun documents--settle (picture)
+  "Scroll the windows of PICTURE's page to `documents--place', within the page."
+  (dolist (window (get-buffer-window-list nil nil t))
+    (let* ((shown (plist-get picture :shown-height))
+           (most (max 0 (- (round shown) (window-body-height window t))))
+           (points (/ shown (float (plist-get picture :height))))
+           (to (pcase documents--place
+                 ('top 0)
+                 ('bottom most)
+                 ((and height (pred numberp)) (round (- (* height points) (/ (window-body-height window t) 3.0))))
+                 (_ (window-vscroll window t)))))
+      (set-window-vscroll window (max 0 (min most to)) t t)))
+  (setq documents--place nil))
 
 (defun documents--header ()
   "The header line: the document, its page and what is going on."
@@ -279,19 +358,21 @@ error becomes the page's problem."
 
 ;;;; Going about
 
-(defun documents--show-page (page)
-  "Show PAGE from its top."
-  (setq documents--page (documents--clamp page (or (plist-get documents--facts :pages) page)))
-  (dolist (window (get-buffer-window-list nil nil t)) (set-window-vscroll window 0 t))
+(defun documents--show-page (page &optional place)
+  "Show PAGE at PAGE's PLACE, `documents--place''s values, its top if nil."
+  (setq documents--page (documents--clamp page (documents--pages))
+        documents--place (or place 'top)
+        documents--chosen t)
+  (documents--leave-soon)
   (documents--refresh))
 
-(defun documents-goto-page (page)
-  "Go to PAGE, its number in the file; `documents-back' returns."
+(defun documents-goto-page (page &optional place)
+  "Go to PAGE, its number in the file, at PLACE; `documents-back' returns."
   (interactive (list (read-number "Page: " documents--page)) documents-mode)
   (unless (= page documents--page)
     (push documents--page documents--back)
     (setq documents--forward nil))
-  (documents--show-page page))
+  (documents--show-page page place))
 
 (defun documents-goto-label (label)
   "Go to the page the document labels LABEL."
@@ -314,7 +395,7 @@ error becomes the page's problem."
   "Go COUNT pages on."
   (interactive "p" documents-mode)
   (let ((page (+ documents--page (or count 1))))
-    (when (> page (or (plist-get documents--facts :pages) page)) (user-error "The last page"))
+    (when (> page (documents--pages)) (user-error "The last page"))
     (when (< page 1) (user-error "The first page"))
     (documents--show-page page)))
 
@@ -328,7 +409,7 @@ error becomes the page's problem."
 (defun documents-last-page ()
   "Go to the last page."
   (interactive nil documents-mode)
-  (documents-goto-page (or (plist-get documents--facts :pages) 1)))
+  (documents-goto-page (documents--pages)))
 
 (defun documents-back ()
   "Go to the page the last jump left."
@@ -344,19 +425,16 @@ error becomes the page's problem."
     (push documents--page documents--back)
     (documents--show-page page)))
 
-(defun documents--hidden ()
-  "How many pixels of the page the window cannot show at once."
-  (let ((picture (documents--picture)))
-    (max 0 (- (round (or (plist-get picture :shown-height) 0)) (window-body-height nil t)))))
-
 (defun documents--scroll (pixels)
-  "Scroll PIXELS down the page, to the next page past its end."
-  (let* ((at (window-vscroll nil t)) (end (documents--hidden)) (to (+ at pixels)))
-    (cond ((and (> pixels 0) (>= (+ at (frame-char-height)) end)) (documents-next-page))
-          ((and (< pixels 0) (<= at 0) (> documents--page 1))
-           (documents-previous-page)
-           (set-window-vscroll nil (documents--hidden) t t))
-          (t (set-window-vscroll nil (max 0 (min to end)) t t)))))
+  "Scroll PIXELS down the page, to the next page past its end.
+Nothing happens while the page's picture is still being made."
+  (when-let* ((picture (documents--picture)))
+    (let* ((at (window-vscroll nil t))
+           (end (max 0 (- (round (plist-get picture :shown-height)) (window-body-height nil t)))))
+      (cond ((and (> pixels 0) (>= (+ at (frame-char-height)) end)) (documents-next-page))
+            ((and (< pixels 0) (<= at 0))
+             (when (> documents--page 1) (documents--show-page (1- documents--page) 'bottom)))
+            (t (set-window-vscroll nil (max 0 (min (+ at pixels) end)) t t))))))
 
 (defun documents-scroll-down-page ()
   "Scroll a windowful on."
@@ -399,7 +477,7 @@ error becomes the page's problem."
 (defun documents-enlarge (&optional factor)
   "Show the page larger by FACTOR, 1.25 if nil."
   (interactive nil documents-mode)
-  (documents--set-zoom (max 0.1 (min 8.0 (* (documents--zoom-now) (or factor 1.25))))))
+  (documents--set-zoom (max 0.1 (min 4.0 (* (documents--zoom-now) (or factor 1.25))))))
 
 (defun documents-shrink () "Show the page smaller." (interactive nil documents-mode) (documents-enlarge 0.8))
 
@@ -507,22 +585,27 @@ error becomes the page's problem."
   "Go to the first page with TEXT from here, STEP pages at a time."
   (let ((from (if (equal text documents--sought) (+ documents--page step) documents--page))
         (seeking (list text)))
+    (documents--pages)
     (setq documents--sought text documents--seeking seeking)
     (documents--seek seeking text from step)))
 
 (defun documents--seek (seeking text page step)
   "Look for TEXT on PAGE, then STEP pages on, while SEEKING is the search."
-  (cond ((not (eq seeking documents--seeking)))
-        ((not (<= 1 page (plist-get documents--facts :pages)))
-         (setq documents--seeking nil)
-         (message "No more %s" text)
-         (force-mode-line-update))
-        (t (documents--request
-            (lambda (areas)
-              (cond ((not (eq seeking documents--seeking)))
-                    (areas (documents--found text page areas))
-                    (t (documents--seek seeking text (+ page step) step))))
-            'documents-backend-find page text))))
+  (if (not (<= 1 page (documents--pages)))
+      (documents--seek-end (format "No more %s" text))
+    (documents--ask
+     (pcase-lambda (`(,state . ,value))
+       (when (and state (eq seeking documents--seeking))
+         (cond ((eq state 'error) (documents--seek-end (error-message-string value)))
+               (value (documents--found text page value))
+               (t (documents--seek seeking text (+ page step) step)))))
+     'documents-backend-find page text)))
+
+(defun documents--seek-end (why)
+  "Stop the search, saying WHY."
+  (setq documents--seeking nil)
+  (message "%s" why)
+  (force-mode-line-update))
 
 (defun documents--found (text page areas)
   "Show TEXT found on PAGE in AREAS."
@@ -537,18 +620,9 @@ error becomes the page's problem."
   (documents--refresh))
 
 (defun documents-mark (page areas)
-  "Point at AREAS of PAGE, and go there."
+  "Point at AREAS of PAGE, and go to the first of them."
   (setq documents--marks (list (cons page areas)))
-  (if (= page documents--page) (documents--refresh) (documents-goto-page page))
-  (documents--reveal areas))
-
-(defun documents--reveal (areas)
-  "Scroll the page's windows so the first of AREAS shows."
-  (when-let* ((area (car areas)) (picture (documents-page-facts)))
-    (let ((y (* (nth 1 area) (/ (plist-get picture :shown-width) (float (plist-get picture :width))))))
-      (dolist (window (get-buffer-window-list nil nil t))
-        (with-selected-window window
-          (set-window-vscroll nil (max 0 (min (documents--hidden) (round (- y (/ (window-body-height nil t) 3))))) t t))))))
+  (documents-goto-page page (nth 1 (car areas))))
 
 ;;;; The outline
 
@@ -595,7 +669,7 @@ error becomes the page's problem."
 
 (defun documents-keep-note (page &rest note)
   "Keep NOTE on PAGE, `documents-store-add-note''s keywords: its id."
-  (unless documents--identity (user-error "The document is still opening"))
+  (unless (and documents--identity documents--facts) (user-error "The document is still opening"))
   (documents--leave)
   (prog1 (apply #'documents-store-add-note documents--identity page note)
     (setq documents--notes (documents-store-notes documents--identity))
@@ -617,32 +691,43 @@ error becomes the page's problem."
 (defun documents-citation (&optional page)
   "A link to PAGE, the one shown if nil: (LINK . DESCRIPTION)."
   (let ((page (or page documents--page)))
-    (cons (format "docview:%s::%d" (abbreviate-file-name (car documents--source)) page)
+    (cons (format "docview:%s::%d" (abbreviate-file-name buffer-file-name) page)
           (format "%s, p. %d" (documents--title) page))))
 
-;;;###autoload
-(defun documents-store-link (&optional _interactive)
-  "Store an Org link to the page shown."
-  (when (derived-mode-p 'documents-mode)
-    (pcase-let ((`(,link . ,description) (documents-citation)))
-      (org-link-store-props :type "docview" :link link :description description))))
-
-(declare-function org-store-link "ol" (arg &optional interactive?))
 (declare-function org-link-store-props "ol" (&rest plist))
 (declare-function org-link-set-parameters "ol" (type &rest parameters))
+(declare-function org-open-file "org" (path &optional in-emacs line search))
+(declare-function org-store-link "ol" (arg &optional interactive?))
+(declare-function org-docview-open "ol-docview" (link _))
+(declare-function org-docview-store-link "ol-docview" (&optional interactive?))
 
 ;;;###autoload
-(defun documents-open-link (path &optional _argument)
-  "Open PATH, a docview: or pdfview: link's FILE, FILE::PAGE or FILE::PAGE++HEIGHT."
+(defun documents-store-link (&optional interactive)
+  "Store an Org link to the page shown; in doc-view, GNU's, for INTERACTIVE."
+  (cond ((derived-mode-p 'documents-mode)
+         (pcase-let ((`(,link . ,description) (documents-citation)))
+           (org-link-store-props :type "docview" :link link :description description)))
+        ((derived-mode-p 'doc-view-mode) (org-docview-store-link interactive))))
+
+;;;###autoload
+(defun documents-open-link (path &optional argument)
+  "Open PATH: FILE, FILE::PAGE or FILE::PAGE++HEIGHT.
+A file no document backend reads goes to `org-docview-open', with ARGUMENT."
   (string-match "\\`\\(.*?\\)\\(?:::\\([0-9]+\\)\\(?:\\+\\+.*\\)?\\)?\\'" path)
   (let ((file (match-string 1 path)) (page (match-string 2 path)))
-    (find-file file)
-    (when page (documents-goto-page (string-to-number page)))))
+    (if (not (documents-viewable-p file))
+        (progn (require 'ol-docview) (org-docview-open path argument))
+      (org-open-file file 1)
+      (when (and page (derived-mode-p 'documents-mode)) (documents-jump (string-to-number page))))))
+
+(defun documents-jump (page)
+  "Go to PAGE, once the document is open if it is not yet."
+  (if documents--facts (documents-goto-page page)
+    (setq documents--page page documents--chosen t)))
 
 ;;;###autoload
 (with-eval-after-load 'ol
-  (dolist (type '("pdfview" "docview"))
-    (org-link-set-parameters type :follow #'documents-open-link :store #'documents-store-link)))
+  (org-link-set-parameters "pdfview" :follow #'documents-open-link))
 
 ;;;###autoload
 (with-eval-after-load 'ol-docview
@@ -679,24 +764,36 @@ error becomes the page's problem."
 (defun documents-save-copy (file)
   "Copy this document into FILE; the document itself is never written."
   (interactive "FCopy document to: " documents-mode)
-  (copy-file (car documents--source) file 1))
+  (copy-file buffer-file-name file 1))
 
 (defun documents--refuse-save ()
-  "Refuse to write this buffer over its document."
+  "Refuse to write this buffer over its document, whatever mode it is in."
   (user-error "A document is viewed, not saved"))
 
 (defun documents--forget ()
   "Record this document's place, and drop its pictures."
   (documents--leave)
   (mapc #'documents--drop-picture documents--pictures)
-  (setq documents--pictures nil))
+  (setq documents--pictures nil documents--reading nil))
 
 (defun documents--revert (&rest _)
   "Show this document as its file is now."
-  (documents--forget)
-  (setq documents--facts nil documents--asked nil documents--outline 'unknown documents--labels nil
-        documents--source (cons (car documents--source) (cdr documents--source)))
+  (set-visited-file-modtime)
+  (setq documents--facts nil documents--outline 'unknown documents--labels nil documents--chosen t)
   (documents--start))
+
+(defun documents--guard ()
+  "Keep this buffer from being written over its document, or read into."
+  (setq buffer-read-only t)
+  (auto-save-mode -1)
+  (setq-local revert-buffer-function #'documents--revert)
+  (add-hook 'write-file-functions #'documents--refuse-save nil t)
+  (add-hook 'write-contents-functions #'documents--refuse-save nil t))
+
+(defun documents--renamed ()
+  "Go on viewing the document under the name it has now."
+  (documents--guard)
+  (set-buffer-modified-p nil))
 
 (define-derived-mode documents-mode special-mode "Document"
   "View a document a page at a time.
@@ -704,42 +801,74 @@ error becomes the page's problem."
 \\{documents-mode-map}"
   :interactive nil
   (buffer-disable-undo)
-  (auto-save-mode -1)
+  (documents--guard)
   (setq-local documents--zoom documents-fit
               documents--inverted documents-invert
-              revert-buffer-function #'documents--revert
+              desktop-save-buffer #'documents--desktop-data
               header-line-format '((:eval (documents--header)))
               cursor-type nil
               truncate-lines t
               auto-hscroll-mode nil
               make-cursor-line-fully-visible nil)
   (when (fboundp 'display-line-numbers-mode) (display-line-numbers-mode -1))
-  (add-hook 'write-contents-functions #'documents--refuse-save nil t)
   (add-hook 'kill-buffer-hook #'documents--forget nil t)
   (add-hook 'change-major-mode-hook #'documents--forget nil t)
+  (add-hook 'after-set-visited-file-name-hook #'documents--renamed nil t)
   (add-hook 'window-configuration-change-hook #'documents--resized nil t)
   (add-hook 'window-buffer-change-functions #'documents--resized nil t)
-  (add-hook 'window-size-change-functions #'documents--resized nil t))
+  (add-hook 'window-size-change-functions #'documents--resized nil t)
+  (let ((inhibit-read-only t))
+    (documents--draw-text "Opening…" 'documents-page))
+  (when buffer-file-name (documents--refresh)))
+
+(put 'documents-mode 'mode-class 'special)
+
+(defvar desktop-save-buffer)
+
+(defun documents--desktop-data (_directory)
+  "What a saved session keeps of this buffer."
+  (list :page documents--page))
+
+;;;###autoload
+(defun documents-restore (file _name data)
+  "The buffer of FILE, a document a saved session had at DATA's page."
+  (let ((buffer (find-file-noselect file t)))
+    (with-current-buffer buffer
+      (when-let* (((derived-mode-p 'documents-mode)) (page (plist-get data :page)))
+        (documents-jump page)))
+    buffer))
+
+;;;###autoload
+(with-eval-after-load 'desktop
+  (add-to-list 'desktop-buffer-mode-handlers '(documents-mode . documents-restore)))
+(defvar desktop-buffer-mode-handlers)
+
+(defun documents-viewable-p (file)
+  "Whether FILE is a local document a backend reads."
+  (and (documents-backend-for file) (not (file-remote-p file))
+       (file-regular-p file) (file-readable-p file)))
 
 ;;;###autoload
 (defun documents-visit (file)
-  "A buffer that views the document FILE, or nil if no backend reads it."
+  "A new buffer that views the document FILE, or nil if no backend reads it."
   (let ((file (expand-file-name file)))
-    (when (and (documents-backend-for file) (not (file-remote-p file)) (file-regular-p file))
-      (or (find-buffer-visiting file)
-          (with-current-buffer (create-file-buffer file)
-            (setq buffer-file-name file buffer-file-truename (abbreviate-file-name (file-truename file))
-                  default-directory (file-name-directory file)
-                  buffer-read-only t)
-            (set-visited-file-modtime)
-            (documents-mode)
-            (setq documents--source (list file))
-            (documents--start)
-            (run-hooks 'find-file-hook)
-            (current-buffer))))))
+    (when (documents-viewable-p file)
+      (with-current-buffer (create-file-buffer file)
+        (setq buffer-file-name file
+              buffer-file-truename (abbreviate-file-name (file-truename file))
+              default-directory (file-name-directory file))
+        (set-visited-file-modtime)
+        (documents-mode)
+        (run-hooks 'find-file-hook)
+        (current-buffer)))))
 
 ;;;###autoload
+(autoload 'documents-mode "documents" "View a document a page at a time.")
+;;;###autoload
 (add-hook 'find-file-viewer-functions #'documents-visit)
+;; What runs `normal-mode' on a document's buffer keeps its mode.
+;;;###autoload
+(add-to-list 'auto-mode-alist '("\\.[pP][dD][fF]\\'" . documents-mode))
 
 (provide 'documents)
 ;;; documents.el ends here

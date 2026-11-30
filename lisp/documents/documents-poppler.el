@@ -208,6 +208,11 @@
             :label (documents-poppler--take-string (documents-poppler--page-label object))
             :links (documents-poppler--page-links document object (cdr size))))))
 
+(cl-defmethod documents-backend-label ((_backend (eql 'pdf)) document page)
+  "The label of PAGE of the PDF DOCUMENT."
+  (documents-poppler--with-page (object document page)
+    (documents-poppler--take-string (documents-poppler--page-label object))))
+
 (cl-defmethod documents-backend-text ((_backend (eql 'pdf)) document page)
   "The text of PAGE of the PDF DOCUMENT."
   (documents-poppler--with-page (object document page)
@@ -348,15 +353,14 @@ MARKS are (RED GREEN BLUE X1 Y1 X2 Y2), in points from the top left."
 
 (defun documents-poppler--write-file (file header address length)
   "Write HEADER and the LENGTH bytes at ADDRESS to FILE."
-  (let ((stream (or (documents-poppler--fopen (encode-coding-string file 'utf-8) "wb")
-                    (signal 'documents-error (list "Cannot write" file)))))
-    (unwind-protect
-        (unless (and (with-foreign-memory ((head (length header)))
-                       (foreign-write-bytes head header)
-                       (= (length header) (documents-poppler--fwrite head 1 (length header) stream)))
-                     (= length (documents-poppler--fwrite address 1 length stream)))
-          (signal 'documents-error (list "Cannot write" file)))
-      (documents-poppler--fclose stream))))
+  (let* ((stream (or (documents-poppler--fopen (encode-coding-string file 'utf-8) "wb")
+                     (signal 'documents-error (list "Cannot write" file))))
+         (written (with-foreign-memory ((head (length header)))
+                    (foreign-write-bytes head header)
+                    (+ (documents-poppler--fwrite head 1 (length header) stream)
+                       (documents-poppler--fwrite address 1 length stream)))))
+    (unless (and (= 0 (documents-poppler--fclose stream)) (= written (+ (length header) length)))
+      (signal 'documents-error (list "Cannot write" file)))))
 
 (cl-defmethod documents-backend-render ((_backend (eql 'pdf)) document page options file)
   "Render PAGE of the PDF DOCUMENT into FILE as OPTIONS say."
@@ -376,7 +380,8 @@ MARKS are (RED GREEN BLUE X1 Y1 X2 Y2), in points from the top left."
                 (documents-poppler--cairo-destroy cairo)))
             (documents-poppler--surface-flush surface)
             (if (eq (plist-get options :type) 'png)
-                (documents-poppler--surface-png surface (encode-coding-string file 'utf-8))
+                (unless (= 0 (documents-poppler--surface-png surface (encode-coding-string file 'utf-8)))
+                  (signal 'documents-error (list "Cannot write" file)))
               (documents-poppler--write-ppm surface width height file)))
         (documents-poppler--surface-destroy surface))
       (list :page page :file file :width width :height height))))

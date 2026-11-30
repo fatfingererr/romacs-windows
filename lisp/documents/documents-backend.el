@@ -42,6 +42,10 @@
   "PAGE's (:page :width :height :label :links), sizes in points.
 :links holds (X1 Y1 X2 Y2 TARGET), TARGET (:page N) or (:uri URI).")
 
+(cl-defgeneric documents-backend-label (backend document page)
+  "PAGE's label, or nil."
+  (ignore backend document page))
+
 (cl-defgeneric documents-backend-render (backend document page options file)
   "Write PAGE's picture into FILE: (:page :file :width :height), in pixels.
 OPTIONS: :width in pixels, :type `ppm' or `png', :invert, and :marks,
