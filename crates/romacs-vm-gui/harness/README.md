@@ -735,3 +735,92 @@ defaults: `--claude-model haiku`, `--codex-model gpt-6-luna`,
 use the real configuration directories for their logins:
 `--claude-config` (default `$CLAUDE_CONFIG_DIR`, else `~/.claude`) and
 `--codex-home` (default `$CODEX_HOME`, else `~/.codex`).
+
+## Keypress to presented ink
+
+[keypath/run.py](keypath/run.py) compares Romacs, pinned GNU Emacs pgtk,
+Zed, Ghostty and Alacritty on an isolated 1280×900 Wayland output at
+scale 1. Romacs also runs the terminal fixtures in `romacs-term`. Every
+app/fixture starts with a private HOME, XDG directories, and TMPDIR, no
+session D-Bus, and a maximized window. All apps request Iosevka at 12 pt
+(16 px in Zed), the same foreground and background, and a steady magenta
+caret. Cursor geometry is calibrated from pixels. App chrome and glyph
+rasterization may still differ.
+
+Build the keyboard and heartbeat helpers outside the checkout. The patched
+labwc recipe uses the repo's pinned wlroots and Mesa. Point `--mesa` at the
+matching Mesa output containing `share/glvnd/egl_vendor.d/50_mesa.json`
+when the compositor needs the pinned EGL/GBM environment. Use
+`--render-node` to select the compositor GPU on a multi-GPU host.
+
+```sh
+keypath=crates/romacs-vm-gui/harness/keypath
+out="$HOME/.cache/romacs/keypath"
+mkdir -p "$out"
+"$keypath/build-native.sh" "$out/native"
+nix --extra-experimental-features 'nix-command flakes' build --impure \
+  -f "$keypath/compositor.nix" --out-link "$out/compositor"
+```
+
+The helper build needs a C compiler, pkg-config, wayland-scanner,
+wayland-client, wayland-protocols and xkbcommon. The run needs Python, bubblewrap,
+wlr-randr, Iosevka, and the selected apps. Supply the Romacs release as
+`--romacs` and its matching tree with `--runtime` (the repository by
+default). `--lisp` and `ROMACS_LISP_DIR` can select the Lisp directory
+for that tree. The GNU oracle comes from `ROMACS_GNU_ORACLE` or `--gnu`.
+`--grammars DIR` supplies compatible C and Rust tree-sitter libraries for
+both Emacsen if their normal lookup cannot find them. Active parsers are
+checked before tree-sitter workloads. The chat fixture uses a local fake
+Codex app-server and needs the Romacs agent host and MCP companions. The
+other app binary flags default to PATH lookups.
+
+```sh
+forge run --class light --nice 19 --wait --timeout 20 -- \
+  ionice -c3 timeout 19m python3 -B "$keypath/run.py" smoke \
+    --romacs "$ROMACS" --runtime "$RUNTIME" \
+    --compositor "$out/compositor/bin/labwc" --native "$out/native" \
+    --output "$out" --refresh 120
+```
+
+Use `--app` and `--fixture` repeatedly to select a smaller run. A full
+refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
+after known unsupported combinations, including the GNU Markdown
+availability check. Each session runs single, sentence, and held
+workloads. Smoke uses three single presses and one 10 keys/s sentence.
+Timed uses 120 single presses and 12 sentences. Both use one held press
+at the configured 30 Hz repeat rate after a 300 ms delay. Run `timed
+--quiet-window` separately for `--refresh 120` and `--refresh 240` only
+during an authorized Forge quiet window while
+`~/.local/state/forge/quiet.HOLD` exists. Allow a separate window budget
+for each refresh. Timed refuses unverified compositor cadence. Smoke
+labels every report and permits a loaded host.
+
+The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
+heartbeat keeps output presents observable when the client is idle.
+The compositor joins each region readback to the output commit and its
+actual presentation. It reads the calibrated insertion row, away from
+the heartbeat. This is a headless compositor endpoint. The report
+records the observed cadence and the app's graphics information when
+its logs expose it.
+
+For each tap, `tC` is the first byte change in the original caret cell.
+`tL` is the first present of that cell's settled ink mask. The mask
+excludes the background and the magenta caret with a small RGB tolerance.
+Later recolouring with the same raster mask leaves the endpoint intact.
+Spaces retain advance and first-change evidence with no ink latency.
+First possible is the first actual present at or after `t0 + 1 ms`.
+Within two includes the first and second possible presents. Held rows
+count letter-to-letter intervals, including the gap to the first repeat
+and zero-length intervals for letters shown together. CV uses the
+population standard deviation. Romacs receipts retain native ingress
+and, when attributable, its own ingress-to-drawn latency beside the
+compositor endpoint. Only Romacs supplies per-repeat ingress.
+For `romacs-term`, the terminal has no evaluator settlement, so the
+draw receipt comes from the native present return whose Wayland
+feedback joins the letter's compositor present.
+
+Each run writes `report.json` and `report.md` under its output
+directory, with native key stamps, actual compositor presents, pixel
+endpoints, refusal reasons and build identities. Percentile p99
+requires 100 joined ink samples. Keep generated fixtures, native builds,
+logs and reports outside the repository.
