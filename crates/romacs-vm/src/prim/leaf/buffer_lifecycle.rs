@@ -166,15 +166,26 @@ impl Leaf<'_> {
             .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
         order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
     }
-    /// Buffer names in list order. Only predicates need the (name . buffer) entry.
-    pub(crate) fn buffer_completion_entries(&mut self, with_buffers: bool) -> (Value, usize) {
+    /// The buffer order for a walk that makes Lisp values as it advances.
+    pub(crate) fn buffer_order(&self) -> Vec<Value> {
+        self.vm.buffer_order()
+    }
+    /// The name of a live BUFFER, still in the buffer model.
+    pub(crate) fn live_buffer_name(&self, buffer: Value) -> Option<&str> {
+        self.buffer_state(buffer).filter(|state| state.live)?.name.as_deref()
+    }
+    /// Materialize BUFFER's name after it has passed the completion filters.
+    pub(crate) fn buffer_completion_name(&mut self, buffer: Value) -> Option<Value> {
+        let name = crate::buffer::buffer_name_object(self.live_buffer_name(buffer)?);
+        Some(self.vm.allocate_object(name))
+    }
+    /// The (name . buffer) entries required by a Lisp completion predicate.
+    pub(crate) fn buffer_completion_entries(&mut self) -> (Value, usize) {
         let mut entries = Value::NIL;
         let mut count = 0;
-        for buffer in self.vm.buffer_order().into_iter().rev() {
-            let Some(name) = self.buffer_state(buffer).filter(|state| state.live)
-                .and_then(|state| state.name.clone()) else { continue };
-            let name = self.buffer_name_value(&name);
-            let entry = if with_buffers { self.cons(name, buffer) } else { name };
+        for buffer in self.buffer_order().into_iter().rev() {
+            let Some(name) = self.buffer_completion_name(buffer) else { continue };
+            let entry = self.cons(name, buffer);
             entries = self.cons(entry, entries);
             count += 1;
         }

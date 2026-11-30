@@ -91,6 +91,27 @@ const CASES: &[&str] = &[
            (all-completions "" table))
          (all-completions " *kt" table)))
     (mapc #'kill-buffer buffers)))"#,
+    // Prefix comparison uses the caller's case table. Regexp filters see
+    // the name's own text and run in order, only after the prefix matches.
+    r#"(let ((buffers (mapcar #'get-buffer-create '("kt-λ-one" "kt-Λ-two" "kt-é"))))
+  (unwind-protect
+      (let ((table (internal-complete-buffer-except "kt-λ-one"))
+            (completion-ignore-case t)
+            (parse-sexp-lookup-properties t))
+        (list (all-completions "KT-λ" table)
+              (let ((completion-ignore-case nil)) (all-completions "kt-λ" table))
+              (with-temp-buffer
+                (let* ((cases (copy-case-table (current-case-table)))
+                       (upcase (case-table-get-table cases 'up)))
+                  (aset upcase ?a ?K)
+                  (set-case-table cases)
+                  (all-completions "at-λ" table)))
+              (let ((completion-regexp-list '("Λ-two\\'"))) (all-completions "kt-" table))
+              (let ((completion-regexp-list '("never" "["))) (all-completions "kt-" table))
+              (let ((completion-regexp-list '("["))) (all-completions "no-such-buffer" table))
+              (let ((completion-regexp-list '("[")))
+                (condition-case e (all-completions "kt-" table) (invalid-regexp (car e))))))
+    (mapc #'kill-buffer buffers)))"#,
     // read-buffer: its prompt with a default, TAB completion, the default,
     // ignoring case, and `read-buffer-function'.
     r#"(let ((buffers (list (get-buffer-create "alpha-buf") (get-buffer-create "alpine-buf"))) got prompts)

@@ -30,24 +30,43 @@ fn test_completion(cx, string: Value, collection: Value; optional predicate: Val
 // and match. Prefer matches other than EXCEPT, an exact name, when supplied.
 defsubr! { name = "romacs--buffer-name-completions", gnu = "romacs:minibuffer", effect = Global,
 fn romacs_buffer_name_completions(cx, string: Value, predicate: Value; optional except: Value) -> Step {
-    let empty = cx.string_view_from(string, 0)?.chars == 0;
-    let (entries, count) = cx.buffer_completion_entries(predicate != Value::NIL);
-    let empty = if empty { Value::TRUE } else { Value::NIL };
-    let saved = [empty, number(count), except];
+    let empty = if cx.string_view_from(string, 0)?.chars == 0 { Value::TRUE } else { Value::NIL };
     if predicate != Value::NIL {
+        let (entries, count) = cx.buffer_completion_entries();
         let f = cx.intern("all-completions");
         return Ok(Step::Call {
-            f, args: vec![string, entries, predicate], then: buffer_matches, saved: saved.into(),
+            f, args: vec![string, entries, predicate], then: buffer_matches,
+            saved: vec![empty, number(count), except],
         });
     }
-    if empty != Value::NIL && variable(cx, "completion-regexp-list")? == Value::NIL {
-        return buffer_matches(cx, entries, &saved);
-    }
-    let Step::Done(matches) = prepare(cx, Mode::All, string, entries, Value::NIL)? else {
-        unreachable!("completion of a list without a predicate never calls Lisp")
-    };
-    buffer_matches(cx, matches, &saved)
+    let (matches, count) = buffer_completions(cx, string)?;
+    buffer_matches(cx, matches, &[empty, number(count), except])
 }}
+
+fn buffer_completions(cx: &mut Leaf<'_>, string: Value) -> std::result::Result<(Value, usize), Fault> {
+    let fold = fold_case(cx)?;
+    let prefix = cx.buffer_name_prefix(string, fold)?;
+    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
+    let mut matcher = None;
+    let mut names = Vec::new();
+    let mut count = 0;
+    for buffer in cx.buffer_order() {
+        let Some(name) = cx.live_buffer_name(buffer) else { continue };
+        count += 1;
+        if !prefix.matches(cx, name)? { continue; }
+        if regexps {
+            if matcher.is_none() {
+                let patterns = regexp_patterns(cx)?;
+                matcher = Some(cx.buffer_completion_matcher(&patterns, fold)?);
+            }
+            if let Some(matcher) = matcher.as_mut()
+                && !cx.buffer_completion_regexps_match(matcher, buffer)? { continue; }
+        }
+        names.extend(cx.buffer_completion_name(buffer));
+    }
+    let names = names.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail));
+    Ok((names, count))
+}
 
 fn buffer_matches(cx: &mut Leaf<'_>, matches: Value, saved: &[Value]) -> Next {
     let &[empty, count, except] = saved else { unreachable!("buffer completion registers") };
