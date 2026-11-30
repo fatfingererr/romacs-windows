@@ -669,14 +669,25 @@ header's facts too.  Nil with no row.  Acting on it loads it
   (when-let* ((row (romacs-agent-store-row id)))
     (romacs-agent-store--row-of row)))
 
+(defvar romacs-agent-store--require-readable nil
+  "Signal on an unreadable store when listing unloaded sessions.")
+
+(defun romacs-agent-store--select (db query &optional values)
+  "Read QUERY with VALUES from DB, signaling step errors for strict reads."
+  (let ((rows (funcall (if romacs-agent-store--require-readable #'sqlite-execute #'sqlite-select)
+                       db query values)))
+    (and (consp rows) rows)))
+
 (defun romacs-agent-store-unloaded-rows (&optional parent)
   "The rows (`romacs-agent-store--row-columns') of the sessions not loaded,
 newest first; with PARENT, only its direct children's."
-  (when-let* ((db (romacs-agent-store--open)))
-    (cl-loop for row in (sqlite-select db (concat "select " romacs-agent-store--row-columns
-                                                  " from sessions" (and parent " where parent = ?")
-                                                  " order by last_time desc")
-                                       (and parent (list parent)))
+  (when-let* ((db (if romacs-agent-store--require-readable (romacs-agent-store--readable 'sessions)
+                   (romacs-agent-store--open))))
+    (cl-loop for row in (romacs-agent-store--select
+                         db (concat "select " romacs-agent-store--row-columns
+                                    " from sessions" (and parent " where parent = ?")
+                                    " order by last_time desc")
+                         (and parent (list parent)))
              unless (romacs-agent-loaded (car row))
              collect (romacs-agent-store--as-asked row))))
 
@@ -1024,8 +1035,8 @@ with REQUEST, or nil."
   "The ids of the sessions with a row, as a table: one query, however many.
 A store that cannot be read signals `romacs-agent-store-unread'."
   (let ((table (make-hash-table :test #'equal)))
-    (when-let* ((db (romacs-agent-store--readable 'listed t)))
-      (dolist (row (sqlite-select db "select id from sessions")) (puthash (car row) t table)))
+    (when-let* ((db (romacs-agent-store--readable 'listed (not romacs-agent-store--require-readable))))
+      (dolist (row (romacs-agent-store--select db "select id from sessions")) (puthash (car row) t table)))
     table))
 
 (defun romacs-agent-store-prefixed-ids (short)
