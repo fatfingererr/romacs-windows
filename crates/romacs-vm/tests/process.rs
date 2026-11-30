@@ -475,7 +475,8 @@ fn dropped_vm_children_share_one_reaper() {
 /// round, as GNU's does (process.c:5420), instead of waiting out its limit.
 /// Each trial presses once, 200-400 ms into a 20 s wait, while a 25 ms
 /// timer (or a stream's filter) spends most of the time in file primitives,
-/// and the wait must end in a quit within 250 ms of the press.
+/// and the wait must end in a quit within 250 ms of the press. The main
+/// VM's `isolate-await' must, with no timer, wake for the press itself.
 #[test]
 fn a_quit_held_by_a_timer_ends_the_wait() {
     use std::time::{Duration, Instant};
@@ -497,11 +498,13 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
     let busy_timer = "(run-at-time 0.025 0.025 #'held-quit-work)";
     let busy_filter = "(make-process :name \"held-quit-stream\" :command '(\"yes\") :noquery t :connection-type 'pipe :filter (lambda (&rest _) (held-quit-work)))";
     let mut failures = Vec::new();
-    for (source, setup) in [("a timer", busy_timer), ("a filter", busy_filter)] {
+    for (source, setup) in [("a timer", busy_timer), ("a filter", busy_filter), ("nothing", "nil")] {
         for (name, wait) in waits {
             // A stream's output ends a wait on no process, and sleep-for
             // runs no filter that GNU's would not hold to its own time.
             if source == "a filter" && (name == "sleep-for" || name.ends_with("no process") || name == "isolate-await") { continue; }
+            // With no timer, the isolate wait alone: a press must wake it.
+            if source == "nothing" && name != "isolate-await" { continue; }
             for trial in 0..8u64 {
                 let _ = std::fs::remove_file(&begun);
                 let presser = {
@@ -521,7 +524,7 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                 let value = vm.eval_source(&format!(
                     "(let ((timer-list nil) (timer-idle-list nil) (source {setup}))
                        (unwind-protect (condition-case nil (progn (held-quit-begun) {wait} 'finished) (quit 'quit))
-                         (if (timerp source) (cancel-timer source) (delete-process source))))"));
+                         (cond ((timerp source) (cancel-timer source)) ((processp source) (delete-process source)))))"));
                 let ended = Instant::now();
                 let pressed = presser.join().unwrap();
                 let value = value.and_then(romacs_vm::Local::display);
