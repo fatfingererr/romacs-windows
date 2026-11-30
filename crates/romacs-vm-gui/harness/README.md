@@ -813,6 +813,11 @@ the app's graphics information when its logs expose it.
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present of that cell's settled ink mask. The mask
 excludes the background and the magenta caret with a small RGB tolerance.
+A caret still over part of the cell (a block caret, or one gliding away)
+hides what it covers: a present also shows the letter when every pixel
+outside that present's caret box matches the settled mask and at least
+half the settled ink lies outside it. `tL_cursor_pixels` counts the cell
+pixels hidden at `tL`, zero when the whole mask matched.
 Later recolouring with the same raster mask leaves the endpoint intact.
 The sentence starts at the mode's indentation. Its expected cells are
 spaced from the calibrated caret by the fixed input string. A stable

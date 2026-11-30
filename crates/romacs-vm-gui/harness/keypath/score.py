@@ -56,6 +56,31 @@ def crop(frame: Frame, cell: Box) -> bytes | None:
                     for i in [4 * (row * width + x-left)])
 
 
+def under_cursor(frame: Frame, cell: Box) -> list[bool] | None:
+    box = cursor(frame)
+    if box is None:
+        return None
+    x, y, w, h = cell
+    bx, by, bw, bh = box
+    return [bx <= x+i % w < bx+bw and by <= y+i // w < by+bh for i in range(w*h)]
+
+
+def cursor_excluded(frame: Frame, mask: bytes, final: bytes, cell: Box) -> int | None:
+    """Pixels the caret hides when the rest of the cell shows FINAL, else None.
+
+    A frame shows the letter when every pixel outside its caret box matches
+    the settled mask and at least half the settled ink lies outside the box."""
+    if mask == final:
+        return 0
+    hidden = under_cursor(frame, cell)
+    if hidden is None:
+        return None
+    known = [i for i, h in enumerate(hidden) if not h]
+    if any(mask[i] != final[i] for i in known) or 2 * sum(final[i] for i in known) < sum(final):
+        return None
+    return len(hidden) - len(known)
+
+
 def frame_slots(stamps: list[int], t0: int, letter: int | None):
     first = bisect_left(stamps, t0 + GRACE_NS)
     second = first + 1
@@ -86,11 +111,15 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
         return record | dict(reason="settled pixels do not show the expected ink or space")
     if blank:
         return record | dict(reason=None)
-    first = masks.index(final)
-    if any(mask is None for mask in masks[:first]):
-        return record | dict(reason="missing pixels before the first matching present")
-    letter = after[first].ns
-    return record | dict(tL_ns=letter, reason=None) | frame_slots([f.ns for f in after], t0, letter)
+    for frame, mask in zip(after, masks):
+        if mask is None:
+            return record | dict(reason="missing pixels before the first matching present")
+        excluded = cursor_excluded(frame, mask, final, cell)
+        if excluded is not None:
+            break
+    letter = frame.ns
+    return (record | dict(tL_ns=letter, tL_cursor_pixels=excluded, reason=None)
+            | frame_slots([f.ns for f in after], t0, letter))
 
 
 def percentile(values, p):

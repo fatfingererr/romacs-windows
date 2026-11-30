@@ -26,10 +26,52 @@ class InkEndpoint(unittest.TestCase):
         self.assertEqual(row["tL_ns"], tape[2].ns)
         self.assertIsNone(row["reason"])
 
-    def test_cursor_overlap_does_not_supply_missing_ink(self):
-        shape = [WHITE, PAPER, WHITE, PAPER]
+    def test_cursor_hiding_most_ink_does_not_supply_it(self):
+        shape = [WHITE, PAPER, WHITE, WHITE]
         tape = frames([CARET]*4, [WHITE, PAPER, CARET, CARET], shape, shape, shape)
-        self.assertEqual(key_record(tape, 1, CELL)["tL_ns"], tape[2].ns)
+        row = key_record(tape, 1, CELL)
+        self.assertEqual(row["tL_ns"], tape[2].ns)
+        self.assertEqual(row["tL_cursor_pixels"], 0)
+
+
+WIDE = (4, 5, 4, 2)
+# The settled letter: ink in the left half and the right half of each row.
+LETTER = [WHITE, PAPER, WHITE, PAPER,
+          WHITE, WHITE, PAPER, WHITE]
+
+
+def wide(*contents):
+    return [Frame(i, i*8_333_333, i*8_333_333, WIDE, b"".join(pixels))
+            for i, pixels in enumerate(contents)]
+
+
+def caret_over(columns, letter=LETTER):
+    return [CARET if i % 4 in columns else pixel for i, pixel in enumerate(letter)]
+
+
+class CursorCoveredInk(unittest.TestCase):
+    def test_letter_beside_a_caret_over_half_the_cell(self):
+        tape = wide([CARET]*8, [PAPER]*8, caret_over({2, 3}), LETTER, LETTER)
+        row = key_record(tape, 1, WIDE)
+        self.assertEqual(row["tL_ns"], tape[2].ns)
+        self.assertEqual(row["tL_cursor_pixels"], 4)
+        self.assertLess(row["tC_ns"], row["tL_ns"])
+
+    def test_caret_over_the_whole_cell_is_not_yet_the_letter(self):
+        tape = wide([CARET]*8, [CARET]*8, LETTER, LETTER)
+        row = key_record(tape, 1, WIDE)
+        self.assertEqual(row["tL_ns"], tape[2].ns)
+        self.assertEqual(row["tL_cursor_pixels"], 0)
+
+    def test_without_a_caret_the_masks_must_be_equal(self):
+        half = [PAPER if i % 4 in {2, 3} else pixel for i, pixel in enumerate(LETTER)]
+        tape = wide([CARET]*8, half, LETTER, LETTER)
+        self.assertEqual(key_record(tape, 1, WIDE)["tL_ns"], tape[2].ns)
+
+    def test_a_wrong_glyph_beside_the_caret_does_not_match(self):
+        wrong = [PAPER, WHITE, PAPER, PAPER, WHITE, PAPER, PAPER, PAPER]
+        tape = wide([CARET]*8, caret_over({2, 3}, wrong), LETTER, LETTER)
+        self.assertEqual(key_record(tape, 1, WIDE)["tL_ns"], tape[2].ns)
 
     def test_cursor_only_and_unsettled_letters_are_refused(self):
         blank, letter = [PAPER]*4, [WHITE, PAPER, PAPER, PAPER]

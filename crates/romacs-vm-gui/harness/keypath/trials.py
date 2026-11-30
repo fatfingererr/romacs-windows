@@ -227,7 +227,7 @@ def held_letters(frames, t0, marker):
             letter["reason"] = frame_problem(prefix)
         if not letter["reason"]:
             start = letter["tL_ns"]
-        letters.append({key: letter[key] for key in ("cell", "tC_ns", "tL_ns", "reason")})
+        letters.append({key: letter.get(key) for key in ("cell", "tC_ns", "tL_ns", "tL_cursor_pixels", "reason")})
     return letters
 
 
