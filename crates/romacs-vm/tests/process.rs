@@ -52,6 +52,7 @@ const CASES: &str = r###"
 (let ((p (make-process :name "z1" :command (list "sh" "-c" "echo hi") :connection-type 'pipe :buffer (get-buffer-create "romacs-z1")))) (while (not (romacs-test-exited p))) (let* ((t0 (float-time)) (got (accept-process-output p 2))) (list got (< (- (float-time) t0) 1) (progn (romacs-test-wait p) (process-status p)) (with-current-buffer "romacs-z1" (buffer-string)))))
 (let ((p (make-process :name "slp" :command (list "sh" "-c" "echo hi") :connection-type 'pipe :buffer (get-buffer-create "romacs-slp"))) (t0 nil)) (while (not (romacs-test-exited p))) (setq t0 (float-time)) (sleep-for 0.3) (list (>= (- (float-time) t0) 0.3) (progn (romacs-test-wait p) (with-current-buffer "romacs-slp" (buffer-string)))))
 (let ((p (make-process :name "late" :command (list "sh" "-c" "sleep 0.05; echo late; read x") :connection-type 'pipe :buffer (get-buffer-create "romacs-late")))) (list (accept-process-output p) (with-current-buffer "romacs-late" (buffer-string)) (progn (process-send-eof p) (romacs-test-wait p) (process-status p))))
+(let* ((got nil) (p (make-process :name "held" :command (list "cat") :connection-type 'pipe :noquery t :filter (lambda (_p s) (push s got))))) (process-send-string p "ready\n") (call-process "sleep" nil nil nil "0.3") (run-at-time 0 nil (lambda () (setq quit-flag t))) (prog1 (list (condition-case nil (accept-process-output p 5) (quit 'quit)) got) (delete-process p)))
 (list (accept-process-output) (accept-process-output nil 0) (accept-process-output nil 0.01) (condition-case e (accept-process-output 1) (error e)) (condition-case e (accept-process-output nil "x") (error e)))
 (let ((p (make-process :name "e" :command (list "true") :connection-type 'pipe))) (romacs-test-wait p) (list (condition-case e (process-send-string p "x") (error e)) (condition-case e (process-send-eof p) (error e)) (condition-case e (process-send-string p 3) (error e))))
 (with-temp-buffer (list (call-process "sh" nil t nil "-c" "echo out; echo err >&2; exit 3") (buffer-string)))
@@ -467,4 +468,71 @@ fn dropped_vm_children_share_one_reaper() {
     assert_eq!(reaper_threads(), 1);
     drop(release);
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A C-g pressed while a timer or a filter runs under `inhibit-quit' is
+/// held in `quit-flag'; the wait it returns to quits at the top of its next
+/// round, as GNU's does (process.c:5420), instead of waiting out its limit.
+/// Each trial presses once, 200-400 ms into a 20 s wait, while a 25 ms
+/// timer (or a stream's filter) spends most of the time in file primitives,
+/// and the wait must end in a quit within 250 ms of the press.
+#[test]
+fn a_quit_held_by_a_timer_ends_the_wait() {
+    use std::time::{Duration, Instant};
+    let (mut vm, signal, base) = busy_gnu_vm("held-quit");
+    let begun = base.join("begun");
+    vm.eval_source(&format!(r#"(progn (setq default-directory "/")
+        (defun held-quit-work () (let ((end (+ (float-time) 0.02))) (while (< (float-time) end) (file-exists-p "/held-quit/none") (file-attributes "/"))))
+        (defun held-quit-begun () (write-region "" nil {:?} nil 'silent))
+        (setq held-quit-child (make-process :name "held-quit" :command '("sleep" "600") :noquery t :connection-type 'pipe))
+        (require 'isolate) (setq isolate-worker-program {:?}) (isolate-await (isolate-spawn 'identity 'warm) 30))"#,
+        begun.display().to_string(), env!("CARGO_BIN_EXE_romacs-vm-isolate"))).unwrap();
+    let waits = [
+        ("isolate-await", "(isolate-await (isolate-spawn 'sleep-for 20) 25)"),
+        ("accept-process-output", "(accept-process-output held-quit-child 20)"),
+        ("a loop of short waits", "(dotimes (_ 200) (accept-process-output held-quit-child 0.1))"),
+        ("accept-process-output, no process", "(accept-process-output nil 20)"),
+        ("sleep-for", "(sleep-for 20)"),
+    ];
+    let busy_timer = "(run-at-time 0.025 0.025 #'held-quit-work)";
+    let busy_filter = "(make-process :name \"held-quit-stream\" :command '(\"yes\") :noquery t :connection-type 'pipe :filter (lambda (&rest _) (held-quit-work)))";
+    let mut failures = Vec::new();
+    for (source, setup) in [("a timer", busy_timer), ("a filter", busy_filter)] {
+        for (name, wait) in waits {
+            // A stream's output ends a wait on no process, and sleep-for
+            // runs no filter that GNU's would not hold to its own time.
+            if source == "a filter" && (name == "sleep-for" || name.ends_with("no process") || name == "isolate-await") { continue; }
+            for trial in 0..8u64 {
+                let _ = std::fs::remove_file(&begun);
+                let presser = {
+                    let (signal, begun) = (signal.clone(), begun.clone());
+                    std::thread::spawn(move || {
+                        let start = Instant::now();
+                        while !begun.exists() {
+                            assert!(start.elapsed() < Duration::from_secs(30), "the wait never began");
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        std::thread::sleep(Duration::from_millis(200 + 29 * trial));
+                        let pressed = Instant::now();
+                        assert!(signal.interrupt(), "a busy evaluator takes the press");
+                        pressed
+                    })
+                };
+                let value = vm.eval_source(&format!(
+                    "(let ((timer-list nil) (timer-idle-list nil) (source {setup}))
+                       (unwind-protect (condition-case nil (progn (held-quit-begun) {wait} 'finished) (quit 'quit))
+                         (if (timerp source) (cancel-timer source) (delete-process source))))"));
+                let ended = Instant::now();
+                let pressed = presser.join().unwrap();
+                let value = value.and_then(romacs_vm::Local::display);
+                let latency = ended.saturating_duration_since(pressed);
+                if value.as_deref() != Ok("quit") || latency > Duration::from_millis(250) {
+                    failures.push(format!("{name} under {source}, trial {trial}: {value:?} {latency:?} after C-g"));
+                }
+            }
+        }
+    }
+    let _ = vm.eval_source("(delete-process held-quit-child)");
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
