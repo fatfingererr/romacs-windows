@@ -14,23 +14,46 @@ pub(super) enum Input {
 }
 
 impl Input {
-    fn bytes<'a>(&self, vm: &'a Vm) -> &'a [u8] {
+    fn bytes<'a>(&self, vm: &'a Vm) -> Option<&'a [u8]> {
         match self {
             Self::String(value) => match vm.object_if(*value) {
-                Some(data::Object::String(text) | data::Object::RawString(text)) => text.bytes(),
-                Some(data::Object::Bytes(bytes)) => bytes,
-                _ => vm
-                    .string_value(*value)
-                    .expect("validated JSON image string")
-                    .as_bytes(),
+                Some(data::Object::String(text) | data::Object::RawString(text)) => {
+                    Some(text.bytes())
+                }
+                Some(data::Object::Bytes(bytes)) => Some(bytes),
+                _ => vm.string_value(*value).ok().map(str::as_bytes),
             },
-            Self::Buffer(index, range) => match &vm.objects[*index] {
-                data::Object::Buffer(buffer) => &buffer.bytes()[range.clone()],
-                data::Object::ByteBuffer(buffer) => &buffer.bytes[range.clone()],
-                _ => unreachable!("validated JSON buffer"),
+            Self::Buffer(index, range) => match vm.objects.get(*index)? {
+                data::Object::Buffer(buffer) => buffer.bytes().get(range.clone()),
+                data::Object::ByteBuffer(buffer) => buffer.bytes.get(range.clone()),
+                _ => None,
             },
         }
     }
+
+    fn slice<'a>(&self, vm: &'a Vm, span: Range<usize>) -> Option<&'a [u8]> {
+        self.bytes(vm)?.get(span)
+    }
+}
+
+type Scanned<T> = std::result::Result<T, Error>;
+
+fn syntax(position: usize) -> Error {
+    Error {
+        kind: ErrorKind::Syntax,
+        position,
+    }
+}
+
+fn count_value(cx: &mut Leaf<'_>, count: usize) -> Value {
+    i64::try_from(count)
+        .ok()
+        .and_then(Value::fixnum)
+        .unwrap_or_else(|| cx.bigint(num_bigint::BigInt::from(count)))
+}
+
+fn quoted_span(event: Event) -> Range<usize> {
+    event.start.saturating_add(1)..event.end.saturating_sub(1)
 }
 
 /// Only symbols can be shared this way. Hash table keys are independently
@@ -68,72 +91,83 @@ impl Parser<'_, '_> {
             ErrorKind::Depth => "json-object-too-deep",
             ErrorKind::NumberRange => "json-number-out-of-range-error",
         };
-        let before = &self.input.bytes(self.cx.vm)[..position];
-        let line = before.iter().filter(|&&c| c == b'\n').count() as i64 + 1;
+        let before = self
+            .input
+            .bytes(self.cx.vm)
+            .map_or(&[][..], |bytes| &bytes[..position.min(bytes.len())]);
+        let line = before.iter().filter(|&&c| c == b'\n').count() + 1;
         let position = if self.multibyte {
             before.iter().filter(|&&c| c & 0xc0 != 0x80).count()
         } else {
             before.len()
-        } as i64;
+        };
         let condition = self.cx.intern(name);
-        let data = self
-            .cx
-            .cons(Value::integer(position).expect("json position"), Value::NIL);
+        let line = count_value(self.cx, line);
+        let position = count_value(self.cx, position);
+        let data = self.cx.cons(position, Value::NIL);
         let data = self.cx.cons(Value::NIL, data);
-        let data = self.cx.cons(Value::integer(line).expect("json line"), data);
-        Fault::Signal(condition, data)
+        Fault::Signal(condition, self.cx.cons(line, data))
     }
 
-    fn string(&mut self, event: Event, escaped: bool) -> Value {
-        let start = event.start + 1;
-        let inside = &self.input.bytes(self.cx.vm)[start..event.end - 1];
+    fn string(&mut self, event: Event, escaped: bool) -> Scanned<Value> {
+        let span = quoted_span(event);
+        let start = span.start;
+        let inside = self
+            .input
+            .slice(self.cx.vm, span)
+            .ok_or_else(|| syntax(event.end))?;
         let mut bytes = Vec::with_capacity(inside.len());
-        copy_string(inside, escaped, &mut bytes);
-        self.cx.make_string(bytes, true)
+        copy_string(inside, escaped, start, &mut bytes)?;
+        Ok(self.cx.make_string(bytes, true))
     }
 
-    fn key(&mut self, event: Event, escaped: bool) -> Value {
+    fn key(&mut self, event: Event, escaped: bool) -> Scanned<Value> {
         if self.conf.object == ObjectType::HashTable {
             return self.string(event, escaped);
         }
-        let span = event.start + 1..event.end - 1;
-        let input = self.input.bytes(self.cx.vm);
-        let raw = &input[span.clone()];
+        let span = quoted_span(event);
+        let input = self
+            .input
+            .bytes(self.cx.vm)
+            .ok_or_else(|| syntax(event.end))?;
+        let raw = input.get(span.clone()).ok_or_else(|| syntax(event.end))?;
         let hash = self.keys.seed.hash_one(raw);
         if let Some((old, symbol)) = self.keys.symbols.get(&hash)
-            && &input[old.clone()] == raw
+            && input.get(old.clone()) == Some(raw)
         {
-            return *symbol;
+            return Ok(*symbol);
         }
         self.keys.name.clear();
         if self.conf.object == ObjectType::Plist {
             self.keys.name.push(b':');
         }
-        copy_string(raw, escaped, &mut self.keys.name);
-        let name = std::str::from_utf8(&self.keys.name).expect("validated JSON key");
+        copy_string(raw, escaped, span.start, &mut self.keys.name)?;
+        let name = std::str::from_utf8(&self.keys.name).map_err(|_| syntax(event.end))?;
         let symbol = self.cx.intern(name);
         self.keys.symbols.insert(hash, (span, symbol));
-        symbol
+        Ok(symbol)
     }
 
-    fn number(&mut self, event: Event, kind: NumberKind) -> Parsed<Value> {
-        let bytes = &self.input.bytes(self.cx.vm)[event.start..event.end];
+    fn number(&mut self, event: Event, kind: NumberKind) -> Scanned<Value> {
+        let bytes = self
+            .input
+            .slice(self.cx.vm, event.start..event.end)
+            .ok_or_else(|| syntax(event.end))?;
         if kind == NumberKind::Integer {
-            return Ok(if let Some(value) = fixnum(bytes) {
-                value
-            } else {
-                self.cx.bigint(
-                    num_bigint::BigInt::parse_bytes(bytes, 10).expect("validated JSON integer"),
-                )
-            });
+            if let Some(value) = fixnum(bytes) {
+                return Ok(value);
+            }
+            let integer =
+                num_bigint::BigInt::parse_bytes(bytes, 10).ok_or_else(|| syntax(event.end))?;
+            return Ok(self.cx.bigint(integer));
         }
-        let text = std::str::from_utf8(bytes).expect("validated JSON number");
-        let value: f64 = text.parse().expect("validated JSON float");
+        let text = std::str::from_utf8(bytes).map_err(|_| syntax(event.end))?;
+        let value: f64 = text.parse().map_err(|_| syntax(event.end))?;
         if !value.is_finite() {
-            return Err(self.fail(Error {
+            return Err(Error {
                 kind: ErrorKind::NumberRange,
                 position: event.end,
-            }));
+            });
         }
         Ok(self.cx.float(value))
     }
@@ -149,18 +183,18 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn object(&mut self, start: usize) -> Parsed<Value> {
-        let (members, _) = self.values[start..].as_chunks::<2>();
+    fn object(&mut self, start: usize, position: usize) -> Scanned<Value> {
+        let (members, rest) = self.values[start..].as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(syntax(position));
+        }
         Ok(match self.conf.object {
             ObjectType::HashTable => {
                 let table = self
                     .cx
                     .vm
                     .table_from_json(members)
-                    .map_err(|fault| match fault {
-                        crate::hash::HashFault::Internal(message) => Fault::Error(message),
-                        _ => unreachable!("equality of JSON strings"),
-                    })?;
+                    .map_err(|_| syntax(position))?;
                 self.cx
                     .vm
                     .allocate_object(data::Object::HashTable(Box::new(table)))
@@ -182,24 +216,28 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn add(&mut self, event: Event) -> Parsed<()> {
+    fn add(&mut self, event: Event) -> Scanned<()> {
         let value = match event.kind {
             EventKind::ArrayStart | EventKind::ObjectStart => {
                 self.containers.push(self.values.len());
                 return Ok(());
             }
             EventKind::ArrayEnd | EventKind::ObjectEnd => {
-                let start = self.containers.pop().expect("scanner's open container");
+                let start = self
+                    .containers
+                    .pop()
+                    .filter(|&start| start <= self.values.len())
+                    .ok_or_else(|| syntax(event.end))?;
                 let result = if event.kind == EventKind::ArrayEnd {
                     self.array(start)
                 } else {
-                    self.object(start)?
+                    self.object(start, event.end)?
                 };
                 self.values.truncate(start);
                 result
             }
-            EventKind::Key(flags) => self.key(event, flags.escaped),
-            EventKind::String(flags) => self.string(event, flags.escaped),
+            EventKind::Key(flags) => self.key(event, flags.escaped)?,
+            EventKind::String(flags) => self.string(event, flags.escaped)?,
             EventKind::Number(kind) => self.number(event, kind)?,
             EventKind::True => Value::TRUE,
             EventKind::False => self.conf.false_,
@@ -209,46 +247,70 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
+    fn advance(&mut self) -> Scanned<bool> {
+        let input = self
+            .input
+            .bytes(self.cx.vm)
+            .ok_or_else(|| syntax(self.scanner.position()))?;
+        let Some(event) = self.scanner.next(input)? else {
+            return Ok(false);
+        };
+        self.add(event)?;
+        Ok(true)
+    }
+
+    fn finish(&mut self, whole: bool) -> Scanned<(Value, usize)> {
+        if whole {
+            let input = self
+                .input
+                .bytes(self.cx.vm)
+                .ok_or_else(|| syntax(self.scanner.position()))?;
+            self.scanner.finish(input)?;
+        }
+        let position = self.scanner.position();
+        match self.values.as_slice() {
+            [value] if self.containers.is_empty() => Ok((*value, position)),
+            _ => Err(syntax(position)),
+        }
+    }
+
     fn parse(&mut self, whole: bool) -> Parsed<(Value, usize)> {
         let mut steps = super::super::quit_poll::Steps::default();
         loop {
             if steps.tick() {
                 self.cx.native_poll()?;
             }
-            let event = self
-                .scanner
-                .next(self.input.bytes(self.cx.vm))
-                .map_err(|error| self.fail(error))?;
-            let Some(event) = event else { break };
-            self.add(event)?;
+            if !self.advance().map_err(|error| self.fail(error))? {
+                return self.finish(whole).map_err(|error| self.fail(error));
+            }
         }
-        if whole {
-            self.scanner
-                .finish(self.input.bytes(self.cx.vm))
-                .map_err(|error| self.fail(error))?;
-        }
-        Ok((
-            self.values.pop().expect("one scanned value"),
-            self.scanner.position(),
-        ))
     }
 }
 
-fn copy_string(inside: &[u8], escaped: bool, output: &mut Vec<u8>) {
+fn copy_string(inside: &[u8], escaped: bool, start: usize, output: &mut Vec<u8>) -> Scanned<()> {
     if escaped {
-        romacs_json::strings::decode_string(inside, output).expect("validated JSON string");
+        romacs_json::strings::decode_string(inside, output)
+            .map_err(|error| syntax(start.saturating_add(error.position)))?;
     } else {
         output.extend_from_slice(inside);
     }
+    Ok(())
 }
 
 fn fixnum(bytes: &[u8]) -> Option<Value> {
     let (negative, digits) = bytes
         .strip_prefix(b"-")
         .map_or((false, bytes), |digits| (true, digits));
+    if digits.is_empty() {
+        return None;
+    }
     let mut n: i64 = 0;
     for &digit in digits {
-        n = n.checked_mul(10)?.checked_add(i64::from(digit - b'0'))?;
+        let digit = digit.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add(i64::from(digit))?;
     }
     Value::fixnum(if negative { -n } else { n })
 }

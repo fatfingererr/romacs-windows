@@ -634,11 +634,12 @@ impl Vm {
     /// The runtime's own tables of Values, roots outside every value cell:
     /// GNU's C globals and `buffer_defaults` (forwarded.rs; per-buffer
     /// values are traced with their buffer), the input streams and the key
-    /// reads in progress (command_loop/stream.rs).
+    /// reads in progress (command_loop/stream.rs), and the shared empty JSON vector.
     pub(super) fn visit_runtime_tables(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.forwarded.visit_values(visit);
         self.streams_mut().visit_values(visit);
         self.reads.visit_values(visit);
+        visit(&mut self.json_empty_vector);
     }
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {
         let base = self.mutator.external_roots.len();
@@ -1576,7 +1577,6 @@ impl Vm {
         }
         self.visit_runtime_tables(&mut |v| rewrite(v));
         for v in &mut self.standard_case_tables { rewrite(v); }
-        rewrite(&mut self.json_empty_vector);
         rewrite(&mut self.command_point.1);
         for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
         self.charsets.rewrite(&rewrite);
@@ -2177,7 +2177,6 @@ impl Vm {
         self.profiler.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.visit_runtime_tables(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend_from_slice(&self.standard_case_tables);
-        pending.push(self.json_empty_vector);
         pending.push(self.command_point.1);
         self.charsets.trace(&mut pending);
         pending
