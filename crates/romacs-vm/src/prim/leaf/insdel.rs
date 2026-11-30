@@ -25,6 +25,9 @@ impl Leaf<'_> {
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<i64, Fault> {
         self.vm.insert_change(arg, inherit, before_markers)
     }
+    pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {
+        self.vm.quiet_insert_str(s)
+    }
     pub(crate) fn takes_prepared(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.takes_prepared()
     }

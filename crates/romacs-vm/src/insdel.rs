@@ -537,6 +537,21 @@ impl Vm {
         Ok(())
     }
 
+    /// A quiet insertion of S at point, as the bytecode `insert` op makes
+    /// one (threaded.rs `quiet_insert`): false when the insertion would run
+    /// Lisp or the text is shared, for the general path.
+    pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
+        let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
+        if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(s) {
+            return Ok(false);
+        }
+        self.quiet_inserted(quiet, s.chars().count())?;
+        self.display_state.version += 1;
+        Ok(true)
+    }
+
     /// deactivate-mark set by a change whose hooks were not inhibited.
     pub(crate) fn mark_deactivated(&mut self) -> Faulty<()> {
         let deactivate = self.change_slots().deactivate;

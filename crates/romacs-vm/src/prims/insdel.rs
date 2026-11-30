@@ -297,6 +297,11 @@ fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let c = saved[0];
     if plain_self_insert(cx, c)? {
+        // With no intervals around, inheriting is a plain insertion.
+        let code = c.integer_value().and_then(|n| u32::try_from(n).ok()).and_then(char::from_u32);
+        if let Some(ch) = code && cx.quiet_insert_str(ch.encode_utf8(&mut [0; 4]))? {
+            return insert_finished(cx, SELF_INSERT);
+        }
         return insert_family(cx, 1 | SELF_INSERT, &[c]);
     }
     if half_missing(cx)? { return install_half(cx, self_insert_char, saved.to_vec()); }
