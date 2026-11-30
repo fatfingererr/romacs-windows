@@ -70,6 +70,13 @@ pub(crate) const RECORDS: u8 = L1 | REPLAYING;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
+/// A card's bit (`Table::cards`): an entry of it was stored into, or made
+/// young to be read again. Every store writes the card's byte to this.
+const STORED: u8 = 0x01;
+/// A card's bit: an entry of it was handed out. Its old entries are clean
+/// unless `STORED` is set too, so a minor sweeps the card but reads none
+/// of it again.
+const FRESH: u8 = 0x02;
 
 #[cfg(feature = "owner-heaps")]
 mod owner;
@@ -91,6 +98,15 @@ const RESERVE_BYTES: usize = 8 << 30;
 /// Values a table's log holds before it gives up: only a native loop that
 /// never polls puts so many between two collections.
 const LOG_GIVES_UP: usize = 1 << 19;
+
+/// Up to eight bytes as one word, the first lowest, the rest zero.
+#[inline]
+fn word_of(bytes: &[u8]) -> u64 {
+    match <[u8; 8]>::try_from(bytes) {
+        Ok(word) => u64::from_le_bytes(word),
+        Err(_) => bytes.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte)),
+    }
+}
 
 /// Whether an entry of colour COLOR is in use and no mark has reached it.
 /// STICKY is `OLD` in a minor collection's mark, to which every old entry
@@ -365,12 +381,13 @@ pub(crate) struct Table<T> {
     /// Which marks the colours hold: a new mark, or marks cleared, is another.
     generation: u64,
     barrier: Barrier,
-    /// A byte per `CARD` entries, set when an entry of the card is handed
-    /// out or stored into, and cleared when a collection leaves every entry
-    /// old and clean. Outside a set card every entry in use is exactly old
-    /// and clean (image bits aside), so a minor reads and sweeps the set
-    /// cards alone: what changed since the last collection, not the table.
-    /// Never shorter than the colours need (`store_parts`).
+    /// A byte per `CARD` entries, `FRESH` when an entry of the card is
+    /// handed out and `STORED` when one is stored into, and cleared when a
+    /// collection leaves every entry old and clean. Outside a set card every
+    /// entry in use is exactly old and clean (image bits aside), so a minor
+    /// sweeps the set cards alone, and reads again only the `STORED` ones:
+    /// what changed since the last collection, not the table. Never shorter
+    /// than the colours need (`store_parts`).
     cards: Storage<u8>,
     /// The restored image's entries (`ImageSet`).
     image: ImageSet,
@@ -685,7 +702,7 @@ impl<T> Table<T> {
         // (No bounds check on the card: this is every store's path.)
         // UNSAFE(bounds checks: every store's path, where two more checks measured +0.35% on keys-c)
         let color = unsafe {
-            *self.cards.get_unchecked_mut(i / CARD) = 1;
+            *self.cards.get_unchecked_mut(i / CARD) = STORED;
             self.colors.get_unchecked_mut(i)
         };
         (entry, color, &mut self.barrier, &mut self.image)
@@ -758,7 +775,7 @@ impl<T: Fill> Table<T> {
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
-        self.cards.dirty(i / CARD);
+        self.cards.set(i / CARD, FRESH);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;
@@ -789,11 +806,11 @@ impl<T: Fill> Table<T> {
         // The card and the colour first: no entry is ever without them (`store_at`).
         let i = self.colors.len();
         if i / CARD == self.cards.len() {
-            self.cards.push(1);
+            self.cards.push(FRESH);
             #[cfg(feature = "owner-heaps")]
             self.heaps_follow_cards();
         } else {
-            self.cards[i / CARD] = 1;
+            self.cards.set(i / CARD, FRESH);
         }
         self.colors.push(IN_USE);
         if stamp { self.stamps.pushed(); }
@@ -1072,16 +1089,18 @@ impl<T> Table<T> {
     /// and read as it does the young; being roots, all survive, and the
     /// sweep leaves them old again. No other colour is written. A minor that
     /// ends any other way promotes everything (`Vm::promote_all`), which
-    /// ages them again. Only the set cards are looked at (`touched`), and in
-    /// them a word of eight colours with none dirty is passed at one test.
+    /// ages them again. Only the cards stored into are looked at (`STORED`),
+    /// and in them a word of eight colours with none dirty is passed at one
+    /// test.
     pub(crate) fn read_again(&mut self) -> Vec<usize> {
         let mut again = Vec::new();
-        let runs = self.touched();
+        let runs = self.set_cards(STORED);
         let image = &mut self.image;
+        let dirty = LOW_BITS * u64::from(DIRTY);
         for run in runs {
             let colors = &mut self.colors[run.clone()];
             for (w, word) in colors.chunks_mut(8).enumerate() {
-                if word.iter().all(|&color| color & DIRTY == 0) { continue; }
+                if word_of(word) & dirty == 0 { continue; }
                 for (k, color) in word.iter_mut().enumerate() {
                     if *color & (IN_USE | OLD | DIRTY) == (IN_USE | OLD | DIRTY) {
                         let i = run.start + w * 8 + k;
@@ -1097,14 +1116,20 @@ impl<T> Table<T> {
         again
     }
     /// The entries of the set cards, in runs of whole cards (the last cut
-    /// at the table's end): all of the table a minor reads or sweeps.
+    /// at the table's end): all of the table a minor sweeps.
     pub(crate) fn touched(&self) -> Vec<std::ops::Range<usize>> {
+        self.set_cards(STORED | FRESH)
+    }
+    /// The entries of the cards with any of BITS, as `touched`. The cards
+    /// are read eight at a word: a table's are mostly clear.
+    fn set_cards(&self, bits: u8) -> Vec<std::ops::Range<usize>> {
         let len = self.entries.len();
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        // Eight cards a word: a table's cards are mostly clear.
         for (w, word) in self.cards.chunks(8).enumerate() {
-            if word.iter().all(|&set| set == 0) { continue; }
-            for (k, _) in word.iter().enumerate().filter(|&(_, &set)| set != 0) {
+            let mut set = word_of(word) & (LOW_BITS * u64::from(bits));
+            while set != 0 {
+                let k = set.trailing_zeros() as usize / 8;
+                set &= !(0xFF << (k * 8));
                 let card = w * 8 + k;
                 let range = card * CARD..((card + 1) * CARD).min(len);
                 if range.is_empty() { return runs; }
@@ -1145,7 +1170,7 @@ impl<T> Table<T> {
             if *color & (IN_USE | OLD) == (IN_USE | OLD) && whole(entry) {
                 *color &= !OLD;
                 // Young for this collection: its sweep must meet it.
-                self.cards[i / CARD] = 1;
+                self.cards.set(i / CARD, STORED);
                 again.push(i);
             }
         }

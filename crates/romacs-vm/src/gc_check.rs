@@ -87,6 +87,30 @@ impl Vm {
         }
     }
 
+    /// Under verify, at a minor that reads no holder of char-table nodes
+    /// (`Vm::node_holders`): no old holder in HOLDERS that nothing stored
+    /// into reaches a Value in a node stamped since the last collection, as
+    /// the minor's own visit would have read it.
+    pub(super) fn check_nodes_unwritten(&mut self, holders: &[u32]) {
+        let since = self.allocation.since;
+        for &i in holders {
+            let i = i as usize;
+            if self.objects.stored_into(i) { continue; }
+            let read = |entry: &mut data::Object, since: u64| {
+                let (mut n, mut seen) = (0, HashSet::default());
+                match entry {
+                    data::Object::CharTable(t) => t.collector_visit_values(&mut seen, since, &mut |_| n += 1),
+                    data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut seen, since, &mut |_| n += 1),
+                    data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut seen, since, &mut |_| n += 1),
+                    _ => {}
+                }
+                n
+            };
+            let entry = &mut self.objects.collector_entries_mut()[i];
+            assert_eq!(read(entry, since), read(entry, u64::MAX), "old holder {i} has a node written since the last collection, and no char-table write was counted");
+        }
+    }
+
     /// The value that names entry I of table T.
     fn entry_value(t: usize, i: usize) -> Value {
         match t {
