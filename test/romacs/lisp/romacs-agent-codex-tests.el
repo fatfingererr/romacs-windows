@@ -196,6 +196,60 @@ journals what its harness writes."
     ;; No turn: nothing to interrupt.
     (should-error (romacs-agent-interrupt session) :type 'user-error)))
 
+(defun romacs-agent-codex-tests--tier (request)
+  "The service tier REQUEST asks for: nil when it names none."
+  (gethash "serviceTier" (gethash "params" request)))
+
+(ert-deftest romacs-agent-codex-sends-no-tier-of-its-own ()
+  (romacs-agent-codex-tests--with ()
+    (romacs-agent-codex-tests--ready session)
+    (romacs-agent-send session "hello")
+    (should (equal (gethash "method" (last-written)) "turn/start"))
+    (should-not (romacs-agent-codex-tests--tier (last-written)))))
+
+(ert-deftest romacs-agent-codex-sends-the-chosen-tier-with-each-turn ()
+  (let ((romacs-agent-codex-service-tier "default"))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (dolist (text '("one" "two"))
+        (romacs-agent-send session text)
+        (should (equal (gethash "method" (last-written)) "turn/start"))
+        (should (equal (romacs-agent-codex-tests--tier (last-written)) "default"))
+        (echo)
+        (notify "turn/started" "threadId" "th" "turn" (romacs-mcp--object "id" text))
+        (notify "turn/completed" "threadId" "th"
+                "turn" (romacs-mcp--object "id" text "status" "completed" "error" :null))))
+    ;; The turn alone moves a thread: its start, resume and fork name none.
+    (romacs-agent-codex-tests--with ()
+      (should-not (romacs-agent-codex-tests--tier
+                   (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out))))
+    (romacs-agent-codex-tests--with (:harness-session "01ee")
+      (let ((resume (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
+        (should (equal (gethash "method" resume) "thread/resume"))
+        (should-not (romacs-agent-codex-tests--tier resume))))
+    (romacs-agent-codex-tests--with (:options '(:fork "01ff"))
+      (let ((fork (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
+        (should (equal (gethash "method" fork) "thread/fork"))
+        (should-not (romacs-agent-codex-tests--tier fork))))))
+
+(ert-deftest romacs-agent-codex-says-a-refused-tier ()
+  (let ((romacs-agent-codex-service-tier "no-such-tier") (events nil))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (romacs-agent-send session "hello")
+      (let ((sent (last-written))
+            (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
+        (echo)
+        (out "id" (gethash "id" sent)
+             "error" (romacs-mcp--object "code" -32600 "message" "Unsupported service_tier: no-such-tier"))
+        (should (equal (romacs-agent-codex-tests--tier sent) "no-such-tier"))
+        (should (cl-some (lambda (event)
+                           (equal (plist-get event :text) "Unsupported service_tier: no-such-tier"))
+                         events))
+        (should (romacs-agent-failed session))
+        ;; Nothing is sent in its place.
+        (should (= (length romacs-agent-codex-tests--written) 1))))))
+
 (ert-deftest romacs-agent-codex-late-start-acknowledgement ()
   ;; The turn ended before its turn/start was answered: it stays over, so
   ;; the next message starts a turn and there is nothing to interrupt.
