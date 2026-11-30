@@ -8,6 +8,7 @@ import re
 import select
 import signal
 import subprocess
+import sys
 import time
 
 from lab import spawn, wait
@@ -17,8 +18,6 @@ from trials import SENTENCE, ensure_baseline, tap_trial
 PERIOD = 25_003
 EVENT = "instructions:u"
 SAMPLE = re.compile(r".*?\s+(\d+)\s+(\d+)\.(\d{9}):\s+(\d+)\s+instructions:u:\s*")
-FRAME = re.compile(r"\s+[a-fA-F0-9]+\s+(.+)\s+\(.*\)\s*")
-OWNERS = ("lisp", "native", "unclassified")
 
 
 @dataclass(frozen=True)
@@ -26,12 +25,7 @@ class Sample:
     tid: int
     ns: int
     period: int
-    stack: tuple[str, ...]
-
-
-# Replace with the census's symbol ownership rules. Capture works before the
-# classifier lands, but publishing a share requires an explicit classifier.
-classify_symbol = None
+    text: str
 
 
 def child_pids(pid):
@@ -105,8 +99,8 @@ def record_sentence(root, perf, tid, lab, marker, app):
 
 
 def script_rows(lines):
-    """Decode perf's nanosecond sample headers and leaf-first frame symbols."""
-    header, symbols = None, []
+    """Preserve sample blocks while decoding only their time, TID and weight."""
+    header, block = None, []
     for line in lines:
         if not line.strip():
             continue
@@ -114,16 +108,16 @@ def script_rows(lines):
             raise ValueError("perf reported lost records")
         if match := SAMPLE.fullmatch(line):
             if header:
-                yield Sample(*header, tuple(symbols))
+                yield Sample(*header, "".join(block))
             tid, sec, ns, period = map(int, match.groups())
-            header, symbols = (tid, sec*1_000_000_000 + ns, period), []
-        elif header and (frame := FRAME.fullmatch(line)):
-            symbols.append(frame[1])
+            header = tid, sec*1_000_000_000 + ns, period
+            block = [line]
+        elif header and line.startswith((" ", "\t")):
+            block.append(line)
         else:
             raise ValueError(f"unrecognized perf script row {line.strip()[:120]!r}")
     if header:
-        yield Sample(*header, tuple(symbols))
-
+        yield Sample(*header, "".join(block))
 
 def decode(root, perf, output, env, tid):
     argv = [perf, "script", "--no-inline", "--ns", "--show-lost-events", "-i", str(output),
@@ -151,25 +145,27 @@ def key_windows(keys):
     return windows
 
 
-def summarize(samples, windows, classify):
-    """Sum PMU periods once per in-window sample, using the closest known owner."""
-    included = [s for s in samples if any(start <= s.ns <= end for start, end in windows)]
-    total = sum(s.period for s in included)
-    if not total:
-        raise ValueError("no evaluator instruction samples inside the sentence key windows")
-    evidence = dict(samples=len(included), outside_samples=len(samples)-len(included),
-                    sampled_period=total, key_windows=windows)
-    if classify is None:
-        return evidence | dict(status="pending", reason="awaiting the census symbol classifier")
-    buckets = dict.fromkeys(OWNERS, 0)
-    for sample in included:
-        owner = next((kind for symbol in sample.stack if (kind := classify(symbol))), "unclassified")
-        buckets[owner] += sample.period
-    return evidence | dict(status="sampled", periods=buckets,
-                           shares={owner: weight/total for owner, weight in buckets.items()})
+def sentence_samples(samples, windows):
+    """Select each sample once, even when two keys' drawn windows overlap."""
+    return [s for s in samples if any(start <= s.ns <= end for start, end in windows)]
 
 
-def sentence_profile(result, root, binary, perf, lab, marker, app, app_root):
+def classifier_line(path, script, root, env):
+    argv = [sys.executable, "-I", str(path), str(script)]
+    (root / "classifier.command.json").write_text(json.dumps(argv) + "\n")
+    result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            env=env, cwd=root, check=False, timeout=30)
+    (root / "classifier.stdout").write_text(result.stdout)
+    (root / "classifier.stderr").write_text(result.stderr)
+    if result.returncode:
+        raise RuntimeError(f"Lisp share classifier exited {result.returncode}")
+    lines = result.stdout.splitlines()
+    if len(lines) != 1 or not lines[0].strip():
+        raise ValueError("Lisp share classifier must print one nonempty line")
+    return lines[0]
+
+
+def sentence_profile(result, root, binary, perf, classifier, lab, marker, app, app_root):
     tid = wait(lambda: evaluator_tid(app, binary), "frame-pointer build's evaluator thread", 10, app)
     result["evaluator_tid"] = tid
     ensure_baseline(lab, marker, time.monotonic_ns())
@@ -177,4 +173,15 @@ def sentence_profile(result, root, binary, perf, lab, marker, app, app_root):
     result["keys"] = keys
     join(app_root / "app.stderr", {"sentence": keys})
     samples = decode(root, perf, output, lab.env, tid)
-    result.update(summarize(samples, key_windows(keys), classify_symbol))
+    windows = key_windows(keys)
+    included = sentence_samples(samples, windows)
+    if not included:
+        raise ValueError("no evaluator instruction samples inside the sentence key windows")
+    script = root / "sentence-perf-script.txt"
+    script.write_text("".join(sample.text.rstrip("\n") + "\n\n" for sample in included))
+    result.update(samples=len(included), outside_samples=len(samples)-len(included),
+                  sampled_period=sum(sample.period for sample in included), key_windows=windows)
+    if classifier:
+        result.update(status="classified", classifier_line=classifier_line(classifier, script, root, lab.env))
+    else:
+        result.update(status="recorded", reason="no classifier supplied")

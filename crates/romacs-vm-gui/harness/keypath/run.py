@@ -36,6 +36,8 @@ def args_for(argv=None):
     parser.add_argument("--romacs", default=os.environ.get("ROMACS_KEYPATH_BINARY"))
     parser.add_argument("--lisp-share", metavar="BINARY_FP",
                         help="profile the sentence in separate untimed Romacs sessions")
+    parser.add_argument("--lisp-share-classifier", type=Path, metavar="PATH",
+                        help="run an external classifier on each sentence profile")
     parser.add_argument("--gnu", default=os.environ.get("ROMACS_GNU_ORACLE"))
     for app in ("zed", "ghostty", "alacritty"):
         parser.add_argument(f"--{app}", default="zeditor" if app == "zed" else app)
@@ -49,6 +51,8 @@ def args_for(argv=None):
     parser.add_argument("--native", type=Path, required=True, help="directory from build-native.sh")
     parser.add_argument("--output", type=Path, default=Path.home() / ".cache/romacs/keypath")
     args = parser.parse_args(argv)
+    if args.lisp_share_classifier and not args.lisp_share:
+        parser.error("--lisp-share-classifier requires --lisp-share")
     if args.mode == "timed" and not (args.quiet_window and HOLD.is_file()):
         parser.error(f"timed requires --quiet-window and {HOLD}")
     args.bwrap = apps.lookup("bwrap")
@@ -59,7 +63,7 @@ def args_for(argv=None):
         if command is None:
             parser.error(f"supply --{attr} with an executable path")
         setattr(args, attr, command)
-    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars"):
+    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier"):
         value = getattr(args, attr)
         if value is not None:
             setattr(args, attr, value.expanduser().resolve())
@@ -196,7 +200,7 @@ def profile_session(run, spec, args, binary, perf):
         with open_session(result, root, spec, args, binary) as opened:
             if not isinstance(opened, Opened):
                 raise RuntimeError(opened[1])
-            lisp_share.sentence_profile(result, root, binary, perf, *opened)
+            lisp_share.sentence_profile(result, root, binary, perf, args.lisp_share_classifier, *opened)
         (root / "output.tape").unlink()
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         result.update(status="refused", reason=str(exc))
@@ -207,7 +211,8 @@ def profile_session(run, spec, args, binary, perf):
 def profiles(run, data, specs, args, env):
     binary = apps.lookup(args.lisp_share)
     perf = apps.lookup("perf")
-    data["lisp_share"] = dict(binary=apps.version(binary, "romacs", env, args), sessions=[])
+    data["lisp_share"] = dict(binary=apps.version(binary, "romacs", env, args), sessions=[],
+                              classifier=str(args.lisp_share_classifier) if args.lisp_share_classifier else None)
     for spec in specs:
         if spec.app != "romacs":
             continue
@@ -253,16 +258,13 @@ def share_report(profile):
     binary = profile["binary"]
     lines = ["", "## UNTIMED Lisp share", "",
              f"Frame-pointer Romacs SHA-256 {binary.get('sha256', 'unavailable')}.",
-             "Shares weight evaluator-thread PMU sample periods inside sentence ingress-to-drawn windows.", "",
-             "| Mode | Status | Samples | Sampled period | Lisp | Native | Unclassified | Detail |",
-             "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+             "The external classifier reports interpreter-leaf share and the on-stack upper bound.", "",
+             "| Mode | Status | Samples in key windows | Sampled period | Classifier output |",
+             "| --- | --- | ---: | ---: | --- |"]
     for row in profile["sessions"]:
-        shares = row.get("shares", {})
-        cells = [row["fixture"], row["status"], str(row.get("samples", "—")),
-                 str(row.get("sampled_period", "—")), display(shares.get("lisp"), True),
-                 display(shares.get("native"), True), display(shares.get("unclassified"), True),
-                 row.get("reason", "")]
-        lines.append(table_row(cells))
+        lines.append(table_row([row["fixture"], row["status"], str(row.get("samples", "—")),
+                                str(row.get("sampled_period", "—")),
+                                row.get("classifier_line") or row.get("reason", "")]))
     return lines
 
 

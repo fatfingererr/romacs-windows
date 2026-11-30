@@ -830,10 +830,11 @@ Romacs editor mode, including the composer when available. Use the
 matching frame-pointer release. After all pixel sessions, the driver
 starts a fresh editor, types one copy of the same 10 keys/s sentence,
 and records `instructions:u` on its evaluator TID without inheritance.
-The report weights frame-pointer samples by their PMU periods inside
-the matched ingress-to-drawn windows. It retains raw perf data, call
-chains and key windows in each `share-*` directory. Lisp, native, and
-unclassified shares describe those samples. Frame-pointer profiling
-and percentages are separate from the pixel latency rows. Until the
-census symbol classifier is wired in, the profile rows show pending
-and retain their sample counts and periods.
+The driver keeps the raw perf data and call chains in each `share-*`
+directory. It writes a second call-chain file with the samples inside
+matched sentence ingress-to-drawn windows. Supply
+`--lisp-share-classifier PATH` to run
+`python3 -I PATH SENTENCE_PERF_SCRIPT` once per mode and include its single
+output line in both reports. The classifier owns the interpreter-leaf
+share and the on-stack upper bound. With only `--lisp-share`, the rows
+show the captured counts and periods.
