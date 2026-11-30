@@ -92,7 +92,8 @@
              (unless (<= 1 page pages) (user-error "It has pages 1 to %d" pages))
              page)
             (label (or (documents-label-page label (documents-labels)) (user-error "No page is labelled %s" label)))
-            (t documents--page)))))
+            (documents--pages documents--page)
+            (t (or (documents-store-page (documents-store-identity buffer-file-name)) 1))))))
 
 ;;;; Results
 

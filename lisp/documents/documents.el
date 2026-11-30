@@ -711,6 +711,7 @@ A file Romacs does not view goes to `org-docview-open', with ARGUMENT."
   "Show this document as its file is now."
   (set-visited-file-modtime)
   (setq documents--pages nil documents--outline 'unknown documents--labels 'unknown documents--title nil
+        documents--identity nil documents--notes nil
         documents--pending (cons documents--page documents--top))
   (documents--open))
 
