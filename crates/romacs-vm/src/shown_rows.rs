@@ -95,6 +95,9 @@ pub(super) struct Walk {
     starts: Vec<(usize, usize)>,
     /// The merged faces the conversion realized, by `face' value.
     merged: Vec<(u64, FaceHandle)>,
+    /// The `face' values it realized, lists and symbols: the lists are what
+    /// the window reads of them (Gnus changes one in place).
+    faces: Vec<u64>,
 }
 
 /// Which marks of a walk a question's text is the elements of: their
@@ -211,6 +214,7 @@ impl Walk {
         self.rows.extend(more.rows.iter().map(|&(d, b)| (d + shift, b)));
         self.starts.extend(more.starts.iter().map(|&(d, b)| (d + shift, b)));
         self.merged.extend(more.merged);
+        self.faces.extend(more.faces);
         (self.to, self.open) = (more.to, more.open);
     }
 
@@ -309,7 +313,10 @@ impl Vm {
         let region_face = self.intern("region");
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
         if let Some(range) = region { sources.add_region(range.clone(), region_face); }
-        self.rows_in(buffer, table, shown, elements, region, sources).map(Some)
+        let walk = self.rows_in(buffer, table, shown, elements, region, sources)?;
+        // Only the lists are kept (`note_read'): a named face is free.
+        for &face in &walk.faces { self.note_read(Value(face)); }
+        Ok(Some(walk))
     }
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,
@@ -330,6 +337,7 @@ impl Vm {
             None => rows.characters(shown, region.is_none() && styles.is_empty(), &mut sources)?,
             Some((elements, images)) => rows.elements(shown, &elements, &images, &mut sources)?,
         };
+        walk.faces = sources.merged.keys().copied().chain(sources.layered.keys().flatten().copied()).collect();
         walk.merged = sources.merged.into_iter().collect();
         Ok(walk)
     }
@@ -504,7 +512,7 @@ impl Rows<'_> {
         }
         let open = utf8.ends_with('\n');
         Ok(Walk { key: None, table: self.table.clone(), elements: false, from: shown.start, to: shown.end, open, text: TextSlice { utf8, face_runs, raw, extends },
-            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows, starts: vec![], merged: vec![] })
+            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows, starts: vec![], merged: vec![], faces: vec![] })
     }
 
     /// ELEMENTS, the display elements of the buffer's bytes SHOWN with the
@@ -514,7 +522,7 @@ impl Rows<'_> {
     fn elements(&mut self, shown: std::ops::Range<usize>, elements: &[crate::prim::Shown], images: &[InlineImage], sources: &mut ElementFaces) -> Result<Walk> {
         let mut walk = Walk { key: None, table: self.table.clone(), elements: true, from: shown.start, to: shown.end, open: false,
             text: TextSlice { utf8: String::new(), face_runs: vec![], raw: vec![], extends: vec![] },
-            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![] };
+            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![], faces: vec![] };
         // The display bytes rows of a new buffer line start at, and the
         // buffer bytes their first elements show, past any text hidden.
         let mut pending = Some(0);

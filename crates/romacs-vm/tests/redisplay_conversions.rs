@@ -61,8 +61,11 @@ impl Session {
     fn shown(&mut self) -> String {
         let (windows, cursors) = self.painted();
         let places = self.eval("(mapcar (lambda (w) (list (window-start w) (window-hscroll w) (window-vscroll w t) (window-point w))) (window-list nil t))");
-        let each: Vec<String> = windows.iter().map(|w| format!("{} start {} point {} hscroll {:?} vscroll {} text {:?} stretches {:?} images {:?} flips {:?} numbers {:?} chrome {:?}", w.id, w.start_byte, w.point_byte, w.hscroll, w.vscroll_px, w.text, w.stretches,
-            w.images.iter().map(|i| (i.byte, i.width, i.ascent, i.descent, i.full)).collect::<Vec<_>>(), w.wrap_flips, w.line_numbers, w.chrome)).collect();
+        // Each run's realized face and each image's id, not only their handles
+        // and geometry: a stale face or frame of the same size shows apart.
+        let each: Vec<String> = windows.iter().map(|w| format!("{} start {} point {} hscroll {:?} vscroll {} text {:?} faces {:?} stretches {:?} images {:?} flips {:?} numbers {:?} chrome {:?}", w.id, w.start_byte, w.point_byte, w.hscroll, w.vscroll_px, w.text,
+            w.text.face_runs.iter().map(|run| w.faces.get(run.face.0 as usize)).collect::<Vec<_>>(), w.stretches,
+            w.images.iter().map(|i| (i.byte, i.image, i.width, i.ascent, i.descent, i.full)).collect::<Vec<_>>(), w.wrap_flips, w.line_numbers, w.chrome)).collect();
         format!("{places} cursors {cursors:?} {each:?}")
     }
     fn count(&mut self, name: &str) -> u64 {
@@ -629,6 +632,8 @@ fn display_variables_rows_read_show_where_the_window_is_reused() {
         ("(aset glyphless-char-display ?z 'zero-width)", "t"),
         ("(aset r1-parent ?z [?Q])", "(progn (setq r1-parent (make-char-table 'display-table)) (setq-local buffer-display-table (make-display-table)) (set-char-table-parent buffer-display-table r1-parent))"),
         ("(setq-local line-prefix \"> \")", "t"),
+        // A window a host lays out refuses line and wrap prefixes (display_hosted.rs):
+        // these pin only that a reused window agrees with a full conversion.
         ("(setq-local wrap-prefix \"| \")", "(setq-local line-prefix nil)"),
         ("(setq default-text-properties '(face bold))", "t"),
         ("(setq-local char-property-alias-alist '((invisible hidden-too)))", "(let ((inhibit-modification-hooks t)) (save-excursion (goto-char 1) (put-text-property 1 4 'hidden-too t)))"),
@@ -694,6 +699,35 @@ fn an_image_whose_file_appears_is_shown_where_the_window_is_reused() {
     assert_eq!(reused, forced, "the file that appeared shows");
 }
 
+/// One image descriptor shown in a buffer and in its indirect clone, as EWW's
+/// `C-x 4 c' shows an animated GIF: image.el changes its `:index' in place and
+/// forces only the buffer it animates (`image-show-frame'). Both frames are
+/// cached and of one size, so only the frame's id tells them apart.
+#[test]
+fn an_animated_image_in_a_second_view_shows_its_frame() {
+    let file = scratch("animated");
+    std::fs::write(&file, vec![b'x'; 20]).unwrap();
+    let (mut reuses, mut full) = (imaged(), imaged());
+    let frame = |n: u32| format!("(progn (plist-put (cdr anim) :index {n}) (force-window-update (get-buffer \"anim\")))");
+    for s in [&mut reuses, &mut full] {
+        s.eval("(setq-default mode-line-format \"band\")");
+        s.eval(&format!(r#"(progn (switch-to-buffer (get-buffer-create "anim"))
+                    (dotimes (i 20) (insert (format "line %02d of text to read here\n" i)))
+                    (setq anim (list 'image :type 'png :file "{file}" :animate-buffer (current-buffer)))
+                    (put-text-property 40 43 'display anim) (goto-char (point-min))
+                    (set-window-buffer (split-window-below) (make-indirect-buffer "anim" "anim-clone")))"#));
+        for n in [0, 1, 0] { s.eval(&frame(n)); s.eval("(force-window-update)"); s.paint(); }
+        for _ in 0..3 { s.eval("(forward-char 1)"); s.paint(); }
+    }
+    assert_eq!(reuses.painted().0.iter().map(|w| w.images.len()).sum::<usize>(), 2, "both views show the image");
+    for (n, step) in [(1, "t"), (0, "(forward-char 1)"), (1, "(forward-char 1)")] {
+        for s in [&mut reuses, &mut full] { s.eval(&frame(n)); s.eval(step); }
+        full.eval("(force-window-update)");
+        assert_eq!(reuses.shown(), full.shown(), "frame {n}, {step}");
+    }
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// Strings a window's rows show, changed in place.
 fn strings(s: &mut Session) {
     s.eval(r#"(progn (switch-to-buffer (get-buffer-create "strings"))
@@ -739,11 +773,13 @@ fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
     changed_in_place("strings", session, strings, "t", "(setcdr (cdr spec) (list 9))");
 }
 
-/// `buffer-invisibility-spec' changed in place, as `remove-from-invisibility-spec'
-/// deletes from it: nothing in the window's key moves.
+/// A face list changed in place, as Gnus's summary highlighting does with
+/// `setcdr', and `buffer-invisibility-spec' changed in place, as
+/// `remove-from-invisibility-spec' deletes from it: nothing in the key moves.
 #[test]
-fn an_invisibility_spec_changed_in_place_shows_where_the_window_is_reused() {
+fn a_face_list_or_invisibility_spec_changed_in_place_shows_where_the_window_is_reused() {
     for (change, settings) in [
+        ("(setcdr r1-face (list 'warning))", "(progn (setq r1-face (list 'italic 'success)) (put-text-property 1 30 'face r1-face))"),
         ("(setcar r1-invisible 'other)", "(progn (setq r1-invisible (list 'hide)) (setq-local buffer-invisibility-spec (list r1-invisible)) (put-text-property 1 5 'invisible 'hide))"),
     ] { changed_in_both(change, settings); }
 }
