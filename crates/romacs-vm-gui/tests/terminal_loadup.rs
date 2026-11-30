@@ -306,14 +306,26 @@ fn terminal_refresh_publishes_complete_history() {
 }
 
 #[test]
-fn terminal_publication_repaints_its_indirect_buffer() {
+fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alone() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read last
+    send(&mut vm, br#"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read second; printf 'CLONE_%s\n' HIDDEN; read last
 "#);
     wait_for_terminal(&mut vm, "terminal", "CLONE_READY");
-    vm.eval_source("(setq clone (make-indirect-buffer terminal \"clone\" t)) (switch-to-buffer clone)").unwrap();
+    vm.set_host_input(Some(Box::new(Keyboard(Default::default()))));
+    vm.eval_source(r#"
+        (setq first (selected-frame) other (romacs--create-frame nil)
+              clone (make-indirect-buffer terminal "clone" t))
+        (set-window-buffer (frame-first-window other) clone)
+        (set-window-buffer (selected-window) (get-buffer-create "control"))
+        (select-frame first)
+    "#).unwrap();
     send(&mut vm, b"go\n");
-    assert!(wait_for_terminal(&mut vm, "clone", "CLONE_NEXT"), "visible indirect buffer needs a repaint");
+    assert!(wait_for_terminal(&mut vm, "clone", "CLONE_NEXT"), "clone is visible in the second frame");
+    assert!(!vm.poll_terminal_output().unwrap(), "the batch already asked for a repaint");
+
+    vm.eval_source(r#"(set-window-buffer (frame-first-window other) (get-buffer "control"))"#).unwrap();
+    send(&mut vm, b"go\n");
+    assert!(!wait_for_terminal(&mut vm, "clone", "CLONE_HIDDEN"), "no window shows the shared text");
 }
 
 #[test]
