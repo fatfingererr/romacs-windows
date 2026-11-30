@@ -81,5 +81,32 @@
       (self-insert-command 1 ?\))
       (should (= blinked 1)))))
 
+(ert-deftest self-insert-native-watched-amalgamation-is-heard-in-order ()
+  "Watchers of the amalgamation flag and the undo list hear GNU's writes,
+each once and in order: the native path leaves watched variables to Lisp."
+  (let ((log nil) (buffer (get-buffer-create " *self-insert-native-watch*")))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (buffer-enable-undo)
+          (setq buffer-undo-list nil)
+          (let ((w (lambda (sym val op _where)
+                     (push (list sym val op (length buffer-undo-list)) log))))
+            (add-variable-watcher 'undo-auto--this-command-amalgamating w)
+            (add-variable-watcher 'buffer-undo-list w)
+            (unwind-protect (execute-kbd-macro "abc")
+              (remove-variable-watcher 'undo-auto--this-command-amalgamating w)
+              (remove-variable-watcher 'buffer-undo-list w)))
+          (should (equal (list (buffer-string) (nreverse log))
+                         '("abc" ((undo-auto--this-command-amalgamating nil set 0)
+                                  (undo-auto--this-command-amalgamating t set 0)
+                                  (undo-auto--this-command-amalgamating nil set 2)
+                                  (undo-auto--this-command-amalgamating t set 3)
+                                  (buffer-undo-list ((1 . 4) (t . 0)) set 3)
+                                  (undo-auto--this-command-amalgamating nil set 2)
+                                  (undo-auto--this-command-amalgamating t set 3)
+                                  (buffer-undo-list ((1 . 4) (t . 0)) set 3))))))
+      (kill-buffer buffer))))
+
 (provide 'self-insert-native-tests)
 ;;; self-insert-native-tests.el ends here
