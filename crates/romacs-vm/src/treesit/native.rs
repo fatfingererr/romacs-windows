@@ -298,11 +298,12 @@ fn byte_ranges(ranges: &[tree_sitter::Range]) -> Vec<(u32, u32)> {
 /// bytes (`mod.rs` `Reader`).
 pub(crate) enum Chunk<'a> {
     Text(&'a [u8]),
-    Raw([u8; 2]),
+    /// A placeholder's character in GNU's internal form: its LEN bytes.
+    Raw { bytes: [u8; 4], len: usize },
 }
 impl AsRef<[u8]> for Chunk<'_> {
     fn as_ref(&self) -> &[u8] {
-        match self { Chunk::Text(bytes) => bytes, Chunk::Raw(bytes) => bytes }
+        match self { Chunk::Text(bytes) => bytes, Chunk::Raw { bytes, len } => &bytes[..*len] }
     }
 }
 

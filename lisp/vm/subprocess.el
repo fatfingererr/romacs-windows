@@ -875,15 +875,22 @@ buffer, which is left current."
         (let ((mark (process-mark proc))
               opoint old-read-only old-begv old-zv before)
           (set-buffer buffer)
+          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
+              (setq text (if (multibyte-string-p text)
+                             (string-as-unibyte text)
+                           (string-to-multibyte text))))
+          ;; A multibyte buffer refuses a five-byte character, which GNU
+          ;; holds: checked before anything changes, the error naming the
+          ;; output's coding system.
+          (if enable-multibyte-characters
+              (let ((unheld (romacs--unheld-text
+                             text (if (marker-buffer mark) (marker-position mark) (point-max)))))
+                (if unheld (error "%s output: %s" (car (process-coding-system proc)) unheld))))
           (setq opoint (point) old-read-only buffer-read-only
                 old-begv (point-min) old-zv (point-max))
           (setq buffer-read-only nil)
           (goto-char (if (marker-buffer mark) mark (point-max)))
           (setq before (point))
-          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
-              (setq text (if (multibyte-string-p text)
-                             (string-as-unibyte text)
-                           (string-to-multibyte text))))
           (insert-before-markers text)
           ;; read_process_output_after_insert.
           (if (and (bufferp (process-buffer proc)) (not (eq (process-buffer proc) (current-buffer))))

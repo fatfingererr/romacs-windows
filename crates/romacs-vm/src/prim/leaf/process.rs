@@ -725,6 +725,19 @@ impl Leaf<'_> {
         }
         Ok(text)
     }
+    /// The error, without the coding system, that inserting TEXT at
+    /// position AT of a multibyte buffer would signal (a five-byte
+    /// character, text.rs `Unheld'), or None: the default filter's check
+    /// before it changes the buffer. A string flagged UTF-8 is held without
+    /// a scan.
+    pub(crate) fn unheld_text(&self, text: Value, at: usize) -> Result<Option<String>> {
+        if self.vm.string_flagged_utf8(text) {
+            return Ok(None);
+        }
+        let view = self.vm.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?;
+        Ok(crate::text::check_held(view.bytes(), at).err())
+    }
+
     /// setup_process_coding_systems: decode PROC's output with its decoding
     /// coding system, made raw-text (keeping its EOL) when the default filter
     /// inserts into a unibyte buffer, which takes the output as bytes. GNU

@@ -292,10 +292,9 @@ fn match_charset_at_slow(
         let range_hit = pattern
             .multibyte_charsets
             .get(&charset_op_pos)
-            .map(|ranges| {
-                let ch = regex_scalar_char(ch);
-                ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi)
-            })
+            // A raw byte took the bitmap's branch: CH is a character's
+            // code, beyond Unicode too.
+            .map(|ranges| ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi))
             .unwrap_or(false);
         range_hit
             || pattern

@@ -586,15 +586,13 @@ impl Vm {
             }
             let Object::Buffer(b) = &vm.objects[index] else { unreachable!("checked above") };
             let (text, internal) = if raw {
-                let mut text = b.slice(accessible.clone())?.into_owned();
-                // BODY's text has, at a raw byte's two bytes, a character GNU's
-                // bidi classes also count as strong left-to-right (U+00AA), so
-                // the raw byte neither reads as its Latin-1 code nor moves an
-                // offset; the matcher reads GNU's internal form.
-                for &p in b.raw_in(range.clone()) {
-                    let at = p as usize - range.start;
-                    text.replace_range(at..at + 2, "\u{aa}");
-                }
+                // BODY's text has, at each placeholder, a letter of its width
+                // that GNU's bidi classes count as strong left-to-right, as
+                // they count the raw byte, surrogate or code above U+10FFFF
+                // it stands for, so the placeholder neither reads as the
+                // Unicode character it borrows nor moves an offset; the
+                // matcher reads GNU's internal form.
+                let text = b.slice_standing_in(accessible.clone(), &crate::text::LETTER_STAND_INS)?.into_owned();
                 (std::borrow::Cow::Owned(text), b.internal(accessible.clone())?)
             } else {
                 let bytes = b.search_bytes(range.clone());

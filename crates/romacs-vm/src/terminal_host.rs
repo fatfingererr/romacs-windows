@@ -268,10 +268,7 @@ impl Vm {
             };
             let old = text.as_str();
             let point = text.point.0;
-            let mut prefix = old.bytes().zip(snapshot.text.bytes()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(prefix) || !snapshot.text.is_char_boundary(prefix) { prefix -= 1; }
-            let mut suffix = old[prefix..].bytes().rev().zip(snapshot.text[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-            while !old.is_char_boundary(old.len() - suffix) || !snapshot.text.is_char_boundary(snapshot.text.len() - suffix) { suffix -= 1; }
+            let (prefix, suffix) = shared_ends(old, &snapshot.text, text.raw_in(0..old.len()));
             let end = old.len() - suffix;
             let inserted_end = snapshot.text.len() - suffix;
             let next_point = if follow {
@@ -669,4 +666,22 @@ mod tests {
         assert_eq!(style(TerminalColor::Ansi(2)), super::DEFAULT_ANSI[2]);
         assert_eq!(style(TerminalColor::Rgb([1, 2, 3])), [1, 2, 3], "a colour the session set stays literal");
     }
+}
+
+/// The bytes OLD, a terminal buffer's text, and NEW, the terminal's, share
+/// at their start and at their end, each a run of whole characters. A
+/// placeholder of OLD (PLACEHOLDERS, its offsets) is not the Unicode
+/// character it borrows, which NEW may hold: what lies from the first to
+/// past the last is never shared.
+fn shared_ends(old: &str, new: &str, placeholders: &[u32]) -> (usize, usize) {
+    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    if let Some(&first) = placeholders.first() { prefix = prefix.min(first as usize); }
+    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
+    if let Some(&last) = placeholders.last() {
+        let last_end = last as usize + crate::text::placeholder_len(old.as_bytes()[last as usize]);
+        suffix = suffix.min(old.len() - last_end.max(prefix));
+    }
+    (prefix, suffix)
 }
