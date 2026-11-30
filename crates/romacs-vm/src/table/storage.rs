@@ -101,10 +101,10 @@ impl<T> Storage<T> {
 }
 
 impl Storage<u8> {
-    /// Set card byte I.
+    /// Set BITS in card byte I.
     #[inline(always)]
-    pub(crate) fn dirty(&mut self, i: usize) {
-        *self.at_mut(i) = 1;
+    pub(crate) fn set(&mut self, i: usize, bits: u8) {
+        *self.at_mut(i) |= bits;
     }
 }
 

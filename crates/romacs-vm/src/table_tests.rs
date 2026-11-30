@@ -365,6 +365,28 @@ fn the_sweep_by_words_agrees_with_one_entry_at_a_time() {
     }
 }
 
+/// A minor reads again only the cards an entry was stored into in: a card
+/// whose entries were only handed out holds no dirty old entry, and is
+/// swept but not read. A store after a handout, or before, makes it read.
+#[test]
+fn a_minor_reads_again_only_the_cards_stored_into() {
+    let mut t: Table<Value> = Table::default();
+    t.extend((0..320).map(|_| Value::NIL));
+    let raw = raw_of(&mut t);
+    for i in (0..320).filter(|i| ![10, 70, 140, 200].contains(i)) { assert!(raw.claim(i)); }
+    let swept = tests::sweep_whole(&raw, false, |_, v| *v = Value::NIL);
+    t.swept(swept, false);
+    let young = [t.alloc(Value::NIL), t.alloc(Value::NIL)];
+    assert_eq!(young, [10, 70], "into two cards no store reached");
+    t.set(130, Value::TRUE);
+    let stored = t.alloc(Value::NIL);
+    assert_eq!(stored, 140, "a handout into the card stored into");
+    t.set(260, Value::TRUE);
+    assert_eq!(t.touched(), [0..192, 256..320], "every card changed is swept");
+    assert_eq!(t.set_cards(STORED), [128..192, 256..320], "only those stored into are read");
+    assert_eq!(t.read_again(), [130, 260]);
+}
+
 /// A filler that panics leaves no entry without a colour: a store into
 /// what it had put in stays in bounds.
 #[test]
