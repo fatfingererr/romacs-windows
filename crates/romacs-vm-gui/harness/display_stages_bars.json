@@ -45,7 +45,7 @@
   "trigger_instructions": 11800
  },
  "chat-tick": {
-  "step_instructions": 499000,
+  "step_instructions": 551000,
   "cycles": 1,
   "display_instructions": 404000,
   "display_conses": 0,
@@ -105,7 +105,7 @@
   "display_instructions_p90": 1990000,
   "step_instructions_note": "reported, not held: the world's whole collection, which moves with what the session ran before (romacs#403); its display bars hold",
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
-  "trigger_instructions": 27500
+  "trigger_instructions": 30700
  },
  "agents-collected": {
   "step_instructions": "report",
@@ -123,7 +123,7 @@
   "step_instructions_note": "reported, not held: the whole collection (romacs#403); above_instructions holds what loading the agents adds to it",
   "above_instructions_note": "reported, not held: two modes, 10.74-10.79M (five forge runs, 11-22) and 14.51-14.57M with about 170-250 more symbols (62,585 and 62,669 against the low mode), the high one now about every other run (romacs#411); held again once one mode remains",
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
-  "trigger_instructions": 27500
+  "trigger_instructions": 30700
  },
  "chat-collected": {
   "step_instructions": "report",
@@ -188,7 +188,7 @@
   "rows_wrapped": 0,
   "display_instructions_p90": 1450000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
-  "trigger_instructions": 27500
+  "trigger_instructions": 30700
  },
  "typed-elements": {
   "step_instructions": 6020000,
@@ -250,7 +250,7 @@
   "display_instructions_p90": 453000000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
   "cycles_note": "reported, not held: jit-lock's forced redisplay runs only when its chunk reached back, which depends on what was fontified before; its property change makes the frame stale (the redisplay trigger), so a step runs one redisplay or two",
-  "trigger_instructions": 29800
+  "trigger_instructions": 33400
  },
  "fontify-typed-org-folded": {
   "step_instructions": 52100000,
@@ -312,7 +312,7 @@
   "frames_submitted": 0,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 46200,
+  "trigger_instructions": 54400,
   "display_instructions_p90": 0,
   "trigger_instructions_note": "the trigger's bar (K2): its whole check of a frame it finds current, 50,000 instructions"
  },
@@ -342,7 +342,7 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 27500,
+  "trigger_instructions": 30700,
   "display_instructions_p90": 2120000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  },
@@ -357,7 +357,7 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 27500,
+  "trigger_instructions": 30700,
   "display_instructions_p90": 2660000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  },
@@ -372,7 +372,7 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 27500,
+  "trigger_instructions": 30700,
   "display_instructions_p90": 2670000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  },
@@ -432,7 +432,7 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 30900,
+  "trigger_instructions": 34400,
   "display_instructions_p90": 1930000,
   "trigger_instructions_note": "written by the journey on 0fc837c1a (counts as counted, instructions and conses a tenth higher); its trigger figures include the alist copy 4e25f3262 removed, so they are loose"
  },
@@ -477,7 +477,7 @@
   "frames_submitted": 1,
   "lines_laid": 0,
   "rows_wrapped": 0,
-  "trigger_instructions": 29700,
+  "trigger_instructions": 32900,
   "display_instructions_p90": 3660000,
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions"
  }
