@@ -32,10 +32,13 @@ romacs-vm::all traversal::predicate_kernels_tail_dispatch_has_bounded_native_sta
 romacs-vm::all traversal::traversal_tail_dispatch_has_bounded_native_stack  # cons handler loops on a 256 KiB stack
 romacs-vm::primitive_call_cost a_cached_pattern_costs_no_copy_and_no_translation_table  # instruction budget for cached regexp calls
 romacs-vm::primitive_call_cost a_cold_list_scan_costs_what_the_plain_scan_does  # cold indexed scan versus plain scan instruction ratio
+romacs-vm::primitive_call_cost a_process_read_costs_its_bytes_and_makes_one_string  # instructions and strings per process read
 romacs-vm::primitive_call_cost a_scan_past_the_last_syntax_run_looks_no_position_up  # instructions per character past a key's last run
 romacs-vm::primitive_call_cost a_scan_pays_little_besides_its_text  # instruction budgets for syntax scans
 romacs-vm::primitive_call_cost an_edit_pays_little_for_a_warm_syntax_index  # instruction budget for edits with a warm syntax index
+romacs-vm::primitive_call_cost bare_symbol_eval_stays_close_to_quoted_eval  # instruction budget for bare-symbol eval
 romacs-vm::primitive_call_cost bitwise_on_fixnums_stays_in_machine_words  # instruction budget for fixnum bitwise calls
+romacs-vm::primitive_call_cost float_time_rounds_in_machine_words  # instruction budget for float-time
 romacs-vm::primitive_call_cost proper_list_p_reads_each_cons_once  # instructions per cons
 romacs-vm::primitive_call_cost the_syntax_memo_follows_every_change_to_a_table  # instruction budget for cached skip-syntax
 romacs-vm threaded::request_tests::a_call_from_rust_costs_at_most_4_5_direct_calls  # instruction ratio of a call from Rust to a direct Lisp call

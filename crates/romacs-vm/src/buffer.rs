@@ -616,8 +616,6 @@ impl Vm {
     /// buffer has: standard case tables, the current buffer's directory, at
     /// the end of the buffer list.
     pub(crate) fn register_buffer(&mut self, mut buffer: crate::annotations::AnnotatedBuffer, name: &str) -> Result<Value> {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || name.to_owned());
         buffer.state.name = Some(name.to_owned());
         buffer.case_tables = self.buffer_standard_case_roots()?;
         let indirect = buffer.base != Value::NIL;
@@ -649,8 +647,6 @@ impl Vm {
     /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "rename-buffer".to_owned());
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.slot(&format!("#:vm2-buffer:{old}"));
         if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
@@ -662,22 +658,16 @@ impl Vm {
     }
     /// buffer.c record_buffer's list: BUFFER, when in it, first.
     pub(crate) fn record_buffer_model(&mut self, buffer: Value) {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "record-buffer".to_owned());
         if let Some(node) = self.order_node(buffer) { self.buffer_order.move_to_front(node); }
     }
     /// Fbury_buffer_internal: BUFFER, when in the buffer list, moves to its
     /// end. A killed buffer is in no list and stays out (GNU's own crashes).
     pub(crate) fn bury_buffer_model(&mut self, buffer: Value) {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "bury-buffer".to_owned());
         if let Some(node) = self.order_node(buffer) { self.buffer_order.move_to_back(node); }
     }
     /// The buffers LEAD, in their order and each once, move to the front of
     /// the buffer list, ahead of the rest in theirs; one not in it is skipped.
     pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "buffer-order".to_owned());
         let mut seen = std::collections::HashSet::new();
         let leaders: Vec<u32> = lead.iter().filter(|b| seen.insert(b.0)).filter_map(|&b| self.order_node(b)).collect();
         for &node in leaders.iter().rev() { self.buffer_order.move_to_front(node); }
@@ -711,10 +701,6 @@ impl Vm {
     /// The heap's windows and each buffer's markers and overlays
     /// (`Vm::referrers`), listed by one walk of the heap when unknown.
     pub(crate) fn referrers(&mut self) -> &Referrers {
-        // The rebuild walks every object: in shared mode a filled cache is
-        // read, and a miss refused (the prewarm fills it).
-        #[cfg(feature = "owner-heaps")]
-        if self.referrers.is_none() { self.refuse_if_shared(crate::owner_thread::Kind::Owner, || "referrers".to_owned()); }
         let objects = &self.objects;
         self.referrers.get_or_insert_with(|| {
             let mut referrers = Referrers::default();
@@ -863,7 +849,7 @@ impl Vm {
         let mut retained = if has_filename { fields.clone() } else { Default::default() };
         retained.retain_locals(&kept);
         let mut state = self.buffer_state(value)?.clone();
-        // HOST(pure, internal): the buffer's own state, not a process
+        // HOST(pure): the buffer's own state, not a process
         state.kill();
         self.mutator.resolved_buffer = None;
         *self.objects.entry_mut(index) = match &self.objects[index] {
@@ -1340,8 +1326,6 @@ impl Vm {
         self.convert_buffer_utf8(self.mutator.stack[start] != Value::NIL)
     }
     fn convert_buffer_utf8(&mut self, text: bool) -> Result<Value> {
-        #[cfg(feature = "owner-heaps")]
-        self.refuse_if_shared(crate::owner_thread::Kind::Buffer, || "set-buffer-multibyte".to_owned());
         let index = self.buffer_index()?;
         if matches!(&self.objects[index], Object::Buffer(t) if t.base != Value::NIL) {
             return Err("Cannot do ‘set-buffer-multibyte’ on an indirect buffer".into());

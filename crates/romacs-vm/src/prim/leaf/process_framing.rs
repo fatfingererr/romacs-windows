@@ -122,7 +122,7 @@ impl Leaf<'_> {
         for frame in frames {
             items.push(match frame {
                 Frame::Bytes(bytes) if raw => self.make_string(bytes, false),
-                Frame::Bytes(bytes) => self.decode_output(bytes, coding)?,
+                Frame::Bytes(bytes) => self.decode_output(&bytes, coding)?,
                 Frame::Over => self.sym("over"),
                 Frame::Malformed => self.sym("malformed"),
             });

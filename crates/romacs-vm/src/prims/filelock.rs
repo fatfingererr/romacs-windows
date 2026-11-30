@@ -120,7 +120,6 @@ fn create(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::
     }
     if !result.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM | libc::ENAMETOOLONG))) { return result; }
     let (nonce, mut file) = cx.filelock_create_nonce(path)?;
-    crate::host::owner_guard("prims/filelock.rs:create");
     // HOST(escape): writes a lock file's owner and mode, which others read
     let result = file.write_all(identity).and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o644)))
         .and_then(|()| cx.fileio_close_output(file))

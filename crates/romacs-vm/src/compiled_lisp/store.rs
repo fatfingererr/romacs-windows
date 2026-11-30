@@ -339,7 +339,6 @@ pub(super) fn note_use(store: &Path, path: &Path, source: &Path) {
     // HOST(via note_use): reached from the store's entry
     if let Ok(mut file) = host::open_store_file(&log, host::StoreOpen::Append) {
         let line = format!("{}\t{}\n", path.strip_prefix(generation(store)).unwrap_or(path).display(), source.display());
-        crate::host::owner_guard("compiled_lisp/store.rs:note_use");
         // HOST(via note_use): reached from the store's entry
         // HOST(escape): appends a line to the compiled-Lisp store's log
         let _ = file.write_all(line.as_bytes());

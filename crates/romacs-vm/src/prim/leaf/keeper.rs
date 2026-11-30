@@ -237,8 +237,6 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn keeper_call(&mut self, op: Value, args: &[Value]) -> Out {
-        // The keeper's one entry: a thread owner reaches no keeper operation.
-        crate::host::owner_guard("keeper");
         let name = self.symbol_name(op)?;
         self.keeper_session_op(&name, args).or_else(|| self.keeper_handle_op(&name, args))
             .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op)))

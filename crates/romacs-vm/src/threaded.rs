@@ -1118,7 +1118,6 @@ fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bo
 #[inline(never)]
 fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let form = m.leaf((), |e, ()| {
-        if signal_handlers::implicit_debug_off(e.vm) { return None; }
         let Some(&Escape::Signal(condition, data)) = e.escape.as_ref() else { return None };
         let slot = e.vm.slot("signal-hook-function");
         let hook = e.vm.variable_value(slot).ok()?;
@@ -2145,7 +2144,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.handler = kernel(i.value, e).unwrap_or(sealed_call);
         }
         Op::Global(a, b) => {
-            // Two plain-looking variables whose value is the buffer's.
+            // The buffer representation and the first read of truncate-lines need the cold lookup.
             i.handler = if b == vm.multibyte_slot || b == vm.truncate_lines_slot { cold } else { global };
             i.a = a;
             i.b = b;
@@ -2699,9 +2698,7 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             && let Some(frame) = en.frames.last()
             && frame.mark != NO_MARK
         {
-            if en.vm.profiler.exit_flags && !signal_handlers::implicit_debug_off(en.vm)
-                && en.vm.mutator.backtrace.exit_flagged_from(frame.mark)
-            {
+            if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(frame.mark) {
                 let mark = frame.mark;
                 return debug_on_exit(e, r, pc, mark);
             }
@@ -2920,7 +2917,7 @@ fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, resolved: 
 #[cold]
 #[inline(never)]
 fn arm_debug_on_call(e: &mut Engine<'_>, mark: usize) {
-    if signal_handlers::implicit_debug_off(e.vm) || !e.vm.profiler.next_call || e.vm.profiler.held != 0 { return; }
+    if !e.vm.profiler.next_call || e.vm.profiler.held != 0 { return; }
     e.vm.forwarded.clear_debug_on_next_call();
     let token = e.vm.mutator.backtrace.frames[mark].token;
     e.vm.mutator.backtrace.set_debug_on_exit(token, true);
@@ -4932,11 +4929,7 @@ fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: B
 /// for the fault's data.
 /// The value of SLOT's variable, void signalling as GNU's eval_sub does.
 fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
-    let v = if slot == e.vm.multibyte_slot {
-        if e.vm.buffer_text_p() { Value::TRUE } else { Value::NIL }
-    } else {
-        e.vm.variable_value(slot)?
-    };
+    let v = e.vm.variable_value(slot)?;
     if v == Value::UNBOUND {
         raise(e, "void-variable", &[Value::reference(slot + 1, 7)]);
         return Err("unbound variable".into());
@@ -5593,7 +5586,6 @@ unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value
 }
 /// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
 /// the characters appended, or None for the general path.
-#[cfg(not(feature = "owner-heaps"))]
 #[inline(always)]
 fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     let (target, source) = vm.objects.entry_mut_with(b, a);
@@ -5607,36 +5599,6 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     }
     let length = chars.len();
     if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
-        return None;
-    }
-    Some(length)
-}
-/// As above, with owner heaps: the string's text is copied out (on the stack
-/// up to 64 bytes) before the buffer is borrowed, so no two entries are
-/// borrowed at once and the storage needs no two-element borrow.
-#[cfg(feature = "owner-heaps")]
-#[inline(always)]
-fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
-    let mut short = [0u8; 64];
-    let long: String;
-    let (length, inserted) = match vm.objects.get(a) {
-        Some(data::Object::String(chars)) if chars.is_utf8() && chars.properties.is_empty() => {
-            let s = chars.as_str();
-            let inserted = if let Some(copy) = short.get_mut(..s.len()) {
-                copy.copy_from_slice(s.as_bytes());
-                std::str::from_utf8(copy).ok()?
-            } else {
-                long = s.to_owned();
-                long.as_str()
-            };
-            (chars.len(), inserted)
-        }
-        _ => return None,
-    };
-    let data::Object::Buffer(text) = vm.objects.entry_mut(b) else {
-        return None;
-    };
-    if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(inserted) {
         return None;
     }
     Some(length)

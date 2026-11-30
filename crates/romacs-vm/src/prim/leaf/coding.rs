@@ -72,15 +72,36 @@ impl Leaf<'_> {
                 return if nocopy != Value::NIL { Ok(string) } else { self.propertized_copy(string, &[]) };
             }
         }
-        let mut system = self.string_coding(name, buffer)?;
+        let system = self.string_coding(name, buffer)?;
         if self.coding_ascii_copy(system, source.bytes(), encode)? && (buffer == Value::NIL || buffer == Value::TRUE) {
             self.store_variable(last, name)?;
             return if nocopy != Value::NIL { Ok(string) } else { Ok(self.make_string(source.bytes, !encode)) };
         }
+        self.coding_converted(system, source.view(), buffer, encode)
+    }
+
+    /// coding_convert_string decoding BYTES, a unibyte text no Lisp string
+    /// holds, with CODING (not nil) into a new string.
+    pub(super) fn coding_decode_bytes(&mut self, bytes: &[u8], coding: Value) -> super::super::Out {
+        self.coding_symbol(coding)?;
+        let system = self.string_coding(coding, Value::NIL)?;
+        if self.coding_ascii_copy(system, bytes, false)? {
+            let last = self.intern("last-coding-system-used");
+            self.store_variable(last, coding)?;
+            return Ok(self.make_string(bytes.to_vec(), true));
+        }
+        let source = crate::lstring::StrView { bytes, chars: bytes.len(), multibyte: false };
+        self.coding_converted(system, source, Value::NIL, false)
+    }
+
+    /// SOURCE converted by SYSTEM, or by the one it detects, into a new
+    /// string, with `last-coding-system-used' set.
+    fn coding_converted(&mut self, mut system: StringCoding, source: crate::lstring::StrView<'_>, buffer: Value, encode: bool) -> super::super::Out {
+        let last = self.intern("last-coding-system-used");
         let stop = if source.bytes.len() > CHUNK { self.native_stop() } else { crate::quit::NativeStop::never() };
         let mut pass = Pass::new(stop);
         loop {
-            match self.coding_convert(system, source.view(), encode, &mut pass)? {
+            match self.coding_convert(system, source, encode, &mut pass)? {
                 // Only the system the caller named gets the ASCII shortcut.
                 Conversion::Detected(found) => system = self.string_coding(found, buffer)?,
                 Conversion::Stopped => {

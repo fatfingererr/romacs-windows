@@ -2,7 +2,6 @@ use romacs_vm::{Fixed, Form, Rooted, Vm};
 use std::io::{BufRead, Read, Write};
 
 fn main() {
-    romacs_vm::process_start();
     if let Err(e) = main_result() {
         // HOST(escape): stdout and stderr are sends another process reads
         eprintln!("vm2: {e}");

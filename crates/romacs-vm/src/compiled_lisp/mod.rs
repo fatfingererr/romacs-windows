@@ -156,11 +156,9 @@ pub fn configure(config: Config, compiling: Option<&Path>) {
         host::die_with_parent(parent);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(600));
-            crate::host::owner_guard("compiled_lisp/mod.rs:configure");
             // HOST(escape): stdout and stderr are sends another process reads
             // HOST(thread): the compile's watchdog thread, which holds no Vm
             eprintln!("romacs-compile: deadline passed");
-            crate::host::owner_guard("compiled_lisp/mod.rs:configure");
             // A nested compile this process waits on keeps its record file
             // in this process's temporary directory (the store's tmp/, the
             // compile environment's): a few bytes left there, read by
@@ -381,7 +379,6 @@ fn start_compile(configured: &Configured, program: OsString, args: Vec<OsString>
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(stderr);
-    crate::host::owner_guard("compiled_lisp/mod.rs:run_compile");
     // HOST(acquisition): starts the compile's child
     // HOST(via compile_now): the loader's compile starts it
     let child = command.spawn().ok()?;
@@ -405,7 +402,6 @@ fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, 
 fn await_compile(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
     let deadline = host::monotonic() + std::time::Duration::from_secs(600);
     loop {
-        crate::host::owner_guard("compiled_lisp/mod.rs:await_compile");
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
@@ -417,7 +413,6 @@ fn await_compile(child: &mut std::process::Child) -> Option<std::process::ExitSt
 
 /// CHILD, a compile process past its deadline, killed.
 fn kill_compile(child: &mut std::process::Child) -> std::io::Result<()> {
-    crate::host::owner_guard("compiled_lisp/mod.rs:kill_compile");
     // HOST(escape): kills the child: a signal another process receives
     // HOST(via compile_now): the loader's compile kills it
     child.kill()
@@ -425,7 +420,6 @@ fn kill_compile(child: &mut std::process::Child) -> std::io::Result<()> {
 
 /// CHILD, a killed compile process, reaped.
 fn reap_compile(child: &mut std::process::Child) {
-    crate::host::owner_guard("compiled_lisp/mod.rs:reap_compile");
     // HOST(block): waits for the child to end
     // HOST(via compile_now): the loader's compile waits for its end (Vm::wait)
     let _ = child.wait();
@@ -433,7 +427,6 @@ fn reap_compile(child: &mut std::process::Child) {
 
 /// REASON the compile of SOURCE failed, said on standard error.
 fn compile_report(source: &Path, reason: &dyn std::fmt::Display) {
-    crate::host::owner_guard("compiled_lisp/mod.rs:compile_report");
     // HOST(escape): stdout and stderr are sends another process reads
     eprintln!("romacs-compile: {}: {reason}", source.display());
 }

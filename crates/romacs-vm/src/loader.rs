@@ -771,8 +771,6 @@ pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: 
 /// detached scope of the macro record: what it expands is no part of a
 /// compile that triggered it.
 fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
-    #[cfg(feature = "owner-heaps")]
-    m.leaf(path, |vm, path| vm.refuse_if_shared(crate::owner_thread::Kind::Load, || path.to_string_lossy().into_owned()));
     let (named, path) = m.leaf(path, Vm::admitted_load)?;
     let (artifact, source) = m.leaf((path.as_path(), compiled), Vm::load_input)?;
     let (values, scope) = m.leaf(named.as_str(), |vm, named| Ok::<_, String>((vm.load_values(named)?, vm.open_detached_scope())))?;

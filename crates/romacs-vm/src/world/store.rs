@@ -355,7 +355,6 @@ fn private_store(store: &Path) -> std::io::Result<()> {
     let now = host::open_store_dir(store, false)?;
     let identity = |fd: &std::os::fd::OwnedFd| -> std::io::Result<(u64, u64)> {
         use std::os::unix::fs::MetadataExt;
-        crate::host::owner_guard("world/store.rs:private_store");
         // HOST(acquisition): duplicates a store descriptor for its stat, closed at once
         // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         host::file_metadata(&std::fs::File::from(fd.try_clone()?)).map(|m| (m.dev(), m.ino()))
@@ -393,7 +392,6 @@ fn store_path(store: &Path) -> std::io::Result<PathBuf> {
 /// never through a symlink.
 fn write_marker(dir: &std::os::fd::OwnedFd) -> std::io::Result<()> {
     use std::io::Write;
-    crate::host::owner_guard("world/store.rs:write_marker");
     // HOST(escape): the marker's bytes; the new file is open_store_file_at's acquisition
     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     host::open_store_file_at(dir.as_fd(), MARKER, host::StoreOpen::New)?.write_all(MARKER_TEXT.as_bytes())
@@ -426,7 +424,6 @@ fn marker_error(dir: &std::os::fd::OwnedFd) -> Option<String> {
 fn owned_store(dir: &std::os::fd::OwnedFd, store: &Path, home: Option<&Path>) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let fail = |why: &str| Err(std::io::Error::other(format!("world store {}: {why}", store.display())));
-    crate::host::owner_guard("world/store.rs:owned_store");
     // HOST(acquisition): duplicates a store descriptor for its stat, closed at once
     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
     let meta = host::file_metadata(&std::fs::File::from(dir.try_clone()?))?;
@@ -822,7 +819,6 @@ impl World {
                 // The family's other worlds are of this executable before it
                 // was rebuilt, which nothing restores: gone before the build.
                 if let Err(error) = world.prune_family_to_current() {
-                    crate::host::owner_guard("world/store.rs:for_test");
                     // HOST(escape): stdout and stderr are sends another process reads
                     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     eprintln!("test world: prune failed: {error}");
@@ -830,7 +826,6 @@ impl World {
                 let outcome = world.begin_build().map_err(|e| e.to_string())
                     .and_then(|()| world.build(|| build().map(|(vm, carry)| (vm, carry, Json::Null))));
                 if let Err(error) = &outcome {
-                    crate::host::owner_guard("world/store.rs:for_test");
                     // HOST(escape): stdout and stderr are sends another process reads
                     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     eprintln!("test world: {error}");
@@ -839,7 +834,6 @@ impl World {
                 host::exit_at_once(i32::from(outcome.is_err()))
             }
             Launch::Chain { reason } => {
-                crate::host::owner_guard("world/store.rs:for_test");
                 // Said, so a test that needs its world can tell why it has none.
                 // HOST(escape): stdout and stderr are sends another process reads
                 // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
@@ -934,7 +928,6 @@ impl World {
             // not record itself.
             std::thread::spawn(move || {
                 let mut child = child;
-                crate::host::owner_guard("world/store.rs:builder-wait");
                 // HOST(block): waits for the child to end
                 // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let status = child.wait();
@@ -1014,14 +1007,12 @@ impl World {
         env.push((LOCK_ENV.into(), "0".into()));
         // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         let mut command = host::command(host::current_exe()?)?;
-        crate::host::owner_guard("world/store.rs:start_builder");
         // The builder holds the lock this process took, on its descriptor 0;
         // this one's copy closes once the builder runs.
         command.args(args).env_clear().envs(env).current_dir(pinned.join("cwd"))
             // HOST(acquisition): duplicates the log descriptor for the child's output
             // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             .stdin(lock).stdout(log.try_clone()?).stderr(log).process_group(0);
-        crate::host::owner_guard("world/store.rs:start_builder");
         // HOST(acquisition): starts the world builder's child
         // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         command.spawn()
@@ -1064,7 +1055,6 @@ impl World {
         let Ok(_store) = self.store_lock(host::Flock::Shared) else { return };
         // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         if let Ok(file) = host::open_store_file(self.file(".use"), host::StoreOpen::Write { create: true, truncate: false }) {
-            crate::host::owner_guard("world/store.rs:mark_use");
             // HOST(escape): the usage marker's time, which pruning reads: metadata others see
             // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             let _ = file.set_modified(host::clock());
@@ -1133,7 +1123,6 @@ impl World {
     fn publish(&self, suffix: &str, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         let (temporary, mut file) = self.temporary(suffix)?;
-        crate::host::owner_guard("world/store.rs:publish");
         // HOST(escape): writes a world store file
         // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
         file.write_all(bytes)?;
@@ -1239,7 +1228,6 @@ impl World {
         vm.collect_compacting();
         let (temporary, file) = self.temporary(".rwi").map_err(|e| e.to_string())?;
         let placed = image::capture(vm, carry, &file, self.key).and_then(|len| {
-            crate::host::owner_guard("world/store.rs:publish_world");
             // HOST(escape): forces a world store file's writes to disk: no inverse
             // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
             file.sync_all().map_err(|e| e.to_string())?;
@@ -1611,18 +1599,15 @@ fn now_seconds() -> u64 {
 fn wait_bounded(mut child: std::process::Child, timeout: std::time::Duration) -> Result<String, String> {
     let deadline = host::monotonic() + timeout;
     loop {
-        crate::host::owner_guard("world/store.rs:wait_bounded");
         // HOST(take): reaps a finished child without blocking: its exit is consumed
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(status.to_string()),
             Ok(Some(status)) => return Err(format!("the builder ended: {status}")),
             Ok(None) if host::monotonic() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
             Ok(None) => {
-                crate::host::owner_guard("world/store.rs:wait_bounded");
                 // HOST(escape): kills the child: a signal another process receives
                 // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let _ = child.kill();
-                crate::host::owner_guard("world/store.rs:wait_bounded");
                 // HOST(block): waits for the child to end
                 // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                 let _ = child.wait();

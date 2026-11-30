@@ -61,19 +61,15 @@ fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[
     let parent = path.parent().unwrap_or(Path::new("."));
     let (temporary, mut file) = host::temp_file(&parent.join(".session-XXXXXX"))?;
     let written = (|| {
-        crate::host::owner_guard("prims/session_image.rs:publish");
         // HOST(escape): writes and syncs the session image file
         file.write_all(head)?;
-        crate::host::owner_guard("prims/session_image.rs:publish");
         // HOST(escape): writes and syncs the session image file
         file.write_all(form)?;
         for &buffer in buffers {
-            crate::host::owner_guard("prims/session_image.rs:publish");
             // HOST(escape): writes and syncs the session image file
             cx.with_buffer_text(buffer, |bytes, _| file.write_all(bytes))
                 .map_err(|_| std::io::Error::other("buffer killed while writing"))??;
         }
-        crate::host::owner_guard("prims/session_image.rs:publish");
         // HOST(escape): writes and syncs the session image file
         file.sync_all()?;
         host::rename(&temporary, path)?;

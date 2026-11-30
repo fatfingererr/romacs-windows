@@ -278,6 +278,9 @@ bottom.  As (LEFT TOP WIDTH HEIGHT), or nil when POS is not shown."
        (t (setq x (max left (- right outer)) y (max top (- y height)))))
       (list x (- y border) width height))))
 
+(defvar romacs-layer-show-functions nil
+  "Functions called with a layer's frame as it is shown anew.")
+
 (cl-defun romacs-layer-show (buffer &key position columns lines max-lines)
   "Show BUFFER in a layer over the frame and return the layer's frame.
 POSITION is `bottom', `float' (centred, a margin above the bottom),
@@ -303,9 +306,11 @@ text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
                             (if (memq (or position romacs-layer-position) '(bottom float)) 'bottom 'top))
        ;; A layer shown anew starts at its text's top; one re-placed while
        ;; shown keeps its viewport (a scrolled popup refitting).
-       (unless (frame-visible-p frame)
-         (set-window-start (frame-root-window frame) (with-current-buffer buffer (point-min))))
-       (make-frame-visible frame)
+       (let ((anew (not (frame-visible-p frame))))
+         (when anew
+           (set-window-start (frame-root-window frame) (with-current-buffer buffer (point-min))))
+         (make-frame-visible frame)
+         (when anew (run-hook-with-args 'romacs-layer-show-functions frame)))
        frame)
       (_ (romacs-layer-hide buffer) nil))))
 
