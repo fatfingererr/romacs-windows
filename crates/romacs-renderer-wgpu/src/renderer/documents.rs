@@ -318,7 +318,9 @@ impl WgpuRenderer {
         {
             return Ok(surface.texture.clone());
         }
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
         scoped(&self.device, "document target rejected", || {
             document_texture(&self.device, "document target", size_px, usage)
         })

@@ -316,7 +316,7 @@ impl RenderApp {
             }
         }
     }
-    fn pointer_target_for_frame_window(
+    pub(super) fn pointer_target_for_frame_window(
         window_state: &GuiFrameWindowState,
         x: f32,
         y: f32,
@@ -336,7 +336,7 @@ impl RenderApp {
     /// The one route from a pointer position to a surface's `iMouse`: press and
     /// hover both come through here, so the two cannot answer differently about
     /// the same pixel.
-    fn surface_target_for_frame_window(
+    pub(super) fn surface_target_for_frame_window(
         render: &super::frame_windows::GuiFrameRenderState,
         target_fid: u64,
         x: f32,

@@ -134,9 +134,11 @@ impl RenderApp {
 /// SCALE device pixels per logical one.
 pub(super) fn wheel_pixels(delta: winit::event::MouseScrollDelta, scale: f32) -> f32 {
     match delta {
-        winit::event::MouseScrollDelta::LineDelta(_, lines) => -lines * 3.0 * 40.0,
+        winit::event::MouseScrollDelta::LineDelta(_, lines)
+        | winit::event::MouseScrollDelta::ContinuousLineDelta(_, lines) => -lines * 3.0 * 40.0,
         #[expect(clippy::cast_possible_truncation, reason = "a wheel's pixels are small")]
         winit::event::MouseScrollDelta::PixelDelta(position) => -(position.y as f32) / scale.max(0.1),
+        _ => 0.0,
     }
 }
 
