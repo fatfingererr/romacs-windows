@@ -617,7 +617,7 @@ impl Vm {
         let memory = std::sync::Arc::new(PoolMemory { pids: std::sync::Mutex::new(pids), kilobytes: total.into() });
         let sampler = std::sync::Arc::downgrade(&memory);
         // Without the thread the figure stays as first measured.
-        // HOST(pure, internal): starts a thread of this process, no outside resource (rule 5)
+        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         let _ = std::thread::Builder::new().name("romacs-pool-memory".into()).stack_size(64 * 1024).spawn(move || PoolMemory::sample(sampler));
         self.isolates.pool_memory = Some(memory);
         total
@@ -678,7 +678,6 @@ impl Vm {
     /// zygote ends first.
     fn fork_child_reinit(&mut self, socket: OwnedFd, zygote: i32, gate: OwnedFd) -> Result<()> {
         self.issue(crate::host::Class::Acquisition, || crate::host::forked_child_reset(zygote)).map_err(|e| e.to_string())?;
-        crate::host::owner_guard("isolate.rs:fork_child_reinit");
         // HOST(escape): the worker exits when its gate closes unwritten: its parent sees the status
         // TODO(#436): a forked child's wait for its release and its exit, unpaired and unissued until the fork's own slice
         if !crate::host::await_gate(gate) { std::process::exit(0); }
@@ -1228,11 +1227,9 @@ impl Vm {
         let served = self.eval_source("(romacs--isolate-serve)").map(|_| ());
         if crate::host::forked_child() {
             let shutdown = self.shutdown_background_processes();
-            crate::host::owner_guard("isolate.rs:serve_isolate");
             // HOST(escape): stdout and stderr are sends another process reads
             // HOST(thread): the isolate worker's end, after its VM served
             if let Err(error) = served.as_ref().and(shutdown.as_ref()) { eprintln!("isolate worker: {error}"); }
-            crate::host::owner_guard("isolate.rs:serve_isolate");
             // HOST(escape): ends the process: its parent sees the status
             // HOST(thread): the isolate worker's end, after its VM served
             std::process::exit(i32::from(served.is_err() || shutdown.is_err()));

@@ -1,5 +1,35 @@
 use romacs_vm::Vm;
 
+#[path = "support/gnu_batch.rs"]
+mod gnu_batch;
+#[path = "support/gnu_lisp.rs"]
+mod gnu_lisp;
+
+#[test]
+fn casing_preserves_unicode_expansion_context_and_byte_strings() {
+    let input = r#"(with-temp-buffer
+      (let ((text "xß ǆABC ﬃİX ΟΣ ΟΣΑ ПрИвЕт אבג 中")
+            (bytes (propertize (unibyte-string 97 255 66) 'face 'bold)))
+        (list
+         (mapcar (lambda (f)
+                   (let ((raw (funcall f bytes)))
+                     (list (funcall f text)
+                           (mapcar f '(97 223 454 931 64259))
+                           (append raw nil)
+                           (get-text-property 0 'face raw))))
+                 '(upcase downcase capitalize upcase-initials))
+         (mapcar (lambda (f)
+                   (erase-buffer) (insert text)
+                   (funcall f (point-min) (point-max))
+                   (buffer-string))
+                 '(upcase-region downcase-region capitalize-region upcase-initials-region)))))"#;
+    let expression = format!("(append (prin1-to-string {input}) nil)");
+    let expected = gnu_batch::outputs(&[format!("(prin1 {expression})")]);
+    let mut vm = gnu_lisp::gnu_lisp(&[]);
+    let got = vm.eval_source(&expression).and_then(|v| v.display());
+    assert_eq!(got.as_deref(), Ok(expected[0].as_str()));
+}
+
 /// casify_region (casefiddle.c) for downcase-region and capitalize-region
 /// beside upcase-region and upcase-initials-region: the changed text, point,
 /// the buffer's modified state, the change hooks' arguments, the interactive

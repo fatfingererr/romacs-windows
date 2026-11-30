@@ -118,6 +118,7 @@ mod tests {
 
     #[test]
     fn input_has_priority_and_idle_waits_do_not_invent_terminal_events() {
+        let _guard = crate::watchdog::lock_tests();
         let mailbox = Mailbox::default();
         let ready = mailbox.ready();
         let (keys, input) = bounded(1);

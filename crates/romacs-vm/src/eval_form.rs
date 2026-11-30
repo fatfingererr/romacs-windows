@@ -10,8 +10,8 @@
 //! engine unchanged, so `condition-case' and `catch' around `eval' see GNU's
 //! condition, data and tag (`threaded::reentrant_load').
 //!
-//! As in `eval_sub', a non-symbol atom, a quoted datum and an alist-bound
-//! symbol evaluate to the identical object without compiling anything.
+//! As in `eval_sub', bare symbols read their lexical binding or their
+//! current value cell. They, other atoms and quoted data need no compilation.
 //!
 //! Recorded limits (ledger/divergences VM2-EVAL2): other forms are converted to
 //! compiler source. Objects with no source spelling (closures, buffers, ...)
@@ -42,7 +42,7 @@ impl Vm {
         if !symbol && datum.tag() != 3 {
             return Ok(datum);
         }
-        if let Ok((head, tail)) = self.cons_pair(datum) {
+        if !symbol && let Ok((head, tail)) = self.cons_pair(datum) {
             if head == self.intern("quote")
                 && let Ok((quoted, Value::NIL)) = self.cons_pair(tail)
             {
@@ -67,6 +67,18 @@ impl Vm {
         }
         match self.eval_environment(lexical, symbol.then_some(datum))? {
             ControlFlow::Break(value) => Ok(value),
+            ControlFlow::Continue(_) if symbol => {
+                if matches!(datum, Value::NIL | Value::TRUE) { return Ok(datum); }
+                let slot = datum.index(7)?.checked_sub(1).ok_or("symbol required")?;
+                let value = self.variable_value(slot)?;
+                if value != Value::UNBOUND { return Ok(value); }
+                // The compiler can make an interned keyword a constant without binding its cell.
+                if self.interned_keyword_slot(slot) { return Ok(datum); }
+                let condition = self.intern("void-variable");
+                let data = self.list_value(&[datum]);
+                self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
+                Err("unbound variable".into())
+            }
             ControlFlow::Continue(environment) => {
                 let form = self.eval_datum_form(datum)?;
                 self.execute_eval(&form, lexical == Value::NIL, environment)
