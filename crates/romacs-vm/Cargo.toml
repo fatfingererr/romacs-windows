@@ -70,6 +70,9 @@ tree-sitter = "=0.27.0"
 tree-sitter-language.workspace = true
 # dlopen of grammar libraries (treesit/native.rs), as GNU dynlib.c.
 libloading = "0.8"
+# Calls through C signatures Lisp names (foreign/native.rs), built from its
+# bundled source.
+libffi = "5.3"
 # A world image's header read from its bytes (world/arena.rs).
 bytemuck = { workspace = true, features = ["min_const_generics"] }
 # Read-only maps of the code-image store's entries (image.rs).

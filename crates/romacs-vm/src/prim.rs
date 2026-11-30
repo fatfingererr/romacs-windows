@@ -2223,6 +2223,7 @@ mod leaf {
     mod undo;
     mod insdel;
     mod sqlite;
+    mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;

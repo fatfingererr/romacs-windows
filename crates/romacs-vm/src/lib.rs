@@ -129,6 +129,7 @@ impl std::hash::BuildHasher for NameState {
 use std::sync::Arc;
 mod code_image;
 mod sqlite;
+mod foreign;
 mod treesit;
 pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
 pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;
