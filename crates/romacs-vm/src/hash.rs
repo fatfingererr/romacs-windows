@@ -978,6 +978,33 @@ impl Vm {
         }
         table
     }
+    /// Build an ordinary JSON hash table before publishing it. Its values
+    /// have no older owner, so insertion into these local vectors cannot
+    /// need a write barrier. An equal key keeps its slot and spelling.
+    pub(super) fn table_from_json(&self, entries: &[[Value; 2]]) -> Hashed<HashTable> {
+        let mut table = HashTable::new(Test::Equal, Weakness::None, entries.len());
+        // Small objects fit without growing. Cap the reservation because a
+        // document can mention the same key any number of times.
+        let capacity = entries.len().min(8);
+        table.keys.reserve_exact(capacity);
+        table.values.reserve_exact(capacity);
+        table.hashes.reserve_exact(capacity);
+        table.moving.reserve_exact(capacity);
+        table.next.reserve_exact(capacity);
+        if capacity > 4 {
+            table.buckets.resize(16, END);
+        }
+        for &[key, value] in entries {
+            let (hash, moving) = self.hash_key(Test::Equal, key);
+            if let Some(slot) = self.table_key_slot(&table, key, hash)? {
+                table.values[slot] = value;
+            } else {
+                table.insert(key, value, hash, moving);
+            }
+        }
+        Ok(table)
+    }
+
     fn table_mut(&mut self, i: usize) -> (&mut HashTable, Stores<'_>) {
         self.objects.hash_mut(i).expect("checked hash table")
     }
@@ -1037,16 +1064,21 @@ impl Vm {
             t
         };
         let (hash, moving) = self.hash_key(t.test, key);
-        let mut at = t.chain(hash);
+        let found = self.table_key_slot(t, key, hash)?.map(|slot| hit(t, slot));
+        Ok(Lookup { index, found, hash, moving })
+    }
+    #[inline]
+    fn table_key_slot(&self, table: &HashTable, key: Value, hash: u64) -> Hashed<Option<usize>> {
+        let mut at = table.chain(hash);
         while at != END {
             let slot = at as usize;
-            let stored = t.keys[slot];
-            if key == stored || t.hashes[slot] == hash && self.keys_match(t.test, key, stored)? {
-                return Ok(Lookup { index, found: Some(hit(t, slot)), hash, moving });
+            let stored = table.keys[slot];
+            if key == stored || table.hashes[slot] == hash && self.keys_match(table.test, key, stored)? {
+                return Ok(Some(slot));
             }
-            at = t.next[slot];
+            at = table.next[slot];
         }
-        Ok(Lookup { index, found: None, hash, moving })
+        Ok(None)
     }
     fn hash_put(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
         let Lookup { index, found, hash, moving } = self.table_lookup(table, key, |_, slot| slot)?;
