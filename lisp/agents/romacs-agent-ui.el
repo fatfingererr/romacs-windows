@@ -808,7 +808,7 @@ nothing more."
 
 (defun romacs-agent-ui--harness-icon (harness)
   (let* ((icon (or (plist-get (cdr (gethash harness romacs-agent--driver-table)) :icon) 'chip-working))
-         (icon (if (symbolp icon) (romacs-agent-glyph icon) icon)))
+         (icon (if (symbolp icon) (romacs-agent-glyph-styled icon) icon)))
     (if (romacs-agent-ui--drawable-p icon) icon (symbol-name harness))))
 
 (defun romacs-agent-ui--effort (effort)

@@ -1446,14 +1446,17 @@ why it failed; what it cost RET on it shows, never the rule."
    (let ((cost (plist-get event :cost)))
      (concat (when-let* ((reason (or (plist-get event :reason) (and (plist-get event :error) (plist-get event :text)))))
                (concat (propertize (concat (romacs-agent-glyph 'denied) " " reason) 'face 'romacs-agent-log-denied) "\n"))
-             (propertize (concat (romacs-agent-glyph 'turn-end) " " (string-join (delq nil (list
-                                                      (and (plist-get event :interrupted) "interrupted")
-                                                      (when-let* ((s (plist-get event :duration))) (format "%ds" (round s)))
-                                                      ;; A transcript's turns may not say when they ended.
-                                                      (when-let* ((time (plist-get event :time))) (format-time-string "%H:%M" time))))
-                                      " · "))
-                         'face 'romacs-agent-log-rule
-                         'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
+             (propertize
+              (concat (romacs-agent-glyph-styled 'turn-end)
+                      (propertize
+                       (concat " " (string-join (delq nil (list
+                                                           (and (plist-get event :interrupted) "interrupted")
+                                                           (when-let* ((s (plist-get event :duration))) (format "%ds" (round s)))
+                                                           ;; A transcript's turns may not say when they ended.
+                                                           (when-let* ((time (plist-get event :time))) (format-time-string "%H:%M" time))))
+                                                " · "))
+                       'face 'romacs-agent-log-rule))
+              'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
 
 (defun romacs-agent-log--note (event text)
   (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note))
