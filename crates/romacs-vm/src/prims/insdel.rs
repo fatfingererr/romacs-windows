@@ -55,7 +55,9 @@ fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
 fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
         let next = saved[1].integer_value().expect("argument index") as usize;
-        let Some(&arg) = saved.get(ARGS + next) else { return Ok(Step::Done(Value::NIL)) };
+        let Some(&arg) = saved.get(ARGS + next) else {
+            return insert_finished(cx, saved[0].integer_value().expect("insert kind"));
+        };
         let character = arg.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
         if !character {
             match cx.string_chars(arg) {
@@ -257,20 +259,92 @@ fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Step {
     Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: done, saved: vec![] })
 }}
 
-// Fself_insert_command's argument checks; the rest is the Lisp half's
-// `romacs--self-insert', since internal_self_insert calls Lisp throughout.
+/// insert_family's KIND bit for self-insert-command: once inserted, run
+/// `post-self-insert-hook' when it is non-nil.
+const SELF_INSERT: i64 = 8;
+
+// Fself_insert_command (cmds.c:263). One character, untranslated, is
+// inserted here: `undo-auto-amalgamate', then internal_self_insert's
+// insertion with inheritance and `post-self-insert-hook', when nothing in
+// between is a choice Lisp makes (`plain_self_insert'). Repetition counts
+// other than 1, a translation table and non-characters take the Lisp
+// half's `romacs--self-insert'.
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
 fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     let event = cx.intern("last-command-event");
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }
+    let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
+    let table = cx.intern("translation-table-for-input");
+    if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
+        let amalgamate = cx.intern("undo-auto-amalgamate");
+        if cx.symbol_function(amalgamate)? != Value::NIL {
+            return Ok(Step::Call { f: amalgamate, args: vec![], then: self_insert_char, saved: vec![c] });
+        }
+        return self_insert_char(cx, Value::NIL, &[c]);
+    }
     if half_missing(cx)? { return install_half(cx, self_insert, vec![n, c]); }
     self_insert(cx, Value::NIL, &[n, c])
 }}
 
 fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: done, saved: vec![] })
+}
+
+/// internal_self_insert of character SAVED[0] once: natively when
+/// `plain_self_insert', else the Lisp half's `romacs--internal-self-insert'.
+fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let c = saved[0];
+    if plain_self_insert(cx, c)? {
+        return insert_family(cx, 1 | SELF_INSERT, &[c]);
+    }
+    if half_missing(cx)? { return install_half(cx, self_insert_char, saved.to_vec()); }
+    Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args: vec![c, fixnum(1)], then: self_inserted, saved: vec![] })
+}
+
+/// Fself_insert_command after internal_self_insert's value: 2 ends the
+/// command's undo amalgamation.
+fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+    if value.integer_value() == Some(2) {
+        let amalgamating = cx.intern("undo-auto--this-command-amalgamating");
+        cx.variable_set(amalgamating, Value::NIL)?;
+    }
+    Ok(Step::Done(Value::NIL))
+}
+
+/// Whether internal_self_insert of C once calls no Lisp but its hooks: no
+/// overwriting, no abbrev to expand and no auto-fill after C.
+fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, Fault> {
+    let value = |cx: &mut Leaf<'_>, name: &str| -> std::result::Result<Value, Fault> {
+        let symbol = cx.intern(name);
+        Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
+    };
+    if value(cx, "overwrite-mode")? != Value::NIL {
+        let (point, _, zv) = cx.point_extent()?;
+        if point < zv { return Ok(false); }
+    }
+    if value(cx, "abbrev-mode")? != Value::NIL { return Ok(false); }
+    if value(cx, "auto-fill-function")? == Value::NIL { return Ok(true); }
+    let chars = value(cx, "auto-fill-chars")?;
+    let code = c.integer_value().expect("checked character");
+    let fills = if cx.kind(chars) == Kind::CharTable {
+        cx.char_table_element(chars, code as usize)? != Value::NIL
+    } else {
+        code == ' ' as i64 || code == '\n' as i64
+    };
+    Ok(!fills)
+}
+
+/// The end of an insertion: self-insert-command's `post-self-insert-hook'.
+fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
+    if kind & SELF_INSERT != 0 {
+        let hook = cx.intern("post-self-insert-hook");
+        if cx.variable_value(hook)?.unwrap_or(Value::NIL) != Value::NIL {
+            return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done, saved: vec![] });
+        }
+    }
+    Ok(Step::Done(Value::NIL))
 }
 
 // report_overlay_modification's scan for `romacs--before-change', which

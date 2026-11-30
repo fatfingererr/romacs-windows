@@ -662,7 +662,12 @@ impl Vm {
             vec![]
         };
         let right = if at < end { t.properties.properties_at(at) } else { vec![] };
-        let inherited = self.annotation_inherited(left, right, same_run)?;
+        // No property on either side: nothing to inherit.
+        let inherited = if left.is_empty() && right.is_empty() {
+            vec![]
+        } else {
+            self.annotation_inherited(left, right, same_run)?
+        };
         self.buffer_primitive(if before { Primitive::InsertBeforeMarkers } else { Primitive::Insert }, start, n)?;
         let Object::Buffer(t) = self.objects.entry_mut(index) else {
             unreachable!()
