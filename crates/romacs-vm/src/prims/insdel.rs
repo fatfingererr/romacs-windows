@@ -345,9 +345,7 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
 fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
     if kind & SELF_INSERT != 0 {
         let hook = cx.intern("post-self-insert-hook");
-        if cx.variable_value(hook)?.unwrap_or(Value::NIL) != Value::NIL {
-            return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done, saved: vec![] });
-        }
+        return super::hook_walk::run_hook(cx, hook);
     }
     Ok(Step::Done(Value::NIL))
 }
