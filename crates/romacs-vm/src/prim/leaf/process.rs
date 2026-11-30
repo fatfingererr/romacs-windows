@@ -377,6 +377,11 @@ impl Leaf<'_> {
         Ok(message)
     }
 
+    /// GNU maybe_quit: a quit `quit-flag' holds, raised.
+    pub(crate) fn maybe_quit(&mut self) -> Result<()> {
+        self.vm.quit_fault()
+    }
+
     /// handle_child_signal, polled: record every live child's status change.
     pub(crate) fn reap_children(&mut self) {
         // With no deleted child and no process, there is nothing to reap, and
@@ -449,7 +454,13 @@ impl Leaf<'_> {
             self.vm.subprocesses.activity += 1;
             return self.process_select_ready(decrypted, Vec::new());
         }
-        let timeout = seconds.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
+        // A C-g this round's timers took into `quit-flag' quits at the
+        // next round's top (`romacs--maybe-quit'), after what is ready now
+        // is read, as GNU's does; the poll wakes only for a press still
+        // counted, so it does not wait for it. A reader's wait (GNU's
+        // READ_KBD -1) leaves it to read_char.
+        let held = !read_kbd && self.vm.quit_held();
+        let timeout = if held { Some(0.0) } else { seconds }.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
         // A worker's interrupt or termination is its quit before the wait
         // blocks (one an `inhibit-quit' since unbound held) and once it ended
         // the wait; one still held leaves the events to dispatch.
