@@ -14,6 +14,8 @@
 (require 'romacs-agent-usage)
 (require 'romacs-mcp)
 
+(declare-function romacs-agent-sessions "romacs-agent-fold" ())
+
 ;;; Room on an instance, and pools of them
 
 (defvar romacs-agent--room (make-hash-table :test #'equal)

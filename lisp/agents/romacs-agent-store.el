@@ -496,8 +496,8 @@ left to the next fill, the rows being a cache of records."
 
 (defvar romacs-agent-events-store)
 
-(declare-function romacs-agent--marks-reconcile "romacs-agent" ())
-(declare-function romacs-agent--marked "romacs-agent" (&optional any))
+(declare-function romacs-agent--marks-reconcile "romacs-agent-fold" ())
+(declare-function romacs-agent--marked "romacs-agent-fold" (&optional any))
 
 (defun romacs-agent-store-fill-batch ()
   "`romacs-agent-store-fill' in a batch process, its count printed, and
