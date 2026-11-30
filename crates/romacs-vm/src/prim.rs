@@ -1302,14 +1302,20 @@ mod leaf {
         fn symbol_slot(&self, v: Value) -> std::result::Result<usize, Fault> {
             self.symbol_index(v).ok_or_else(|| Fault::Wrong("symbolp", v))
         }
+        pub(crate) fn symbol_name_ref(&self, v: Value) -> std::result::Result<&str, Fault> {
+            if v == Value::NIL { return Ok("nil"); }
+            if v == Value::TRUE { return Ok("t"); }
+            Ok(&self.vm.symbol_names[self.symbol_slot(v)?])
+        }
         pub fn symbol_name(&self, v: Value) -> std::result::Result<String, Fault> {
-            if v == Value::NIL {
-                return Ok("nil".into());
+            self.symbol_name_ref(v).map(str::to_owned)
+        }
+        /// Like GNU's JSON reader, every empty JSON array uses one vector.
+        pub(crate) fn json_empty_vector(&mut self) -> Value {
+            if self.vm.json_empty_vector == Value::NIL {
+                self.vm.json_empty_vector = self.vector_from(Vec::new());
             }
-            if v == Value::TRUE {
-                return Ok("t".into());
-            }
-            Ok(self.vm.symbol_names[self.symbol_slot(v)?].clone())
+            self.vm.json_empty_vector
         }
         /// Outermost saved default, before alias resolution (GNU eval.c:747).
         /// `None` means no saved binding; a saved void value is a condition.

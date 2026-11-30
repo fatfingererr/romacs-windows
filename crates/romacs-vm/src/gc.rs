@@ -627,11 +627,12 @@ impl Vm {
     /// The runtime's own tables of Values, roots outside every value cell:
     /// GNU's C globals and `buffer_defaults` (forwarded.rs; per-buffer
     /// values are traced with their buffer), the input streams and the key
-    /// reads in progress (command_loop/stream.rs).
+    /// reads in progress (command_loop/stream.rs), and the shared empty JSON vector.
     pub(super) fn visit_runtime_tables(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.forwarded.visit_values(visit);
         self.streams_mut().visit_values(visit);
         self.reads.visit_values(visit);
+        visit(&mut self.json_empty_vector);
     }
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {
         let base = self.mutator.external_roots.len();

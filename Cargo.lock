@@ -3598,6 +3598,7 @@ dependencies = [
  "romacs-display-protocol",
  "romacs-face",
  "romacs-grammars",
+ "romacs-json",
  "romacs-keeper",
  "romacs-layout",
  "romacs-layout-input",
