@@ -67,6 +67,7 @@
     ;; A harness, where views name it
     (claude "✳" "Claude Code")
     (codex "◎" "Codex")
+    (agy "✦" "Antigravity")
     ;; A session's state, where views show it
     (approval "✋" "A session that needs an approval")
     (question "❓" "A session that asks the user")

@@ -61,7 +61,7 @@ batch process's answer."
     romacs-agent-writer-queued))
 
 (defvar romacs-agent-writer-features
-  '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-events romacs-agent-turns
+  '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-agy romacs-agent-events romacs-agent-turns
                  romacs-agent-store romacs-agent-history romacs-agent-writer cl-extra help-mode)
   "The features the writer loads: those defining what it is asked to run.")
 

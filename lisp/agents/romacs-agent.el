@@ -68,7 +68,8 @@ the tier it was made on."
   "The harness instances sessions run under, the first enabled being the
 default.  Each entry is (NAME . CONFIG-DIR), or (NAME . PLIST) of
   :harness HARNESS   default NAME's leading word (\"claude2\" and
-                     \"claude-work\" are Claude Code, \"codex\" is Codex)
+                     \"claude-work\" are Claude Code, \"codex\" is Codex,
+                     \"agy\" is Antigravity)
   :display NAME      default NAME capitalised
   :config-dir DIR    the harness's configuration directory
   :enabled BOOLEAN   nil: not offered, not started; its sessions still resume
@@ -8256,6 +8257,7 @@ Return non-nil if there is an attachment connection after the attempt."
 ;; The harnesses Romacs runs.
 (require 'romacs-agent-claude)
 (require 'romacs-agent-codex)
+(require 'romacs-agent-agy)
 (require 'romacs-agent-ui)
 (require 'romacs-agent-tools)
 (require 'romacs-agent-limits-view)

@@ -345,8 +345,8 @@ however long its journal, the editor reads none of them."
                                    ;; A worker of its own: one the user waits for
                                    ;; never queues behind background moves.
                                    :fresh t
-                                   :require '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-events
-                                                           romacs-agent-turns romacs-agent-renew)
+                                   :require '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-agy
+                                                           romacs-agent-events romacs-agent-turns romacs-agent-renew)
                                    :bindings (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers)))
                   (error (funcall fail (error-message-string err)) nil))))
     (when future
