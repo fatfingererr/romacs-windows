@@ -172,3 +172,23 @@ fn pixel_reversals_conserve_net_displacement() {
     }
     assert_eq!(actual, 0.0);
 }
+
+#[test]
+fn xi2_whole_detents_reach_the_line_transport() {
+    let actual = [-1.0, -3.0, -0.25].map(|y| {
+        ScrollInput::default().convert(
+            MouseScrollDelta::ContinuousLineDelta(0.0, y),
+            target(),
+            TouchPhase::Moved,
+        )
+    });
+    assert_eq!(
+        actual,
+        [
+            Some(ScrollDelta::Lines { x: 0.0, y: -1.0 }),
+            Some(ScrollDelta::Lines { x: 0.0, y: -3.0 }),
+            Some(ScrollDelta::Pixels { x: 0.0, y: -4.0 }),
+        ],
+        "GNU X11 sends one line event per detent; Romacs transport returned {actual:?}"
+    );
+}

@@ -1842,6 +1842,50 @@ pub(crate) struct TextArea {
     pub body_height: i64,
     pub vscroll: i64,
 }
+/// A part of a window, as `coordinates_in_window' names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part { Text, ModeLine, HeaderLine, LeftFringe, RightFringe, LeftMargin, RightMargin, RightDivider, BottomDivider }
+impl Part {
+    /// The symbol that names it in a mouse position, none for the text area.
+    pub(crate) fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Part::Text => return None,
+            Part::ModeLine => "mode-line",
+            Part::HeaderLine => "header-line",
+            Part::LeftFringe => "left-fringe",
+            Part::RightFringe => "right-fringe",
+            Part::LeftMargin => "left-margin",
+            Part::RightMargin => "right-margin",
+            Part::RightDivider => "right-divider",
+            Part::BottomDivider => "bottom-divider",
+        })
+    }
+}
+/// AREA's part at X, Y pixels from the window's top left (window.c
+/// coordinates_in_window), with the window's WIDTH by HEIGHT and its left
+/// fringe, its margins and dividers in pixels.
+pub(crate) fn part_at(area: &TextArea, fringes: [i64; 2], outside: bool, [width, height]: [i64; 2], dividers: [i64; 2], x: i64, y: i64) -> Part {
+    if y >= height - dividers[1] { return Part::BottomDivider; }
+    if x >= width - dividers[0] { return Part::RightDivider; }
+    if y >= height - dividers[1] - area.mode_line { return Part::ModeLine; }
+    if y < area.header_line { return Part::HeaderLine; }
+    let margins = [area.left_margin * area.column, area.right_margin * area.column];
+    let text = fringes[0] + margins[0];
+    if x < text {
+        // The fringe is beside the text, or outside the margin.
+        let fringe = if outside { x < fringes[0] } else { x >= margins[0] };
+        return if fringe { Part::LeftFringe } else { Part::LeftMargin };
+    }
+    let end = text + area.body_width;
+    if x < end { return Part::Text; }
+    let right = x - end;
+    let fringe = if outside { right >= margins[1] } else { right < fringes[1] };
+    if fringe { Part::RightFringe } else { Part::RightMargin }
+}
+/// A pixel of a frame in one of its windows: the window, the part there,
+/// and X, Y from its top left.
+pub(crate) struct Place { pub window: Value, pub part: Part, pub x: i64, pub y: i64 }
+
 /// The window surface `prims/window.rs` declares as primitives (GNU
 /// window.c, frame.c and minibuf.c's `active-minibuffer-window`). Reached only
 /// through `Leaf::windows`, so a body never holds `&mut Vm`; nothing here
@@ -2932,6 +2976,64 @@ impl<'a> Windows<'a> {
         let mut out = vec![];
         for frame in self.vm.frames() { self.frame_windows(frame, &mut out)?; }
         Ok(out)
+    }
+    /// Window W's start, as a buffer position.
+    pub(crate) fn start_position(&mut self, w: Value) -> std::result::Result<i64, Fault> {
+        let start = self.get(w)?.start;
+        self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)
+    }
+    /// The frame of FRAME-OR-WINDOW (nil the selected window) and pixel X,
+    /// Y there, which for a window count from its top and, with TEXT, its
+    /// text area's left (Fposn_at_x_y).
+    pub(crate) fn pixel_of(&mut self, frame_or_window: Value, x: i64, y: i64, text: bool) -> std::result::Result<(Value, i64, i64), Fault> {
+        if frame_or_window != Value::NIL && !matches!(self.vm.object_if(frame_or_window), Some(Object::Window(_))) {
+            self.live_frame(frame_or_window)?;
+            return Ok((frame_or_window, x, y));
+        }
+        let window = self.live(frame_or_window)?;
+        let [left_fringe, _] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+        let column = i64::from(self.vm.window_state.column);
+        let w = self.get(window)?;
+        let left = if text { left_fringe + i64::from(w.left_margin) * column } else { 0 };
+        let (frame, at) = (w.frame, (x + i64::from(w.x) + left, y + i64::from(w.y)));
+        let border = self.frame_border(frame)?;
+        Ok((frame, at.0 + border, at.1 + border))
+    }
+    /// Where WINDOW's fringe, then its margin, start on its left and on its
+    /// right, in pixels from its left edge: the fringe beside the text area,
+    /// or outside the margin.
+    pub(crate) fn side_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[[i64; 2]; 2], Fault> {
+        let [left, fringe] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+        let outside = self.get(window)?.fringes_outside_margins;
+        let margins = [area.left_margin * area.column, area.right_margin * area.column];
+        let right = left + margins[0] + area.body_width;
+        Ok(if outside { [[0, left], [right + margins[1], right]] } else { [[margins[0], 0], [right, right + fringe]] })
+    }
+    /// The pixels from FRAME's edge to where its windows' pixels count from:
+    /// its internal border.
+    fn frame_border(&mut self, frame: Value) -> std::result::Result<i64, Fault> {
+        Ok(self.frame_internal_border_width(frame)?.integer_value().unwrap_or(0))
+    }
+    /// window_from_coordinates (window.c): the window of live FRAME holding
+    /// pixel X, Y, and the part of it there; none between or past them.
+    pub(crate) fn at_pixel(&mut self, frame: Value, x: i64, y: i64, caller: &str) -> std::result::Result<Option<Place>, Fault> {
+        let border = self.frame_border(frame)?;
+        let (x, y) = (x - border, y - border);
+        let mut leaves = vec![];
+        self.frame_windows(frame, &mut leaves)?;
+        for window in leaves {
+            let w = self.get(window)?;
+            let (left, top, width, height) = (i64::from(w.x), i64::from(w.y), i64::from(w.width), i64::from(w.height));
+            let outside = w.fringes_outside_margins;
+            if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) { continue; }
+            let area = self.text_area(window, caller)?;
+            let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+            let dividers = self.vm.window_dividers(window).map_err(internal)?.map(i64::from);
+            let (x, y) = (x - left, y - top);
+            let part = part_at(&area, fringes, outside, [width, height], dividers, x, y);
+            return Ok(Some(Place { window, part, x, y }));
+        }
+        Ok(None)
     }
     /// FRAME's leaf windows, then its own mini-window, onto OUT.
     fn frame_windows(&self, frame: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {

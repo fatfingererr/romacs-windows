@@ -78,14 +78,14 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
 /// Whether EVENT is input that ends idleness: a key press that is an event
 /// (not a lone modifier). Releases, resizes and focus changes are not, as GNU
 /// resumes idling after such events. By reference: a tracked event's receipt
-/// is never cloned.
-pub fn ends_idle(event: &InputEvent) -> bool {
+/// is never cloned. PAINTED is the frame on screen, for a pointer's event.
+pub fn ends_idle(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> bool {
     match event {
-        InputEvent::Tracked { event, .. } => ends_idle(event),
+        InputEvent::Tracked { event, .. } => ends_idle(event, painted),
         &InputEvent::Key { ref key, modifiers, pressed: true, emacs_frame_id } => crate::native::translate(
             InputEvent::Key { key: key.clone(), modifiers, pressed: true, emacs_frame_id },
         ).is_some(),
-        _ => false,
+        event => crate::native::on_window(event, painted) && crate::native::translate(event.clone()).is_some(),
     }
 }
 
@@ -709,10 +709,10 @@ mod tests {
     fn only_key_presses_end_idleness() {
         use romacs_display_runtime::host_types::FrontendKey;
         let key = |pressed| InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed, emacs_frame_id: 0 };
-        assert!(ends_idle(&key(true)));
-        assert!(!ends_idle(&key(false)));
+        assert!(ends_idle(&key(true), None));
+        assert!(!ends_idle(&key(false), None));
         let shift = InputEvent::Key { key: FrontendKey::Keysym(0xffe1), modifiers: 0, pressed: true, emacs_frame_id: 0 };
-        assert!(!ends_idle(&shift), "a lone modifier is no event");
-        assert!(!ends_idle(&InputEvent::WindowClose { emacs_frame_id: 0 }));
+        assert!(!ends_idle(&shift, None), "a lone modifier is no event");
+        assert!(!ends_idle(&InputEvent::WindowClose { emacs_frame_id: 0 }, None));
     }
 }

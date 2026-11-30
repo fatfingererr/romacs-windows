@@ -83,6 +83,10 @@ pub(crate) struct KeyseqFrame {
     raw: Vec<Value>,
     /// The event at hand.
     key: Value,
+    /// The stream's key count before it.
+    key_start: usize,
+    /// The simpler click an unbound one is looked up as.
+    click: Value,
     help: Value,
     started: bool,
     state: State,
@@ -97,12 +101,13 @@ impl KeyseqFrame {
         Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None,
                first_taken: false, first_unbound: 0, scans: [scan; 3], fake_prefixed: Vec::new(), upper: None,
                shift_translated: false, delayed: Value::NIL, checkpoint: None, clean: false, raw: Vec::new(), key: Value::NIL,
+               key_start: 0, click: Value::NIL,
                help: Value::NIL, started: false, state: State::Replay, command, dont_downcase_last, can_return_switch_frame }
     }
     /// Every Value the read holds, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.keybuf.iter_mut().chain(self.fake_prefixed.iter_mut()).chain(self.raw.iter_mut()).for_each(&mut *visit);
-        for v in [&mut self.binding, &mut self.maps, &mut self.delayed, &mut self.key, &mut self.help] { visit(v); }
+        for v in [&mut self.binding, &mut self.maps, &mut self.delayed, &mut self.key, &mut self.click, &mut self.help] { visit(v); }
         if let Some((_, event)) = &mut self.upper { visit(event); }
         for scan in &mut self.scans { scan.visit_values(visit); }
         if let Some(c) = &mut self.checkpoint {
@@ -384,7 +389,11 @@ fn drop_unbound(vm: &mut Vm, depth: usize) -> bool {
 /// `read_char`, again after a delayed `switch-frame` or a fake prefix.
 /// False when the executing macro ended.
 fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
-    let keys = m.leaf((), |vm, ()| vm.streams().keys(vm.stream()).len());
+    let keys = m.leaf(depth, |vm, depth| {
+        let keys = vm.streams().keys(vm.stream()).len();
+        frame(vm, depth).key_start = keys;
+        keys
+    });
     loop {
         let fresh = m.leaf((depth, keys), |vm, (depth, keys)| {
             vm.store_stream(Store::TruncateKeys(keys));
@@ -538,6 +547,7 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         let (binding, key) = (f.binding, f.key);
         Ok((followable(vm, binding), [lookup_event(vm, key), Value::NIL], 1, true))
     })?;
+    if simpler_click(m, gc.by_ref(), depth)? { return Ok(()); }
     // The Lisp port's order: `last-nonmenu-event`, then the single command's start.
     step(m, gc.by_ref(), depth, depth, |vm, depth| {
         let binding = vm.reads.act(depth).result;
@@ -561,6 +571,106 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         return Ok(());
     }
     fallbacks(m, gc, depth)
+}
+
+/// keyboard.c `read_key_sequence`'s reduction of an unbound mouse event
+/// (11540): a triple click to a double, a double to a click, a drag to a
+/// click, each looked up until one is bound, and a press or release left
+/// unbound dropped. The walk's result is left; whether the event was
+/// dropped, and another is to be read.
+fn simpler_click<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
+    loop {
+        if let Some(dropped) = m.leaf(depth, next_click) { return Ok(dropped); }
+        walk(m, gc.by_ref(), depth, depth, |vm, depth| {
+            let f = frame(vm, depth);
+            let (binding, click) = (f.binding, f.click);
+            Ok((followable(vm, binding), [lookup_event(vm, click), Value::NIL], 1, true))
+        })?;
+        if m.leaf(depth, take_click) { return Ok(false); }
+    }
+}
+/// The event at hand, or `click` on a later round, one step simpler, as
+/// `click`, to look up (None); or whether the event was dropped, a press or
+/// release nothing simpler stands for, or is bound or no click.
+fn next_click(vm: &mut Vm, depth: usize) -> Option<bool> {
+    if vm.reads.act(depth).result != Value::NIL { return Some(false); }
+    let f = frame(vm, depth);
+    let (key, again) = (f.key, f.click != Value::NIL);
+    let event = if again { f.click } else { key };
+    let mut cx = Leaf::new(vm);
+    let Some((head, rest)) = cx.pair(event) else { return Some(false) };
+    let Some((position, _)) = cx.pair(rest).filter(|_| cx.kind(head) == Kind::Symbol && head != Value::NIL) else { return Some(false) };
+    let Ok(name) = cx.symbol_name(head) else { return Some(false) };
+    // A wheel's line count, after its click count, stays its own.
+    let lines = if name.contains("wheel-") {
+        cx.pair(rest).and_then(|(_, after)| cx.pair(after)).map_or(Value::NIL, |(_, lines)| lines)
+    } else { Value::NIL };
+    let head = match simpler_name(&name) {
+        Reduced::To(name) => cx.intern(&name),
+        Reduced::ToNothing => {
+            drop_event(vm, depth);
+            return Some(true);
+        }
+        Reduced::NoClick => return Some(false),
+    };
+    let end = if lines == Value::NIL { Value::NIL } else {
+        let one = Value::integer(1).unwrap_or(Value::NIL);
+        cx.cons(one, lines)
+    };
+    let end = cx.cons(position, end);
+    let click = cx.cons(head, end);
+    frame(vm, depth).click = click;
+    None
+}
+/// Whether the simpler click is bound: then it is the event at hand.
+fn take_click(vm: &mut Vm, depth: usize) -> bool {
+    if vm.reads.act(depth).result == Value::NIL { return false; }
+    let f = frame(vm, depth);
+    let click = std::mem::replace(&mut f.click, Value::NIL);
+    f.key = click;
+    let n = f.n;
+    f.keybuf[n] = click;
+    true
+}
+/// The unbound press at hand dropped: its keys cut, and the sequence read on
+/// from its fake prefix's start, where it has one.
+fn drop_event(vm: &mut Vm, depth: usize) {
+    let f = frame(vm, depth);
+    f.click = Value::NIL;
+    let n = f.n;
+    let key = f.key;
+    let start = if f.fake_prefixed.contains(&key) && n > 0 { n - 1 } else { n };
+    f.keybuf.truncate(start);
+    f.mock = start;
+    f.first_unbound = f.first_unbound.min(n);
+    for scan in &mut f.scans {
+        if scan.end > start { let at = scan.start.min(start); scan.reset(at); }
+    }
+    let keys = f.key_start;
+    // With nothing before it, the next event is the first, and takes the maps.
+    if start < n || start == 0 { f.state = State::Replay; }
+    vm.store_stream(Store::TruncateKeys(keys));
+}
+/// An event's name made one step simpler.
+enum Reduced {
+    To(String),
+    /// A press or a release, which nothing simpler stands for.
+    ToNothing,
+    /// No repeated click, drag, press or release.
+    NoClick,
+}
+/// The event NAME one step simpler, its letter modifiers kept: a triple
+/// click's double, a double's or a drag's click.
+fn simpler_name(name: &str) -> Reduced {
+    let letters = 2 * name.as_bytes().chunks_exact(2).take_while(|c| c[1] == b'-' && b"ACHMSs".contains(&c[0])).count();
+    let (prefix, base) = name.split_at(letters);
+    let simpler = [("triple-", "double-"), ("double-", ""), ("drag-", "")].into_iter()
+        .find_map(|(modifier, to)| base.strip_prefix(modifier).map(|rest| format!("{prefix}{to}{rest}")));
+    match simpler {
+        Some(name) => Reduced::To(name),
+        None if base.starts_with("down-") || base.starts_with("up-") => Reduced::ToNothing,
+        None => Reduced::NoClick,
+    }
 }
 
 /// EVENT as the lookup reads it: one with parameters by its head, unless
