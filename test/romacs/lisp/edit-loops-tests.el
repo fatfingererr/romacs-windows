@@ -47,7 +47,7 @@ covering notice sends the rest to the Lisp loop, which runs
 `first-change-hook' again or meets the protection one edit earlier.")
 
 (defvar edit-loops--transaction-commands
-  (when (fboundp 'romacs-instructions)
+  (when (fboundp 'romacs--line-events)
     '(keep-lines flush-lines delete-duplicate-lines))
   "Commands whose native transaction implementation is available to test.")
 
@@ -64,7 +64,7 @@ covering notice sends the rest to the Lisp loop, which runs
       (dolist (planner edit-loops--native-planners)
         (advice-remove planner request)))))
 
-(when (fboundp 'romacs-instructions)
+(when (fboundp 'romacs--line-events)
   (setq edit-loops--plan-quit-driver #'edit-loops--native-plan-quit))
 
 (defun edit-loops--project (state)
@@ -175,7 +175,7 @@ covering notice sends the rest to the Lisp loop, which runs
 (defmacro edit-loops--gnu-case (case)
   (let* ((name (car case))
          (failure (assq name edit-loops--known-failures))
-         (reason (when (or (nth 2 failure) (fboundp 'romacs-instructions))
+         (reason (when (or (nth 2 failure) (fboundp 'romacs--line-events))
                    (nth 1 failure)))
          (transaction (cdr (assq name edit-loops--transaction-cases))))
     (if transaction
@@ -568,7 +568,7 @@ Without a hook in OPTIONS, check one undo and the change notices too."
         (romacs--line-events pattern 'flush 1 nil (point-max))))))
 
 (ert-deftest edit-loops-native-plan-certifies ()
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (dolist (command '(keep-lines flush-lines))
     (dolist (pattern edit-loops--certified-patterns)
       (ert-info ((format "%s %S" command pattern))
@@ -578,7 +578,7 @@ Without a hook in OPTIONS, check one undo and the change notices too."
         (should-not (edit-loops--native-plan command "ab\n\nx\n" pattern))))))
 
 (ert-deftest edit-loops-native-regexp-differential ()
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (dolist (text (edit-loops--random-texts))
     (dolist (pattern edit-loops--certified-patterns)
       (dolist (command '(keep-lines flush-lines))
@@ -595,7 +595,7 @@ Without a hook in OPTIONS, check one undo and the change notices too."
   '(clear-modified clear-modified-after retouch-cover retouch-after))
 
 (ert-deftest edit-loops-native-resume-differential ()
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (dolist (text (edit-loops--random-texts))
     (dolist (hooks edit-loops--resuming-hooks)
       (dolist (pattern '("[a-z]" "^[ \t]*$" "\\`a" "\\`" "\\'" "x*" "a\\|B"))
@@ -617,7 +617,7 @@ region the native plan leaves to the Lisp loop."
     (not (string-search "\n" (substring text 0 (max 0 (1- last)))))))
 
 (ert-deftest edit-loops-native-dedup-differential ()
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (dolist (text (edit-loops--random-texts))
     (dolist (options edit-loops--dedup-options)
       (unless (and (car options) (edit-loops--single-line-reverse-p text))
@@ -720,7 +720,7 @@ an error's symbol for one, the text, point and the restriction."
     (should (equal (funcall outcome #'edit-loops--gnu-flush-lines) '("Edit-loops hook error" "S\nx\n")))
     (should (equal (funcall outcome #'flush-lines)
                    (list "Edit-loops hook error"
-                         (if (fboundp 'romacs-instructions) "x\nS\nx\n" "S\nx\n"))))))
+                         (if (fboundp 'romacs--line-events) "x\nS\nx\n" "S\nx\n"))))))
 
 ;; What a hook that edits, moves point or clobbers the match data
 ;; mid-command leaves, ruled divergences of the native plan (VM2-LINE-PLANS1): each is checked against both loops, so
@@ -731,7 +731,7 @@ Each names the result and the text."
   (let ((oracle (intern (format "edit-loops--gnu-%s" command))))
     (should (equal (seq-take (edit-loops--hooked oracle text args kind hook) 2) gnu))
     (should (equal (seq-take (edit-loops--hooked command text args kind hook) 2)
-                   (if (fboundp 'romacs-instructions) romacs gnu)))))
+                   (if (fboundp 'romacs--line-events) romacs gnu)))))
 
 (ert-deftest edit-loops-divergence-dedup-hook-rewrites-a-kept-line ()
   (edit-loops--check-divergence
@@ -765,7 +765,7 @@ Each names the result and the text."
                    (list (buffer-string) (match-beginning 0) (match-end 0))))))
     (should (equal (funcall final #'edit-loops--gnu-keep-lines) '("kk\n" 2 2)))
     (should (equal (funcall final #'keep-lines)
-                   (if (fboundp 'romacs-instructions) '("kk\n" 2 3) '("kk\n" 2 2))))))
+                   (if (fboundp 'romacs--line-events) '("kk\n" 2 3) '("kk\n" 2 2))))))
 
 (ert-deftest edit-loops-divergence-cover-hook-reenters ()
   (let ((depth 0))
@@ -780,7 +780,7 @@ Each names the result and the text."
      '(3 "!!d\n") '(error "!d\n"))))
 
 (ert-deftest edit-loops-divergence-cover-hook-switches-buffer ()
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (let ((run (lambda (function)
                (let ((source (generate-new-buffer " edit-loops-source"))
                      (target (generate-new-buffer " edit-loops-target"))

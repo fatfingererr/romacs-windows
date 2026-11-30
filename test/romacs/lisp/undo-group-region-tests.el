@@ -98,18 +98,18 @@ Return the text, or the error and the text."
     (undo-boundary)
     (let ((this-command 'undo-redo)) (undo-redo 1))
     (should (equal (list (buffer-string) (point))
-                   (list "k1\nk2\nk3\n" (if (fboundp 'romacs-instructions) 1 10))))))
+                   (list "k1\nk2\nk3\n" (if (fboundp 'romacs--line-events) 1 10))))))
 
 (ert-deftest undo-group-region-covering-part-of-the-group ()
   "A region over part of a command's deletions undoes none of them."
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (undo-group-region--in undo-group-region--text
     (flush-lines "^x")
     (should (equal (undo-group-region--undo 3 4) '(user-error "a\nb12345\nc\n")))))
 
 (ert-deftest undo-group-region-part-with-an-older-edit ()
   "The older edit inside the region undoes; the group it does not cover stays."
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (undo-group-region--in undo-group-region--text
     (undo-group-region--insert 11 "Z")
     (flush-lines "^x")
@@ -124,12 +124,12 @@ Return the text, or the error and the text."
     (undo-boundary)
     (should (equal (buffer-string) "a[[bcZdef]]]"))
     (should (equal (undo-group-region--undo 6 7 2)
-                   (if (fboundp 'romacs-instructions) "a[[bcdef]]]"
+                   (if (fboundp 'romacs--line-events) "a[[bcdef]]]"
                      '(user-error "a[[bcZdef]]]"))))))
 
 (ert-deftest undo-group-region-nested-group ()
   "A group inside a group gives its own changes, the latest first."
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (let* ((inner '(apply 2 (3 . 3) undo--wrap-and-run-primitive-undo 3 3 (("x\n" . 3))))
          (outer `(apply 4 (1 . 3) undo--wrap-and-run-primitive-undo 1 3
                         (,inner ("y\n" . 1) (1 . 3)))))
@@ -137,7 +137,7 @@ Return the text, or the error and the text."
 
 (ert-deftest undo-group-region-moved-group-counts-whole ()
   "A group whose bounds were adjusted since is one change, at its start."
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (fboundp 'romacs--line-events))
   (should (equal (undo--add-deltas '(apply 2 (5 . 5) undo--wrap-and-run-primitive-undo 3 3 (("x\n" . 3)))
                                    '((9 . 1)))
                  '((5 . 2) (9 . 1)))))
