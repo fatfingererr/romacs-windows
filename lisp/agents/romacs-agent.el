@@ -6445,27 +6445,27 @@ was put to sleep (`romacs-agent-reaped-p')."
           (with-temp-file file (when (eq stopped 'reaped) (insert "reaped")))
         (when (file-exists-p file) (delete-file file))))))
 
+(defun romacs-agent--stopped-state (dir)
+  "Return the state recorded by the stop marker in DIR, or nil."
+  (when-let* (dir (file (expand-file-name "stopped" dir)) ((file-exists-p file)))
+    (ignore-error file-missing
+      (with-temp-buffer
+        (insert-file-contents file)
+        (if (equal (buffer-string) "reaped") 'idle 'ended)))))
+
 (defun romacs-agent-reaped-p (session)
-  "Whether SESSION's harness was stopped to sleep, its task done
-\(`romacs-agent-stop' REAPED): idle, its conversation there for its next
-message, which resumes it.  Kept, as the stop is, in its directory."
-  (when-let* ((dir (romacs-agent-dir session))
-              (file (expand-file-name "stopped" dir))
-              ((file-exists-p file)))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (equal (buffer-string) "reaped"))))
+  "Whether SESSION's harness was stopped to sleep, so it can resume."
+  (eq (romacs-agent--stopped-state (romacs-agent-dir session)) 'idle))
 
 (defun romacs-agent--ended-state (session)
   "What SESSION reads once its harness has ended: idle when that is how
 it goes on (asleep after a reap, or between a per-turn harness's runs),
 else ended."
-  (cond ((romacs-agent-reaped-p session) 'idle)
-        ((romacs-agent-stopped session) 'ended)
-        ((romacs-agent--per-turn-p session) 'idle)
-        (t 'ended)))
+  (or (romacs-agent--stopped-state (romacs-agent-dir session))
+      (if (romacs-agent--per-turn-p session) 'idle 'ended)))
 
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
+(declare-function romacs-agent-store-put "romacs-agent-store" (session &optional state again))
 
 (defun romacs-agent-stop (session &optional reaped)
   "End SESSION: its unit stops, ending the harness and everything it started.
@@ -6478,7 +6478,9 @@ reads idle, and its next message resumes it."
     (unless (or reaped (process-live-p (romacs-agent-connection session))
                 (eq (romacs-agent-state session) 'starting))
       (setf (romacs-agent-state session) 'ended)
-      (romacs-agent--raise session (list :type 'status :text "stopped")))))
+      (romacs-agent--raise session (list :type 'status :text "stopped")))
+    (when (romacs-agent-dir session)
+      (romacs-agent-store-put session))))
 
 (defun romacs-agent--stop-harness (session)
   "Stop SESSION's current harness without changing its stop or watch records."

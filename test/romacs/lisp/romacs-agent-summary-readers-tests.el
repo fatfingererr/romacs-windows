@@ -151,7 +151,7 @@
     "  Needs approval claude · reported one"
     "  Asks you claude · reported one"
     "  Waiting on its workers claude · reported one"
-    "  Waiting on job: fixture.service claude · reported one"
+    "  waiting: a job claude · reported one"
     "  Failed claude · reported one"
     "  Ended claude · reported one"
     "  Idle claude · reported one"

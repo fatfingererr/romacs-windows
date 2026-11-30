@@ -30,6 +30,22 @@
 (require 'romacs-agent-tools)
 (require 'romacs-agent-watch-exit)
 
+(defun romacs-agent-watch-label (unit)
+  "Return the words for waiting on UNIT, with its full name on hover."
+  (save-match-data
+    (let* ((case-fold-search nil)
+           (name (string-remove-suffix ".service" unit))
+           (job (cond
+                 ((string-match "\\`forge-watch-[0-9]\\{8\\}T[0-9]\\{6\\}-\\(.+\\)-[[:xdigit:]]\\{8\\}-[[:xdigit:]]+\\'" name)
+                  (concat "landing of " (match-string 1 name)))
+                 ((string-match-p "dev-?check" name) "dev-check")
+                 ((and (string-match "\\`forge-\\(?:queued-\\)?\\([^-]+\\)-\\(.+\\)\\'" name)
+                       (not (member (match-string 1 name) '("watch" "queued"))))
+                  (subst-char-in-string ?- ?\s (match-string 2 name)))
+                 (t "a job")))
+           (label (concat "waiting: " job)))
+      (propertize label 'help-echo (concat label " · " unit)))))
+
 (defcustom romacs-agent-watch-interval 15
   "Seconds between asking systemd about the units tasks watch."
   :type 'number :group 'romacs-agent)

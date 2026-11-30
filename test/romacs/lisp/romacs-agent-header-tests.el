@@ -23,6 +23,16 @@
 
 (defconst romacs-agent-header-tests--id "11111111-2222-4333-8444-555555555555")
 
+(ert-deftest romacs-agent-header-watch-words-have-the-unit-on-hover ()
+  (let* ((romacs-agent-glyphs nil)
+         (unit "forge-queued-heavy-process-path-quitfix2.service")
+         (header (romacs-agent-ui--header-text (list :harness 'claude :state 'watching :unit unit)))
+         (label "waiting: process path quitfix2")
+         (at (string-search label header)))
+    (should at)
+    (should-not (string-search unit header))
+    (should (string-search unit (get-text-property at 'help-echo header)))))
+
 (defmacro romacs-agent-header-tests--with (&rest body)
   "BODY in the chat of `session', registered and live, its header made;
 `written' counts what is written to display from then on: the header's

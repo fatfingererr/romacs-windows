@@ -51,6 +51,7 @@
 (declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-tools" (session &optional why))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
+(declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 (declare-function romacs-agent-store-unloaded "romacs-agent-store" (&optional parent))
 
 ;;; Faces
@@ -222,6 +223,23 @@ The agent board and chat headers follow.")
   "Make SESSION's rows again at the end of this batch of events."
   (puthash session t romacs-agent-ui--children-changed)
   (romacs-agent-ui--batch))
+
+(defun romacs-agent-ui--store-filled ()
+  "Refresh retained worker snapshots that may depend on a repaired row."
+  (maphash
+   (lambda (_ session)
+     (when (seq-some (lambda (row)
+                       (when-let* (((memq (plist-get row :key) romacs-agent-ui--live-keys))
+                                   (child (plist-get row :session)))
+                         (not (romacs-agent-loaded (romacs-agent-id child)))))
+                     (romacs-agent-children-rows session))
+       (romacs-agent-ui--children-changed session)))
+   romacs-agent--sessions)
+  (dolist (id (hash-table-keys romacs-agent-ui--unloaded-waiting))
+    (when-let* ((parent (romacs-agent-get id t)))
+      (romacs-agent-ui--children-changed parent))))
+
+(add-hook 'romacs-agent-store-filled-hook #'romacs-agent-ui--store-filled)
 
 (defun romacs-agent-ui--children-flush ()
   (setq romacs-agent-ui--children-timer nil)
@@ -606,11 +624,11 @@ place here.")
   "The states something still goes on in.")
 
 (defun romacs-agent-ui--state-of (key &optional unit)
-  "The state KEY names, with UNIT in the label when watching it."
+  "The state KEY names, with words for UNIT when watching it."
   (let ((state (assq key romacs-agent-ui--states)))
     (if (and (eq key 'watching) unit)
-        (cl-destructuring-bind (name glyph word face rank) state
-          (list name glyph (format "%s: %s" word unit) face rank))
+        (pcase-let ((`(,name ,glyph ,_ ,face ,rank) state))
+          (list name glyph (romacs-agent-watch-label unit) face rank))
       state)))
 
 (defun romacs-agent-ui--rank (key)
@@ -681,10 +699,10 @@ task's row says it, as a state key."
 
 (defun romacs-agent-ui--glyph (role word face)
   "The mark of ROLE, or WORD where glyphs are off or it cannot be drawn,
-in FACE, WORD its help."
+in FACE, with WORD's hover text or WORD itself as help."
   (let ((glyph (romacs-agent-glyph role)))
     (propertize (if (and romacs-agent-glyphs (romacs-agent-ui--drawable-p glyph)) glyph word)
-                'face face 'help-echo word)))
+                'face face 'help-echo (or (get-text-property 0 'help-echo word) word))))
 
 (defun romacs-agent-ui--drawable-p (glyph)
   "Whether the frame can draw GLYPH, a mark of one or more characters:
