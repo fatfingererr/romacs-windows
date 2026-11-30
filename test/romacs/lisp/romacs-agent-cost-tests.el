@@ -30,7 +30,7 @@ what was noted is in `noted'."
          (romacs-agent-cost--parts '((outer . romacs-agent-cost-tests--outer)
                                      (inner . romacs-agent-cost-tests--inner)
                                      (fails . romacs-agent-cost-tests--fails))))
-     (cl-letf (((symbol-function 'romacs-instructions) (lambda () romacs-agent-cost-tests--clock))
+     (cl-letf ((romacs-agent-cost--counter (lambda () romacs-agent-cost-tests--clock))
                ((symbol-function 'romacs-usage-log-note) (lambda (&rest fields) (push fields noted)))
                ((symbol-function 'run-with-timer)
                 (lambda (seconds _ function)
@@ -93,7 +93,7 @@ what was noted is in `noted'."
 
 (ert-deftest romacs-agent-cost-measures-nothing-without-a-counter ()
   (romacs-agent-cost-tests--measured
-   (cl-letf (((symbol-function 'romacs-instructions) #'ignore))
+   (let ((romacs-agent-cost--counter #'ignore))
      (romacs-agent-cost-start))
    (should-not romacs-agent-cost--begun)
    (should-not (advice-member-p 'romacs-agent-cost 'romacs-agent-cost-tests--outer))))

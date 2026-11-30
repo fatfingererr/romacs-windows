@@ -36,6 +36,8 @@
     (fill . romacs-agent-log--replay))
   "The parts of a start's work, each with its function.")
 
+(defvar romacs-agent-cost--counter #'romacs-instructions "What reads the instructions run so far.")
+
 (defvar romacs-agent-cost--spent nil
   "While a start is measured, each part's (PART N OWN ALL).")
 
@@ -68,10 +70,10 @@ supervisors send as they are attached comes then.")
 (defun romacs-agent-cost--around (part)
   "Advice that counts the runs of PART's function."
   (lambda (function &rest args)
-    (let ((from (romacs-instructions)) (outer romacs-agent-cost--inner))
+    (let ((from (funcall romacs-agent-cost--counter)) (outer romacs-agent-cost--inner))
       (setq romacs-agent-cost--inner 0)
       (unwind-protect (apply function args)
-        (let ((all (- (or (romacs-instructions) 0) (or from 0))))
+        (let ((all (- (or (funcall romacs-agent-cost--counter) 0) (or from 0))))
           (romacs-agent-cost--count part romacs-agent-cost--inner all)
           (setq romacs-agent-cost--inner (+ outer all)))))))
 
@@ -87,8 +89,8 @@ supervisors send as they are attached comes then.")
 note it in and a counter to read."
   (when (and (not romacs-agent-cost--begun) (not noninteractive)
              (fboundp 'romacs-usage-log-note) (bound-and-true-p romacs-usage-log-file)
-             (romacs-instructions))
-    (setq romacs-agent-cost--begun (cons (float-time) (romacs-instructions))
+             (funcall romacs-agent-cost--counter))
+    (setq romacs-agent-cost--begun (cons (float-time) (funcall romacs-agent-cost--counter))
           romacs-agent-cost--spent nil romacs-agent-cost--inner 0)
     (romacs-agent-cost--advise t)
     (run-with-timer romacs-agent-cost--longest nil #'romacs-agent-cost--note)
@@ -97,7 +99,7 @@ note it in and a counter to read."
 (defun romacs-agent-cost--known ()
   "Every session is known: what the start cost is noted soon."
   (remove-hook 'romacs-agent-restored-hook #'romacs-agent-cost--known)
-  (setq romacs-agent-cost--restored (romacs-instructions))
+  (setq romacs-agent-cost--restored (funcall romacs-agent-cost--counter))
   (run-with-timer romacs-agent-cost--settle nil #'romacs-agent-cost--note))
 
 (defun romacs-agent-cost--note ()
@@ -110,7 +112,7 @@ note it in and a counter to read."
      "agent-start"
      :ms (round (* 1000 (- (float-time) (car romacs-agent-cost--begun))))
      :before (cdr romacs-agent-cost--begun) :restored (or romacs-agent-cost--restored :null)
-     :end (romacs-instructions)
+     :end (funcall romacs-agent-cost--counter)
      :parts (vconcat (mapcar (pcase-lambda (`(,part ,n ,own ,all))
                                (list :part (symbol-name part) :n n :own own :all all))
                              (reverse romacs-agent-cost--spent))))))
