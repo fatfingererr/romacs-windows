@@ -32,6 +32,7 @@ romacs-vm::all traversal::predicate_kernels_tail_dispatch_has_bounded_native_sta
 romacs-vm::all traversal::traversal_tail_dispatch_has_bounded_native_stack  # cons handler loops on a 256 KiB stack
 romacs-vm::primitive_call_cost a_cached_pattern_costs_no_copy_and_no_translation_table  # instruction budget for cached regexp calls
 romacs-vm::primitive_call_cost a_cold_list_scan_costs_what_the_plain_scan_does  # cold indexed scan versus plain scan instruction ratio
+romacs-vm::primitive_call_cost a_process_read_costs_its_bytes_and_makes_one_string  # instructions and strings per process read
 romacs-vm::primitive_call_cost a_scan_past_the_last_syntax_run_looks_no_position_up  # instructions per character past a key's last run
 romacs-vm::primitive_call_cost a_scan_pays_little_besides_its_text  # instruction budgets for syntax scans
 romacs-vm::primitive_call_cost an_edit_pays_little_for_a_warm_syntax_index  # instruction budget for edits with a warm syntax index
