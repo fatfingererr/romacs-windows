@@ -379,12 +379,9 @@ macro_rules! store_half {
             unsafe {
                 let i = &*pc;
                 let Some(index) = private_cons(e.vm, *r.add(i.d)) else { return sealed_call(e, r, pc) };
-                if e.vm.conses.store_flags(index) != 0 {
+                if e.vm.conses.store_flags_inline(index) != 0 {
                     return $flagged(e, r, pc);
                 }
-                // The flagged path's store counts its own (`store_at`).
-                #[cfg(feature = "owner-heaps-count")]
-                e.vm.conses.census_holder(index);
                 let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
                 e.vm.conses.set_half_unflagged(index, $field, y);
                 *r.add(i.a) = y;
@@ -414,7 +411,7 @@ macro_rules! store_half {
 #[inline(always)]
 fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
     let i = x.index_if(3)?;
-    (i & crate::image::IMAGE == 0 && i < vm.conses.len()).then_some(i)
+    (i & crate::image::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }
 store_half!(setcar, setcar_flagged, 0);
 store_half!(setcdr, setcdr_flagged, 1);

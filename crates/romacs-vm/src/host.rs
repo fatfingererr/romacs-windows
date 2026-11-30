@@ -60,7 +60,7 @@ thread_local! {
     static BUILD: RefCell<Option<Build>> = const { RefCell::new(None) };
 }
 
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn mode() -> Mode {
     MODE.with(Cell::get)
 }
@@ -77,7 +77,7 @@ fn capturing() -> bool {
 
 /// Start recording a compile process's K facts on this thread
 /// (`Mode::Record`).
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn enter_record() {
     BUILD.with(|b| *b.borrow_mut() = Some(Build {
         pinned: Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] }, phase: Phase::Recipe, startups: 0, dump: false,
@@ -89,7 +89,7 @@ pub fn enter_record() {
 /// Stop recording: the keyed records and the recorder's own (`record`
 /// of a kind of its caller's, such as compiled Lisp's "loaded"), in
 /// first-occurrence order, without their sites.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn leave_record() -> Vec<Json> {
     MODE.with(|m| m.set(Mode::Off));
     let Some(build) = BUILD.with(|b| b.borrow_mut().take()) else { return vec![] };
@@ -229,7 +229,7 @@ fn reseed_entry() -> Option<(&'static str, Option<&'static str>)> {
 
 /// Whether the form being loaded re-seeds and may read WHAT: a P fact's
 /// name or a tracked variable's.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn reseed_reads(what: &str) -> bool {
     let allowed = reseed_entry().is_some_and(|(reads, _)| reads == what);
     if allowed {
@@ -239,13 +239,13 @@ pub(crate) fn reseed_reads(what: &str) -> bool {
 }
 
 /// Whether the form being loaded is the baked build host's (`BAKED_HOST`).
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn at_baked_host() -> bool {
     with_build(|b| b.site.as_deref().is_some_and(|s| s.at(BAKED_HOST))).unwrap_or(false)
 }
 
 /// The variable the form being loaded re-seeds, if it is a re-seed entry.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn reseed_output() -> Option<&'static str> {
     reseed_entry().and_then(|(_, output)| output)
 }
@@ -254,7 +254,7 @@ pub(crate) fn reseed_output() -> Option<&'static str> {
 /// steps, then an interactive session's, which supersede them.
 const STARTUP: [&str; 2] = ["/lisp/session/romacs-loadup-bootstrap.el", "/lisp/session/romacs-gui-loadup.el"];
 
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn class(fact: Fact<'_>, site: Option<&Site>) -> FactClass {
     match fact {
         Fact::Env(name) => if P_ENV.iter().any(|p| p.as_bytes() == name) { FactClass::P } else { FactClass::K },
@@ -301,7 +301,7 @@ fn with_build<T>(f: impl FnOnce(&mut Build) -> T) -> Option<T> {
 }
 
 /// Start recording a build on this thread, in `Phase::Init`.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn enter_build(pinned: Pinned) {
     BUILD.with(|b| *b.borrow_mut() = Some(Build {
         pinned, phase: Phase::Init, startups: 0, dump: false, site: None,
@@ -312,14 +312,14 @@ pub fn enter_build(pinned: Pinned) {
 
 /// Stop recording: `{"records": [...], "uncaptured": [...]}`, in first-occurrence
 /// order. `None` when no build was recording.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn leave_build() -> Option<Json> {
     MODE.with(|m| m.set(Mode::Off));
     BUILD.with(|b| b.borrow_mut().take()).map(|b| json!({"records": b.records, "uncaptured": b.uncaptured}))
 }
 
 /// The VM is made: the recipe starts.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn begin_recipe() {
     with_build(|b| b.phase = Phase::Recipe);
 }
@@ -327,25 +327,25 @@ pub fn begin_recipe() {
 /// This build ends at GNU's dump point, as loadup.el does under
 /// `dump-mode`: the chain leaves its startup steps to each restored
 /// process (`romacs--dumping`). A no-op outside a build.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn end_at_dump_point() {
     with_build(|b| b.dump = true);
 }
 
 /// Whether this process builds a world that ends at GNU's dump point.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn dumping() -> bool {
     capturing() && with_build(|b| b.dump).unwrap_or(false)
 }
 
 /// How many startup runs a build has begun.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn startups() -> usize {
     with_build(|b| b.startups).unwrap_or(0)
 }
 
 /// Whether the startup function is running in a build.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn in_startup() -> bool {
     with_build(|b| b.phase == Phase::Startup).unwrap_or(false)
 }
@@ -353,7 +353,7 @@ pub(crate) fn in_startup() -> bool {
 /// `romacs--startup-phase`: enter or leave startup. The bootstrap's single
 /// run may switch, then once an interactive session's file; any other
 /// switch is noted and changes nothing. True when the phase changed.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn switch_startup(on: bool) -> bool {
     with_build(|b| {
         let from = match on { true => Phase::Recipe, false => Phase::Startup };
@@ -374,7 +374,7 @@ pub(crate) fn switch_startup(on: bool) -> bool {
 pub struct SiteGuard(Option<Option<Rc<Site>>>);
 
 impl Drop for SiteGuard {
-    // HOST(pure, internal): the world build's recorder: thread-local state, no host access
+    // HOST(pure): the world build's recorder: thread-local state, no host access
     fn drop(&mut self) {
         if let Some(previous) = self.0.take() {
             with_build(|b| b.site = previous);
@@ -385,14 +385,14 @@ impl Drop for SiteGuard {
 /// The top-level form at LINE of FILE, whose first line is HEAD, is the site
 /// of what follows until the guard drops: for an embedder that evaluates a
 /// file's forms itself.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn form_site(file: &Path, line: usize, head: &str) -> SiteGuard {
     enter_site(|| Site { file: file.to_string_lossy().into_owned(), line, head: head.chars().take(80).collect() })
 }
 
 /// Make the form SITE describes the site of what follows, until the guard
 /// drops. SITE is built only in build mode.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn enter_site(site: impl FnOnce() -> Site) -> SiteGuard {
     if !building() {
         return SiteGuard(None);
@@ -412,7 +412,7 @@ fn keyed_path(path: &Path, kind: &str) -> bool {
 }
 
 /// Record a K fact: KIND with FIELDS and the current site.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn record(kind: &str, fields: Json) {
     with_build(|b| {
         let mut item = json!({"kind": kind, "site": b.site()});
@@ -423,7 +423,7 @@ pub(crate) fn record(kind: &str, fields: Json) {
 
 /// Note what the build cannot capture: KIND with FIELDS and the current site.
 /// The world is not published, and the launch boots without it.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn note_uncaptured(kind: &str, fields: Json) {
     if !capturing() {
         return;
@@ -459,7 +459,7 @@ fn p_read(fact: Fact<'_>, what: String) {
 
 /// F's host queries, unrecorded in `Mode::Record`: for a recorder that
 /// records their outcome as one fact of its own.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn unrecorded<T>(f: impl FnOnce() -> T) -> T {
     if mode() != Mode::Record {
         return f();
@@ -527,35 +527,6 @@ fn retime_file(file: &File, seconds: i64, nanos: i64) -> io::Result<()> {
     file.set_modified(at)
 }
 
-/// A thread owner's refusal of the host access NAME, before it is made
-/// (owner-heaps P1, rule 1): the first statement of every host function a
-/// guarded class heads, and of every function holding a guarded exception
-/// site (`host_boundary_lint`'s `thread_owner_guards_hold`). A refusal ends
-/// the process. Nothing without the feature.
-// HOST(pure, internal): reads this thread's owner flag, no host access; the refusal it may make is the refusal path's
-#[inline(always)]
-#[track_caller]
-pub(crate) fn owner_guard(name: &'static str) {
-    #[cfg(feature = "owner-heaps")]
-    crate::owner_thread::refuse_host(name);
-    #[cfg(not(feature = "owner-heaps"))]
-    let _ = name;
-}
-
-/// Whether a probe between this process's threads skips itself here: on a
-/// thread owner (owner-heaps P1, rule 1), whose only interrupt is its own
-/// per-mutator quit, so it answers that nothing is pending, raises nothing
-/// and records nothing (`host_boundary_lint`: first in every
-/// `internal-skipped` function). Never without the feature.
-// HOST(pure, internal): reads this thread's owner flag, no host access
-#[inline(always)]
-pub(crate) fn owner_skips() -> bool {
-    #[cfg(feature = "owner-heaps")]
-    return crate::owner_thread::thread_owner();
-    #[cfg(not(feature = "owner-heaps"))]
-    false
-}
-
 /// An effect WHAT of CLASS: not performed in a build, where it fails with
 /// EPERM and is noted; Ok outside build mode, its crossing counted for the
 /// mutator in scope (`crossing::gated`, L1b §3.2).
@@ -566,15 +537,8 @@ fn effect(class: Class, what: impl FnOnce() -> String) -> io::Result<()> {
 }
 
 /// `effect`'s world-build gate alone, counting nothing: a runtime-internal
-/// effect's (L1b §3.2). A thread owner is refused here first, before the
-/// build test, so nothing it is refused is counted or noted.
+/// effect's (L1b §3.2).
 fn gate(what: impl FnOnce() -> String) -> io::Result<()> {
-    #[cfg(feature = "owner-heaps")]
-    if crate::owner_thread::thread_owner() {
-        crate::owner_thread::refuse_with(crate::owner_thread::Kind::Host, || format!("effect {}", what()));
-        // Recorded, not refused (`refuse`): the effect is not made.
-        return Err(io::Error::from_raw_os_error(libc::EPERM));
-    }
     if !capturing() {
         return Ok(());
     }
@@ -596,7 +560,7 @@ fn bytes(path: &Path) -> String {
 
 /// DATA as a record holds it: a string when it is UTF-8, else
 /// `{"hex": ...}`, so that distinct host byte strings stay distinct.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn encoded(data: &[u8]) -> Json {
     match std::str::from_utf8(data) {
         Ok(text) => json!(text),
@@ -657,9 +621,8 @@ fn stat_json(meta: &io::Result<Metadata>) -> Json {
 
 // Environment.
 
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn getenv(name: &str) -> Option<OsString> {
-    owner_guard("getenv");
     let value = crate::flight::checked("getenv", || name.to_owned(), || env_var(OsStr::new(name)), |v| v.as_ref().map_or(u64::MAX, |v| crate::flight::digest(v.as_bytes())));
     if building() {
         env_read("host", name.as_bytes(), value.as_ref());
@@ -674,7 +637,6 @@ pub fn getenv(name: &str) -> Option<OsString> {
 /// driver's warning) could land inside the line.
 // HOST(escape): a line on stderr, which launchers parse: a send
 pub fn event_line(tag: &str, value: &Json) {
-    owner_guard("event_line");
     counted(Class::Escape);
     let mut line = format!("{tag}: ").into_bytes();
     let _ = serde_json::to_writer(&mut line, value);
@@ -686,28 +648,25 @@ pub fn event_line(tag: &str, value: &Json) {
 /// environment, which restore sets again (`Vm::world_reinit`): none in a
 /// world build, so a world holds no process's value and binds none; this
 /// process's otherwise.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn per_process_env(name: &str) -> Option<OsString> {
-    owner_guard("per_process_env");
     if capturing() { None } else { getenv(name) }
 }
 
 /// Whether this process runs one test alone, as nextest's process per test
 /// runs each (every check runs them so): a test's world may be mapped only
 /// then (`World::for_test`).
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 #[must_use]
 pub fn one_test_process() -> bool {
-    owner_guard("one_test_process");
     std::env::var_os("NEXTEST_EXECUTION_MODE").is_some_and(|mode| mode == "process-per-test")
 }
 
 /// This process's arguments after its executable's name: what a builder of
 /// a test's world runs this executable with, to run the same test again.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 #[must_use]
 pub fn own_arguments() -> Vec<OsString> {
-    owner_guard("own_arguments");
     std::env::args_os().skip(1).collect()
 }
 
@@ -744,10 +703,9 @@ pub const RUNTIME_RECORD: &str = "romacs-runtime-root";
 /// directory linking its lisp/ and etc/, or the tree the executable's place
 /// gives, is the same tree), and its generation. A tree that has stopped being this executable's is noted,
 /// and that build is not published; the session goes on.
-// HOST(pure, refused): finds the runtime tree by path, once per process, as its first VM starts; a process
+// HOST(pure): finds the runtime tree by path, once per process, as its first VM starts; a process
 // with none says why and exits, which ends every segment rather than escaping one
 pub fn runtime_root() -> PathBuf {
-    owner_guard("runtime_root");
     found_runtime().unwrap_or_else(|why| {
         eprintln!("romacs: no usable runtime tree: {why}\n  \
                    Set ROMACS_RUNTIME_ROOT to a Romacs tree (the directory holding lisp/ and etc/), \
@@ -765,7 +723,6 @@ pub fn runtime_root() -> PathBuf {
 /// Why no runtime tree was found ([`runtime_root`]).
 // HOST(block): finds the runtime tree, reading its record by path once per process: a FIFO blocks
 pub fn runtime_lisp(path: &str) -> Result<PathBuf, String> {
-    owner_guard("runtime_lisp");
     counted(Class::Block);
     found_runtime().map(|root| root.join("lisp").join(path))
 }
@@ -826,9 +783,8 @@ fn located_runtime() -> Result<PathBuf, String> {
 
 /// `PREFIX/share/romacs` for an executable `PREFIX/bin/NAME`, when it holds a
 /// `lisp/` directory.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub(crate) fn installed_root(exe: &Path) -> Option<PathBuf> {
-    owner_guard("installed_root");
     let root = exe.parent()?.parent()?.join("share/romacs");
     probe(Probe::IsDir, root.join("lisp")).then_some(root)
 }
@@ -912,7 +868,6 @@ pub const SOURCE_LINK: &str = "source";
 /// when a file under it is added or renamed, or a commit touches `.git`.
 // HOST(block): finds the runtime tree, reading its record by path once per process: a FIFO blocks
 pub fn source_directory() -> Option<PathBuf> {
-    owner_guard("source_directory");
     counted(Class::Block);
     source_directory_from(per_process_env("ROMACS_SOURCE_DIRECTORY"), || found_runtime().ok(), &build_root())
 }
@@ -942,9 +897,8 @@ fn source_directory_from(value: Option<OsString>, runtime: impl FnOnce() -> Opti
 /// `data-directory' and the other runtime directories are directory names
 /// as GNU's are, so file names built from them compare equal to their
 /// expansions (find-func's library completion, bug#43393's test).
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub(crate) fn build_root() -> PathBuf {
-    owner_guard("build_root");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().and_then(Path::parent).map_or_else(|| manifest.join("../.."), Path::to_path_buf)
 }
@@ -997,16 +951,14 @@ fn with_markers<R>(f: impl FnOnce(&mut Vec<(&'static str, OsString)>) -> R) -> R
 /// watch), so a second take finds none, as a removed variable did.
 // HOST(take): takes a launch marker once: host input (the environment) a second take no longer sees
 pub fn take_marker(name: &str) -> Option<OsString> {
-    owner_guard("take_marker");
     counted(Class::Take);
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().position(|(m, _)| *m == name).map(|at| markers.remove(at).1))
 }
 
 /// Whether launch marker NAME is there to take.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn has_marker(name: &str) -> bool {
-    owner_guard("has_marker");
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().any(|(m, _)| *m == name))
 }
@@ -1015,17 +967,15 @@ pub fn has_marker(name: &str) -> bool {
 /// the launch markers. For a child another process starts for this one
 /// (the terminal's shell, by the keeper); `command`'s children have it
 /// already.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn inherited_env() -> Vec<(OsString, OsString)> {
-    owner_guard("inherited_env");
     std::env::vars_os().filter(|(name, _)| !is_marker(name)).collect()
 }
 
 /// The process environment, in the host's order, without the launch
 /// markers: what `process-environment` starts as.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn env_snapshot() -> Vec<(OsString, OsString)> {
-    owner_guard("env_snapshot");
     if building() {
         p_read(Fact::Environment, "environment".into());
     }
@@ -1048,9 +998,8 @@ pub enum EnvList {
 /// A Rust lookup of NAME in a Lisp environment list. The lookup itself reads
 /// Lisp data; this marks it as a host fact, recorded with the launch value
 /// whatever list was walked. A no-op in `Mode::Off`.
-// HOST(pure, live): reads the environment, the arguments or a path: a query
+// HOST(pure): reads the environment, the arguments or a path: a query
 pub fn lisp_env(list: EnvList, name: &[u8]) {
-    owner_guard("lisp_env");
     if building() {
         let form = match list { EnvList::Process => "process", EnvList::Initial => "initial", EnvList::Explicit => "explicit" };
         env_read(form, name, env_var(OsStr::from_bytes(name)).as_ref());
@@ -1061,7 +1010,6 @@ pub fn lisp_env(list: EnvList, name: &[u8]) {
 
 // HOST(block): reads by path: a FIFO, socket or device can block; L1b refines a regular file to pure
 pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    owner_guard("read_file");
     counted(Class::Block);
     read_path(path.as_ref())
 }
@@ -1078,7 +1026,6 @@ fn read_path(path: &Path) -> io::Result<Vec<u8>> {
 
 // HOST(block): reads by path: a FIFO, socket or device can block; L1b refines a regular file to pure
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
-    owner_guard("read_to_string");
     counted(Class::Block);
     credential_in_build(path.as_ref())?;
     let result = crate::flight::checked("read-file", || bytes(path.as_ref()), || std::fs::read_to_string(&path), |r| crate::flight::outcome(r, |b| crate::flight::digest(b.as_bytes())));
@@ -1096,9 +1043,8 @@ pub enum Probe {
     IsDir,
 }
 
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn probe(kind: Probe, path: impl AsRef<Path>) -> bool {
-    owner_guard("probe");
     let path = path.as_ref();
     let observed = crate::flight::checked("probe", || bytes(path), || match kind {
         Probe::Exists => path.exists(),
@@ -1111,9 +1057,8 @@ pub fn probe(kind: Probe, path: impl AsRef<Path>) -> bool {
     observed
 }
 
-// HOST(pure, live): a stat; the flight recorder's own retime and log are no boundary
+// HOST(pure): a stat; the flight recorder's own retime and log are no boundary
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
-    owner_guard("metadata");
     let absolute = flight_path(path.as_ref());
     let result = crate::flight::stat("stat", || bytes(path.as_ref()), absolute.as_deref(), false, || std::fs::metadata(&path),
                                      |s, ns| retime(path.as_ref(), s, ns, true));
@@ -1129,9 +1074,8 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 /// this answer: every process asks it again (`startup_directory`), and
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
-// HOST(pure, live): stats DIR and the working directory; the flight recorder's own retime and log are no boundary
+// HOST(pure): stats DIR and the working directory; the flight recorder's own retime and log are no boundary
 pub fn names_working_directory(dir: &Path) -> bool {
-    owner_guard("names_working_directory");
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
         let absolute = flight_path(path);
@@ -1141,9 +1085,8 @@ pub fn names_working_directory(dir: &Path) -> bool {
     matches!((stat(dir), stat(Path::new("."))), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
-// HOST(pure, live): a stat; the flight recorder's own retime and log are no boundary
+// HOST(pure): a stat; the flight recorder's own retime and log are no boundary
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
-    owner_guard("symlink_metadata");
     let absolute = flight_path(path.as_ref());
     let result = crate::flight::stat("lstat", || bytes(path.as_ref()), absolute.as_deref(), false, || std::fs::symlink_metadata(&path),
                                      |s, ns| retime(path.as_ref(), s, ns, false));
@@ -1154,9 +1097,8 @@ pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// fstat on an output file this module opened.
-// HOST(pure, live): an fstat; the flight recorder's own retime and log are no boundary
+// HOST(pure): an fstat; the flight recorder's own retime and log are no boundary
 pub fn file_metadata(file: &File) -> io::Result<Metadata> {
-    owner_guard("file_metadata");
     crate::flight::stat("fstat", String::new, None, true, || file.metadata(), |s, ns| retime_file(file, s, ns))
 }
 
@@ -1211,7 +1153,6 @@ impl Captured {
 // HOST(block): opens by path, nonblocking only when FLAGS asks: a FIFO's open can block; a regular
 // file is pure
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
-    owner_guard("open_input");
     use std::os::unix::fs::OpenOptionsExt;
     counted(Class::Block);
     credential_in_build(path.as_ref())?;
@@ -1271,9 +1212,8 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
 }
 
 /// The kernel's random source, `/dev/urandom`.
-// HOST(pure, live): opens /dev/urandom, which never blocks
+// HOST(pure): opens /dev/urandom, which never blocks
 pub fn random_source() -> io::Result<Input> {
-    owner_guard("random_source");
     if building() {
         p_read(Fact::Seed, "random source".into());
     }
@@ -1282,9 +1222,8 @@ pub fn random_source() -> io::Result<Input> {
 
 impl Input {
     /// fstat.
-    // HOST(pure, live): an fstat; the flight recorder's own retime and log are no boundary
+    // HOST(pure): an fstat; the flight recorder's own retime and log are no boundary
     pub fn stat(&self) -> io::Result<Metadata> {
-        owner_guard("stat");
         let path = match &self.3 { Source::File(path) => path.as_deref(), Source::Entropy => None };
         let result = crate::flight::stat("fstat", || self.3.what(), path, false, || self.0.metadata(),
                                          |s, ns| path.map_or(Err(io::Error::from_raw_os_error(libc::EBADF)), |path| retime(path, s, ns, true)));
@@ -1298,7 +1237,6 @@ impl Input {
     /// end. An error from either discards what was read.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range(&mut self, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
-        owner_guard("read_range");
         counted(Class::Block);
         let read = self.live_read_range(offset, limit);
         crate::flight::checked("read-range", || self.3.what(), || (), |()| crate::flight::outcome(&read, |b| crate::flight::digest(b)));
@@ -1323,7 +1261,6 @@ impl Input {
     /// One read into BUFFER: the count, 0 at the end.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        owner_guard("read");
         counted(Class::Block);
         if self.3 == Source::Entropy && crate::flight::active() {
             let bytes = crate::flight::value("entropy", || {
@@ -1348,7 +1285,6 @@ impl Input {
 
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
-        owner_guard("read_exact");
         counted(Class::Block);
         if self.3 == Source::Entropy && crate::flight::active() {
             let bytes = crate::flight::value("entropy", || {
@@ -1375,9 +1311,8 @@ impl Input {
     }
 
     /// Whether the file carries an extended (POSIX or NFSv4) ACL.
-    // HOST(pure, live): a stat, a listing or a path query
+    // HOST(pure): a stat, a listing or a path query
     pub fn has_acl(&self) -> bool {
-        owner_guard("has_acl");
         crate::flight::checked("has-acl", || self.3.what(), || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
             rustix::fs::fgetxattr(&self.0, *attribute, &mut [0u8; 0][..]).is_ok()
         }), |&b| u64::from(b))
@@ -1387,7 +1322,6 @@ impl Input {
     // HOST(escape): closes a descriptor, with no inverse (the closing rule); a regular file's read
     // end refines to pure
     pub fn close(self) -> io::Result<()> {
-        owner_guard("close");
         counted(Class::Escape);
         sys::close_owned(self.0.into())
     }
@@ -1397,14 +1331,12 @@ impl Input {
 /// none of it.
 // HOST(acquisition): opens a file a child reads as its standard input: a descriptor made
 pub fn open_child_input(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
-    owner_guard("open_child_input");
     effect(Class::Acquisition, || format!("child input {}", bytes(path.as_ref())))?;
     File::open(path).map(OwnedFd::from)
 }
 
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    owner_guard("read_link");
     let result = crate::flight::checked("readlink", || bytes(path.as_ref()), || std::fs::read_link(&path), |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
     if building() {
         let observed = match &result { Ok(target) => path_json(target), Err(e) => errno(e) };
@@ -1415,9 +1347,8 @@ pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 
 /// The entries of PATH, as the host yields them. In build mode the listing
 /// records the names in enumeration order and how it ended (§6.3 DirList).
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
-    owner_guard("read_dir");
     let result = crate::flight::checked("opendir", || bytes(path.as_ref()), || std::fs::read_dir(&path), |r| crate::flight::outcome(r, |_| 0));
     let named = flight_path(path.as_ref());
     if !building() {
@@ -1448,9 +1379,8 @@ struct Listing {
 
 impl Iterator for ReadDir {
     type Item = io::Result<DirEntry>;
-    // HOST(pure, live): a stat, a listing or a path query
+    // HOST(pure): a stat, a listing or a path query
     fn next(&mut self) -> Option<Self::Item> {
-        owner_guard("next");
         let listing = &self.2;
         let next = crate::flight::checked("readdir", || listing.as_deref().map(bytes).unwrap_or_default(), || self.0.next(), |next| match next {
             Some(Ok(entry)) => crate::flight::digest(entry.file_name().as_bytes()),
@@ -1471,7 +1401,6 @@ impl Iterator for ReadDir {
 impl Drop for ReadDir {
     // HOST(escape): ends a directory stream, which std's own drop closes: no inverse (the closing rule)
     fn drop(&mut self) {
-        owner_guard("drop");
         counted(Class::Escape);
         if let Some(listing) = self.1.take() {
             let terminal = listing.end.unwrap_or_else(|| json!("stopped"));
@@ -1484,22 +1413,19 @@ impl Drop for ReadDir {
 pub struct DirEntry(std::fs::DirEntry, bool);
 
 impl DirEntry {
-    // HOST(pure, live): a stat, a listing or a path query
+    // HOST(pure): a stat, a listing or a path query
     pub fn file_name(&self) -> OsString {
-        owner_guard("file_name");
         self.0.file_name()
     }
 
-    // HOST(pure, live): a stat, a listing or a path query
+    // HOST(pure): a stat, a listing or a path query
     pub fn path(&self) -> PathBuf {
-        owner_guard("path");
         self.0.path()
     }
 
     /// The type the listing gave, else an lstat's.
-    // HOST(pure, live): a stat, a listing or a path query
+    // HOST(pure): a stat, a listing or a path query
     pub fn file_type(&self) -> io::Result<FileType> {
-        owner_guard("file_type");
         let result = crate::flight::checked("entry-type", || bytes(&self.0.path()), || self.0.file_type(), |r| crate::flight::outcome(r, file_type_witness));
         if self.1 {
             probed("entry-type", &self.0.path(), entry_type_json(&result));
@@ -1511,9 +1437,8 @@ impl DirEntry {
 /// The type of the entry PATH names, not following a symlink: an lstat
 /// whose record is only the type, so the entry's times and size are not
 /// keyed facts.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn entry_type(path: &Path) -> io::Result<FileType> {
-    owner_guard("entry_type");
     let result = crate::flight::checked("entry-type", || bytes(path), || std::fs::symlink_metadata(path).map(|m| m.file_type()), |r| crate::flight::outcome(r, file_type_witness));
     if building() {
         probed("entry-type", path, entry_type_json(&result));
@@ -1533,9 +1458,8 @@ fn entry_type_json(result: &io::Result<FileType>) -> Json {
     }
 }
 
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    owner_guard("canonicalize");
     let result = crate::flight::checked("canonicalize", || bytes(path.as_ref()), || std::fs::canonicalize(&path), |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
     if building() {
         let observed = match &result { Ok(p) => path_json(p), Err(e) => errno(e) };
@@ -1548,9 +1472,8 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 
 /// PATH made absolute against the working directory, lexically. A relative
 /// PATH reads the working directory, a P fact.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    owner_guard("absolute");
     if building() && path.as_ref().is_relative() {
         p_read(Fact::CurrentDir, format!("working directory, for {}", bytes(path.as_ref())));
     }
@@ -1565,9 +1488,8 @@ pub enum Ids {
 }
 
 /// faccessat: whether IDS may access PATH in MODE.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
-    owner_guard("access");
     let flags = match ids { Ids::Effective => rustix::fs::AtFlags::EACCESS, Ids::Real => rustix::fs::AtFlags::empty() };
     let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(mode as u32), flags).map_err(os);
     let result = crate::flight::checked("access", || String::from_utf8_lossy(path.to_bytes()).into_owned(), access, |r| crate::flight::outcome(r, |()| 0));
@@ -1590,9 +1512,8 @@ pub struct FsUsage {
     pub available: u64,
 }
 
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
-    owner_guard("statvfs");
     let result = crate::flight::value("statvfs", || {
         rustix::fs::statvfs(path).map_err(os)
             .map(|u| FsUsage { block: u.f_bsize, fragment: u.f_frsize, blocks: u.f_blocks, free: u.f_bfree, available: u.f_bavail })
@@ -1609,9 +1530,8 @@ pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
 
 /// The type of the filesystem holding PATH: statfs's `f_type`, a magic
 /// number of linux/magic.h. A keyed probe.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn filesystem_type(path: &Path) -> io::Result<u32> {
-    owner_guard("filesystem_type");
     // f_type is a signed word; the magic numbers are 32 bits.
     let result = crate::flight::checked("fs-type", || bytes(path), || path_c_string(path).and_then(|name| rustix::fs::statfs(&*name).map_err(os).map(|s| s.f_type as u32)),
                                         |r| crate::flight::outcome(r, |&t| u64::from(t)));
@@ -1623,9 +1543,8 @@ pub fn filesystem_type(path: &Path) -> io::Result<u32> {
 
 /// The inode flags of DIRECTORY, opened without following a symlink
 /// (FS_IOC_GETFLAGS, linux/fs.h). A keyed probe.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn directory_flags(directory: &Path) -> io::Result<u32> {
-    owner_guard("directory_flags");
     let result = crate::flight::checked("dir-flags", || bytes(directory), || read_directory_flags(directory), |r| crate::flight::outcome(r, |&f| u64::from(f)));
     if building() {
         probed("dir-flags", directory, result.as_ref().map_or_else(errno, |f| json!(f)));
@@ -1636,9 +1555,8 @@ pub fn directory_flags(directory: &Path) -> io::Result<u32> {
 /// The POSIX access ACL of the file PATH names, following a symlink: its
 /// `system.posix_acl_access' attribute, or None when it has none (its
 /// mode bits are then its ACL). A keyed probe.
-// HOST(pure, live): a stat, a listing or a path query
+// HOST(pure): a stat, a listing or a path query
 pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    owner_guard("posix_acl");
     const NAME: &CStr = c"system.posix_acl_access";
     let result = (|| {
         let name = path_c_string(path)?;
@@ -1679,7 +1597,6 @@ fn path_c_string(path: &Path) -> io::Result<std::ffi::CString> {
 /// `system.posix_acl_access' form.
 // HOST(escape): changes a file's metadata others see
 pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
-    owner_guard("set_posix_acl");
     effect(Class::Escape, || format!("set ACL of {}", bytes(path)))?;
     let name = path_c_string(path)?;
     let result = crate::flight::checked("set-acl", || bytes(path),
@@ -1692,7 +1609,6 @@ pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
 /// sync(2): every pending disk update, the whole system's.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
 pub fn sync_all() -> io::Result<()> {
-    owner_guard("sync_all");
     effect(Class::Escape, || "sync".into())?;
     rustix::fs::sync();
     Ok(())
@@ -1701,7 +1617,6 @@ pub fn sync_all() -> io::Result<()> {
 /// Close this process's standard stream FD (0, 1 or 2).
 // HOST(escape): closes stdin, stdout or stderr: the reader sees its end
 pub fn close_standard_stream(fd: i32) -> io::Result<()> {
-    owner_guard("close_standard_stream");
     effect(Class::Escape, || format!("close standard stream {fd}"))?;
     sys::close(fd)
 }
@@ -1725,7 +1640,7 @@ fn decoded(field: &Json) -> Option<Vec<u8>> {
 /// names, its copy one), while what was kept of it (its content, bound by
 /// its file-read records, and its length, mode, owner and mtime) stays. A
 /// copy that drops mtimes changes it.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn same_fact(recorded: &Json, now: &Json) -> bool {
     let placeless = |record: &Json| {
         let mut record = record.clone();
@@ -1745,7 +1660,6 @@ pub fn same_fact(recorded: &Json, now: &Json) -> bool {
 /// a record that asks the host nothing.
 // HOST(escape): asks a keyed query again: reads by path, and reaches runtime_root, which may exit
 pub fn replay(record: &Json) -> Option<Json> {
-    owner_guard("replay");
     use std::os::unix::ffi::OsStringExt;
     counted(Class::Escape);
     let kind = record["kind"].as_str()?;
@@ -1843,16 +1757,15 @@ fn ask_user_db(key: &Json) -> Option<()> {
 
 /// Whether RECORD is a keyed query restore must ask again: the other kinds
 /// say what the build did, not what the host answered.
-// HOST(pure, internal): the world build's recorder: thread-local state, no host access
+// HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn keyed(record: &Json) -> bool {
     matches!(record["kind"].as_str(), Some("file-read" | "probe" | "dir-list" | "canon" | "env" | "host" | "user-db"))
 }
 
 // Process facts.
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn current_dir() -> io::Result<PathBuf> {
-    owner_guard("current_dir");
     if building() {
         p_read(Fact::CurrentDir, "working directory".into());
     }
@@ -1864,9 +1777,8 @@ fn host_fact(fact: &str, value: Json) {
     record("host", json!({"fact": fact, "value": value}));
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn current_exe() -> io::Result<PathBuf> {
-    owner_guard("current_exe");
     let result = crate::flight::checked("exe", String::new, std::env::current_exe, |r| crate::flight::outcome(r, |p| crate::flight::digest(p.as_os_str().as_bytes())));
     if building() {
         host_fact("exe", match &result { Ok(p) => path_json(p), Err(e) => errno(e) });
@@ -1874,9 +1786,8 @@ pub fn current_exe() -> io::Result<PathBuf> {
     result
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn pid() -> u32 {
-    owner_guard("pid");
     if capturing() {
         p_read(Fact::Pid, "pid".into());
         return with_build(|b| b.pinned.pid).unwrap_or_default();
@@ -1884,9 +1795,8 @@ pub fn pid() -> u32 {
     crate::flight::value("pid", std::process::id)
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn uid() -> u32 {
-    owner_guard("uid");
     let uid = rustix::process::getuid().as_raw();
     if building() {
         host_fact("uid", json!(uid));
@@ -1899,7 +1809,6 @@ pub fn uid() -> u32 {
 /// thread then never outlives the session.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
 pub fn die_with_parent(parent: u32) {
-    owner_guard("die_with_parent");
     counted(Class::Escape);
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
     if std::os::unix::process::parent_id() != parent {
@@ -1924,7 +1833,6 @@ pub enum Priority {
 /// main. Best effort.
 // HOST(escape): lowers this thread's niceness and I/O class, which its children inherit: no inverse
 pub fn lower_priority(priority: Priority) {
-    owner_guard("lower_priority");
     const IOPRIO_CLASS_BE: libc::c_long = 2;
     const IOPRIO_CLASS_IDLE: libc::c_long = 3;
     counted(Class::Escape);
@@ -1941,15 +1849,13 @@ pub fn lower_priority(priority: Priority) {
 /// `pgrep` show.
 // HOST(escape): a name `ps` shows: others observe it
 pub fn set_thread_name(name: &str) -> io::Result<()> {
-    owner_guard("set_thread_name");
     effect(Class::Escape, || "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     rustix::thread::set_name(&name).map_err(os)
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn euid() -> u32 {
-    owner_guard("euid");
     let euid = rustix::process::geteuid().as_raw();
     if building() {
         host_fact("euid", json!(euid));
@@ -1957,9 +1863,8 @@ pub fn euid() -> u32 {
     euid
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn gid() -> u32 {
-    owner_guard("gid");
     let gid = rustix::process::getgid().as_raw();
     if building() {
         host_fact("gid", json!(gid));
@@ -1967,9 +1872,8 @@ pub fn gid() -> u32 {
     gid
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn egid() -> u32 {
-    owner_guard("egid");
     let egid = rustix::process::getegid().as_raw();
     if building() {
         host_fact("egid", json!(egid));
@@ -1981,7 +1885,6 @@ pub fn egid() -> u32 {
 
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
-    owner_guard("user_by_uid");
     counted(Class::Block);
     let result = sys::passwd(Ok(uid), buffer);
     user_db(json!({"uid": uid}), &result);
@@ -1990,7 +1893,6 @@ pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
 
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
-    owner_guard("user_by_name");
     counted(Class::Block);
     let result = sys::passwd(Err(name), buffer);
     user_db(json!({"name": encoded(name.to_bytes())}), &result);
@@ -2013,7 +1915,6 @@ fn user_db(key: Json, result: &Result<Passwd, i32>) {
 /// when there is none.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
-    owner_guard("group_by_gid");
     counted(Class::Block);
     let result = sys::group(Ok(gid), buffer).and_then(|(name, _)| name.ok_or(0));
     if building() {
@@ -2026,7 +1927,6 @@ pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
 /// The group NAME names: its gid.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
-    owner_guard("group_by_name");
     counted(Class::Block);
     let result = sys::group(Err(name), buffer).map(|(_, gid)| gid);
     if building() {
@@ -2042,7 +1942,6 @@ pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
 /// library's, shared by the process, so one walk runs at a time.
 // HOST(block): walks the account database through NSS, which can wait on sssd or LDAP
 pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
-    owner_guard("account_names");
     static WALK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     counted(Class::Block);
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2057,9 +1956,8 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
 
 /// The kernel nodename, which GNU's gethostname returns, read without an
 /// unsafe syscall. HOSTNAME and DNS are not consulted.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn system_name() -> io::Result<String> {
-    owner_guard("system_name");
     let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
     if building() {
         let baked = with_build(|b| class(Fact::SystemName, b.site.as_deref()) == FactClass::B).unwrap_or(false);
@@ -2084,9 +1982,8 @@ pub enum Processors {
 }
 
 /// A per-process fact (`Fact::Processors`): no world is keyed on it.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn processors(set: Processors) -> u64 {
-    owner_guard("processors");
     p_read(Fact::Processors, "processors".into());
     crate::flight::value("processors", || count_processors(set))
 }
@@ -2112,9 +2009,8 @@ fn count_processors(set: Processors) -> u64 {
 /// probes compare work at two sizes by it. None where the kernel refuses
 /// counters (perf_event_paranoid above 2, no PMU) or cannot keep this one
 /// counting all the time: a number is always a whole count.
-// HOST(pure, refused): reads through instruction_count, whose first call gates the counter's open
+// HOST(pure): reads through instruction_count, whose first call gates the counter's open
 pub(crate) fn thread_instructions() -> Option<u64> {
-    owner_guard("thread_instructions");
     crate::flight::value("instructions", instruction_count)
 }
 
@@ -2123,11 +2019,10 @@ pub(crate) fn thread_instructions() -> Option<u64> {
 /// calls. What a meter hands on to Lisp is a host result, and logged
 /// there. A session installs it as the render thread's meter too
 /// (`romacs_display_protocol::meter`).
-// HOST(pure, refused): this thread's own perf counter, opened on its first call and read: in-process, since
+// HOST(pure): this thread's own perf counter, opened on its first call and read: in-process, since
 // no other process sees the counter (L1b-0's ruling (b))
 #[must_use]
 pub fn instruction_count() -> Option<u64> {
-    owner_guard("instruction_count");
     INSTRUCTION_COUNTER.with(|counter| {
         let mut counter = counter.borrow_mut();
         counter.get_or_insert_with(open_instruction_counter).as_ref().and_then(read_counter)
@@ -2154,9 +2049,8 @@ fn read_counter(fd: &std::os::fd::OwnedFd) -> Option<u64> {
 
 /// The kernel's clock ticks per second (`_SC_CLK_TCK`), the unit of
 /// /proc's process times.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn clock_ticks_per_second() -> u64 {
-    owner_guard("clock_ticks_per_second");
     Some(rustix::param::clock_ticks_per_second()).filter(|&n| n > 0).unwrap_or(100)
 }
 
@@ -2164,12 +2058,43 @@ pub fn clock_ticks_per_second() -> u64 {
 /// [`instruction_count`] is: the stall watchdog reads it on the evaluator's
 /// thread to split a span of work into running and waiting, so it is
 /// neither logged for a replay nor counted among the host calls.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn thread_cpu_time() -> std::time::Duration {
-    owner_guard("thread_cpu_time");
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     std::time::Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
+}
+
+/// How long the calling thread has been ready to run and was not, ever: the
+/// kernel's run delay (the second figure of `/proc/thread-self/schedstat`),
+/// which grows while other work has the processors.  A meter, as
+/// [`instruction_count`] is.  None where the kernel keeps no scheduler
+/// statistics, or the file cannot be read.
+// HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
+pub fn thread_run_delay() -> Option<std::time::Duration> {
+    RUN_DELAY_FILE.with(|file| {
+        let mut file = file.borrow_mut();
+        let opened = file.get_or_insert_with(|| std::fs::File::open("/proc/thread-self/schedstat").ok()).as_ref()?;
+        let mut text = [0u8; 96];
+        let length = std::os::unix::fs::FileExt::read_at(opened, &mut text, 0).ok()?;
+        run_delay(std::str::from_utf8(&text[..length]).ok()?)
+    })
+}
+
+/// The run delay in a `schedstat` file's TEXT: its second figure, in
+/// nanoseconds.  None when its first, the thread's time on a processor, is
+/// zero: a thread that reads its own has run, so the kernel keeps none.
+fn run_delay(text: &str) -> Option<std::time::Duration> {
+    let mut figures = text.split_whitespace().map(|figure| figure.parse::<u64>().ok());
+    figures.next()?.filter(|&ran| ran > 0)?;
+    figures.next()?.map(std::time::Duration::from_nanos)
+}
+
+thread_local! {
+    /// The calling thread's own `schedstat`, once opened (None inside:
+    /// none).  Its name is resolved at its opening.
+    static RUN_DELAY_FILE: std::cell::RefCell<Option<Option<std::fs::File>>> = const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {
@@ -2179,9 +2104,8 @@ thread_local! {
 }
 
 /// A collection on this thread took NS nanoseconds (`Vm::collect_until_key`).
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub(crate) fn note_collection_time(ns: u64) {
-    owner_guard("note_collection_time");
     COLLECTION_NS.with(|total| total.set(total.get().saturating_add(ns)));
 }
 
@@ -2189,18 +2113,16 @@ pub(crate) fn note_collection_time(ns: u64) {
 /// watchdog's share of a span spent collecting.  A meter, like
 /// [`thread_cpu_time`]; collections in build mode are not timed
 /// ([`collection_clock`]), so they add nothing.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn collection_time() -> std::time::Duration {
-    owner_guard("collection_time");
     std::time::Duration::from_nanos(COLLECTION_NS.with(Cell::get))
 }
 
 /// The time since boot, suspended time included (`CLOCK_BOOTTIME`), as
 /// GNU's get_host_uptime reads it; None where the clock is missing.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn boot_clock() -> Option<std::time::Duration> {
-    owner_guard("boot_clock");
     crate::flight::value("boot-clock", || {
         let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
         Some(std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
@@ -2209,9 +2131,8 @@ pub fn boot_clock() -> Option<std::time::Duration> {
 
 /// sysinfo(2)'s RAM and swap totals and free amounts, in bytes:
 /// (total RAM, free RAM, total swap, free swap).
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn memory_info() -> Option<[u64; 4]> {
-    owner_guard("memory_info");
     p_read(Fact::Machine, "memory-info".into());
     crate::flight::value("memory-info", || {
         let si = rustix::system::sysinfo();
@@ -2222,9 +2143,8 @@ pub fn memory_info() -> Option<[u64; 4]> {
 
 /// getloadavg(3): the 1, 5 and 15 minute averages, as glibc derives them
 /// from sysinfo(2)'s fixed-point loads (SI_LOAD_SHIFT, 16 bits).
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn load_average() -> Option<Vec<f64>> {
-    owner_guard("load_average");
     p_read(Fact::Machine, "load-average".into());
     crate::flight::value("load-average", || {
         Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
@@ -2232,24 +2152,21 @@ pub fn load_average() -> Option<Vec<f64>> {
 }
 
 /// The memory page size in bytes (`getpagesize`).
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn page_size() -> u64 {
-    owner_guard("page_size");
     Some(rustix::param::page_size() as u64).filter(|&n| n > 0).unwrap_or(4096)
 }
 
 /// A time-zone file's bytes: `/etc/localtime`, a TZ file or a zoneinfo entry.
 // HOST(block): reads a time-zone file by path, which TZ may name: a FIFO there blocks
 pub fn zone_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    owner_guard("zone_file");
     counted(Class::Block);
     read_path(path.as_ref())
 }
 
 /// The wall clock; in build mode the build time.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn clock() -> SystemTime {
-    owner_guard("clock");
     if capturing() {
         p_read(Fact::Clock, "clock".into());
         return with_build(|b| b.pinned.clock).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -2260,9 +2177,8 @@ pub fn clock() -> SystemTime {
 /// The processor time this process has used, user and system, as
 /// `getrusage (RUSAGE_SELF)` sums them (GNU sysdep.c
 /// `get-internal-run-time'); in build mode none, a per-process fact.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn run_time() -> io::Result<std::time::Duration> {
-    owner_guard("run_time");
     if capturing() {
         p_read(Fact::Monotonic, "run time".into());
         return Ok(std::time::Duration::ZERO);
@@ -2273,16 +2189,14 @@ pub fn run_time() -> io::Result<std::time::Duration> {
 /// The processor time this process has used, read live and never logged:
 /// for a process outside the session's own results (a mark twin's child,
 /// `twin.rs`, whose usage starts at its fork).
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub(crate) fn live_run_time() -> io::Result<std::time::Duration> {
-    owner_guard("live_run_time");
     sys::self_usage().map(|(user, system)| user + system)
 }
 
 /// The monotonic clock, for deadlines and measurement.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn monotonic() -> Instant {
-    owner_guard("monotonic");
     if building() {
         p_read(Fact::Monotonic, "monotonic clock".into());
     }
@@ -2291,15 +2205,14 @@ pub fn monotonic() -> Instant {
 
 /// The instant a flight recording or replay counts its times from: never
 /// logged itself.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub(crate) fn flight_base() -> Instant {
-    owner_guard("flight_base");
     Instant::now()
 }
 
 /// F with every signal blocked on this thread, so threads it starts leave
 /// signals to the threads that handle them.
-// HOST(pure, internal): this thread's own signal mask, which no other party observes (rule 5), restored
+// HOST(pure): this thread's own signal mask, which no other party observes (rule 5), restored
 // before it returns
 pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
     sys::with_signals_blocked(f)
@@ -2308,28 +2221,25 @@ pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
 /// When a collection started, for `gc-elapsed'; none in build mode, nor in
 /// a builder whose recording has ended (its capture collects), so a world's
 /// heap never depends on how long its collections took.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn collection_clock() -> Option<Instant> {
-    owner_guard("collection_clock");
     (!building() && !crate::world::arena::heap_is_image()).then(Instant::now)
 }
 
 /// Now, for a timing statistic of the VM's own (`romacs-macro-invalidation-stats`):
 /// none where `collection_clock` gives none, so a world's heap never
 /// depends on how long anything took.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn stat_clock() -> Option<Instant> {
-    owner_guard("stat_clock");
     collection_clock()
 }
 
 // Effects.
 
 /// Four bytes of kernel entropy; in build mode the pinned seed.
-// HOST(pure, live): a clock, a meter or entropy: a query
+// HOST(pure): a clock, a meter or entropy: a query
 pub fn random_seed() -> io::Result<[u8; 4]> {
-    owner_guard("random_seed");
     if capturing() {
         p_read(Fact::Seed, "random seed".into());
         return Ok(with_build(|b| b.pinned.seed).unwrap_or_default());
@@ -2342,7 +2252,6 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 /// PATH opened with OPTIONS for writing only: reads go through `Input`.
 // HOST(acquisition): opens PATH for writing, which may create it
 pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
-    owner_guard("open_output");
     wrote(path.as_ref());
     effect(Class::Acquisition, || format!("write {}", bytes(path.as_ref())))?;
     let created = absent(path.as_ref());
@@ -2357,7 +2266,6 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 /// so an issuance that changed nothing commits nothing.
 // HOST(escape): changes an output file's content
 pub fn clone_file(dest: &File, source: &Input) -> bool {
-    owner_guard("clone_file");
     counted(Class::Escape);
     if rustix::fs::ioctl_ficlone(dest, &source.0).is_ok() {
         crossing(Class::Escape);
@@ -2372,7 +2280,6 @@ pub fn clone_file(dest: &File, source: &Input) -> bool {
 
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
 pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    owner_guard("write");
     wrote(path.as_ref());
     effect(Class::Acquisition, || format!("write {}", self::bytes(path.as_ref())))?;
     let created = absent(path.as_ref());
@@ -2383,7 +2290,6 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
 
 // HOST(escape): a rename or delete others see
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("rename");
     wrote(from.as_ref());
     wrote(to.as_ref());
     effect(Class::Escape, || format!("rename {} {}", bytes(from.as_ref()), bytes(to.as_ref())))?;
@@ -2396,14 +2302,12 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 /// fsync the directory DIR, so a rename into it survives a host crash.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
 pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("sync_dir");
     effect(Class::Escape, || format!("sync directory {}", bytes(dir.as_ref())))?;
     File::open(dir)?.sync_all()
 }
 
 // HOST(escape): a rename or delete others see
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("remove_file");
     wrote(path.as_ref());
     effect(Class::Escape, || format!("delete {}", bytes(path.as_ref())))?;
     let result = crate::flight::checked("remove-file", || bytes(path.as_ref()), || std::fs::remove_file(&path), |r| crate::flight::outcome(r, |()| 0));
@@ -2413,7 +2317,6 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
 
 // HOST(escape): a rename or delete others see
 pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("remove_dir");
     wrote(path.as_ref());
     effect(Class::Escape, || format!("delete directory {}", bytes(path.as_ref())))?;
     let result = crate::flight::checked("remove-dir", || bytes(path.as_ref()), || std::fs::remove_dir(&path), |r| crate::flight::outcome(r, |()| 0));
@@ -2424,7 +2327,6 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
 /// mkdir with MODE before the umask.
 // HOST(acquisition): makes a file or directory name
 pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-    owner_guard("create_dir");
     wrote(path.as_ref());
     effect(Class::Acquisition, || format!("make directory {}", bytes(path.as_ref())))?;
     use std::os::unix::fs::DirBuilderExt;
@@ -2435,7 +2337,6 @@ pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
 
 // HOST(acquisition): makes a file or directory name
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("create_dir_all");
     wrote(path.as_ref());
     effect(Class::Acquisition, || format!("make directory {}", bytes(path.as_ref())))?;
     let created = absent(path.as_ref());
@@ -2446,7 +2347,6 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 
 // HOST(acquisition): makes a file or directory name
 pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("hard_link");
     wrote(link.as_ref());
     effect(Class::Acquisition, || format!("link {}", bytes(link.as_ref())))?;
     let result = crate::flight::checked("link", || bytes(link.as_ref()), || std::fs::hard_link(&original, &link), |r| crate::flight::outcome(r, |()| 0));
@@ -2457,7 +2357,6 @@ pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Resu
 
 // HOST(acquisition): makes a file or directory name
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-    owner_guard("symlink");
     wrote(link.as_ref());
     effect(Class::Acquisition, || format!("symlink {}", bytes(link.as_ref())))?;
     let result = crate::flight::checked("symlink", || bytes(link.as_ref()), || std::os::unix::fs::symlink(&target, &link), |r| crate::flight::outcome(r, |()| 0));
@@ -2469,14 +2368,12 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<(
 /// output, through the descriptor its caller checked (not the path).
 // HOST(escape): changes an output file's content
 pub fn truncate(file: &File) -> io::Result<()> {
-    owner_guard("truncate");
     counted(Class::Escape);
     crate::flight::checked("ftruncate", String::new, || file.set_len(0), |r| crate::flight::outcome(r, |()| 0))
 }
 
 // HOST(escape): changes a file's metadata others see
 pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-    owner_guard("fchown");
     counted(Class::Escape);
     crate::flight::checked("fchown", String::new, || std::os::unix::fs::fchown(file, uid, gid), |r| crate::flight::outcome(r, |()| 0))
 }
@@ -2484,7 +2381,6 @@ pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>
 /// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW.
 // HOST(escape): changes a file's metadata others see
 pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
-    owner_guard("chmod");
     wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
     effect(Class::Escape, || format!("chmod {}", String::from_utf8_lossy(path.to_bytes())))?;
     let name = Path::new(OsStr::from_bytes(path.to_bytes()));
@@ -2497,7 +2393,6 @@ pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
 /// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
 // HOST(escape): a rename or delete others see
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
-    owner_guard("rename_noreplace");
     wrote(Path::new(OsStr::from_bytes(to.to_bytes())));
     effect(Class::Escape, || format!("rename {}", String::from_utf8_lossy(to.to_bytes())))?;
     let (from_name, to_name) = (Path::new(OsStr::from_bytes(from.to_bytes())), Path::new(OsStr::from_bytes(to.to_bytes())));
@@ -2513,7 +2408,6 @@ pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
 /// now; a symlink's own under NOFOLLOW.
 // HOST(escape): changes a file's metadata others see
 pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::Result<()> {
-    owner_guard("set_times");
     wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
     effect(Class::Escape, || format!("set times {}", String::from_utf8_lossy(path.to_bytes())))?;
     let stamp = match time {
@@ -2531,7 +2425,6 @@ pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::R
 /// XXXXXX replaced, and that name.
 // HOST(acquisition): makes a file or directory name
 pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
-    owner_guard("temp_file");
     effect(Class::Acquisition, || format!("temporary file {}", bytes(template)))?;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let (name, file) = sys::temp_file(template.as_os_str().as_bytes())?;
@@ -2548,7 +2441,6 @@ pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
 // HOST(acquisition): the world build's guard on a child: the caller's `.spawn(`, `.output(` or
 // `.status(` is classed too
 pub fn command(program: impl AsRef<OsStr>) -> io::Result<Command> {
-    owner_guard("command");
     effect(Class::Acquisition, || format!("run {}", String::from_utf8_lossy(program.as_ref().as_bytes())))?;
     Ok(child(program))
 }
@@ -2557,7 +2449,7 @@ pub fn command(program: impl AsRef<OsStr>) -> io::Result<Command> {
 /// markers (`LAUNCH_MARKERS`): every child of this program starts from one,
 /// through `command` when the VM starts it. A child that is to have a marker
 /// sets it.
-// HOST(pure, internal): builds a Command in memory; the `.spawn(`, `.output(` or `.status(` at the caller
+// HOST(pure): builds a Command in memory; the `.spawn(`, `.output(` or `.status(` at the caller
 // starts the child
 pub fn child(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
@@ -2577,7 +2469,6 @@ pub fn child(program: impl AsRef<OsStr>) -> Command {
 /// replaced before it is copied.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os::fd::RawFd; 3]) -> io::Result<i32> {
-    owner_guard("spawn_child");
     use std::ffi::CString;
     effect(Class::Acquisition, || format!("run {}", String::from_utf8_lossy(argv.first().map_or(&[][..], Vec::as_slice))))?;
     let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
@@ -2590,7 +2481,6 @@ pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os:
 /// fact of a build.
 // HOST(block): a bare open by path, with no O_NONBLOCK: a FIFO there blocks; a regular file is pure
 pub fn open_world_file(path: impl AsRef<Path>) -> io::Result<File> {
-    owner_guard("open_world_file");
     counted(Class::Block);
     File::open(path)
 }
@@ -2629,7 +2519,6 @@ pub enum Flock {
 // HOST(acquisition): a flock others see, held until its file closes; a blocking HOW also waits
 // (acquisition first)
 pub fn lock(fd: impl std::os::fd::AsFd, how: Flock) -> io::Result<bool> {
-    owner_guard("lock");
     use rustix::fs::FlockOperation as Op;
     counted(Class::Acquisition);
     let operation = match how {
@@ -2651,7 +2540,6 @@ pub fn lock(fd: impl std::os::fd::AsFd, how: Flock) -> io::Result<bool> {
 /// What fcntl(2) reports.
 // HOST(escape): changes a descriptor's flags: no inverse (the closing rule)
 pub fn close_on_exec(fd: impl std::os::fd::AsFd) -> io::Result<()> {
-    owner_guard("close_on_exec");
     counted(Class::Escape);
     rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).map_err(io::Error::from)
 }
@@ -2662,7 +2550,6 @@ pub fn close_on_exec(fd: impl std::os::fd::AsFd) -> io::Result<()> {
 /// store's own, never a fact of a build.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<File> {
-    owner_guard("open_store_file");
     use std::os::unix::fs::OpenOptionsExt;
     counted(Class::Acquisition);
     let mut options = OpenOptions::new();
@@ -2682,7 +2569,6 @@ pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<Fil
 /// opening it is, no effect of a build's recipe.
 // HOST(escape): changes a file's metadata others see
 pub fn make_store_private(dir: &OwnedFd) -> io::Result<()> {
-    owner_guard("make_store_private");
     counted(Class::Escape);
     rustix::fs::fchmod(dir, rustix::fs::Mode::from_raw_mode(0o700)).map_err(os)
 }
@@ -2697,7 +2583,6 @@ pub fn make_store_private(dir: &OwnedFd) -> io::Result<()> {
 /// sticky, or another user could swap what lies below it.
 // HOST(acquisition): makes a file or directory name
 pub fn open_store_dir(path: &Path, create: bool) -> io::Result<std::os::fd::OwnedFd> {
-    owner_guard("open_store_dir");
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::ffi::OsStrExt;
     let fail = |why: String| io::Error::new(io::ErrorKind::PermissionDenied, why);
@@ -2745,9 +2630,8 @@ pub fn open_store_dir(path: &Path, create: bool) -> io::Result<std::os::fd::Owne
 }
 
 /// Whether the directory DIR holds nothing.
-// HOST(pure, live): reads a world store's regular file or directory, never blocking on what is no file
+// HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn store_dir_is_empty(dir: std::os::fd::BorrowedFd<'_>) -> io::Result<bool> {
-    owner_guard("store_dir_is_empty");
     // A copy shares DIR's offset, as the stream fdopendir made of one did.
     let copy = rustix::io::fcntl_dupfd_cloexec(dir, 0).map_err(os)?;
     let mut buffer = Vec::with_capacity(8192);
@@ -2765,7 +2649,6 @@ pub fn store_dir_is_empty(dir: std::os::fd::BorrowedFd<'_>) -> io::Result<bool> 
 /// (openat), so nothing above is resolved again.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file_at(dir: std::os::fd::BorrowedFd<'_>, name: &str, how: StoreOpen) -> io::Result<File> {
-    owner_guard("open_store_file_at");
     use rustix::fs::OFlags;
     counted(Class::Acquisition);
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | match how {
@@ -2794,9 +2677,8 @@ fn regular_and_blocking(file: File, name: impl std::fmt::Display, how: StoreOpen
 }
 
 /// A world store's regular file at PATH, read whole (`open_store_file`).
-// HOST(pure, live): reads a world store's regular file or directory, never blocking on what is no file
+// HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn read_store_file(path: impl AsRef<Path>) -> io::Result<String> {
-    owner_guard("read_store_file");
     use std::io::Read;
     let mut text = String::new();
     open_store_file(path, StoreOpen::Read)?.read_to_string(&mut text)?;
@@ -2807,7 +2689,6 @@ pub fn read_store_file(path: impl AsRef<Path>) -> io::Result<String> {
 /// emptied first (`open_store_file`).
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
 pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    owner_guard("write_store_file");
     use std::io::Write;
     counted(Class::Acquisition);
     open_store_file(path, StoreOpen::Write { create: true, truncate: true })?.write_all(bytes.as_ref())
@@ -2817,7 +2698,6 @@ pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::
 /// only whether PID exists and may be signalled.
 // HOST(escape): a signal to a process
 pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
-    owner_guard("kill");
     effect(Class::Escape, || format!("signal {signal} to {pid}"))?;
     sys::kill(pid, signal)
 }
@@ -2825,7 +2705,6 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
 /// A pidfd for PID, readable once it exits.
 // HOST(acquisition): a pidfd: a descriptor made
 pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
-    owner_guard("pidfd_open");
     effect(Class::Acquisition, || format!("pidfd {pid}")).ok()?;
     rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
 }
@@ -2837,7 +2716,6 @@ pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
 /// refuses it but no crossing; a send that publishes it is the escape.
 // HOST(acquisition, internal): a private memfd, which leaves the process only through a frame's send
 pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
-    owner_guard("sealed_memfd");
     use rustix::fs::MemfdFlags;
     use std::io::Write;
     gate(|| "memfd".into())?;
@@ -2852,9 +2730,8 @@ const SEALS: rustix::fs::SealFlags = rustix::fs::SealFlags::WRITE.union(rustix::
 /// FILE's bytes, when `sealed_memfd`'s seals are on it; a descriptor another
 /// process sent is refused otherwise, since its bytes could change under
 /// the reader.
-// HOST(pure, live): reads a world store's regular file or directory, never blocking on what is no file
+// HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
-    owner_guard("read_sealed");
     use std::os::unix::fs::FileExt;
     if !rustix::fs::fcntl_get_seals(file).is_ok_and(|seals| seals.contains(SEALS)) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "frozen region descriptor is not sealed"));
@@ -2871,7 +2748,6 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
 /// inotify_init1(2), close-on-exec and nonblocking.
 // HOST(acquisition): a file-notify descriptor or watch
 pub fn inotify_init() -> io::Result<OwnedFd> {
-    owner_guard("inotify_init");
     use rustix::fs::inotify::CreateFlags;
     effect(Class::Acquisition, || "inotify".into())?;
     rustix::fs::inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(os)
@@ -2880,7 +2756,6 @@ pub fn inotify_init() -> io::Result<OwnedFd> {
 /// inotify_add_watch(2): PATH's watch descriptor on FD with MASK.
 // HOST(acquisition): a file-notify descriptor or watch
 pub fn inotify_add_watch(fd: std::os::fd::BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Result<i32> {
-    owner_guard("inotify_add_watch");
     effect(Class::Acquisition, || format!("inotify watch {}", path.to_string_lossy()))?;
     rustix::fs::inotify::add_watch(fd, path, rustix::fs::inotify::WatchFlags::from_bits_retain(mask)).map_err(os)
 }
@@ -2888,7 +2763,6 @@ pub fn inotify_add_watch(fd: std::os::fd::BorrowedFd<'_>, path: &CStr, mask: u32
 /// inotify_rm_watch(2).
 // HOST(escape): drops a watch: no inverse
 pub fn inotify_rm_watch(fd: std::os::fd::BorrowedFd<'_>, wd: i32) -> io::Result<()> {
-    owner_guard("inotify_rm_watch");
     counted(Class::Escape);
     rustix::fs::inotify::remove_watch(fd, wd).map_err(os)
 }
@@ -2897,7 +2771,6 @@ pub fn inotify_rm_watch(fd: std::os::fd::BorrowedFd<'_>, wd: i32) -> io::Result<
 /// when nothing is queued (FD is nonblocking).
 // HOST(take): the queued file-notify events, nonblocking, consumed
 pub fn inotify_read(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<Vec<u8>> {
-    owner_guard("inotify_read");
     counted(Class::Take);
     let queued = rustix::io::ioctl_fionread(fd).map_err(os)?;
     // One record at least, whatever FIONREAD said, so a read never fails
@@ -2916,7 +2789,6 @@ pub fn inotify_read(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<Vec<u8>> {
 /// FD nonblocking: a worker's inherited control socket.
 // HOST(escape): changes a descriptor's flags: no inverse (the closing rule)
 pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-    owner_guard("set_nonblocking");
     counted(Class::Escape);
     set_blocking(fd, false)
 }
@@ -2934,7 +2806,6 @@ fn set_blocking(fd: std::os::fd::BorrowedFd<'_>, blocking: bool) -> io::Result<(
 /// buffer makes a send fail with `WouldBlock` rather than wait.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
-    owner_guard("socketpair");
     use rustix::net::{AddressFamily, SocketFlags, SocketType};
     effect(Class::Acquisition, || "socketpair".into())?;
     rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).map_err(os)
@@ -2944,7 +2815,6 @@ pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
 /// `WouldBlock` when the peer's buffer is full (a bounded queue).
 // HOST(escape): a packet to an isolate worker: a send
 pub fn send_packet(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8], fd: Option<std::os::fd::BorrowedFd<'_>>) -> io::Result<()> {
-    owner_guard("send_packet");
     effect(Class::Escape, || "sendmsg".into())?;
     sendmsg_packet(socket, bytes, fd)
 }
@@ -2957,7 +2827,6 @@ pub fn send_packet(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8], fd: Option
 /// As `send_packet`'s.
 // HOST(escape, internal): the owner's channel to its master, which L1b §3.2 lists as runtime-internal
 pub fn send_control(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
-    owner_guard("send_control");
     gate(|| "sendmsg".into())?;
     sendmsg_packet(socket, bytes, None)
 }
@@ -2986,7 +2855,6 @@ fn sendmsg_packet(socket: std::os::fd::BorrowedFd<'_>, bytes: &[u8], fd: Option<
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: std::os::fd::BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    owner_guard("recv_packet");
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
     counted(Class::Block);
     let mut bytes = vec![0u8; capacity];
@@ -3021,7 +2889,6 @@ const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
 /// gives `ESRCH`, while its group, still alive without it, is signalled.
 // HOST(escape): a signal to a process
 pub fn pidfd_send_signal(pidfd: std::os::fd::BorrowedFd<'_>, signal: i32, group: bool) -> io::Result<()> {
-    owner_guard("pidfd_send_signal");
     effect(Class::Escape, || format!("pidfd signal {signal}"))?;
     sys::pidfd_send_signal(pidfd, signal, if group { PIDFD_SIGNAL_PROCESS_GROUP } else { 0 })
 }
@@ -3030,15 +2897,13 @@ pub fn pidfd_send_signal(pidfd: std::os::fd::BorrowedFd<'_>, signal: i32, group:
 /// exits. The caller checks `parent_pid` after, for a parent gone before.
 // HOST(escape): sets the kernel's death signal: a process attribute the host keeps
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
-    owner_guard("set_parent_death_signal");
     effect(Class::Escape, || "pdeathsig".into())?;
     let signal = rustix::process::Signal::from_named_raw(signal).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
     rustix::process::set_parent_process_death_signal(Some(signal)).map_err(os)
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn parent_pid() -> i32 {
-    owner_guard("parent_pid");
     if building() {
         p_read(Fact::Pid, "ppid".into());
         return 0;
@@ -3080,16 +2945,14 @@ extern "C" fn note_terminate(_: libc::c_int) {
 }
 
 /// The read end of the wake pipe, once `catch_isolate_signals' made it.
-// HOST(pure, internal-skipped): the wake pipe's descriptor number
+// HOST(pure): the wake pipe's descriptor number
 pub fn isolate_wake_fd() -> Option<std::os::fd::RawFd> {
-    if owner_skips() { return None; }
     let fd = WAKE_READ.load(std::sync::atomic::Ordering::SeqCst);
     (fd >= 0).then_some(fd)
 }
 /// Empty the wake pipe: the flags, not the bytes, say what happened.
 // HOST(take): empties the wake pipe: consumed host input
 pub fn drain_isolate_wake() {
-    owner_guard("drain_isolate_wake");
     counted(Class::Take);
     if let Some(fd) = isolate_wake_fd() {
         sys::drain(fd);
@@ -3102,7 +2965,6 @@ pub fn drain_isolate_wake() {
 // HOST(acquisition): the test hook that blocks, but first makes the file READY (acquisition comes first)
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn test_block(ready: &Path, seconds: u64) -> io::Result<()> {
-    owner_guard("test_block");
     counted(Class::Acquisition);
     std::fs::write(ready, b"")?;
     std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -3112,14 +2974,13 @@ pub fn test_block(ready: &Path, seconds: u64) -> io::Result<()> {
 /// A worker ends within SECONDS of its first SIGTERM: a termination is a
 /// flag its loop reads, which a worker blocked inside a primitive never
 /// does, and with its spawner gone nothing else would end it.
-// HOST(pure, internal): a process-wide flag of this process: no host access
+// HOST(pure): a process-wide flag of this process: no host access
 pub fn limit_termination(seconds: u32) {
     TERMINATE_LIMIT.store(seconds, std::sync::atomic::Ordering::SeqCst);
 }
 
 // HOST(acquisition): installs the SIGUSR1 and SIGTERM handlers and makes the wake pipe
 pub fn catch_isolate_signals() -> io::Result<()> {
-    owner_guard("catch_isolate_signals");
     if WAKE_READ.load(std::sync::atomic::Ordering::SeqCst) < 0 {
         use rustix::pipe::PipeFlags;
         use std::os::fd::IntoRawFd;
@@ -3138,19 +2999,17 @@ pub fn catch_isolate_signals() -> io::Result<()> {
 
 /// An interrupt or a termination was signalled and not yet taken: two
 /// relaxed loads, for the engine's safepoints.
-// HOST(pure, internal-skipped): looks at a signal flag, takes nothing
+// HOST(pure): looks at a signal flag, takes nothing
 #[inline(always)]
 pub fn interrupt_pending() -> bool {
-    if owner_skips() { return false; }
     INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) || TERMINATE.load(std::sync::atomic::Ordering::Relaxed)
 }
 /// What the engine's safepoints poll: an interrupt or termination, or a
 /// user signal that arrived since one last looked, which may be a debug
 /// event (`Vm::take_debug_event'). Three relaxed loads.
-// HOST(pure, internal-skipped): looks at a signal flag, takes nothing
+// HOST(pure): looks at a signal flag, takes nothing
 #[inline(always)]
 pub fn safepoint_pending() -> bool {
-    if owner_skips() { return false; }
     interrupt_pending() || USER_SIGNAL_ARRIVED.load(std::sync::atomic::Ordering::Relaxed)
 }
 /// keyboard.c handle_user_signal: SIGUSR1 and SIGUSR2 are input, counted
@@ -3181,9 +3040,8 @@ extern "C" fn note_user_signal(signal: libc::c_int) {
     if fd >= 0 { sys::wake(fd); }
 }
 /// Forget that a user signal arrived: the safepoints stop asking.
-// HOST(pure, internal-skipped): clears a flag of this process: no host access
+// HOST(pure): clears a flag of this process: no host access
 pub fn clear_user_signal_arrival() {
-    if owner_skips() { return; }
     USER_SIGNAL_ARRIVED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 /// The user signal events, in USER_SIGNAL_EVENTS's order: bit I of a mask
@@ -3191,16 +3049,14 @@ pub fn clear_user_signal_arrival() {
 pub const USER_SIGNAL_NAMES: [&str; 2] = [USER_SIGNAL_EVENTS[0].1, USER_SIGNAL_EVENTS[1].1];
 /// Whether a user signal of MASK is pending: one relaxed load each, for a
 /// native probe (a search, a process wait) to stop for a debug event.
-// HOST(pure, internal-skipped): looks at a signal flag, takes nothing
+// HOST(pure): looks at a signal flag, takes nothing
 #[inline]
 pub fn user_signal_waiting(mask: u8) -> bool {
-    if owner_skips() { return false; }
     USER_SIGNALS.iter().enumerate().any(|(i, count)| mask & 1 << i != 0 && count.load(std::sync::atomic::Ordering::Relaxed) != 0)
 }
 /// Take one pending user signal of each event in MASK: whether any was.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signals(mask: u8) -> bool {
-    owner_guard("take_user_signals");
     counted(Class::Take);
     USER_SIGNALS.iter().enumerate().filter(|&(i, count)| {
         mask & 1 << i != 0 && count.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
@@ -3208,7 +3064,6 @@ pub fn take_user_signals(mask: u8) -> bool {
 }
 // HOST(acquisition): installs the SIGUSR1 and SIGUSR2 handlers
 pub fn catch_user_signals() -> io::Result<()> {
-    owner_guard("catch_user_signals");
     counted(Class::Acquisition);
     for (signal, _) in USER_SIGNAL_EVENTS {
         sys::catch_signal(signal, note_user_signal, libc::SA_RESTART)?;
@@ -3218,7 +3073,6 @@ pub fn catch_user_signals() -> io::Result<()> {
 /// A pending user signal's event, SIGUSR2's first, taking it.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signal() -> Option<&'static str> {
-    owner_guard("take_user_signal");
     counted(Class::Take);
     USER_SIGNALS.iter().zip(USER_SIGNAL_EVENTS).find_map(|(count, (_, event))| {
         count.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1))
@@ -3229,13 +3083,11 @@ pub fn take_user_signal() -> Option<&'static str> {
 /// Take the pending interrupt, if any.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_interrupt() -> bool {
-    owner_guard("take_interrupt");
     counted(Class::Take);
     INTERRUPT.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
-// HOST(pure, internal-skipped): looks at a signal flag, takes nothing
+// HOST(pure): looks at a signal flag, takes nothing
 pub fn terminate_pending() -> bool {
-    if owner_skips() { return false; }
     TERMINATE.load(std::sync::atomic::Ordering::SeqCst)
 }
 /// A termination's one `quit`: true the first time after SIGTERM, so the
@@ -3243,7 +3095,6 @@ pub fn terminate_pending() -> bool {
 static TERMINATE_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_terminate_quit() -> bool {
-    owner_guard("take_terminate_quit");
     counted(Class::Take);
     TERMINATE.load(std::sync::atomic::Ordering::SeqCst) && !TERMINATE_QUIT.swap(true, std::sync::atomic::Ordering::SeqCst)
 }
@@ -3257,7 +3108,6 @@ pub fn take_terminate_quit() -> bool {
 /// no pre_exec, so no driver's atfork handler runs.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::Result<i32> {
-    owner_guard("spawn_isolate");
     counted(Class::Acquisition);
     let mut command = command(program)?;
     command.arg("--isolate").arg("0").args(args).stdin(socket).stdout(std::process::Stdio::null());
@@ -3269,7 +3119,6 @@ pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::
 /// with its parent flushed twice.
 // HOST(escape): ends the process: its parent sees it
 pub fn exit_at_once(code: i32) -> ! {
-    owner_guard("exit_at_once");
     counted(Class::Escape);
     sys::exit_at_once(code)
 }
@@ -3279,9 +3128,8 @@ static FORKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 /// The threads of this process other than its main thread and the
 /// caller (/proc/self/task): those a fork from the caller would lose.
-// HOST(pure, live): reads /proc/self/task
+// HOST(pure): reads /proc/self/task
 pub fn other_threads() -> io::Result<Vec<i32>> {
-    owner_guard("other_threads");
     let (main, caller) = (std::process::id() as i32, rustix::thread::gettid().as_raw_nonzero().get());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
@@ -3297,7 +3145,6 @@ pub fn other_threads() -> io::Result<Vec<i32>> {
 /// its own with `forked_child_reset`.
 // HOST(acquisition): starts a child process (a spawn)
 pub fn fork_isolate() -> io::Result<i32> {
-    owner_guard("fork_isolate");
     counted(Class::Acquisition);
     // Every signal is blocked across the fork: the parent puts its mask back
     // at once, the child only at the end of `forked_child_reset`, so a signal
@@ -3324,7 +3171,7 @@ static FORK_MASK: std::sync::Mutex<Option<sys::SignalMask>> = std::sync::Mutex::
 struct RestoreForkMask(Option<sys::SignalMask>);
 
 impl Drop for RestoreForkMask {
-    // HOST(pure, internal): this thread's own signal mask, which no other party observes, put back
+    // HOST(pure): this thread's own signal mask, which no other party observes, put back
     fn drop(&mut self) {
         if let Some(mask) = self.0.take() { sys::restore_signals(&mask); }
     }
@@ -3341,7 +3188,6 @@ impl Drop for RestoreForkMask {
 /// (`_exit`), and ends at once if that thread was gone before it could ask.
 // HOST(acquisition): starts a child process (a spawn)
 pub(crate) fn fork_threaded() -> io::Result<i32> {
-    owner_guard("fork_threaded");
     counted(Class::Acquisition);
     let parent = std::process::id();
     let pid = crate::world::arena::across_fork(|| romacs_allocator::file_heap::lazily(fork))?;
@@ -3358,9 +3204,8 @@ fn fork() -> io::Result<i32> {
 
 /// Whether this process is a child forked from a zygote: it ends with
 /// `exit`, since no main thread is left to return to.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn forked_child() -> bool {
-    owner_guard("forked_child");
     FORKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
@@ -3370,7 +3215,6 @@ pub fn forked_child() -> bool {
 /// counter (the inherited one counts the zygote's thread).
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
-    owner_guard("forked_child_reset");
     use std::sync::atomic::Ordering;
     counted(Class::Acquisition);
     // What was sent the child since the fork is its own: delivered once the
@@ -3400,17 +3244,15 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 }
 
 /// The calling thread's id.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn thread_id() -> i32 {
-    owner_guard("thread_id");
     crate::flight::value("tid", || rustix::thread::gettid().as_raw_nonzero().get())
 }
 
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
-    owner_guard("thread_affinity");
     use std::hash::{Hash, Hasher};
     let cpus = rustix::thread::sched_getaffinity(rustix::process::Pid::from_raw(tid)).ok()?;
     let (mut count, mut digest) = (0, std::collections::hash_map::DefaultHasher::new());
@@ -3424,9 +3266,8 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
 
 /// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
 /// None once it is gone.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn process_pss(pid: i32) -> Option<u64> {
-    owner_guard("process_pss");
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
     rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok())
 }
@@ -3436,7 +3277,6 @@ pub fn process_pss(pid: i32) -> Option<u64> {
 // HOST(escape): waits for the gate's byte, then closes its read end, which a later write sees as
 // EPIPE (rule 1: escape first)
 pub fn await_gate(gate: OwnedFd) -> bool {
-    owner_guard("await_gate");
     counted(Class::Escape);
     let mut byte = [0u8];
     loop {
@@ -3451,7 +3291,6 @@ pub fn await_gate(gate: OwnedFd) -> bool {
 /// Open GATE, the write end `await_gate` waits on: one byte, then closed.
 // HOST(escape): writes the gate's byte, waking the process that waits
 pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
-    owner_guard("open_gate");
     effect(Class::Escape, || "gate".into())?;
     rustix::io::write(&gate, &[1u8]).map(drop).map_err(os)
 }
@@ -3459,9 +3298,8 @@ pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
 /// The process umask, from /proc/self/status (GNU reads it once at
 /// startup, fileio.c realmask). Checked by a flight as the mask alone:
 /// the rest of the file (the pid, memory counters) is this process's.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn umask() -> io::Result<u32> {
-    owner_guard("umask");
     let status = crate::flight::without(|| read_to_string("/proc/self/status"))?;
     let mask = status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
         .ok_or_else(|| io::Error::other("no Umask in /proc/self/status"));
@@ -3472,7 +3310,6 @@ pub fn umask() -> io::Result<u32> {
 /// leader's name, the one `ps` and `pgrep` show, from any of its threads.
 // HOST(escape): a name `ps` shows: others observe it
 pub fn set_process_name(name: &str) -> io::Result<()> {
-    owner_guard("set_process_name");
     effect(Class::Escape, || "process-name".into())?;
     std::fs::write("/proc/self/comm", name)
 }
@@ -3480,7 +3317,6 @@ pub fn set_process_name(name: &str) -> io::Result<()> {
 /// `emacs_pipe`: a close-on-exec pipe (read end, write end).
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    owner_guard("pipe");
     effect(Class::Acquisition, || "pipe".into())?;
     rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(os)
 }
@@ -3505,7 +3341,6 @@ extern "C" fn note_termination(signal: libc::c_int) {
 /// a handler may not. `termination_signal' takes it.
 // HOST(acquisition): a wake pipe, its reader thread and the SIGTERM and SIGHUP handlers
 pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> io::Result<()> {
-    owner_guard("catch_termination_signals");
     use std::os::fd::IntoRawFd;
     let (reader, writer) = pipe()?;
     // The handlers never block: a full pipe already holds a wake. A new
@@ -3541,7 +3376,6 @@ pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -
 /// thread whose CPU timer fires.) Dropping the sender ends the thread.
 // HOST(acquisition): a sampler thread with its clock and /proc descriptors, in place of a signal timer
 pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {
-    owner_guard("cpu_sampler");
     effect(Class::Acquisition, || "cpu profiler sampler".into())?;
     let clock = sys::ThreadCpuClock::of_this_thread()?;
     let cpu_time = move || clock.now();
@@ -3593,7 +3427,6 @@ fn next_sample(due: Instant, now: Instant, period: std::time::Duration) -> Insta
 /// last call, taken; `pending' only looks.
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn termination_signal(pending: bool) -> Option<i32> {
-    owner_guard("termination_signal");
     use std::sync::atomic::Ordering;
     counted(Class::Take);
     let signal = if pending { TERMINATION.load(Ordering::SeqCst) } else { TERMINATION.swap(0, Ordering::SeqCst) };
@@ -3606,28 +3439,25 @@ static MESSAGES_TO_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// GNU's xdisp.c message_to_stderr writes only in batch; a bare VM's tools
 /// and test runners report through stderr, so that is the default, and an
 /// interactive embedder (the GUI) turns it off: its echo area is no log.
-// HOST(pure, internal): a process-wide flag of this process: no host access
+// HOST(pure): a process-wide flag of this process: no host access
 pub fn set_messages_to_stderr(on: bool) {
     MESSAGES_TO_STDERR.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn messages_to_stderr() -> bool {
-    owner_guard("messages_to_stderr");
     MESSAGES_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// uname's release (editfns.c init_editfns).
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn os_release() -> String {
-    owner_guard("os_release");
     rustix::system::uname().release().to_string_lossy().into_owned()
 }
 
 /// sysconf (_SC_ARG_MAX) / 4, GNU's crude bytes to characters (callproc.c:2249).
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn command_line_max() -> i64 {
-    owner_guard("command_line_max");
     match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n as i64 / 4, _ => 4096 }
 }
 
@@ -3636,22 +3466,20 @@ pub fn command_line_max() -> i64 {
 /// for the whole process.
 static DAEMON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-// HOST(pure, internal): a process-wide flag of this process: no host access
+// HOST(pure): a process-wide flag of this process: no host access
 pub fn set_daemon(name: &str) {
     let _ = DAEMON.set(name.to_owned());
 }
 
 /// The name `daemonp' answers, while this process is a server.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 pub fn daemon() -> Option<&'static str> {
-    owner_guard("daemon");
     DAEMON.get().map(String::as_str)
 }
 
 /// A close-on-exec, nonblocking eventfd: a wakeup counter no file names.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn eventfd() -> io::Result<OwnedFd> {
-    owner_guard("eventfd");
     use rustix::event::EventfdFlags;
     effect(Class::Acquisition, || "eventfd".into())?;
     rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(os)
@@ -3660,7 +3488,6 @@ pub fn eventfd() -> io::Result<OwnedFd> {
 /// allocate_pty with posix_openpt: the master and the slave's name.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
-    owner_guard("allocate_pty");
     use rustix::pty::OpenptFlags;
     effect(Class::Acquisition, || "pty".into())?;
     let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).map_err(os)?;
@@ -3672,7 +3499,6 @@ pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
 /// The pty slave NAME, opened without becoming the controlling terminal.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
-    owner_guard("open_tty");
     effect(Class::Acquisition, || format!("terminal {}", String::from_utf8_lossy(name)))?;
     use rustix::fs::OFlags;
     let path = std::ffi::CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -3684,7 +3510,6 @@ pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
 /// HOST:PORT's addresses, from the C library's resolver.
 // HOST(block): asks the resolver, which can wait on a DNS server
 pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    owner_guard("resolve");
     effect(Class::Block, || format!("resolve {host}:{port}"))?;
     use std::net::ToSocketAddrs;
     (host, port).to_socket_addrs().map(Iterator::collect)
@@ -3697,7 +3522,6 @@ pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 /// resolver's reason (`gai_strerror'), or, in build mode, that no build performs it.
 // HOST(block): asks the resolver, which can wait on a DNS server
 pub fn lookup_addresses(name: &str, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
-    owner_guard("lookup_addresses");
     effect(Class::Block, || format!("resolve {name}")).map_err(|e| e.to_string())?;
     let c_name = std::ffi::CString::new(name).map_err(|_| "Name contains a NUL".to_string())?;
     sys::lookup_addresses(&c_name, family, numeric)
@@ -3705,14 +3529,12 @@ pub fn lookup_addresses(name: &str, family: i32, numeric: bool) -> Result<Vec<st
 
 // HOST(acquisition): a socket: a listener or a connection
 pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
-    owner_guard("listen");
     effect(Class::Acquisition, || format!("listen {addr}"))?;
     TcpListener::bind(addr)
 }
 
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
-    owner_guard("connect");
     effect(Class::Acquisition, || format!("connect {addr}"))?;
     TcpStream::connect(addr)
 }
@@ -3725,7 +3547,6 @@ pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
 // HOST(acquisition): the world build's guard on `sqlite-open`; its `Connection::open` is classed
 // where it runs
 pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
-    owner_guard("sqlite_open");
     effect(Class::Acquisition, || format!("open sqlite database {}", String::from_utf8_lossy(name)))
 }
 
@@ -3735,14 +3556,12 @@ pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
 /// A listening local (Unix domain) stream socket bound to PATH.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn listen_local(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    owner_guard("listen_local");
     effect(Class::Acquisition, || format!("listen {}", bytes(path)))?;
     std::os::unix::net::UnixListener::bind(path)
 }
 
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
-    owner_guard("connect_local");
     effect(Class::Acquisition, || format!("connect {}", bytes(path)))?;
     std::os::unix::net::UnixStream::connect(path)
 }
@@ -3751,7 +3570,6 @@ pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> 
 /// a close-on-exec stream socket, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
-    owner_guard("connect_local_nonblocking");
     effect(Class::Acquisition, || format!("connect {}", bytes(path)))?;
     if path.as_os_str().len() > LOCAL_SOCKET_PATH_MAX {
         return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
@@ -3773,25 +3591,22 @@ fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix
 }
 
 /// The C library's text for the error ERRNO (`emacs_strerror`).
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 #[must_use]
 pub fn error_text(errno: i32) -> String {
-    owner_guard("error_text");
     sys::error_text(errno)
 }
 
 /// The C library's text for the signal SIGNAL, None if it has none.
-// HOST(pure, live): a process, user or system query
+// HOST(pure): a process, user or system query
 #[must_use]
 pub fn signal_text(signal: i32) -> Option<String> {
-    owner_guard("signal_text");
     sys::signal_text(signal)
 }
 
 /// umask(2): replace the process's file mode creation mask with MASK.
 // HOST(escape): the umask (`set-default-file-modes`)
 pub fn set_umask(mask: u32) {
-    owner_guard("set_umask");
     counted(Class::Escape);
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask));
 }
@@ -3802,7 +3617,6 @@ pub fn set_umask(mask: u32) {
 /// What close(2) reports.
 // HOST(escape): closes a descriptor, with no inverse (the closing rule)
 pub fn close_file(file: File) -> io::Result<()> {
-    owner_guard("close_file");
     counted(Class::Escape);
     sys::close_owned(file.into())
 }
@@ -3814,7 +3628,6 @@ pub fn close_file(file: File) -> io::Result<()> {
 /// A refused effect, or what accept4(2) reports.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<rustix::net::SocketAddrAny>)> {
-    owner_guard("accept");
     effect(Class::Acquisition, || format!("accept on {}", std::os::fd::AsRawFd::as_raw_fd(&listener)))?;
     Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
 }
@@ -3823,7 +3636,6 @@ pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Opt
 /// socket to ADDR, connected or (EINPROGRESS) connecting.
 // HOST(acquisition): a socket: a listener or a connection
 pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
-    owner_guard("connect_nonblocking");
     effect(Class::Acquisition, || format!("connect {addr}"))?;
     let family = match addr { SocketAddr::V4(_) => rustix::net::AddressFamily::INET, SocketAddr::V6(_) => rustix::net::AddressFamily::INET6 };
     connect_in_progress(family, &addr)
@@ -3831,6 +3643,19 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A `schedstat`'s second figure is the run delay; one the kernel does
+    /// not fill is no delay read, and a thread's own only grows.
+    #[test]
+    fn a_threads_run_delay_is_read() {
+        assert_eq!(run_delay("370074 1500000 2\n"), Some(std::time::Duration::from_micros(1500)));
+        assert_eq!(run_delay(""), None);
+        assert_eq!(run_delay("12 x 3"), None);
+        assert_eq!(run_delay("12 0 3\n"), Some(std::time::Duration::ZERO));
+        assert_eq!(run_delay("0 0 0\n"), None);
+        let Some(first) = thread_run_delay() else { return };
+        assert!(thread_run_delay() >= Some(first));
+    }
 
     /// A copy of a development build names its tree in a file beside it:
     /// absolute, or relative to the file. No file, no tree.
@@ -4144,7 +3969,6 @@ pub mod call_deadline {
     // HOST(logged-inverse): the agent call's deadline: arming logs the previous pair, replay
     // re-arms it; its waiter thread is in-process (rule 5)
     pub fn arm(signal: Arc<QuitSignal>, generation: u64, budget: Duration) {
-        super::owner_guard("arm");
         super::counted(super::Class::LoggedInverse);
         CURRENT.store(generation, Ordering::Release);
         let waiter = waiter();
@@ -4156,7 +3980,6 @@ pub mod call_deadline {
     // HOST(logged-inverse): the agent call's deadline: arming logs the previous pair, replay
     // re-arms it (L1 §2.3)
     pub fn disarm(signal: &QuitSignal) {
-        super::owner_guard("disarm");
         super::counted(super::Class::LoggedInverse);
         CURRENT.store(0, Ordering::Release);
         if let Some(waiter) = WAITER.get() {
@@ -4166,9 +3989,8 @@ pub mod call_deadline {
         signal.set_deadline(false);
     }
 
-    // HOST(pure, internal-skipped): looks at the deadline flags
+    // HOST(pure): looks at the deadline flags
     pub(crate) fn expired_is_current() -> bool {
-        if super::owner_skips() { return false; }
         let current = CURRENT.load(Ordering::Acquire);
         current != 0 && EXPIRED.load(Ordering::Acquire) == current
     }
@@ -4290,19 +4112,17 @@ fn inspect_target_here() {
 
 /// A request this thread's evaluator has not answered. Two relaxed loads per
 /// poll; whose thread answers is read only while a request waits.
-// HOST(pure, internal-skipped): reads the inspection state between this process's threads
+// HOST(pure): reads the inspection state between this process's threads
 #[inline(always)]
 pub fn inspect_pending() -> bool {
-    if owner_skips() { return false; }
     use std::sync::atomic::Ordering::Relaxed;
     INSPECT_SERVED.load(Relaxed) != INSPECT_REQUESTED.load(Relaxed)
         && INSPECT_HERE.with(std::cell::Cell::get) == INSPECT_TARGET.load(Relaxed)
 }
 /// Whether a listener runs or the stall watchdog watches, so that a native
 /// loop should poll for requests.
-// HOST(pure, internal-skipped): reads the inspection state between this process's threads
+// HOST(pure): reads the inspection state between this process's threads
 pub fn inspect_enabled() -> bool {
-    if owner_skips() { return false; }
     INSPECT_ENABLED.load(std::sync::atomic::Ordering::Relaxed) || INSPECT_WATCHED.load(std::sync::atomic::Ordering::Relaxed)
 }
 /// Raise a request, as a client does, for this thread's evaluator to answer.
@@ -4325,9 +4145,8 @@ pub fn inspect_answer() -> Option<String> {
 /// answers inspections, unless a listener already named one
 /// (`inspect_listen'), and native loops poll for them (`inspect_enabled'),
 /// with a listener or without, for as long as the process runs.
-// HOST(pure, internal-skipped): sets flags shared between this process's threads; the watchdog thread is the GUI's
+// HOST(pure): sets flags shared between this process's threads; the watchdog thread is the GUI's
 pub fn inspect_watch() {
-    if owner_skips() { return; }
     if INSPECT_TARGET.load(std::sync::atomic::Ordering::SeqCst) == 0 { inspect_target_here(); }
     INSPECT_WATCHED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
@@ -4344,15 +4163,13 @@ fn inspect_forget_inherited() {
 }
 /// Raise a request, as the stall watchdog does from its own thread, for
 /// the target's evaluator to answer at its next safe point: its generation.
-// HOST(pure, internal-skipped): raises a request between this process's threads: no host access
+// HOST(pure): raises a request between this process's threads: no host access
 pub fn inspect_raise() -> u64 {
-    if owner_skips() { return 0; }
     INSPECT_REQUESTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 /// The newest answer's JSON, once it answers GENERATION or a later request.
-// HOST(pure, internal-skipped): reads the inspection state between this process's threads
+// HOST(pure): reads the inspection state between this process's threads
 pub fn inspect_answer_since(generation: u64) -> Option<String> {
-    if owner_skips() { return None; }
     inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation).map(|s| s.json.to_string())
 }
 
@@ -4362,16 +4179,14 @@ static STALLS: std::sync::Mutex<(Vec<String>, u64)> = std::sync::Mutex::new((Vec
 /// The record of a stall still going, while one is.
 static ONGOING_STALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Keep LINE as the record of the stall still going, or none.
-// HOST(pure, internal-skipped): keeps a stall record between this process's threads: no host access
+// HOST(pure): keeps a stall record between this process's threads: no host access
 pub fn note_ongoing_stall(line: Option<String>) {
-    if owner_skips() { return; }
     *inspect_lock(&ONGOING_STALL) = line;
 }
 const STALLS_KEPT: usize = 256;
 /// Keep LINE, a stall's record, for the usage log.
-// HOST(pure, internal-skipped): keeps a stall record between this process's threads: no host access
+// HOST(pure): keeps a stall record between this process's threads: no host access
 pub fn note_stall(line: String) {
-    if owner_skips() { return; }
     let mut stalls = inspect_lock(&STALLS);
     if stalls.0.len() < STALLS_KEPT { stalls.0.push(line); } else { stalls.1 += 1; }
 }
@@ -4380,11 +4195,8 @@ pub fn note_stall(line: String) {
 static STALL_LOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 /// Let LOOK bring the stall records up to date before the session's last
 /// take (`take_stalls').
-// HOST(pure, internal-skipped): keeps the watchdog's look function: no host access
-pub fn on_stall_take(look: fn()) {
-    if owner_skips() { return; }
-    let _ = STALL_LOOK.set(look);
-}
+// HOST(pure): keeps the watchdog's look function: no host access
+pub fn on_stall_take(look: fn()) { let _ = STALL_LOOK.set(look); }
 
 /// The stalls kept since the last call, oldest first, and, when the
 /// session is ENDING, the records brought up to date first and the stall
@@ -4393,7 +4205,6 @@ pub fn on_stall_take(look: fn()) {
 // HOST(escape): drains stall records kept between threads; when ENDING, the watchdog's look may
 // print a stall to stderr
 pub fn take_stalls(ending: bool) -> (Vec<String>, u64) {
-    owner_guard("take_stalls");
     counted(Class::Escape);
     if ending && let Some(look) = STALL_LOOK.get() { look(); }
     let (mut lines, dropped) = std::mem::take(&mut *inspect_lock(&STALLS));
@@ -4402,16 +4213,14 @@ pub fn take_stalls(ending: bool) -> (Vec<String>, u64) {
 }
 
 /// The newest request, which a snapshot taken now answers.
-// HOST(pure, internal-skipped): reads the inspection state between this process's threads
+// HOST(pure): reads the inspection state between this process's threads
 pub fn inspect_generation() -> u64 {
-    if owner_skips() { return 0; }
     INSPECT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 /// Publish JSON as the answer to GENERATION, then queue it for the store.
-// HOST(pure, refused): in-process: hands a snapshot to this process's own inspect listener, which a client
+// HOST(pure): in-process: hands a snapshot to this process's own inspect listener, which a client
 // reads off the mutator, as a debugger reads memory: an observation of the turn, never its effect
 pub fn inspect_publish(generation: u64, json: String) {
-    owner_guard("inspect_publish");
     let snapshot = InspectSnapshot { generation, at: Instant::now(), json: json.into() };
     *inspect_lock(&INSPECT_SLOT) = Some(snapshot.clone());
     INSPECT_SERVED.store(generation, std::sync::atomic::Ordering::SeqCst);
@@ -4531,7 +4340,6 @@ fn inspect_store_thread(directory: &Path, store: &InspectStore) {
 /// checks it). A socket no one answers on is a dead session's and is replaced.
 // HOST(acquisition): a listening socket and its store
 pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
-    owner_guard("inspect_listen");
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::Ordering::SeqCst;
@@ -4580,7 +4388,6 @@ pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
 // HOST(acquisition): connects to the listener to wake it (a socket, rule 1: acquisition first),
 // then removes its file
 pub fn inspect_stop() {
-    owner_guard("inspect_stop");
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::Ordering::SeqCst;
     counted(Class::Acquisition);
@@ -4603,7 +4410,6 @@ pub fn inspect_stop() {
 /// An effect a build did not perform, or the keeper's own refusal, in words.
 // HOST(acquisition): a connection to the keeper
 pub fn keeper_attach(path: &Path) -> Result<romacs_keeper::Client, String> {
-    owner_guard("keeper_attach");
     effect(Class::Acquisition, || format!("keeper {}", bytes(path))).map_err(|e| e.to_string())?;
     romacs_keeper::Client::attach(path)
 }
@@ -4614,7 +4420,6 @@ pub fn keeper_attach(path: &Path) -> Result<romacs_keeper::Client, String> {
 /// An effect a build did not perform, or no keeper of the same epoch there, in words.
 // HOST(acquisition): a connection to the keeper
 pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String> {
-    owner_guard("keeper_reconnect");
     effect(Class::Acquisition, || format!("keeper {}", bytes(client.path()))).map_err(|e| e.to_string())?;
     client.reconnect()
 }
@@ -4627,7 +4432,6 @@ pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String
 /// same epoch after it, in words.
 // HOST(acquisition): has the keeper exec in place, then reconnects to it (rule 1: acquisition first)
 pub fn keeper_exec(client: &mut romacs_keeper::Client, program: &Path) -> Result<(), String> {
-    owner_guard("keeper_exec");
     effect(Class::Acquisition, || format!("keeper {} exec {}", bytes(client.path()), bytes(program))).map_err(|e| e.to_string())?;
     client.exec(program)
 }

@@ -102,10 +102,12 @@ against SHA-256s; the 5,000 files are generated and checked by manifest.
 Headline's ASCII corpus is checked by SHA-256. Its prefix supplies the typing
 row; the two save files repeat it to the exact byte count. The cold Elisp
 rows use 24 copies of the pinned subr.el, with a nonempty final line.
-The chat rows check out pinned gptel and markdown-mode, using local copies
-from ~/Projects/emacs-lisp or the upstream commits. The environment variables
-ROMACS_PERFBENCH_GPTEL_SOURCE and ROMACS_PERFBENCH_MARKDOWN_MODE_SOURCE can
-name local Git mirrors.
+Before running the chat rows, provision clean checkouts of pinned gptel and
+markdown-mode under perfbench-packages/ beside ROMACS_GNU_SOURCE. Alternatively,
+the variables ROMACS_PERFBENCH_GPTEL_SOURCE and ROMACS_PERFBENCH_MARKDOWN_MODE_SOURCE
+can point to local Git mirrors, defaulting to ~/Projects/emacs-lisp copies
+when no adjacent checkout exists. The harness verifies the pins and uses no
+network to prepare the chat rows.
 
 usage: perfbench.py --romacs BIN [--runtime DIR] [--commit SHA] [--only AREA|ROW ...] [--list]
                     [--runs 3] [--max-load 8] [--out ~/.cache/romacs/perf-bench (ROMACS_PERFBENCH_OUT)]
@@ -159,6 +161,7 @@ GUI_LISP = HERE / 'perfbench-gui.el'
 HEADLINE_LISP = HERE / 'perfbench-headline.el'
 HEADLINE_GUI = HERE / 'perfbench-headline-gui.el'
 HEADLINE_STREAM = HERE / 'perfbench-headline-stream.el'
+PEAK_RSS = HERE / 'peak-rss.py'
 HEADLINE_TIMEOUT = 90
 HEADLINE_BATCH_TIMEOUT = 45
 HEADLINE_LARGE_STREAM_SETUP_TIMEOUT = 600
@@ -691,18 +694,24 @@ def fixtures(cache, gnu_source):
 
 
 def headline_package(work, name, upstream, commit):
-    """An independent, verified checkout of just the pinned package."""
+    """Use a provisioned checkout or check out the pin from a local mirror."""
     override = os.environ.get(f'ROMACS_PERFBENCH_{name.upper().replace("-", "_")}_SOURCE')
+    cached = Path(os.environ['ROMACS_GNU_SOURCE']).expanduser().absolute().parent / 'perfbench-packages' / name
+    if not override and cached.exists():
+        return verify_headline_package(cached, commit)
     source = Path(override).expanduser() if override else Path.home() / 'Projects/emacs-lisp' / name
+    if not source.is_dir():
+        raise Refused(f'provision {upstream} at {commit} in {cached}, or supply a local Git mirror (missing {source})')
     path = work / name
-    if override or source.is_dir():
-        git('clone', '-q', '--shared', '--no-checkout', str(source), str(path), timeout=45)
-    else:
-        git('init', '-q', str(path))
-        git('fetch', '-q', '--depth=1', upstream, commit, cwd=path, timeout=45)
+    git('clone', '-q', '--shared', '--no-checkout', str(source.absolute()), str(path), timeout=45)
     git('checkout', '--detach', '-q', commit, cwd=path)
-    if git('rev-parse', 'HEAD', cwd=path).strip() != commit or git('status', '--porcelain', cwd=path).strip():
-        raise Refused(f'{name} does not match its pinned checkout at {commit}')
+    return verify_headline_package(path, commit)
+
+
+def verify_headline_package(path, commit):
+    if (git('rev-parse', 'HEAD', cwd=path).strip() != commit
+            or git('--no-optional-locks', 'status', '--porcelain', '--ignored=matching', cwd=path).strip()):
+        raise Refused(f'{path} does not match its pinned checkout at {commit}')
     return path
 
 
@@ -711,16 +720,21 @@ def prepare_headline(ctx, pins, wanted):
     pins['headline'] = details
     if not any(case.name in wanted and case.operation.startswith('stream') for case in headline.ROWS):
         return
-    packages, identities = [], {}
+    packages, errors, identities = [], [], {}
     for name, (upstream, commit) in headline.PACKAGES.items():
         identity = identities[name] = {'commit': commit, 'upstream': upstream}
         try:
             packages.append(headline_package(ctx.work, name, upstream, commit))
             identity['verified'] = True
         except SESSION_FAILURES as error:
-            ctx.log(f'headline {name} pin', traceback.format_exc())
+            stderr = getattr(error, 'stderr', '') or ''
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors='replace')
+            ctx.log(f'headline {name} pin', traceback.format_exc() + stderr)
             identity['verified'] = False
-            ctx.headline['packages_error'] = f'{name}: could not check out pin {commit}: {error}'
+            errors.append(f'{name}: could not check out pin {commit}: {error}')
+    if errors:
+        ctx.headline['packages_error'] = '; '.join(errors)
     ctx.headline['packages'] = packages
     details['agent_packages'] = identities
 
@@ -851,7 +865,7 @@ class Batch:
         stat = self.ctx.scratch('.stat')
         argv = [self.ctx.engines[engine], '-Q', '--batch', '-l', str(DRIVER)]
         if rss:
-            argv = ['/usr/bin/time', '-f', 'PERFBENCH_RSS %M', '--', *argv]
+            argv = [sys.executable, '-I', str(PEAK_RSS), *argv]
         marks = self.ctx.store_marks()
         try:
             options = {'check': True} if headline_run else {}
@@ -967,10 +981,10 @@ def headline_batch(ctx, batch, case):
                 got = headline_batch_sample(batch, engine, case, path)
                 headline.restore_large(path, case.size, first)
                 return got
-            except SESSION_FAILURES:
+            except SESSION_FAILURES as error:
                 # The other engine needs the original contents after a partial write.
                 headline.write_large(path, ctx.headline['corpus'], case.size)
-                raise
+                raise Refused(f'{path}: {error}') from error
 
         return headline_rounds(ctx, case, sample)
 

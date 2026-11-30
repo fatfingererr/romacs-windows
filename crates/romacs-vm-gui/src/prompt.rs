@@ -198,6 +198,9 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
         };
         let classified = { let shared = shared.borrow(); classify(&event, shared.on_screen(), shared.pressed) };
         if let Some(classified) = classified {
+            if let HostEvent::NativeKey(_, ingress) = &classified {
+                romacs_vm_gui::watchdog::key_taken(*ingress);
+            }
             note(&mut shared.borrow_mut(), &classified);
             return Ok(classified);
         }
@@ -466,6 +469,44 @@ mod tests {
             _ => "other",
         }).collect();
         assert_eq!(kinds, ["click", "release", "key"]);
+    }
+
+    #[test]
+    fn a_key_taken_behind_a_click_meets_the_stall() {
+        use romacs_display_protocol::{frame_time::observe_platform_now, input_progress::InputDelivery};
+        use romacs_display_runtime::host_types::FrontendKey;
+        use romacs_display_runtime::thread_comm::{PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
+        // This starts the process-wide watchdog. Other prompt tests wait
+        // for input too, so run with its own queue and watchdog thread.
+        const CHILD: &str = "ROMACS_PROMPT_STALL_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "prompt::tests::a_key_taken_behind_a_click_meets_the_stall", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),
+                    "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let watchdog = std::time::Instant::now();
+        romacs_vm_gui::watchdog::start(Duration::from_millis(1), watchdog);
+        let ingress = observe_platform_now();
+        let (keys, input) = crossbeam_channel::unbounded();
+        keys.send(InputEvent::PositionedPointer(PositionedPointerInput {
+            position: PointerPosition { x: 17.0, y: 17.0, target_frame_id: 1 }, target: PointerTarget::Unpresented,
+            action: PointerAction::Button { button: 1, pressed: true, modifiers: 0 },
+        })).unwrap();
+        keys.send(InputEvent::Tracked {
+            event: Box::new(InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed: true, emacs_frame_id: 1 }),
+            delivery: InputDelivery::with_ingress(Some(ingress)),
+        }).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let event = next_event(&RefCell::new(Shared::default()), &input, &crossbeam_channel::never(), Some(Duration::ZERO), &[]);
+        assert!(matches!(event, Ok(HostEvent::NativeKey(_, at)) if at == ingress), "{event:?}");
+        let (lines, _) = romacs_vm::host::take_stalls(true);
+        let line: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(line["met"], "key", "{lines:?}");
+        assert!(line["met_ms"].as_u64().unwrap() >= 2, "{line}");
     }
 
     /// A queued special event is not input: only an event a read returns is.

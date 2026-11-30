@@ -199,8 +199,6 @@ impl std::ops::Index<usize> for Slots {
 impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
-        #[cfg(feature = "owner-heaps-count")]
-        crate::owner_census::slot(i);
         if self.flags != 0 {
             return self.index_mut_flagged(i);
         }
@@ -222,21 +220,10 @@ impl Slots {
     pub(crate) fn set_cell(&mut self, i: usize, cell: u32) {
         self.list[i].cell = cell;
     }
-    /// Turn shared mode on or off for this table (`owner_thread.rs`): every
-    /// write of a slot's value, function or plist is refused while on.
-    #[cfg(feature = "owner-heaps")]
-    pub(crate) fn set_shared(&mut self, on: bool) {
-        self.flags = if on { self.flags | crate::table::SHARED } else { self.flags & !crate::table::SHARED };
-    }
     /// The slow path of a write to slot I of a flagged heap, before the write.
-    /// In shared mode the write is refused, naming slot I.
     #[cold]
     #[inline(never)]
     fn flagged_write(&mut self, i: usize) {
-        #[cfg(feature = "owner-heaps")]
-        if self.flags & crate::table::SHARED != 0 {
-            crate::owner_thread::refuse_with(crate::owner_thread::Kind::Slot, || i.to_string());
-        }
         if self.flags & RECORDS == L1 && self.stamps.first(i) {
             let slot = &self.list[i];
             let image = SlotImage {

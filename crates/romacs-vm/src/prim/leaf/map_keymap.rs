@@ -13,13 +13,6 @@ impl Leaf<'_> {
     /// are all values equal (or `eq' when EQ) to the first, children first,
     /// then reset the ASCII cache.
     pub(crate) fn optimize_char_table(&mut self, table: Value, eq: bool) -> std::result::Result<(), Fault> {
-        // The table's write ownership (the holder test) before any node is
-        // optimized: in shared mode another side's table is refused here.
-        #[cfg(feature = "owner-heaps")]
-        if let Some(index) = table.index_if(0).and_then(|raw| raw.checked_sub(1)) {
-            let _ = self.vm.objects.entry_mut(index);
-        }
-        if let Some(data::Object::CharTable(t)) = self.vm.object_if(table) { t.refuse_if_aliased(); }
         let root = self.map_table_root(table);
         char_table::optimize(&root, &mut |a, b| {
             if eq { return Ok(a == b); }

@@ -119,8 +119,7 @@ impl Ahead {
         let (sender, receiver) = mpsc::channel();
         let (join, joins) = mpsc::channel::<Subscriber>();
         let visible = job.visible;
-        crate::host::owner_guard("treesit/ahead.rs:start");
-        // HOST(pure, refused): starts a thread of this process, no outside resource (rule 5)
+        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         std::thread::Builder::new().name("treesit-reparse".into()).spawn(move || {
             let text = text;
             let old = job.old.map(native::Loose::tree);
@@ -161,14 +160,12 @@ impl Ahead {
     }
     /// Whether the thread has sent its result.
     pub(crate) fn ready(&mut self) -> bool {
-        crate::host::owner_guard("treesit/ahead.rs:ready");
-        // HOST(pure, refused): waits on a thread of this process, no outside peer (rule 5)
+        // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
         self.wait(Duration::ZERO)
     }
     /// Whether the thread has sent its result, waiting at most SLICE for it.
     pub(crate) fn wait(&mut self, slice: Duration) -> bool {
-        crate::host::owner_guard("treesit/ahead.rs:wait");
-        // HOST(pure, refused): waits on a thread of this process, no outside peer (rule 5)
+        // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
         self.result.wait(slice)
     }
     /// A change of the text since the parse started. False past the limit:

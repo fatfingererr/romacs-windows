@@ -150,6 +150,16 @@ fn counter(line: &str) -> bool {
     line.contains("\"subtype\":\"thinking_tokens\"") && line.contains("\"type\":\"system\"")
 }
 
+/// Whether harness output LINE is a part of a tool call's input as Claude
+/// streams it: the call's whole record says it again, and no reader folds
+/// the parts (they only mark their message as streamed, which holds back
+/// text and thinking alone, whose own deltas mark it).
+fn input_delta(line: &str) -> bool {
+    line.contains("\"input_json_delta\"") && line.contains("\"stream_event\"")
+        && serde_json::from_str::<Json>(line).is_ok_and(|event| event["type"] == "stream_event"
+            && event["event"]["type"] == "content_block_delta" && event["event"]["delta"]["type"] == "input_json_delta")
+}
+
 /// The records' tables, as lisp/agents/romacs-agent-events.el makes them.
 const EVENTS_SCHEMA: &str = "create table if not exists events (
        session text not null, seq integer not null, t real, kind text, record text not null);
@@ -378,10 +388,11 @@ impl Shared {
         let mut records = Vec::with_capacity(lines.len());
         let mut sync = false;
         for line in lines {
-            // A session kept in SQLite drops its thinking-token counters, which
-            // no reader folds: numbered, they would leave a seq kept nowhere,
-            // which a resumed host would number again.
-            if matches!(self.store, Store::Sqlite { .. }) && counter(line) { continue; }
+            // A session kept in SQLite drops its thinking-token counters and
+            // its tools' input deltas, which no reader folds: numbered, they
+            // would leave a seq kept nowhere, which a resumed host would
+            // number again.
+            if matches!(self.store, Store::Sqlite { .. }) && (counter(line) || input_delta(line)) { continue; }
             self.seq += 1;
             sync |= line.contains("\"type\":\"result\"") || line.contains("\"method\":\"turn/completed\"");
             records.push((self.seq, record(self.seq, "out", line)));
@@ -1272,8 +1283,9 @@ mod tests {
                                   next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
         shared.output(&[r#"{"type":"assistant","message":{"id":"m1"}}"#.to_owned()]);
         shared.output(&[r#"{"type":"system","subtype":"thinking_tokens","tokens":5}"#.to_owned()]);
+        shared.output(&[r#"{"type":"stream_event","api_message_id":"m1","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}}"#.to_owned()]);
         shared.output(&[r#"{"type":"result","result":"done"}"#.to_owned()]);
-        // The counter is dropped: no seq is left kept nowhere.
+        // The counter and the delta are dropped: no seq is left kept nowhere.
         assert_eq!(shared.seq, 2);
         assert_eq!(shared.store.last_seq(), 2);
         let mut replayed = Vec::new();
@@ -1288,6 +1300,18 @@ mod tests {
             .query_map([], |row| row.get(0)).unwrap().map_while(Result::ok).collect();
         assert_eq!(kinds, ["out", "out"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_tools_input_delta_is_an_input_delta() {
+        let event = |kind: &str, delta: &str| format!(r#"{{"type":"{kind}","event":{{"type":"content_block_delta","index":0,"delta":{delta}}}}}"#);
+        assert!(input_delta(&event("stream_event", r#"{"type":"input_json_delta","partial_json":"{\"k\":\"stream_event\"}"}"#)));
+        for line in [event("stream_event", r#"{"type":"text_delta","text":"\"input_json_delta\" of a \"stream_event\""}"#),
+                     event("stream_event", r#"{"type":"signature_delta","signature":"x"}"#),
+                     event("assistant", r#"{"type":"input_json_delta","partial_json":"x"}"#),
+                     r#"{"type":"user","message":{"content":[{"type":"input_json_delta","x":"stream_event"}]}}"#.to_owned()] {
+            assert!(!input_delta(&line), "{line}");
+        }
     }
 
     #[test]

@@ -41,9 +41,10 @@ session, owns its stdio, and keeps every line as a record:
 session not yet imported.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
-  parses as JSON is kept as JSON.  Thinking-token counter lines are
-  dropped in SQLite.  A record that ends a turn (Claude =result=, Codex
-  =turn/completed=), a note and an exit are synced.
+  parses as JSON is kept as JSON.  Thinking-token counter lines and
+  Claude's =input_json_delta= events are dropped in SQLite.  A record that
+  ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
+  are synced.
 - *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=.
   - The server's first line is ={"attach":{"from":N,"steal":B}}=.  The
     host replays every record from seq N inclusive, then acknowledges
