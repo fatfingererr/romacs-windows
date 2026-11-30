@@ -458,5 +458,162 @@ journals what its harness writes."
          (sess-ev (cl-find-if (lambda (e) (eq (plist-get e :type) 'session)) events)))
     (should (equal (plist-get sess-ev :permission-mode) "untrusted readOnly user"))))
 
+(ert-deftest romacs-agent-agy-parses-reset-durations-and-relative-usage-windows ()
+  (should (= (romacs-agent--agy-reset-seconds "Individual quota reached. Resets in 3h27m24s.")
+             (+ (* 3 3600) (* 27 60) 24)))
+  (should (= (romacs-agent--agy-reset-seconds "Resets in 1d2h30m.")
+             (+ 86400 (* 2 3600) (* 30 60))))
+  (should (= (romacs-agent--agy-reset-seconds "resets in 45m12s") (+ (* 45 60) 12)))
+  (should (= (romacs-agent--agy-reset-seconds "Resets in 30s") 30))
+  (should-not (romacs-agent--agy-reset-seconds "Resets in 0s"))
+  (should-not (romacs-agent--agy-reset-seconds "Quota reached without reset time"))
+  (let* ((report (list :type 'rate-limit :status 'rejected :window "quota" :plan "Google AI Ultra"
+                       :windows (list (romacs-agent-usage-window
+                                       "quota" 1.0 nil :kind 'session :label "Quota" :resets-in 12444))))
+         (applied (romacs-agent-usage-apply nil report 1000.0))
+         (win (cdr (assoc "quota" (plist-get applied :windows)))))
+    (should (= (plist-get win :resets) 13444.0))
+    (should-not (plist-member win :resets-in))
+    (should (equal (plist-get applied :plan) "Google AI Ultra"))
+    (should (eq (plist-get (romacs-agent-usage-summary applied 1000.0) :status) 'rejected))
+    (should (eq (plist-get (romacs-agent-usage-summary applied 13444.0) :status) 'allowed))))
+
+(ert-deftest romacs-agent-agy-quota-notice-schedules-auto-resume ()
+  (let* ((root (make-temp-file "romacs-agy-limit-" t))
+         (dir (make-temp-file "romacs-agy-sess-" t))
+         (agy-home (expand-file-name "agy" root))
+         (now (float-time))
+         (resets-in (+ (* 3 3600) (* 27 60) 24))
+         (romacs-agent-state-directory root)
+         (romacs-agent-providers (list (cons "agy" agy-home)))
+         (romacs-agent-pools nil)
+         (romacs-agent--room (make-hash-table :test #'equal))
+         (romacs-agent--room-loaded t)
+         (romacs-agent-room-check-interval nil)
+         (romacs-agent--room-timer nil)
+         (romacs-agent--room-asking (make-hash-table :test #'equal))
+         (romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-tools--resumes (make-hash-table :test #'eq :weakness 'key))
+         (romacs-agent-tools--resets-used (make-hash-table :test #'eq :weakness 'key))
+         (romacs-agent-switch-on-limit 'lossless)
+         (romacs-agent-resume-at-reset t)
+         (romacs-agent-resume-margin 60)
+         (romacs-agent-switch-delay 0)
+         (armed nil)
+         (notes nil)
+         (session (romacs-agent--make :id "agy-lim" :harness 'agy :provider "agy"
+                                      :state 'running :caught-up t :dir dir
+                                      :driver-state '(:initialized t :session "11111111-1111-4111-8111-111111111111"
+                                                      :prompt "session/prompt:8")))
+         (seq 0))
+    (make-directory agy-home t)
+    (puthash "agy-lim" session romacs-agent--sessions)
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent--check-companions) #'ignore)
+                  ((symbol-function 'romacs-agent--keep-room) #'ignore)
+                  ((symbol-function 'romacs-agent--manifest-put) #'ignore)
+                  ((symbol-function 'romacs-agent-mark) #'ignore)
+                  ((symbol-function 'romacs-agent--keep-soon) #'ignore)
+                  ((symbol-function 'romacs-agent--step) #'ignore)
+                  ((symbol-function 'romacs-agent--dispatch-soon) #'ignore)
+                  ((symbol-function 'run-at-time)
+                   (lambda (delay _ fn &rest args) (push (list delay fn args) armed) 'timer))
+                  ((symbol-function 'romacs-agent--note)
+                   (lambda (_s note) (push note notes))))
+          (cl-flet ((feed (out &optional at)
+                      (cl-incf seq)
+                      (romacs-agent--record
+                       session
+                       (romacs-agent-agy-tests--json
+                        (romacs-mcp--object "seq" seq "t" (or at now) "out" out)))))
+            ;; session/new reports tier plan.
+            (let ((res (romacs-agent-agy-tests--session-result "11111111-1111-4111-8111-111111111111")))
+              (puthash "_meta" (romacs-mcp--object "antigravity"
+                                                   (romacs-mcp--object "tier" (romacs-mcp--object "name" "Google AI Ultra")))
+                       res)
+              (feed (romacs-mcp--object "jsonrpc" "2.0" "id" "session/new:2" "result" res)))
+            ;; Exact ACP quota warning chunk followed by stopReason end_turn.
+            (feed (romacs-mcp--object
+                   "jsonrpc" "2.0" "method" "session/update"
+                   "params" (romacs-mcp--object
+                             "sessionId" "11111111-1111-4111-8111-111111111111"
+                             "update" (romacs-mcp--object
+                                       "sessionUpdate" "agent_message_chunk"
+                                       "content" (romacs-mcp--object
+                                                  "type" "text"
+                                                  "text" "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h27m24s.\n")))))
+            (feed (romacs-mcp--object
+                   "jsonrpc" "2.0" "id" "session/prompt:8"
+                   "result" (romacs-mcp--object "stopReason" "end_turn"))))
+          (let ((room (romacs-agent-room-of "agy")))
+            (should (eq (plist-get room :status) 'rejected))
+            (should (equal (plist-get room :plan) "Google AI Ultra"))
+            (should (= (plist-get room :resets) (+ now resets-in))))
+          (should-not (romacs-agent-room "agy"))
+          (should (equal (plist-get (romacs-agent-limited session) :provider) "agy"))
+          (should (= (plist-get (romacs-agent-limited session) :resets) (+ now resets-in)))
+          (should (= (romacs-agent-resume-time session) (+ now resets-in 60)))
+          (should (cl-find #'romacs-agent-tools--resume armed :key #'cadr))
+          (should (cl-some (lambda (n) (and (equal (gethash "type" n) "resume")
+                                            (equal (gethash "state" n) "scheduled")))
+                           notes))
+          (should (cl-some (lambda (n) (equal (gethash "type" n) "handoff")) notes))
+          ;; JSON-RPC 429 error with Resets in emits rate-limit + done :limit t.
+          (let* ((err-obj (romacs-agent-agy-tests--json
+                           (romacs-mcp--object
+                            "jsonrpc" "2.0" "id" "session/prompt:9"
+                            "error" (romacs-mcp--object
+                                     "code" 429
+                                     "message" "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 15m."))))
+                 (events (romacs-agent--agy-answer '(:state (:plan "Google AI Ultra")) "session/prompt:9" err-obj))
+                 (rl (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) events))
+                 (done (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) events)))
+            (should rl)
+            (should (= (plist-get (cdr (assoc "quota" (plist-get rl :windows))) :resets-in) 900))
+            (should (eq (plist-get done :limit) t))
+            (should (eq (plist-get done :error) t)))
+          ;; Quota error without reset duration still marks done :limit t without locking room.eld.
+          (let* ((err-obj (romacs-agent-agy-tests--json
+                           (romacs-mcp--object
+                            "jsonrpc" "2.0" "id" "session/prompt:10"
+                            "error" (romacs-mcp--object "code" 429 "message" "RESOURCE_EXHAUSTED"))))
+                 (events (romacs-agent--agy-answer '(:state nil) "session/prompt:10" err-obj)))
+            (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) events))
+            (should (eq (plist-get (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) events) :limit) t))))
+      (delete-directory dir t)
+      (delete-directory root t))))
+
+(ert-deftest romacs-agent-agy-prose-or-midturn-warning-does-not-trigger-limit ()
+  ;; Ordinary prose mentioning quota reached is ignored.
+  (should-not (romacs-agent--agy-quota-notice "Individual quota reached. Resets in 3h27m24s."))
+  (should-not (romacs-agent--agy-quota-notice "⚠ Individual quota reached.\nSecond line."))
+  ;; A warning chunk followed by more assistant text clears :limit-notice.
+  (romacs-agent-agy-tests--with (:state 'running :driver-state '(:initialized t :session "s" :prompt "session/prompt:1"))
+    (let ((seen nil))
+      (add-hook 'romacs-agent-event-functions (lambda (_s ev) (push ev seen)))
+      (update "sessionUpdate" "agent_message_chunk"
+              "content" (romacs-mcp--object "type" "text" "text" "\n⚠ Individual quota reached. Resets in 1h.\n"))
+      (update "sessionUpdate" "agent_message_chunk"
+              "content" (romacs-mcp--object "type" "text" "text" "Still answering normally."))
+      (out "jsonrpc" "2.0" "id" "session/prompt:1" "result" (romacs-mcp--object "stopReason" "end_turn"))
+      (let ((done (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen)))
+        (should done)
+        (should-not (plist-get done :limit))
+        (should-not (plist-get done :error)))
+      (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) seen))))
+  ;; A warning chunk followed by a tool call also clears :limit-notice.
+  (romacs-agent-agy-tests--with (:state 'running :driver-state '(:initialized t :session "s" :prompt "session/prompt:2"))
+    (let ((seen nil))
+      (add-hook 'romacs-agent-event-functions (lambda (_s ev) (push ev seen)))
+      (update "sessionUpdate" "agent_message_chunk"
+              "content" (romacs-mcp--object "type" "text" "text" "\n⚠ Individual quota reached. Resets in 1h.\n"))
+      (update "sessionUpdate" "tool_call" "toolCallId" "tc-1" "name" "read_file" "status" "in_progress")
+      (out "jsonrpc" "2.0" "id" "session/prompt:2" "result" (romacs-mcp--object "stopReason" "end_turn"))
+      (let ((done (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen)))
+        (should done)
+        (should-not (plist-get done :limit))
+        (should-not (plist-get done :error)))
+      (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) seen)))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

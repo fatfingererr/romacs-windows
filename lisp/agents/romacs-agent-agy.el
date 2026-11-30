@@ -20,9 +20,11 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
+(require 'subr-x)
 (require 'romacs-agent)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-usage)
 (require 'romacs-mcp)
 
 (defcustom romacs-agent-agy-program "agy"
@@ -46,6 +48,72 @@
         (msg (romacs-agent-driver-rpc-error object)))
     (or (eql code -32000)
         (and (stringp msg) (string-match-p "authentication required\\|not authenticated\\|sign in" (downcase msg))))))
+
+(defconst romacs-agent--agy-limit-regexp
+  "\\(?:quota reached\\|quota exceeded\\|usage limit\\|rate limit\\|resource_exhausted\\|exhausted.*capacity\\|capacity.*exhausted\\)"
+  "Case-insensitive regexp matching Antigravity quota or rate-limit notices.")
+
+(defun romacs-agent--agy-reset-seconds (text)
+  "Seconds until quota reset stated in TEXT (`Resets in 3h27m24s'), or nil."
+  (when (and (stringp text)
+             (let ((case-fold-search t))
+               (string-match "\\bresets[ \t]+in[ \t]+\\(\\(?:[0-9]+[dhms][ \t]*\\)+\\)" text)))
+    (let ((spec (downcase (match-string 1 text)))
+          (pos 0)
+          (total 0))
+      (while (string-match "\\([0-9]+\\)\\([dhms]\\)" spec pos)
+        (setq pos (match-end 0)
+              total (+ total (* (string-to-number (match-string 1 spec))
+                                (pcase (match-string 2 spec)
+                                  ("d" 86400) ("h" 3600) ("m" 60) (_ 1))))))
+      (and (> total 0) total))))
+
+(defun romacs-agent--agy-limit-text-p (text)
+  "Whether TEXT describes an Antigravity quota or rate limit."
+  (and (stringp text)
+       (let ((case-fold-search t))
+         (and (string-match-p romacs-agent--agy-limit-regexp text) t))))
+
+(defun romacs-agent--agy-quota-notice (text)
+  "Parse an Antigravity server quota warning chunk TEXT into a plist, or nil.
+Only standalone single-line warning chunks prefixed with `⚠ ' match, so
+normal assistant prose discussing limits does not trigger a limit."
+  (when (stringp text)
+    (let ((trimmed (string-trim text)))
+      (when (and (not (string-match-p "\n" trimmed))
+                 (string-match "\\`⚠\ufe0f?[ \t]+\\(.+\\)\\'" trimmed))
+        (let ((body (match-string 1 trimmed)))
+          (when (romacs-agent--agy-limit-text-p body)
+            (list :text body :resets-in (romacs-agent--agy-reset-seconds body))))))))
+
+(defun romacs-agent--agy-limit-error (err object)
+  "Parse a JSON-RPC prompt error ERR/OBJECT as a quota limit plist, or nil."
+  (let ((code (romacs-agent-driver-rpc-error-code object)))
+    (when (or (eql code 429)
+              (romacs-agent--agy-limit-text-p err)
+              (and (stringp err)
+                   (let ((case-fold-search t)) (string-match-p "\\(?:http\\|code\\)[ \t]+429\\b" err))))
+      (list :text err :resets-in (romacs-agent--agy-reset-seconds err)))))
+
+(defun romacs-agent--agy-rate-limit-event (limit plan)
+  "Build a `rate-limit' event from Antigravity LIMIT plist and PLAN, or nil.
+Only emitted when `:resets-in' is known, because `agy acp' exposes no
+separate usage-polling endpoint to clear an indefinite rejection."
+  (let ((resets-in (plist-get limit :resets-in)))
+    (when (and (numberp resets-in) (> resets-in 0))
+      (append
+       (list :type 'rate-limit :status 'rejected :window "quota"
+             :windows (list (romacs-agent-usage-window "quota" 1.0 nil :kind 'session :label "Quota"
+                                                       :resets-in resets-in)))
+       (when plan (list :plan plan))))))
+
+(defun romacs-agent--agy-tier-plan (result)
+  "Extract the Antigravity subscription tier name from session RESULT, or nil."
+  (let* ((meta (and (hash-table-p result) (gethash "_meta" result)))
+         (agy (and (hash-table-p meta) (gethash "antigravity" meta)))
+         (tier (and (hash-table-p agy) (gethash "tier" agy)))
+         (name (and (hash-table-p tier) (romacs-agent--value (gethash "name" tier)))))
+    (and (stringp name) (not (string-empty-p name)) name)))
 
 ;;; Command line and MCP servers
 
@@ -512,12 +580,14 @@ with OPTIONS."
          (bypass (plist-get context :bypass))
          (effective-mode (romacs-agent--agy-effective-mode raw-mode bypass))
          (models (and (hash-table-p result) (romacs-agent--agy-models result)))
+         (plan (romacs-agent--agy-tier-plan result))
          (needed (romacs-agent--agy-startup-configs (plist-get context :options)
                                                     current-model current-effort raw-mode)))
     (append
      (when models (list (list :type 'model-inventory :models models)))
      (list (list :type 'handshake
                  :state (append (list :session sid :bypass bypass)
+                                (when plan (list :plan plan))
                                 (when needed (list :owed (append (plist-get state :owed) needed)))))
            (append (list :type 'session :harness-session sid :model current-model)
                    (when effective-mode (list :permission-mode effective-mode))))
@@ -555,13 +625,17 @@ with OPTIONS."
   (let* ((stop (and (hash-table-p result) (romacs-agent--value (gethash "stopReason" result))))
          (cancelled (equal stop "cancelled"))
          (reply (plist-get context :reply))
-         (is-error (or (not (null err)) (member stop '("error" "refused"))))
-         (reason (or err (and cancelled "Interrupted") (and is-error stop))))
+         (limit (or (and err (romacs-agent--agy-limit-error err object))
+                    (and (not cancelled) (plist-get state :limit-notice))))
+         (rate-limit (and limit (romacs-agent--agy-rate-limit-event limit (plist-get state :plan))))
+         (is-error (or (not (null err)) (not (null limit)) (member stop '("error" "refused"))))
+         (reason (or err (and cancelled "Interrupted") (plist-get limit :text) (and is-error stop))))
     (append
      (romacs-agent--agy-close-message state reply)
-     (list (list :type 'handshake :state (list :prompt nil))
-           (list :type 'done :text reply :error (or is-error cancelled)
-                 :interrupted cancelled :reason reason
+     (list (list :type 'handshake :state (list :prompt nil :limit-notice nil)))
+     (when rate-limit (list rate-limit))
+     (list (list :type 'done :text reply :error (or is-error cancelled)
+                 :interrupted cancelled :reason reason :limit (and limit t)
                  :failure (and (romacs-agent--agy-auth-error-p object) 'authentication)
                  :context-window (plist-get state :window))))))
 
@@ -621,11 +695,14 @@ with OPTIONS."
          (shown (plist-get context :shown))
          (ended (member status '("completed" "failed" "cancelled" "error")))
          (failed (member status '("failed" "cancelled" "error")))
-         (has-input (romacs-agent--agy-tool-has-input-p update)))
+         (has-input (romacs-agent--agy-tool-has-input-p update))
+         (state (plist-get context :state)))
     (when (stringp id)
       (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update)))
         (append
-         (unless shown (romacs-agent--agy-close-message (plist-get context :state) (plist-get context :reply)))
+         (when (and (not shown) (plist-get state :limit-notice))
+           (list (list :type 'handshake :state (list :limit-notice nil))))
+         (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
          (unless shown
            (list (list :type 'tool :state 'started :id id :name name :input input)))
          (when ended
@@ -640,8 +717,13 @@ with OPTIONS."
       (let* ((open (plist-get state :msg-open))
              (part (if open (or (plist-get state :msg-part) 0) (1+ (or (plist-get state :msg-part) 0))))
              (msg-id (or open (format "%s:%d" (or (plist-get state :prompt) "m") part)))
-             (reply (concat (or (plist-get context :reply) "") text)))
-        (append (unless open (list (list :type 'handshake :state (list :msg-open msg-id :msg-part part))))
+             (reply (concat (or (plist-get context :reply) "") text))
+             (notice (romacs-agent--agy-quota-notice text))
+             (patch (append (unless open (list :msg-open msg-id :msg-part part))
+                            (cond (notice (list :limit-notice notice))
+                                  ((and (plist-get state :limit-notice) (not (string-blank-p text)))
+                                   (list :limit-notice nil))))))
+        (append (when patch (list (list :type 'handshake :state patch)))
                 (list (list :type 'record-state :state (list :reply reply :streamed msg-id))
                       (list :type 'delta :text text :message msg-id)))))))
 
