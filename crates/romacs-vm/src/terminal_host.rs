@@ -572,6 +572,12 @@ impl Vm {
     }
 
     fn mark_alternate_buffer(&mut self, primary: Value) -> Result<(), String> {
+        // A redisplay callback belongs to the view where it was installed.
+        let hook = self.slot("pre-redisplay-functions");
+        let index = self.buffer_cell().index(0)? - 1;
+        if let Some(at) = self.local_at(index, hook) {
+            self.store_local(index, hook, at, crate::variable_runtime::LocalStore::Kill);
+        }
         for (variable, value) in [("romacs-term--primary-buffer", primary),
                                   ("romacs-term-handle", Value::NIL), ("desktop-save-buffer", Value::NIL)] {
             let slot = self.slot(variable);

@@ -327,3 +327,14 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
     wait_for_terminal(&mut vm, "terminal", "BACK_HERE");
     assert_eq!(printed(&mut vm, "(window-hscroll pane)"), "17");
 }
+
+#[test]
+fn an_alternate_view_does_not_inherit_the_primarys_redisplay_callback() {
+    let mut vm = real_terminal();
+    vm.eval_source("(set (make-local-variable 'pre-redisplay-functions) '(ignore))").unwrap();
+    send(&mut vm, br#"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
+"#);
+    wait_for_terminal(&mut vm, "(window-buffer (selected-window))", "ALT_READY");
+    assert_eq!(printed(&mut vm, "(local-variable-p 'pre-redisplay-functions)"), "nil");
+    assert_eq!(printed(&mut vm, "(buffer-local-value 'pre-redisplay-functions terminal)"), "(ignore)");
+}
