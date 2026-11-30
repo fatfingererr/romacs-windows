@@ -276,7 +276,12 @@ impl DocumentStore {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         let (Some(drag), Some(source)) = (doc.drag.take(), doc.source.clone()) else { return };
         doc.dirty = true;
-        let (Some((page, from)), Some((_, to))) = (point_on(&doc.column, drag.from), point_on(&doc.column, drag.to)) else { return };
+        let (Some((page, from)), Some((other, to))) = (point_on(&doc.column, drag.from), point_on(&doc.column, drag.to)) else { return };
+        let to = match other.cmp(&page) {
+            std::cmp::Ordering::Equal => to,
+            std::cmp::Ordering::Greater => (doc.column.sizes[page].0 / doc.column.scale, doc.column.sizes[page].1 / doc.column.scale),
+            std::cmp::Ordering::Less => (0.0, 0.0),
+        };
         let sender = self.sender.clone();
         let answers = self.answers.clone();
         answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -404,7 +409,9 @@ fn tell_place(id: u32, doc: &mut Doc, events: &mut Vec<(u32, DocumentEvent)>) {
 
 /// The picture of page I (zero-based) DOC wants at SCALE device pixels per logical one.
 fn wanted_key(doc: &Doc, i: usize, scale: f32) -> PageKey {
-    let width = (doc.column.sizes[i].0 * scale).round().clamp(1.0, MAX_PICTURE as f32) as u32;
+    let (w, h) = doc.column.sizes[i];
+    let most = MAX_PICTURE as f32 * (w / h.max(1.0)).min(1.0);
+    let width = (w * scale).round().clamp(1.0, most.max(1.0)) as u32;
     PageKey { page: i as u32 + 1, width, invert: doc.invert }
 }
 

@@ -130,11 +130,14 @@ impl Engine {
         self.0.shared.registry.entry(id)
     }
 
-    /// Opens the document at `path`; the same path and password give the
-    /// same id while it stays open.
+    /// Opens the document at `path`; the same path, file revision and
+    /// password give the same id while it stays open.
     pub fn open(&self, path: &Path, password: Option<&str>) -> Result<DocInfo, Error> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let revision = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         let source = Source {
-            path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            path,
+            revision,
             password: password.map(str::to_owned),
         };
         if let Some(info) = self.0.shared.registry.find(&source) {

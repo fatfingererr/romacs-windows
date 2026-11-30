@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::{DocId, DocInfo, Error};
 
-/// The path and password a document was opened with: also its identity.
+/// The path, revision and password a document was opened with: also its
+/// identity, so a file rewritten in place opens afresh.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Source {
     pub(crate) path: PathBuf,
+    pub(crate) revision: Option<(u64, std::time::SystemTime)>,
     pub(crate) password: Option<String>,
 }
 
@@ -103,6 +105,7 @@ mod tests {
     fn source(path: &str) -> Source {
         Source {
             path: PathBuf::from(path),
+            revision: None,
             password: None,
         }
     }

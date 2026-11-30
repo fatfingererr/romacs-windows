@@ -140,7 +140,9 @@ Answer how often TEXT is there."
   "Show the page ARGUMENTS name, and the passage they quote on it."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (page (romacs-agent-documents--page buffer arguments))
-         (marked (romacs-agent-documents--point-at buffer page (romacs-agent-documents--arg arguments "mark"))))
+         (named (or (romacs-agent-documents--arg arguments "page") (romacs-agent-documents--arg arguments "label")
+                    (romacs-agent-documents--arg arguments "mark")))
+         (marked (and named (romacs-agent-documents--point-at buffer page (romacs-agent-documents--arg arguments "mark")))))
     (romacs-agent-documents--show buffer)
     (let ((state (romacs-agent-documents--state buffer page)))
       (puthash "marked" (if (romacs-agent-documents--arg arguments "mark") marked :null) state)
@@ -231,7 +233,10 @@ Answer how often TEXT is there."
                                 collect (romacs-mcp--object
                                          "page" hit "label" (or (documents-label hit) :null)
                                          "snippet" (or (romacs-agent-documents--snippet (documents-query (list 'text hit)) text) :null))))
-       "next" (if (> page pages) :null page) "pages" pages))))
+       "next" (cond ((> (length hits) limit) (1+ (nth (1- limit) hits)))
+                    ((> page pages) :null)
+                    (t page))
+       "pages" pages))))
 
 (defun romacs-agent-documents--outline (arguments)
   "The outline of the document ARGUMENTS name."
