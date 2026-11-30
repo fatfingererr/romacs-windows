@@ -594,6 +594,39 @@ impl Vm {
         Ok(after - point)
     }
 
+    /// Whether an insertion in the current buffer may bring its properties as
+    /// runs (`insert_prepared'): a multibyte buffer sharing its text with no
+    /// other, whose `deactivate-mark' no watcher hears.
+    pub(crate) fn takes_prepared(&mut self) -> Faulty<bool> {
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let deactivate = self.change_slots().deactivate;
+        Ok(matches!(self.objects[index], Object::Buffer(_))
+            && self.text_family(index).is_empty()
+            && !self.variable_trapped(self.indirect_variable(deactivate)))
+    }
+
+    /// `insert_change' of TEXT, in GNU's internal form, with LAYERS its
+    /// properties (`Properties::graft'), in a buffer that `takes_prepared',
+    /// after its hooks, BEFORE the markers there or after. Returns the
+    /// characters inserted.
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], layers: Vec<(Key, crate::properties::Runs)>, before: bool) -> Faulty<i64> {
+        let buffer = self.current_buffer_value()?;
+        let index = buffer.index(0).map_err(Fault::Error)? - 1;
+        let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
+        let point = self.point_char()?;
+        self.edit_kernel(&[], |vm, _| {
+            let Object::Buffer(t) = vm.objects.entry_mut(index) else { return Err("multibyte buffer required".into()) };
+            let at = t.point;
+            t.replace_with_bias(at..at, text, before)?;
+            t.properties.graft(at, text.len(), layers);
+            vm.display_state.version += 1;
+            Ok(Value::NIL)
+        })?;
+        let after = self.point_char()?;
+        self.record_insert(index, point, after - point, unmodified).map_err(Fault::Error)?;
+        Ok(after - point)
+    }
+
     /// del_range_2 for FROM..TO of the current buffer after its hooks:
     /// record_delete with marker adjustments, then the deletion. Returns the
     /// deleted text (with properties) when EXTRACT or undo needed it, else nil.

@@ -43,7 +43,7 @@ pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
 }
 fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
+pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
     let mut saved = vec![fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL];

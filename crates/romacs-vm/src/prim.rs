@@ -2228,6 +2228,7 @@ mod leaf {
     mod value_order;
     mod completion;
     pub(crate) use completion::{OrderlessPass, OrderlessSpec};
+    pub(crate) use insert_rows::PrintedRows;
     mod backtrace;
     mod profiler;
     mod text_properties;
@@ -2247,6 +2248,7 @@ mod leaf {
     mod random;
     mod labeled_restrictions;
     mod hash_walk;
+    mod insert_rows;
     mod width;
     pub(crate) mod graphics;
     mod coding_safe;
