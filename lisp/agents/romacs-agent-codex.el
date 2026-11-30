@@ -459,9 +459,10 @@ harness's (`romacs-agent-mode-kind')."
           ((equal sandbox "workspaceWrite") 'edits)
           ((member approval '("untrusted" "on-request" "granular")) 'ask))))
 
-(defun romacs-agent--codex-answer (state model interrupted id object)
+(defun romacs-agent--codex-answer (state model interrupted id object &optional mode)
   "Decode the answer OBJECT for request ID, with driver STATE.
-MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut."
+MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut.
+MODE, when non-nil, is the session's configured `:mode' override."
   (let ((result (romacs-agent--value (gethash "result" object)))
         (error (romacs-agent--codex-error object))
         (method (romacs-agent--codex-method id)))
@@ -477,8 +478,8 @@ MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut."
                              (append (list :thread thread)
                                      (and (stringp effort) (list :reported-effort (cons selected-model effort)))))
                        (append (list :type 'session :harness-session thread :model selected-model)
-                               (when-let* ((mode (romacs-agent--codex-mode result)))
-                                 (list :permission-mode mode))))
+                               (when-let* ((reported (or mode (romacs-agent--codex-mode result))))
+                                 (list :permission-mode reported))))
                  ;; Codex takes up no turn its last run was cut in: it is over.
                  (when interrupted
                    (list (list :type 'done :error t :interrupted t :reason "Cut short when Codex stopped"))))))
@@ -908,8 +909,9 @@ not a model's own."
           ((gethash "type" line) (romacs-agent--codex-exec-context session line))
           ((and method id) (list :state state))
           ((not method)
-           (list :state state :model (plist-get (romacs-agent-options session) :model)
-                 :interrupted (romacs-agent-interrupted session)))
+           (let ((options (romacs-agent-options session)))
+             (list :state state :model (plist-get options :model) :mode (plist-get options :mode)
+                   :interrupted (romacs-agent-interrupted session))))
           (t (let ((own (romacs-agent-harness-session session)) (params (gethash "params" line)))
                (nconc (list :thread own)
                       (unless (romacs-agent--codex-other-thread-p own params)
@@ -934,7 +936,8 @@ not a model's own."
            (romacs-agent--codex-goal-events method params))
           (method (romacs-agent--codex-notified context method params))
           (t (romacs-agent--codex-answer state (plist-get context :model)
-                                        (plist-get context :interrupted) id line)))))
+                                        (plist-get context :interrupted) id line
+                                        (plist-get context :mode))))))
 
 (defconst romacs-agent--codex-output-delta
   "{\"out\":{\\(?:\"emittedAtMs\":[0-9]+,\\)?\"method\":\"item/\\(?:commandExecution\\|fileChange\\)/outputDelta\",\"params\":{\"delta\":"

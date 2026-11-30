@@ -355,5 +355,104 @@ journals what its harness writes."
       (should (equal (gethash "type" (gethash "sandboxPolicy" params)) "readOnly"))
       (should (equal (gethash "approvalsReviewer" params) "user")))))
 
+(ert-deftest romacs-agent-agy-mode-relaunch-preserves-model-and-effort ()
+  (let ((romacs-agent-providers '(("agy" . "~/.gemini")))
+        (romacs-agent-agy-arguments '("--dangerously-skip-permissions")))
+    (romacs-agent-agy-tests--with (:options '(:model "gemini-4-neon" :effort "high"))
+      (let ((start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out))
+            (events nil))
+        (echo)
+        (out "jsonrpc" "2.0" "id" (gethash "id" start)
+             "result" (romacs-agent-agy-tests--session-result "88888888-8888-8888-8888-888888888888"
+                                                              "gemini-4-neon" "high" "default"))
+        (should (eq (romacs-agent-state session) 'idle))
+        (cl-letf (((symbol-function 'romacs-agent--manifest-put) #'ignore)
+                  ((symbol-function 'romacs-agent--check-note) #'ignore)
+                  ((symbol-function 'romacs-agent--note) (lambda (_s note) (push (list 'note (gethash "type" note)) events)))
+                  ((symbol-function 'romacs-agent--relaunch) (lambda (_s &optional _) (push 'relaunch events)))
+                  ((symbol-function 'romacs-agent--restart) (lambda (_s) (ert-fail "Must use relaunch, not selection restart"))))
+          ;; Busy session refuses relaunch without mutating options.
+          (setf (romacs-agent-state session) 'running)
+          (should-error (romacs-agent-set-mode session "default") :type 'user-error)
+          (should-not (plist-get (romacs-agent-options session) :mode))
+          ;; Pending selection refuses relaunch without colliding.
+          (setf (romacs-agent-state session) 'idle
+                (romacs-agent-pending-selection session) '(:state restarting))
+          (should-error (romacs-agent-set-mode session "default") :type 'user-error)
+          (should-not (plist-get (romacs-agent-options session) :mode))
+          (setf (romacs-agent-pending-selection session) nil)
+          ;; Idle session journals mode note before relaunching and keeps model + effort.
+          (setf (romacs-agent-state session) 'idle)
+          (romacs-agent-set-mode session "default")
+          (should (equal (nreverse events) '((note "mode") relaunch)))
+          (should (equal (plist-get (romacs-agent-options session) :model) "gemini-4-neon"))
+          (should (equal (plist-get (romacs-agent-options session) :effort) "high"))
+          (should (equal (plist-get (romacs-agent-options session) :mode) "default"))
+          (should-not (romacs-agent-pending-selection session)))))))
+
+(ert-deftest romacs-agent-agy-resume-omitting-session-id-and-partial-tool-update ()
+  (romacs-agent-agy-tests--with (:harness-session "99999999-9999-9999-9999-999999999999")
+    ;; Before session/resume answers (even with harness-session set), select returns nil.
+    (should-not (romacs-agent--agy-select session "gemini-3.8-flash" "low"))
+    (let ((seen nil)
+          (resume (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      ;; Resume result omits sessionId; driver retains existing harness-session and becomes ready.
+      (let ((res (romacs-agent-agy-tests--session-result "99999999-9999-9999-9999-999999999999")))
+        (remhash "sessionId" res)
+        (out "jsonrpc" "2.0" "id" (gethash "id" resume) "result" res))
+      (should (romacs-agent--ready-p session))
+      (should (equal (romacs-agent-harness-session session) "99999999-9999-9999-9999-999999999999"))
+      (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+      ;; Partial completed tool_call_update without args/rawInput omits :input so saved input stays intact.
+      (update "sessionUpdate" "tool_call" "toolCallId" "t2" "name" "read_file" "status" "in_progress"
+              "args" (romacs-mcp--object "Path" "/tmp/a.el"))
+      (update "sessionUpdate" "tool_call_update" "toolCallId" "t2" "name" "read_file" "status" "completed"
+              "rawOutput" (romacs-mcp--object "output" "ok"))
+      (let ((completed (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool)
+                                                    (eq (plist-get e :state) 'completed)))
+                                   seen)))
+        (should completed)
+        (should-not (plist-member completed :input)))
+      ;; Refused live mode config option reports status and clears :mode via mode-refused.
+      (cl-letf (((symbol-function 'romacs-agent--manifest-put) #'ignore))
+        (setf (romacs-agent-options session) '(:mode "auto" :model "gemini-4-neon"))
+        (let ((req (romacs-agent--agy-set-mode session "auto")))
+          (romacs-agent--line session req)
+          (echo)
+          (out "jsonrpc" "2.0" "id" (gethash "id" req)
+               "error" (romacs-mcp--object "code" -32602 "message" "invalid mode")))
+        (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'status)
+                                             (string-match-p "invalid mode" (plist-get e :text))))
+                            seen))
+        (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'mode-refused)) seen))
+        (should-not (plist-get (romacs-agent-options session) :mode))
+        (should (equal (plist-get (romacs-agent-options session) :model) "gemini-4-neon"))))))
+
+(ert-deftest romacs-agent-claude-mode-refusal-clears-mode-and-codex-resume-keeps-mode ()
+  ;; Claude mode refusal clears :mode from session options.
+  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+        (session (romacs-agent--make :id "c-refuse" :harness 'claude :provider "claude" :state 'idle
+                                     :caught-up t :options '(:mode "auto" :model "claude-opus-5-5")
+                                     :driver-state '(:initialized t :mode-asked "auto"))))
+    (puthash "c-refuse" session romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent--manifest-put) #'ignore))
+      (let ((events (romacs-agent--claude-mode-refused
+                     (romacs-agent-driver-state session) "romacs-mode-3"
+                     (romacs-mcp--object "error" "not allowed"))))
+        (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'mode-refused)) events))
+        (dolist (ev events) (romacs-agent--apply-event session ev))
+        (should-not (plist-get (romacs-agent-options session) :mode))
+        (should (equal (plist-get (romacs-agent-options session) :model) "claude-opus-5-5")))))
+  ;; Codex thread/resume preserves configured :mode over the thread's initial mode.
+  (let* ((result (romacs-mcp--object "thread" (romacs-mcp--object "id" "th-2")
+                                     "approvalPolicy" "on-request"
+                                     "sandbox" (romacs-mcp--object "type" "workspaceWrite")))
+         (events (romacs-agent--codex-answer nil nil nil "thread/resume:2"
+                                             (romacs-mcp--object "id" "thread/resume:2" "result" result)
+                                             "untrusted readOnly user"))
+         (sess-ev (cl-find-if (lambda (e) (eq (plist-get e :type) 'session)) events)))
+    (should (equal (plist-get sess-ev :permission-mode) "untrusted readOnly user"))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

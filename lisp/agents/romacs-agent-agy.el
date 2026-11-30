@@ -232,10 +232,14 @@ is its startup's to say."
 
 (defun romacs-agent--agy-select (session model effort)
   "Requests moving SESSION's idle Antigravity session to MODEL and EFFORT.
-Clearing either to nil restarts the session."
+Clearing either to nil restarts the session.  Before `session/new' or
+`session/resume' has answered, return nil so startup applies the committed options."
   (let ((now (romacs-agent--selection session)))
-    (if (or (and (plist-get now :model) (not model)) (and (plist-get now :effort) (not effort)))
-        'restart
+    (cond
+     ((or (and (plist-get now :model) (not model)) (and (plist-get now :effort) (not effort)))
+      'restart)
+     ((not (plist-get (romacs-agent-driver-state session) :session)) nil)
+     (t
       (cl-flet ((req (config-id value)
                   (let* ((num (romacs-agent-request-id session))
                          (obj (romacs-agent--agy-config-request session num config-id value)))
@@ -243,7 +247,7 @@ Clearing either to nil restarts the session."
         (append (when (and model (not (equal model (plist-get now :model))))
                   (list (req "model" model)))
                 (when (and effort (not (equal effort (plist-get now :effort))))
-                  (list (req "thought_level" effort))))))))
+                  (list (req "thought_level" effort)))))))))
 
 (defun romacs-agent--agy-plan (session on from)
   "The request putting SESSION in plan mode when ON, else back in FROM."
@@ -478,7 +482,7 @@ toggling `--dangerously-skip-permissions' is required."
       (list (list :type 'answered :request-id approval :behavior (if allowed "allow" "deny"))))))
 
 (defun romacs-agent--agy-decode-input-config (id params state)
-  "Track startup `session/set_config_option' ID from PARAMS against STATE."
+  "Track `session/set_config_option' ID from PARAMS against STATE."
   (let* ((config-id (and (hash-table-p params) (gethash "configId" params)))
          (value (and (hash-table-p params) (gethash "value" params)))
          (owed (plist-get state :owed))
@@ -486,9 +490,11 @@ toggling `--dangerously-skip-permissions' is required."
                               (and (eq (car item) :config)
                                    (equal (nth 1 item) config-id)
                                    (equal (nth 2 item) value)))
-                            owed)))
-    (when match
-      (list (list :type 'handshake :state (list :owed (remove match owed) :config-inflight id))))))
+                            owed))
+         (updates (append (when match (list :owed (remove match owed) :config-inflight id))
+                          (when (equal config-id "mode") (list :mode-inflight id :mode-asked value)))))
+    (when updates
+      (list (list :type 'handshake :state updates)))))
 
 (defun romacs-agent--agy-decode-input (object context)
   "Decode JSON-RPC OBJECT written to `agy acp' using CONTEXT."
@@ -499,11 +505,10 @@ toggling `--dangerously-skip-permissions' is required."
     (cond
      ((equal method "session/prompt")
       (let ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
-            (messages (romacs-agent--messages-of (gethash "romacsMessages" object)))
             (images (append (or (gethash "images" object) nil) nil)))
         (list (list :type 'record-state :state (list :reply nil))
               (list :type 'handshake :state (list :prompt id :msg-open nil))
-              (append (list :type 'input :text text :images images) (and messages (list :messages messages))))))
+              (list :type 'input :text text :images images))))
      ((member method '("initialize" "session/new" "session/resume"))
       (list (list :type 'handshake :state (list :sent (if (string-prefix-p "session/" method) "session" method)))))
      ((equal method "session/set_config_option")
@@ -530,7 +535,8 @@ with OPTIONS."
 
 (defun romacs-agent--agy-answer-session (context state result)
   "Decode ACP `session/new' or `session/resume' RESULT."
-  (let* ((sid (and (hash-table-p result) (gethash "sessionId" result)))
+  (let* ((sid (or (and (hash-table-p result) (romacs-agent--value (gethash "sessionId" result)))
+                  (plist-get context :harness-session)))
          (config-options (and (hash-table-p result) (romacs-agent--value (gethash "configOptions" result))))
          (model-opt (romacs-agent--agy-config-option config-options "model"))
          (thought-opt (romacs-agent--agy-config-option config-options "thought_level"))
@@ -559,18 +565,24 @@ with OPTIONS."
 (defun romacs-agent--agy-answer-config (state id result err)
   "Decode ACP `session/set_config_option' RESULT or ERR for ID."
   (let* ((was-startup (equal id (plist-get state :config-inflight)))
+         (was-mode (equal id (plist-get state :mode-inflight)))
+         (asked-mode (and was-mode (plist-get state :mode-asked)))
          (config-options (and (hash-table-p result) (romacs-agent--value (gethash "configOptions" result))))
          (model-opt (romacs-agent--agy-config-option config-options "model"))
          (mode-opt (romacs-agent--agy-config-option config-options "mode"))
          (new-model (and (hash-table-p model-opt) (romacs-agent--value (gethash "currentValue" model-opt))))
          (raw-mode (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt))))
-         (mode (and raw-mode (romacs-agent--agy-effective-mode raw-mode (plist-get state :bypass)))))
+         (mode (and raw-mode (romacs-agent--agy-effective-mode raw-mode (plist-get state :bypass))))
+         (state-clear (append (when was-startup '(:config-inflight nil))
+                              (when was-mode '(:mode-inflight nil :mode-asked nil)))))
     (append
-     (when was-startup (list (list :type 'handshake :state (list :config-inflight nil))))
+     (when state-clear (list (list :type 'handshake :state state-clear)))
      (when (and was-startup (null err) new-model (plist-get state :session))
        (list (list :type 'session :harness-session (plist-get state :session) :model new-model)))
-     (when (and err was-startup)
+     (when err
        (list (list :type 'status :text (format "Antigravity config option failed: %s" err))))
+     (when (and err was-mode)
+       (list (list :type (if (equal asked-mode "plan") 'plan-refused 'mode-refused))))
      (when mode (list (list :type 'mode :permission-mode mode)))
      (list (list :type 'selection-ack :request-id id :ok (null err))))))
 
@@ -633,13 +645,19 @@ with OPTIONS."
                                  " " content)))
                      entries "  ")))
 
+(defun romacs-agent--agy-tool-has-input-p (update)
+  "Whether ACP tool_call/tool_call_update UPDATE carries input arguments."
+  (or (hash-table-p (gethash "args" update))
+      (not (null (romacs-agent--value (gethash "rawInput" update))))))
+
 (defun romacs-agent--agy-tool-events (context update)
   "Decode ACP `tool_call' or `tool_call_update' UPDATE with CONTEXT."
   (let* ((id (gethash "toolCallId" update))
          (status (romacs-agent--value (gethash "status" update)))
          (shown (plist-get context :shown))
          (ended (member status '("completed" "failed" "cancelled" "error")))
-         (failed (member status '("failed" "cancelled" "error"))))
+         (failed (member status '("failed" "cancelled" "error")))
+         (has-input (romacs-agent--agy-tool-has-input-p update)))
     (when (stringp id)
       (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update)))
         (append
@@ -647,8 +665,9 @@ with OPTIONS."
          (unless shown
            (list (list :type 'tool :state 'started :id id :name name :input input)))
          (when ended
-           (list (list :type 'tool :state (if failed 'failed 'completed) :id id
-                       :input input :output (romacs-agent--agy-output update)))))))))
+           (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
+                               :output (romacs-agent--agy-output update))
+                         (when (or has-input (not shown)) (list :input input))))))))))
 
 (defun romacs-agent--agy-message-chunk (context state update)
   "Decode an `agent_message_chunk' UPDATE."
@@ -729,6 +748,7 @@ with OPTIONS."
      ((and method id) (list :state state))
      ((not method)
       (list :state state
+            :harness-session (romacs-agent-harness-session session)
             :options (romacs-agent-options session)
             :bypass (romacs-agent--agy-bypass-p session)
             :reply (romacs-agent-reply session)

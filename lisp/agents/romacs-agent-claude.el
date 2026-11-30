@@ -301,7 +301,8 @@ runs is that subagent's: no event."
                                            (or asked "that") (or (romacs-agent--value (gethash "error" response)) "")))
           (cond ((equal asked "plan") (list (list :type 'plan-refused)))
                 ((not (member asked '(nil "default")))
-                 (list (list :type 'handshake
+                 (list (list :type 'mode-refused)
+                       (list :type 'handshake
                              :state (list :owed (append (plist-get state :owed)
                                                         (list (list :line (format "romacs-mode-default-%s" id) "default")))))))))))
 

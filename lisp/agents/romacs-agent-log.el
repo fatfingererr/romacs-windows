@@ -104,6 +104,25 @@ whatever turns they are: a turn longer than that opens at its end."
 line above them brings earlier ones."
   :type 'natnum :group 'romacs-agent)
 
+(defcustom romacs-agent-log-thinking-display 'summary
+  "How agent reasoning is shown in a chat transcript.
+`summary' shows a short preview of each reasoning block (up to
+`romacs-agent-log-thinking-lines' lines and
+`romacs-agent-log-thinking-width' columns) with an ellipsis; `full' shows
+all reasoning; `hide' hides reasoning blocks completely."
+  :type '(choice (const :tag "Short summary" summary)
+                 (const :tag "Full reasoning" full)
+                 (const :tag "Hidden" hide))
+  :group 'romacs-agent)
+
+(defcustom romacs-agent-log-thinking-lines 1
+  "How many lines of a reasoning block show in `summary' display."
+  :type 'natnum :group 'romacs-agent)
+
+(defcustom romacs-agent-log-thinking-width 96
+  "Maximum columns of the last visible line of a reasoning summary."
+  :type 'natnum :group 'romacs-agent)
+
 ;;; Faces
 
 (defface romacs-agent-log-prompt '((t :inherit bold))
@@ -209,7 +228,9 @@ gives it), or nil when they begin at the session's start.")
   (ended nil :documentation "Its output drawn while that work goes on.")
   (mark nil :documentation "A leading mark on older rows, before their tool text.")
   (indent 0 :documentation "The characters occupied by a subagent's bars.")
-  (task-ended nil :documentation "That work over before the call ended."))
+  (task-ended nil :documentation "That work over before the call ended.")
+  (thinking-start nil :documentation "Marker where a subagent's open reasoning run began.")
+  (thinking-folded nil :documentation "Non-nil once that subagent reasoning run crossed its summary cutoff."))
 
 (defvar-local romacs-agent-log--blocks nil
   "The calls drawn open, a table of `romacs-agent-log-call' by id.")
@@ -218,7 +239,15 @@ gives it), or nil when they begin at the session's start.")
   "The open call ID, or nil."
   (and id romacs-agent-log--blocks (gethash id romacs-agent-log--blocks)))
 
+(defun romacs-agent-log--close-subagent-thinking (block)
+  "End BLOCK's open subagent reasoning run and release its start marker."
+  (when-let* ((start (romacs-agent-log-call-thinking-start block)))
+    (set-marker start nil))
+  (setf (romacs-agent-log-call-thinking-start block) nil
+        (romacs-agent-log-call-thinking-folded block) nil))
+
 (defun romacs-agent-log--close-block (block)
+  (romacs-agent-log--close-subagent-thinking block)
   (set-marker (romacs-agent-log-call-under block) nil)
   (set-marker (romacs-agent-log-call-start block) nil)
   (remhash (romacs-agent-log-call-id block) romacs-agent-log--blocks))
@@ -232,7 +261,13 @@ gives it), or nil when they begin at the session's start.")
   (start nil :documentation "A marker where its text began, nil until its first text.")
   (at nil :documentation "A marker where its next text goes, before its line's newline.")
   (held 0 :documentation "The line breaks it ended in so far, held until text follows:
-a message ends with no trail of blank lines."))
+a message ends with no trail of blank lines.")
+  (thinking-folded nil :documentation "Non-nil once a thinking stream has crossed its summary cutoff."))
+
+(defvar-local romacs-agent-log--thinking-display nil
+  "This chat buffer's reasoning display mode: `summary', `full' or `hide'.")
+(defvar-local romacs-agent-log--thinking-overrides nil
+  "Non-nil when any reasoning block in this chat was toggled inline.")
 
 (defvar-local romacs-agent-log--stream nil
   "The `romacs-agent-log-stream' at the transcript's end, or nil.")
@@ -676,6 +711,55 @@ kind's closed."
       (romacs-agent-log--close-stream)
       (setq romacs-agent-log--stream (romacs-agent-log-stream--make :kind kind)))))
 
+(defconst romacs-agent-log--thinking-preview-invis '(romacs-agent-log-thinking-all)
+  "Invisibility tags on the preview prefix and newline of a reasoning block.")
+
+(defconst romacs-agent-log--thinking-tail-invis
+  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all)
+  "Invisibility tags on the folded tail of a reasoning block.")
+
+(defconst romacs-agent-log--thinking-collapsed-invis
+  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all romacs-agent-log-thinking-collapsed)
+  "Invisibility tags on a reasoning block explicitly collapsed inline.")
+
+(defun romacs-agent-log--thinking-line-cutoff (text start end max-width)
+  "Return the character offset where line START..END of TEXT exceeds MAX-WIDTH,
+or nil when the whole line fits."
+  (let ((line (substring text start end)))
+    (when (> (string-width line) max-width)
+      (let* ((cut (truncate-string-to-width line max-width))
+             (len (length cut))
+             (word (and (< len (length line))
+                        (not (memq (aref line len) '(?\s ?\t)))
+                        (string-match "[ \t]+[^ \t]*\\'" cut)))
+             (trimmed (if (and word (> word 0)) (substring cut 0 word) cut))
+             (pos (string-trim-right trimmed "[ \t]+")))
+        (+ start (if (> (length pos) 0) (length pos) len))))))
+
+(defun romacs-agent-log--thinking-cutoff (text max-lines max-width)
+  "Return the character offset in TEXT where its reasoning summary ends,
+or nil when TEXT fits within MAX-LINES lines and MAX-WIDTH columns."
+  (let ((len (length text)) (pos 0) (lines 0) (limit (max 1 max-lines)) (cutoff nil))
+    (while (and (< pos len) (not cutoff))
+      (let* ((nl (string-search "\n" text pos))
+             (end (or nl len)))
+        (setq lines (1+ lines))
+        (cond
+         ((setq cutoff (romacs-agent-log--thinking-line-cutoff text pos end max-width)))
+         ((and nl (>= lines limit))
+          (setq cutoff nl))
+         (t (setq pos (if nl (1+ nl) len))))))
+    cutoff))
+
+(defun romacs-agent-log--apply-thinking-display ()
+  "Apply `romacs-agent-log--thinking-display' to `buffer-invisibility-spec'."
+  (remove-from-invisibility-spec '(romacs-agent-log-thinking-body . t))
+  (remove-from-invisibility-spec 'romacs-agent-log-thinking-all)
+  (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
+  (pcase (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
+    ('summary (add-to-invisibility-spec '(romacs-agent-log-thinking-body . t)))
+    ('hide (add-to-invisibility-spec 'romacs-agent-log-thinking-all))))
+
 (defun romacs-agent-log--stream-open (stream)
   "Give STREAM its line at the end, a blank line apart from thinking or
 work that the agent's words follow."
@@ -684,11 +768,28 @@ work that the agent's words follow."
              (not (romacs-agent-log--blank-p)))
     (romacs-agent-log--put "\n"))
   ;; Its text goes before its line's newline: the separator is never on it.
-  (let ((start (copy-marker romacs-agent-log--end)))
-    (romacs-agent-log--put "\n")
+  (let ((start (copy-marker romacs-agent-log--end))
+        (nl (if (eq (romacs-agent-log-stream-kind stream) 'thinking)
+                (propertize "\n" 'romacs-agent-log-thinking t
+                            'invisible romacs-agent-log--thinking-preview-invis)
+              "\n")))
+    (romacs-agent-log--put nl)
     (setf (romacs-agent-log-stream-start stream) start
           (romacs-agent-log-stream-at stream) (copy-marker start t)))
   (setq romacs-agent-log--root-kind (romacs-agent-log-stream-kind stream)))
+
+(defun romacs-agent-log--fold-thinking-stream (stream)
+  "Fold STREAM's thinking text past its summary cutoff in the buffer."
+  (let* ((start (marker-position (romacs-agent-log-stream-start stream)))
+         (at (marker-position (romacs-agent-log-stream-at stream)))
+         (cutoff (romacs-agent-log--thinking-cutoff
+                  (buffer-substring-no-properties start at)
+                  romacs-agent-log-thinking-lines romacs-agent-log-thinking-width)))
+    (when cutoff
+      (add-text-properties (+ start cutoff) at
+                           (list 'invisible romacs-agent-log--thinking-tail-invis
+                                 'romacs-agent-log-thinking-tail t))
+      (setf (romacs-agent-log-stream-thinking-folded stream) t))))
 
 (defun romacs-agent-log--stream-root (kind text)
   "Stream TEXT of KIND at the transcript's end."
@@ -698,11 +799,23 @@ work that the agent's words follow."
     (if (string-empty-p body)
         (setf (romacs-agent-log-stream-held stream) held)
       (let* ((first (not (romacs-agent-log-stream-start stream)))
-             (chunk (romacs-agent-log--stream-chunk kind first held body)))
+             (chunk (romacs-agent-log--stream-chunk kind first held body))
+             (thinking (eq kind 'thinking)))
+        (when thinking
+          (add-text-properties 0 (length chunk)
+                               (if (romacs-agent-log-stream-thinking-folded stream)
+                                   (list 'romacs-agent-log-thinking t
+                                         'romacs-agent-log-thinking-tail t
+                                         'invisible romacs-agent-log--thinking-tail-invis)
+                                 (list 'romacs-agent-log-thinking t
+                                       'invisible romacs-agent-log--thinking-preview-invis))
+                               chunk))
         (when first (romacs-agent-log--stream-open stream))
         (romacs-agent-log--writing
           (save-excursion (goto-char (romacs-agent-log-stream-at stream))
-                          (insert (romacs-agent-log--sealed chunk))))
+                          (insert (romacs-agent-log--sealed chunk)))
+          (when (and thinking (not (romacs-agent-log-stream-thinking-folded stream)))
+            (romacs-agent-log--fold-thinking-stream stream)))
         (when (eq kind 'text) (romacs-agent-log-faces-soon))
         (setf (romacs-agent-log-stream-held stream) trail)))))
 
@@ -724,22 +837,63 @@ parent call."
     (if block (romacs-agent-log--stream-under block kind text depth)
       (romacs-agent-log--stream-root kind text))))
 
+(defun romacs-agent-log--put-subagent-thinking (block rendered)
+  "Insert subagent thinking batch RENDERED under BLOCK, folding the whole run."
+  (let* ((under (romacs-agent-log-call-under block))
+         (before (marker-position under))
+         (len (length rendered))
+         (body-end (if (and (> len 0) (= (aref rendered (1- len)) ?\n)) (1- len) len)))
+    (if (romacs-agent-log-call-thinking-folded block)
+        (progn
+          (add-text-properties 0 len (list 'romacs-agent-log-thinking t
+                                           'invisible romacs-agent-log--thinking-preview-invis)
+                               rendered)
+          (add-text-properties 0 body-end (list 'romacs-agent-log-thinking-tail t
+                                                'invisible romacs-agent-log--thinking-tail-invis)
+                               rendered)
+          (when (and (> before (point-min)) (get-text-property (1- before) 'romacs-agent-log-thinking))
+            (romacs-agent-log--writing
+              (add-text-properties (1- before) before (list 'romacs-agent-log-thinking-tail t
+                                                            'invisible romacs-agent-log--thinking-tail-invis))))
+          (romacs-agent-log--put rendered block))
+      (unless (romacs-agent-log-call-thinking-start block)
+        (setf (romacs-agent-log-call-thinking-start block) (copy-marker before)))
+      (add-text-properties 0 len (list 'romacs-agent-log-thinking t
+                                       'invisible romacs-agent-log--thinking-preview-invis)
+                           rendered)
+      (romacs-agent-log--put rendered block)
+      (let* ((start (marker-position (romacs-agent-log-call-thinking-start block)))
+             (after-body (1- (marker-position under)))
+             (cutoff (and (< start after-body)
+                          (romacs-agent-log--thinking-cutoff
+                           (buffer-substring-no-properties start after-body)
+                           romacs-agent-log-thinking-lines romacs-agent-log-thinking-width))))
+        (when cutoff
+          (romacs-agent-log--writing
+            (add-text-properties (+ start cutoff) after-body
+                                 (list 'romacs-agent-log-thinking-tail t
+                                       'invisible romacs-agent-log--thinking-tail-invis)))
+          (setf (romacs-agent-log-call-thinking-folded block) t))))))
+
 (defun romacs-agent-log--under (block kind text depth)
   "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep."
   (unless (string-blank-p text)
-    (romacs-agent-log--put (romacs-agent-log--indent
-                            (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
-                                                'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
-                                    "\n")
-                            depth)
-                           block)))
+    (let ((rendered (romacs-agent-log--indent
+                     (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
+                                         'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
+                             "\n")
+                     depth)))
+      (if (eq kind 'thinking)
+          (romacs-agent-log--put-subagent-thinking block rendered)
+        (romacs-agent-log--put rendered block)))))
 
 (defun romacs-agent-log--flush (block)
   "Put what BLOCK holds of a subagent's text under it."
   (let ((held (romacs-agent-log-call-held block)))
     (unless (string-empty-p held)
       (setf (romacs-agent-log-call-held block) "")
-      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block))))))
+      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block)))))
+  (romacs-agent-log--close-subagent-thinking block))
 
 (defun romacs-agent-log--lines (text limit)
   "TEXT's first LIMIT lines, each cut to
@@ -1851,7 +2005,8 @@ drew forgotten, its markers let go, its composer kept."
   (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
         romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
         romacs-agent-log--prompts nil romacs-agent-log--seq 0
-        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil))
+        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil
+        romacs-agent-log--thinking-overrides nil))
 
 (defun romacs-agent-log--show-end (window)
   "WINDOW at the chat's end, its composer, on its bottom line."
@@ -2190,19 +2345,28 @@ REASON when given."
     (goto-char (romacs-agent-log-ask-start next))
     (recenter)))
 
+(defun romacs-agent-log--entry-hidden-p (pos)
+  "Whether the entry at POS is hidden reasoning."
+  (and (get-text-property pos 'romacs-agent-log-thinking) (invisible-p pos)))
+
 (defun romacs-agent-log--move (n)
-  "Move to the Nth entry from point (back when N is negative)."
+  "Move to the Nth visible entry from point (back when N is negative)."
   (let ((pos (point)))
     (dotimes (_ (abs n))
       (setq pos (if (> n 0)
                     (let ((next (next-single-property-change pos 'romacs-agent-log-entry)))
-                      (while (and next (not (get-text-property next 'romacs-agent-log-entry)))
+                      (while (and next (or (not (get-text-property next 'romacs-agent-log-entry))
+                                           (romacs-agent-log--entry-hidden-p next)))
                         (setq next (next-single-property-change next 'romacs-agent-log-entry)))
                       (or next pos))
                   (let ((prev (previous-single-property-change pos 'romacs-agent-log-entry)))
-                    (while (and prev (> prev (point-min)) (not (get-text-property prev 'romacs-agent-log-entry)))
+                    (while (and prev (> prev (point-min))
+                                (or (not (get-text-property prev 'romacs-agent-log-entry))
+                                    (romacs-agent-log--entry-hidden-p prev)))
                       (setq prev (previous-single-property-change prev 'romacs-agent-log-entry)))
-                    (or prev pos)))))
+                    (if (and prev (get-text-property prev 'romacs-agent-log-entry)
+                             (not (romacs-agent-log--entry-hidden-p prev)))
+                        prev pos)))))
     (goto-char (min pos romacs-agent-log--end))))
 
 (defun romacs-agent-log-next (n)
@@ -2252,12 +2416,72 @@ REASON when given."
       (progn (kill-new unit) (message "%s" unit))
     (user-error "No watched job at point")))
 
+(defun romacs-agent-log--thinking-bounds (pos)
+  "Return (BEG . END) of the single reasoning block around POS, or nil."
+  (when (get-text-property pos 'romacs-agent-log-thinking)
+    (let* ((limit (marker-position romacs-agent-log--end))
+           (run-beg (if (and (> pos (point-min)) (get-text-property (1- pos) 'romacs-agent-log-thinking))
+                        (previous-single-property-change pos 'romacs-agent-log-thinking nil (point-min))
+                      pos))
+           (run-end (next-single-property-change pos 'romacs-agent-log-thinking nil limit))
+           (beg pos))
+      (while (and (> beg run-beg) (not (eq (get-text-property beg 'romacs-agent-log-entry) 'thinking)))
+        (let ((prev (previous-single-property-change beg 'romacs-agent-log-entry nil run-beg)))
+          (setq beg (if (and (> prev run-beg) (eq (get-text-property (1- prev) 'romacs-agent-log-entry) 'thinking))
+                        (1- prev) prev))))
+      (let* ((next-entry (next-single-property-change (min (1+ beg) run-end) 'romacs-agent-log-entry nil run-end))
+             (end (if (and next-entry (< next-entry run-end)
+                           (eq (get-text-property next-entry 'romacs-agent-log-entry) 'thinking))
+                      next-entry run-end)))
+        (cons beg end)))))
+
+(defun romacs-agent-log--toggle-thinking-here ()
+  "Expand or collapse the reasoning block at point inline."
+  (pcase-let* ((`(,beg . ,end) (or (romacs-agent-log--thinking-bounds (point))
+                                   (user-error "No reasoning block here")))
+               (tail-beg (text-property-any beg end 'romacs-agent-log-thinking-tail t))
+               (tail-end (and tail-beg (next-single-property-change tail-beg 'romacs-agent-log-thinking-tail nil end))))
+    (unless tail-beg (user-error "This reasoning block is already shown in full"))
+    (let ((collapsed (invisible-p tail-beg)))
+      (romacs-agent-log--writing
+        (put-text-property tail-beg tail-end 'invisible
+                           (if collapsed romacs-agent-log--thinking-preview-invis
+                             romacs-agent-log--thinking-collapsed-invis)))
+      (setq romacs-agent-log--thinking-overrides t)
+      (when (and (not collapsed) (> (point) tail-beg)) (goto-char beg)))))
+
+(defun romacs-agent-log--reset-thinking-overrides ()
+  "Restore every inline-toggled reasoning tail to follow the buffer's display."
+  (when (and romacs-agent-log--thinking-overrides (markerp romacs-agent-log--end))
+    (let ((pos (point-min)) (limit (marker-position romacs-agent-log--end)))
+      (romacs-agent-log--writing
+        (while (setq pos (text-property-any pos limit 'romacs-agent-log-thinking-tail t))
+          (let ((end (next-single-property-change pos 'romacs-agent-log-thinking-tail nil limit)))
+            (put-text-property pos end 'invisible romacs-agent-log--thinking-tail-invis)
+            (setq pos end)))))
+    (setq romacs-agent-log--thinking-overrides nil)))
+
+(defun romacs-agent-log-toggle-thinking (&optional mode)
+  "Cycle this chat's reasoning display between `summary', `full' and `hide'.
+When MODE is one of those symbols, set it directly."
+  (interactive nil romacs-agent-log-mode)
+  (unless (derived-mode-p 'romacs-agent-log-mode)
+    (user-error "Not in an agent chat buffer"))
+  (let* ((current (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display))
+         (next (if (memq mode '(summary full hide)) mode
+                 (pcase current ('summary 'full) ('full 'hide) (_ 'summary)))))
+    (setq romacs-agent-log--thinking-display next)
+    (romacs-agent-log--reset-thinking-overrides)
+    (romacs-agent-log--apply-thinking-display)
+    (message "Reasoning: %s" (pcase next ('hide "hidden") (_ (symbol-name next))))))
+
 (defun romacs-agent-log-open ()
-  "Open the delegated thread, earlier turns, or tool call at point."
+  "Open the delegated thread, earlier turns, reasoning block, or tool call at point."
   (interactive nil romacs-agent-log-mode)
   (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
          (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))
         ((get-text-property (point) 'romacs-agent-log-earlier) (romacs-agent-log-earlier))
+        ((get-text-property (point) 'romacs-agent-log-thinking) (romacs-agent-log--toggle-thinking-here))
         ((get-text-property (point) 'romacs-agent-log-full)
          (let ((full (get-text-property (point) 'romacs-agent-log-full))
                (tool (get-text-property (point) 'romacs-agent-log-tool))
@@ -2396,6 +2620,7 @@ A character typed on it goes to the composer."
   "TAB" #'forward-button
   "C-c C-u" #'romacs-agent-log-copy-job-unit
   "w" #'romacs-agent-log-copy
+  "T" #'romacs-agent-log-toggle-thinking
   "e" #'romacs-agent-log-earlier
   "u" #'romacs-agent-chat-rollback
   "D" #'romacs-agent-chat-diff
@@ -2487,6 +2712,8 @@ On the transcript's text:
   (setq-local truncate-lines nil word-wrap t)
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
+  (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
+  (romacs-agent-log--apply-thinking-display)
   (setq-local scroll-conservatively 101)
   (setq-local header-line-format "")
   (setq-local desktop-save-buffer #'romacs-agent-log--desktop-save)

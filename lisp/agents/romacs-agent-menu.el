@@ -318,7 +318,7 @@ proceed."
             (cons (or (plist-get (cdr entry) :label) (car entry)) entry))
           modes))
 
-(defun romacs-agent-chat-mode (mode)
+(defun romacs-agent-chat-permission-mode (mode)
   "Switch this session to permission MODE among its harness's modes."
   (interactive
    (let* ((session (romacs-agent-menu--session))
@@ -350,11 +350,10 @@ proceed."
                              (romacs-agent-summary-plan summary)))))
     (concat "Mode: " (propertize (if kind (symbol-name kind) "default") 'face 'bold))))
 
-(defun romacs-agent-menu--plan-label ()
-  "The plan mode entry: whether the chat's session plans now."
-  (if (when-let* ((summary (romacs-agent-log--summary))) (romacs-agent-summary-plan summary))
-      (concat "Plan mode: " (propertize "on" 'face 'bold))
-    (concat "Plan mode: " (propertize "off" 'face 'bold))))
+(defun romacs-agent-menu--thinking-label ()
+  "The reasoning entry: how this chat shows agent thinking."
+  (let ((mode (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)))
+    (concat "Reasoning: " (propertize (pcase mode ('hide "hidden") (_ (symbol-name mode))) 'face 'bold))))
 
 (defun romacs-agent-menu--waits-p ()
   "Whether something waits on the user here: a request the chat shows
@@ -505,7 +504,7 @@ the session, the view."
   :group ("Runs on" :if #'romacs-agent-log--commands-p)
   "m" (#'romacs-agent-menu--model-label romacs-agent-chat-model)
   "E" (#'romacs-agent-menu--effort-label romacs-agent-chat-effort)
-  "P" (#'romacs-agent-menu--mode-label romacs-agent-chat-mode)
+  "P" (#'romacs-agent-menu--mode-label romacs-agent-chat-permission-mode)
   "H" ("Switch harness or model" romacs-agent-chat-handoff)
   "N" ("Next account with room" romacs-agent-chat-next-account)
   "z" ("Cancel the resume at its limit's reset" romacs-agent-chat-cancel-resume
@@ -536,6 +535,7 @@ the session, the view."
   "x" ("Stop" romacs-agent-chat-stop)
   "s" ("Settle and close" romacs-agent-chat-settle)
   :group "View"
+  "T" (#'romacs-agent-menu--thinking-label romacs-agent-log-toggle-thinking)
   "e" ("Earlier turns" romacs-agent-log-earlier)
   "w" ("Copy the entry at point" romacs-agent-log-copy))
 

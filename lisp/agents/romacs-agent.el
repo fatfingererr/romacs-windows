@@ -474,9 +474,11 @@ to is first known."
   "Canonical mode kind for HARNESS's permission MODE, or `plan' when PLAN."
   (if plan 'plan
     (when-let* ((mode mode)
-                (driver (cdr (gethash harness romacs-agent--driver-table)))
-                (kind (plist-get driver :mode-kind)))
-      (funcall kind mode))))
+                (driver (cdr (gethash harness romacs-agent--driver-table))))
+      (if-let* ((kind (plist-get driver :mode-kind)))
+          (funcall kind mode)
+        (let ((modes (plist-get driver :modes)))
+          (and (listp modes) (plist-get (cdr (assoc mode modes)) :kind)))))))
 
 (defun romacs-agent-mode-kind (session)
   "SESSION's permission mode as every harness's is read: `plan' in plan
@@ -492,11 +494,18 @@ said, or nil when that is none of them or not known."
   (let ((modes (romacs-agent--harness-get session :modes)))
     (if (functionp modes) (funcall modes session) modes)))
 
+(defun romacs-agent--check-mode-relaunch (session mode)
+  "Refuse a mode relaunch of SESSION to MODE while held, selecting, or busy."
+  (when (or (romacs-agent--held-p session) (romacs-agent-pending-selection session))
+    (user-error "Session %s is switching, rolling back, or renewing: switch mode after" (romacs-agent-title session)))
+  (unless (romacs-agent--harness-free-p session)
+    (user-error "Session %s is busy: switch to %s once this turn ends" (romacs-agent-title session) mode)))
+
 (defun romacs-agent-set-mode (session mode)
   "Switch SESSION to harness permission MODE (one of `romacs-agent-modes').
 Switching to \"plan\" delegates to `romacs-agent-set-plan' so the prior
 mode is kept; any other mode leaves plan mode and asks the driver's
-`:set-mode' to apply it live, restart the harness when required, or take
+`:set-mode' to apply it live, relaunch the harness when required, or take
 effect on the next turn."
   (let* ((modes (romacs-agent-modes session))
          (entry (and modes (assoc mode modes))))
@@ -509,17 +518,19 @@ effect on the next turn."
              (now (romacs-agent-permission-mode session)))
         (unless (and (not was-plan) (equal mode now) (equal mode (plist-get options :mode)))
           (romacs-agent--check-note session)
-          (romacs-agent--set-options
-           session (append (list :mode mode) (romacs-agent--without options '(:plan :plan-from :mode))))
           (let* ((setter (romacs-agent--harness-get session :set-mode))
                  (plan-fn (and was-plan (not setter) (romacs-agent--harness-get session :plan)))
                  (live (process-live-p (romacs-agent-connection session)))
                  (action (cond (setter (funcall setter session mode))
-                               (plan-fn (funcall plan-fn session nil mode)))))
-            (cond ((and live (eq action 'restart)) (romacs-agent--restart session))
-                  ((and live (hash-table-p action)) (romacs-agent--line session action))))
-          (let ((label (or (and entry (plist-get (cdr entry) :label)) mode)))
-            (romacs-agent--note session (romacs-mcp--object "type" "mode" "mode" mode "label" label))))))))
+                               (plan-fn (funcall plan-fn session nil mode))))
+                 (relaunch (and live (eq action 'restart))))
+            (when relaunch (romacs-agent--check-mode-relaunch session mode))
+            (romacs-agent--set-options
+             session (append (list :mode mode) (romacs-agent--without options '(:plan :plan-from :mode))))
+            (when (and live (hash-table-p action)) (romacs-agent--line session action))
+            (let ((label (or (and entry (plist-get (cdr entry) :label)) mode)))
+              (romacs-agent--note session (romacs-mcp--object "type" "mode" "mode" mode "label" label)))
+            (when relaunch (romacs-agent--relaunch session))))))))
 
 (defun romacs-agent-set-plan (session on)
   "Put SESSION in its harness's own plan mode when ON, else back in the
@@ -2410,6 +2421,9 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
     ('plan-refused (when (romacs-agent--live-p session)
                      (romacs-agent--set-options session (romacs-agent--without (romacs-agent-options session)
                                                                               '(:plan :plan-from)))))
+    ('mode-refused (when (romacs-agent--live-p session)
+                     (romacs-agent--set-options session (romacs-agent--without (romacs-agent-options session)
+                                                                              '(:mode)))))
     ('answered (romacs-agent--apply-answered-event session (plist-get event :request-id)))
     ('rate-limit (when (romacs-agent-caught-up session) (romacs-agent--note-room session event)))
     ('done (romacs-agent--complete-turn session event))
