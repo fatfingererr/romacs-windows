@@ -217,9 +217,7 @@ fn local_sockets_match_pinned_gnu() {
 }
 
 /// A busy VM with GNU's Lisp, the signal its host's input thread holds,
-/// and a private scratch directory NAME. The boot first: a missing world is
-/// built by the test run again, which ends inside `gnu_lisp`, before any
-/// of the test's own setup.
+/// and a private scratch directory NAME.
 fn busy_gnu_vm(name: &str) -> (Vm, std::sync::Arc<romacs_vm::QuitSignal>, std::path::PathBuf) {
     let mut vm = gnu_lisp(&[]);
     let base = scratch(name);

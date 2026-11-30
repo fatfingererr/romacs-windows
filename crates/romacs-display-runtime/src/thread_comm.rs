@@ -322,6 +322,15 @@ pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
     )
 }
 
+/// Whether EVENT is a pointer's button or wheel, whose click count reads
+/// when the platform delivered it, however late it is read.
+fn is_pointer_action(event: &InputEvent) -> bool {
+    matches!(
+        event,
+        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Button { .. } | PointerAction::Scroll { .. }, .. })
+    )
+}
+
 /// Lifecycle commands for the render thread.
 #[derive(Debug)]
 pub(crate) enum LifecycleCommand {
@@ -682,7 +691,10 @@ impl RenderComms {
         if let InputEvent::WindowResize { width, height, emacs_frame_id, .. } = event {
             self.tell(Fact::WindowSize { frame: emacs_frame_id, width, height });
         }
-        self.queue_input(event, None);
+        let delivery = is_pointer_action(&event).then(|| {
+            romacs_display_protocol::input_progress::InputDelivery::with_ingress(Some(romacs_display_protocol::frame_time::observe_platform_now()))
+        });
+        self.queue_input(event, delivery);
     }
 
     /// Native key repeats use evaluator consumption, not bridge dequeueing,

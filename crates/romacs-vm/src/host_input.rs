@@ -651,6 +651,24 @@ fn ended_from(vm: &mut Vm, event: HostEvent, frame: Option<u64>) -> bool {
     true
 }
 
+/// EVENT as a key read now, and a pointer's age: from its native arrival
+/// to now, for its click count. A native key is its command step's from
+/// here (typing.rs).
+fn from_native(vm: &mut Vm, event: HostEvent) -> (HostEvent, std::time::Duration) {
+    match event {
+        HostEvent::NativeKey(key @ CommandEvent::Pointer(_), ingress) => {
+            let age = romacs_display_protocol::frame_time::observe_platform_now().saturating_since(ingress);
+            (HostEvent::Key(key), age)
+        }
+        HostEvent::NativeKey(key, ingress) => {
+            vm.typing_read(ingress);
+            hand_typing(vm);
+            (HostEvent::Key(key), std::time::Duration::ZERO)
+        }
+        event => (event, std::time::Duration::ZERO),
+    }
+}
+
 /// The wait's end, whatever ended it: the host back in `host_input`, then
 /// the event as the read's value in OUT.
 fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
@@ -670,11 +688,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         vm.set_rooted(out.0, out.1, switch);
         return Ok(());
     }
-    // A native key is its command step's from here (typing.rs).
-    let event = match event {
-        HostEvent::NativeKey(key, ingress) => { vm.typing_read(ingress); hand_typing(vm); HostEvent::Key(key) }
-        event => event,
-    };
+    let (event, age) = from_native(vm, event);
     // kbd_buffer_store_event: input inside `while-no-input' sets
     // `quit-flag' to `throw-on-input', for the next safepoint to throw.
     if let HostEvent::Key(_) = event {
@@ -683,6 +697,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
     let value = match event {
         HostEvent::Key(CommandEvent::Character(c)) => Value::integer(c)?,
         HostEvent::Key(CommandEvent::Named(name)) => vm.intern(&name),
+        HostEvent::Key(CommandEvent::Pointer(event)) => event.value(vm, age)?,
         HostEvent::Timeout => Value::NIL,
         HostEvent::NativeKey(..) => unreachable!("a native key is a key above"),
         // make_lispy_focus_in / make_lispy_focus_out: (focus-in FRAME),

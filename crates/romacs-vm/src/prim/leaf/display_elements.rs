@@ -44,6 +44,8 @@ struct Look {
 
 /// Steps of generating elements between the iterator's polls.
 const POLL_STEPS: u32 = 1024;
+/// The shortest tail of a truncated line, in bytes, worth passing over.
+const MIN_TAIL: usize = 256;
 /// A display string's bytes decoded between polls.
 const DECODE_BYTES: usize = 1 << 20;
 
@@ -74,6 +76,8 @@ pub(super) struct Source<'l, 'a> {
     polls: u32,
     /// Which ASCII characters show as themselves (`plain_run'), once asked.
     plain: Option<[bool; 128]>,
+    /// Every character of a truncated line's tail is walked (`walk_tails').
+    walks_tails: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -109,7 +113,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let byte = leaf.buffer_byte(view.buffer, start)?;
         let rule = leaf.vm.width_rule().map_err(Fault::Error)?;
         Ok(Source { leaf, view, look, syms, slots: vec![], next: start, byte, run_end: start, stop_due: true,
-            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None })
+            pre: None, ended: false, prefixes: vec![], lnum_added: false, rule, images: vec![], polls: 0, plain: None, walks_tails: false })
     }
 
     /// Between steps of generating elements, which can walk far inside one
@@ -150,6 +154,46 @@ impl<'l, 'a> Source<'l, 'a> {
         if before / POLL_STEPS != self.polls / POLL_STEPS { self.leaf.vm.native_poll()?; }
         Ok(Some((start, byte, len)))
     }
+    /// The newline that ends the next character's line, or ZV before it, as
+    /// the next element's place, found in the text's line index, and the
+    /// iterator there: whether the characters between can be passed over.
+    /// They can't where one of them, or the newline, has a property or an
+    /// overlay that shows, hides or composes other text (a face alone is
+    /// none), or a display table maps it. The elements generated keep their
+    /// indices: a saved iterator's stay good, but for the characters
+    /// generated ahead of the DELIVERED ones, which are dropped and made
+    /// again if the iterator comes to them.
+    pub(super) fn pass_tail(&mut self, delivered: usize) -> R<()> {
+        if self.ended || self.walks_tails || self.look.display_table.is_some() || !tails_allowed() { return Ok(()); }
+        let Some(ahead) = self.slots.get(delivered..) else { return Ok(()) };
+        if !ahead.iter().all(|s| s.elem.is_some_and(|e| e.method == Method::Buffer && e.object == Value::NIL && e.ellipsis.is_none() && !e.from_display)) {
+            return Ok(());
+        }
+        let from = match ahead.first().and_then(|s| s.elem) {
+            Some(e) => self.leaf.buffer_byte(self.view.buffer, e.charpos)?,
+            None => self.byte,
+        };
+        let zv = self.leaf.buffer_byte(self.view.buffer, self.view.zv)?;
+        let text = self.text();
+        let line = text.line_of_byte(ByteOffset(from)).map_err(Fault::Error)?;
+        let end = text.byte_of_line(line + 1).map_or(zv, |next| (next.0 - 1).min(zv));
+        if end < from + MIN_TAIL { return Ok(()); }
+        // An overlay that ends at the first character or starts at the
+        // newline can show its strings there.
+        let bytes = from.saturating_sub(1)..(end + 1).min(zv);
+        let keys = [self.syms.display, self.syms.invisible, self.syms.composition, self.syms.before, self.syms.after];
+        for key in keys {
+            // Each looks at every overlay there.
+            self.leaf.vm.native_poll()?;
+            if !self.leaf.vm.char_property_absent(self.view.buffer, key, bytes.clone()) { return Ok(()); }
+        }
+        let next = self.text().char_of_byte(ByteOffset(end)).map_err(Fault::Error)?.0 as i64 + 1;
+        self.slots.truncate(delivered);
+        (self.next, self.byte, self.run_end, self.stop_due, self.pre) = (next, end, next, true, None);
+        #[cfg(test)]
+        TAILS_PASSED.set(TAILS_PASSED.get() + 1);
+        Ok(())
+    }
     /// Which ASCII characters show as themselves: printable ones, TAB and
     /// newline, but those `glyphless-char-display' gives a method.
     fn plain_ascii(&mut self) -> R<[bool; 128]> {
@@ -160,6 +204,9 @@ impl<'l, 'a> Source<'l, 'a> {
         Ok(plain)
     }
 
+    /// Walk every character of a truncated line's tail, for a caller that
+    /// comes back to a row with a wider window's limit.
+    pub(super) fn walk_tails(&mut self) { self.walks_tails = true; }
     pub(super) fn begv(&self) -> i64 { self.view.begv }
     pub(super) fn window(&self) -> Value { self.view.window }
     /// The leaf the elements come from, for a host layout to measure them.
@@ -1041,8 +1088,28 @@ impl Source<'_, '_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Deliver every character of a truncated line's tail, for comparing
+    /// the two; and the tails passed over.
+    pub(crate) static NO_TAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static TAILS_PASSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Whether a truncated line's hidden tail may be passed over.
+fn tails_allowed() -> bool {
+    #[cfg(test)]
+    return !NO_TAILS.get();
+    #[cfg(not(test))]
+    true
+}
+
 impl Elements for Source<'_, '_> {
     fn poll(&mut self) -> R<()> { self.leaf.vm.native_poll() }
+    fn skip_hidden_tail(&mut self, delivered: usize) -> R<bool> {
+        if delivered != self.slots.len() || self.pre.is_some() { return Ok(self.ended); }
+        self.pass_tail(delivered)?;
+        Ok(true)
+    }
     fn line_at(&mut self, index: usize) -> R<i64> {
         let slot = self.slot(index)?;
         // Where the element shows, past text the row start skips.

@@ -74,7 +74,7 @@ mod environment;
 mod watchers;
 mod user_db;
 mod locale_info;
-pub use command::{CommandEvent, CommandOutcome, CommandSignal};
+pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::ProcessWatch;
 pub use layout_host::LayoutHost;

@@ -267,6 +267,63 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     assert_eq!(called, 0);
 }
 #[test]
+fn same_range_overlay_move_validates_and_checks_effective_evaporation() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for source in [
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((foreign (point-marker)))
+                 (with-temp-buffer
+                   (insert "abc")
+                   (let ((o (make-overlay 1 4)))
+                     (and (condition-case nil
+                              (progn (move-overlay o foreign 4) nil)
+                            (error t))
+                          (eq o (move-overlay o 100 0))
+                          (eq o (move-overlay o (* 2 most-positive-fixnum)
+                                                (* 2 most-negative-fixnum)))
+                          (= (overlay-start o) 1)
+                          (= (overlay-end o) 4))))))"#,
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((o (make-overlay 2 2))
+                     (category (make-symbol "ephemeral")))
+                 (put category 'evaporate t)
+                 (overlay-put o 'category category)
+                 (and (eq (overlay-buffer o) (current-buffer))
+                      (eq o (move-overlay o 2 2))
+                      (not (overlay-buffer o)))))"#,
+    ] {
+        assert_eq!(vm.eval_source_raw(source).unwrap(), Value::TRUE, "{source}");
+    }
+}
+
+#[test]
+fn same_range_move_only_invalidates_decorated_overlays() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let overlay = vm.eval_source_raw(
+        r#"(progn (set-buffer (get-buffer-create "overlay movement"))
+                  (insert "abc") (make-overlay 1 4))"#,
+    ).unwrap();
+    let buffer = vm.buffer_cell();
+    let bounds = [Value::integer(1).unwrap(), Value::integer(4).unwrap()];
+    let revision = vm.annotated(buffer).unwrap().overlay_revision;
+    let insertion = vm.overlay(overlay).unwrap().inserted;
+    vm.move_overlay_object(overlay, bounds[0], bounds[1], buffer).unwrap();
+    assert_eq!(vm.annotated(buffer).unwrap().overlay_revision, revision);
+
+    // A nil-valued property still makes the overlay plist nonempty.
+    let face = vm.intern("face");
+    let Object::Overlay(o) = vm.object_mut(overlay).unwrap() else { unreachable!() };
+    o.properties.push((face, Value::NIL));
+    vm.move_overlay_object(overlay, bounds[0], bounds[1], buffer).unwrap();
+    assert!(vm.annotated(buffer).unwrap().overlay_revision > revision);
+    assert_eq!(vm.overlay(overlay).unwrap().inserted, insertion);
+}
+
+#[test]
 fn three_overlays_moved_9276_times_reuse_their_slots() {
     let mut vm = Vm::new();
     let buffer = vm.allocate_object(Object::Buffer(Box::new(
@@ -374,6 +431,80 @@ fn identical_overlay_property_ties_keep_the_newest_identity_after_compaction() {
         assert_eq!(winner.as_integer().unwrap(), i, "newest overlay after GC");
     }
 }
+#[test]
+fn whole_buffer_overlay_clear_discards_the_index_and_keeps_other_anchors() {
+    for clear in ["(delete-all-overlays)", "(remove-overlays)"] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw(
+            r#"(progn (set-buffer (get-buffer-create "clear overlay base"))
+                      (insert "abcd")
+                      (setq keep-marker (copy-marker 3)
+                            keep-overlay (make-overlay 2 4)
+                            empty-overlay (make-overlay 5 5))
+                      (overlay-put keep-overlay 'face 'bold)
+                      (setq sibling (make-indirect-buffer (current-buffer) "clear overlay sibling"))
+                      (with-current-buffer sibling
+                        (setq sibling-overlay (make-overlay 1 4)
+                              sibling-empty (make-overlay 2 2 nil t nil))))"#,
+        ).unwrap();
+        let buffer = vm.buffer_cell();
+        vm.eval_source_raw(clear).unwrap();
+        assert_eq!(vm.annotated(buffer).unwrap().intervals.storage_bytes(true), 0);
+        assert_eq!(vm.eval_source_raw(
+            r#"(and (not (overlay-buffer keep-overlay))
+                     (not (overlay-buffer empty-overlay))
+                     (eq (overlay-get keep-overlay 'face) 'bold)
+                     (= (marker-position keep-marker) 3)
+                     (eq (overlay-buffer sibling-overlay) sibling)
+                     (= (overlay-start sibling-overlay) 1))"#,
+        ).unwrap(), Value::TRUE, "{clear}");
+        assert_eq!(vm.eval_source_raw(
+            r#"(progn (goto-char 2)
+                      (insert "x")
+                      (and (= (overlay-start sibling-empty) 2)
+                           (= (overlay-end sibling-empty) 2)
+                           (= (marker-position keep-marker) 4)))"#,
+        ).unwrap(), Value::TRUE, "{clear}");
+    }
+}
+
+#[test]
+fn full_span_remove_can_keep_an_overlay_with_a_nil_key() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(
+        r#"(with-temp-buffer
+               (insert "abcdef")
+               (let ((removed (make-overlay 1 7))
+                     (kept (make-overlay 3 4)))
+                 (overlay-put kept nil 'keep)
+                 (remove-overlays)
+                 (and (not (overlay-buffer removed))
+                      (eq (overlay-buffer kept) (current-buffer))
+                      (= (overlay-start kept) 3)
+                      (= (overlay-end kept) 4))))"#,
+    ).unwrap();
+    assert_eq!(result, Value::TRUE);
+}
+
+#[test]
+fn full_span_remove_checks_effective_overlay_properties() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(
+        r#"(with-temp-buffer
+               (insert "abc")
+               (let ((o (make-overlay 1 4))
+                     (category (make-symbol "keep")))
+                 (put category 'keep t)
+                 (overlay-put o 'category category)
+                 (remove-overlays nil nil 'keep nil)
+                 (eq (overlay-buffer o) (current-buffer))))"#,
+    ).unwrap();
+    assert_eq!(result, Value::TRUE);
+}
+
 #[test]
 fn bulk_overlay_removal_scaling_and_evaporation_roots() {
     for evaporating in [false, true] {

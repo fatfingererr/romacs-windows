@@ -117,7 +117,6 @@ fn text(codes: &str) -> String {
 /// Run each of CASES (with A and B in them) in pinned GNU and here, each on
 /// a fresh fixture, and say how they differ.
 fn compare(name: &str, cases: &[&str]) -> Vec<String> {
-    // A world builder re-runs this test with a read-only temporary directory.
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     let (a, b) = roots(name);
     let fill = |case: &str| case.replace("A/", &format!("{}/", a.display())).replace("B/", &format!("{}/", b.display()));
