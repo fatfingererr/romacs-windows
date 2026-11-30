@@ -489,9 +489,21 @@ impl Vm {
         };
         let Object::Buffer(text) = self.object(buffer)? else { return Ok(false) };
         if base == 0 || revision.is_none() {
-            if delta.edits.len() != 1 || delta.edits[0].bytes != (0..0) { return Ok(false); }
-            delta.edits[0].bytes.end = text.len_bytes();
+            let [edit] = delta.edits.as_mut_slice() else { return Ok(false) };
+            if edit.bytes != (0..0) { return Ok(false); }
             delta.keep_styles = 0..0;
+            // A full retransmission can be identical, for example when the
+            // helper first sends the primary again after recovering in alt.
+            // Preserve its coordinates without flattening the buffer.
+            let end = text.len_bytes();
+            let mut incoming = edit.text.as_bytes();
+            if end == incoming.len() && text.chunks_in(0..end).all(|chunk| {
+                incoming.strip_prefix(chunk).is_some_and(|rest| { incoming = rest; true })
+            }) {
+                delta.edits.clear();
+            } else {
+                edit.bytes.end = end;
+            }
         } else if revision != Some(text.edits_revision()) {
             return Ok(false);
         }

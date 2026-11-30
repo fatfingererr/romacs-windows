@@ -375,13 +375,11 @@ impl Conversation {
     fn publish(&mut self, terminal: &mut Terminal, revision: &mut u64) -> bool {
         let screen_first = self.next == Next::Screen;
         let next = *revision + 1;
-        let mut screen_first = screen_first;
         let push = if self.version >= proto::IDENTIFIED_VERSION {
             let Some(mut damage) = terminal.publish_rows(&mut self.publisher, !screen_first, next) else { return true };
             if !damage.header_fits() {
                 self.publisher = Publisher::default();
-                screen_first = true;
-                let Some(fresh) = terminal.publish_rows(&mut self.publisher, false, next) else { return false };
+                let Some(fresh) = terminal.publish_rows(&mut self.publisher, !screen_first, next) else { return false };
                 damage = fresh;
             }
             Publication::Identified(damage)
@@ -503,7 +501,7 @@ impl Helper {
             kind::REFRESH if talk.version >= proto::IDENTIFIED_VERSION => {
                 talk.publisher = Publisher::default();
                 talk.acked = true;
-                talk.next = Next::Screen;
+                talk.next = Next::Full;
                 self.dirty = true;
             }
             kind::CLOSE => return Ok(false),

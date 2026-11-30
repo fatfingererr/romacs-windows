@@ -247,3 +247,57 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
     wait_for_terminal(&mut vm, "terminal", "FRAME_NEXT");
     assert_eq!(printed(&mut vm, row), "\"FRAME_0030\"");
 }
+
+#[test]
+fn alternate_refresh_keeps_the_dormant_primary_places() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf 'ALT_%s\n' REFRESH; read third; printf '\033[?1049l'; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "ROW_0500");
+    vm.eval_source(r#"
+        (romacs--term-follow 1 nil)
+        (goto-char (point-min)) (search-forward "ROW_0250") (beginning-of-line)
+        (set-window-start (selected-window) (point))
+        (setq retained (copy-marker (point)))
+        (let ((inhibit-read-only t))
+          (put-text-property (point) (+ 8 (point)) 'help-echo "kept"))
+    "#).unwrap();
+    send(&mut vm, b"go\n");
+    let active = "(window-buffer (selected-window))";
+    wait_for_terminal(&mut vm, active, "ALT_SHOW");
+    assert_eq!(printed(&mut vm, "(with-current-buffer terminal (get-text-property (marker-position retained) 'help-echo))"), "\"kept\"");
+    vm.eval_source("(let ((inhibit-read-only t)) (goto-char (point-min)) (insert \"x\"))").unwrap();
+    send(&mut vm, b"go\n");
+    wait_for_terminal(&mut vm, active, "ALT_REFRESH");
+    send(&mut vm, b"go\n");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while printed(&mut vm, "(eq (current-buffer) terminal)") == "nil" {
+        vm.poll_terminal_output().unwrap();
+        assert!(Instant::now() < deadline, "PTY did not return to the primary screen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(printed(&mut vm, r#"
+        (list (= (window-start) (marker-position retained))
+              (get-text-property (marker-position retained) 'help-echo)
+              (buffer-substring-no-properties (marker-position retained)
+                                              (+ (marker-position retained) 8)))"#),
+        "(t \"kept\" \"ROW_0250\")");
+}
+
+#[test]
+fn terminal_refresh_publishes_complete_history() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf 'REFRESH_%s\n' DONE; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "ROW_0500");
+    vm.eval_source("(let ((inhibit-read-only t)) (goto-char (point-min)) (insert \"x\"))").unwrap();
+    send(&mut vm, b"go\n");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        vm.poll_terminal_output().unwrap();
+        assert!(terminal_has(&mut vm, "terminal", "ROW_0250"), "refresh briefly removed retained history");
+        if terminal_has(&mut vm, "terminal", "REFRESH_DONE") { break; }
+        assert!(Instant::now() < deadline, "PTY did not refresh");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
