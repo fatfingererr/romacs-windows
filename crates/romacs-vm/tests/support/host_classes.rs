@@ -4,7 +4,7 @@ use super::{BOUNDARY, BOUNDARY_MODULES, CLASSES, CRATES, Row, Tag, fences_state,
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The faults of ROWS and the classes their HOST COMMENTS name: none, unknown,
-/// two, `pure` with an `effect(`, or a class above nothing. A host.rs function is
+/// two, `pure` with a `gate(`, or a class above nothing. A host.rs function is
 /// classed above its item, a descriptor operation above its line, and an
 /// exception site outside host.rs by its own comment.
 fn census(rows: &[Row], comments: &[Tag]) -> Vec<(String, Row)> {
@@ -21,7 +21,7 @@ fn census(rows: &[Row], comments: &[Tag]) -> Vec<(String, Row)> {
         } else if classes.len() > 1 {
             Some(format!("two classes `{}`", classes.join("`, `")))
         } else if classes == ["pure"] && row.effect {
-            Some("pure, but its body calls effect(".to_owned())
+            Some("pure, but its body calls gate(".to_owned())
         } else {
             None
         };
@@ -138,7 +138,7 @@ fn a_class_above_a_host_function_classes_it() {
     let source = "\
 // HOST(acquisition): makes the file
 pub fn create(path: &Path) -> io::Result<File> {
-    effect(|| format!(\"create {}\", bytes(path)))?;
+    gate(|| format!(\"create {}\", bytes(path)))?;
     File::create(path)
 }
 /// The doc comment and attributes may come between.
@@ -164,7 +164,7 @@ impl Iterator for ReadDir {
 fn an_unclassed_host_write_fails() {
     let source = "\
 pub fn remove_file(path: &Path) -> io::Result<()> {
-    effect(|| format!(\"remove {}\", bytes(path)))?;
+    gate(|| format!(\"remove {}\", bytes(path)))?;
     std::fs::remove_file(path)
 }
 // Renames FROM to TO: a comment, but no HOST class.
@@ -207,13 +207,13 @@ fn a_pure_host_function_that_performs_an_effect_fails() {
     let source = "\
 // HOST(pure): claims to be a query
 pub fn chmod(path: &Path, mode: u32) -> io::Result<()> {
-    effect(|| format!(\"chmod {}\", bytes(path)))?;
+    gate(|| format!(\"chmod {}\", bytes(path)))?;
     sys::chmod(path, mode)
 }
-// HOST(pure): a method named effect is no effect
-pub fn describe(fact: &Fact) -> String { fact.effect().to_string() }
+// HOST(pure): a method named gate is no gate
+pub fn describe(fact: &Fact) -> String { fact.gate().to_string() }
 ";
-    assert_eq!(census_of(BOUNDARY, source), pairs(&[("pure, but its body calls effect(", "fn chmod")]));
+    assert_eq!(census_of(BOUNDARY, source), pairs(&[("pure, but its body calls gate(", "fn chmod")]));
 }
 
 #[test]
@@ -313,25 +313,25 @@ fn a_qualified_effect_call_counts_and_a_nested_function_does_not() {
     let source = "\
 // HOST(pure): claims to be a query
 pub fn chmod(path: &Path, mode: u32) -> io::Result<()> {
-    self::effect(|| format!(\"chmod {}\", bytes(path)))?;
+    self::gate(|| format!(\"chmod {}\", bytes(path)))?;
     sys::chmod(path, mode)
 }
 // HOST(pure): claims to be a query
 pub fn remove(path: &Path) -> io::Result<()> {
-    crate::host::effect(|| format!(\"remove {}\", bytes(path)))?;
+    crate::host::gate(|| format!(\"remove {}\", bytes(path)))?;
     sys::remove(path)
 }
-// HOST(pure): another type's effect is no gate
-pub fn describe(fact: &Fact) -> String { Fact::effect(fact).to_string() }
+// HOST(pure): another type's gate is no gate
+pub fn describe(fact: &Fact) -> String { Fact::gate(fact).to_string() }
 // HOST(pure): a nested helper's gate is not this body's
 pub fn pid() -> u32 {
-    fn helper() -> io::Result<()> { effect(|| String::new()) }
+    fn helper() -> io::Result<()> { gate(|| String::new()) }
     0
 }
 ";
     assert_eq!(census_of(BOUNDARY, source), pairs(&[
-        ("pure, but its body calls effect(", "fn chmod"),
-        ("pure, but its body calls effect(", "fn remove"),
+        ("pure, but its body calls gate(", "fn chmod"),
+        ("pure, but its body calls gate(", "fn remove"),
     ]));
 }
 
@@ -417,4 +417,3 @@ fn pair(vm: &mut Vm, cx: &mut Leaf, child: &mut Child, kvm: &mut Child) {
         ("unclassed", "process `let _ = kvm.wait();`"),
     ]));
 }
-

@@ -944,7 +944,7 @@ const DESCRIPTOR: &[Api] = &[
 
 /// A host access that must carry one class, WHAT naming it without a line:
 /// `fn NAME`, `HOST(APIS)`, or an operation and its site's text. EFFECT: a host.rs
-/// function whose own body calls `effect(`, the world build's gate on every effect.
+/// function whose own body calls `gate(`, the world build's refusal of an effect.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
     path: String,
@@ -1060,8 +1060,8 @@ fn visibility(c: &Code, i: usize) -> (usize, Option<String>) {
     (k, None)
 }
 
-/// Whether the body FROM..TO calls `effect` or `counted`, either bare or
-/// through `self::`, `super::` or `host::`. Both rule out a pure class.
+/// Whether the body FROM..TO calls `gate`, either bare or through `self::`,
+/// `super::` or `host::`. It rules out a pure class.
 /// Calls in nested functions are outside the body being classified.
 fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
     let mut m = from + 1;
@@ -1071,7 +1071,7 @@ fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
             continue;
         }
         let path = !c.punct(m - 1, b':') || (m >= 3 && c.punct(m - 2, b':') && matches!(c.word(m - 3), "self" | "super" | "host"));
-        if matches!(c.word(m), "effect" | "counted") && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
+        if c.word(m) == "gate" && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
             return true;
         }
         m += 1;
