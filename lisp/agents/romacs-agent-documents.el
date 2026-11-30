@@ -93,6 +93,7 @@
              page)
             (label (or (documents-label-page label (documents-labels)) (user-error "No page is labelled %s" label)))
             (documents--pages documents--page)
+            ((integerp (car documents--pending)) (car documents--pending))
             (t (or (documents-store-page (documents-store-identity buffer-file-name)) 1))))))
 
 ;;;; Results
