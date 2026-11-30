@@ -41,6 +41,9 @@ impl Leaf<'_> {
         self.vm.set_undo_list_of(index - 1, value);
         true
     }
+    pub(crate) fn typing_symbol(&mut self, s: crate::insdel::Typing) -> Value {
+        self.vm.typing_symbol(s)
+    }
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_str(s)
     }

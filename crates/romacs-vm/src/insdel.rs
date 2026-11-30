@@ -838,3 +838,103 @@ thread_local! {
 pub(crate) fn prepares() -> usize {
     PREPARES.with(std::cell::Cell::get)
 }
+
+/// The symbols the native typing path (prims/insdel.rs, prims/hook_walk.rs)
+/// names on every key, resolved to slots once (`Vm::typing_symbol').
+#[derive(Clone, Copy)]
+pub(crate) enum Typing {
+    PostSelfInsertHook,
+    TranslationTableForInput,
+    LastCommandEvent,
+    UndoAutoAmalgamate,
+    UndoAutoLastBoundaryAmalgamatingNumber,
+    UndoAutoLastBoundaryCause,
+    AmalgamatingUndoLimit,
+    ThisCommand,
+    LastCommand,
+    UndoAutoThisCommandAmalgamating,
+    OverwriteMode,
+    AbbrevMode,
+    AutoFillFunction,
+    AutoFillChars,
+    RunHooks,
+    Lambda,
+    Closure,
+    ElectricIndentPostSelfInsertFunction,
+    ElectricAfterCharPos,
+    BlinkParenPostSelfInsertFunction,
+    ElectricPairPostSelfInsertFunction,
+    ElectricPairPsif1,
+    ElectricPairSyntaxInfo,
+    UseRegionP,
+    ElectricPairOpenNewlineBetweenPairsPsif,
+    ElectricIndentMode,
+    ElectricIndentFunctions,
+    ElectricIndentChars,
+    ElectricPairTextSyntaxTable,
+    ElectricPairPairs,
+    ElectricPairTextPairs,
+    ElectricPairOpenNewlineBetweenPairs,
+    InteractiveForm,
+    Eval,
+    List,
+    PrefixNumericValue,
+    CurrentPrefixArg,
+}
+
+pub(crate) const TYPING_COUNT: usize = 37;
+
+const TYPING_NAMES: [&str; TYPING_COUNT] = [
+    "post-self-insert-hook",
+    "translation-table-for-input",
+    "last-command-event",
+    "undo-auto-amalgamate",
+    "undo-auto--last-boundary-amalgamating-number",
+    "undo-auto--last-boundary-cause",
+    "amalgamating-undo-limit",
+    "this-command",
+    "last-command",
+    "undo-auto--this-command-amalgamating",
+    "overwrite-mode",
+    "abbrev-mode",
+    "auto-fill-function",
+    "auto-fill-chars",
+    "run-hooks",
+    "lambda",
+    "closure",
+    "electric-indent-post-self-insert-function",
+    "electric--after-char-pos",
+    "blink-paren-post-self-insert-function",
+    "electric-pair-post-self-insert-function",
+    "electric--pair-psif-1",
+    "electric-pair-syntax-info",
+    "use-region-p",
+    "electric-pair-open-newline-between-pairs-psif",
+    "electric-indent-mode",
+    "electric-indent-functions",
+    "electric-indent-chars",
+    "electric-pair-text-syntax-table",
+    "electric-pair-pairs",
+    "electric-pair-text-pairs",
+    "electric-pair-open-newline-between-pairs",
+    "interactive-form",
+    "eval",
+    "list",
+    "prefix-numeric-value",
+    "current-prefix-arg",
+];
+
+impl Vm {
+    /// The symbol S names, its slot resolved once for the VM.
+    pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
+        let slots = match self.typing_slots {
+            Some(slots) => slots,
+            None => {
+                let slots = TYPING_NAMES.map(|name| self.slot(name));
+                self.typing_slots = Some(slots);
+                slots
+            }
+        };
+        Value::reference(slots[s as usize] + 1, 7)
+    }
+}

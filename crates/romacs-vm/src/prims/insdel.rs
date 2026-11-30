@@ -9,6 +9,7 @@
 //! `Step::Call' of `eval' the first time a change has Lisp to run, as
 //! minibuf.rs installs its own: a bare `Vm::new()' stays bare.
 use super::*;
+use crate::insdel::Typing;
 
 /// Whether the Lisp half must be installed before a change runs Lisp.
 pub(crate) fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
@@ -231,7 +232,7 @@ defsubr! { name = "delete-char", gnu = "cmds.c:221", effect = Global,
 fn delete_char(cx, n: Value; optional killflag: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     if count.abs() < 2 && !amalgamate(cx)? {
-        return Ok(Step::Call { f: cx.intern("undo-auto-amalgamate"), args: vec![], then: delete_chars, saved: vec![n, killflag] });
+        return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: delete_chars, saved: vec![n, killflag] });
     }
     delete_chars(cx, Value::NIL, &[n, killflag])
 }}
@@ -271,14 +272,14 @@ const SELF_INSERT: i64 = 8;
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
 fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
-    let event = cx.intern("last-command-event");
+    let event = cx.typing_symbol(Typing::LastCommandEvent);
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }
     let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
-    let table = cx.intern("translation-table-for-input");
+    let table = cx.typing_symbol(Typing::TranslationTableForInput);
     if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
         if !amalgamate(cx)? {
-            return Ok(Step::Call { f: cx.intern("undo-auto-amalgamate"), args: vec![], then: self_insert_char, saved: vec![c] });
+            return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: self_insert_char, saved: vec![c] });
         }
         return self_insert_char(cx, Value::NIL, &[c]);
     }
@@ -291,17 +292,17 @@ fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
 /// unbound, false for the Lisp call. It decides before it writes, so a
 /// case it leaves to Lisp has changed nothing.
 fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let function = cx.intern("undo-auto-amalgamate");
+    let function = cx.typing_symbol(Typing::UndoAutoAmalgamate);
     if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
-    for name in ["undo-auto-amalgamate", "undo-auto--last-boundary-amalgamating-number"] {
-        let symbol = cx.intern(name);
+    for name in [Typing::UndoAutoAmalgamate, Typing::UndoAutoLastBoundaryAmalgamatingNumber] {
+        let symbol = cx.typing_symbol(name);
         if cx.symbol_written_p(symbol)? != Value::NIL || cx.symbol_function(symbol)? == Value::NIL { return Ok(false); }
     }
-    let value = |cx: &mut Leaf<'_>, name: &str| -> std::result::Result<Option<Value>, Fault> {
-        let symbol = cx.intern(name);
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
+        let symbol = cx.typing_symbol(name);
         cx.variable_value(symbol)
     };
-    let cause_symbol = cx.intern("undo-auto--last-boundary-cause");
+    let cause_symbol = cx.typing_symbol(Typing::UndoAutoLastBoundaryCause);
     let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
     let (count, buffers) = cx.pair(cause).unwrap_or((Value::NIL, Value::NIL));
     // What the Lisp does after setting the flag: pop each changed buffer's
@@ -309,10 +310,10 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let mut pop = false;
     let mut reset = false;
     if count != Value::NIL {
-        let limit = value(cx, "amalgamating-undo-limit")?.and_then(|v| v.integer_value());
+        let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
         let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(false) };
-        let this = value(cx, "this-command")?.unwrap_or(Value::NIL);
-        let last = value(cx, "last-command")?.unwrap_or(Value::NIL);
+        let this = value(cx, Typing::ThisCommand)?.unwrap_or(Value::NIL);
+        let last = value(cx, Typing::LastCommand)?.unwrap_or(Value::NIL);
         if count < limit && this == last {
             let mut tail = buffers;
             for _ in 0..4096 {
@@ -325,7 +326,7 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
             reset = true;
         }
     }
-    let flag = cx.intern("undo-auto--this-command-amalgamating");
+    let flag = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
     cx.variable_set(flag, Value::TRUE)?;
     if pop {
         // A watched `buffer-undo-list' refuses the first pop, before any.
@@ -368,7 +369,7 @@ fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// command's undo amalgamation.
 fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     if value.integer_value() == Some(2) {
-        let amalgamating = cx.intern("undo-auto--this-command-amalgamating");
+        let amalgamating = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
         cx.variable_set(amalgamating, Value::NIL)?;
     }
     Ok(Step::Done(Value::NIL))
@@ -377,17 +378,17 @@ fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
 /// Whether internal_self_insert of C once calls no Lisp but its hooks: no
 /// overwriting, no abbrev to expand and no auto-fill after C.
 fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, Fault> {
-    let value = |cx: &mut Leaf<'_>, name: &str| -> std::result::Result<Value, Fault> {
-        let symbol = cx.intern(name);
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Value, Fault> {
+        let symbol = cx.typing_symbol(name);
         Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
     };
-    if value(cx, "overwrite-mode")? != Value::NIL {
+    if value(cx, Typing::OverwriteMode)? != Value::NIL {
         let (point, _, zv) = cx.point_extent()?;
         if point < zv { return Ok(false); }
     }
-    if value(cx, "abbrev-mode")? != Value::NIL { return Ok(false); }
-    if value(cx, "auto-fill-function")? == Value::NIL { return Ok(true); }
-    let chars = value(cx, "auto-fill-chars")?;
+    if value(cx, Typing::AbbrevMode)? != Value::NIL { return Ok(false); }
+    if value(cx, Typing::AutoFillFunction)? == Value::NIL { return Ok(true); }
+    let chars = value(cx, Typing::AutoFillChars)?;
     let code = c.integer_value().expect("checked character");
     let fills = if cx.kind(chars) == Kind::CharTable {
         cx.char_table_element(chars, code as usize)? != Value::NIL
@@ -400,7 +401,7 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
 /// The end of an insertion: self-insert-command's `post-self-insert-hook'.
 fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
     if kind & SELF_INSERT != 0 {
-        let hook = cx.intern("post-self-insert-hook");
+        let hook = cx.typing_symbol(Typing::PostSelfInsertHook);
         return super::hook_walk::run_hook(cx, hook);
     }
     Ok(Step::Done(Value::NIL))
