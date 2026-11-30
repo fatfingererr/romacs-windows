@@ -25,7 +25,7 @@
 (declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-after "romacs-agent-events" (session seq &optional limit))
+(declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))

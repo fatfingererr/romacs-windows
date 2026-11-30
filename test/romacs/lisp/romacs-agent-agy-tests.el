@@ -615,5 +615,77 @@ journals what its harness writes."
         (should-not (plist-get done :error)))
       (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) seen)))))
 
+(ert-deftest romacs-agent-agy-usage-report-parses-groups-and-populates-limits ()
+  (let* ((json-text
+          (concat
+           "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":["
+           "{\"name\":\"Gemini Models\",\"buckets\":["
+           "{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.97,\"reset_time\":\"2026-12-07T18:37:56Z\"},"
+           "{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.91,\"reset_time\":\"2026-11-30T23:37:56Z\"}"
+           "]},"
+           "{\"name\":\"Claude and GPT models\",\"buckets\":["
+           "{\"id\":\"3p-weekly\",\"window\":\"weekly\",\"remaining_fraction\":1,\"reset_time\":\"1970-01-01T00:00:00Z\"},"
+           "{\"id\":\"3p-5h\",\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"2026-11-30T23:00:00Z\"}"
+           "]}]}}}"))
+         (obj (json-parse-string json-text :object-type 'hash-table :null-object nil :false-object nil))
+         (now (float-time (parse-iso8601-time-string "2026-11-30T21:00:00Z")))
+         (report (romacs-agent--agy-usage-report obj now)))
+    (should (eq (plist-get report :type) 'rate-limit))
+    (should (eq (plist-get report :snapshot) t))
+    (should (= (plist-get report :time) now))
+    (let* ((applied (romacs-agent-usage-apply nil report now))
+           (wins (plist-get applied :windows))
+           (g5 (cdr (assoc "gemini-5h" wins)))
+           (gw (cdr (assoc "gemini-weekly" wins)))
+           (p5 (cdr (assoc "3p-5h" wins)))
+           (pw (cdr (assoc "3p-weekly" wins))))
+      (should (= (length wins) 4))
+      (should (< (abs (- (plist-get g5 :used) 0.09)) 0.001))
+      (should (eq (plist-get g5 :kind) 'session))
+      (should (equal (plist-get g5 :label) "Session"))
+      (should-not (plist-get g5 :scope))
+      (should (= (plist-get g5 :minutes) 300))
+      (should (numberp (plist-get g5 :resets)))
+      (should (< (abs (- (plist-get gw :used) 0.03)) 0.001))
+      (should (eq (plist-get gw :kind) 'weekly))
+      (should (equal (plist-get gw :label) "Weekly"))
+      (should-not (plist-get gw :scope))
+      (should (= (plist-get gw :minutes) 10080))
+      (should (< (abs (- (plist-get p5 :used) 0.5)) 0.001))
+      (should (equal (plist-get p5 :scope) "Claude & GPT"))
+      (should (equal (plist-get p5 :label) "Session · 3P"))
+      (should (= (plist-get pw :used) 0.0))
+      (should-not (plist-get pw :resets))
+      (should (equal (plist-get pw :scope) "Claude & GPT"))
+      ;; Scoped 3P window does not reject account; primary Gemini windows govern room.
+      (should (eq (plist-get (romacs-agent-usage-summary applied now) :status) 'allowed)))
+    ;; Non-SUCCESS status returns nil.
+    (should-not (romacs-agent--agy-usage-report (romacs-mcp--object "status" "ERROR") now))))
+
+(ert-deftest romacs-agent-agy-refresh-stale-usage-polls-and-throttles ()
+  (let* ((root (make-temp-file "romacs-agy-stale-" t))
+         (agy-home (expand-file-name "agy" root))
+         (romacs-agent-providers (list (cons "agy" agy-home)))
+         (romacs-agent--room (make-hash-table :test #'equal))
+         (romacs-agent--room-loaded t)
+         (romacs-agent-room-check-interval 600)
+         (romacs-agent--room-asking (make-hash-table :test #'equal))
+         (session (romacs-agent--make :id "agy-s" :harness 'agy :provider "agy" :caught-up t))
+         (asked 0))
+    (make-directory agy-home t)
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent--ask-usage)
+                   (lambda (_inst cb)
+                     (cl-incf asked)
+                     (puthash "agy" (list :time (float-time) :windows nil) romacs-agent--room)
+                     (funcall cb '(:report nil)))))
+          ;; First done event when never checked triggers a poll.
+          (romacs-agent--refresh-stale-usage session '(:type done))
+          (should (= asked 1))
+          ;; Immediate second done event is throttled because :time is fresh.
+          (romacs-agent--refresh-stale-usage session '(:type done))
+          (should (= asked 1)))
+      (delete-directory root t))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

@@ -202,6 +202,27 @@ what waited for its reset goes on."
         (romacs-agent--ask-usage instance (lambda (_outcome) (remhash name romacs-agent--room-asking))))))
   (romacs-agent--room-watch))
 
+(defun romacs-agent--refresh-stale-usage (session event)
+  "Poll SESSION's account usage after a live turn when its harness exposes
+`:usage' but does not push `rate-limit' updates during turns."
+  (when (and romacs-agent-room-check-interval
+             (eq (plist-get event :type) 'done)
+             (romacs-agent-caught-up session)
+             (not (romacs-agent--replay-copy-p session)))
+    (let* ((provider (romacs-agent-provider session))
+           (instance (and provider (romacs-agent--instance provider (romacs-agent-harness session))))
+           (driver (and instance (romacs-agent--driver-of (plist-get instance :harness))))
+           (checked (or (plist-get (romacs-agent--room-get provider) :time) 0)))
+      (when (and instance
+                 (plist-get driver :usage)
+                 (not (plist-get driver :usage-request))
+                 (not (gethash provider romacs-agent--room-asking))
+                 (>= (- (float-time) checked) romacs-agent-room-check-interval))
+        (puthash provider t romacs-agent--room-asking)
+        (romacs-agent--ask-usage instance (lambda (_outcome) (remhash provider romacs-agent--room-asking)))))))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent--refresh-stale-usage)
+
 ;;; Asking an account's usage
 
 (defun romacs-agent--usage-session (name)

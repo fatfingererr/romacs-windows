@@ -2476,7 +2476,7 @@ When MODE is one of those symbols, set it directly."
     (message "Reasoning: %s" (pcase next ('hide "hidden") (_ (symbol-name next))))))
 
 (defun romacs-agent-log-open ()
-  "Open the delegated thread, earlier turns, reasoning block, or tool call at point."
+  "Open the delegated thread, earlier turns, reasoning, or tool at point."
   (interactive nil romacs-agent-log-mode)
   (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
          (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))

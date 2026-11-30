@@ -115,6 +115,121 @@ separate usage-polling endpoint to clear an indefinite rejection."
          (name (and (hash-table-p tier) (romacs-agent--value (gethash "name" tier)))))
     (and (stringp name) (not (string-empty-p name)) name)))
 
+;;; Usage polling (`agy -p /usage --output-format json')
+
+(defconst romacs-agent--agy-usage-timeout 25
+  "Seconds before an `agy -p /usage' poll is aborted.")
+
+(defun romacs-agent--agy-iso-time (text)
+  "Parse ISO-8601 timestamp TEXT to positive epoch seconds, or nil."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let ((sec (ignore-errors (float-time (parse-iso8601-time-string text)))))
+      (and (numberp sec) (> sec 0) sec))))
+
+(defun romacs-agent--agy-usage-scope (group-name)
+  "Model-family scope and short label suffix for GROUP-NAME: (SCOPE . SHORT)."
+  (let ((name (if (stringp group-name) (string-trim group-name) "")))
+    (cond ((let ((case-fold-search t)) (string-match-p "claude.*gpt\\|gpt.*claude" name))
+           '("Claude & GPT" . "3P"))
+          (t (let ((trimmed (replace-regexp-in-string "[ \t]+[Mm]odels\\'" "" name)))
+               (cons (if (string-empty-p trimmed) "Other" trimmed)
+                     (if (string-empty-p trimmed) "Other" trimmed)))))))
+
+(defun romacs-agent--agy-usage-bucket (bucket primary-p group-name)
+  "Convert one `/usage' BUCKET hash table into a usage window, or nil."
+  (let* ((id (and (hash-table-p bucket) (romacs-agent--value (gethash "id" bucket))))
+         (rem (and (hash-table-p bucket) (romacs-agent--value (gethash "remaining_fraction" bucket))))
+         (win (and (hash-table-p bucket) (romacs-agent--value (gethash "window" bucket))))
+         (resets (and (hash-table-p bucket) (romacs-agent--agy-iso-time (gethash "reset_time" bucket)))))
+    (when (and (stringp id) (numberp rem))
+      (let* ((minutes (pcase win ("5h" 300) ("weekly" 10080) ("monthly" 43200)))
+             (kind (pcase win ("5h" 'session) ("weekly" 'weekly) ("monthly" 'monthly) (_ 'other)))
+             (base (pcase kind ('session "Session") ('weekly "Weekly") ('monthly "Monthly") (_ id)))
+             (scoped (unless primary-p (romacs-agent--agy-usage-scope group-name)))
+             (label (if scoped (format "%s · %s" base (cdr scoped)) base)))
+        (romacs-agent-usage-window id (- 1.0 (float rem)) resets
+                                   :minutes minutes :kind kind :label label :scope (car scoped))))))
+
+(defun romacs-agent--agy-usage-report (object time)
+  "Decode `agy -p /usage --output-format json' OBJECT into a `rate-limit'
+snapshot as of TIME, or nil."
+  (when (and (hash-table-p object) (equal (gethash "status" object) "SUCCESS"))
+    (let* ((cmd (gethash "command" object))
+           (data (and (hash-table-p cmd) (gethash "data" cmd)))
+           (groups (and (hash-table-p data) (gethash "groups" data))))
+      (when (vectorp groups)
+        (let* ((has-gemini (cl-some (lambda (g)
+                                      (and (hash-table-p g) (stringp (gethash "name" g))
+                                           (let ((case-fold-search t))
+                                             (string-match-p "\\bgemini\\b" (gethash "name" g)))))
+                                    groups))
+               (windows
+                (cl-loop for g across groups
+                         for idx from 0
+                         when (hash-table-p g)
+                         for gname = (romacs-agent--value (gethash "name" g))
+                         for primary-p = (if has-gemini
+                                             (and (stringp gname)
+                                                  (let ((case-fold-search t)) (string-match-p "\\bgemini\\b" gname)))
+                                           (zerop idx))
+                         for buckets = (gethash "buckets" g)
+                         when (vectorp buckets)
+                         append (cl-loop for b across buckets
+                                         for w = (romacs-agent--agy-usage-bucket b primary-p gname)
+                                         when w collect w))))
+          (when windows
+            (list :type 'rate-limit :snapshot t :time time :windows windows)))))))
+
+(defun romacs-agent--agy-usage-env (home)
+  "Environment list for running `agy -p /usage' for config dir HOME."
+  (let* ((driver (romacs-agent--driver-of 'agy))
+         (scrub (cons "AGY_CONFIG_DIR" (plist-get driver :scrub)))
+         (clean (cl-remove-if (lambda (entry)
+                                (cl-some (lambda (var) (string-prefix-p (concat var "=") entry)) scrub))
+                              process-environment))
+         (default (expand-file-name (or (plist-get driver :config-default) "~/.gemini"))))
+    (if (and home (not (equal (expand-file-name home) default)))
+        (cons (format "AGY_CONFIG_DIR=%s" (expand-file-name home)) clean)
+      clean)))
+
+(defun romacs-agent--agy-usage (home callback)
+  "Ask Antigravity account usage at HOME via `agy -p /usage --output-format json'.
+Calls CALLBACK with a `rate-limit' snapshot report, or nil and a reason."
+  (let* ((asked (float-time))
+         (out (generate-new-buffer " *romacs-agent-agy-usage*" t))
+         (err (generate-new-buffer " *romacs-agent-agy-usage-err*" t))
+         (process-environment (romacs-agent--agy-usage-env home))
+         (done nil)
+         (timer nil)
+         (finish (lambda (report &optional why)
+                   (unless done
+                     (setq done t)
+                     (when timer (cancel-timer timer) (setq timer nil))
+                     (when (buffer-live-p out) (kill-buffer out))
+                     (when (buffer-live-p err) (kill-buffer err))
+                     (funcall callback report why))))
+         (proc (make-process
+                :name "romacs-agent-agy-usage" :buffer out :stderr err :connection-type 'pipe :noquery t
+                :command (list romacs-agent-agy-program "-p" "/usage" "--output-format" "json")
+                :sentinel
+                (lambda (process _event)
+                  (unless (process-live-p process)
+                    (let* ((status (process-exit-status process))
+                           (text (if (buffer-live-p out) (with-current-buffer out (string-trim (buffer-string))) ""))
+                           (object (and (eql status 0) (not (string-empty-p text))
+                                        (ignore-errors (json-parse-string text :object-type 'hash-table
+                                                                          :null-object nil :false-object nil))))
+                           (report (romacs-agent--agy-usage-report object asked)))
+                      (funcall finish report
+                               (unless report
+                                 (or (and (hash-table-p object) (romacs-agent--value (gethash "error" object)))
+                                     (if (eql status 0) "no limit reported" (format "agy exited %d" status)))))))))))
+    (setq timer (run-at-time romacs-agent--agy-usage-timeout nil
+                             (lambda ()
+                               (when (process-live-p proc) (delete-process proc))
+                               (funcall finish nil "usage check timed out"))))
+    proc))
+
 ;;; Command line and MCP servers
 
 (defconst romacs-agent--agy-modes
@@ -283,7 +398,8 @@ is its startup's to say."
 (defun romacs-agent--agy-select (session model effort)
   "Requests moving SESSION's idle Antigravity session to MODEL and EFFORT.
 Clearing either to nil restarts the session.  Before `session/new' or
-`session/resume' has answered, return nil so startup applies the committed options."
+`session/resume' has answered, return nil so startup applies the
+committed options."
   (let ((now (romacs-agent--selection session)))
     (cond
      ((or (and (plist-get now :model) (not model)) (and (plist-get now :effort) (not effort)))
@@ -838,6 +954,7 @@ with OPTIONS."
   :select #'romacs-agent--agy-select
   :plan #'romacs-agent--agy-plan
   :models-probe #'romacs-agent--agy-models-probe
+  :usage #'romacs-agent--agy-usage
   :argv #'romacs-agent--agy-argv
   :next #'romacs-agent--agy-next
   :input #'romacs-agent--agy-input
