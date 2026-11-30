@@ -544,7 +544,9 @@ with OPTIONS."
      (when err
        (list (list :type 'status :text (format "Antigravity config option failed: %s" err))))
      (when (and err was-mode)
-       (list (list :type (if (equal asked-mode "plan") 'plan-refused 'mode-refused))))
+       (list (if (equal asked-mode "plan")
+                 (list :type 'plan-refused)
+               (list :type 'mode-refused :mode asked-mode))))
      (when mode (list (list :type 'mode :permission-mode mode)))
      (list (list :type 'selection-ack :request-id id :ok (null err))))))
 

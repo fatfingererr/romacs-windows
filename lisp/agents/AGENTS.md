@@ -5,9 +5,9 @@ store, MCP bridge, and chat/board UI.
 
 ## Boundary
 
-- `lisp/agents/romacs-agent.el` owns session structs, lifecycle, record
-  application, and the driver registry; it holds no harness-specific
-  options.
+- `lisp/agents/romacs-agent.el` owns session structs, the session registry
+  and lookups, lifecycle, record application, and the driver registry; it
+  holds no harness-specific options.
 - Focused submodules own separate domains: `lisp/agents/romacs-agent-driver.el`
   (pure JSON-RPC, mode, and image helpers), `lisp/agents/romacs-agent-pools.el`
   (account pools, usage polling, sign-in refusals), `lisp/agents/romacs-agent-queue.el`
@@ -45,4 +45,3 @@ store, MCP bridge, and chat/board UI.
   for a command (permission mode switching is `romacs-agent-chat-permission-mode`).
 - `romacs-agent--restart` commits `pending-selection`; non-selection
   restarts (such as mode switches) must use `romacs-agent--relaunch`.
-- Every new file must stay under 1,500 lines (`tools/lib/smells.py`).

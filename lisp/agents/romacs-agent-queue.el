@@ -14,8 +14,6 @@
 (require 'romacs-mcp)
 
 (declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
-(declare-function romacs-agent-get "romacs-agent-fold" (id &optional row-only))
-(declare-function romacs-agent-loaded "romacs-agent-fold" (id))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 
 ;;; Submitting a draft

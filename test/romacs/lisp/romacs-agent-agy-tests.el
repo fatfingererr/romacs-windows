@@ -443,7 +443,11 @@ journals what its harness writes."
         (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'mode-refused)) events))
         (dolist (ev events) (romacs-agent--apply-event session ev))
         (should-not (plist-get (romacs-agent-options session) :mode))
-        (should (equal (plist-get (romacs-agent-options session) :model) "claude-opus-5-5")))))
+        (should (equal (plist-get (romacs-agent-options session) :model) "claude-opus-5-5"))
+        ;; A stale refusal for an earlier mode leaves a newer configured mode intact.
+        (setf (romacs-agent-options session) '(:mode "accept-edits" :model "claude-opus-5-5"))
+        (romacs-agent--apply-event session '(:type mode-refused :mode "auto"))
+        (should (equal (plist-get (romacs-agent-options session) :mode) "accept-edits")))))
   ;; Codex thread/resume preserves configured :mode over the thread's initial mode.
   (let* ((result (romacs-mcp--object "thread" (romacs-mcp--object "id" "th-2")
                                      "approvalPolicy" "on-request"

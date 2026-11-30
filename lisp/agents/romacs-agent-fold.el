@@ -4,7 +4,7 @@
 
 ;;; Commentary:
 ;; Background worker folding of long journals, lazy session loading
-;; (`romacs-agent-get'), startup restoration, and relay attachment.
+;; (`romacs-agent-load-session'), startup restoration, and relay attachment.
 
 ;;; Code:
 
@@ -16,7 +16,6 @@
 (require 'romacs-agent-queue)
 (require 'romacs-agent-writer)
 
-(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-over-p "romacs-agent-events" (session from limit))
 
@@ -838,75 +837,6 @@ listening, serve their relays, sweep what ended processes left, and say so."
   (romacs-agent--sweep)
   (setq romacs-agent--restored romacs-agent--sessions)
   (run-hooks 'romacs-agent-restored-hook))
-
-(defun romacs-agent-sessions ()
-  "Every known session, newest first."
-  (sort (hash-table-values romacs-agent--sessions)
-        (lambda (a b) (string> (or (romacs-agent-dir a) "") (or (romacs-agent-dir b) "")))))
-
-(defun romacs-agent-get (id &optional row-only)
-  "The session ID names, loaded from its record the first time it is asked
-for when this process does not have it loaded yet (one a start left a row,
-or has not reached): every caller that names a session by its id gets it.
-With ROW-ONLY, read the store's row for an unloaded session without
-loading its records or attaching.  Nil when none is recorded."
-  (or (gethash id romacs-agent--sessions)
-      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
-
-(defun romacs-agent-loaded (id)
-  "The session ID names when this process has it loaded, else nil: for a
-check of whether a session in hand is the registered one, and for labels
-that should not load a session to be drawn.  `romacs-agent-get' is the
-lookup that finds any session."
-  (gethash id romacs-agent--sessions))
-
-(put 'romacs-agent-loaded 'romacs-lint-hint
-     "only a session already loaded: for identity checks and labels; `romacs-agent-get' finds any session, loading a row")
-
-(autoload 'romacs-agent-summary "romacs-agent-summary"
-  "Session ID's state as plain data, what its views read of it.
-
-\(fn ID &optional SOURCE)")
-
-(defvar romacs-agent--requests (make-hash-table :test #'equal)
-  "A delegating session's id and a client request id, to the session it
-started: a request repeated after a lost reply finds its session.")
-
-(defvar romacs-agent--children (make-hash-table :test #'equal)
-  "A session's id to the sessions delegated from it.")
-
-(defun romacs-agent-children (session)
-  "The sessions SESSION delegated."
-  (cl-remove-if-not (lambda (child) (eq (romacs-agent-loaded (romacs-agent-id child)) child))
-                    (gethash (romacs-agent-id session) romacs-agent--children)))
-
-(defun romacs-agent--index (session)
-  (let ((options (romacs-agent-options session)))
-    (when-let* ((parent (plist-get options :parent)))
-      (push session (gethash parent romacs-agent--children)))
-    (when (plist-get options :request)
-      (puthash (cons (plist-get options :parent) (plist-get options :request))
-               (romacs-agent-id session) romacs-agent--requests))))
-
-(defvar romacs-agent-requested-functions nil
-  "Functions called with a parent's id and a client request id for the id
-of the session it started so, when no loaded session is indexed by them:
-one a start left a row (`romacs-agent-store-requested').")
-
-(defun romacs-agent-requested (parent request)
-  "The session PARENT started with client request id REQUEST, or nil;
-loaded if a start left it a row."
-  (when-let* ((id (or (gethash (cons parent request) romacs-agent--requests)
-                      (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
-    (romacs-agent-get id)))
-
-(defun romacs-agent--ensure-attached (id)
-  "Attach session ID to its supervisor if available.
-Return non-nil if there is an attachment connection after the attempt."
-  (when-let* ((session (romacs-agent-loaded id)))
-    (and (not (romacs-agent-cancelled session))
-         (file-exists-p (romacs-agent-host-socket session))
-         (processp (romacs-agent--attach session 0)))))
 
 (provide 'romacs-agent-fold)
 ;;; romacs-agent-fold.el ends here

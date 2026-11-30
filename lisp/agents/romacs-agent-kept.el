@@ -17,13 +17,9 @@
 
 (defvar romacs-agent-fold-bytes)
 (defvar romacs-agent-loaded-functions)
-(defvar romacs-agent--requests)
-(defvar romacs-agent--children)
 (declare-function romacs-agent--fold-aside-p "romacs-agent-fold" (session from))
 (declare-function romacs-agent--fold-aside "romacs-agent-fold" (session manifest))
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
-(declare-function romacs-agent-loaded "romacs-agent-fold" (id))
-(declare-function romacs-agent--index "romacs-agent-fold" (session))
 (declare-function romacs-agent-turns-fold "romacs-agent-turns" (id))
 (declare-function romacs-agent-turns-fold-put "romacs-agent-turns" (id text))
 (declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))

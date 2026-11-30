@@ -62,7 +62,6 @@
 (defvar romacs-agent--keep-every)
 (defvar romacs-agent--keeping)
 (defvar romacs-agent--fold-parked)
-(defvar romacs-agent--requests)
 (declare-function romacs-agent--draft-written "romacs-agent-queue" (id))
 (declare-function romacs-agent--draft-unsure "romacs-agent-queue" (id))
 (declare-function romacs-agent-submit "romacs-agent-queue" (session-id intent callback))
@@ -86,10 +85,7 @@
 (declare-function romacs-agent--unloaded-p "romacs-agent-fold" (dir &optional listed marked live))
 (declare-function romacs-agent-restore-soon "romacs-agent-fold" ())
 (declare-function romacs-agent--attach-listening "romacs-agent-fold" (session))
-(declare-function romacs-agent-get "romacs-agent-fold" (id &optional row-only))
-(declare-function romacs-agent-loaded "romacs-agent-fold" (id))
-(declare-function romacs-agent--index "romacs-agent-fold" (session))
-(declare-function romacs-agent--ensure-attached "romacs-agent-fold" (id))
+(declare-function romacs-agent-load-session "romacs-agent-fold" (id))
 
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
@@ -467,6 +463,76 @@ kept, not as the line is written.")
 
 (defvar romacs-agent--sessions (make-hash-table :test #'equal)
   "Session id to session.")
+
+(defvar romacs-agent--requests (make-hash-table :test #'equal)
+  "A delegating session's id and a client request id, to the session it
+started: a request repeated after a lost reply finds its session.")
+
+(defvar romacs-agent--children (make-hash-table :test #'equal)
+  "A session's id to the sessions delegated from it.")
+
+(defvar romacs-agent-requested-functions nil
+  "Functions called with a parent's id and a client request id for the id
+of the session it started so, when no loaded session is indexed by them:
+one a start left a row (`romacs-agent-store-requested').")
+
+(autoload 'romacs-agent-summary "romacs-agent-summary"
+  "Session ID's state as plain data, what its views read of it.
+
+\(fn ID &optional SOURCE)")
+
+(defun romacs-agent-sessions ()
+  "Every known session, newest first."
+  (sort (hash-table-values romacs-agent--sessions)
+        (lambda (a b) (string> (or (romacs-agent-dir a) "") (or (romacs-agent-dir b) "")))))
+
+(defun romacs-agent-get (id &optional row-only)
+  "The session ID names, loaded from its record the first time it is asked
+for when this process does not have it loaded yet (one a start left a row,
+or has not reached): every caller that names a session by its id gets it.
+With ROW-ONLY, read the store's row for an unloaded session without
+loading its records or attaching.  Nil when none is recorded."
+  (or (gethash id romacs-agent--sessions)
+      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
+
+(defun romacs-agent-loaded (id)
+  "The session ID names when this process has it loaded, else nil: for a
+check of whether a session in hand is the registered one, and for labels
+that should not load a session to be drawn.  `romacs-agent-get' is the
+lookup that finds any session."
+  (gethash id romacs-agent--sessions))
+
+(put 'romacs-agent-loaded 'romacs-lint-hint
+     "only a session already loaded: for identity checks and labels; `romacs-agent-get' finds any session, loading a row")
+
+(defun romacs-agent-children (session)
+  "The sessions SESSION delegated."
+  (cl-remove-if-not (lambda (child) (eq (romacs-agent-loaded (romacs-agent-id child)) child))
+                    (gethash (romacs-agent-id session) romacs-agent--children)))
+
+(defun romacs-agent--index (session)
+  "Record SESSION in parent-child and client-request lookup tables."
+  (let ((options (romacs-agent-options session)))
+    (when-let* ((parent (plist-get options :parent)))
+      (push session (gethash parent romacs-agent--children)))
+    (when (plist-get options :request)
+      (puthash (cons (plist-get options :parent) (plist-get options :request))
+               (romacs-agent-id session) romacs-agent--requests))))
+
+(defun romacs-agent-requested (parent request)
+  "The session PARENT started with client request id REQUEST, or nil;
+loaded if a start left it a row."
+  (when-let* ((id (or (gethash (cons parent request) romacs-agent--requests)
+                      (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
+    (romacs-agent-get id)))
+
+(defun romacs-agent--ensure-attached (id)
+  "Attach session ID to its supervisor if available.
+Return non-nil if there is an attachment connection after the attempt."
+  (when-let* ((session (romacs-agent-loaded id)))
+    (and (not (romacs-agent-cancelled session))
+         (file-exists-p (romacs-agent-host-socket session))
+         (processp (romacs-agent--attach session 0)))))
 
 (defvar romacs-agent--copies (make-hash-table :test #'eq :weakness 'key)
   "Sessions created by `romacs-agent--scratch' for read-only replay.")
@@ -1056,9 +1122,11 @@ instances) is derived again when it changes.")
       (`romacs-agent-mode-kind');
   :modes MODES   optional: list (or function of SESSION) of modes the
       harness offers, each (MODE :kind KIND :label LABEL :description DESC);
-  :set-mode (SESSION MODE)   optional: apply permission MODE to SESSION,
-      returning a wire object to write now, `restart' to relaunch on it,
-      or nil when the next turn carries it (`romacs-agent-set-mode');
+  :set-mode (SESSION MODE)   optional: pure planner for applying permission
+      MODE to SESSION, returning a wire object to write now, `restart' to
+      relaunch on it, or nil when the next turn carries it
+      (`romacs-agent-set-mode'); must have no side effects before the
+      caller validates and commits the switch;
   :idle-compact-prompt TEXT   optional: a prompt that compacts the
       harness's conversation while its prompt cache is warm;
   :scrub NAMES   variables it sets for the commands it runs (its own
@@ -2415,6 +2483,17 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
       (romacs-agent--note-end session)))
   (setf (romacs-agent-state session) (romacs-agent--ended-state session)))
 
+(defun romacs-agent--apply-mode-refused (session event)
+  "Clear a refused plan or permission mode from SESSION's options when live."
+  (when (romacs-agent--live-p session)
+    (let ((options (romacs-agent-options session)))
+      (pcase (plist-get event :type)
+        ('plan-refused (romacs-agent--set-options session (romacs-agent--without options '(:plan :plan-from))))
+        ('mode-refused
+         (let ((refused (plist-get event :mode)))
+           (when (or (null refused) (equal (plist-get options :mode) refused))
+             (romacs-agent--set-options session (romacs-agent--without options '(:mode))))))))))
+
 (defun romacs-agent--apply-event (session event)
   "Apply a public EVENT to SESSION."
   (pcase (plist-get event :type)
@@ -2455,12 +2534,7 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
     ('mode (romacs-agent--mode-seen session (plist-get event :permission-mode)))
     ('tool (when (and (eq (plist-get event :state) 'started) (not (plist-get event :parent)))
              (setf (romacs-agent-activity session) (plist-get event :name))))
-    ('plan-refused (when (romacs-agent--live-p session)
-                     (romacs-agent--set-options session (romacs-agent--without (romacs-agent-options session)
-                                                                              '(:plan :plan-from)))))
-    ('mode-refused (when (romacs-agent--live-p session)
-                     (romacs-agent--set-options session (romacs-agent--without (romacs-agent-options session)
-                                                                              '(:mode)))))
+    ((or 'plan-refused 'mode-refused) (romacs-agent--apply-mode-refused session event))
     ('answered (romacs-agent--apply-answered-event session (plist-get event :request-id)))
     ('rate-limit (when (romacs-agent-caught-up session) (romacs-agent--note-room session event)))
     ('done (romacs-agent--complete-turn session event))
