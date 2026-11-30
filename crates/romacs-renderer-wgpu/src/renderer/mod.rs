@@ -26,6 +26,7 @@ pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
 mod deform;
 mod draw;
+mod documents;
 mod dynamic_buffer;
 mod frame_submission;
 mod paint;
@@ -112,6 +113,8 @@ pub struct WgpuRenderer {
     pub(super) caches: RenderCaches,
     /// Uploaded native models and their GPU budget (model/store.rs).
     pub(super) models: models::ModelCache,
+    /// Document surfaces and their page pictures (document/mod.rs).
+    pub(super) documents: documents::DocumentCache,
     /// Scene placements drawn into surfaces (scene_placements.rs).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
@@ -973,6 +976,7 @@ impl WgpuRenderer {
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
+            documents: documents::DocumentCache::default(),
             scene_placements: Default::default(),
             frame_post: None,
             media_budget: crate::media_budget::MediaBudget::new(),

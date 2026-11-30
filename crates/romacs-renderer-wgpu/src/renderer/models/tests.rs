@@ -41,7 +41,7 @@ fn draw(background: [f32; 4]) -> ModelDraw {
 }
 
 /// Tightly packed RGBA8 of `texture`.
-fn read_texture(r: &WgpuRenderer, texture: &wgpu::Texture) -> Vec<u8> {
+pub(in crate::renderer) fn read_texture(r: &WgpuRenderer, texture: &wgpu::Texture) -> Vec<u8> {
     assert_eq!(texture.format(), MODEL_TEXTURE_FORMAT);
     let (w, h) = (texture.width(), texture.height());
     let row =

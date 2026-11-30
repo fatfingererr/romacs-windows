@@ -198,4 +198,4 @@ impl ModelGpuHost for WgpuRenderer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
