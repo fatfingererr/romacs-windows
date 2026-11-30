@@ -188,3 +188,86 @@ fn a_visit_parses_early_and_leaves_no_parse_unused() {
         assert_eq!(printed(&mut vm, &source), "((c-ts-mode 1000) (nil fundamental-mode) (fundamental-mode t) (fundamental-mode t))");
     });
 }
+
+/// A tree-sitter buffer in MODE showing TEXT with point after the first
+/// "retur", fontified by jit-lock as a session's is, the frame drawn once.
+fn typing_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str) {
+    let source = format!(
+        "(progn (require 'treesit) (require '{feature}) (load \"romacs-treesit\") \
+           (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
+           (insert {text:?}) ({mode}) (setq-local treesit-font-lock-level 4) (treesit-font-lock-recompute-features) \
+           (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+           (setq-local fontification-functions '(jit-lock-function)) \
+           (goto-char (point-min)) (search-forward \"retur\"))");
+    vm.eval_source(&source).unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+}
+
+/// The face of the character before point after a frame of the key typing
+/// `n' with `self-insert-command', which inherits the face before it; and
+/// whether that frame left the edit to the next.
+fn type_n(vm: &mut Vm) -> (String, bool) {
+    vm.eval_source("(let ((last-command-event ?n)) (self-insert-command 1))").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let face = printed(vm, "(get-text-property (1- (point)) 'face)");
+    (face, vm.deferred_parse_done())
+}
+
+/// A key whose reparse fits `romacs-treesit-parse-budget' is parsed before
+/// its frame, which shows the character with its final face: `retur' typed
+/// to `return' is a keyword in that frame, in C, Rust and Python alike.
+#[test]
+fn a_key_within_the_parse_budget_shows_its_final_face() {
+    let user = scratch("final-face");
+    let faces = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n"),
+         ("rust-ts-mode", "rust-ts-mode", "fn f() -> i32 {\n    retur 0;\n}\n"),
+         ("python", "python-ts-mode", "def f():\n    retur 0\n")]
+            .map(|(feature, mode, text)| {
+                typing_buffer(&mut vm, feature, mode, text);
+                let typed = type_n(&mut vm);
+                vm.eval_source("(kill-buffer \"typed\")").unwrap();
+                (mode, typed)
+            })
+    });
+    for (mode, (face, left)) in faces {
+        assert_eq!((face.as_str(), left), ("font-lock-keyword-face", false), "{mode}");
+    }
+}
+
+/// Past the budget the key's frame shows the character with the face it
+/// inherited, the parse stopped where the budget ran out; the next frame
+/// parses and shows its final face. That reparse took more than the
+/// budget too, so the next key goes to the frame without trying to parse
+/// first. A budget of zero never parses first.
+#[test]
+fn a_key_past_the_parse_budget_shows_before_its_parse() {
+    let user = scratch("past-budget");
+    let seen = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        let mut seen = Vec::new();
+        for budget in [1, 0] {
+            typing_buffer(&mut vm, "c-ts-mode", "c-ts-mode", &format!("{}int f (void)\n{{\n  retur 0;\n}}\n", "int a;\n".repeat(200)));
+            vm.eval_source(&format!("(setq romacs-treesit-parse-budget {budget})")).unwrap();
+            let (inherited, left) = type_n(&mut vm);
+            vm.defer_parse().unwrap();
+            vm.frame_snapshot(800, 600).unwrap();
+            let last = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
+            vm.eval_source("(let ((last-command-event ?x)) (self-insert-command 1))").unwrap();
+            let parses = romacs_vm::treesit_parses_on_this_thread();
+            vm.defer_parse().unwrap();
+            let tried = romacs_vm::treesit_parses_on_this_thread() != parses;
+            vm.frame_snapshot(800, 600).unwrap();
+            seen.push((inherited != "font-lock-keyword-face", left, last, tried, vm.deferred_parse_done()));
+            vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        }
+        seen
+    });
+    for (budget, (inherited, left, last, tried, next_left)) in [1, 0].into_iter().zip(seen) {
+        assert!(inherited && left, "budget {budget}: the key's frame shows the inherited face");
+        assert_eq!(last, "font-lock-keyword-face", "budget {budget}: the next frame parses");
+        assert!(!tried && next_left, "budget {budget}: a key after a reparse past the budget does not try");
+    }
+}

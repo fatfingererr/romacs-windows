@@ -1574,12 +1574,9 @@ pub struct Vm {
     // GC_CLASS(Free)
     treesit_plain: Vec<u64>,
     /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it left as they are.
+    /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
-    /// The last frame was that: the next parses, whatever it shows.
-    // GC_CLASS(Free)
-    treesit_parse_owed: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -2009,7 +2006,6 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
-            treesit_parse_owed: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],

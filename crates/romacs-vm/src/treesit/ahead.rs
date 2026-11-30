@@ -158,6 +158,17 @@ impl Ahead {
         }).ok()?;
         Some((Self { visible, changes: Vec::new(), result: Receipt::Waiting { receiver } }, join))
     }
+    /// A reparse the evaluator ran before the frame that asks for it
+    /// (`Vm::treesit_parse_now`): landed, its tree over the text as it
+    /// stands in VISIBLE.
+    fn landed(visible: (i64, i64), tree: native::Tree) -> Self {
+        Self { visible, changes: Vec::new(), result: Receipt::Ready(Some(tree)) }
+    }
+    /// Whether the result is in and the text unchanged since the parse
+    /// began: its tree is the parser's next as it is.
+    pub(crate) fn current(&mut self) -> bool {
+        self.ready() && self.changes.is_empty()
+    }
     /// Whether the thread has sent its result.
     pub(crate) fn ready(&mut self) -> bool {
         // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
@@ -316,6 +327,52 @@ impl Vm {
             }
         }
         Ok(state)
+    }
+    /// Parse BUFFER's text for its small edit here, before the frame that
+    /// shows it, if its parsers' reparses fit in BUDGET of the parser's
+    /// progress checks (`native::Parser::parse_within`): each tree waits as
+    /// a landed reparse for its parser to take when asked (`ts_reparse`),
+    /// so the frame shows the edit with its final faces. False past the
+    /// budget, or for a parser that reparses only on a thread or when
+    /// asked (a first parse, one that tracks lines and columns, one with a
+    /// reparse on a thread, one whose last reparse took more than the
+    /// budget, as an edit of a large file full of errors does): the frame
+    /// then shows the edit before its parse (`Vm::defer_parse`). Twins
+    /// share one parse.
+    pub(crate) fn treesit_parse_now(&mut self, buffer: Value, mut budget: u32) -> crate::Result<bool> {
+        let shared = self.treesit_shared(buffer)?;
+        let mut parsed: Vec<(View, native::Tree)> = Vec::new();
+        for (parser, core) in self.treesit_cores(buffer)? {
+            {
+                let c = core.borrow();
+                if !c.need_reparse { continue; }
+                let Some(tree) = &c.tree else { return Ok(false) };
+                if tree.reparse_checks() > budget || c.linecols.is_some() || c.ahead.is_some() || !c.can_parse_ahead(shared) { return Ok(false); }
+            }
+            let (native, owner) = match self.object(parser)? {
+                data::Object::Treesit(object) => match &**object {
+                    super::Object::Parser(p) if !p.deleted && !p.within_reparse => (p.native.clone(), p.buffer),
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            };
+            let Some(language) = native.borrow().language() else { return Ok(false) };
+            let view = View { owner, language, ranges: native.borrow().included_ranges(), visible: core.borrow().visible };
+            let tree = match parsed.iter().find(|(seen, _)| *seen == view) {
+                Some((_, tree)) => tree.duplicate(),
+                None => {
+                    let Some(text) = self.treesit_text_of(buffer)? else { return Ok(false) };
+                    let offset = |position: i64| usize::try_from(position - 1).unwrap_or(0);
+                    let reader = Reader::new(Some(text.body()), (offset(view.visible.0), offset(view.visible.1)));
+                    let old = core.borrow();
+                    let Ok(Some(tree)) = native.borrow_mut().parse_within(old.tree.as_ref(), &reader, &mut budget) else { return Ok(false) };
+                    parsed.push((view.clone(), tree.duplicate()));
+                    tree
+                }
+            };
+            core.borrow_mut().ahead = Some(Ahead::landed(view.visible, tree));
+        }
+        Ok(true)
     }
     /// BUFFER's accessible region now, as a parser's view: 1-based bytes.
     fn treesit_view(&mut self, buffer: Value) -> crate::Result<Option<(i64, i64)>> {
