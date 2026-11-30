@@ -192,13 +192,18 @@ fn a_visit_parses_early_and_leaves_no_parse_unused() {
 /// A tree-sitter buffer in MODE showing TEXT with point after the first
 /// "retur", fontified by jit-lock as a session's is, the frame drawn once.
 fn typing_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str) {
+    typing_buffer_after(vm, feature, mode, text, "retur");
+}
+
+/// `typing_buffer' with point after the first AFTER.
+fn typing_buffer_after(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
     let source = format!(
         "(progn (require 'treesit) (require '{feature}) (load \"romacs-treesit\") \
            (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
            (insert {text:?}) ({mode}) (setq-local treesit-font-lock-level 4) (treesit-font-lock-recompute-features) \
            (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
            (setq-local fontification-functions '(jit-lock-function)) \
-           (goto-char (point-min)) (search-forward \"retur\"))");
+           (goto-char (point-min)) (search-forward {after:?}))");
     vm.eval_source(&source).unwrap();
     vm.frame_snapshot(800, 600).unwrap();
 }
@@ -269,5 +274,59 @@ fn a_key_past_the_parse_budget_shows_before_its_parse() {
         assert!(inherited && left, "budget {budget}: the key's frame shows the inherited face");
         assert_eq!(last, "font-lock-keyword-face", "budget {budget}: the next frame parses");
         assert!(!tried && next_left, "budget {budget}: a key after a reparse past the budget does not try");
+    }
+}
+
+/// A frame after every parse thread has landed: what the faces settle to.
+fn settled(vm: &mut Vm) {
+    for _ in 0..20_000 {
+        vm.land_treesit();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let left = vm.deferred_parse_done();
+        if !left && printed(vm, "(romacs--treesit-parsing-p)") == "nil" { return; }
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    }
+    panic!("the parse never settled");
+}
+
+/// In a session that can be woken, as a live one is, each key of a run
+/// typed and taken back shows in its own frame the face its text settles
+/// to: a character completing `return' as a keyword, one typed right after
+/// `return' as no keyword, in C and Python alike.
+#[test]
+fn keys_in_a_woken_session_show_their_settled_faces() {
+    let user = scratch("woken");
+    let runs = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        vm.set_background_wake(std::sync::Arc::new(|| {}));
+        [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n", "retur", 'n'),
+         ("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  return 0;\n}\n", "return", 'x'),
+         ("python", "python-ts-mode", "def f():\n    retur 0\n", "retur", 'n')]
+            .map(|(feature, mode, text, after, key)| {
+                typing_buffer_after(&mut vm, feature, mode, text, after);
+                settled(&mut vm);
+                let mut rounds = Vec::new();
+                for _ in 0..16 {
+                    vm.eval_source(&format!("(let ((last-command-event ?{key})) (self-insert-command 1))")).unwrap();
+                    vm.defer_parse().unwrap();
+                    vm.frame_snapshot(800, 600).unwrap();
+                    let shown = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
+                    let left = vm.deferred_parse_done();
+                    settled(&mut vm);
+                    let last = printed(&mut vm, "(get-text-property (1- (point)) 'face)");
+                    rounds.push((shown, left, last));
+                    vm.eval_source("(delete-char -1)").unwrap();
+                    settled(&mut vm);
+                }
+                vm.eval_source("(kill-buffer \"typed\")").unwrap();
+                (mode, key, rounds)
+            })
+    });
+    for (mode, key, rounds) in runs {
+        for (round, (shown, left, last)) in rounds.into_iter().enumerate() {
+            assert!(!left && shown == last, "{mode} {key} round {round}: shown {shown}, settled {last}, left {left}");
+            assert_eq!(shown == "font-lock-keyword-face", key == 'n', "{mode} {key} round {round}: {shown}");
+        }
     }
 }
