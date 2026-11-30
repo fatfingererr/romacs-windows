@@ -89,7 +89,6 @@ fn write_char(cx, character: Value; optional stream: Value) -> Step {
 
 defsubr! { name = "flush-standard-output", gnu = "print.c:917", effect = Global,
 fn flush_standard_output(cx) {
-    crate::host::owner_guard("prims/printing.rs:flush_standard_output");
     // HOST(escape): printing to t: stdout and stderr are sends
     // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
     std::io::stdout().flush().map_err(|e| Fault::Error(e.to_string()))?;
@@ -119,7 +118,6 @@ fn output(cx: &mut Leaf<'_>, result: Value, text: Value, stream: Value) -> Next 
         // print.c strout: the string's bytes as they are (a raw-byte
         // character as its internal two-byte form, as GNU writes it).
         let bytes = cx.string_view(text)?.bytes().to_vec();
-        crate::host::owner_guard("prims/printing.rs:output");
         // HOST(escape): printing to t: stdout and stderr are sends
         // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
         std::io::stdout().write_all(&bytes).map_err(|e| Fault::Error(e.to_string()))?;
@@ -236,7 +234,6 @@ fn external_debugging_output(cx, character: Value) -> Step {
         bytes.extend_from_slice(&unit[..n]);
     }
     if coding == Value::NIL || chars.iter().all(|&c| c < 0x80) {
-        crate::host::owner_guard("prims/printing.rs:external_debugging_output");
         // HOST(escape): printing to t: stdout and stderr are sends
         // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
         std::io::stderr().write_all(&bytes).map_err(|e| Fault::Error(e.to_string()))?;
@@ -249,7 +246,6 @@ fn external_debugging_output(cx, character: Value) -> Step {
 
 fn debugging_encoded(cx: &mut Leaf<'_>, encoded: Value, saved: &[Value]) -> Next {
     let bytes = cx.string_view(encoded)?.bytes().to_vec();
-    crate::host::owner_guard("prims/printing.rs:debugging_encoded");
     // HOST(escape): printing to t: stdout and stderr are sends
     // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
     std::io::stderr().write_all(&bytes).map_err(|e| Fault::Error(e.to_string()))?;
