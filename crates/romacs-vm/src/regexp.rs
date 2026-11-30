@@ -466,13 +466,13 @@ impl Vm {
         let id = self.string_matcher_pattern(matcher, i)?;
         let run = |vm: &mut Self| -> SearchResult<Option<MatchRegisters>> {
             let multibyte = match text {
-                MatcherText::String(string) => vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?.is_multibyte(),
+                MatcherText::String(string) => vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?.is_multibyte(),
                 MatcherText::Multibyte(_) => true,
             };
             vm.regexp_aim(id, multibyte)?;
             let armed = vm.arm_regexp_quit();
             let bytes = match text {
-                MatcherText::String(string) => vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?.bytes(),
+                MatcherText::String(string) => vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes(),
                 MatcherText::Multibyte(bytes) => bytes,
             };
             let pattern = vm.regexp_cached(id)?;
