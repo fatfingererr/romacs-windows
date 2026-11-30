@@ -218,6 +218,12 @@ refuses (a column it needs, missing) is left out."
         (sqlite-execute db "commit"))
     (error (ignore-errors (sqlite-execute db "rollback")) (signal (car err) (cdr err)))))
 
+(defconst romacs-agent-store--wal-limit (ash 64 20)
+  "The longest the store's WAL file stays once it is reset, in bytes: it
+grows past this while a reader holds its frames, and the last
+connection's close pays for its length (crates/romacs-mcp/src/host.rs
+says the same).")
+
 (defun romacs-agent-store--open-to-write (file)
   "FILE opened to write and its tables made; nil when it cannot be."
   (setq romacs-agent-store--readonly nil)
@@ -227,6 +233,7 @@ refuses (a column it needs, missing) is left out."
         (let ((db (sqlite-open file)))
           (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
           (sqlite-pragma db "journal_mode = WAL")
+          (sqlite-pragma db (format "journal_size_limit = %d" romacs-agent-store--wal-limit))
           (unless (equal (caar (sqlite-select db "pragma user_version")) romacs-agent-store--version)
             (romacs-agent-store--reform db))
           (dolist (statement romacs-agent-store--schema) (sqlite-execute db statement))

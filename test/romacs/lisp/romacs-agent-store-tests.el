@@ -705,6 +705,13 @@ has it: in a transaction of its own, after the statement FIRST when given."
       (while (not held) (accept-process-output holder 0.1)))
     holder))
 
+(ert-deftest romacs-agent-store-written-to-bounds-its-wal ()
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (romacs-agent-store-tests--with
+    (romacs-agent-store-fill)
+    (should (eql (caar (sqlite-select (cdr romacs-agent-store--db) "pragma journal_size_limit"))
+                 romacs-agent-store--wal-limit))))
+
 (ert-deftest romacs-agent-store-fill-waits-out-another-process-s-lock ()
   ;; Another process holds the store's write lock longer than a connection
   ;; waits for it (a migration worker's long transaction): the fill tries
