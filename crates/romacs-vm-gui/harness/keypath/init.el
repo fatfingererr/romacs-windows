@@ -5,6 +5,12 @@
       make-backup-files nil
       ring-bell-function #'ignore)
 (when (fboundp 'blink-cursor-mode) (blink-cursor-mode -1))
+;; Romacs draws the caret where it is: no glide, trail or morph that a row
+;; would wait on or that would hide the letter.
+(with-eval-after-load 'romacs-effects
+  (set-default 'romacs-motion-reduced t)
+  (set-default 'romacs-cursor-motion-enabled nil)
+  (set-default 'romacs-cursor-look-morph 0))
 (when (fboundp 'menu-bar-mode) (menu-bar-mode -1))
 (when (fboundp 'tool-bar-mode) (tool-bar-mode -1))
 (when (fboundp 'scroll-bar-mode) (scroll-bar-mode -1))
