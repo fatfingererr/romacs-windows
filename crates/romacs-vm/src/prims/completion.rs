@@ -24,6 +24,64 @@ fn test_completion(cx, string: Value, collection: Value; optional predicate: Val
     prepare(cx, Mode::Test, string, collection, predicate)
 }}
 
+// List buffer names matching STRING in buffer order.
+// PREDICATE, when non-nil, tests (NAME . BUFFER) entries.
+// An empty STRING omits internal buffers unless all buffers are internal
+// and match. Prefer matches other than EXCEPT, an exact name, when supplied.
+defsubr! { name = "romacs--buffer-name-completions", gnu = "romacs:minibuffer", effect = Global,
+fn romacs_buffer_name_completions(cx, string: Value, predicate: Value; optional except: Value) -> Step {
+    let empty = cx.string_view_from(string, 0)?.chars == 0;
+    let (entries, count) = cx.buffer_completion_entries(predicate != Value::NIL);
+    let empty = if empty { Value::TRUE } else { Value::NIL };
+    let saved = [empty, number(count), except];
+    if predicate != Value::NIL {
+        let f = cx.intern("all-completions");
+        return Ok(Step::Call {
+            f, args: vec![string, entries, predicate], then: buffer_matches, saved: saved.into(),
+        });
+    }
+    if empty != Value::NIL && variable(cx, "completion-regexp-list")? == Value::NIL {
+        return buffer_matches(cx, entries, &saved);
+    }
+    let Step::Done(matches) = prepare(cx, Mode::All, string, entries, Value::NIL)? else {
+        unreachable!("completion of a list without a predicate never calls Lisp")
+    };
+    buffer_matches(cx, matches, &saved)
+}}
+
+fn buffer_matches(cx: &mut Leaf<'_>, matches: Value, saved: &[Value]) -> Next {
+    let &[empty, count, except] = saved else { unreachable!("buffer completion registers") };
+    if empty == Value::NIL && except == Value::NIL {
+        return Ok(Step::Done(matches));
+    }
+    let (mut tail, mut total, mut omitted) = (matches, 0, Value::NIL);
+    let mut visible = Vec::new();
+    while let Some((name, rest)) = cx.pair(tail) {
+        tail = rest;
+        total += 1;
+        if empty != Value::NIL && cx.string_view_from(name, 0)?.bytes.first() == Some(&b' ') {
+            continue;
+        }
+        if except != Value::NIL && cx.equal(name, except).map_err(|_| Fault::Circular(except))? {
+            omitted = name;
+        } else {
+            visible.push(name);
+        }
+    }
+    let result = if !visible.is_empty() {
+        if visible.len() == total { matches } else {
+            visible.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail))
+        }
+    } else if omitted != Value::NIL {
+        cx.cons(omitted, Value::NIL)
+    } else if total == index(count) {
+        matches
+    } else {
+        Value::NIL
+    };
+    Ok(Step::Done(result))
+}
+
 // The symbols `commandp' may accept, in the initial obarray's order: a superset that
 // callers still filter with `commandp'.  Brings the command set up to date first, when a
 // definition or interning changed since the last call: judging again each symbol whose

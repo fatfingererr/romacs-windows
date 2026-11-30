@@ -68,6 +68,29 @@ const CASES: &[&str] = &[
             (member " *hidden-kt*" (internal-complete-buffer "" nil t)) (internal-complete-buffer " *hidden-k" nil t)
             (internal-complete-buffer "alp" (lambda (b) (equal (car b) "alpine-buf")) nil))
     (mapc #'kill-buffer buffers)))"#,
+    // The switch reader's exclusion is by exact name and gives way when
+    // it removes the last match. Custom predicates still get alist entries.
+    r#"(let ((buffers (mapcar #'get-buffer-create
+                              '("kt-choice" "kt-CHoice-two" " *kt-choice-hidden*"))))
+  (unwind-protect
+      (let ((table (internal-complete-buffer-except "kt-choice"))
+            (completion-ignore-case t))
+        (list
+         (mapcar (lambda (predicate)
+                   (list (try-completion "KT-CHO" table predicate)
+                         (all-completions "KT-CHO" table predicate)
+                         (test-completion "kt-choice" table predicate)
+                         (completion-boundaries "kt" table predicate "-choice")
+                         (completion-metadata "kt" table predicate)))
+                 (list nil (lambda (entry) (equal (car entry) "kt-choice"))))
+         (let ((completion-regexp-list '("choice\\'")))
+           (all-completions "KT-CHO" table))
+         (let ((completion-regexp-list '("kt-choice")))
+           (all-completions "" table))
+         (let ((completion-regexp-list '("hidden")))
+           (all-completions "" table))
+         (all-completions " *kt" table)))
+    (mapc #'kill-buffer buffers)))"#,
     // read-buffer: its prompt with a default, TAB completion, the default,
     // ignoring case, and `read-buffer-function'.
     r#"(let ((buffers (list (get-buffer-create "alpha-buf") (get-buffer-create "alpine-buf"))) got prompts)

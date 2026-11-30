@@ -166,6 +166,20 @@ impl Leaf<'_> {
             .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
         order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
     }
+    /// Buffer names in list order. Only predicates need the (name . buffer) entry.
+    pub(crate) fn buffer_completion_entries(&mut self, with_buffers: bool) -> (Value, usize) {
+        let mut entries = Value::NIL;
+        let mut count = 0;
+        for buffer in self.vm.buffer_order().into_iter().rev() {
+            let Some(name) = self.buffer_state(buffer).filter(|state| state.live)
+                .and_then(|state| state.name.clone()) else { continue };
+            let name = self.buffer_name_value(&name);
+            let entry = if with_buffers { self.cons(name, buffer) } else { name };
+            entries = self.cons(entry, entries);
+            count += 1;
+        }
+        (entries, count)
+    }
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
         self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
     }

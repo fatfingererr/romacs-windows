@@ -341,22 +341,14 @@ prompt's field; elsewhere `point-min'."
 
 (defun romacs--internal-complete-buffer (string predicate flag)
   "minibuf.c Finternal_complete_buffer: complete STRING over the buffer names."
-  (let ((alist (mapcar (lambda (buffer) (cons (buffer-name buffer) buffer)) (buffer-list))))
-    (cond
-     ((null flag) (try-completion string alist predicate))
-     ((eq flag t)
-      (let ((names (all-completions string alist predicate)))
-        (if (> (length string) 0)
-            names
-          ;; Without input, leave out the internal buffers, unless every
-          ;; buffer is one.
-          (let ((visible (delq nil (mapcar (lambda (name) (unless (eq (aref name 0) ?\s) name))
-                                           names))))
-            (cond (visible visible)
-                  ((= (length names) (length alist)) names))))))
-     ((eq flag 'lambda) (test-completion string alist predicate))
-     ((eq flag 'metadata)
-      '(metadata (category . buffer) (cycle-sort-function . identity))))))
+  (cond
+   ((eq flag 'metadata)
+    '(metadata (category . buffer) (cycle-sort-function . identity)))
+   ((eq flag t) (romacs--buffer-name-completions string predicate))
+   ((memq flag '(nil lambda))
+    (let ((alist (mapcar (lambda (buffer) (cons (buffer-name buffer) buffer)) (buffer-list))))
+      (if flag (test-completion string alist predicate)
+        (try-completion string alist predicate))))))
 
 (defun romacs--yes-or-no-p (prompt)
   "fns.c Fyes_or_no_p, without dialog boxes: ask until the answer read
