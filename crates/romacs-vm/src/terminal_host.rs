@@ -199,6 +199,10 @@ struct SavedView {
     window: Value,
     point: Value,
     start: Value,
+    old_point: Value,
+    hscroll: i64,
+    min_hscroll: i64,
+    suspend_auto_hscroll: bool,
 }
 
 #[derive(romacs_snapshot::Snapshot)]
@@ -264,7 +268,7 @@ impl TerminalBinding {
             .chain(&mut self.unremapped_maps)
             .chain(self.dormant.iter_mut().flat_map(|screen| {
                 std::iter::once(&mut screen.buffer).chain(&mut screen.away)
-                    .chain(screen.views.iter_mut().flat_map(|view| [&mut view.window, &mut view.point, &mut view.start]))
+                    .chain(screen.views.iter_mut().flat_map(|view| [&mut view.window, &mut view.point, &mut view.start, &mut view.old_point]))
             }))
     }
 
@@ -274,7 +278,7 @@ impl TerminalBinding {
             .chain(self.unremapped_maps.iter().copied())
             .chain(self.dormant.iter().flat_map(|screen| {
                 std::iter::once(screen.buffer).chain(screen.away.iter().copied())
-                    .chain(screen.views.iter().flat_map(|view| [view.window, view.point, view.start]))
+                    .chain(screen.views.iter().flat_map(|view| [view.window, view.point, view.start, view.old_point]))
             }))
     }
 }
@@ -631,8 +635,21 @@ impl Vm {
             let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
             let position = |at| Value::integer(text.char_of_byte(ByteOffset(at))?.0 as i64 + 1);
             let (point, start) = (position(point)?, position(start)?);
-            saved.push(SavedView { window, point: self.terminal_anchor(buffer, point)?,
-                                  start: self.terminal_anchor(buffer, start)? });
+            let state = self.window(window)?;
+            let (hscroll, min_hscroll, suspend_auto_hscroll, old_point) =
+                (state.hscroll, state.min_hscroll, state.suspend_auto_hscroll, state.old_point);
+            let old_point = if suspend_auto_hscroll && old_point != Value::NIL {
+                let marker = self.terminal_anchor(buffer, self.marker_position_value(old_point)?)?;
+                let bias = self.window_point_bias(buffer)?;
+                self.set_marker_bias(marker, bias)?;
+                marker
+            } else {
+                Value::NIL
+            };
+            saved.push(SavedView {
+                window, point: self.terminal_anchor(buffer, point)?, start: self.terminal_anchor(buffer, start)?,
+                old_point, hscroll, min_hscroll, suspend_auto_hscroll,
+            });
         }
         Ok(saved)
     }
@@ -651,6 +668,12 @@ impl Vm {
         let start = self.marker_position_value(view.start)?;
         self.set_marker_object(point_marker, point, buffer)?;
         self.set_marker_object(start_marker, start, buffer)?;
+        if view.old_point != Value::NIL {
+            self.set_window_old_point(view.window, self.marker_position_value(view.old_point)?, buffer)?;
+        }
+        let window = self.window_mut(view.window)?;
+        (window.hscroll, window.min_hscroll, window.suspend_auto_hscroll) =
+            (view.hscroll, view.min_hscroll, view.suspend_auto_hscroll);
         if view.window == selected {
             let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
             text.point = text.byte_of_char(crate::coordinates::CharOffset((point.as_integer()? - 1) as usize))?;

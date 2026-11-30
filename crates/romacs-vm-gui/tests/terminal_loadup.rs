@@ -312,3 +312,18 @@ fn terminal_publication_repaints_its_indirect_buffer() {
     send(&mut vm, b"go\n");
     assert!(wait_for_terminal(&mut vm, "clone", "CLONE_NEXT"), "visible indirect buffer needs a repaint");
 }
+
+#[test]
+fn returning_from_alternate_screen_restores_horizontal_scroll() {
+    let mut vm = real_terminal();
+    send(&mut vm, br#"stty -echo; printf 'SCROLL_%s\n' READY; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf '\033[?1049lBACK_%s\n' HERE; read last
+"#);
+    wait_for_terminal(&mut vm, "terminal", "SCROLL_READY");
+    vm.eval_source("(setq pane (selected-window)) (romacs--term-follow 1 nil) (set-window-hscroll pane 17)").unwrap();
+    send(&mut vm, b"go\n");
+    wait_for_terminal(&mut vm, "(window-buffer pane)", "ALT_SHOW");
+    assert_eq!(printed(&mut vm, "(window-hscroll pane)"), "0");
+    send(&mut vm, b"go\n");
+    wait_for_terminal(&mut vm, "terminal", "BACK_HERE");
+    assert_eq!(printed(&mut vm, "(window-hscroll pane)"), "17");
+}
