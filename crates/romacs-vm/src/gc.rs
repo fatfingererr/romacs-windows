@@ -2976,6 +2976,39 @@ mod tests {
         vm.collect(&mut []);
     }
 
+    /// Each store into an old buffer's own fields, made while it stays
+    /// current (so no switch away marks it), marks its entry: a minor after
+    /// each keeps what it stored, its oracle agreeing.
+    #[test]
+    fn a_minor_keeps_what_was_stored_into_an_old_buffers_own_fields() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_verify(true);
+        vm.eval_source_raw("(setq gc-cons-threshold 1000000000 own-other (get-buffer-create \"own-other\"))
+          (set-buffer (get-buffer-create \"own\")) (insert \"hello world\")").unwrap();
+        vm.collect(&mut []);
+        assert!(vm.collect_minor(&[]));
+        for store in [
+            "(setq own-overlay (make-overlay 1 4)) (overlay-put own-overlay 'own (list 'overlay))",
+            "(move-overlay own-overlay 2 5 own-other) (move-overlay own-overlay 2 5 (current-buffer))",
+            "(let ((map (make-sparse-keymap))) (define-key map \"a\" (list 'key)) (use-local-map map))",
+            "(set-syntax-table (copy-syntax-table))",
+            "(set-case-table (copy-sequence (standard-case-table)))",
+            "(setq mode-line-format (list \"own\"))",
+            "(set (make-local-variable 'own-local) (list 'local))",
+        ] {
+            vm.eval_source_raw(store).unwrap();
+            assert!(vm.collect_minor(&[]));
+            vm.eval_source_raw("(dotimes (i 2000) (setq own-junk (list i i)))").unwrap();
+        }
+        assert!(vm.collect_minor(&[]));
+        let kept = vm.eval_source_raw("(equal (list (overlay-get own-overlay 'own) (overlay-buffer own-overlay) (lookup-key (current-local-map) \"a\")
+            (eq (syntax-table) (standard-syntax-table)) (eq (current-case-table) (standard-case-table)) mode-line-format own-local)
+          (list '(overlay) (current-buffer) '(key) nil nil '(\"own\") '(local)))").unwrap();
+        assert_eq!(kept, Value::TRUE, "what each store put in survives");
+        vm.collect(&mut []);
+    }
+
     /// A char-table node two old holders share, written through the table,
     /// which then lets the node go: the sub table, which nothing stored
     /// into, holds the young value alone, and the counted write reads it.
