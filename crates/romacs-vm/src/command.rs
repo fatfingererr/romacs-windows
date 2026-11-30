@@ -53,15 +53,16 @@ impl PointerAction {
 }
 impl PointerEvent {
     /// The event as the reader's Lisp takes it, which makes it a mouse
-    /// event: `(romacs-pointer PREFIX BASE X Y LINES)', PREFIX and BASE
-    /// symbols, PREFIX nil for none.
-    pub(super) fn value(&self, vm: &mut Vm) -> Result<Value> {
+    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)', PREFIX and BASE
+    /// symbols, PREFIX nil for none, AGE the milliseconds since it arrived.
+    pub(super) fn value(&self, vm: &mut Vm, age: std::time::Duration) -> Result<Value> {
         let head = vm.intern("romacs-pointer");
         let prefix = if self.modifiers.is_empty() { Value::NIL } else { vm.intern(&self.modifiers) };
         let base = vm.intern(&self.action.base());
         let (x, y) = (Value::integer(i64::from(self.x))?, Value::integer(i64::from(self.y))?);
         let lines = Value::integer(i64::from(self.action.lines()))?;
-        Ok(vm.list_value(&[head, prefix, base, x, y, lines]))
+        let age = Value::integer(i64::try_from(age.as_millis()).unwrap_or(i64::MAX >> 3))?;
+        Ok(vm.list_value(&[head, prefix, base, x, y, lines, age]))
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

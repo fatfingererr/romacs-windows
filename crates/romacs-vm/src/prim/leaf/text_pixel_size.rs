@@ -582,7 +582,11 @@ impl Leaf<'_> {
     pub(crate) fn posn_at_x_y(&mut self, x: Value, y: Value, frame_or_window: Value, whole: Value) -> super::super::Out {
         let caller = "posn-at-x-y";
         // -1 is allowed for X and Y, as for a pointer left of the frame.
-        let coordinate = |v: Value| v.integer_value().filter(|&n| n >= -1).ok_or_else(|| Fault::Wrong("wholenump", v));
+        let coordinate = |v: Value| match v.integer_value() {
+            None => Err(Fault::Wrong("fixnump", v)),
+            Some(n) if n < -1 => Err(Fault::Wrong("wholenump", v)),
+            Some(n) => Ok(n),
+        };
         let (x, y) = (coordinate(x)?, coordinate(y)?);
         let (frame, x, y) = self.windows().pixel_of(frame_or_window, x, y, whole == Value::NIL)?;
         let Some(place) = self.windows().at_pixel(frame, x, y, caller)? else {
@@ -606,8 +610,12 @@ impl Leaf<'_> {
         let y = place.y - area.header_line;
         let part = place.part.name();
         // The column of the text a fringe sits beside.
-        let x = match place.part { Part::LeftFringe => 0, Part::RightFringe => area.body_width, _ => text_x };
-        if matches!(place.part, Part::Text | Part::LeftFringe | Part::RightFringe) {
+        let x = match place.part {
+            Part::LeftFringe | Part::LeftMargin => 0,
+            Part::RightFringe | Part::RightMargin => area.body_width,
+            _ => text_x,
+        };
+        if matches!(place.part, Part::Text | Part::LeftFringe | Part::RightFringe | Part::LeftMargin | Part::RightMargin) {
             let buffer = area.buffer;
             let mut p = self.with_buffer(buffer, |leaf| {
                 // The rows start VSCROLL pixels above the text area.
@@ -615,9 +623,12 @@ impl Leaf<'_> {
                 leaf.or_approximate(measured, |leaf| leaf.cell_posn(&area, top, x, y + area.vscroll))
             })?;
             if part.is_none() { return self.lispy_position(w, None, (text_x, y), &p); }
-            // From the fringe's own edge, which a margin may precede.
-            let edges = self.windows().fringe_edges(w, &area)?;
-            (p.col, p.dx) = (0, place.x - edges[usize::from(place.part == Part::RightFringe)]);
+            // From the fringe's or margin's own edge, in the margin's columns.
+            let right = matches!(place.part, Part::RightFringe | Part::RightMargin);
+            let margin = matches!(place.part, Part::LeftMargin | Part::RightMargin);
+            let from = place.x - self.windows().side_edges(w, &area)?[usize::from(right)][usize::from(margin)];
+            (p.col, p.dx) = if margin { (from / area.column.max(1), from % area.column.max(1)) } else { (0, from) };
+            if !margin { p.dy = y; }
             return self.lispy_position(w, part, (place.x, y), &p);
         }
         // GNU's column and row of a band: the window's cell.

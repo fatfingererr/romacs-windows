@@ -24,6 +24,11 @@ ORACLE_INIT = r"""
       (insert (prin1-to-string
                (mapcar (lambda (ev) (and ev (list ev (wheel-fixture-event ev))))
                        events))))))
+(defun wheel-oracle-reader (file ready form)
+  (with-temp-file ready (insert "ready"))
+  (let ((answer (eval form)))
+    (with-temp-file file (prin1 answer (current-buffer)))))
+
 """
 
 def wait_for(predicate):
@@ -93,6 +98,17 @@ class XTest:
         finally:
             if children:
                 self.x11.XFree(children)
+
+    def key(self, name):
+        code = self.x11.XKeysymToKeycode(self.display, self.x11.XStringToKeysym(name.encode()))
+        for pressed in (1, 0):
+            self.xtst.XTestFakeKeyEvent(self.display, code, pressed, 0)
+        self.x11.XSync(self.display, 0)
+
+    def edge(self, xy, button, pressed):
+        self.xtst.XTestFakeMotionEvent(self.display, -1, *xy, 0)
+        self.xtst.XTestFakeButtonEvent(self.display, button, pressed, 0)
+        self.x11.XSync(self.display, 0)
 
     def send(self, xy, button, repeat, modifiers):
         self.xtst.XTestFakeMotionEvent(self.display, -1, *xy, 0)
@@ -191,7 +207,25 @@ class Oracle:
         wait_for(lambda: out.exists() and out.stat().st_size)
         return out.read_text()
 
-    def command(self, layout, site, button, expected_logs=0, repeat=1, modifiers=(), lines=None):
+    def reader(self, form, button, repeat, between=None):
+        ready, out = self.root / "ready", self.root / "reader"
+        ready.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
+        xy = self.point("plain")
+        time.sleep(.55)
+        self.eval(f"(progn (run-at-time .05 nil #'wheel-oracle-reader"
+                  f" \"{out}\" \"{ready}\" '{form}) t)")
+        wait_for(ready.exists)
+        if between is None:
+            self.x.send(xy, button, repeat, ())
+        else:
+            self.x.edge(xy, button, True)
+            between()
+            self.x.edge(xy, button, False)
+        wait_for(lambda: out.exists() and out.stat().st_size)
+        return out.read_text()
+
+    def command(self, layout, site, button, expected_logs=0, repeat=1, modifiers=(), lines=None, wait_logs=0):
         self.eval(f"(wheel-fixture-setup '{layout})")
         xy = self.point(site)
         if expected_logs:
@@ -208,8 +242,8 @@ class Oracle:
                                   (event (list 'wheel-down position 1 {lines})))
                              (setq unread-command-events (list (cons t event)))
                              (list event (wheel-fixture-event event))))""")
-        if expected_logs:
-            wait_for(lambda: int(self.eval("(length wheel-fixture-events)")) == expected_logs)
+        if logs := wait_logs or expected_logs:
+            wait_for(lambda: int(self.eval("(length wheel-fixture-events)")) >= logs)
         else:
             wait_for(lambda: self.eval("(wheel-fixture-state)") != before)
         return " ".join(self.eval("(wheel-fixture-result)").split())
@@ -272,17 +306,80 @@ def record(oracle):
     return data
 
 
+def record_regressions(oracle):
+    rows = {}
+    oracle.eval("(add-hook 'post-command-hook #'wheel-fixture-note-input)")
+    for count in (2, 3):
+        rows[f"single/{count}-notches"] = oracle.command("single", "plain", 5, repeat=count, wait_logs=count)
+        if count == 2:
+            rows["single/2-notches-state"] = oracle.eval(
+                "(list (wheel-fixture-state) nil (reverse wheel-fixture-commands))")
+    oracle.eval("(define-key global-map [down-mouse-1] #'wheel-fixture-log)")
+    oracle.eval("(define-key global-map [mouse-1] #'wheel-fixture-log)")
+    rows["click-fallback"] = oracle.command("single", "plain", 1, repeat=2, wait_logs=8)
+    oracle.eval("(remove-hook 'post-command-hook #'wheel-fixture-note-input)")
+    oracle.eval("(wheel-fixture-setup 'single)")
+    rows["string-slots"] = oracle.eval("""(mapcar (lambda (site)
+      (pcase-let ((`(,x ,y) (wheel-fixture-coordinates site)))
+        (posn-string (posn-at-x-y x y (selected-frame)))))
+      '(mode-line plain fringe))""")
+    oracle.eval("(wheel-fixture-bind-mode-click)")
+    time.sleep(.55)
+    oracle.x.send(oracle.point("mode-click"), 1, 1, ())
+    wait_for(lambda: oracle.eval("wheel-fixture-events") != "nil")
+    rows["mode-line-local-map"] = " ".join(oracle.eval("(wheel-fixture-result)").split())
+    oracle.eval("(wheel-fixture-setup 'single)")
+    oracle.eval("(global-unset-key [down-mouse-1])")
+    oracle.eval("(global-unset-key [wheel-down])")
+    for name, reader in (("read-event", "(read-event nil nil 1)"),
+                         ("read-key-sequence", '(aref (read-key-sequence-vector "") 0)')):
+        rows[name] = oracle.reader(
+            f"(progn (read-event nil nil 1) (wheel-fixture-event {reader}))", 5, 2)
+    rows["read-key"] = oracle.reader(
+        '(mapcar (lambda (event) (and event (car-safe event)))'
+        ' (list (read-key "") (read-event nil nil .35)))', 1, 1)
+    xy = oracle.point("plain")
+    macro = oracle.root / "macro"
+    oracle.eval(f"""(progn
+      (global-set-key [mouse-1] #'wheel-fixture-log)
+      (global-set-key [f11] (lambda () (interactive) (start-kbd-macro nil)))
+      (global-set-key [f12]
+        (lambda () (interactive)
+          (with-temp-file "{macro}"
+            (prin1 (list defining-kbd-macro (mapcar #'car wheel-fixture-events))
+                   (current-buffer)))))
+      t)""")
+    oracle.x.key("F11")
+    time.sleep(.55)
+    oracle.x.send(xy, 1, 1, ())
+    oracle.x.key("F12")
+    wait_for(lambda: macro.exists() and macro.stat().st_size)
+    rows["macro-after-unbound-down"] = macro.read_text()
+    oracle.x.key("F4")
+    oracle.eval("(wheel-fixture-setup 'below)")
+    deleted = oracle.root / "deleted"
+    rows["deleted-press-window"] = oracle.reader(
+        f'(progn (read-event nil nil 1) (delete-window wheel-fixture-target)'
+        f' (redisplay t) (with-temp-file "{deleted}" (insert "deleted"))'
+        ' (let ((release (read-event nil nil .65)))'
+        ' (and release (list (car-safe release)))))',
+        1, 1, between=lambda: wait_for(deleted.exists))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emacs", default=os.environ.get("ROMACS_GNU_GUI_BINARY"))
     parser.add_argument("--xvfb", default=str(Path(os.environ["ROMACS_DISPLAY_TOOLS"]) / "Xvfb"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--regressions", action="store_true")
     args = parser.parse_args()
     if not Path("/tmp/.motion-private").is_file():
         parser.error("mount a private /tmp with .X11-unix and .motion-private using bwrap")
     with ExitStack() as stack:
         root = Path(tempfile.mkdtemp(prefix="xo-"))
-        data = record(Oracle(args, root, stack))
+        oracle = Oracle(args, root, stack)
+        data = (record_regressions if args.regressions else record)(oracle)
         args.output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 

@@ -381,3 +381,256 @@ fn pointer_bars_and_child_frames_are_not_windows() {
         assert!(!super::on_window(&at(100.0, 300.0, button(1, true)), None), "before the first paint");
     });
 }
+
+#[test]
+fn pointer_unbound_repeat_wheel_events_match_gnu() {
+    with_display(|vm, host| {
+        let mut differences = Differences::default();
+        let expected = oracle("regressions");
+        vm.eval_source("(add-hook 'post-command-hook #'wheel-fixture-note-input)").unwrap();
+        for count in [2, 3] {
+            setup(vm, host, "single");
+            vm.eval_source("(setq romacs--pointer-last nil)").unwrap();
+            let actual = command(vm, host, "plain", &vec![wheel(-1.0, 0); count]);
+            let case = format!("single/{count}-notches");
+            differences.compare(&case, &actual, &expected[&case]);
+        }
+        differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_unbound_repeat_click_events_match_gnu() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        vm.eval_source("(progn
+            (global-set-key [down-mouse-1] #'wheel-fixture-log)
+            (global-set-key [mouse-1] #'wheel-fixture-log)
+            (add-hook 'post-command-hook #'wheel-fixture-note-input))").unwrap();
+        let actions = [button(1, true), button(1, false)].repeat(2);
+        let actual = command(vm, host, "plain", &actions);
+        let mut differences = Differences::default();
+        differences.compare("click-fallback", &actual, &oracle("regressions")["click-fallback"]);
+        differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_mode_line_string_and_local_map_match_gnu() {
+    with_display(|vm, host| {
+        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 0)))").unwrap();
+        setup(vm, host, "single");
+        vm.eval_source("(with-current-buffer (window-buffer) (setq mode-line-format '(\" \" \"rest\")) (force-mode-line-update t))").unwrap();
+        paint(vm, host);
+        vm.eval_source("(progn
+          (global-set-key [mode-line down-mouse-1] #'ignore)
+          (global-set-key [down-mouse-1] #'ignore)
+          (global-set-key [left-fringe down-mouse-1] #'ignore)
+          (global-set-key [mode-line mouse-1] #'wheel-fixture-mode-click)
+          (global-set-key [mouse-1] #'wheel-fixture-mode-click)
+          (global-set-key [left-fringe mouse-1] #'wheel-fixture-mode-click))").unwrap();
+        for site in ["mode-line", "plain", "fringe"] {
+            vm.eval_source("(setq romacs--pointer-last nil)").unwrap();
+            send(vm, site, &[button(1, true), button(1, false)]);
+        }
+        // GNU's own line starts with a space; the string is the whole line,
+        // as the status bar's clicks give it.
+        let actual = printed(vm, "(mapcar (lambda (slot) (and slot (cons (substring (car slot) (cdr slot) (1+ (cdr slot))) (cdr slot)))) (reverse wheel-fixture-events))");
+        setup(vm, host, "single");
+        vm.eval_source("(progn
+          (global-unset-key [mode-line mouse-1])
+          (setq wheel-fixture-events nil romacs--pointer-last nil)
+          (wheel-fixture-bind-mode-click))").unwrap();
+        paint(vm, host);
+        let mapped = command(vm, host, "mode-click", &[button(1, true), button(1, false)]);
+        let expected = oracle("regressions");
+        let mut differences = Differences::default();
+        differences.compare("mode-line local-map", &mapped, &expected["mode-line-local-map"]);
+        differences.compare("mode-line, text and fringe string slots", &actual, &expected["string-slots"]);
+        differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_release_after_deleting_press_window_matches_gnu() {
+    with_display(|vm, host| {
+        setup(vm, host, "below");
+        vm.eval_source("(wheel-fixture-bind-log)").unwrap();
+        let route = printed(vm, "(wheel-fixture-coordinates 'plain)");
+        send(vm, "plain", &[button(1, true)]);
+        vm.eval_source("(progn (delete-window wheel-fixture-target)
+          (setq wheel-fixture-target wheel-fixture-origin wheel-fixture-events nil))").unwrap();
+        paint(vm, host);
+        // Release at the original frame pixel, now inside the surviving window.
+        let pixels: Vec<f32> = route.trim_matches(['(', ')'])
+            .split_whitespace().map(|value| value.parse().unwrap()).collect();
+        let event = translate(at(pixels[0], pixels[1], button(1, false))).unwrap();
+        vm.set_host_input(Some(Box::new(PointerInput(VecDeque::from([
+            event, CommandEvent::Character(7),
+        ])))));
+        let _ = vm.host_command().unwrap();
+        let actual = printed(vm, "(mapcar #'car wheel-fixture-events)");
+        let mut differences = Differences::default();
+        differences.compare("release after deleting press window", &actual, &oracle("regressions")["deleted-press-window"]);
+        differences.assert_match();
+    });
+}
+
+struct StampedInput(VecDeque<(HostEvent, Duration)>);
+
+impl HostInput for StampedInput {
+    fn input_pending(&mut self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
+        let Some((event, delay)) = self.0.pop_front() else {
+            return Ok(HostEvent::Timeout);
+        };
+        std::thread::sleep(delay);
+        Ok(event)
+    }
+
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn pointer_click_counts_use_ingress_instead_of_read_time() {
+    use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
+
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        let mut differences = Vec::new();
+        for (ingress_ms, read_ms, expected) in [(2000, 0, "(1 1)"), (100, 2000, "(1 2)")] {
+            vm.eval_source("(setq romacs--pointer-last nil double-click-time 500)").unwrap();
+            let second = observe_platform_now();
+            let first = EventTime::from_observed_instant(
+                second.into_instant() - Duration::from_millis(ingress_ms),
+            );
+            let event = translate(at(40.0, 25.0, wheel(-1.0, 0))).unwrap();
+            vm.set_host_input(Some(Box::new(StampedInput(VecDeque::from([
+                (HostEvent::NativeKey(event.clone(), first), Duration::ZERO),
+                (HostEvent::NativeKey(event, second), Duration::from_millis(read_ms)),
+            ])))));
+            let actual = printed(vm, "(list (event-click-count (read-event nil nil 4))
+                                            (event-click-count (read-event nil nil 4)))");
+            if actual != expected {
+                differences.push(format!(
+                    "{ingress_ms} ms ingress / {read_ms} ms read delay: expected GNU {expected}, got {actual}"
+                ));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    });
+}
+
+#[test]
+fn pointer_status_bar_release_disarms_text_press() {
+    with_display(|vm, host| {
+        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 1)))").unwrap();
+        setup(vm, host, "single");
+        vm.eval_source("(wheel-fixture-bind-log)").unwrap();
+        let frame = vm.frame_snapshot(960, 800).unwrap();
+        let bar = frame.status_bar.as_ref().unwrap();
+        let y = (bar.y + bar.height / 2) as f32;
+        let events = [
+            at(40.0, 25.0, button(1, true)),
+            at(40.0, y, button(1, false)),
+            at(40.0, y, button(1, true)),
+            at(40.0, 25.0, button(1, false)),
+        ];
+        // The window predicate used by main.rs::command_input.
+        let mut input: VecDeque<_> = events.into_iter()
+            .filter(|event| super::reaches_reader(event, Some(&frame), true))
+            .filter_map(translate)
+            .collect();
+        input.push_back(CommandEvent::Character(7));
+        vm.set_host_input(Some(Box::new(PointerInput(input))));
+        for _ in 0..2 {
+            let _ = vm.host_command().unwrap();
+        }
+        let actual = printed(vm, "(mapcar #'car (reverse wheel-fixture-events))");
+        assert_eq!(actual, "(down-mouse-1)", "GNU logs only the text press; Romacs logged {actual}");
+    });
+}
+
+fn queue_at_plain(vm: &mut Vm, actions: &[PointerAction]) {
+    let coordinates = printed(vm, "(wheel-fixture-coordinates 'plain)");
+    let pixels: Vec<f32> = coordinates.trim_matches(['(', ')']).split_whitespace()
+        .map(|part| part.parse().unwrap()).collect();
+    vm.set_host_input(Some(Box::new(PointerInput(actions.iter()
+        .map(|&action| translate(at(pixels[0], pixels[1], action)).unwrap())
+        .collect()))));
+}
+
+#[test]
+fn pointer_readers_preserve_raw_repeat_and_skip_unbound_press() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        vm.eval_source("(progn (global-unset-key [wheel-down])
+          (global-unset-key [down-mouse-1]))").unwrap();
+        let expected = oracle("regressions");
+        let mut differences = Differences::default();
+        for (name, form) in [
+            ("read-event", "(read-event nil nil 1)"),
+            ("read-key-sequence", "(aref (read-key-sequence-vector \"\") 0)"),
+        ] {
+            vm.eval_source("(setq romacs--pointer-last nil)").unwrap();
+            queue_at_plain(vm, &[wheel(-1.0, 0); 2]);
+            let actual = printed(vm, &format!(
+                "(progn (read-event nil nil 1) (wheel-fixture-event {form}))"
+            ));
+            differences.compare(name, &actual, &expected[name]);
+        }
+        queue_at_plain(vm, &[button(1, true), button(1, false)]);
+        let actual = printed(vm, "(mapcar (lambda (event) (and event (car-safe event)))
+          (list (read-key \"\") (read-event nil nil .35)))");
+        differences.compare("read-key followed by read-event", &actual, &expected["read-key"]);
+        differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_unbound_press_does_not_end_macro_recording() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        vm.eval_source("(progn (global-unset-key [down-mouse-1])
+          (global-set-key [mouse-1] #'wheel-fixture-log)
+          (start-kbd-macro nil))").unwrap();
+        queue_at_plain(vm, &[button(1, true), button(1, false)]);
+        let _ = vm.host_command().unwrap();
+        let actual = printed(vm, "(list defining-kbd-macro (mapcar #'car wheel-fixture-events))");
+        let mut differences = Differences::default();
+        differences.compare(
+            "macro after unbound down", &actual, &oracle("regressions")["macro-after-unbound-down"],
+        );
+        differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_coalesced_repeat_wheel_keeps_its_lines() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        vm.eval_source("(progn (wheel-fixture-bind-log) (setq romacs--pointer-last nil))").unwrap();
+        send(vm, "plain", &[wheel(-1.0, 0), wheel(-3.0, 0)]);
+        let lines = printed(vm, "(mapcar (lambda (event) (list (nth 0 event) (nth 4 event))) (reverse wheel-fixture-events))");
+        assert_eq!(lines, "((wheel-down 1) (wheel-down 3))", "a double turn's line count survives its reduction");
+    });
+}
+
+#[test]
+fn pointer_key_ends_a_run_of_clicks() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        vm.eval_source("(setq romacs--pointer-last nil)").unwrap();
+        let turn = translate(at(40.0, 25.0, wheel(-1.0, 0))).unwrap();
+        vm.set_host_input(Some(Box::new(PointerInput(VecDeque::from([
+            turn.clone(), CommandEvent::Character(97), turn,
+        ])))));
+        let counts = printed(vm, "(list (event-click-count (read-event nil nil 1)) (read-event nil nil 1) (event-click-count (read-event nil nil 1)))");
+        assert_eq!(counts, "(1 97 1)", "GNU's button_down_time is zero after a key (keyboard.c:6345)");
+    });
+}

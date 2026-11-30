@@ -47,6 +47,9 @@ impl ScrollInput {
         }
         let (units, mut x, mut y) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (Units::Lines, x as f64, y as f64),
+            // XI2 gives no word on the device: a wheel turns whole
+            // increments, a touchpad parts of them.
+            MouseScrollDelta::ContinuousLineDelta(x, y) if x.fract() == 0.0 && y.fract() == 0.0 => (Units::Lines, x as f64, y as f64),
             MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, x as f64, y as f64),
             MouseScrollDelta::PixelDelta(p) => {
                 (Units::Pixels, p.x / target.scale, p.y / target.scale)

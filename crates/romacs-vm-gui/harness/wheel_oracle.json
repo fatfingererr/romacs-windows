@@ -79,5 +79,18 @@
     "right/plain/1": "(((down-mouse-1 (#<window 26 on wheel-target> 4 (31 . 2) 554584774 nil 4 (3 . 0) nil (1 . 2) (10 . 21))) (down-mouse-1 (target nil 4) (target nil 4) 1 1)) ((mouse-1 (#<window 26 on wheel-target> 4 (31 . 2) 554584774 nil 4 (3 . 0) nil (1 . 2) (10 . 21))) (mouse-1 (target nil 4) (target nil 4) 1 1)))",
     "right/plain/5": "(((wheel-down (#<window 28 on wheel-target> 4 (31 . 2) 554585420 nil 4 (3 . 0) nil (1 . 2) (10 . 21))) (wheel-down (target nil 4) (target nil 4) 1 1)))"
   },
-  "scroll_bar": "(right (nil 2 t nil 0 t nil) (920 13) (origin vertical-scroll-bar 7))"
+  "scroll_bar": "(right (nil 2 t nil 0 t nil) (920 13) (origin vertical-scroll-bar 7))",
+  "regressions": {
+    "single/2-notches": "((origin 12 12 12) (((wheel-down (origin nil 4) (origin nil 4) 1 1) (wheel-down (origin nil 4) (origin nil 4) 1 1)) ((double-wheel-down (origin nil 9) (origin nil 9) 2 1) (double-wheel-down (origin nil 9) (origin nil 9) 2 1))) (mwheel-scroll mwheel-scroll))",
+    "single/2-notches-state": "((origin 12 12 12) nil (mwheel-scroll mwheel-scroll))",
+    "single/3-notches": "((origin 15 15 15) (((wheel-down (origin nil 4) (origin nil 4) 1 1) (wheel-down (origin nil 4) (origin nil 4) 1 1)) ((double-wheel-down (origin nil 9) (origin nil 9) 2 1) (double-wheel-down (origin nil 9) (origin nil 9) 2 1)) ((triple-wheel-down (origin nil 14) (origin nil 14) 3 1) (triple-wheel-down (origin nil 14) (origin nil 14) 3 1))) (mwheel-scroll mwheel-scroll mwheel-scroll))",
+    "click-fallback": "((origin 1 1 1) ((down-mouse-1 (origin nil 4) (origin nil 4) 1 1) ((down-mouse-1 (origin nil 4) (origin nil 4) 1 1) (down-mouse-1 (origin nil 4) (origin nil 4) 1 1)) (mouse-1 (origin nil 4) (origin nil 4) 1 1) ((mouse-1 (origin nil 4) (origin nil 4) 1 1) (mouse-1 (origin nil 4) (origin nil 4) 1 1)) (down-mouse-1 (origin nil 4) (origin nil 4) 1 1) ((double-down-mouse-1 (origin nil 4) (origin nil 4) 2 1) (double-down-mouse-1 (origin nil 4) (origin nil 4) 2 1)) (mouse-1 (origin nil 4) (origin nil 4) 1 1) ((double-mouse-1 (origin nil 4) (origin nil 4) 2 1) (double-mouse-1 (origin nil 4) (origin nil 4) 2 1))) nil)",
+    "string-slots": "((\" \" . 0) nil nil)",
+    "mode-line-local-map": "((origin 1 1 1) ((\"click here\" . 1)) nil)",
+    "read-event": "(double-wheel-down (origin nil 4) (origin nil 4) 2 1)",
+    "read-key-sequence": "(double-wheel-down (origin nil 4) (origin nil 4) 2 1)",
+    "read-key": "(mouse-1 nil)",
+    "macro-after-unbound-down": "(t (mouse-1))",
+    "deleted-press-window": "(mouse-1)"
+  }
 }

@@ -12,7 +12,7 @@
 //! is loud, never silent.
 use romacs_display_runtime::paint_host::PaintSender;
 use romacs_display_runtime::thread_comm::InputEvent;
-use romacs_vm::{HostEvent, HostFrame, HostInput};
+use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, PointerAction};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -51,6 +51,8 @@ pub struct Shared {
     /// The window was shown or hidden since the loop last looked: what it
     /// had in flight is gone with the old window.
     pub window_changed: bool,
+    /// A read took a button's press, and its release has not come.
+    pub pressed: bool,
     /// The window's title, and what it was last worked out on (title.rs).
     pub title: crate::title::Title,
 }
@@ -103,15 +105,16 @@ pub struct GuiHost {
 
 /// Whether EVENT closes the window.
 #[must_use]
-pub fn closes(event: &InputEvent) -> bool { matches!(classify(event, None), Some(HostEvent::Closed)) }
+pub fn closes(event: &InputEvent) -> bool { matches!(classify(event, None, false), Some(HostEvent::Closed)) }
 
 /// What one transport event means to a waiting prompt. By reference: a
 /// tracked event's receipt must not be cloned or dropped here, only consumed
-/// with the event itself. PAINTED is the frame on screen, for a pointer's.
-fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> Option<HostEvent> {
+/// with the event itself. PAINTED is the frame on screen, and PRESSED
+/// whether a press a read took is held, for a pointer's.
+fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> Option<HostEvent> {
     match event {
         // A platform key keeps its ingress for the command step reading it.
-        InputEvent::Tracked { event, delivery } => match (classify(event, painted)?, delivery.ingress()) {
+        InputEvent::Tracked { event, delivery } => match (classify(event, painted, pressed)?, delivery.ingress()) {
             (HostEvent::Key(key), Some(ingress)) => Some(HostEvent::NativeKey(key, ingress)),
             (event, _) => Some(event),
         },
@@ -127,7 +130,7 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
         )
         .map(HostEvent::Key),
         // A click on a bar is the loop's; one on a window is input.
-        event if crate::native::on_window(event, painted) => crate::native::translate(event.clone()).map(HostEvent::Key),
+        event if crate::native::reaches_reader(event, painted, pressed) => crate::native::translate(event.clone()).map(HostEvent::Key),
         _ => None,
     }
 }
@@ -149,6 +152,11 @@ fn note(shared: &mut Shared, event: &HostEvent) {
     match *event {
         HostEvent::Closed => shared.closed = true,
         HostEvent::Resize { width, height } => shared.size = Some((width, height)),
+        HostEvent::Key(CommandEvent::Pointer(ref event)) | HostEvent::NativeKey(CommandEvent::Pointer(ref event), _) => match event.action {
+            PointerAction::Press(_) => shared.pressed = true,
+            PointerAction::Release(_) => shared.pressed = false,
+            PointerAction::Wheel { .. } => {}
+        },
         HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
         | HostEvent::Model { .. } => {}
     }
@@ -188,7 +196,7 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
                 }
             },
         };
-        let classified = classify(&event, shared.borrow().on_screen());
+        let classified = { let shared = shared.borrow(); classify(&event, shared.on_screen(), shared.pressed) };
         if let Some(classified) = classified {
             note(&mut shared.borrow_mut(), &classified);
             return Ok(classified);
@@ -219,6 +227,7 @@ fn forget_window(shared: &mut Shared) {
     shared.window_changed = true;
     shared.in_flight = None;
     shared.painted = None;
+    shared.pressed = false;
 }
 
 impl GuiHost {
@@ -241,7 +250,7 @@ fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputE
 /// `input-pending-p`, which counts no special event and nothing a read
 /// skips. A closed frame is not repainted, so it counts too.
 fn input_waits(shared: &Shared) -> bool {
-    shared.closed || shared.pending.iter().any(|event| classify(event, shared.on_screen()).is_some() && !special(event))
+    shared.closed || shared.pending.iter().any(|event| classify(event, shared.on_screen(), shared.pressed).is_some() && !special(event))
 }
 
 /// Whether SHARED's queue holds a key press that ends idleness.
@@ -420,7 +429,7 @@ mod tests {
         shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
         shared.pending.push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
         let Next::Event(event) = next_queued(&mut shared) else { panic!("queued event first") };
-        assert_eq!(classify(&event, None), Some(HostEvent::Closed));
+        assert_eq!(classify(&event, None, false), Some(HostEvent::Closed));
         shared.closed = true; // what GuiHost::note records for that event
         for _ in 0..3 {
             assert!(matches!(next_queued(&mut shared), Next::Closed), "a later read must not wait");
@@ -500,7 +509,7 @@ mod tests {
     fn focus_changes_reach_a_lisp_read() {
         for focused in [true, false] {
             let event = InputEvent::WindowFocus { focused, emacs_frame_id: 0 };
-            assert_eq!(classify(&event, None), Some(HostEvent::Focus(focused)));
+            assert_eq!(classify(&event, None, false), Some(HostEvent::Focus(focused)));
         }
     }
 
@@ -532,6 +541,6 @@ mod tests {
     #[test]
     fn model_events_reach_a_lisp_read() {
         let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
-        assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None), Some(HostEvent::Model { id: 3, event }));
+        assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None, false), Some(HostEvent::Model { id: 3, event }));
     }
 }

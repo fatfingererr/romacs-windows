@@ -2986,7 +2986,7 @@ impl<'a> Windows<'a> {
     /// Y there, which for a window count from its top and, with TEXT, its
     /// text area's left (Fposn_at_x_y).
     pub(crate) fn pixel_of(&mut self, frame_or_window: Value, x: i64, y: i64, text: bool) -> std::result::Result<(Value, i64, i64), Fault> {
-        if self.is_frame(frame_or_window) {
+        if frame_or_window != Value::NIL && !matches!(self.vm.object_if(frame_or_window), Some(Object::Window(_))) {
             self.live_frame(frame_or_window)?;
             return Ok((frame_or_window, x, y));
         }
@@ -2999,14 +2999,15 @@ impl<'a> Windows<'a> {
         let border = self.frame_border(frame)?;
         Ok((frame, at.0 + border, at.1 + border))
     }
-    /// Where WINDOW's left and right fringes start, in pixels from its left
-    /// edge: beside the text area, or past the margin where it is outside.
-    pub(crate) fn fringe_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[i64; 2], Fault> {
-        let [left, _] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
+    /// Where WINDOW's fringe, then its margin, start on its left and on its
+    /// right, in pixels from its left edge: the fringe beside the text area,
+    /// or outside the margin.
+    pub(crate) fn side_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[[i64; 2]; 2], Fault> {
+        let [left, fringe] = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
         let outside = self.get(window)?.fringes_outside_margins;
         let margins = [area.left_margin * area.column, area.right_margin * area.column];
         let right = left + margins[0] + area.body_width;
-        Ok(if outside { [0, right + margins[1]] } else { [margins[0], right] })
+        Ok(if outside { [[0, left], [right + margins[1], right]] } else { [[margins[0], 0], [right, right + fringe]] })
     }
     /// The pixels from FRAME's edge to where its windows' pixels count from:
     /// its internal border.

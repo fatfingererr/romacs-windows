@@ -42,7 +42,10 @@ pub fn translate(event: InputEvent) -> Option<CommandEvent> {
 /// frame's pointer make none yet.
 fn pointer(input: &PositionedPointerInput) -> Option<CommandEvent> {
     let position = input.position;
-    if position.target_frame_id != INITIAL_FRAME { return None; }
+    // A release on a child frame still ends its press, outside every window.
+    let outside = position.target_frame_id != INITIAL_FRAME;
+    if outside && !matches!(input.action, PointerAction::Button { button: 1, pressed: false, .. }) { return None; }
+    let (x, y) = if outside { (-1, -1) } else { (position.x as i32, position.y as i32) };
     let (modifiers, action) = match input.action {
         PointerAction::Button { button: button @ 1, pressed: true, modifiers } => (modifiers, Action::Press(button)),
         PointerAction::Button { button: button @ 1, pressed: false, modifiers } => (modifiers, Action::Release(button)),
@@ -50,7 +53,7 @@ fn pointer(input: &PositionedPointerInput) -> Option<CommandEvent> {
         _ => return None,
     };
     Some(CommandEvent::Pointer(PointerEvent {
-        x: position.x as i32, y: position.y as i32, modifiers: prefix(modifiers), action,
+        x, y, modifiers: prefix(modifiers), action,
     }))
 }
 
@@ -76,6 +79,18 @@ pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::Frame
     let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| y < bar.height as f32);
     let status_bar = frame.status_bar.as_ref().is_some_and(|bar| (bar.y as f32..(bar.y + bar.height) as f32).contains(&y));
     input.position.target_frame_id == INITIAL_FRAME && !tab_bar && !status_bar
+}
+
+/// Whether EVENT is a pointer's a read takes: one on the windows, and a
+/// button's release only of a press a read took (PRESSED), wherever it comes.
+pub fn reaches_reader(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> bool {
+    if releases(event) { pressed && painted.is_some() } else { on_window(event, painted) }
+}
+/// Whether EVENT is the left button's release.
+pub fn releases(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::PositionedPointer(PositionedPointerInput {
+        action: PointerAction::Button { button: 1, pressed: false, .. }, ..
+    }))
 }
 
 /// A keysym: an ASCII or Unicode one is its character, the rest function

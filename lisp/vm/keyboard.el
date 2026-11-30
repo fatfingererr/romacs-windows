@@ -352,7 +352,7 @@ guidance through the prompt of its own reads, as every read that is not a
 command's binds it.")
 
 ;; keyboard.c make_lispy_event's buttons and wheel: the host reads
-;; (romacs-pointer PREFIX BASE X Y LINES) from the pointer
+;; (romacs-pointer PREFIX BASE X Y LINES AGE) from the pointer
 ;; (command.rs `PointerEvent'), and these make it GNU's event.
 
 (defvar romacs--pointer-last nil
@@ -393,18 +393,41 @@ within `double-click-fuzz' pixels, else 1; now the last."
     (put name 'event-kind 'mouse-click)
     name))
 
+(defun romacs--band-string-at (position)
+  "The (STRING . INDEX) of POSITION, a place in a window's mode line or
+header line, as its `posn-string': the formatted line and the character
+under X, the position's X, or nil past it."
+  (let* ((window (nth 0 position)) (x (car (nth 2 position)))
+         (format (window-parameter window (if (eq (nth 1 position) 'mode-line) 'mode-line-format 'header-line-format)))
+         (string (format-mode-line (or format (buffer-local-value (if (eq (nth 1 position) 'mode-line) 'mode-line-format 'header-line-format)
+                                                                   (window-buffer window)))
+                                   t window))
+         (low 0) (high (length string)))
+    ;; The largest index whose text before it is no wider than X.
+    (while (> (- high low) 1)
+      (let ((middle (/ (+ low high) 2)))
+        (if (<= (string-pixel-width (substring string 0 middle) (window-buffer window)) x) (setq low middle) (setq high middle))))
+    (and (< 0 (length string)) (<= x (string-pixel-width string (window-buffer window))) (cons string low))))
+
 (defun romacs--pointer-event (pointer)
   "The mouse event of host event POINTER, (romacs-pointer PREFIX BASE X Y
-LINES), or nil where no window shows: GNU's (NAME POSITION [COUNT
+LINES AGE), or nil where no window shows: GNU's (NAME POSITION [COUNT
 [LINES]]).  A release where its press was is a click, a drag elsewhere; a
 wheel counts its turns in the same time as clicks."
   (let* ((prefix (nth 1 pointer)) (base (nth 2 pointer))
          (x (nth 3 pointer)) (y (nth 4 pointer)) (lines (nth 5 pointer))
-         (time (truncate (* 1000 (float-time))))
-         (position (posn-at-x-y x y (romacs--pointer-frame)))
-         (text (symbol-name base)))
+         (time (- (truncate (* 1000 (float-time))) (or (nth 6 pointer) 0)))
+         (text (symbol-name base))
+         (press (cdr (assoc text romacs--pointer-pressed)))
+         (position (progn
+                     ;; A release ends its press, wherever it comes.
+                     (when press (setq romacs--pointer-pressed (assoc-delete-all text romacs--pointer-pressed)))
+                     (posn-at-x-y (max -1 x) (max -1 y) (romacs--pointer-frame)))))
     (when (nth 1 position)
       (setcar (nthcdr 3 position) time)
+      ;; A wheel over a band has no use for its string.
+      (when (and (memq (nth 1 position) '(mode-line header-line)) (not (string-prefix-p "wheel-" text)))
+        (setcar (nthcdr 4 position) (ignore-errors (romacs--band-string-at position))))
       (cond
        ((string-prefix-p "down-" text)
         (let ((count (romacs--pointer-count base x y time))
@@ -419,9 +442,7 @@ wheel counts its turns in the same time as clicks."
                   (and (or (> count 1) (> lines 1)) (list count))
                   (and (> lines 1) (list lines)))))
        (t
-        (let* ((press (cdr (assoc text romacs--pointer-pressed)))
-               (count (or (nth 3 press) 1)))
-          (setq romacs--pointer-pressed (assoc-delete-all text romacs--pointer-pressed))
+        (let ((count (or (nth 3 press) 1)))
           (cond
            ;; A press elsewhere (a bar's): the button came up, as GNU
            ;; ignores it.
@@ -441,9 +462,11 @@ SECONDS."
     (while waiting
       (setq event (romacs--read-host-char (and end (max 0 (- end (float-time)))) sit)
             waiting nil)
-      (when (and (consp event) (eq (car event) 'romacs-pointer))
-        (setq event (romacs--pointer-event event)
-              waiting (null event))))
+      (if (and (consp event) (eq (car event) 'romacs-pointer))
+          (setq event (romacs--pointer-event event)
+                waiting (null event))
+        ;; A key ends a run of clicks or turns (button_down_time = 0).
+        (when (and event romacs--pointer-last) (setq romacs--pointer-last nil))))
     event))
 
 (defun romacs--read-host-input (seconds)

@@ -9,6 +9,7 @@ import re
 import signal
 import struct
 import sys
+import time
 
 import parity_live
 from model_live import Pointer
@@ -48,10 +49,51 @@ def put_pointer(engine, pointer):
     return xy
 
 
+def fence(engine, pointer):
+    # Drain Wayland pointer packets before sending the keyboard fence.
+    pointer.send(1, 0, struct.pack("<I", 6))
+    for _ in pointer.events(6):
+        pass
+    engine.keys(("-k", "F12"))
+    parity_live.wait(lambda: engine.ask("wheel-live-fenced"), 5, "native keyboard fence")
+
+
+def status_bar_release(engine):
+    engine.ask("""(progn
+      (modify-frame-parameters nil '((romacs-status-bar-lines . 1)
+                                     (romacs-status-bar-position . bottom)))
+      (wheel-fixture-setup 'single)
+      (global-set-key [down-mouse-1] #'wheel-fixture-log)
+      (global-set-key [mouse-1] #'wheel-fixture-log)
+      (setq wheel-live-fenced nil))""")
+    pointer = Pointer(engine.env)
+    pointer.sock.settimeout(5)
+    try:
+        text_xy = put_pointer(engine, pointer)
+        x, y = pointer_position(engine)
+        bar_y = engine.ask("(+ (nth 3 (window-pixel-edges)) 2)")
+        bar_xy = (text_xy[0], text_xy[1] + bar_y - y)
+        pointer.button(True)
+        pointer.move(*bar_xy)
+        parity_live.wait(lambda: pointer_position(engine) == (x, bar_y), 5, "pointer reaches status bar")
+        pointer.button(False)
+        pointer.button(True)
+        pointer.move(*text_xy)
+        parity_live.wait(lambda: pointer_position(engine) == (x, y), 5, "pointer returns to text")
+        pointer.button(False)
+        fence(engine, pointer)
+    finally:
+        pointer.sock.close()
+    return engine.ask("(prin1-to-string (mapcar #'car (reverse wheel-fixture-events)))")
+
+
 def run(engine):
-    expected = json.loads((HERE / "wheel_oracle.json").read_text())["commands"]
+    capture = json.loads((HERE / "wheel_oracle.json").read_text())
+    expected = capture["commands"] | {
+        "single/2-notches": capture["regressions"]["single/2-notches-state"],
+    }
     results = {}
-    for layout, action in (("single", "wheel-down"), ("below", "wheel-down"), ("below", "click")):
+    for layout, action in (("single", "wheel-down"), ("below", "wheel-down"), ("below", "click"), ("single", "2-notches")):
         engine.ask(f"(wheel-fixture-setup '{layout})")
         assert engine.ask("(prin1-to-string (wheel-fixture-state))") == "(origin 1 1 1)", layout
         engine.ask("(setq wheel-live-fenced nil)")
@@ -63,18 +105,16 @@ def run(engine):
                 pointer.click(*xy)
             else:
                 pointer.wheel(1)
-            # Wayland processes the pointer packets before the fence is sent
-            # over the virtual keyboard connection.
-            pointer.send(1, 0, struct.pack("<I", 6))
-            for _ in pointer.events(6):
-                pass
-            engine.keys(("-k", "F12"))
-            parity_live.wait(lambda: engine.ask("wheel-live-fenced"), 5, "native keyboard fence")
+                if action == "2-notches":
+                    time.sleep(.035)
+                    pointer.wheel(1)
+            fence(engine, pointer)
         finally:
             pointer.sock.close()
         case = f"{layout}/{action}"
         actual = engine.ask("(prin1-to-string (wheel-fixture-result))")
         results[case] = {"gnu": expected[case], "romacs": actual}
+    results["status-bar-release"] = {"gnu": "(down-mouse-1)", "romacs": status_bar_release(engine)}
     return results
 
 

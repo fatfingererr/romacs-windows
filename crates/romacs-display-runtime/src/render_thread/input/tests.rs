@@ -239,9 +239,11 @@ fn wheel_input_atomically_carries_its_presented_region() {
         winit::event::TouchPhase::Moved,
     );
 
-    let event = emacs.input_rx.try_recv().unwrap();
+    let crate::thread_comm::InputEvent::Tracked { event, .. } = emacs.input_rx.try_recv().unwrap() else {
+        panic!("a wheel event carries its arrival");
+    };
     assert!(matches!(
-        event,
+        *event,
         crate::thread_comm::InputEvent::PositionedPointer(
             crate::thread_comm::PositionedPointerInput {
                 position: crate::thread_comm::PointerPosition {
@@ -314,7 +316,7 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
         .render
         .set_current_frame(Some(frame), Default::default(), Default::default());
 
-    for (units, pixels) in [(0.125, 2.0), (1.0, 16.0), (3.0, 48.0)] {
+    for (units, pixels) in [(0.125, 2.0), (1.5, 24.0), (2.75, 44.0)] {
         app.handle_mouse_wheel(
             window_id,
             None,
@@ -325,8 +327,9 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
             .input_rx
             .try_recv()
             .expect("XI2 motion must reach the pixel command path");
+        let crate::thread_comm::InputEvent::Tracked { event, .. } = event else { panic!("a wheel event carries its arrival: {event:?}") };
         assert!(
-            matches!(event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y}, .. }, .. }) if y == -pixels)
+            matches!(*event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y}, .. }, .. }) if y == -pixels)
         );
     }
 }
