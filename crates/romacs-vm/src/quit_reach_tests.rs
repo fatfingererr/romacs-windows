@@ -1366,3 +1366,60 @@ fn a_sqlite_batch_s_stop_is_each_step_s_own() {
         vm.mutator.quit_unwinding = false;
     }
 }
+
+const ROWS: &str = r#"(progn
+  (setq rows (make-vector 500 nil) columns [[0 6 right nil] [1 nil nil (face bold)]] i 0)
+  (while (< i 500) (aset rows i (vector i (concat "title " (number-to-string i)))) (setq i (1+ i)))
+  (buffer-enable-undo)
+  (insert "before\nafter\n")
+  (put-text-property 1 5 'face 'italic)
+  (undo-boundary)
+  (goto-char 8)
+  (setq marks (list (copy-marker 8) (copy-marker 8 t) (copy-marker 11)) over (list (make-overlay 3 8) (make-overlay 8 11)))
+  (set-buffer-modified-p nil)
+  (defalias 'state (lambda ()
+    (list (buffer-string) (let ((at 1) out) (while at (setq out (cons (list at (text-properties-at at)) out) at (next-property-change at))) out)
+          (point) (buffer-modified-p) (buffer-modified-tick) (mapcar 'marker-position marks)
+          (mapcar (lambda (o) (list (overlay-start o) (overlay-end o))) over)
+          (mapcar (lambda (e) (if (markerp (car-safe e)) (cons 'marker (cdr e)) e)) buffer-undo-list)))))"#;
+
+/// A press at any of `romacs-insert-rows' polls, one each 64 rows and one
+/// before the insertion, quits with the buffer as it was, and the same call
+/// then inserts its rows; a stop that is no press prints them again.
+#[test]
+fn rows_insertion_quits_at_each_poll() {
+    let args = "(list rows columns '((id . 0)))";
+    let state = |vm: &mut Vm| vm.eval_source("(state)").unwrap().display().unwrap();
+    let session = || {
+        let (mut vm, signal) = busy_vm();
+        eval(&mut vm, ROWS);
+        let call = prepare(&mut vm, "romacs-insert-rows", args);
+        (vm, signal, call)
+    };
+    let (mut vm, _, call) = session();
+    let before = state(&mut vm);
+    let (outcome, polls) = crate::quit::query_polls::count(None, || invoke(&mut vm, call));
+    assert_eq!(outcome.ok().and_then(Value::integer_value), Some(500));
+    assert_eq!(polls, 9, "eight for 500 rows, one once they are printed");
+    let after = state(&mut vm);
+    assert_ne!(before, after);
+    for at in 1..=polls {
+        let (mut vm, signal, call) = session();
+        assert!(signal.interrupt(), "a busy evaluator takes the press");
+        let (outcome, asked) = crate::quit::query_polls::count(Some(at), || invoke(&mut vm, call));
+        assert!(quit_signalled(&mut vm, &outcome), "no quit at poll {at}");
+        assert_eq!(asked, at, "it printed on past the press");
+        assert!(!signal.due(), "the press was taken");
+        vm.mutator.quit_unwinding = false;
+        assert_eq!(state(&mut vm), before, "after a quit at poll {at}");
+        let call = prepare(&mut vm, "romacs-insert-rows", args);
+        assert_eq!(invoke(&mut vm, call).ok().and_then(Value::integer_value), Some(500));
+        assert_eq!(state(&mut vm), after, "inserted after a quit at poll {at}");
+
+        let (mut vm, _, call) = session();
+        let (outcome, asked) = crate::quit::query_polls::count_once(at, || invoke(&mut vm, call));
+        assert_eq!(outcome.ok().and_then(Value::integer_value), Some(500), "a stop that is no press at poll {at}");
+        assert_eq!(asked, at + polls, "printed again whole");
+        assert_eq!(state(&mut vm), after, "inserted after a stop at poll {at}");
+    }
+}
