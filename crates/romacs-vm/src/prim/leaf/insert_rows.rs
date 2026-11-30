@@ -17,8 +17,8 @@ const OWN: u32 = 8;
 /// The longest cell printed here, in bytes: past it Lisp prints it, which
 /// can be quit.
 const LONGEST: usize = 1 << 16;
-/// The rows printed between two asks whether to quit.
-const ROWS_A_POLL: usize = 64;
+/// The rows printed or matched between two asks whether to quit.
+pub(super) const ROWS_A_POLL: usize = 64;
 /// The most columns a column fills.
 const WIDEST: usize = 10_000;
 
@@ -265,7 +265,7 @@ impl Leaf<'_> {
     }
 
     /// A vector's elements or a list's.
-    fn elements(&self, sequence: Value) -> R<Cow<'_, [Value]>> {
+    pub(super) fn elements(&self, sequence: Value) -> R<Cow<'_, [Value]>> {
         match self.vm.object_if(sequence) {
             Some(data::Object::Vector(elements)) => Ok(Cow::Borrowed(elements)),
             _ => match self.proper_list(sequence) {

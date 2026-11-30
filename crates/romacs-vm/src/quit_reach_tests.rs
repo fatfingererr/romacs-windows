@@ -1367,6 +1367,13 @@ fn a_sqlite_batch_s_stop_is_each_step_s_own() {
     }
 }
 
+#[test]
+fn row_matching_quits() {
+    let setup = "(progn (setq rows (make-vector 500 nil) i 0) (while (< i 500) (aset rows i (vector i \"title\")) (setq i (1+ i))))";
+    reaches("romacs-match-rows", setup, "(list rows \"title\" '(0 1))", "(= (length rows) 500)");
+    reaches("romacs-match-rows", setup, "(list rows \"!zq\" '(0 1))", "(= (length rows) 500)");
+}
+
 const ROWS: &str = r#"(progn
   (setq rows (make-vector 500 nil) columns [[0 6 right nil] [1 nil nil (face bold)]] i 0)
   (while (< i 500) (aset rows i (vector i (concat "title " (number-to-string i)))) (setq i (1+ i)))
