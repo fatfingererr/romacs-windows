@@ -16,6 +16,9 @@ WIDTH, HEIGHT = 1280, 900
 RATE, DELAY = 30, 300
 HEADER = Struct("=IIIIQiiii")
 REGION = Struct("=iiii")
+# A sparse file. A timed 240 Hz session writes about 400 MB at the nominal
+# 8 MB/s; the rest holds over 12 s of full-height calibration at 138 MB/s.
+TAPE_BYTES = 2 * 1024**3
 PRIVATE = dict(HOME="home", XDG_CONFIG_HOME="config", XDG_CACHE_HOME="cache",
                XDG_DATA_HOME="data", XDG_STATE_HOME="state", XDG_RUNTIME_DIR="rt", TMPDIR="tmp")
 
@@ -218,7 +221,7 @@ class Lab:
         self.region.write_bytes(REGION.pack(0, 0, 0, 0))
         path = root / "output.tape"
         with path.open("wb") as tape:
-            tape.truncate(512 * 1024 * 1024)
+            tape.truncate(TAPE_BYTES)
         self.tape = Tape(stack, path)
         config = Path(env["XDG_CONFIG_HOME"])
         (config / "rc.xml").write_text(f"""<labwc_config>

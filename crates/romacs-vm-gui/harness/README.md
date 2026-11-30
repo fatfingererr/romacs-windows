@@ -824,7 +824,8 @@ covers: a present also shows the letter when the pixels outside that
 present's caret box match within the same tolerance and at least half
 the settled ink lies outside it. `tL_cursor_pixels` counts the cell
 pixels hidden at `tL`, zero when the whole mask matched.
-The sentence starts at the mode's indentation. Its expected cells are
+The sentence starts at the mode's indentation, and Markdown at column 0
+of its paragraph line in every app. Its expected cells are
 spaced from the calibrated caret by the fixed input string. A stable
 observed insertion shift is recorded with the expected and scored cells.
 The native keyboard queues the sentence and spaces physical presses by

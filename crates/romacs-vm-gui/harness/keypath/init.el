@@ -39,13 +39,17 @@
       (insert status "\n"))))
 
 (defun keypath-editor-spot ()
-  "Set the insertion line to its mode's indentation and open a blank span."
+  "Set the insertion line to its mode's indentation, or to KEYPATH_COLUMN,
+and open a blank span."
   (goto-char (point-min))
   (forward-line 50)
   (let ((suffix (buffer-substring-no-properties
                  (progn (back-to-indentation) (point)) (line-end-position))))
     (delete-region (line-beginning-position) (line-end-position))
-    (indent-according-to-mode)
+    (let ((column (getenv "KEYPATH_COLUMN")))
+      (if column
+          (indent-to (string-to-number column))
+        (indent-according-to-mode)))
     (end-of-line)
     (save-excursion (insert (make-string 32 ?\s) suffix)))
   (local-set-key [f8] #'keypath-warm)
@@ -80,9 +84,8 @@
 (defun keypath-terminal ()
   "Open the raw cat fixture in a private Romacs terminal."
   (require 'romacs-term)
-  (setq romacs-term-open-function nil
-        shell-file-name (getenv "KEYPATH_PYTHON"))
-  ;; The terminal starts SHELL with no arguments. Its wrapper is executable.
+  (setq romacs-term-open-function nil)
+  ;; The terminal starts its program with no arguments. The wrapper is executable.
   (romacs-term (getenv "KEYPATH_PTY"))
   (setq-local mode-line-format nil)
   (keypath-ready "ready romacs-term"))

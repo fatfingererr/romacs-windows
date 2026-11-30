@@ -18,7 +18,7 @@ TERMINALS = ("romacs-term", "ghostty", "alacritty")
 APPS = ("romacs", "gnu", "zed", *TERMINALS)
 INIT = HERE / "init.el"
 LINE = 51
-COLUMN = 5
+GAP = 32  # blank cells between the caret and the line's existing text
 
 
 @dataclass(frozen=True)
@@ -26,11 +26,14 @@ class Fixture:
     suffix: str
     mode: str
     line: str
+    # Zed's caret column. The Emacsen take the mode's indentation, except
+    # that a fixture at column 0 starts there in every app.
+    column: int = 4
 
 
 FIXTURES = {
     "text": Fixture("txt", "text-mode", "Synthetic text fixture, line {i}."),
-    "markdown": Fixture("md", "markdown-mode", "Paragraph **{i}** and `code`."),
+    "markdown": Fixture("md", "markdown-mode", "Paragraph **{i}** and `code`.", column=0),
     "elisp": Fixture("el", "emacs-lisp-mode", '(message "fixture {i}")'),
     "c-ts": Fixture("c", "c-ts-mode", "int value_{i} = {i};"),
     "c-classic": Fixture("c", "c-mode", "int value_{i} = {i};"),
@@ -54,9 +57,9 @@ def make_fixture(root, name):
     }.get(name)
     if body:
         opening, prior, suffix, closing = body
-        lines[LINE-3:LINE+1] = [opening, prior, " "*36+suffix, closing]
+        lines[LINE-3:LINE+1] = [opening, prior, " "*(fixture.column+GAP)+suffix, closing]
     else:
-        lines[LINE-1] = " "*36 + lines[LINE-1]
+        lines[LINE-1] = " "*(fixture.column+GAP) + lines[LINE-1]
     path = root / f"fixture.{fixture.suffix}"
     path.write_text("\n".join(lines) + "\n")
     return path
@@ -155,7 +158,6 @@ def prepare(root, app, fixture, binary, wayland, args):
     if app in TERMINALS:
         env["KEYPATH_CAT"] = lookup("cat") or "/bin/cat"
         env["KEYPATH_PTY"] = str(HERE / "pty.py")
-        env["KEYPATH_PYTHON"] = sys.executable
         pty = [sys.executable, "-B", env["KEYPATH_PTY"]]
         if app == "ghostty":
             make_ghostty(root)
@@ -174,8 +176,10 @@ def prepare(root, app, fixture, binary, wayland, args):
     path = make_fixture(root, fixture)
     if app == "zed":
         data = make_zed(root)
-        return [binary, "--foreground", "--user-data-dir", data, f"{path}:{LINE}:{COLUMN}"], env
+        return [binary, "--foreground", "--user-data-dir", data, f"{path}:{LINE}:{FIXTURES[fixture].column+1}"], env
     env.update(KEYPATH_FILE=str(path), KEYPATH_MODE=FIXTURES[fixture].mode)
+    if FIXTURES[fixture].column == 0:
+        env["KEYPATH_COLUMN"] = "0"
     return emacs_command(app, binary, env, args), env
 
 

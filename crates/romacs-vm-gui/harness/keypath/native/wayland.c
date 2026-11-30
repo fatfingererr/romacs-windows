@@ -92,8 +92,3 @@ void make_pixels(struct wayland *w, struct pixels *p, uint32_t width, uint32_t h
     *p = (struct pixels){buffer,memory,bytes,width,height,1};
     wl_buffer_add_listener(buffer, &buffer_events, p);
 }
-void free_pixels(struct pixels *p) {
-    if (p->buffer) wl_buffer_destroy(p->buffer);
-    if (p->memory) munmap(p->memory, p->bytes);
-    *p = (struct pixels){0};
-}

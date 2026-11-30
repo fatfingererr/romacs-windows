@@ -32,5 +32,4 @@ void connect_wayland(struct wayland *w);
 void flush_wayland(struct wayland *w);
 void dispatch_before(struct wayland *w, uint64_t deadline);
 void make_pixels(struct wayland *w, struct pixels *p, uint32_t width, uint32_t height, uint32_t format);
-void free_pixels(struct pixels *p);
 #endif
