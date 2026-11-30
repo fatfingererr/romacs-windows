@@ -51,6 +51,14 @@ decides, and these arguments may say otherwise."
   "The Codex CLI executable."
   :type 'string :group 'romacs-agent)
 
+(defcustom romacs-agent-codex-service-tier nil
+  "The service tier Codex's turns run on, or nil to leave it to Codex.
+A string is sent with every turn, as `turn/start's serviceTier, and the
+thread keeps it: \"default\" is the standard tier, and a thread resumed
+on another one moves to it at its next turn.  A thread otherwise keeps
+the tier it was made on."
+  :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
+
 (defcustom romacs-agent-codex-arguments nil
   "Further arguments for `codex app-server', passed through untouched, as
 `romacs-agent-claude-arguments' are for Claude Code."
