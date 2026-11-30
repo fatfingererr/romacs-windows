@@ -627,6 +627,7 @@ fn display_variables_rows_read_show_where_the_window_is_reused() {
         ("(setq nobreak-char-ascii-display t)", "t"),
         ("(setq glyphless-char-display (let ((table (copy-sequence glyphless-char-display))) (aset table ?z 'zero-width) table))", "t"),
         ("(aset glyphless-char-display ?z 'zero-width)", "t"),
+        ("(aset r1-parent ?z [?Q])", "(progn (setq r1-parent (make-char-table 'display-table)) (setq-local buffer-display-table (make-display-table)) (set-char-table-parent buffer-display-table r1-parent))"),
         ("(setq-local line-prefix \"> \")", "t"),
         ("(setq-local wrap-prefix \"| \")", "(setq-local line-prefix nil)"),
         ("(setq default-text-properties '(face bold))", "t"),
@@ -715,32 +716,69 @@ fn a_published_string_changed_in_place_shows_where_the_window_is_reused() {
         changed_in_place("strings", session, strings, "t", change);
     }
 }
+/// A string no row shows, written in place as an agent's stream does beside
+/// the window: the window is reused still.
+#[test]
+fn a_string_no_row_shows_written_in_place_converts_no_window() {
+    let mut s = session();
+    s.eval("(setq-default mode-line-format \"band\")");
+    tricky(&mut s, false);
+    s.eval("(setq unshown (copy-sequence \"elsewhere\"))");
+    for _ in 0..2 { s.eval("(forward-char 1)"); s.paint(); }
+    let (rebuilt, reused) = (s.count("windows-rebuilt"), s.count("windows-reused"));
+    for _ in 0..4 {
+        s.eval("(progn (aset unshown 0 ?X) (put-text-property 0 3 'face 'bold unshown) (forward-char 1))");
+        s.paint();
+    }
+    assert_eq!(s.count("windows-rebuilt"), rebuilt);
+    assert!(s.count("windows-reused") >= reused + 4);
+}
 #[test]
 fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
     changed_in_place("strings", session, strings, "t", "(setcar (cddr spec) 12)");
     changed_in_place("strings", session, strings, "t", "(setcdr (cdr spec) (list 9))");
 }
 
-/// A face list, a list-valued variable and a variable a `:width' names,
-/// changed in place: nothing in the window's key moves.
+/// A face list and a list-valued variable changed in place: nothing in the
+/// window's key moves.
 #[test]
-fn lists_and_variables_rows_read_changed_in_place_show_where_the_window_is_reused() {
+fn lists_rows_read_changed_in_place_show_where_the_window_is_reused() {
     for (change, settings) in [
         ("(setcar (cdr r1-face) \"red\")", "(progn (setq r1-face (list :foreground \"blue\")) (put-text-property 1 9 'face r1-face))"),
         ("(setcar r1-invisible 'other)", "(progn (setq r1-invisible (list 'hide)) (setq-local buffer-invisibility-spec (list r1-invisible)) (put-text-property 1 5 'invisible 'hide))"),
-        ("(setq r1-width 20)", "(progn (setq r1-width 4) (put-text-property 20 24 'display '(space :width r1-width)))"),
     ] { changed_in_both(change, settings); }
+}
+
+/// A variable a `:width' names is read by no key: its window is converted
+/// each time.
+#[test]
+fn a_spec_s_variable_shows_with_point_still() {
+    let (mut reuses, mut full) = (session(), session());
+    for s in [&mut reuses, &mut full] {
+        s.eval("(setq-default mode-line-format \"band\")");
+        tricky(s, true);
+        s.eval("(progn (setq r1-width 4) (put-text-property 20 24 'display '(space :width r1-width)))");
+        for _ in 0..3 { s.paint(); }
+    }
+    let before = reuses.shown();
+    assert_eq!(before, full.shown(), "before the change");
+    for s in [&mut reuses, &mut full] { s.eval("(setq r1-width 20)"); }
+    full.eval("(force-window-update)");
+    let (changed, forced) = (reuses.shown(), full.shown());
+    assert_ne!(before, changed, "the change shows");
+    assert_eq!(changed, forced, "as a full conversion shows it");
 }
 
 /// A line the window truncates, its `$' replaced by a wide glyph, fringes
 /// off: at the edge it truncates at, point's line laid out alone places
-/// point as the window's own layout does. The margin of 0 lets point reach
-/// the edge, where the replacement glyph's width decides.
+/// point as the window's own layout does. A margin of one column lies between
+/// where `$' and where the wide glyph cut the row, so the glyph decides
+/// whether point at the cut scrolls it.
 #[test]
 fn automatic_hscroll_at_a_replaced_truncation_glyph_places_point_as_a_full_redisplay_does() {
     let make: fn(&mut Session) = |s| {
         s.eval(r#"(progn (switch-to-buffer (get-buffer-create "cut")) (setq-local truncate-lines t) (setq-local auto-hscroll-mode t)
-                    (setq-local hscroll-margin 0) (setq-local hscroll-step 1)
+                    (setq-local hscroll-margin 1) (setq-local hscroll-step 1)
                     (set-window-fringes nil 0 0)
                     (setq-local buffer-display-table (make-display-table))
                     (set-display-table-slot buffer-display-table 'truncation ?\u4e2d)
