@@ -24,7 +24,12 @@ measured +0.35% on keys-c, and one assert of both bounds +0.23%.
 
 ## Decisions
 - Allocation takes free entries only in cards a sweep left at least half
-  free, and pushes at the end otherwise: a minor then sweeps at most one old
-  entry per young one, whatever holes a full scattered. The cost is memory:
-  a table may hold up to about twice its entries in use, and nothing in a
-  session compacts. The threshold is `OPEN_FREE`.
+  free, and pushes at the end otherwise, so the young stay out of mostly old
+  cards whatever holes a full scattered. A card the young filled from open
+  holds no more old entries than young ones; the card the cursor stopped in
+  part way, and cards stored into, can hold more. The cost is memory: a
+  closed card is at least half in use, but open cards and the free ends of
+  the cards the young filled are not, so a table is not held to twice its
+  entries in use (an ordinary workload's objects table measured 4.7 times
+  them, against 3.0 before, steady over 600 rounds). Nothing in a session
+  compacts. The threshold is `OPEN_FREE`.

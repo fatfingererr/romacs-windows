@@ -1780,13 +1780,13 @@ impl Vm {
             assert!(!freed, "call cache {i} names a freed entry");
         }
     }
-    /// Free in place what MARKING left unmarked: every survivor is left old
-    /// and clean, and the logs empty.
     /// Every table as one run, what a full sweeps.
     fn whole_tables(&self) -> [Vec<std::ops::Range<usize>>; 4] {
         [self.conses.whole(), self.closures.whole(), self.cells.whole(), self.objects.whole()]
     }
-    /// Sweep the tables' RUNS, a full's each whole, a minor's set cards.
+    /// Free in place what MARKING left unmarked in the tables' RUNS, a
+    /// full's each whole, a minor's set cards: every survivor is left old
+    /// and clean, and the logs empty.
     fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker, runs: &[Vec<std::ops::Range<usize>>; 4]) {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));

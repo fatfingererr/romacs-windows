@@ -3,12 +3,14 @@
 //! of its entries free, and allocation takes free entries in open cards
 //! alone, the lowest first, pushing at the end when none is left.
 //!
-//! So the young of a minor never land among a mostly old card's entries:
-//! the cards a minor sweeps hold at most one old entry for each young one,
-//! whatever a full left scattered in the old generation. The holes of a
-//! card fuller than that wait until enough of its neighbours die; every
-//! closed card being at least half in use, a table holds at most about
-//! twice its entries in use, beside its open cards.
+//! So the young of a minor never land among a mostly old card's entries,
+//! whatever a full left scattered in the old generation: a card the young
+//! filled from open holds no more old entries than young ones (the card
+//! the cursor stopped in part way, and cards stored into, can hold more).
+//! The holes of a fuller card wait until enough of its neighbours die.
+//! Each closed card is at least half in use, but the table as a whole is
+//! not held to twice its entries in use: open cards, and what the young
+//! left free in theirs, add to it (`table/AGENTS.md`).
 use super::{CARD, FREE, LOW_BITS, Table, word_of};
 
 /// Free entries a card needs, at a sweep, to be open: half of it.
