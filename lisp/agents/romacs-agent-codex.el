@@ -20,18 +20,32 @@
 ;;; Code:
 
 (require 'romacs-agent)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-codex-history)
 (require 'romacs-agent-glyphs)
+
+(defcustom romacs-agent-codex-program "codex"
+  "The Codex CLI executable."
+  :type 'string :group 'romacs-agent)
+
+(defcustom romacs-agent-codex-service-tier nil
+  "The service tier Codex's turns run on, or nil to leave it to Codex.
+A string is sent with every turn, as `turn/start's serviceTier, and the
+thread keeps it: \"default\" is the standard tier, and a thread resumed
+on another one moves to it at its next turn.  A thread otherwise keeps
+the tier it was made on."
+  :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
+
+(defcustom romacs-agent-codex-arguments nil
+  "Further arguments for `codex app-server', passed through untouched, as
+`romacs-agent-claude-arguments' are for Claude Code."
+  :type '(repeat string) :group 'romacs-agent)
 
 ;;; Writing to it
 
 (defun romacs-agent--codex-request (method number params)
   "The request METHOD with PARAMS, its id NUMBER under METHOD's name."
-  (romacs-mcp--object "id" (format "%s:%d" method number) "method" method "params" params))
-
-(defun romacs-agent--codex-method (id)
-  "The method a request id of ours names, or nil for another id."
-  (and (stringp id) (string-match "\\`\\([^:]+\\):[0-9]+\\'" id) (match-string 1 id)))
+  (romacs-agent-driver-rpc-request method number params))
 
 (defun romacs-agent--codex-mcp-words (session)
   "Codex's -c words for SESSION's MCP servers: Romacs's relay, then the
@@ -198,9 +212,8 @@ summarized in detail."
                                                      "turnId" turn))))
 
 (defun romacs-agent--codex-approval-id (run wire)
-  "The approval id of request WIRE in RUN.  Codex numbers its
-requests from 0 every run, so an earlier run's row names no later request."
-  (format "%s:%s" (or run 0) wire))
+  "The approval id of request WIRE in RUN."
+  (romacs-agent-driver-approval-id run wire))
 
 (defun romacs-agent--codex-questions (params)
   "`item/tool/requestUserInput''s PARAMS as an `approval' event's
@@ -312,8 +325,7 @@ or why it, or the `initialize' before it, failed."
 answer, or a message a steer missed its turn with, as a new turn."
   (pcase owed
     (`(:reply ,id ,method)
-     (romacs-mcp--object "id" id "error" (romacs-mcp--object "code" -32601
-                                                             "message" (format "Romacs does not answer %s" method))))
+     (romacs-agent-driver-rpc-refuse id method))
     (`(:turn ,steer ,text ,images . ,rest)
      ;; Another session's message goes as it was steered, in its envelope.
      (let ((line (romacs-agent--codex-turn session (romacs-agent-request-id session)
@@ -369,8 +381,7 @@ steers): each (TEXT IMAGES), oldest first."
 
 (defun romacs-agent--codex-paid (owed test)
   "The handshake event dropping the first of OWED that TEST accepts."
-  (when-let* ((done (cl-find-if test owed)))
-    (list (list :type 'handshake :state (list :owed (remove done owed))))))
+  (romacs-agent-driver-paid owed test))
 
 (defun romacs-agent--codex-message (state object)
   "The events of message OBJECT from the prior driver STATE: for a steer
@@ -434,9 +445,7 @@ message again: its text and record (another session's) the steer's."
 
 (defun romacs-agent--codex-error (object)
   "The message of OBJECT's error, or nil."
-  (let ((error (romacs-agent--value (gethash "error" object))))
-    (cond ((hash-table-p error) (or (romacs-agent--value (gethash "message" error)) "error"))
-          ((stringp error) error))))
+  (romacs-agent-driver-rpc-error object))
 
 (defun romacs-agent--codex-mode (result)
   "The permission mode a thread's start RESULT says, as Codex puts it:
@@ -465,7 +474,7 @@ MODEL is the configured fallback.  INTERRUPTED says a prior turn was cut.
 MODE, when non-nil, is the session's configured `:mode' override."
   (let ((result (romacs-agent--value (gethash "result" object)))
         (error (romacs-agent--codex-error object))
-        (method (romacs-agent--codex-method id)))
+        (method (romacs-agent-driver-rpc-method id)))
     (pcase method
       ((guard (and error (member method '("initialize" "thread/start" "thread/resume" "thread/fork"))))
        (list (list :type 'error :text (format "Codex could not start: %s" error))))

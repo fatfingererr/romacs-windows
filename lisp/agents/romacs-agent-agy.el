@@ -21,6 +21,7 @@
 (require 'json)
 (require 'seq)
 (require 'romacs-agent)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-glyphs)
 (require 'romacs-mcp)
 
@@ -36,32 +37,13 @@
 ;;; Wire helpers
 
 (defun romacs-agent--agy-request (method number params)
-  "The JSON-RPC request METHOD with PARAMS, its id NUMBER under METHOD's name."
-  (romacs-mcp--object "jsonrpc" "2.0" "id" (format "%s:%d" method number) "method" method "params" params))
-
-(defun romacs-agent--agy-notification (method params)
-  "The JSON-RPC notification METHOD with PARAMS."
-  (romacs-mcp--object "jsonrpc" "2.0" "method" method "params" params))
-
-(defun romacs-agent--agy-method (id)
-  "The method a request id of ours names, or nil for another id."
-  (and (stringp id) (string-match "\\`\\([^:]+\\):[0-9]+\\'" id) (match-string 1 id)))
-
-(defun romacs-agent--agy-error (object)
-  "The error message of OBJECT, or nil."
-  (let ((err (romacs-agent--value (gethash "error" object))))
-    (cond ((hash-table-p err) (or (romacs-agent--value (gethash "message" err)) "error"))
-          ((stringp err) err))))
-
-(defun romacs-agent--agy-error-code (object)
-  "The numeric error code of OBJECT, or nil."
-  (let ((err (romacs-agent--value (gethash "error" object))))
-    (and (hash-table-p err) (integerp (gethash "code" err)) (gethash "code" err))))
+  "The JSON-RPC 2.0 request METHOD with PARAMS, its id NUMBER under METHOD's name."
+  (romacs-agent-driver-rpc-request method number params "2.0"))
 
 (defun romacs-agent--agy-auth-error-p (object)
   "Whether OBJECT reports an authentication failure."
-  (let ((code (romacs-agent--agy-error-code object))
-        (msg (romacs-agent--agy-error object)))
+  (let ((code (romacs-agent-driver-rpc-error-code object))
+        (msg (romacs-agent-driver-rpc-error object)))
     (or (eql code -32000)
         (and (stringp msg) (string-match-p "authentication required\\|not authenticated\\|sign in" (downcase msg))))))
 
@@ -188,7 +170,7 @@ is its startup's to say."
 
 (defun romacs-agent--agy-probed-models (line)
   "What LINE says to the models probe, or nil."
-  (let ((err (romacs-agent--agy-error line)))
+  (let ((err (romacs-agent-driver-rpc-error line)))
     (pcase (gethash "id" line)
       ("initialize:1" (and err (list :error err)))
       ("session/new:2" (if err (list :error err)
@@ -269,24 +251,15 @@ toggling `--dangerously-skip-permissions' is required."
 
 (defun romacs-agent--agy-mode-kind (mode)
   "Antigravity's MODE among every harness's (`romacs-agent-mode-kind')."
-  (pcase mode
-    ("plan" 'plan)
-    ("auto" 'auto)
-    ("accept-edits" 'edits)
-    ("default" 'ask)
-    ((or "bypass" "always-proceed") 'bypass)))
+  (or (romacs-agent-driver-mode-kind romacs-agent--agy-modes mode)
+      (and (equal mode "always-proceed") 'bypass)))
 
 (defun romacs-agent--agy-image (file)
   "FILE as an ACP image content block."
   (romacs-mcp--object
    "type" "image"
-   "mimeType" (pcase (downcase (or (file-name-extension file) ""))
-                ((or "jpg" "jpeg") "image/jpeg") ("gif" "image/gif") ("webp" "image/webp") (_ "image/png"))
-   "data" (with-temp-buffer
-            (set-buffer-multibyte nil)
-            (insert-file-contents-literally file)
-            (base64-encode-region (point-min) (point-max) t)
-            (buffer-string))))
+   "mimeType" (romacs-agent-driver-image-mime file)
+   "data" (romacs-agent-driver-image-base64 file)))
 
 (defun romacs-agent--agy-prompt-blocks (text)
   "ACP prompt content vector for TEXT and attached images."
@@ -307,13 +280,10 @@ toggling `--dangerously-skip-permissions' is required."
   "ACP `session/cancel' notification for SESSION's active prompt, or nil."
   (when (and (plist-get (romacs-agent-driver-state session) :prompt)
              (romacs-agent-harness-session session))
-    (romacs-agent--agy-notification
+    (romacs-agent-driver-rpc-notification
      "session/cancel"
-     (romacs-mcp--object "sessionId" (romacs-agent-harness-session session)))))
-
-(defun romacs-agent--agy-approval-id (run wire)
-  "Approval handle for WIRE id in RUN."
-  (format "%s:%s" (or run 0) wire))
+     (romacs-mcp--object "sessionId" (romacs-agent-harness-session session))
+     "2.0")))
 
 (defun romacs-agent--agy-option-id (options allow always)
   "Pick the ACP permission optionId from OPTIONS for ALLOW and ALWAYS."
@@ -345,10 +315,7 @@ toggling `--dangerously-skip-permissions' is required."
 (defun romacs-agent--agy-owed-line (session owed)
   "The JSON-RPC object OWED asks to write."
   (pcase owed
-    (`(:reply ,id ,method)
-     (romacs-mcp--object "jsonrpc" "2.0" "id" id
-                         "error" (romacs-mcp--object "code" -32601
-                                                     "message" (format "Romacs does not answer %s" method))))
+    (`(:reply ,id ,method) (romacs-agent-driver-rpc-refuse id method "2.0"))
     (`(:config ,config-id ,value)
      (romacs-agent--agy-config-request session (romacs-agent-request-id session) config-id value))))
 
@@ -450,11 +417,6 @@ toggling `--dangerously-skip-permissions' is required."
 
 ;;; Decoding input and output
 
-(defun romacs-agent--agy-paid (owed test)
-  "Return a handshake event dropping the first element of OWED matching TEST."
-  (when-let* ((done (cl-find-if test owed)))
-    (list (list :type 'handshake :state (list :owed (remove done owed))))))
-
 (defun romacs-agent--agy-close-message (state reply)
   "Events closing an open streamed assistant message in STATE, or nil."
   (when-let* ((msg (plist-get state :msg-open)))
@@ -466,9 +428,9 @@ toggling `--dangerously-skip-permissions' is required."
 (defun romacs-agent--agy-decode-input-reply (object id state request)
   "Decode JSON-RPC reply OBJECT for ID written to `agy acp'."
   (if (not request)
-      (romacs-agent--agy-paid (plist-get state :owed)
-                              (lambda (item) (and (eq (car item) :reply) (equal (cadr item) id))))
-    (let* ((approval (romacs-agent--agy-approval-id (plist-get state :run) id))
+      (romacs-agent-driver-paid (plist-get state :owed)
+                                (lambda (item) (and (eq (car item) :reply) (equal (cadr item) id))))
+    (let* ((approval (romacs-agent-driver-approval-id (plist-get state :run) id))
            (result (gethash "result" object))
            (outcome (and (hash-table-p result) (gethash "outcome" result)))
            (opt-id (and (hash-table-p outcome) (gethash "optionId" outcome)))
@@ -605,8 +567,8 @@ with OPTIONS."
   "Decode JSON-RPC response OBJECT for request ID using CONTEXT."
   (let* ((state (plist-get context :state))
          (result (romacs-agent--value (gethash "result" object)))
-         (err (romacs-agent--agy-error object))
-         (method (romacs-agent--agy-method id)))
+         (err (romacs-agent-driver-rpc-error object))
+         (method (romacs-agent-driver-rpc-method id)))
     (pcase method
       ((guard (and err (member method '("initialize" "session/new" "session/resume"))))
        (list (list :type 'error :text (format "Antigravity could not start: %s" err))))
@@ -628,7 +590,7 @@ with OPTIONS."
 (defun romacs-agent--agy-asked (state id method params)
   "Decode ACP server request ID, METHOD with PARAMS under driver STATE."
   (let* ((wire (list id method params))
-         (handle (romacs-agent--agy-approval-id (plist-get state :run) id))
+         (handle (romacs-agent-driver-approval-id (plist-get state :run) id))
          (event (romacs-agent--agy-request-event handle wire)))
     (if event
         (list (append event (list :approval-wire wire)))
@@ -743,7 +705,7 @@ with OPTIONS."
      ((eq direction 'in)
       (list :state state
             :request (unless method
-                       (gethash (romacs-agent--agy-approval-id (plist-get state :run) id)
+                       (gethash (romacs-agent-driver-approval-id (plist-get state :run) id)
                                 (romacs-agent-approvals session)))))
      ((and method id) (list :state state))
      ((not method)

@@ -28,6 +28,7 @@
 (require 'json)
 (require 'romacs-mcp)
 (require 'romacs-agent-record)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-usage)
 (declare-function romacs-agent-show "romacs-agent-ui")
 (declare-function romacs-agent-turns-fold-put "romacs-agent-turns" (id text))
@@ -36,33 +37,6 @@
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
   :group 'external)
-
-(defcustom romacs-agent-claude-program "claude"
-  "The Claude Code executable."
-  :type 'string :group 'romacs-agent)
-
-(defcustom romacs-agent-claude-arguments nil
-  "Further arguments for Claude Code, passed through untouched.
-Romacs passes no permission mode of its own: the user's configuration
-decides, and these arguments may say otherwise."
-  :type '(repeat string) :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-program "codex"
-  "The Codex CLI executable."
-  :type 'string :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-service-tier nil
-  "The service tier Codex's turns run on, or nil to leave it to Codex.
-A string is sent with every turn, as `turn/start's serviceTier, and the
-thread keeps it: \"default\" is the standard tier, and a thread resumed
-on another one moves to it at its next turn.  A thread otherwise keeps
-the tier it was made on."
-  :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-arguments nil
-  "Further arguments for `codex app-server', passed through untouched, as
-`romacs-agent-claude-arguments' are for Claude Code."
-  :type '(repeat string) :group 'romacs-agent)
 
 (defcustom romacs-agent-providers '(("claude" . "~/.claude"))
   "The harness instances sessions run under, the first enabled being the
@@ -1189,6 +1163,12 @@ Defining it again replaces it."
                      for file = (plist-get driver :file)
                      when (and file (or (null harnesses) (memq harness harnesses)))
                      collect file)))
+
+(defun romacs-agent--driver-features (&optional harnesses)
+  "Return feature symbols for registered HARNESSES (all when nil)."
+  (seq-uniq (cl-loop for file in (romacs-agent--driver-files harnesses)
+                     for feat = (intern (file-name-base file))
+                     when (featurep feat) collect feat)))
 
 (defun romacs-agent--driver-sources (&optional harnesses)
   "Capture the driver files and search path a reader of HARNESSES needs."

@@ -11,9 +11,20 @@
 ;;; Code:
 
 (require 'romacs-agent)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-claude-history)
 (require 'romacs-agent-gate)
 (require 'parse-time)
+
+(defcustom romacs-agent-claude-program "claude"
+  "The Claude Code executable."
+  :type 'string :group 'romacs-agent)
+
+(defcustom romacs-agent-claude-arguments nil
+  "Further arguments for Claude Code, passed through untouched.
+Romacs passes no permission mode of its own: the user's configuration
+decides, and these arguments may say otherwise."
+  :type '(repeat string) :group 'romacs-agent)
 
 (defun romacs-agent--claude-forking (session)
   "Whether SESSION, a fork, still has to be made: Claude Code writes the
@@ -157,13 +168,8 @@ RESUME is non-nil."
    "type" "image"
    "source" (romacs-mcp--object
              "type" "base64"
-             "media_type" (pcase (downcase (file-name-extension file))
-                            ((or "jpg" "jpeg") "image/jpeg") ("gif" "image/gif") ("webp" "image/webp") (_ "image/png"))
-             "data" (with-temp-buffer
-                      (set-buffer-multibyte nil)
-                      (insert-file-contents-literally file)
-                      (base64-encode-region (point-min) (point-max) t)
-                      (buffer-string)))))
+             "media_type" (romacs-agent-driver-image-mime file)
+             "data" (romacs-agent-driver-image-base64 file))))
 
 (defun romacs-agent--claude-user (_session text _id)
   "The harness's message of TEXT, with the images attached to it as content,
@@ -1192,8 +1198,7 @@ name is longer than Claude Code keeps."
 
 (defun romacs-agent--claude-mode-kind (mode)
   "Claude Code's permission MODE among every harness's (`romacs-agent-mode-kind')."
-  (pcase mode
-    ("bypassPermissions" 'bypass) ("auto" 'auto) ("default" 'ask) ("acceptEdits" 'edits) ("plan" 'plan)))
+  (romacs-agent-driver-mode-kind romacs-agent--claude-modes mode))
 
 (romacs-agent-define-harness 'claude
   :display "Claude Code" :icon 'claude :t3-driver "claudeAgent"

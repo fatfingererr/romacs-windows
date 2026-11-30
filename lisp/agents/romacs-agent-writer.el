@@ -60,10 +60,19 @@ batch process's answer."
       (and (not noninteractive) (fboundp 'isolate-spawn) (fboundp 'isolate-main-p) (isolate-main-p))
     romacs-agent-writer-queued))
 
+(declare-function romacs-agent--driver-features "romacs-agent" (&optional harnesses))
+
 (defvar romacs-agent-writer-features
-  '(romacs-agent romacs-agent-claude romacs-agent-codex romacs-agent-agy romacs-agent-events romacs-agent-turns
+  '(romacs-agent romacs-agent-events romacs-agent-turns
                  romacs-agent-store romacs-agent-history romacs-agent-writer cl-extra help-mode)
-  "The features the writer loads: those defining what it is asked to run.")
+  "The features the writer loads: those defining what it is asked to run.
+Registered harness driver features (`romacs-agent--driver-features') are
+added when the writer spawns.")
+
+(defun romacs-agent-writer--required-features ()
+  "Features required by the writer worker, including registered drivers."
+  (seq-uniq (append romacs-agent-writer-features
+                    (and (fboundp 'romacs-agent--driver-features) (romacs-agent--driver-features)))))
 
 (defvar romacs-agent-writer-bindings-function nil
   "Called with no argument for the variables the writer starts with, as
@@ -185,7 +194,7 @@ queued to be: its value when it ran here."
     (setq romacs-agent-writer--in-flight 0)
     (setq romacs-agent-writer--job
           (isolate-spawn 'romacs-agent-writer--serve
-                         :fresh t :name "romacs-agent writer" :require romacs-agent-writer-features
+                         :fresh t :name "romacs-agent writer" :require (romacs-agent-writer--required-features)
                          :bindings (and romacs-agent-writer-bindings-function
                                         (funcall romacs-agent-writer-bindings-function))))
     (when romacs-agent-writer--last-answer

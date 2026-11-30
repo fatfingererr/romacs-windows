@@ -372,5 +372,32 @@ line's `env' sets only its own configuration variable."
               (should (= (romacs-agent-queue-length session) 0)))
              (_ (should (eq (romacs-agent-state session) 'idle))))))))))
 
+(ert-deftest romacs-agent-driver-shared-helpers-and-features ()
+  ;; JSON-RPC request/notification/refusal/method/error helpers.
+  (let ((req (romacs-agent-driver-rpc-request "session/new" 7 (romacs-mcp--object "a" 1) "2.0"))
+        (plain (romacs-agent-driver-rpc-request "turn/start" 3 (romacs-mcp--object)))
+        (notif (romacs-agent-driver-rpc-notification "session/cancel" (romacs-mcp--object) "2.0"))
+        (refuse (romacs-agent-driver-rpc-refuse "u-1" "fs/read" "2.0")))
+    (should (equal (gethash "jsonrpc" req) "2.0"))
+    (should (equal (gethash "id" req) "session/new:7"))
+    (should-not (gethash "jsonrpc" plain))
+    (should (equal (romacs-agent-driver-rpc-method (gethash "id" req)) "session/new"))
+    (should-not (gethash "id" notif))
+    (should (= (romacs-agent-driver-rpc-error-code refuse) -32601))
+    (should (string-match-p "fs/read" (romacs-agent-driver-rpc-error refuse))))
+  ;; Approval handle, owed payment, mode kind, and image MIME.
+  (should (equal (romacs-agent-driver-approval-id 4 "p-1") "4:p-1"))
+  (should (equal (romacs-agent-driver-paid '((:reply "a" "m") (:reply "b" "m"))
+                                           (lambda (x) (equal (cadr x) "a")))
+                 '((:type handshake :state (:owed ((:reply "b" "m")))))))
+  (should (eq (romacs-agent-driver-mode-kind '(("auto" :kind auto) ("default" :kind ask)) "auto") 'auto))
+  (should (equal (romacs-agent-driver-image-mime "/tmp/x.JPEG") "image/jpeg"))
+  (should (equal (romacs-agent-driver-image-mime "/tmp/x.png") "image/png"))
+  ;; Dynamic driver feature discovery includes all built-in drivers.
+  (let ((features (romacs-agent--driver-features)))
+    (should (memq 'romacs-agent-claude features))
+    (should (memq 'romacs-agent-codex features))
+    (should (memq 'romacs-agent-agy features))))
+
 (provide 'romacs-agent-driver-tests)
 ;;; romacs-agent-driver-tests.el ends here
