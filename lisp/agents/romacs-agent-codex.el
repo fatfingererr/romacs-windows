@@ -135,6 +135,24 @@ each by its path, named in a caption before it."
                            (romacs-mcp--object "type" "localImage" "path" file)))
                    (seq-filter #'romacs-agent-image-file-p romacs-agent--message-images))))
 
+(defconst romacs-agent--codex-modes
+  '(("never dangerFullAccess user" :kind bypass :label "Bypass" :description "Full access, never ask")
+    ("on-request workspaceWrite auto_review" :kind auto :label "Auto"
+     :description "Workspace edits with auto reviewer")
+    ("on-request workspaceWrite user" :kind edits :label "Accept edits"
+     :description "Workspace writes, ask outside")
+    ("untrusted readOnly user" :kind ask :label "Ask" :description "Read-only sandbox, ask for changes")
+    ("plan" :kind plan :label "Plan" :description "Research and plan before making changes"))
+  "Permission modes Codex offers.")
+
+(defun romacs-agent--codex-apply-mode (mode params)
+  "Apply a 3-word Codex permission MODE string to `turn/start' PARAMS."
+  (pcase (split-string mode " ")
+    (`(,approval ,sandbox ,reviewer)
+     (puthash "approvalPolicy" approval params)
+     (puthash "sandboxPolicy" (romacs-mcp--object "type" sandbox) params)
+     (puthash "approvalsReviewer" reviewer params))))
+
 (defun romacs-agent--codex-turn (session number items)
   "The `turn/start' of ITEMS, on SESSION's model and effort, its reasoning
 summarized in detail."
@@ -143,6 +161,8 @@ summarized in detail."
         (options (romacs-agent-options session)))
     (when-let* ((model (plist-get options :model))) (puthash "model" model params))
     (when-let* ((effort (plist-get options :effort))) (puthash "effort" effort params))
+    (when-let* ((mode (plist-get options :mode)))
+      (romacs-agent--codex-apply-mode mode params))
     ;; A resumed thread keeps the tier it was made on whatever Codex's own
     ;; settings ask now; a turn's is the thread's from there on.
     (when romacs-agent-codex-service-tier
@@ -941,6 +961,8 @@ thread: its rollout, wherever its day put it."
   :program-option 'romacs-agent-codex-program :arguments-option 'romacs-agent-codex-arguments
   :effort-option "reasoningEffort"
   :mode-kind #'romacs-agent--codex-mode-kind
+  :modes romacs-agent--codex-modes
+  :set-mode #'ignore
   ;; What Codex sets for the commands it runs (codex-cli 0.164, read from
   ;; a child's environment).
   :scrub '("CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS" "CODEX_CI" "CODEX_SANDBOX_NETWORK_DISABLED"

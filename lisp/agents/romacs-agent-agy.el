@@ -67,15 +67,43 @@
 
 ;;; Command line and MCP servers
 
+(defconst romacs-agent--agy-modes
+  '(("bypass" :kind bypass :label "Bypass" :description "Auto-approve all tools (--dangerously-skip-permissions)")
+    ("auto" :kind auto :label "Auto" :description "Approve edits and safe commands; ask before irreversible actions")
+    ("accept-edits" :kind edits :label "Accept edits" :description "Approve file edits in the workspace without asking")
+    ("default" :kind ask :label "Ask" :description "Ask before edits and commands")
+    ("plan" :kind plan :label "Plan" :description "Plan carefully before executing a task"))
+  "Permission modes Antigravity offers.")
+
+(defun romacs-agent--agy-bypass-p (session)
+  "Whether SESSION runs with `--dangerously-skip-permissions' (bypass mode)."
+  (let* ((options (romacs-agent-options session))
+         (explicit (plist-get options :mode)))
+    (cond ((equal explicit "bypass") t)
+          ((and (stringp explicit) (not (equal explicit "plan"))) nil)
+          (t (let ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy)))
+               (and (member "--dangerously-skip-permissions" (plist-get instance :arguments)) t))))))
+
+(defun romacs-agent--agy-effective-mode (mode bypass)
+  "Effective Romacs permission mode from ACP MODE and BYPASS flag.
+`agy acp' reports `default' even under `--dangerously-skip-permissions';
+any non-plan mode under bypass is reported as `bypass'."
+  (cond ((equal mode "plan") "plan")
+        (bypass "bypass")
+        (t mode)))
+
 (defun romacs-agent--agy-argv (session _resume)
   "`agy acp''s command line for SESSION: whether it resumes a conversation
 is its startup's to say."
-  (let ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy))
-        (config-dir (romacs-agent-config-dir session)))
+  (let* ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy))
+         (config-dir (romacs-agent-config-dir session))
+         (bypass (romacs-agent--agy-bypass-p session))
+         (extra (cl-remove "--dangerously-skip-permissions" (plist-get instance :arguments) :test #'equal)))
     (append (romacs-agent--environment-words session)
             (list (plist-get instance :program) "acp" "--stdio")
             (when config-dir (list "--gemini-dir" config-dir))
-            (plist-get instance :arguments))))
+            (when bypass (list "--dangerously-skip-permissions"))
+            extra)))
 
 (defun romacs-agent--agy-mcp-servers (session)
   "ACP mcpServers vector for SESSION: Romacs's relay, then
@@ -220,8 +248,20 @@ Clearing either to nil restarts the session."
 (defun romacs-agent--agy-plan (session on from)
   "The request putting SESSION in plan mode when ON, else back in FROM."
   (when (romacs-agent-harness-session session)
-    (romacs-agent--agy-config-request session (romacs-agent-request-id session)
-                                      "mode" (if on "plan" (or from "default")))))
+    (let ((wire-mode (if on "plan" (if (or (null from) (equal from "bypass")) "default" from))))
+      (romacs-agent--agy-config-request session (romacs-agent-request-id session) "mode" wire-mode))))
+
+(defun romacs-agent--agy-set-mode (session mode)
+  "Apply permission MODE to SESSION: live via ACP, or `restart' when
+toggling `--dangerously-skip-permissions' is required."
+  (let ((running-bypass (plist-get (romacs-agent-driver-state session) :bypass)))
+    (cond
+     ((equal mode "plan") (romacs-agent--agy-plan session t nil))
+     ((equal mode "bypass")
+      (if running-bypass (romacs-agent--agy-plan session nil "default") 'restart))
+     (running-bypass 'restart)
+     ((romacs-agent-harness-session session)
+      (romacs-agent--agy-config-request session (romacs-agent-request-id session) "mode" mode)))))
 
 (defun romacs-agent--agy-mode-kind (mode)
   "Antigravity's MODE among every harness's (`romacs-agent-mode-kind')."
@@ -476,14 +516,16 @@ Clearing either to nil restarts the session."
 with OPTIONS."
   (let ((want-model (plist-get options :model))
         (want-effort (plist-get options :effort))
-        (want-plan (plist-get options :plan))
+        (want-mode (cond ((plist-get options :plan) "plan")
+                         ((let ((m (plist-get options :mode)))
+                            (and (stringp m) (not (equal m "bypass")) m)))))
         (configs nil))
     (when (and want-model (not (equal want-model current-model)))
       (push (list :config "model" want-model) configs))
     (when (and want-effort (not (equal want-effort current-effort)))
       (push (list :config "thought_level" want-effort) configs))
-    (when (and want-plan (not (equal current-mode "plan")))
-      (push (list :config "mode" "plan") configs))
+    (when (and want-mode (not (equal want-mode current-mode)))
+      (push (list :config "mode" want-mode) configs))
     (nreverse configs)))
 
 (defun romacs-agent--agy-answer-session (context state result)
@@ -497,18 +539,20 @@ with OPTIONS."
          (current-model (or (and (hash-table-p model-opt) (romacs-agent--value (gethash "currentValue" model-opt)))
                             (plist-get (plist-get context :options) :model)))
          (current-effort (and (hash-table-p thought-opt) (romacs-agent--value (gethash "currentValue" thought-opt))))
-         (current-mode (or (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt)))
-                           (and (hash-table-p modes-obj) (romacs-agent--value (gethash "currentModeId" modes-obj)))))
+         (raw-mode (or (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt)))
+                       (and (hash-table-p modes-obj) (romacs-agent--value (gethash "currentModeId" modes-obj)))))
+         (bypass (plist-get context :bypass))
+         (effective-mode (romacs-agent--agy-effective-mode raw-mode bypass))
          (models (and (hash-table-p result) (romacs-agent--agy-models result)))
          (needed (romacs-agent--agy-startup-configs (plist-get context :options)
-                                                    current-model current-effort current-mode)))
+                                                    current-model current-effort raw-mode)))
     (append
      (when models (list (list :type 'model-inventory :models models)))
      (list (list :type 'handshake
-                 :state (append (list :session sid)
+                 :state (append (list :session sid :bypass bypass)
                                 (when needed (list :owed (append (plist-get state :owed) needed)))))
            (append (list :type 'session :harness-session sid :model current-model)
-                   (when current-mode (list :permission-mode current-mode))))
+                   (when effective-mode (list :permission-mode effective-mode))))
      (when (plist-get context :interrupted)
        (list (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped"))))))
 
@@ -519,7 +563,8 @@ with OPTIONS."
          (model-opt (romacs-agent--agy-config-option config-options "model"))
          (mode-opt (romacs-agent--agy-config-option config-options "mode"))
          (new-model (and (hash-table-p model-opt) (romacs-agent--value (gethash "currentValue" model-opt))))
-         (mode (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt)))))
+         (raw-mode (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt))))
+         (mode (and raw-mode (romacs-agent--agy-effective-mode raw-mode (plist-get state :bypass)))))
     (append
      (when was-startup (list (list :type 'handshake :state (list :config-inflight nil))))
      (when (and was-startup (null err) new-model (plist-get state :session))
@@ -625,11 +670,12 @@ with OPTIONS."
             (when (and (numberp size) (not (eql size (plist-get state :window))))
               (list (list :type 'handshake :state (list :window size)))))))
 
-(defun romacs-agent--agy-config-update (update)
-  "Decode a `config_option_update' UPDATE."
+(defun romacs-agent--agy-config-update (state update)
+  "Decode a `config_option_update' UPDATE under driver STATE."
   (let* ((models (romacs-agent--agy-models update))
          (mode-opt (romacs-agent--agy-config-option (romacs-agent--value (gethash "configOptions" update)) "mode"))
-         (mode (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt)))))
+         (raw-mode (and (hash-table-p mode-opt) (romacs-agent--value (gethash "currentValue" mode-opt))))
+         (mode (and raw-mode (romacs-agent--agy-effective-mode raw-mode (plist-get state :bypass)))))
     (append (when models (list (list :type 'model-inventory :models models)))
             (when mode (list (list :type 'mode :permission-mode mode))))))
 
@@ -646,8 +692,8 @@ with OPTIONS."
       ("usage_update" (romacs-agent--agy-usage-update state update))
       ("current_mode_update"
        (when-let* ((mode (romacs-agent--value (gethash "currentModeId" update))))
-         (list (list :type 'mode :permission-mode mode))))
-      ("config_option_update" (romacs-agent--agy-config-update update))
+         (list (list :type 'mode :permission-mode (romacs-agent--agy-effective-mode mode (plist-get state :bypass))))))
+      ("config_option_update" (romacs-agent--agy-config-update state update))
       ("plan"
        (when-let* ((entries (romacs-agent--value (gethash "entries" update))) ((vectorp entries)))
          (list (list :type 'status :text (romacs-agent--agy-plan-status entries (plist-get context :marks))))))
@@ -684,6 +730,7 @@ with OPTIONS."
      ((not method)
       (list :state state
             :options (romacs-agent-options session)
+            :bypass (romacs-agent--agy-bypass-p session)
             :reply (romacs-agent-reply session)
             :interrupted (romacs-agent-interrupted session)))
      ((equal method "session/update")
@@ -711,6 +758,8 @@ with OPTIONS."
   :config-variable "AGY_CONFIG_DIR" :config-default "~/.gemini"
   :program-option 'romacs-agent-agy-program :arguments-option 'romacs-agent-agy-arguments
   :mode-kind #'romacs-agent--agy-mode-kind
+  :modes romacs-agent--agy-modes
+  :set-mode #'romacs-agent--agy-set-mode
   ;; What Antigravity sets for the commands it runs (a parent session's).
   :scrub '("ANTIGRAVITY_AGENT" "ANTIGRAVITY_AGENTAPI_EXE" "ANTIGRAVITY_APP_DATA_DIR"
            "ANTIGRAVITY_CONVERSATION_ID" "ANTIGRAVITY_CSRF_TOKEN" "ANTIGRAVITY_LS_ADDRESS"

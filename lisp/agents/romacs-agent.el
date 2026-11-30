@@ -470,14 +470,56 @@ to is first known."
             ((and (plist-get options :plan) (not (plist-get options :plan-from)) mode (not (equal mode "plan")))
              (romacs-agent--set-options session (append (list :plan-from mode) options)))))))
 
+(defun romacs-agent-mode-kind-of (harness mode &optional plan)
+  "Canonical mode kind for HARNESS's permission MODE, or `plan' when PLAN."
+  (if plan 'plan
+    (when-let* ((mode mode)
+                (driver (cdr (gethash harness romacs-agent--driver-table)))
+                (kind (plist-get driver :mode-kind)))
+      (funcall kind mode))))
+
 (defun romacs-agent-mode-kind (session)
   "SESSION's permission mode as every harness's is read: `plan' in plan
 mode, else what its driver's :mode-kind makes of the mode its harness
 said, or nil when that is none of them or not known."
-  (if (plist-get (romacs-agent-options session) :plan) 'plan
-    (when-let* ((mode (romacs-agent-permission-mode session))
-                (kind (romacs-agent--harness-get session :mode-kind)))
-      (funcall kind mode))))
+  (romacs-agent-mode-kind-of (romacs-agent-harness session)
+                             (romacs-agent-permission-mode session)
+                             (plist-get (romacs-agent-options session) :plan)))
+
+(defun romacs-agent-modes (session)
+  "The permission modes SESSION's harness offers, each (MODE :kind KIND
+:label LABEL :description DESC)."
+  (let ((modes (romacs-agent--harness-get session :modes)))
+    (if (functionp modes) (funcall modes session) modes)))
+
+(defun romacs-agent-set-mode (session mode)
+  "Switch SESSION to harness permission MODE (one of `romacs-agent-modes').
+Switching to \"plan\" delegates to `romacs-agent-set-plan' so the prior
+mode is kept; any other mode leaves plan mode and asks the driver's
+`:set-mode' to apply it live, restart the harness when required, or take
+effect on the next turn."
+  (let* ((modes (romacs-agent-modes session))
+         (entry (and modes (assoc mode modes))))
+    (when (and modes (not entry))
+      (user-error "Mode %s is not offered by %s" mode (romacs-agent-harness session)))
+    (if (equal mode "plan")
+        (romacs-agent-set-plan session t)
+      (let* ((options (romacs-agent-options session))
+             (was-plan (plist-get options :plan))
+             (now (romacs-agent-permission-mode session)))
+        (unless (and (not was-plan) (equal mode now) (equal mode (plist-get options :mode)))
+          (romacs-agent--check-note session)
+          (romacs-agent--set-options
+           session (append (list :mode mode) (romacs-agent--without options '(:plan :plan-from :mode))))
+          (let* ((setter (romacs-agent--harness-get session :set-mode))
+                 (plan-fn (and was-plan (not setter) (romacs-agent--harness-get session :plan)))
+                 (live (process-live-p (romacs-agent-connection session)))
+                 (action (cond (setter (funcall setter session mode))
+                               (plan-fn (funcall plan-fn session nil mode)))))
+            (cond ((and live (eq action 'restart)) (romacs-agent--restart session))
+                  ((and live (hash-table-p action)) (romacs-agent--line session action))))
+          (let ((label (or (and entry (plist-get (cdr entry) :label)) mode)))
+            (romacs-agent--note session (romacs-mcp--object "type" "mode" "mode" mode "label" label))))))))
 
 (defun romacs-agent-set-plan (session on)
   "Put SESSION in its harness's own plan mode when ON, else back in the
@@ -488,7 +530,8 @@ launch."
          (now (romacs-agent-permission-mode session))
          ;; The mode to go back to: never plan itself, unknown till the
          ;; harness says (`mode' events fill it in).
-         (from (or (plist-get options :plan-from) (and now (not (equal now "plan")) now))))
+         (from (or (plist-get options :plan-from) (and now (not (equal now "plan")) now)
+                   (plist-get options :mode))))
     (unless (eq (and (plist-get options :plan) t) (and on t))
       ;; Its note able to go first: never the option changed and its note lost.
       (romacs-agent--check-note session)
@@ -969,6 +1012,11 @@ instances) is derived again when it changes.")
       `bypass' (nothing asked), `auto' (a reviewer answers), `ask',
       `edits' (edits go unasked) or `plan'; nil for none of them
       (`romacs-agent-mode-kind');
+  :modes MODES   optional: list (or function of SESSION) of modes the
+      harness offers, each (MODE :kind KIND :label LABEL :description DESC);
+  :set-mode (SESSION MODE)   optional: apply permission MODE to SESSION,
+      returning a wire object to write now, `restart' to relaunch on it,
+      or nil when the next turn carries it (`romacs-agent-set-mode');
   :idle-compact-prompt TEXT   optional: a prompt that compacts the
       harness's conversation while its prompt cache is warm;
   :scrub NAMES   variables it sets for the commands it runs (its own
@@ -1119,6 +1167,9 @@ Defining it again replaces it."
       (push cell romacs-agent--drivers)
       (puthash harness cell romacs-agent--driver-table)))
   (cl-incf romacs-agent--driver-generation)
+  (when (boundp 'romacs-agent--sessions)
+    (maphash (lambda (_id s) (when (eq (romacs-agent-harness s) harness) (setf (romacs-agent-driver s) nil)))
+             romacs-agent--sessions))
   harness)
 
 (defun romacs-agent--driver-files (&optional harnesses)
@@ -5352,8 +5403,8 @@ USER: its user wrote it, theirs to change while it waits."
 
 (defconst romacs-agent--option-keys
   '((:model . "model") (:effort . "effort") (:role . "role") (:parent . "parent") (:request . "clientRequestId")
-    (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom") (:fork . "forkedFrom")
-    (:tracked . "tracked"))
+    (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom")
+    (:mode . "mode") (:fork . "forkedFrom") (:tracked . "tracked"))
   "A session's start options and their manifest names.")
 
 (defun romacs-agent--options-object (options)

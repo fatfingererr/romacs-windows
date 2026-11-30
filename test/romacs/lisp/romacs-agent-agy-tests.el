@@ -295,5 +295,65 @@ journals what its harness writes."
     (cl-loop for tool across (romacs-mcp--tool-list)
              do (check (gethash "inputSchema" tool)))))
 
+(ert-deftest romacs-agent-agy-bypass-mode-reported-and-switched ()
+  (let ((romacs-agent-providers '(("agy" . "~/.gemini")))
+        (romacs-agent-agy-arguments '("--dangerously-skip-permissions")))
+    (romacs-agent-agy-tests--with ()
+      (let ((start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+        (echo)
+        ;; ACP reports "default" even under --dangerously-skip-permissions; Romacs reports "bypass".
+        (out "jsonrpc" "2.0" "id" (gethash "id" start)
+             "result" (romacs-agent-agy-tests--session-result "77777777-7777-7777-7777-777777777777" nil nil "default"))
+        (should (equal (romacs-agent-permission-mode session) "bypass"))
+        (should (eq (romacs-agent-mode-kind session) 'bypass))
+        ;; Switching bypass -> plan is live; leaving plan -> bypass is live.
+        (let ((plan-req (romacs-agent--agy-set-mode session "plan")))
+          (should (hash-table-p plan-req))
+          (should (equal (gethash "value" (gethash "params" plan-req)) "plan")))
+        (let ((back-req (romacs-agent--agy-set-mode session "bypass")))
+          (should (hash-table-p back-req))
+          (should (equal (gethash "value" (gethash "params" back-req)) "default")))
+        ;; Switching bypass -> ask requires restart and strips --dangerously-skip-permissions from argv.
+        (should (eq (romacs-agent--agy-set-mode session "default") 'restart))
+        (setf (romacs-agent-options session) '(:mode "default"))
+        (should-not (member "--dangerously-skip-permissions" (romacs-agent--agy-argv session nil)))
+        ;; Explicit bypass mode restores --dangerously-skip-permissions even if arguments omit it.
+        (let ((romacs-agent-agy-arguments nil))
+          (setf (romacs-agent-options session) '(:mode "bypass"))
+          (should (member "--dangerously-skip-permissions" (romacs-agent--agy-argv session nil))))))))
+
+(ert-deftest romacs-agent-mode-switching-across-harnesses ()
+  ;; Claude live mode switch
+  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+        (written nil)
+        (notes nil)
+        (session (romacs-agent--make :id "m-claude" :harness 'claude :provider "claude" :state 'idle
+                                     :caught-up t :permission-mode "bypassPermissions")))
+    (puthash "m-claude" session romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent--manifest-put) #'ignore)
+              ((symbol-function 'process-live-p) (lambda (_) t))
+              ((symbol-function 'romacs-agent--line) (lambda (_s obj &optional _j) (push obj written)))
+              ((symbol-function 'romacs-agent--check-note) #'ignore)
+              ((symbol-function 'romacs-agent--note) (lambda (_s note) (push note notes))))
+      (should (assoc "acceptEdits" (romacs-agent-modes session)))
+      (romacs-agent-set-mode session "acceptEdits")
+      (should (equal (plist-get (romacs-agent-options session) :mode) "acceptEdits"))
+      (should (equal (gethash "mode" (gethash "request" (car written))) "acceptEdits"))
+      (should (equal (gethash "type" (car notes)) "mode"))
+      ;; Replaying the mode note updates permission-mode.
+      (let ((events (romacs-agent--record-note-events (car notes))))
+        (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'mode)
+                                             (equal (plist-get e :permission-mode) "acceptEdits")))
+                            events)))))
+  ;; Codex carries mode on the next turn/start
+  (let ((session (romacs-agent--make :id "m-codex" :harness 'codex :provider "codex"
+                                     :harness-session "th-1" :options '(:mode "untrusted readOnly user"))))
+    (should (assoc "untrusted readOnly user" (romacs-agent-modes session)))
+    (let* ((turn (romacs-agent--codex-turn session 3 (romacs-agent--codex-items "hi")))
+           (params (gethash "params" turn)))
+      (should (equal (gethash "approvalPolicy" params) "untrusted"))
+      (should (equal (gethash "type" (gethash "sandboxPolicy" params)) "readOnly"))
+      (should (equal (gethash "approvalsReviewer" params) "user")))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here
