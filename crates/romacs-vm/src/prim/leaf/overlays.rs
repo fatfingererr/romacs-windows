@@ -41,15 +41,7 @@ impl Leaf<'_> {
 
     pub fn delete_all_overlays(&mut self, buffer: Value) -> std::result::Result<Value, Fault> {
         let buffer = self.decode_buffer(buffer)?;
-        let Some(b) = self.vm.overlay_store(buffer) else { return Ok(Value::NIL) };
-        let overlays = b.intervals.query_with_end(0, b.anchors.extent(), false, true, &b.anchors).0;
-        // Deletion changes anchors, not the object table, and retains the plist.
-        // No collection occurs while these buffer-owned identities are borrowed.
-        for overlay in overlays {
-            self.vm
-                .delete_overlay_object(overlay)
-                .map_err(|e| Fault::Error(e.to_string()))?;
-        }
+        self.vm.clear_overlay_index(buffer).map_err(|e| Fault::Error(e.to_string()))?;
         Ok(Value::NIL)
     }
 

@@ -170,6 +170,13 @@ impl Vm {
     }
     /// `buffer_position' in the coordinates of BUFFER's overlay store.
     fn overlay_position(&self, buffer: Value, v: Value, clip: bool) -> Result<u32> {
+        if clip && let Some(Object::Bignum(n)) = self.object_if(v) {
+            return if n.sign() == num_bigint::Sign::Minus {
+                Ok(0)
+            } else {
+                u32::try_from(self.annotated(buffer)?.len_bytes()).map_err(|_| "buffer too large".into())
+            };
+        }
         let at = self.buffer_position(buffer, v, clip)?;
         let Object::ByteBuffer(b) = self.object(buffer)? else { return Ok(at) };
         let text = b.shown().ok_or("unibyte buffer not mirrored")?;
@@ -381,13 +388,14 @@ impl Vm {
     /// it can change which face shows.
     pub(crate) fn overlay_changed(&mut self, overlay: Value) -> Result<()> {
         let o = self.overlay(overlay)?;
-        if o.buffer == Value::NIL { return Ok(()); }
-        let buffer = o.buffer;
+        if o.buffer != Value::NIL { self.overlay_buffer_changed(o.buffer); }
+        Ok(())
+    }
+    fn overlay_buffer_changed(&mut self, buffer: Value) {
         self.display_state.overlays += 1;
         let revision = self.display_state.overlays;
         // A buffer with no store yet (unibyte, never shown) shows nothing.
         if let Ok(store) = self.overlay_store_mut(buffer) { store.overlay_revision = revision; }
-        Ok(())
     }
     pub(crate) fn overlay_range(&self, v: Value) -> Result<Option<(u32, u32)>> {
         let o = self.overlay(v)?;
@@ -402,30 +410,23 @@ impl Vm {
     }
     pub(crate) fn delete_overlay_object(&mut self, v: Value) -> Result<()> {
         self.overlay_changed(v)?;
-        let source = self.overlay(v)?;
-        let o = Overlay {
-            buffer: source.buffer,
-            start: source.start,
-            end: source.end,
-            front: source.front,
-            rear: source.rear,
-            properties: Vec::new(),
-            inserted: source.inserted,
-        };
-        if o.buffer != Value::NIL {
-            let b = self.overlay_store_mut(o.buffer)?;
-            if let Some(a) = o.start {
+        let o = self.overlay(v)?;
+        let (buffer, start, end) = (o.buffer, o.start, o.end);
+        if buffer != Value::NIL {
+            let b = self.overlay_store_mut(buffer)?;
+            if let Some(a) = start {
                 b.intervals.remove(a, &b.anchors);
                 b.reversed_pairs.remove(&a);
-                b.anchors.remove(a);
-            }
-            if let Some(a) = o.end {
-                b.anchors.remove(a);
-            }
-            if let Some(a) = o.start {
                 b.evaporating.remove(&a);
+                b.anchors.remove(a);
+            }
+            if let Some(a) = end {
+                b.anchors.remove(a);
             }
         }
+        self.detach_overlay_handle(v)
+    }
+    fn detach_overlay_handle(&mut self, v: Value) -> Result<()> {
         let Object::Overlay(o) = self.object_mut(v)? else {
             unreachable!()
         };
@@ -434,6 +435,41 @@ impl Vm {
         o.end = None;
         Ok(())
     }
+    pub(crate) fn clear_overlay_index(&mut self, buffer: Value) -> Result<()> {
+        if self.overlay_store(buffer).is_none_or(|b| b.intervals.storage_bytes(true) == 0) {
+            return Ok(());
+        }
+        let target = self.overlay_store_mut(buffer)?;
+        let index = std::mem::take(&mut target.intervals);
+        target.evaporating.clear();
+        if !index.is_empty() {
+            self.overlay_buffer_changed(buffer);
+        }
+        // Keep the anchors shared with ordinary markers and indirect buffers.
+        // The detached overlay objects keep their Lisp properties.
+        for v in index.values() {
+            let overlay = self.overlay(v)?;
+            let (start, end) = (overlay.start.unwrap(), overlay.end.unwrap());
+            let target = self.overlay_store_mut(buffer)?;
+            target.reversed_pairs.remove(&start);
+            target.anchors.remove(start);
+            target.anchors.remove(end);
+            self.detach_overlay_handle(v)?;
+        }
+        Ok(())
+    }
+    fn remove_covers_index(&self, buffer: Value, start: u32, end: u32, key: Value, value: Value) -> Result<bool> {
+        let target = self.annotated(buffer)?;
+        if start != 0 || end != target.anchors.extent() {
+            return Ok(false);
+        }
+        for overlay in target.intervals.values() {
+            if self.overlay_get(overlay, key)? != value {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     fn move_overlay_object(
         &mut self,
         v: Value,
@@ -441,71 +477,83 @@ impl Vm {
         b: Value,
         buffer: Value,
     ) -> Result<Value> {
+        let source = self.overlay(v)?;
+        let same_buffer = source.buffer == buffer;
+        let decorated = !source.properties.is_empty();
         self.require_live_buffer(buffer)?;
+        for bound in [a, b] {
+            if matches!(self.object_if(bound), Some(Object::Marker(m)) if m.buffer != buffer) {
+                return Err("Marker points into wrong buffer".into());
+            }
+        }
         self.mirror_shown(buffer)?;
         let mut start = self.overlay_position(buffer, a, true)?;
         let mut end = self.overlay_position(buffer, b, true)?;
         if start > end {
             std::mem::swap(&mut start, &mut end);
         }
-        let source = self.overlay(v)?;
-        let o = Overlay {
-            buffer: source.buffer,
-            start: source.start,
-            end: source.end,
-            front: source.front,
-            rear: source.rear,
-            properties: Vec::new(),
-            inserted: source.inserted,
-        };
-        let evaporates = self.names.get("evaporate").is_some_and(|&slot| {
-            source
-                .properties
-                .iter()
-                .any(|&(k, v)| k == Value::reference(slot + 1, 7) && v != Value::NIL)
-        });
-        // itree_node_set_region reinserts a node whose start moves.
-        let old = if o.buffer == buffer { self.overlay_range(v)? } else { None };
-        let reinserted = old.is_none_or(|(old, _)| old != start);
-        if o.buffer == buffer {
-            let target = self.overlay_store_mut(buffer)?;
-            target.intervals.remove(o.start.unwrap(), &target.anchors);
-            assert!(target.anchors.set(o.start.unwrap(), start, o.front));
-            assert!(target.anchors.set(o.end.unwrap(), end, o.rear));
-            target
-                .intervals
-                .insert(v, o.start.unwrap(), o.end.unwrap(), &target.anchors);
+        let old = if same_buffer { self.overlay_range(v)? } else { None };
+        if old == Some((start, end)) {
+            if decorated { self.overlay_changed(v)?; }
         } else {
-            self.delete_overlay_object(v)?;
-            let target = self.overlay_store_mut(buffer)?;
-            let a = target
-                .anchors
-                .create(start, o.front)
-                .ok_or("anchor limit")?;
-            let b = target.anchors.create(end, o.rear).ok_or("anchor limit")?;
-            if o.front == Bias::Right && o.rear == Bias::Left {
-                target.reversed_pairs.insert(a, b);
+            if same_buffer {
+                self.relocate_overlay(v, buffer, start, end)?;
+            } else {
+                self.attach_overlay(v, buffer, start, end)?;
             }
-            target.intervals.insert(v, a, b, &target.anchors);
-            if evaporates {
-                target.evaporating.insert(a, v);
+            // GNU reinserts a node when its start moves.
+            if old.is_none_or(|(old_start, _)| old_start != start) {
+                self.note_overlay_insertion(buffer, v)?;
             }
-            let Object::Overlay(o) = self.object_mut(v)? else {
-                unreachable!()
-            };
-            o.buffer = buffer;
-            o.start = Some(a);
-            o.end = Some(b);
-            self.note_referrer(buffer, v.index(0)? - 1);
+            self.overlay_changed(v)?;
         }
-        if reinserted { self.note_overlay_insertion(buffer, v)?; }
-        // A move to the buffer and the range it has shows nothing new: its
-        // order among the others stays too.
-        if old != Some((start, end)) { self.overlay_changed(v)?; }
-        if evaporates {
-            self.evaporate_overlay(v)?;
+        if decorated && start == end {
+            let evaporate = self.intern("evaporate");
+            if self.overlay_get(v, evaporate)? != Value::NIL {
+                self.delete_overlay_object(v)?;
+            }
         }
         Ok(v)
+    }
+
+    fn relocate_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
+        let overlay = self.overlay(v)?;
+        let (a, b) = (overlay.start.unwrap(), overlay.end.unwrap());
+        let (front, rear) = (overlay.front, overlay.rear);
+        let target = self.overlay_store_mut(buffer)?;
+        target.intervals.remove(a, &target.anchors);
+        assert!(target.anchors.set(a, start, front));
+        assert!(target.anchors.set(b, end, rear));
+        target.intervals.insert(v, a, b, &target.anchors);
+        Ok(())
+    }
+
+    fn attach_overlay(&mut self, v: Value, buffer: Value, start: u32, end: u32) -> Result<()> {
+        let overlay = self.overlay(v)?;
+        let (front, rear) = (overlay.front, overlay.rear);
+        let evaporates = self.names.get("evaporate").is_some_and(|&slot| {
+            let key = Value::reference(slot + 1, 7);
+            overlay.properties.iter().any(|&(k, value)| k == key && value != Value::NIL)
+        });
+        self.delete_overlay_object(v)?;
+        let target = self.overlay_store_mut(buffer)?;
+        let a = target.anchors.create(start, front).ok_or("anchor limit")?;
+        let b = target.anchors.create(end, rear).ok_or("anchor limit")?;
+        if front == Bias::Right && rear == Bias::Left {
+            target.reversed_pairs.insert(a, b);
+        }
+        target.intervals.insert(v, a, b, &target.anchors);
+        if evaporates {
+            target.evaporating.insert(a, v);
+        }
+        let Object::Overlay(o) = self.object_mut(v)? else {
+            unreachable!()
+        };
+        o.buffer = buffer;
+        o.start = Some(a);
+        o.end = Some(b);
+        self.note_referrer(buffer, v.index(0)? - 1);
+        Ok(())
     }
     /// Count OVERLAY as BUFFER's latest insertion into its overlay tree.
     pub(crate) fn note_overlay_insertion(&mut self, buffer: Value, overlay: Value) -> Result<()> {
@@ -569,6 +617,7 @@ impl Vm {
     /// alternative; never `default-text-properties'.
     pub(crate) fn overlay_get(&self, overlay: Value, prop: Value) -> Result<Value> {
         let properties = &self.overlay(overlay)?.properties;
+        if properties.is_empty() { return Ok(Value::NIL); }
         let category = self.names.get("category").map(|&slot| Value::reference(slot + 1, 7));
         let mut fallback = Value::NIL;
         for &(key, value) in properties {
@@ -853,12 +902,7 @@ impl Vm {
         }
     }
 
-    pub(super) fn annotation_primitive(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-    ) -> Result<Value> {
+    pub(super) fn annotation_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::*;
         if p == GetCharProperty {
             if !(2..=3).contains(&n) { return Err("wrong primitive arity".into()); }
@@ -868,47 +912,33 @@ impl Vm {
         if (p as usize) < MakeMarker as usize {
             return self.text_annotation_primitive(p, start, n);
         }
+        if !annotation_arity(p, n) { return Err("wrong primitive arity".into()); }
         let mut fixed = [Value::NIL; 5];
-        let variable = if p == InsertBeforeMarkers && n > 5 {
+        let variable = if n > 5 {
             Some(self.mutator.stack[start..start + n].to_vec())
         } else {
+            fixed[..n].copy_from_slice(&self.mutator.stack[start..start + n]);
             None
         };
-        if n <= 5 {
-            fixed[..n].copy_from_slice(&self.mutator.stack[start..start + n]);
-        }
         let args = variable.as_deref().unwrap_or(&fixed[..n.min(5)]);
-        let arity = match p {
-            MakeMarker => n == 0,
-            SetMarker | MoveOverlay => {
-                if p == SetMarker {
-                    (2..=3).contains(&n)
-                } else {
-                    (3..=4).contains(&n)
-                }
-            }
-            CopyMarker => n <= 2,
-            MarkerPosition | MarkerBuffer | MarkerInsertionType | DeleteOverlay | OverlayStart
-            | OverlayEnd | NextOverlayChange => n == 1,
-            OverlaysAt => (1..=2).contains(&n),
-            SetMarkerInsertionType | OverlayGet | OverlaysIn => n == 2,
-            OverlayPut => n == 3,
-            MakeOverlay => (2..=5).contains(&n),
-            RemoveOverlays => n <= 4,
-            InsertBeforeMarkers => true,
-            _ => false,
-        };
-        if !arity {
-            return Err("wrong primitive arity".into());
-        }
         let x = args.first().copied().unwrap_or(Value::NIL);
-        let bias = |v| {
-            if v == Value::NIL {
-                Bias::Left
-            } else {
-                Bias::Right
-            }
-        };
+        match p {
+            InsertBeforeMarkers => self.insert_before_markers_primitive(args),
+            MakeOverlay => self.make_overlay_primitive(args),
+            MoveOverlay => self.move_overlay_primitive(x, args),
+            DeleteOverlay => self.delete_overlay_object(x).map(|()| Value::NIL),
+            OverlayStart | OverlayEnd => self.overlay_position_value(p, x),
+            OverlayGet => self.overlay_get(x, args[1]),
+            OverlayPut => self.overlay_put_primitive(x, args),
+            RemoveOverlays => self.remove_overlays_primitive(args),
+            OverlaysAt | OverlaysIn | NextOverlayChange => self.query_overlays_primitive(p, args),
+            _ => self.marker_primitive(p, x, args),
+        }
+    }
+
+    fn marker_primitive(&mut self, p: Primitive, x: Value, args: &[Value]) -> Result<Value> {
+        use Primitive::*;
+        let n = args.len();
         match p {
             MakeMarker => Ok(self.allocate_object(Object::Marker(Box::new(Marker {
                 buffer: Value::NIL,
@@ -923,30 +953,7 @@ impl Vm {
                 };
                 self.set_marker_object(x, args[1], buffer)
             }
-            CopyMarker => {
-                // Fcopy_marker: no MARKER makes a marker pointing nowhere.
-                if x == Value::NIL {
-                    let bias = if n == 2 { bias(args[1]) } else { Bias::Left };
-                    return Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 }))));
-                }
-                let pos = if x.as_integer().is_ok() {
-                    x
-                } else {
-                    self.marker_position_value(x)?
-                };
-                let buffer = if x.as_integer().is_ok() {
-                    self.current_marker_buffer()?
-                } else {
-                    self.marker(x)?.buffer
-                };
-                let m = self.allocate_object(Object::Marker(Box::new(Marker {
-                    buffer: Value::NIL,
-                    anchor: None,
-                    bias: if n == 2 { bias(args[1]) } else { Bias::Left },
-                    last_position: 0,
-                })));
-                self.set_marker_object(m, pos, buffer)
-            }
+            CopyMarker => self.copy_marker_primitive(x, args),
             MarkerPosition => self.marker_position_value(x),
             MarkerBuffer => Ok(self.marker(x)?.buffer),
             MarkerInsertionType => Ok(if self.marker(x)?.bias == Bias::Right {
@@ -955,248 +962,259 @@ impl Vm {
                 Value::NIL
             }),
             SetMarkerInsertionType => {
-                self.set_marker_bias(x, bias(args[1]))?;
+                self.set_marker_bias(x, annotation_bias(args[1]))?;
                 Ok(args[1])
-            }
-            InsertBeforeMarkers => {
-                let index = self.buffer_index()?;
-                if matches!(self.objects[index], Object::ByteBuffer(_)) {
-                    let (bytes, properties) = self.unibyte_insertion(args)?;
-                    let Object::ByteBuffer(b) = self.objects.entry_mut(index) else { unreachable!("unibyte buffer") };
-                    let at = b.point;
-                    b.insert_before_markers(&bytes)?;
-                    b.graft_properties(at, properties);
-                    self.display_state.version += 1;
-                    return Ok(Value::NIL);
-                }
-                let buffer = self.current_annotation_buffer()?;
-                let mut properties = properties::Properties::new();
-                let bytes = self.insertion_text(args, &mut properties)?;
-                let marks = self.family_record(index);
-                let edited = self.annotated_mut(buffer).and_then(|b| {
-                    let at = b.point;
-                    b.replace_with_bias(at..at, &bytes, true)?;
-                    b.properties.copy_into(at, &properties);
-                    Ok(())
-                });
-                self.family_fetch(marks);
-                edited?;
-                // An insertion empties no overlay; GNU's evaporates nothing.
-                Ok(Value::NIL)
-            }
-            MakeOverlay => {
-                let buffer = if n > 2 && args[2] != Value::NIL {
-                    args[2]
-                } else {
-                    self.current_annotation_buffer()?
-                };
-                // Validate before creating identity.
-                self.require_live_buffer(buffer)?;
-                self.mirror_shown(buffer)?;
-                self.overlay_position(buffer, args[0], true)?;
-                self.overlay_position(buffer, args[1], true)?;
-                let o = self.allocate_object(Object::Overlay(Box::new(Overlay {
-                    buffer: Value::NIL,
-                    start: None,
-                    end: None,
-                    front: if n > 3 { bias(args[3]) } else { Bias::Left },
-                    rear: if n > 4 { bias(args[4]) } else { Bias::Left },
-                    properties: Vec::new(),
-                    inserted: 0,
-                })));
-                self.move_overlay_object(o, args[0], args[1], buffer)
-            }
-            MoveOverlay => {
-                let buffer = if n == 4 && args[3] != Value::NIL {
-                    args[3]
-                } else {
-                    let b = self.overlay(x)?.buffer;
-                    if b == Value::NIL {
-                        self.current_annotation_buffer()?
-                    } else {
-                        b
-                    }
-                };
-                self.move_overlay_object(x, args[1], args[2], buffer)
-            }
-            DeleteOverlay => {
-                self.delete_overlay_object(x)?;
-                Ok(Value::NIL)
-            }
-            OverlayStart | OverlayEnd => {
-                if let Some((a, b)) = self.overlay_range(x)? {
-                    let buffer = self.annotated(self.overlay(x)?.buffer)?;
-                    Value::integer(
-                        (buffer
-                            .char_of_byte(ByteOffset(
-                                if p == OverlayStart { a } else { b } as usize
-                            ))?
-                            .0
-                            + 1) as i64,
-                    )
-                } else {
-                    Ok(Value::NIL)
-                }
-            }
-            OverlayGet => self.overlay_get(x, args[1]),
-            OverlayPut => {
-                // Foverlay_put: nothing a window shows changes while the
-                // value is `eq' both to the overlay's own, which display
-                // reads for some properties, and to the one the overlay
-                // gave, through its category when it had none of its own.
-                let own = self.overlay(x)?.properties.iter().find(|(k, _)| *k == args[1]).map_or(Value::NIL, |&(_, v)| v);
-                let changed = own != args[2] || self.overlay_get(x, args[1]).map_or(true, |old| old != args[2]);
-                let Object::Overlay(o) = self.object_mut(x)? else {
-                    unreachable!()
-                };
-                if let Some((_, v)) = o.properties.iter_mut().find(|(k, _)| *k == args[1]) {
-                    *v = args[2];
-                } else {
-                    o.properties.push((args[1], args[2]));
-                }
-                if changed { self.overlay_changed(x)?; }
-                let buffer = self.overlay(x)?.buffer;
-                let slot = args[1].index(7).ok().and_then(|i| i.checked_sub(1));
-                if slot.is_some_and(|i| self.names.get("evaporate") == Some(&i))
-                    && buffer != Value::NIL
-                {
-                    let anchor = self.overlay(x)?.start.unwrap();
-                    let list = &mut self.overlay_store_mut(buffer)?.evaporating;
-                    list.remove(&anchor);
-                    if args[2] != Value::NIL {
-                        list.insert(anchor, x);
-                        self.evaporate_overlay(x)?;
-                    }
-                }
-                Ok(args[2])
-            }
-            OverlaysAt | OverlaysIn | NextOverlayChange | RemoveOverlays => {
-                let buffer = self.current_annotation_buffer()?;
-                let (a, b) = if p == RemoveOverlays {
-                    let t = self.annotated(buffer)?;
-                    (
-                        if n == 0 || args[0] == Value::NIL {
-                            t.accessible().start.0 as u32
-                        } else {
-                            self.overlay_position(buffer, args[0], false)?
-                        },
-                        if n < 2 || args[1] == Value::NIL {
-                            t.accessible().end.0 as u32
-                        } else {
-                            self.overlay_position(buffer, args[1], false)?
-                        },
-                    )
-                } else if p == OverlaysIn {
-                    let Some((beg, end)) = self.overlays_in_bounds(buffer, x, args[1])? else { return Ok(Value::NIL) };
-                    let (a, b) = (self.overlay_position(buffer, beg, false)?, self.overlay_position(buffer, end, false)?);
-                    (a.min(b), a.max(b))
-                } else {
-                    let a = match self.overlay_position(buffer, x, false) {
-                        // Any position may be asked; none outside the
-                        // buffer is inside an overlay.
-                        Err(e) if p == OverlaysAt && e == "index out of range" => return Ok(Value::NIL),
-                        a => a?,
-                    };
-                    (a, a)
-                };
-                let (a, b) = (a.min(b), a.max(b));
-                let target = self.annotated(buffer)?;
-                let next = if p == NextOverlayChange {
-                    target
-                        .intervals
-                        .next(a, target.accessible().end.0 as u32, &target.anchors)
-                } else {
-                    0
-                };
-                let found = if p == NextOverlayChange {
-                    Vec::new()
-                } else {
-                    target
-                        .intervals
-                        .query_with_end(
-                            a,
-                            b,
-                            p == OverlaysAt,
-                            b == target.anchors.extent(),
-                            &target.anchors,
-                        )
-                        .0
-                };
-                match p {
-                    NextOverlayChange => Value::integer(
-                        (self
-                            .annotated(buffer)?
-                            .char_of_byte(ByteOffset(next as usize))?
-                            .0
-                            + 1) as i64,
-                    ),
-                    RemoveOverlays => {
-                        for o in found {
-                            if self
-                                .overlay_property(o, args.get(2).copied().unwrap_or(Value::NIL))?
-                                == args.get(3).copied().unwrap_or(Value::NIL)
-                            {
-                                let (s, e) = self.overlay_range(o)?.unwrap();
-                                let cv = |vm: &Self, p| {
-                                    Value::integer(
-                                        (vm.annotated(buffer)?
-                                            .char_of_byte(ByteOffset(p as usize))?
-                                            .0
-                                            + 1) as i64,
-                                    )
-                                };
-                                if s < a && e > b {
-                                    let mut left = self.overlay(o)?.clone();
-                                    left.buffer = Value::NIL;
-                                    left.start = None;
-                                    left.end = None;
-                                    left.front = Bias::Left;
-                                    left.rear = Bias::Left;
-                                    let copy =
-                                        self.allocate_object(Object::Overlay(Box::new(left)));
-                                    self.move_overlay_object(
-                                        copy,
-                                        cv(self, s)?,
-                                        cv(self, a)?,
-                                        buffer,
-                                    )?;
-                                    self.move_overlay_object(
-                                        o,
-                                        cv(self, b)?,
-                                        cv(self, e)?,
-                                        buffer,
-                                    )?;
-                                } else if s < a {
-                                    self.move_overlay_object(
-                                        o,
-                                        cv(self, s)?,
-                                        cv(self, a)?,
-                                        buffer,
-                                    )?;
-                                } else if e > b {
-                                    self.move_overlay_object(
-                                        o,
-                                        cv(self, b)?,
-                                        cv(self, e)?,
-                                        buffer,
-                                    )?;
-                                } else {
-                                    self.delete_overlay_object(o)?;
-                                }
-                            }
-                        }
-                        Ok(Value::NIL)
-                    }
-                    OverlaysAt if n == 2 && args[1] != Value::NIL => {
-                        let found = self.sort_overlays_for(found, args[1])?;
-                        Ok(self.list_value(&found.into_iter().rev().collect::<Vec<_>>()))
-                    }
-                    _ => Ok(self.list_value(&found)),
-                }
             }
             _ => Err("annotation primitive required".into()),
         }
     }
+
+    fn copy_marker_primitive(&mut self, x: Value, args: &[Value]) -> Result<Value> {
+        let n = args.len();
+        // Fcopy_marker: no MARKER makes a marker pointing nowhere.
+        if x == Value::NIL {
+            let bias = if n == 2 { annotation_bias(args[1]) } else { Bias::Left };
+            return Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 }))));
+        }
+        let pos = if x.as_integer().is_ok() {
+            x
+        } else {
+            self.marker_position_value(x)?
+        };
+        let buffer = if x.as_integer().is_ok() {
+            self.current_marker_buffer()?
+        } else {
+            self.marker(x)?.buffer
+        };
+        let m = self.allocate_object(Object::Marker(Box::new(Marker {
+            buffer: Value::NIL,
+            anchor: None,
+            bias: if n == 2 { annotation_bias(args[1]) } else { Bias::Left },
+            last_position: 0,
+        })));
+        self.set_marker_object(m, pos, buffer)
+    }
+
+    fn insert_before_markers_primitive(&mut self, args: &[Value]) -> Result<Value> {
+        let index = self.buffer_index()?;
+        if matches!(self.objects[index], Object::ByteBuffer(_)) {
+            let (bytes, properties) = self.unibyte_insertion(args)?;
+            let Object::ByteBuffer(b) = self.objects.entry_mut(index) else { unreachable!("unibyte buffer") };
+            let at = b.point;
+            b.insert_before_markers(&bytes)?;
+            b.graft_properties(at, properties);
+            self.display_state.version += 1;
+            return Ok(Value::NIL);
+        }
+        let buffer = self.current_annotation_buffer()?;
+        let mut properties = properties::Properties::new();
+        let bytes = self.insertion_text(args, &mut properties)?;
+        let marks = self.family_record(index);
+        let edited = self.annotated_mut(buffer).and_then(|b| {
+            let at = b.point;
+            b.replace_with_bias(at..at, &bytes, true)?;
+            b.properties.copy_into(at, &properties);
+            Ok(())
+        });
+        self.family_fetch(marks);
+        edited?;
+        // An insertion empties no overlay; GNU's evaporates nothing.
+        Ok(Value::NIL)
+    }
+
+    fn make_overlay_primitive(&mut self, args: &[Value]) -> Result<Value> {
+        let n = args.len();
+        let buffer = if n > 2 && args[2] != Value::NIL {
+            args[2]
+        } else {
+            self.current_annotation_buffer()?
+        };
+        // Validate before creating identity.
+        self.require_live_buffer(buffer)?;
+        self.mirror_shown(buffer)?;
+        self.overlay_position(buffer, args[0], true)?;
+        self.overlay_position(buffer, args[1], true)?;
+        let o = self.allocate_object(Object::Overlay(Box::new(Overlay {
+            buffer: Value::NIL,
+            start: None,
+            end: None,
+            front: if n > 3 { annotation_bias(args[3]) } else { Bias::Left },
+            rear: if n > 4 { annotation_bias(args[4]) } else { Bias::Left },
+            properties: Vec::new(),
+            inserted: 0,
+        })));
+        self.move_overlay_object(o, args[0], args[1], buffer)
+    }
+
+    fn move_overlay_primitive(&mut self, x: Value, args: &[Value]) -> Result<Value> {
+        let n = args.len();
+        let buffer = if n == 4 && args[3] != Value::NIL {
+            args[3]
+        } else {
+            let b = self.overlay(x)?.buffer;
+            if b == Value::NIL {
+                self.current_annotation_buffer()?
+            } else {
+                b
+            }
+        };
+        self.move_overlay_object(x, args[1], args[2], buffer)
+    }
+
+    fn overlay_position_value(&self, p: Primitive, x: Value) -> Result<Value> {
+        if let Some((a, b)) = self.overlay_range(x)? {
+            let buffer = self.annotated(self.overlay(x)?.buffer)?;
+            Value::integer(
+                (buffer
+                    .char_of_byte(ByteOffset(
+                        if p == Primitive::OverlayStart { a } else { b } as usize
+                    ))?
+                    .0
+                    + 1) as i64,
+            )
+        } else {
+            Ok(Value::NIL)
+        }
+    }
+
+    fn overlay_put_primitive(&mut self, x: Value, args: &[Value]) -> Result<Value> {
+        // Foverlay_put: nothing a window shows changes while the
+        // value is `eq' both to the overlay's own, which display
+        // reads for some properties, and to the one the overlay
+        // gave, through its category when it had none of its own.
+        let own = self.overlay(x)?.properties.iter().find(|(k, _)| *k == args[1]).map_or(Value::NIL, |&(_, v)| v);
+        let changed = own != args[2] || self.overlay_get(x, args[1]).map_or(true, |old| old != args[2]);
+        let Object::Overlay(o) = self.object_mut(x)? else {
+            unreachable!()
+        };
+        if let Some((_, v)) = o.properties.iter_mut().find(|(k, _)| *k == args[1]) {
+            *v = args[2];
+        } else {
+            o.properties.push((args[1], args[2]));
+        }
+        if changed { self.overlay_changed(x)?; }
+        let buffer = self.overlay(x)?.buffer;
+        let slot = args[1].index(7).ok().and_then(|i| i.checked_sub(1));
+        if slot.is_some_and(|i| self.names.get("evaporate") == Some(&i))
+            && buffer != Value::NIL
+        {
+            let anchor = self.overlay(x)?.start.unwrap();
+            let list = &mut self.overlay_store_mut(buffer)?.evaporating;
+            list.remove(&anchor);
+            if args[2] != Value::NIL {
+                list.insert(anchor, x);
+                self.evaporate_overlay(x)?;
+            }
+        }
+        Ok(args[2])
+    }
+
+    fn query_overlays_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
+        use Primitive::*;
+        let buffer = self.current_annotation_buffer()?;
+        let (a, b) = if p == OverlaysIn {
+            let Some((beg, end)) = self.overlays_in_bounds(buffer, args[0], args[1])? else { return Ok(Value::NIL); };
+            let a = self.overlay_position(buffer, beg, false)?;
+            let b = self.overlay_position(buffer, end, false)?;
+            (a.min(b), a.max(b))
+        } else {
+            let a = match self.overlay_position(buffer, args[0], false) {
+                // No overlay contains a position outside the buffer.
+                Err(e) if p == OverlaysAt && e == "index out of range" => return Ok(Value::NIL),
+                a => a?,
+            };
+            (a, a)
+        };
+        let target = self.annotated(buffer)?;
+        if p == NextOverlayChange {
+            let next = target.intervals.next(a, target.accessible().end.0 as u32, &target.anchors);
+            return Value::integer((target.char_of_byte(ByteOffset(next as usize))?.0 + 1) as i64);
+        }
+        let found = target.intervals.query_with_end(
+            a, b, p == OverlaysAt, b == target.anchors.extent(), &target.anchors,
+        ).0;
+        let sorted = args.get(1).copied().unwrap_or(Value::NIL);
+        if p == OverlaysAt && sorted != Value::NIL {
+            let found = self.sort_overlays_for(found, sorted)?;
+            return Ok(self.list_value(&found.into_iter().rev().collect::<Vec<_>>()));
+        }
+        Ok(self.list_value(&found))
+    }
+
+    fn remove_overlays_primitive(&mut self, args: &[Value]) -> Result<Value> {
+        let buffer = self.current_annotation_buffer()?;
+        let target = self.annotated(buffer)?;
+        let bound = |i: usize, default: ByteOffset| {
+            let value = args.get(i).copied().unwrap_or(Value::NIL);
+            if value == Value::NIL { Ok(default.0 as u32) } else { self.overlay_position(buffer, value, false) }
+        };
+        let a = bound(0, target.accessible().start)?;
+        let b = bound(1, target.accessible().end)?;
+        let (a, b) = (a.min(b), a.max(b));
+        let key = args.get(2).copied().unwrap_or(Value::NIL);
+        let value = args.get(3).copied().unwrap_or(Value::NIL);
+        if self.remove_covers_index(buffer, a, b, key, value)? {
+            self.clear_overlay_index(buffer)?;
+            return Ok(Value::NIL);
+        }
+        let found = target.intervals.query_with_end(
+            a, b, false, b == target.anchors.extent(), &target.anchors,
+        ).0;
+        for overlay in found {
+            if self.overlay_get(overlay, key)? == value {
+                self.exclude_overlay_span(buffer, overlay, a, b)?;
+            }
+        }
+        Ok(Value::NIL)
+    }
+
+    fn exclude_overlay_span(&mut self, buffer: Value, overlay: Value, a: u32, b: u32) -> Result<()> {
+        let (s, e) = self.overlay_range(overlay)?.unwrap();
+        let position = |vm: &Self, at| {
+            Value::integer((vm.annotated(buffer)?.char_of_byte(ByteOffset(at as usize))?.0 + 1) as i64)
+        };
+        if s < a && e > b {
+            let mut left = self.overlay(overlay)?.clone();
+            left.buffer = Value::NIL;
+            left.start = None;
+            left.end = None;
+            left.front = Bias::Left;
+            left.rear = Bias::Left;
+            let copy = self.allocate_object(Object::Overlay(Box::new(left)));
+            self.move_overlay_object(copy, position(self, s)?, position(self, a)?, buffer)?;
+            self.move_overlay_object(overlay, position(self, b)?, position(self, e)?, buffer)?;
+        } else if s < a {
+            self.move_overlay_object(overlay, position(self, s)?, position(self, a)?, buffer)?;
+        } else if e > b {
+            self.move_overlay_object(overlay, position(self, b)?, position(self, e)?, buffer)?;
+        } else {
+            self.delete_overlay_object(overlay)?;
+        }
+        Ok(())
+    }
+}
+
+fn annotation_arity(p: Primitive, n: usize) -> bool {
+    use Primitive::*;
+    match p {
+        MakeMarker => n == 0,
+        SetMarker => (2..=3).contains(&n),
+        MoveOverlay => (3..=4).contains(&n),
+        CopyMarker => n <= 2,
+        MarkerPosition | MarkerBuffer | MarkerInsertionType | DeleteOverlay | OverlayStart
+        | OverlayEnd | NextOverlayChange => n == 1,
+        OverlaysAt => (1..=2).contains(&n),
+        SetMarkerInsertionType | OverlayGet | OverlaysIn => n == 2,
+        OverlayPut => n == 3,
+        MakeOverlay => (2..=5).contains(&n),
+        RemoveOverlays => n <= 4,
+        InsertBeforeMarkers => true,
+        _ => false,
+    }
+}
+
+fn annotation_bias(value: Value) -> Bias {
+    if value == Value::NIL { Bias::Left } else { Bias::Right }
 }
 
 impl Vm {
