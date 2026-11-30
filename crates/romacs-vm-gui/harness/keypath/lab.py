@@ -78,8 +78,13 @@ class Keys:
         self.pending = bytearray()
         self.log = stack.enter_context((root / "injections.jsonl").open("w", buffering=1))
         self.seq = 0
-        if self.read() != {"type": "ready", "clock_id": time.CLOCK_MONOTONIC}:
+        ready = self.read()
+        if ready.get("type") != "ready" or ready.get("clock_id") != time.CLOCK_MONOTONIC:
             raise RuntimeError("keyboard did not establish CLOCK_MONOTONIC")
+        rate, delay = ready.get("repeat_rate"), ready.get("repeat_delay_ms")
+        if (rate, delay) != (RATE, DELAY):
+            raise RuntimeError(f"seat announced repeat {rate} Hz after {delay} ms, expected {RATE} / {DELAY}")
+        self.repeat = dict(rate=rate, delay_ms=delay)
 
     def read(self):
         fd = self.proc.stdout.fileno()

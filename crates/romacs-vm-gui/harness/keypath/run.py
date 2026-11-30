@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure injected key to the first headless present of its settled ink."""
 from argparse import ArgumentParser
-from collections import namedtuple
+from collections import Counter, namedtuple
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -17,7 +17,7 @@ import lisp_share
 from lab import Lab, private_env, spawn, wait
 from receipts import join
 from score import latency_summary, refresh_summary
-from trials import PHASES, Row, calibrate, observe_refresh, phase
+from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = (*apps.FIXTURES, "chat", "terminal")
@@ -47,6 +47,7 @@ def args_for(argv=None):
     parser.add_argument("--render-node", type=Path)
     parser.add_argument("--runtime", type=Path, default=os.environ.get("ROMACS_RUNTIME_ROOT", HERE.parents[3]))
     parser.add_argument("--lisp", type=Path, default=os.environ.get("ROMACS_LISP_DIR"))
+    parser.add_argument("--agent-bin-dir", type=Path, help="agent host and MCP companions for chat")
     parser.add_argument("--grammars", type=Path, help="Emacs tree-sitter grammar directory")
     parser.add_argument("--native", type=Path, required=True, help="directory from build-native.sh")
     parser.add_argument("--output", type=Path, default=Path.home() / ".cache/romacs/keypath")
@@ -63,7 +64,7 @@ def args_for(argv=None):
         if command is None:
             parser.error(f"supply --{attr} with an executable path")
         setattr(args, attr, command)
-    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier"):
+    for attr in ("native", "output", "runtime", "lisp", "mesa", "grammars", "lisp_share_classifier", "agent_bin_dir"):
         value = getattr(args, attr)
         if value is not None:
             setattr(args, attr, value.expanduser().resolve())
@@ -131,6 +132,8 @@ def open_session(result, root, spec, args, binary):
     with ExitStack() as stack:
         lab = Lab(stack, root, args)
         result["mode"] = lab.mode
+        result["repeat"] = lab.keys.repeat
+        result["heartbeat_only"] = observe_refresh(lab, (0, 0, 0, 0), spec.refresh)
         argv, env = apps.prepare(app_root, spec.app, spec.fixture, binary, lab.env["WAYLAND_DISPLAY"], args)
         launch, env = sandbox(args, argv, env, app_root)
         started = time.monotonic_ns()
@@ -147,6 +150,7 @@ def open_session(result, root, spec, args, binary):
         wait(lambda: "[map] identifier=" in log.read_text(errors="replace"), "mapped application surface", 55, app)
         result["startup_ready_ms"] = (time.monotonic_ns() - started)/1e6
         marker = calibrate(lab, app, app_root, spec.terminal)
+        warmup(lab, marker, app, app_root, spec)
         result["startup_through_calibration_ms"] = (time.monotonic_ns() - started)/1e6
         result["marker"] = dict(caret=marker.caret, pitch=marker.pitch, roi=marker.roi)
         yield Opened(lab, marker, app, app_root)
@@ -157,7 +161,7 @@ def session(result, root, spec, args, binary):
         if not isinstance(opened, Opened):
             return opened
         lab, marker, app, app_root = opened
-        result["refresh"] = observed = observe_refresh(lab, marker, spec.refresh)
+        result["refresh"] = observed = observe_refresh(lab, marker.roi, spec.refresh)
         if not spec.smoke and (observed["problem"] or not observed["verified"]):
             return "refused", "compositor cadence or pixel coverage unverified"
         status = drive(result, lab, marker, app, app_root, spec, args)
@@ -188,6 +192,7 @@ def run_session(run, spec, args, binary):
             tape.unlink()
     if status:
         result["status"], result["reason"] = status
+    result["key_accounting"] = {name: refusals(result, name) for name in PHASES}
     return result
 
 
@@ -227,27 +232,40 @@ def display(value, fraction=False):
     return f"{value:.1%}" if fraction else f"{value:.2f}"
 
 
+def refusals(result, name):
+    keys = result["phases"].get(name, [])
+    physical = keys[0] if name == "held" and keys else None
+    samples = (physical["letters"] or keys) if physical else keys
+    bad = Counter(key["reason"] for key in samples if key.get("reason"))
+    n = sum(bad.values())
+    reason = (result.get("reason") or result["errors"].get(name)
+              or (physical and physical["reason"]) or ("phase not reached" if not samples else None))
+    status = result.get("status") or ("refused" if reason or n*20 > len(samples) else "joined")
+    return dict(status=status, attempted=len(samples), refused=n, reason=reason, reasons=dict(bad))
+
+
 def phase_report(result, name):
     keys = result["phases"].get(name, [])
-    bad = [key["reason"] for key in keys if key.get("reason")]
-    status = result.get("status") or ("refused" if bad or name in result["errors"] or not keys else "joined")
-    reason = result.get("reason") or result["errors"].get(name) or (bad[0] if bad else None)
-    receipt_problem = next((key["receipt_problem"] for key in keys if key.get("receipt_problem")), None)
-    if not keys and not reason:
-        reason = "phase not reached"
+    counts = result["key_accounting"][name]
+    details = [counts["reason"]] if counts["reason"] else []
+    details.extend(f"{count} × {cause}" for cause, count in counts["reasons"].items()
+                   if cause != counts["reason"])
     summary = latency_summary([key for key in keys if not key.get("reason")])
     if name == "held" and keys:
         held = keys[0]["held"]
-        detail = "p50/p95/max ms " + "/".join(display(held[k]) for k in ("p50_ms", "p95_ms", "max_ms"))
-        detail += f"; CV {display(held['cv'])}"
+        details.append("p50/p95/max ms " + "/".join(display(held[k]) for k in ("p50_ms", "p95_ms", "max_ms"))
+                       + f", CV {display(held['cv'])}")
+        details.append(f"first repeat {display(keys[0]['repeat_present_delay_ms'])} ms, "
+                       f"steady p50 {display(keys[0]['repeat_steady']['p50_ms'])} ms")
         summary |= {key: None for key in ("first", "two", "p50_ms", "p99_ms")}
         summary["n"] = held["n"]
-    else:
-        detail = reason or ""
+    if problem := next((key["receipt_problem"] for key in keys if key.get("receipt_problem")), None):
+        details.append(problem)
     drawn = f"{summary['drawn_n']} / {display(summary['drawn_p50_ms'])} / {display(summary['drawn_p99_ms'])}"
-    return [result["app"], result["fixture"], name, status, str(summary["n"]), display(summary["first"], True),
-            display(summary["two"], True), display(summary["p50_ms"]), display(summary["p99_ms"]), drawn,
-            " · ".join(dict.fromkeys(part for part in (reason, detail, receipt_problem) if part))]
+    return [result["app"], result["fixture"], name, counts["status"], str(summary["n"]),
+            f"{counts['refused']}/{counts['attempted']}",
+            display(summary["first"], True), display(summary["two"], True),
+            display(summary["p50_ms"]), display(summary["p99_ms"]), drawn, " · ".join(details)]
 
 
 def table_row(cells):
@@ -287,12 +305,18 @@ def report(data):
                          f"present mode {gfx['present_mode'] or 'unreported'}, "
                          f"{display(cadence.get('median_hz'))} Hz median / {display(cadence.get('mean_hz'))} Hz mean"
                          + (" (verified)" if cadence.get("verified") and not cadence.get("problem")
-                            else " (unverified)"))
-    lines += ["", "| App | Fixture | Workload | Status | n | First | Within two | p50 ms | p99 ms | Romacs drawn n / p50 / p99 ms | Detail |",
-              "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
+                            else " (unverified)")
+                         + f", heartbeat only {display(row.get('heartbeat_only', {}).get('mean_hz'))} Hz mean"
+                         + (f", seat repeat {row['repeat']['rate']} Hz after {row['repeat']['delay_ms']} ms"
+                            if row.get("repeat") else ""))
+    lines += ["", "| App | Fixture | Workload | Status | n | Refused / attempted | First | Within two | p50 ms | p99 ms | Romacs drawn n / p50 / p99 ms | Detail |",
+              "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
     for result in data["sessions"]:
         for name in PHASES:
-            lines.append(table_row(phase_report(result, name)))
+            row = phase_report(result, name)
+            if cadence := result.get("phase_refresh", {}).get(name):
+                row[-1] += f" · presents {display(cadence['mean_hz'])} Hz mean"
+            lines.append(table_row(row))
     if "lisp_share" in data:
         lines.extend(share_report(data["lisp_share"]))
     return "\n".join(lines) + "\n"

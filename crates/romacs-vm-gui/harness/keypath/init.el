@@ -24,6 +24,33 @@
   (with-temp-file (expand-file-name "ready" (getenv "KEYPATH_ROOT"))
     (insert text "\n")))
 
+(defun keypath-warm ()
+  "Finish parsing and fontifying the calibrated insertion buffer."
+  (interactive)
+  (let ((status
+         (condition-case err
+             (progn
+               (when (fboundp 'treesit-parser-list)
+                 (mapc #'treesit-parser-root-node (treesit-parser-list)))
+               (font-lock-ensure (point-min) (point-max))
+               "ready")
+           (error (format "%S" err)))))
+    (with-temp-file (expand-file-name "warm" (getenv "KEYPATH_ROOT"))
+      (insert status "\n"))))
+
+(defun keypath-editor-spot ()
+  "Set the insertion line to its mode's indentation and open a blank span."
+  (goto-char (point-min))
+  (forward-line 50)
+  (let ((suffix (buffer-substring-no-properties
+                 (progn (back-to-indentation) (point)) (line-end-position))))
+    (delete-region (line-beginning-position) (line-end-position))
+    (indent-according-to-mode)
+    (end-of-line)
+    (save-excursion (insert (make-string 32 ?\s) suffix)))
+  (local-set-key [f8] #'keypath-warm)
+  (recenter))
+
 (defun keypath-editor ()
   "Visit the synthetic editing buffer and move to its insertion column."
   (when-let ((grammars (getenv "KEYPATH_GRAMMARS")))
@@ -41,10 +68,7 @@
       (setq-local mode-line-format nil display-line-numbers nil)
       (when (fboundp 'electric-pair-local-mode) (electric-pair-local-mode -1))
       (when (fboundp 'electric-indent-local-mode) (electric-indent-local-mode -1))
-      (goto-char (point-min))
-      (forward-line 50)
-      (forward-char 4)
-      (recenter)
+      (keypath-editor-spot)
       (cond
        ((not (or (eq major-mode mode)
                  (and (eq mode 'markdown-mode) (eq major-mode 'romacs-markdown-mode))))
@@ -74,6 +98,7 @@
     (romacs-agent-show (romacs-agent-start root nil "Synthetic composer" "codex"))
     (goto-char (point-max))
     (insert "    ")
+    (local-set-key [f8] #'keypath-warm)
     (setq-local mode-line-format nil)
     (keypath-ready "ready romacs-agent-log-mode")))
 

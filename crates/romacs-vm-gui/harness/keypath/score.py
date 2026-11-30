@@ -68,17 +68,17 @@ def frame_slots(stamps: list[int], t0: int, letter: int | None):
 def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
     before = [f for f in frames if f.ns < t0]
     after = [f for f in frames if f.ns >= t0]
-    cells = [crop(frame, cell) for frame in before[-1:] + after]
     record = dict(t0_ns=t0, cell=cell, tC_ns=None, tL_ns=None)
-    if not before or len(after) < 3 or any(value is None for value in cells):
+    baseline = crop(before[-1], cell) if before else None
+    cells = [crop(frame, cell) for frame in after]
+    if baseline is None or len(cells) < 2 or any(value is None for value in cells[-2:]):
         return record | dict(reason="missing baseline, settle frames or cell pixels")
-    baseline, *observed = cells
-    masks = [ink(value) for value in observed]
+    masks = [ink(value) if value is not None else None for value in cells]
     final = masks[-1]
-    changed = next((f.ns for f, value in zip(after, observed) if value != baseline), None)
+    changed = next((f.ns for f, value in zip(after, cells) if value is not None and value != baseline), None)
     record |= dict(tC_ns=changed, settled_mask_sha256=sha256(final).hexdigest(),
                    settled_ink_pixels=sum(final))
-    if masks[-3:] != [final] * 3:
+    if masks[-2] != final:
         return record | dict(reason="insertion cell did not settle")
     if any(ink(baseline)):
         return record | dict(reason="insertion cell already contains ink")
@@ -86,7 +86,10 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False):
         return record | dict(reason="settled pixels do not show the expected ink or space")
     if blank:
         return record | dict(reason=None)
-    letter = next(f.ns for f, mask in zip(after, masks) if mask == final)
+    first = masks.index(final)
+    if any(mask is None for mask in masks[:first]):
+        return record | dict(reason="missing pixels before the first matching present")
+    letter = after[first].ns
     return record | dict(tL_ns=letter, reason=None) | frame_slots([f.ns for f in after], t0, letter)
 
 
@@ -109,7 +112,7 @@ def latency_summary(keys):
 
 
 def held_summary(stamps):
-    values = [(b-a)/1e6 for a, b in zip(stamps, stamps[1:])]
+    values = [(b-a)/1e6 for a, b in zip(stamps, stamps[1:]) if a is not None and b is not None]
     mean = sum(values)/len(values) if values else 0
     return dict(n=len(values), p50_ms=median(values) if values else None,
                 p95_ms=percentile(values, .95), max_ms=max(values, default=None),

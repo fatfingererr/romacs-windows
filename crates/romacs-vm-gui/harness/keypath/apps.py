@@ -43,7 +43,20 @@ FIXTURES = {
 def make_fixture(root, name):
     fixture = FIXTURES[name]
     lines = [fixture.line.format(i=i) for i in range(1, 101)]
-    lines[LINE-1] = " " * 36 + lines[LINE-1]
+    # Keep the insertion line inside a real body, with blank cells before
+    # its existing text. The Emacs fixture computes its own indentation.
+    body = {
+        "c-ts": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
+        "c-classic": ("void keypath_fixture(void)", "{", "/* sentence */", "}"),
+        "rust": ("fn keypath_fixture() {", "    // fixture body", "// sentence", "}"),
+        "python": ("def keypath_fixture():", "    pass", "# sentence", ""),
+        "elisp": ("(progn", "  (ignore)", ";; sentence", ")"),
+    }.get(name)
+    if body:
+        opening, prior, suffix, closing = body
+        lines[LINE-3:LINE+1] = [opening, prior, " "*36+suffix, closing]
+    else:
+        lines[LINE-1] = " "*36 + lines[LINE-1]
     path = root / f"fixture.{fixture.suffix}"
     path.write_text("\n".join(lines) + "\n")
     return path
@@ -153,6 +166,8 @@ def prepare(root, app, fixture, binary, wayland, args):
         env["ROMACS_PRESENT_TRACE"] = str(root / "present.jsonl")
         return emacs_command(app, binary, env, args), env
     if fixture == "chat":
+        if args.agent_bin_dir:
+            env["PATH"] = f"{args.agent_bin_dir}{os.pathsep}{env.get('PATH', '')}"
         (root / "provider").mkdir()
         env["KEYPATH_PROVIDER"] = str(HERE / "fake_codex.py")
         return emacs_command(app, binary, env, args), env

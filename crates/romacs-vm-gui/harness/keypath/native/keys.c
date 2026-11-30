@@ -29,6 +29,46 @@ static uint32_t shift_mask(struct zwp_virtual_keyboard_v1 *keyboard) {
     xkb_context_unref(context);
     return UINT32_C(1) << shift;
 }
+struct repeat_settings {
+    int32_t rate, delay;
+};
+
+static void client_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
+                          int32_t fd, uint32_t size) {
+    (void)data; (void)keyboard; (void)format; (void)size;
+    close(fd);
+}
+
+static void client_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                         struct wl_surface *surface, struct wl_array *keys) {
+    (void)data; (void)keyboard; (void)serial; (void)surface; (void)keys;
+}
+
+static void client_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                         struct wl_surface *surface) {
+    (void)data; (void)keyboard; (void)serial; (void)surface;
+}
+
+static void client_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                       uint32_t stamp, uint32_t key, uint32_t state) {
+    (void)data; (void)keyboard; (void)serial; (void)stamp; (void)key; (void)state;
+}
+
+static void client_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                             uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
+    (void)data; (void)keyboard; (void)serial; (void)depressed; (void)latched; (void)locked; (void)group;
+}
+
+static void client_repeat(void *data, struct wl_keyboard *keyboard, int32_t rate, int32_t delay) {
+    (void)keyboard;
+    *(struct repeat_settings *)data = (struct repeat_settings){rate, delay};
+}
+
+static const struct wl_keyboard_listener keyboard_events = {
+    .keymap = client_keymap, .enter = client_enter, .leave = client_leave,
+    .key = client_key, .modifiers = client_modifiers, .repeat_info = client_repeat,
+};
+
 int main(void) {
     struct wayland w={0};
     connect_wayland(&w);
@@ -37,7 +77,14 @@ int main(void) {
     if (w.clock_id != CLOCK_MONOTONIC) die("requires CLOCK_MONOTONIC presentation");
     uint32_t shift = shift_mask(keyboard);
     if (wl_display_roundtrip(w.display)<0) die("create virtual keyboard");
-    printf("{\"type\":\"ready\",\"clock_id\":%u}\n", w.clock_id);
+    struct repeat_settings repeat = {-1, -1};
+    struct wl_keyboard *client = wl_seat_get_keyboard(w.seat);
+    wl_keyboard_add_listener(client, &keyboard_events, &repeat);
+    if (wl_display_roundtrip(w.display)<0 || repeat.rate < 0 || repeat.delay < 0)
+        die("read the seat's wl_keyboard.repeat_info");
+    printf("{\"type\":\"ready\",\"clock_id\":%u,\"repeat_rate\":%d,\"repeat_delay_ms\":%d}\n",
+           w.clock_id, repeat.rate, repeat.delay);
+    wl_keyboard_release(client);
     fflush(stdout);
     char line[128];
     while (fgets(line,sizeof line,stdin)) {

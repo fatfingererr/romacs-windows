@@ -25,13 +25,12 @@ static void on_clock(void *data, struct wp_presentation *object, uint32_t clock_
 }
 static const struct wp_presentation_listener presentation_events = { .clock_id = on_clock };
 static void on_global(void *data, struct wl_registry *r, uint32_t id, const char *name, uint32_t version) {
-    (void)version;
     struct wayland *w = data;
 #define BIND(member, type, ver) if (!strcmp(name, #type)) w->member = wl_registry_bind(r,id,&type##_interface,ver)
     BIND(output, wl_output, 1);
     else BIND(compositor, wl_compositor, 4);
     else BIND(shm, wl_shm, 1);
-    else BIND(seat, wl_seat, 1);
+    else BIND(seat, wl_seat, version >= 4 ? 4 : version);
     else BIND(presentation, wp_presentation, 1);
     else BIND(layers, zwlr_layer_shell_v1, 1);
     else BIND(keyboards, zwp_virtual_keyboard_manager_v1, 1);

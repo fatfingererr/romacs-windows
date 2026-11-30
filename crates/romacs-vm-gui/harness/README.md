@@ -771,12 +771,13 @@ for that tree. The GNU oracle comes from `ROMACS_GNU_ORACLE` or `--gnu`.
 `--grammars DIR` supplies compatible C and Rust tree-sitter libraries for
 both Emacsen if their normal lookup cannot find them. Active parsers are
 checked before tree-sitter workloads. The chat fixture uses a local fake
-Codex app-server and needs the Romacs agent host and MCP companions. The
-other app binary flags default to PATH lookups.
+Codex app-server and needs the Romacs agent host and MCP companions on
+PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
+The other app binary flags default to PATH lookups.
 
 ```sh
-forge run --class light --nice 19 --wait --timeout 20 -- \
-  ionice -c3 timeout 19m python3 -B "$keypath/run.py" smoke \
+forge run --class light --nice 19 --wait --timeout 24 -- \
+  ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
     --romacs "$ROMACS" --runtime "$RUNTIME" \
     --compositor "$out/compositor/bin/labwc" --native "$out/native" \
     --output "$out" --refresh 120
@@ -786,9 +787,14 @@ Use `--app` and `--fixture` repeatedly to select a smaller run. A full
 refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
 after known unsupported combinations, including the GNU Markdown
 availability check. Each session runs single, sentence, and held
-workloads. Smoke uses three single presses and one 10 keys/s sentence.
-Timed uses 120 single presses and 12 sentences. Both use one held press
-at the configured 30 Hz repeat rate after a 300 ms delay. Run `timed
+workloads. Smoke uses 20 single presses and one 10 keys/s sentence.
+Timed uses 120 single presses and 12 sentences. Calibration types and
+deletes five real keys before scoring. Both Emacsen then finish the
+initial parse and fontification in the insertion buffer and the harness
+waits for a stable blank starting cell. Both run modes use one held press.
+The driver verifies that the Wayland seat advertises 30 Hz repeat after
+300 ms. The report includes the observed gap to the first repeated
+letter and the steady repeat interval. Run `timed
 --quiet-window` separately for `--refresh 120` and `--refresh 240` only
 during an authorized Forge quiet window while
 `~/.local/state/forge/quiet.HOLD` exists. Allow a separate window budget
@@ -799,15 +805,22 @@ The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
 heartbeat keeps output presents observable when the client is idle.
 The compositor joins each region readback to the output commit and its
 actual presentation. It reads the calibrated insertion row, away from
-the heartbeat. This is a headless compositor endpoint. The report
-records the observed cadence and the app's graphics information when
-its logs expose it.
+the heartbeat. This is a headless compositor endpoint. The report gives
+cadence before app launch with only the heartbeat active, after
+calibration with region readback, and during each workload. It records
+the app's graphics information when its logs expose it.
 
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present of that cell's settled ink mask. The mask
 excludes the background and the magenta caret with a small RGB tolerance.
 Later recolouring with the same raster mask leaves the endpoint intact.
-Spaces retain advance and first-change evidence with no ink latency.
+The sentence starts at the mode's indentation. Its expected cells are
+spaced from the calibrated caret by the fixed input string. A stable
+observed insertion shift is recorded with the expected and scored cells.
+Spaces retain advance and first-change evidence. Individual keys with
+ambiguous pixels or missing presents keep a refusal reason and are
+excluded from latency statistics. A row with more than 5% refused keys
+is marked refused, as are rows with setup or workload failures.
 First possible is the first actual present at or after `t0 + 1 ms`.
 Within two includes the first and second possible presents. Held rows
 count letter-to-letter intervals, including the gap to the first repeat

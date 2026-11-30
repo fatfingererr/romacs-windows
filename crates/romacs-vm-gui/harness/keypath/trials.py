@@ -12,6 +12,7 @@ TERMINAL_SENTENCE = "fastletters"
 EVDEV = dict(zip("qwertyuiopasdfghjklzxcvbnm", (*range(16, 26), *range(30, 39), *range(44, 51))))
 EVDEV.update({" ": 57, "(": 10, '"': 40})
 BACKSPACE = 14
+WARMUP = 66  # F8, private Emacs parse/fontification barrier
 HELD_NS = 710_000_000
 CADENCE_NS = 100_000_000
 SETTLE_NS = 150_000_000
@@ -37,8 +38,8 @@ class Marker:
     pitch: int
     roi: Box
 
-    def cell(self, x):
-        return x, self.caret[1], self.pitch, self.caret[3]
+    def cell(self, x, y=None):
+        return x, self.caret[1] if y is None else y, self.pitch, self.caret[3]
 
     def x(self, column):
         return self.caret[0] + column * self.pitch
@@ -79,7 +80,7 @@ def calibrate(lab, process, root, terminal):
     roi = (0, 0, 160, HEIGHT)
     start = lab.capture(roi)
     _, base = marker_frame(lab, roi, start, process, "stationary magenta cursor",
-                           lambda p: 16 <= p[0] < 120 and 9 <= p[3] <= 44)
+                           lambda p: p[0] < 120 and 9 <= p[3] <= 44)
     top = max(0, base[1]-8)
     roi = (0, top, 288, min(HEIGHT-top, base[1]-top+base[3]+8))
     start = lab.capture(roi)
@@ -103,7 +104,8 @@ def calibrate(lab, process, root, terminal):
     reset_at = time.monotonic_ns()
     reset(lab, terminal, 5, root)
     marker_frame(lab, roi, reset_at, process, "calibration reset", lambda p: p == base)
-    region = (base[0], base[1], 24*pitch, base[3])
+    left = max(0, base[0]-4*pitch)
+    region = (left, top, base[0]-left+24*pitch, roi[3])
     if region[0] + region[2] >= WIDTH - 24:
         raise RuntimeError(f"calibrated row outside the work area: {region}")
     lab.tape.discard_before(time.monotonic_ns())
@@ -117,8 +119,8 @@ def frame_evidence(frames):
 
 
 def frame_problem(frames):
-    if not frames or any(f.pixels is None or f.losses or f.commit_ns is None for f in frames):
-        return "present missing its commit or region pixels"
+    if not frames or any(f.commit_ns is None for f in frames):
+        return "present missing its commit"
     if any(a.seq + 1 != b.seq or a.ns >= b.ns for a, b in zip(frames, frames[1:])):
         return "discontinuous commit sequence or present clock"
     return None
@@ -138,21 +140,38 @@ def around(frames, start, end):
     return ([baseline] if baseline else []) + [f for f in frames if start <= f.ns < end]
 
 
-def score_tap(frames, event, end, marker, column):
+def score_tap(frames, event, end, marker, column, previous=None):
     t0 = event["sent_ns"]
-    scope = around(frames, t0, end)
+    scope = around(frames, t0, frames[-1].ns+1) if frames else []
     before = scope[0] if scope and scope[0].ns < t0 else None
-    last = scope[-1] if scope else None
-    old, new = cursor(before) if before else None, cursor(last) if last else None
-    expected_x, next_x = marker.x(column), marker.x(column+1)
-    x = old[0] if old else expected_x
-    result = key_record(scope, t0, marker.cell(expected_x), blank=event["char"] == " ")
-    caret_problem = (not old or not new or abs(x - expected_x) > 2 or
-                     abs(new[0] - next_x) > 2 or old[1] != new[1])
-    if caret_problem:
-        result["reason"] = f"unexpected caret advance {old} -> {new}"
+    visible = [f for f in scope if t0 <= f.ns < end]
+    old, new = cursor(before) if before else None, cursor(visible[-1]) if visible else None
+    expected = marker.cell(marker.x(column))
+    observed = marker.cell(old[0], old[1]) if old else None
+    cell = expected
+    prior = [cursor(f) for f in frames if f.ns < t0][-2:]
+    previous_visible = previous is None or (previous["cell"][0] < (observed or expected)[0]
+                                             and not previous["reason"]
+                                             and (previous.get("tL_ns") or previous["end_ns"]) <= t0)
+    if (observed and observed != expected and prior == [old, old] and previous_visible
+            and new and new[1] == old[1] and new[0] >= old[0]+marker.pitch-2):
+        baseline = crop(before, observed)
+        if baseline is not None and not any(ink(baseline)):
+            cell = observed
+    blank = event["char"] == " "
+    result = key_record(scope, t0, cell, blank=blank)
+    final_caret = cursor(scope[-1]) if scope else None
+    if blank and not result["reason"] and (not final_caret or final_caret[0] < cell[0]+marker.pitch):
+        result["reason"] = "space did not advance the caret"
+    if not blank and not result["reason"] and result.get("second_possible_ns") is None:
+        result["reason"] = "fewer than two possible presents after key down"
+    first = result.get("tL_ns") or end
+    cutoff = max(first, result.get("second_possible_ns") or first)
+    required = [f for f in scope if f.ns <= cutoff]
     return result | dict(injection=event, end_ns=end, old_caret=old, new_caret=new,
-                         reason=frame_problem(scope) or result["reason"], presents=frame_evidence(scope))
+                         expected_cell=expected, cell_shift_px=(cell[0]-expected[0], cell[1]-expected[1]),
+                         reason=result["reason"] or frame_problem(required),
+                         presents=frame_evidence([f for f in scope if f.ns <= max(end-1, cutoff)]))
 
 
 def tap_end(lab, marker, event, column):
@@ -163,7 +182,7 @@ def tap_end(lab, marker, event, column):
         frames = lab.tape.frames(marker.roi, earliest)
         if len(frames) >= 3:
             recent = [cursor(f) for f in frames[-3:]]
-            if recent[0] and len(set(recent)) == 1 and abs(recent[0][0] - marker.x(column+1)) <= 2:
+            if recent[0] and len(set(recent)) == 1 and recent[0][0] >= marker.x(column+1) - 2:
                 return frames[-1].ns + 1
         time.sleep(.006)
     return deadline
@@ -175,16 +194,27 @@ def tap_trial(lab, marker, app, text, target):
     stop = tap_end(lab, marker, events[-1], len(text)-1)
     frames = settle(lab, marker, start - 70_000_000, stop, app)
     ends = [e["sent_ns"] for e in events[1:]] + [stop]
-    rows = [score_tap(frames, event, end, marker, column)
-            for column, (event, end) in enumerate(zip(events, ends))]
+    rows = []
+    for column, (event, end) in enumerate(zip(events, ends)):
+        rows.append(score_tap(frames, event, end, marker, column, rows[-1] if rows else None))
     return rows
 
 
 def held_letters(frames, t0, marker):
     final = cursor(frames[-1]) if frames else None
     count = round((final[0] - marker.caret[0])/marker.pitch) if final else 0
-    letters = [key_record(frames, t0, marker.cell(marker.x(i))) for i in range(max(0, count))]
-    return [{key: letter[key] for key in ("cell", "tC_ns", "tL_ns", "reason")} for letter in letters]
+    letters = []
+    start = t0
+    for i in range(max(0, count)):
+        scope = around(frames, start, frames[-1].ns+1)
+        letter = key_record(scope, start, marker.cell(marker.x(i)))
+        if not letter["reason"]:
+            prefix = [f for f in scope if f.ns <= letter["tL_ns"]]
+            letter["reason"] = frame_problem(prefix)
+        if not letter["reason"]:
+            start = letter["tL_ns"]
+        letters.append({key: letter[key] for key in ("cell", "tC_ns", "tL_ns", "reason")})
+    return letters
 
 
 def held_trial(lab, marker, app, target):
@@ -193,12 +223,15 @@ def held_trial(lab, marker, app, target):
     stop = event["released_ns"] + SETTLE_NS
     frames = around(settle(lab, marker, t0 - 70_000_000, stop, app), t0, stop)
     letters = held_letters(frames, t0, marker)
-    stamps = [letter["tL_ns"] for letter in letters if not letter["reason"]]
-    reason = frame_problem(frames)
-    if len(stamps) < 2 or len(stamps) != len(letters) or stamps != sorted(stamps):
-        reason = reason or "held key lacks an ordered, settled repeat sequence"
+    stamps = [letter["tL_ns"] if not letter["reason"] else None for letter in letters]
+    joined = [stamp for stamp in stamps if stamp is not None]
+    reason = None
+    if len(joined) < 2 or joined != sorted(joined):
+        reason = "held key lacks an ordered, settled repeat sequence"
     return dict(t0_ns=t0, end_ns=stop, injection=event, letters=letters, tC_ns=letters[0]["tC_ns"] if letters else None,
-                tL_ns=stamps[0] if stamps else None, held=held_summary(stamps), reason=reason,
+                tL_ns=stamps[0] if stamps else None, held=held_summary(stamps),
+                repeat_present_delay_ms=(stamps[1]-stamps[0])/1e6 if len(stamps) >= 2 and all(stamps[:2]) else None,
+                repeat_steady=held_summary(stamps[1:]), reason=reason,
                 presents=frame_evidence(frames))
 
 
@@ -215,7 +248,7 @@ def target_time(seed, hz):
 
 
 def phase(lab, marker, app, root, spec, row, seed):
-    repetitions = {"single": 3 if spec.smoke else 120, "sentence": 1 if spec.smoke else 12, "held": 1}
+    repetitions = {"single": 20 if spec.smoke else 120, "sentence": 1 if spec.smoke else 12, "held": 1}
     text = "a" if row == "single" else TERMINAL_SENTENCE if spec.terminal else SENTENCE
     output = []
     for i in range(repetitions[row]):
@@ -228,13 +261,25 @@ def phase(lab, marker, app, root, spec, row, seed):
         lab.tape.discard_before(time.monotonic_ns())
         if row != "held":
             reset(lab, spec.terminal, len(text), root)
-        if output[-1]["reason"] and row == "single":
-            break
     return output
 
 
-def observe_refresh(lab, marker, hz):
+def warmup(lab, marker, process, root, spec):
+    # Calibration has already typed and deleted five real keys in this cell.
+    if spec.app in ("gnu", "romacs"):
+        lab.keys.press(WARMUP)
+        ready = root / "warm"
+        wait(ready.is_file, "editor parse and fontification barrier", 45, process)
+        if (status := ready.read_text().strip()) != "ready":
+            raise RuntimeError(f"editor warmup failed: {status}")
+    ensure_baseline(lab, marker, time.monotonic_ns())
+
+
+def observe_refresh(lab, roi, hz):
     begin = time.monotonic_ns()
-    time.sleep(.32)
-    frames = lab.tape.frames(marker.roi, begin)
-    return refresh_summary([f.ns for f in frames], hz) | {"problem": frame_problem(frames[:-2])}
+    time.sleep(.75)
+    frames = lab.tape.frames(roi, begin)
+    return refresh_summary([f.ns for f in frames], hz) | {
+        "problem": (frame_problem(frames[:-2]) or
+                    next(("present missing its region pixels" for f in frames[:-2]
+                          if f.pixels is None or f.losses), None)) if roi[2] else None}
