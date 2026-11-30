@@ -824,3 +824,16 @@ directory, with native key stamps, actual compositor presents, pixel
 endpoints, refusal reasons and build identities. Percentile p99
 requires 100 joined ink samples. Keep generated fixtures, native builds,
 logs and reports outside the repository.
+
+`--lisp-share BINARY_FP` adds one untimed evaluator profile per selected
+Romacs editor mode, including the composer when available. Use the
+matching frame-pointer release. After all pixel sessions, the driver
+starts a fresh editor, types one copy of the same 10 keys/s sentence,
+and records `instructions:u` on its evaluator TID without inheritance.
+The report weights frame-pointer samples by their PMU periods inside
+the matched ingress-to-drawn windows. It retains raw perf data, call
+chains and key windows in each `share-*` directory. Lisp, native, and
+unclassified shares describe those samples. Frame-pointer profiling
+and percentages are separate from the pixel latency rows. Until the
+census symbol classifier is wired in, the profile rows show pending
+and retain their sample counts and periods.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure injected key to the first headless present of its settled ink."""
 from argparse import ArgumentParser
-from contextlib import ExitStack
+from collections import namedtuple
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from tempfile import mkdtemp
 import time
 
 import apps
+import lisp_share
 from lab import Lab, private_env, spawn, wait
 from receipts import join
 from score import latency_summary, refresh_summary
@@ -20,6 +22,7 @@ from trials import PHASES, Row, calibrate, observe_refresh, phase
 HERE = Path(__file__).resolve().parent
 FIXTURES = (*apps.FIXTURES, "chat", "terminal")
 HOLD = Path.home() / ".local/state/forge/quiet.HOLD"
+Opened = namedtuple("Opened", "lab marker app root")
 
 
 def args_for(argv=None):
@@ -31,6 +34,8 @@ def args_for(argv=None):
     parser.add_argument("--app", choices=apps.APPS, action="append")
     parser.add_argument("--fixture", choices=FIXTURES, action="append")
     parser.add_argument("--romacs", default=os.environ.get("ROMACS_KEYPATH_BINARY"))
+    parser.add_argument("--lisp-share", metavar="BINARY_FP",
+                        help="profile the sentence in separate untimed Romacs sessions")
     parser.add_argument("--gnu", default=os.environ.get("ROMACS_GNU_ORACLE"))
     for app in ("zed", "ghostty", "alacritty"):
         parser.add_argument(f"--{app}", default="zeditor" if app == "zed" else app)
@@ -116,7 +121,8 @@ def drive(result, lab, marker, app, app_root, spec, args):
     return None
 
 
-def session(result, root, spec, args, binary):
+@contextmanager
+def open_session(result, root, spec, args, binary):
     app_root = root / "app"
     with ExitStack() as stack:
         lab = Lab(stack, root, args)
@@ -126,9 +132,11 @@ def session(result, root, spec, args, binary):
         started = time.monotonic_ns()
         app = spawn(stack, launch, app_root, "app", env)
         if status := readiness(spec, app_root, app):
-            return status
+            yield status
+            return
         if spec.app == "gnu" and (app_root / "display").read_text().strip() != "window-system=pgtk":
-            return "refused", "GNU oracle did not open a native pgtk Wayland frame"
+            yield "refused", "GNU oracle did not open a native pgtk Wayland frame"
+            return
         if spec.fixture == "chat":
             wait((app_root / "provider" / "provider-ready").is_file, "synthetic Codex handshake", 40, app)
         log = root / "compositor.stderr"
@@ -137,6 +145,14 @@ def session(result, root, spec, args, binary):
         marker = calibrate(lab, app, app_root, spec.terminal)
         result["startup_through_calibration_ms"] = (time.monotonic_ns() - started)/1e6
         result["marker"] = dict(caret=marker.caret, pitch=marker.pitch, roi=marker.roi)
+        yield Opened(lab, marker, app, app_root)
+
+
+def session(result, root, spec, args, binary):
+    with open_session(result, root, spec, args, binary) as opened:
+        if not isinstance(opened, Opened):
+            return opened
+        lab, marker, app, app_root = opened
         result["refresh"] = observed = observe_refresh(lab, marker, spec.refresh)
         if not spec.smoke and (observed["problem"] or not observed["verified"]):
             return "refused", "compositor cadence or pixel coverage unverified"
@@ -171,6 +187,35 @@ def run_session(run, spec, args, binary):
     return result
 
 
+def profile_session(run, spec, args, binary, perf):
+    root = run / f"share-{spec.fixture}"
+    result = dict(app="romacs", fixture=spec.fixture, label="UNTIMED", load_before=os.getloadavg())
+    try:
+        if not binary or not perf:
+            raise RuntimeError("frame-pointer Romacs executable or perf unavailable")
+        with open_session(result, root, spec, args, binary) as opened:
+            if not isinstance(opened, Opened):
+                raise RuntimeError(opened[1])
+            lisp_share.sentence_profile(result, root, binary, perf, *opened)
+        (root / "output.tape").unlink()
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        result.update(status="refused", reason=str(exc))
+    result["load_after"] = os.getloadavg()
+    return result
+
+
+def profiles(run, data, specs, args, env):
+    binary = apps.lookup(args.lisp_share)
+    perf = apps.lookup("perf")
+    data["lisp_share"] = dict(binary=apps.version(binary, "romacs", env, args), sessions=[])
+    for spec in specs:
+        if spec.app != "romacs":
+            continue
+        print(f"UNTIMED lisp share / {spec.fixture}", flush=True)
+        data["lisp_share"]["sessions"].append(profile_session(run, spec, args, binary, perf))
+        write(run, data)
+
+
 def display(value, fraction=False):
     if value is None:
         return "—"
@@ -200,6 +245,27 @@ def phase_report(result, name):
             " · ".join(dict.fromkeys(part for part in (reason, detail, receipt_problem) if part))]
 
 
+def table_row(cells):
+    return "| " + " | ".join(cell.replace("|", r"\|").replace("\n", " ") for cell in cells) + " |"
+
+
+def share_report(profile):
+    binary = profile["binary"]
+    lines = ["", "## UNTIMED Lisp share", "",
+             f"Frame-pointer Romacs SHA-256 {binary.get('sha256', 'unavailable')}.",
+             "Shares weight evaluator-thread PMU sample periods inside sentence ingress-to-drawn windows.", "",
+             "| Mode | Status | Samples | Sampled period | Lisp | Native | Unclassified | Detail |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+    for row in profile["sessions"]:
+        shares = row.get("shares", {})
+        cells = [row["fixture"], row["status"], str(row.get("samples", "—")),
+                 str(row.get("sampled_period", "—")), display(shares.get("lisp"), True),
+                 display(shares.get("native"), True), display(shares.get("unclassified"), True),
+                 row.get("reason", "")]
+        lines.append(table_row(cells))
+    return lines
+
+
 def report(data):
     lines = [f"# {data['label']} key to first letter present", "",
              "Presentation timestamps are from the private headless compositor.",
@@ -224,12 +290,13 @@ def report(data):
               "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
     for result in data["sessions"]:
         for name in PHASES:
-            lines.append("| " + " | ".join(part.replace("|", "\\|").replace("\n", " ") for part in phase_report(result, name)) + " |")
+            lines.append(table_row(phase_report(result, name)))
+    if "lisp_share" in data:
+        lines.extend(share_report(data["lisp_share"]))
     return "\n".join(lines) + "\n"
 
 
 def write(run, data):
-    data["load_after"] = os.getloadavg()
     for name, contents in (("report.json", json.dumps(data, indent=2)+"\n"), ("report.md", report(data))):
         pending = run / (name + ".new")
         pending.write_text(contents)
@@ -256,8 +323,14 @@ def main():
     for spec in specs:
         print(f"{data['label']} {spec.app} / {spec.fixture}", flush=True)
         data["sessions"].append(run_session(run, spec, args, versions[spec.app]))
+        data["load_after"] = os.getloadavg()
         write(run, data)
-    return 1 if any(phase_report(row, name)[3] == "refused" for row in data["sessions"] for name in PHASES) else 0
+    if args.lisp_share:
+        profiles(run, data, specs, args, env)
+    pixel_refused = any(phase_report(row, name)[3] == "refused"
+                        for row in data["sessions"] for name in PHASES)
+    profile_refused = any(row["status"] == "refused" for row in data.get("lisp_share", {}).get("sessions", []))
+    return int(pixel_refused or profile_refused)
 
 
 def exit_on_signal(_signum, _frame):
