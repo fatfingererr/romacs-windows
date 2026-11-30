@@ -57,7 +57,7 @@ impl PageSource for Source {
 
 /// Whether ERROR says the document needs a (better) password.
 fn needs_password(error: &romacs_documents::Error) -> bool {
-    matches!(error, romacs_documents::Error::Password)
+    matches!(error, romacs_documents::Error::NeedsPassword)
 }
 
 /// Open PATH with the engine: its source and page sizes, or why not.
