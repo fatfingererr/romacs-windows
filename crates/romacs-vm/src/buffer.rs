@@ -1394,6 +1394,7 @@ impl Vm {
         if let Some(o) = replacement {
             *self.objects.entry_mut(index) = o;
             self.adopt_overlays(buffer, overlays)?;
+            self.setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }

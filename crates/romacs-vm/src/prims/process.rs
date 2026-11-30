@@ -188,7 +188,17 @@ fn set_process_filter(cx, process: Value, filter: Value) {
     }
     cx.set_process_slot(process, Slot::Filter, filter)?;
     put_childp(cx, process, ":filter", filter)?;
+    cx.setup_process_decoder(process)?;
     Ok(filter)
+}}
+
+// setup_process_coding_systems: decode PROCESS's output as its filter and
+// buffer now ask (`setup_process_decoder').  For subprocess.el.
+defsubr! { name = "romacs--proc-setup-decoder", gnu = "romacs:process", effect = Global,
+fn proc_setup_decoder(cx, process: Value) {
+    check_process(cx, process)?;
+    cx.setup_process_decoder(process)?;
+    Ok(Value::NIL)
 }}
 
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,

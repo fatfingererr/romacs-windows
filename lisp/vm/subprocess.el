@@ -148,11 +148,13 @@ and is left out itself."
         (set-marker mark (with-current-buffer buffer (point-max)) buffer))))
 
 (defun romacs--setup-process-coding-systems (proc)
-  "setup_process_coding_systems: the coding systems must exist."
+  "setup_process_coding_systems: the coding systems must exist; the
+default filter of a unibyte buffer decodes as raw text."
   (let ((decode (romacs--proc-get proc 'decode))
         (encode (romacs--proc-get proc 'encode)))
     (if decode (check-coding-system decode))
-    (if encode (check-coding-system encode))))
+    (if encode (check-coding-system encode))
+    (romacs--proc-setup-decoder proc)))
 
 ;;;; Creating processes
 
@@ -499,6 +501,16 @@ family; nil for anything else, or for an element out of range."
            (and valid (apply #'format (car spec) args))))
         ((consp address) (format "<Family %d>" (car address)))))
 
+;; server_accept_connection's coding systems: SERVER's, set up for PROC.
+(defun romacs--inherit-server-coding (proc server buffer)
+  "Give PROC, a connection SERVER accepted into BUFFER, SERVER's coding
+systems and set them up (setup_process_coding_systems)."
+  (romacs--proc-set proc 'decode (romacs--proc-get server 'decode))
+  (romacs--proc-set proc 'encode (romacs--proc-get server 'encode))
+  (romacs--proc-set proc 'inherit-coding
+                    (and buffer (romacs--proc-get server 'inherit-coding)))
+  (romacs--setup-process-coding-systems proc))
+
 (defun romacs--server-accept-connection (server)
   "server_accept_connection: accept one client of SERVER."
   (let ((accepted (romacs--proc-accept server)))
@@ -541,10 +553,7 @@ family; nil for anything else, or for an element out of range."
         (romacs--proc-set proc 'filter filter)
         (romacs--frame-as server (romacs--proc-attach proc connection))
         (romacs--proc-set proc 'status 'run)
-        (romacs--proc-set proc 'decode (romacs--proc-get server 'decode))
-        (romacs--proc-set proc 'encode (romacs--proc-get server 'encode))
-        (romacs--proc-set proc 'inherit-coding
-                          (and buffer (romacs--proc-get server 'inherit-coding)))
+        (romacs--inherit-server-coding proc server buffer)
         (let ((host-string (if (stringp host) host "-")))
           (if (romacs--proc-get server 'log)
               (funcall (romacs--proc-get server 'log) server proc
