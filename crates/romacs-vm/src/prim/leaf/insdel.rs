@@ -25,6 +25,13 @@ impl Leaf<'_> {
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<i64, Fault> {
         self.vm.insert_change(arg, inherit, before_markers)
     }
+    pub(crate) fn takes_prepared(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.takes_prepared()
+    }
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], layers: Vec<(crate::properties::Key, crate::properties::Runs)>, before: bool)
+        -> std::result::Result<i64, Fault> {
+        self.vm.insert_prepared(text, layers, before)
+    }
     pub(crate) fn delete_change(&mut self, from: i64, to: i64, extract: bool) -> std::result::Result<Value, Fault> {
         self.vm.delete_change(from, to, extract)
     }

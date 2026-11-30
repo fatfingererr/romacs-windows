@@ -135,7 +135,7 @@ impl Leaf<'_> {
         Some(out)
     }
     /// `composition-function-table', when it is a char-table.
-    fn composition_table(&mut self) -> std::result::Result<Option<Value>, Fault> {
+    pub(super) fn composition_table(&mut self) -> std::result::Result<Option<Value>, Fault> {
         let symbol = self.intern("composition-function-table");
         let Some(table) = self.variable_value(symbol)? else { return Ok(None) };
         Ok(matches!(self.vm.object_if(table), Some(crate::data::Object::CharTable(_))).then_some(table))

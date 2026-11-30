@@ -166,6 +166,28 @@ impl Leaf<'_> {
             .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
         order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
     }
+    pub(crate) fn buffer_order_walk(&self) -> crate::buffer_order::BufferOrderWalk {
+        self.vm.buffer_order.walk()
+    }
+    pub(crate) fn buffer_order_next(&self, walk: &mut crate::buffer_order::BufferOrderWalk) -> Option<Value> {
+        self.vm.buffer_order.advance(walk)
+    }
+    /// The name of a live BUFFER, still in the buffer model.
+    pub(crate) fn live_buffer_name(&self, buffer: Value) -> Option<&str> {
+        self.buffer_state(buffer).filter(|state| state.live)?.name.as_deref()
+    }
+    /// Materialize BUFFER's name after it has passed the completion filters.
+    pub(crate) fn buffer_completion_name(&mut self, buffer: Value) -> Option<Value> {
+        let name = crate::buffer::buffer_name_object(self.live_buffer_name(buffer)?);
+        Some(self.vm.allocate_object(name))
+    }
+    /// EXCEPT in the model's name encoding, when it can equal a buffer name.
+    pub(crate) fn buffer_completion_exclusion(&self, except: Value) -> Option<String> {
+        let view = self.vm.str_view(except)?;
+        let name = crate::buffer::buffer_name_from_view(&view);
+        (name.chars().count() == view.chars && crate::buffer::buffer_name_bytes(&name).as_ref() == view.bytes)
+            .then_some(name)
+    }
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
         self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
     }

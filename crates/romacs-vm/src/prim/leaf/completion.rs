@@ -134,6 +134,19 @@ impl Leaf<'_> {
         self.vm.string_matcher_matches(matcher, name)
     }
 
+    pub(crate) fn buffer_completion_matcher(&mut self, patterns: &[Value], fold: bool)
+        -> std::result::Result<crate::regexp::StringMatcher, Fault> {
+        let (key, translation) = self.completion_translation(fold, false, None)?;
+        self.vm.plain_string_matcher(patterns, key, translation)
+    }
+
+    pub(crate) fn buffer_completion_regexps_match(&mut self, matcher: &mut crate::regexp::StringMatcher, buffer: Value)
+        -> std::result::Result<bool, Fault> {
+        let Some(name) = self.live_buffer_name(buffer) else { return Ok(false) };
+        let bytes = crate::buffer::buffer_name_bytes(name).into_owned();
+        self.vm.string_matcher_matches_bytes(matcher, &bytes)
+    }
+
     /// dired.c file_name_completion matches `completion-regexp-list' with
     /// the standard canonical table when ignoring case, whatever the current
     /// buffer's case table.

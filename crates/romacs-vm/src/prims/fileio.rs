@@ -435,6 +435,19 @@ fn handler_operations(cx: &mut Leaf<'_>, handler: Value, operations_key: Value) 
     Ok(Value::NIL)
 }
 
+/// Short proper lists can rule a handler out without raising an error or
+/// polling. Leave nil (any operation), dotted, cyclic and long lists to
+/// the ordinary match-first path.
+fn handler_excludes_operation(cx: &Leaf<'_>, operation: Value, mut operations: Value) -> bool {
+    for _ in 0..8 {
+        let Some((head, tail)) = cx.pair(operations) else { return false };
+        if head == operation { return false; }
+        if tail == Value::NIL { return true; }
+        operations = tail;
+    }
+    false
+}
+
 /// GNU fileio.c:370: greatest match position wins, first entry wins ties.
 /// Matching does not change match data or honor case-fold-search.
 pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operation: Value) -> Out {
@@ -459,6 +472,14 @@ pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operati
         let Some((pattern, handler)) = cx.pair(entry) else { continue };
         let operations = handler_operations(cx, handler, operations_key)?;
         if !cx.is_string(pattern) { continue; }
+        // A cold pattern must still run through the matcher so an invalid
+        // regexp signals even when its handler excludes the operation.
+        if operations != Value::NIL && handler_excludes_operation(cx, operation, operations)
+            && cx.file_name_pattern_cached(pattern)
+        {
+            cx.quittable(Leaf::native_poll)?;
+            continue;
+        }
         let Some(at) = cx.file_name_match(pattern, filename)? else { continue };
         if position.is_some_and(|old| at <= old) { continue; }
         if operations != Value::NIL && !handler_member(cx, operation, operations)? { continue; }
@@ -473,6 +494,48 @@ defsubr! { name = "find-file-name-handler", gnu = "fileio.c:370", effect = Globa
 fn find_file_name_handler_primitive(cx, filename: Value, operation: Value) {
     find_file_name_handler(cx, filename, operation)
 }}
+
+#[test]
+fn file_name_handler_checks_regexp_before_operations() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for (pattern, operations, expected) in [
+        (r#""[""#, "(write-region)", "invalid-regexp"),
+        (r#""[""#, "(file-remote-p)", "invalid-regexp"),
+        (r#""NEVER""#, "(write-region . invalid)", "nil"),
+        (r#""example""#, "(write-region . invalid)", "wrong-type-argument"),
+        (r#""example""#, "(file-remote-p . invalid)", "test-handler"),
+        ("'invalid", "(write-region . invalid)", "nil"),
+        (r#""example""#, "(write-region)", "nil"),
+        (r#""example""#, "(file-remote-p)", "test-handler"),
+    ] {
+        let form = format!(r#"(progn
+            (put 'test-handler 'operations '{operations})
+            (let ((file-name-handler-alist (list (cons {pattern} 'test-handler))))
+              (condition-case err (find-file-name-handler "/example" 'file-remote-p)
+                (error (car err)))))"#);
+        for _ in 0..2 {
+            let result = vm.eval_source(&form).and_then(|value| value.display()).unwrap();
+            assert_eq!(result, expected, "{pattern} with {operations}");
+        }
+    }
+}
+
+#[test]
+fn file_name_handler_checks_mutated_regexp_again() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source(r#"(progn
+        (put 'test-handler 'operations '(write-region))
+        (let* ((pattern (copy-sequence "x"))
+               (file-name-handler-alist (list (cons pattern 'test-handler))))
+          (find-file-name-handler "x" 'file-remote-p)
+          (find-file-name-handler "x" 'file-remote-p)
+          (aset pattern 0 91)
+          (condition-case err (find-file-name-handler "x" 'file-remote-p)
+            (error (car err)))))"#).and_then(|value| value.display()).unwrap();
+    assert_eq!(result, "invalid-regexp");
+}
 
 /// GNU `fix_position' (editfns.c) for a region bound.
 fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
