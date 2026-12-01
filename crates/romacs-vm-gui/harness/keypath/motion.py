@@ -116,12 +116,20 @@ def arrival(frames, t0: int, origin: Box, axis: int, pitch: int):
                           destination_row_ink=row_ink(after[-1], destination, pitch)) | slots)
 
 
+def row_height(moves, origin: Box) -> int:
+    """A row's height among MOVES down: the smallest move when it is one row
+    (under one and a half caret heights), else the caret's height, which is
+    the row's in every app measured, for repeats all shown at one present."""
+    smallest = min((delta for _, delta, _ in moves), default=origin[3])
+    return smallest if smallest < 1.5 * origin[3] else origin[3]
+
+
 def held_steps(frames, t0: int, origin: Box, axis: int, pitch: int):
     """The steps a held motion key's repeats took from ORIGIN, each with the
     first present showing it, and why the sequence is unusable, or None.
     Moves shown together count as steps at one present, as letters shown
     together do, and every step of a move after a present without pixels
-    is refused. A row is the smallest move down seen."""
+    is refused. A row down is `row_height`."""
     if problem := origin_problem(frames, t0, origin):
         return [], problem
     moves, at, gap = [], origin, False
@@ -138,7 +146,7 @@ def held_steps(frames, t0: int, origin: Box, axis: int, pitch: int):
             return [], "caret moved by part of a row: the view scrolled"
         moves.append((frame.ns, caret[axis] - at[axis], gap))
         at, gap = caret, False
-    unit = pitch if axis == 0 else min((delta for _, delta, _ in moves), default=1)
+    unit = pitch if axis == 0 else row_height(moves, origin)
     steps = []
     for ns, delta, missed in moves:
         steps.extend(dict(tL_ns=ns, reason="missing pixels before this step" if missed else None)

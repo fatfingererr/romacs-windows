@@ -89,6 +89,12 @@ class HeldSteps(unittest.TestCase):
         self.assertIsNone(problem)
         self.assertEqual(len(steps), 3)
 
+    def test_repeats_shown_at_one_present_count_by_the_caret_height(self):
+        tape = [frame(0, [(4, 0)]), frame(1, [(4, 9)])]
+        steps, problem = held_steps(tape, 1, ORIGIN, 1, PITCH)
+        self.assertIsNone(problem)
+        self.assertEqual(len(steps), 3)
+
     def test_a_part_row_move_down_is_a_scrolled_view(self):
         tall = (4, 0, 1, 8)  # a row is the caret's height; this move is a quarter of it
         tape = [frame(0, [(4, 0)]), frame(1, [(4, 2)])]
