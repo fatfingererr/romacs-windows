@@ -47,8 +47,9 @@ const SIDES: &[(&str, Side)] = &[
     ("display.startup_progress", Own),
     // main.rs: hooks that call the paint sender.
     ("display.set_frame_alpha", Through), ("display.set_visual_config", Through), ("display.lose_device", Through),
-    // fonts.rs: native models go to the renderer through the paint sender.
+    // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
+    ("display.create_document", Through), ("display.update_document", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
     ("display.free_surface", Own),
@@ -81,7 +82,8 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),
     ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.raise", Cross),
-    ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross), ("sender.free_surface", Cross),
+    ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
+    ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
     // requests that block for the render thread's answer (a rendered
     // presentation, the clipboard, a window made):
     ("sender.wait_for_render", Cross), ("sender.clipboard_text", Cross), ("sender.set_clipboard_text", Cross),
