@@ -5,8 +5,11 @@
 //! autoloads name is set up in a buffer of sample text, at the default
 //! font-lock level and at the highest, then fontified, indented and
 //! indexed, and every query the VM's memo then holds is compiled again
-//! both ways. A target of its own (`tests/all/standalone.txt`): it
-//! registers the bundled grammars for its process.
+//! both ways. Each text font-lock joined from its settings' queries
+//! (`romacs--treesit-query-combine`), which the memo made from the
+//! compiled parts, is the same `Compiled` as its text compiled. A target
+//! of its own (`tests/all/standalone.txt`): it registers the bundled
+//! grammars for its process.
 use romacs_vm::{SharedGraphsCheck, Vm};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "support/gnu_lisp.rs"]
@@ -56,6 +59,9 @@ struct Grammar {
     queries: BTreeSet<String>,
     table_bytes: usize,
     differing: Vec<String>,
+    /// The joined texts, each with its count of parts.
+    joined: BTreeMap<String, usize>,
+    joined_differing: Vec<String>,
 }
 
 #[test]
@@ -75,6 +81,7 @@ fn every_bundled_modes_queries_compile_alike_with_the_shared_tables() {
             for level in ["3", "4"] {
                 let outcome = set_up(&mut vm, mode, level);
                 let (checks, was_full): (Vec<SharedGraphsCheck>, bool) = vm.treesit_shared_graphs_check();
+                let joined: usize = checks.iter().map(|check| check.joined.len()).sum();
                 if was_full {
                     full.push(format!("{mode} at level {level}"));
                 }
@@ -83,21 +90,28 @@ fn every_bundled_modes_queries_compile_alike_with_the_shared_tables() {
                     grammar.queries.extend(check.queries);
                     grammar.table_bytes = grammar.table_bytes.max(check.table_bytes);
                     grammar.differing.extend(check.differing.into_iter().map(|text| format!("{mode}: {text}")));
+                    grammar.joined.extend(check.joined);
+                    grammar.joined_differing.extend(check.joined_differing.into_iter().map(|text| format!("{mode} {level}: {text}")));
                 }
-                modes.push(format!("{mode} {level}: {outcome}"));
+                modes.push(format!("{mode} {level}: {outcome}, {joined} joined"));
             }
         }
         (grammars, modes, full)
     });
     let report = grammars.iter()
-        .map(|(name, g)| format!("{name}: {} queries, tables {} bytes", g.queries.len(), g.table_bytes))
+        .map(|(name, g)| format!("{name}: {} queries, {} joined of {} parts in all, tables {} bytes",
+            g.queries.len(), g.joined.len(), g.joined.values().sum::<usize>(), g.table_bytes))
         .collect::<Vec<_>>().join("\n");
     eprintln!("{report}\n{}", modes.join("\n"));
     let differing: Vec<_> = grammars.values().flat_map(|g| &g.differing).collect();
     assert!(differing.is_empty(), "compiled otherwise without the shared tables:\n{differing:#?}");
+    let joined_differing: Vec<_> = grammars.values().flat_map(|g| &g.joined_differing).collect();
+    assert!(joined_differing.is_empty(), "joined otherwise than their text compiles:\n{joined_differing:#?}");
     assert!(full.is_empty(), "the memo reached its bound, so some queries went unchecked: {full:?}");
     let unchecked: Vec<_> = romacs_grammars::BUNDLED.iter().map(|g| g.name)
         .filter(|name| grammars.get(name).is_none_or(|g| g.queries.is_empty()))
         .collect();
     assert!(unchecked.is_empty(), "no mode compiled a query for {unchecked:?}:\n{}", modes.join("\n"));
+    let unjoined: Vec<_> = grammars.iter().filter(|(_, g)| g.joined.is_empty()).map(|(name, _)| name).collect();
+    assert!(unjoined.is_empty(), "no mode joined the settings' queries of {unjoined:?}:\n{report}");
 }
