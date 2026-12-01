@@ -6,7 +6,6 @@
 //! and scheduling call sites from inventing their own `DeviceType::Cpu`
 //! behavior.
 
-use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TransitionEasing, TweenSpec};
 use std::num::NonZeroU16;
 
 use romacs_display_protocol::VisualConfig;
@@ -177,39 +176,11 @@ impl RenderQualityPolicy {
         &self.effective_visual_config
     }
 
-    /// How a layer's glow rises as it appears: over [`LAYER_GLOW_RISE`],
-    /// its content already whole, or at once under reduced motion.
-    ///
-    /// A software adapter raises none: every display harness, screenshot
-    /// oracle and GUI test runs on one (headless compositors), and their
-    /// pictures must not depend on when a frame was sampled.
-    /// `ROMACS_LAYER_ANIMATION` opts a test in (`layer_animation_forced`).
-    pub(super) fn layer_glow_rise(&self) -> MotionSpec {
-        let forced = layer_animation_forced();
-        if self.effective_visual_config.motion.reduced || (self.mode != QualityMode::Full && forced.is_none()) {
-            return MotionSpec::Instant;
-        }
-        MotionDuration::new(LAYER_GLOW_RISE.mul_f32(forced.unwrap_or(1.0))).map_or(MotionSpec::Instant, |duration| {
-            MotionSpec::Tween(TweenSpec { duration, easing: TransitionEasing::EaseOutCubic, bezier: None })
-        })
-    }
-
     pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
         RenderFeaturePlan {
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
     }
-}
-
-/// How long a layer's glow takes to rise to its settled opacity.
-const LAYER_GLOW_RISE: std::time::Duration = std::time::Duration::from_millis(80);
-
-/// What `ROMACS_LAYER_ANIMATION` asks of a layer's glow rise: a number of
-/// at least 1 forces it on a software adapter, which otherwise draws none,
-/// at that many times its length (the opt-in the animation tests use; a
-/// slowed run lets screenshots catch its middle).
-fn layer_animation_forced() -> Option<f32> {
-    std::env::var("ROMACS_LAYER_ANIMATION").ok()?.parse().ok().filter(|slowdown: &f32| *slowdown >= 1.0)
 }
 
 /// CONFIG as the renderer runs it: under reduced motion
@@ -220,7 +191,7 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
 
 /// CONFIG with nothing moving: no glide, no morph.
 /// Every animation's switch is here, so reduced motion and a software
-/// adapter cannot drift apart; a layer's glow rise asks `layer_glow_rise`.
+/// adapter cannot drift apart.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.cursor_motion.enabled = false;
     config.cursor_look.morph = std::time::Duration::ZERO;

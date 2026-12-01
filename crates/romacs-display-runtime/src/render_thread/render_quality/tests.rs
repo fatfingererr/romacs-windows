@@ -70,25 +70,6 @@ fn full_policy_preserves_requested_features() {
     );
 }
 
-/// A layer's glow rises over at most 80ms on hardware; never on a
-/// software adapter (unless a test opts in) or under reduced motion.
-#[test]
-fn a_layer_glow_rises_within_80ms_on_hardware_only() {
-    let requested = VisualConfig::default();
-    let rise = RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &requested).layer_glow_rise();
-    if std::env::var_os("ROMACS_LAYER_ANIMATION").is_none() {
-        let MotionSpec::Tween(tween) = rise else { panic!("a glow rise tweens: {rise:?}") };
-        assert!(tween.duration.get() <= std::time::Duration::from_millis(80));
-        // Screenshots and parity under a software adapter must not depend
-        // on when a frame was sampled.
-        let software = RenderQualityPolicy::negotiate(RenderBackendProfile::software(), &requested);
-        assert!(software.layer_glow_rise().is_instant());
-    }
-    let mut reduced = requested;
-    reduced.motion.reduced = true;
-    assert!(RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &reduced).layer_glow_rise().is_instant());
-}
-
 #[test]
 fn reduced_motion_turns_every_animation_off() {
     let mut requested = VisualConfig::default();

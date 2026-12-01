@@ -44,13 +44,6 @@ fn draw_root(
         None,
     );
 }
-fn linear_second() -> MotionSpec {
-    MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(Duration::from_secs(1)).unwrap(),
-        easing: TransitionEasing::Linear,
-        bezier: None,
-    })
-}
 #[test]
 fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     if !in_gpu_budget_child(
@@ -252,17 +245,12 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
 
 use super::*;
 
-/// A layer's rising glow is drawn straight onto the surface: it needs no
-/// child picture, even under held pressure, and settles once it ends.
+/// A layer shows its whole glow on the frame it arrives on: a later frame
+/// draws the same pixels, and the first asks for no further frame.
 #[test]
-fn a_rising_glow_needs_no_scratch_under_unchanged_pressure() {
-    if !in_gpu_budget_child(
-        "render_thread::render_pass::scene::tests::a_rising_glow_needs_no_scratch_under_unchanged_pressure",
-    ) {
-        return;
-    }
+fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
     let mut renderer =
-        romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for glow rise regression");
+        romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for layer glow regression");
     let origin = observe_platform_now();
     let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
     let mut root = FrameGlyphBuffer::with_size(W as f32, H as f32);
@@ -278,29 +266,37 @@ fn a_rising_glow_needs_no_scratch_under_unchanged_pressure() {
         false,
         1.0,
     );
-    render.set_current_frame(Some(root));
+    render.set_current_frame(Some(root.clone()));
     let mut layer = picture(43, 42, 64.0);
     layer.layer.glow = Some(Color::from_pixel(0xd48a20));
-    assert!(render.compositor.child_frames.update_frame(layer));
-    render.compositor.child_frames.begin_glow_rise(43, linear_second(), origin);
-    let pressure = renderer
-        .acquire_snapshot(SnapshotSize::new(512, 506).unwrap())
-        .unwrap();
-    let size = SnapshotSize::new(W, H).unwrap();
-    for (millis, rising) in [(999, true), (1000, false)] {
+    layer.layer.glow_light = [6.0, 1.0];
+    assert!(render.update_child_frame(layer));
+    let style = ChildFrameStyle {
+        corner_radius: 0.0,
+        shadow_enabled: false,
+        shadow_layers: 0,
+        shadow_offset: 0.0,
+        shadow_opacity: 0.0,
+    };
+    let target = target(&renderer);
+    let view = target.create_view(&Default::default());
+    let mut frame_at = |millis: u64, render: &mut GuiFrameRenderState| {
         renderer.set_frame_sample(FrameSample::new(origin.plus(Duration::from_millis(millis)), Duration::ZERO));
-        let picture = super::super::composition_targets::prepare_child_targets(&mut renderer, &mut render, size)
-            .expect("a rising glow needs no scratch");
-        assert!(picture.is_none());
-        assert_eq!(render.compositor.child_frames.has_animation_activity(), rising);
-    }
-    drop(pressure);
+        render.compositor.dirty = false;
+        draw_root(&mut renderer, render, &view, &root);
+        render_frame_content_overlays(&mut renderer, (W, H), render, &view, &root, false, None, &style, false)
+            .unwrap();
+        pixels(&renderer, &target)
+    };
+    let first = frame_at(0, &mut render);
+    assert!(!render.compositor.dirty, "the first frame asks for no further frame");
+    let glow = px(&first, 5, 30);
+    assert_ne!(glow, [0, 0, 0, 255], "the glow shows beside the layer on its first frame");
+    assert_eq!(frame_at(1000, &mut render), first, "a later frame draws the same glow");
 }
 
 use super::super::tests::in_gpu_budget_child;
-use romacs_display_protocol::TransitionEasing;
 use romacs_display_protocol::frame_time::{FrameSample, observe_platform_now};
-use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
 use romacs_display_protocol::{
     Color, DeviceScale, DisplayWindowId, FaceId, FrameGlyphBuffer, GeometrySize, GlyphRowRole,
     LogicalPixels, PresentMapping, PresentationExtent, StipplePattern, SurfaceState,

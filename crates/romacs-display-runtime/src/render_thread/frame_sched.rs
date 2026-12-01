@@ -146,9 +146,6 @@ pub(crate) enum DemandReason {
     EditorCommit,
     CursorAnimation,
     FiniteEffect,
-    /// A child frame travelling through its lifecycle: a popup fading in or
-    /// out, drifting to a new anchor.
-    ChildFrameMotion,
     Video,
     /// Animated shader surfaces visible in a composited frame
     /// (docs/display-engine/SHADER_SURFACES.md).

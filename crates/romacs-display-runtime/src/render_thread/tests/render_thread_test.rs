@@ -616,38 +616,6 @@ fn installing_frame_emits_activation_before_replaced_presentation_retirement() {
 }
 
 #[test]
-fn reduced_motion_ends_a_layer_glow_rise_already_running() {
-    use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    let origin = romacs_display_protocol::frame_time::observe_platform_now();
-    let spec = MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::motion_spec::TransitionEasing::EaseOutQuad,
-        bezier: None,
-    });
-    fn manager(app: &mut RenderApp) -> &mut super::child_frames::ChildFrameManager {
-        &mut app.frame_windows.primary_window_mut().expect("test app has a primary window").render.compositor.child_frames
-    }
-    for (id, parent, z) in [(u64::MAX, 0, i32::MIN), (7, u64::MAX, 0)] {
-        let mut frame = FrameGlyphBuffer::with_size(100.0, 100.0);
-        frame.set_frame_identity(
-            romacs_display_protocol::DisplayFrameId::new(id),
-            romacs_display_protocol::DisplayFrameId::new(parent),
-            0.0, 0.0, z, false, 0.0, romacs_display_protocol::Color::BLACK, false, 1.0,
-        );
-        frame.layer.glow = Some(romacs_display_protocol::Color::BLACK);
-        manager(&mut app).update_frame(frame);
-    }
-    manager(&mut app).begin_glow_rise(7, spec, origin);
-    assert!(manager(&mut app).has_animation_activity(), "a layer's glow rising");
-
-    app.requested_visual_config.motion.reduced = true;
-    app.apply_requested_visual_config();
-    assert!(!manager(&mut app).has_animation_activity(), "reduced motion settles it");
-}
-
-#[test]
 fn clipboard_command_before_display_initialization_returns_an_explicit_error() {
     let comms = ThreadComms::new();
     let (emacs, render) = comms.split();

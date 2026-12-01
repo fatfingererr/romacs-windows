@@ -20,7 +20,6 @@ use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtla
 mod child_frames;
 mod cursor;
 mod media;
-pub(in crate::render_thread) mod motion;
 
 /// Glyph composition and rendering state for a frame window.
 pub(crate) struct FrameCompositor {
@@ -59,9 +58,6 @@ pub(crate) struct FrameCompositor {
     /// rows each frame changes (`romacs_renderer_wgpu::RootPicture`; the
     /// pass decides when a frame is drawn through it, `render_pass::scene`).
     pub(in crate::render_thread) root_picture: Option<romacs_renderer_wgpu::RootPicture>,
-    /// How a layer's glow rises as it appears, from the current quality
-    /// policy.
-    pub(super) layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec,
 }
 
 impl FrameCompositor {
@@ -99,7 +95,6 @@ impl FrameCompositor {
             renderer_effects: RendererFrameEffects::default(),
             retained_static: None,
             root_picture: None,
-            layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec::Instant,
         }
     }
 }

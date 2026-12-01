@@ -225,10 +225,6 @@ pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
         // retained scene would freeze it, so a full render is required
         // while it is shown.
         || render.overlays.fps.enabled
-        // A layer whose glow is rising must not be frozen into the
-        // retained texture at whatever glow the last build saw: the rise
-        // draws through full renders until it settles.
-        || render.compositor.child_frames.has_animation_activity()
 }
 
 pub(super) fn pointer_appearance_allowed(pointer_appearance: &PointerAppearanceState) -> bool {

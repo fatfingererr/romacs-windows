@@ -612,30 +612,6 @@ impl RenderApp {
                     DemandReason::CursorAnimation,
                     dynamic_animation_rate,
                 ),
-                // A layer's rising glow lives in the child-frame manager,
-                // invisible to every demand above. Unlike the ambient
-                // families it is not gated on dynamic quality -- it is a
-                // finite burst as a layer appears, not standing ambient
-                // demand. Sampled at the
-                // observed now rather than a presentation tick: a demand check
-                // only answers "is it still running", and sampling is
-                // monotonic in `now`, so an early sample can at worst retract
-                // one poll early -- never report a dead animation alive or
-                // extend one that finished.
-                (
-                    window_state
-                        .render
-                        .compositor
-                        .child_frames
-                        .has_active_animation(
-                            romacs_display_protocol::frame_time::FrameSample::new(
-                                now,
-                                std::time::Duration::ZERO,
-                            ),
-                        ),
-                    DemandReason::ChildFrameMotion,
-                    max_rate,
-                ),
             ];
             let mut action = PacingAction::Sleep;
             for (active, reason, rate) in effect_demands {

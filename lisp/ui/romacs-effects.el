@@ -138,9 +138,9 @@ height the morph eases."
   :group 'romacs-cursor)
 
 (defcustom romacs-motion-reduced nil
-  "Whether to turn every animation off: the cursor's glide and morph,
-a layer's glow rising as it appears, and animated effects.  Set from the
-desktop's own setting at startup when it asks for less motion."
+  "Whether to turn every animation off: the cursor's glide and morph, and
+animated effects.  Set from the desktop's own setting at startup when it
+asks for less motion."
   :type 'boolean
   :group 'romacs)
 

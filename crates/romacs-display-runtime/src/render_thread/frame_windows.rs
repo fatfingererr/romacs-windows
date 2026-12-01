@@ -2241,29 +2241,6 @@ impl GuiFrameWindowManager {
         });
     }
 
-    /// Publish how a layer's glow rises under the current policy, for the
-    /// layers that appear from now on.
-    pub(super) fn apply_top_level_layer_glow_rise(
-        &mut self,
-        spec: romacs_display_protocol::motion_spec::MotionSpec,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.compositor.layer_glow_rise = spec;
-        });
-    }
-
-    /// End every layer's glow rise in every top-level window; repaint the
-    /// windows where one ran.
-    pub(super) fn finish_top_level_child_frame_animations(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            if window_state.render.compositor.child_frames.finish_animations() {
-                window_state.render.compositor.current_scene_generation =
-                    crate::render_thread::frame_state::next_scene_generation();
-                window_state.render.mark_dirty();
-            }
-        });
-    }
-
     /// Discard renderer-owned animation timelines for every top-level window.
     ///
     /// A quality-policy downgrade must remove the state that advertises frame

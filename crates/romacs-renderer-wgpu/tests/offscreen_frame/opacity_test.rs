@@ -225,7 +225,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                     0.0,
                     None,
                     alpha,
-                    1.0,
                 )
                 .expect("child picture admitted");
             let pixels = read_back(&h);
@@ -261,7 +260,6 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             0.0,
             None,
             alpha,
-            1.0,
         )
         .expect("child picture admitted");
 }
@@ -413,7 +411,6 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
             0.0,
             0.0,
             None,
-            1.0,
             1.0,
         )
     };
