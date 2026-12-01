@@ -66,57 +66,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         super::batch::configure_worker_compiled_lisp(store);
     }
     super::spawn_evaluator(move || -> Result<(), String> {
-        let (mut vm, name) = match boot {
-            Boot::Bare => {
-                let mut vm = Vm::new();
-                vm.install_lisp_prelude()?;
-                (vm, "bare")
-            }
-            Boot::Source => {
-                let mut vm = Vm::new();
-                vm.set_frame_geometry(80, 25, 1, 1)?;
-                super::startup::drive_loadup(&mut vm, &super::startup::lisp_dir())?;
-                (vm, "source")
-            }
-            Boot::World(store, key) => {
-                let (vm, _carry) = match super::world::adopt(store, key) {
-                    Ok(adopted) => adopted,
-                    Err(reason) => {
-                        // Said to the spawner, which settles this worker's
-                        // jobs with it and boots no more from the world.
-                        let reason = format!("isolate world unavailable: {reason}");
-                        romacs_vm::isolate_refuse(socket, &reason)?;
-                        return Err(reason);
-                    }
-                };
-                let mut vm = *vm;
-                vm.world_reinit();
-                // The errors its world's build noted, as a source worker says its own.
-                super::startup::say_noted_lisp_errors(&mut vm)?;
-                vm.eval_source("(romacs-world-restart)")?;
-                // A worker is batch, whatever its world.
-                vm.eval_source("(setq noninteractive t)")?;
-                (vm, "world")
-            }
-            Boot::Live(file, world, generation) => {
-                let vm = match super::world::adopt_live(&file, &world, generation) {
-                    Ok(vm) => vm,
-                    Err(reason) => {
-                        let reason = format!("isolate live image unavailable: {reason}");
-                        romacs_vm::isolate_refuse(socket, &reason)?;
-                        return Err(reason);
-                    }
-                };
-                let mut vm = *vm;
-                // The session's own state, buffers' directories and the
-                // environment lists, is kept; startup is not run again: the
-                // session ran it.
-                vm.live_reinit();
-                vm.eval_source("(romacs--live-image-adopted)")?;
-                vm.eval_source("(setq noninteractive t)")?;
-                (vm, "live")
-            }
-        };
+        let (mut vm, name, socket) = boot_vm(boot, socket)?;
         // A worker of a live image boots its own workers as its session did.
         vm.eval_source(&format!("(setq isolate-boot '{})", if name == "live" { "world" } else { name }))?;
         // An owner forked from this worker lays its master's windows out
@@ -125,6 +75,61 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         vm.serve_isolate(socket, name)?;
         vm.shutdown_background_processes()
     })?.join().map_err(|_| "isolate worker panicked".to_owned())?
+}
+
+/// The VM BOOT says, with the boot's name and SOCKET back; a world or live
+/// image that cannot be had is refused to the spawner on SOCKET, which
+/// settles this worker's jobs with it and boots no more from it.
+fn boot_vm(boot: Boot, socket: std::os::fd::OwnedFd) -> Result<(Vm, &'static str, std::os::fd::OwnedFd), String> {
+    match boot {
+        Boot::Bare => {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude()?;
+            Ok((vm, "bare", socket))
+        }
+        Boot::Source => {
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(80, 25, 1, 1)?;
+            super::startup::drive_loadup(&mut vm, &super::startup::lisp_dir())?;
+            Ok((vm, "source", socket))
+        }
+        Boot::World(store, key) => match super::world::adopt(store, key) {
+            Ok((vm, _carry)) => Ok((world_ready(*vm)?, "world", socket)),
+            Err(reason) => refused(socket, format!("isolate world unavailable: {reason}")),
+        },
+        Boot::Live(file, world, generation) => match super::world::adopt_live(&file, &world, generation) {
+            Ok(vm) => Ok((live_ready(*vm)?, "live", socket)),
+            Err(reason) => refused(socket, format!("isolate live image unavailable: {reason}")),
+        },
+    }
+}
+
+/// REASON said to the spawner on SOCKET, and returned.
+fn refused<T>(socket: std::os::fd::OwnedFd, reason: String) -> Result<T, String> {
+    romacs_vm::isolate_refuse(socket, &reason)?;
+    Err(reason)
+}
+
+/// VM, adopted from a world, made a worker: the errors its world's build
+/// noted said, as a source worker says its own, its restart run, and batch.
+fn world_ready(mut vm: Vm) -> Result<Vm, String> {
+    vm.world_reinit();
+    super::startup::say_noted_lisp_errors(&mut vm)?;
+    vm.eval_source("(romacs-world-restart)")?;
+    // A worker is batch, whatever its world.
+    vm.eval_source("(setq noninteractive t)")?;
+    Ok(vm)
+}
+
+/// VM, adopted from a live image, made a worker: the session's own state,
+/// buffers' directories and the environment lists, is kept, and startup is
+/// not run again (the session ran it); what the session's process held is
+/// dropped (`romacs--live-image-adopted').
+fn live_ready(mut vm: Vm) -> Result<Vm, String> {
+    vm.live_reinit();
+    vm.eval_source("(romacs--live-image-adopted)")?;
+    vm.eval_source("(setq noninteractive t)")?;
+    Ok(vm)
 }
 
 #[cfg(test)]
