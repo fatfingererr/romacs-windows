@@ -475,11 +475,14 @@ pub(crate) struct PaintScene {
     pub root: romacs_display_protocol::FrameGlyphBuffer,
     pub children: Vec<romacs_display_protocol::FrameGlyphBuffer>,
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+    /// The scene is the first to show a native key's effect: it draws as
+    /// soon as it arrives (`FrameCoordinator::scene_slot_open`).
+    pub input: bool,
 }
 
 impl From<romacs_display_protocol::FrameGlyphBuffer> for PaintScene {
     fn from(root: romacs_display_protocol::FrameGlyphBuffer) -> Self {
-        Self { root, children: Vec::new(), text_animations: Vec::new() }
+        Self { root, children: Vec::new(), text_animations: Vec::new(), input: false }
     }
 }
 

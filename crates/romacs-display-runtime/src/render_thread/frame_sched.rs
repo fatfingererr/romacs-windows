@@ -509,6 +509,9 @@ struct WindowSched {
     max_rate_anchor: Vec<MaxRateAnchor>,
     /// When the next scene may draw ahead of the platform's pacing.
     next_scene_at: Option<EventTime>,
+    /// A scene drew ahead of the redraw this coordinator asked for, and did
+    /// its work: the platform's tick is still to come.
+    served_ahead: bool,
 }
 
 impl WindowSched {
@@ -560,6 +563,16 @@ impl WindowSched {
             self.scheduled.push(demand);
         }
     }
+}
+
+/// A scene that just arrived, as `FrameCoordinator::scene_slot_open` weighs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneArrival {
+    /// It carries a native key's effect (`PaintScene::input`).
+    pub input: bool,
+    /// The window's surface replaces a queued image with a newer one
+    /// (`pacing::replaces_queued`).
+    pub replaces_queued: bool,
 }
 
 /// Owner of the policy connecting visual demand to presentation, per native
@@ -730,12 +743,23 @@ impl FrameCoordinator {
     }
 
     /// May a scene that just arrived draw at once, ahead of the platform's
-    /// pacing? One a period does (`scene_drawn'): the evaluator paints when
-    /// its last paint has drawn, so this is what holds a stream of scenes (a
-    /// held key, streaming output) to the display's rate.
-    pub(crate) fn scene_slot_open(&mut self, id: NativeWindowId, now: EventTime) -> bool {
+    /// pacing? A key's scene does, on a surface whose newest image replaces
+    /// a queued one: it is what the user waits for, and drawing it builds no
+    /// queue. Any other one a period does (`scene_drawn'): the evaluator
+    /// paints when its last paint has drawn, so this is what holds a stream
+    /// of scenes (streaming output, a timer's) to the display's rate. On FIFO
+    /// a key's scene takes the slot too, since a second present inside the
+    /// refresh would queue and the next acquire would wait for the refresh.
+    pub(crate) fn scene_slot_open(&mut self, id: NativeWindowId, now: EventTime, scene: SceneArrival) -> bool {
         let ws = self.window(id);
-        ws.eligible() && ws.next_scene_at.is_none_or(|at| now >= at)
+        ws.eligible() && ((scene.input && scene.replaces_queued) || ws.next_scene_at.is_none_or(|at| now >= at))
+    }
+
+    /// A scene drew ahead of the redraw requested for ID, and did its work:
+    /// the tick the platform delivers for it need draw nothing
+    /// (`platform_redraw_plan`).
+    pub(crate) fn tick_served_ahead(&mut self, id: NativeWindowId) {
+        self.window(id).served_ahead = true;
     }
 
     /// A scene reached the surface, by either path: the next waits PERIOD.
@@ -777,6 +801,8 @@ impl FrameCoordinator {
 
         let due = ws.due.take();
         let work = RenderWork::from_invalidation(due.invalidation);
+        // A tick with work of its own spends the redraw a scene drew ahead of.
+        ws.served_ahead &= work == RenderWork::None;
         FramePlan {
             tick,
             work,
@@ -798,13 +824,19 @@ impl FrameCoordinator {
     /// Nothing is retained across a surface invalidation, hence a full repaint.
     /// Callers reach this only after [`begin_frame`](Self::begin_frame) planned
     /// no work, so it can never downgrade a real demand's work class.
+    ///
+    /// The exception is the tick of a redraw whose work a scene already did
+    /// drawing ahead of it (`tick_served_ahead`): unless the window is DIRTY
+    /// since (whatever asks the window directly marks it so), it draws nothing.
     pub(crate) fn platform_redraw_plan(
         &mut self,
         id: NativeWindowId,
         tick: FrameTick,
+        dirty: bool,
     ) -> FramePlan {
         let ws = self.window(id);
-        if !ws.eligible() {
+        let served = std::mem::take(&mut ws.served_ahead);
+        if !ws.eligible() || (served && !dirty) {
             return FramePlan {
                 tick,
                 work: RenderWork::None,
@@ -948,6 +980,7 @@ impl FrameCoordinator {
             // window is occluded/hidden and never redeliver it on exposure.
             // Clearing it lets the exposure transition issue a fresh one.
             ws.request_pending = false;
+            ws.served_ahead = false;
         }
         if !was_eligible && now_eligible && ws.has_any_demand() {
             return Self::drive(ws);
@@ -1073,7 +1106,6 @@ impl FrameCoordinator {
     }
 
     /// Whether a redraw request is outstanding for this window.
-    #[cfg(test)]
     pub(crate) fn request_pending(&self, id: NativeWindowId) -> bool {
         self.windows
             .get(&id)

@@ -807,7 +807,7 @@ fn a_platform_redraw_presents_with_an_explicit_reason() {
     assert!(!planned.should_present, "no demand explains this tick");
     assert!(planned.reasons.is_empty());
 
-    let plan = c.platform_redraw_plan(win(1), tick_at(now));
+    let plan = c.platform_redraw_plan(win(1), tick_at(now), false);
     assert!(plan.should_present);
     assert_eq!(
         plan.work,
@@ -830,7 +830,7 @@ fn a_platform_redraw_presents_nothing_while_ineligible() {
     let mut c = FrameCoordinator::new();
     let now = t0();
     c.set_occluded(win(1), true);
-    let plan = c.platform_redraw_plan(win(1), tick_at(now));
+    let plan = c.platform_redraw_plan(win(1), tick_at(now), false);
     assert!(!plan.should_present);
     assert_eq!(plan.work, RenderWork::None);
     assert!(plan.reasons.is_empty());
@@ -1184,13 +1184,117 @@ fn a_scene_drawn_by_either_path_closes_the_slot_for_a_period() {
     let mut c = FrameCoordinator::new();
     let w = win(1);
     let t = t0();
-    assert!(c.scene_slot_open(w, t), "the first scene draws at once");
+    assert!(c.scene_slot_open(w, t, PACED), "the first scene draws at once");
     c.scene_drawn(w, t, ms(16));
-    assert!(!c.scene_slot_open(w, t.plus(ms(8))), "the next takes the platform's pace");
+    assert!(!c.scene_slot_open(w, t.plus(ms(8)), PACED), "the next takes the platform's pace");
     // That one draws on the callback, and spends the slot as a direct draw does.
     c.scene_drawn(w, t.plus(ms(17)), ms(16));
-    assert!(!c.scene_slot_open(w, t.plus(ms(18))), "a scene right after it waits too");
-    assert!(c.scene_slot_open(w, t.plus(ms(33))), "the period over, a scene draws at once");
+    assert!(!c.scene_slot_open(w, t.plus(ms(18)), PACED), "a scene right after it waits too");
+    assert!(c.scene_slot_open(w, t.plus(ms(33)), PACED), "the period over, a scene draws at once");
     c.set_occluded(w, true);
-    assert!(!c.scene_slot_open(w, t.plus(ms(60))), "a window not shown has no slot");
+    assert!(!c.scene_slot_open(w, t.plus(ms(60)), PACED), "a window not shown has no slot");
+}
+
+/// A key's scene on a surface whose newest image replaces a queued one.
+const KEY_ON_MAILBOX: SceneArrival = SceneArrival { input: true, replaces_queued: true };
+/// A key's scene on a FIFO surface.
+const KEY_ON_FIFO: SceneArrival = SceneArrival { input: true, replaces_queued: false };
+/// A scene no key caused (a timer, process output), on a mailbox surface.
+const PACED: SceneArrival = SceneArrival { input: false, replaces_queued: true };
+
+#[test]
+fn a_keys_scene_right_after_a_drawn_scene_draws_at_once() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    assert!(c.scene_slot_open(w, t.plus(ms(3)), KEY_ON_MAILBOX), "a key 3 ms later does not wait for the refresh");
+    assert!(!c.scene_slot_open(w, t.plus(ms(3)), PACED), "a scene no key caused still waits");
+}
+
+#[test]
+fn a_burst_of_keys_draws_each_scene_as_it_arrives() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    for n in 1..=5 {
+        let at = t.plus(Duration::from_micros(1_500 * n));
+        assert!(c.scene_slot_open(w, at, KEY_ON_MAILBOX), "key {n} draws as it arrives");
+        c.scene_drawn(w, at, ms(8));
+    }
+    // Each early draw spent the slot: what follows the burst takes the pace.
+    assert!(!c.scene_slot_open(w, t.plus(ms(9)), PACED));
+    assert!(c.scene_slot_open(w, t.plus(ms(16)), PACED));
+}
+
+#[test]
+fn a_keys_scene_on_fifo_waits_for_the_slot() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    // A second present inside the refresh would queue behind the first, and
+    // the next acquire would wait for the refresh on the render thread.
+    assert!(!c.scene_slot_open(w, t.plus(ms(3)), KEY_ON_FIFO));
+    assert!(c.scene_slot_open(w, t.plus(ms(8)), KEY_ON_FIFO));
+}
+
+#[test]
+fn a_keys_scene_does_not_draw_in_a_window_not_shown() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.set_occluded(w, true);
+    assert!(!c.scene_slot_open(w, t, KEY_ON_MAILBOX));
+}
+
+/// A scene drawn ahead of a redraw the coordinator had asked for does that
+/// redraw's work: the platform's tick, when it comes, finds nothing due and
+/// nothing dirty, and draws nothing.
+#[test]
+fn a_tick_whose_work_a_scene_drew_ahead_draws_nothing() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let now = t0();
+    assert_eq!(c.submit_demand(w, composite_cursor(), now), PacingAction::RequestRedraw);
+    assert!(c.request_pending(w), "the cursor's redraw is asked for");
+    c.submit_demand(w, editor_commit(), now);
+    assert!(c.begin_frame(w, tick_at(now)).should_present, "the scene draws, the cursor with it");
+    c.tick_served_ahead(w);
+    let later = now.plus(ms(4));
+    assert!(!c.begin_frame(w, tick_at(later)).should_present);
+    assert!(!c.platform_redraw_plan(w, tick_at(later), false).should_present, "the tick asked for was served");
+    let unexplained = now.plus(ms(30));
+    assert!(!c.begin_frame(w, tick_at(unexplained)).should_present);
+    assert!(c.platform_redraw_plan(w, tick_at(unexplained), false).should_present, "the next is the platform's own");
+}
+
+/// A window made dirty meanwhile (a text animation, a pane, a resize: each
+/// asks the window directly) still has its tick drawn in full.
+#[test]
+fn a_dirty_window_still_draws_the_tick_a_scene_drew_ahead_of() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let now = t0();
+    c.submit_demand(w, composite_cursor(), now);
+    c.begin_frame(w, tick_at(now));
+    c.tick_served_ahead(w);
+    let later = now.plus(ms(4));
+    assert!(!c.begin_frame(w, tick_at(later)).should_present);
+    assert!(c.platform_redraw_plan(w, tick_at(later), true).should_present);
+}
+
+/// A tick that has work of its own spends what a scene drew ahead of it.
+#[test]
+fn a_tick_with_work_spends_the_served_redraw() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let now = t0();
+    c.tick_served_ahead(w);
+    c.submit_demand(w, composite_cursor(), now);
+    assert!(c.begin_frame(w, tick_at(now)).should_present);
+    let later = now.plus(ms(9));
+    assert!(!c.begin_frame(w, tick_at(later)).should_present);
+    assert!(c.platform_redraw_plan(w, tick_at(later), false).should_present);
 }

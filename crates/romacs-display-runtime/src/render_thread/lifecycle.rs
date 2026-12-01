@@ -484,26 +484,32 @@ impl RenderApp {
     /// until the last frame's callback, which a running animation keeps
     /// pending, so a typed character behind a gliding cursor would wait out
     /// the frame for nothing: a commit before the compositor's next frame
-    /// replaces the one it has. With the display's slot spent, it takes the
-    /// platform's pace.
+    /// replaces the one it has. A key's scene draws whenever the surface
+    /// replaces queued images; any other, with the display's slot spent,
+    /// takes the platform's pace (`FrameCoordinator::scene_slot_open`). A
+    /// redraw already asked for still brings its tick, which this draw has
+    /// served (`FrameCoordinator::tick_served_ahead`).
     fn draw_fresh_scene(&mut self, now: EventTime) {
-        use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId};
+        use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId, SceneArrival};
         use super::state::SceneDraw;
-        if self.scene != SceneDraw::Arrived {
+        let SceneDraw::Arrived { input } = self.scene else {
             return;
-        }
+        };
         let Some(window_state) = self.frame_windows.primary_window() else {
             return;
         };
         let Some(window_id) = window_state.window().map(|window| window.id()) else {
             return;
         };
+        let replaces_queued = window_state.lifecycle.native()
+            .is_some_and(super::frame_windows::GuiFrameNativeWindowState::replaces_queued_images);
         let id = NativeWindowId(self.frame_windows.primary_event_frame_id());
-        if !self.frame_coordinator.scene_slot_open(id, now) {
+        if !self.frame_coordinator.scene_slot_open(id, now, SceneArrival { input, replaces_queued }) {
             self.scene = SceneDraw::Waiting;
             window_state.request_redraw();
             return;
         }
+        let requested = self.frame_coordinator.request_pending(id);
         self.frame_coordinator.submit_demand(
             id,
             FrameDemand {
@@ -517,6 +523,9 @@ impl RenderApp {
             now,
         );
         self.draw_window(window_id);
+        if requested && self.scene == SceneDraw::Drawn {
+            self.frame_coordinator.tick_served_ahead(id);
+        }
     }
 
     /// Reconcile the legacy activity latches into the persistent frame

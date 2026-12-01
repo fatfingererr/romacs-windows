@@ -765,8 +765,9 @@ pub(super) struct RenderGpuContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SceneDraw {
     Drawn,
-    /// Just ingested: it draws this event-loop pass if it can.
-    Arrived,
+    /// Just ingested: it draws this event-loop pass if it can, INPUT when a
+    /// scene ingested since the last draw carries a key's effect.
+    Arrived { input: bool },
     /// It takes the platform's pace, like any redraw.
     Waiting,
 }
