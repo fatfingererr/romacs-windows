@@ -62,8 +62,8 @@ fn calls(vm: &mut Vm, form: &str, count: usize) -> usize {
 /// before and after halves, their hook runners and the hooks, and the
 /// position check with the marker primitives it calls for its three
 /// positions. The check walks them itself; through `mapcar` an insertion
-/// entered 37, and 25 while insdel.el was installed by `eval' on first use
-/// rather than with the prelude.
+/// entered 37. The same insdel.el installed by `eval' (its old install on
+/// first use) enters 25: the prelude's compile of it saves three.
 #[test]
 fn an_insertion_with_change_hooks_enters_few_calls() {
     let mut vm = Vm::new();

@@ -11,7 +11,7 @@
 ;; table.  A budget of 25 holds the noise with room and fails any walk.
 ;; Twelve victims, not eight, since 2026-11-20: a kill that skips the
 ;; window walk for a buffer no window named left eight under the 1M floor;
-;; a walk of every symbol's table would now show about 258.  Sixteen since
+;; a walk of every symbol's table showed about 258 with twelve.  Sixteen since
 ;; 2026-12-01: with buffer_lifecycle.el installed in the VM prelude, twelve
 ;; did 0.87M.
 (scaling-probe buffer-locals-kill :n 2000 :k 4 :slope 25
