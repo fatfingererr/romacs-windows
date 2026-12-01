@@ -72,26 +72,23 @@ fn full_policy_preserves_requested_features() {
     );
 }
 
+/// A layer's glow rises over at most 80ms on hardware; never on a
+/// software adapter (unless a test opts in) or under reduced motion.
 #[test]
-fn layers_animate_on_hardware_and_not_on_a_software_adapter() {
-    use romacs_display_protocol::LayerAnimation;
+fn a_layer_glow_rises_within_80ms_on_hardware_only() {
     let requested = VisualConfig::default();
-    let full = RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &requested).child_frame_motion();
-    assert!(!full.open.is_instant() && !full.close.is_instant());
-    assert!(!full.resize.is_instant() && !full.selection.is_instant());
-    assert_eq!(full.open_slide, 8.0);
-    // Screenshots and parity under a software adapter must not depend on
-    // when a frame was sampled; ROMACS_LAYER_ANIMATION=1 opts a test in.
+    let rise = RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &requested).layer_glow_rise();
     if std::env::var_os("ROMACS_LAYER_ANIMATION").is_none() {
+        let MotionSpec::Tween(tween) = rise else { panic!("a glow rise tweens: {rise:?}") };
+        assert!(tween.duration.get() <= std::time::Duration::from_millis(80));
+        // Screenshots and parity under a software adapter must not depend
+        // on when a frame was sampled.
         let software = RenderQualityPolicy::negotiate(RenderBackendProfile::software(), &requested);
-        assert_eq!(software.child_frame_motion(), ChildFrameMotionSpecs::INSTANT);
+        assert!(software.layer_glow_rise().is_instant());
     }
-    let reduced = full.for_layer(LayerAnimation::Reduced);
-    assert_eq!((reduced.open, reduced.close), (full.open, full.close));
-    assert_eq!((reduced.open_slide, reduced.close_slide), (0.0, 0.0));
-    assert!(reduced.resize.is_instant() && reduced.selection.is_instant() && reduced.movement.is_instant());
-    assert_eq!(full.for_layer(LayerAnimation::Off), ChildFrameMotionSpecs::INSTANT);
-    assert_eq!(full.for_layer(LayerAnimation::Full), full);
+    let mut reduced = requested;
+    reduced.motion.reduced = true;
+    assert!(RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &reduced).layer_glow_rise().is_instant());
 }
 
 #[test]
@@ -101,5 +98,5 @@ fn reduced_motion_turns_every_animation_off() {
     let effective = with_motion(requested);
     assert!(!effective.cursor_motion.enabled);
     assert!(effective.cursor_look.morph.is_zero());
-    assert!(effective.window_animations.off && effective.child_frame_animations.off);
+    assert!(effective.window_animations.off);
 }

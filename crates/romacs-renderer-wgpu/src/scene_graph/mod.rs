@@ -363,9 +363,6 @@ fn encode(
         screen_size: [texture.size[0] as f32, texture.size[1] as f32],
         time: 0.0,
         content_alpha: 1.0,
-        content_scale: 1.0,
-        _pivot_padding: 0.0,
-        content_pivot: [0.0, 0.0],
     };
     queue.write_buffer(&texture.uniforms, 0, bytemuck::bytes_of(&uniforms));
     let buffer = |label, contents: &[u8], usage| {

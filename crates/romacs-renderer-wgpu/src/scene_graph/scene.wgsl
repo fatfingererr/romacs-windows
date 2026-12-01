@@ -6,9 +6,6 @@ struct Uniforms {
     screen_size: vec2<f32>,
     time: f32,
     content_alpha: f32,
-    content_scale: f32,
-    _pivot_padding: f32,
-    content_pivot: vec2<f32>,
 }
 
 @group(0) @binding(0)
