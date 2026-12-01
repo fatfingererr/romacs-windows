@@ -280,11 +280,12 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
                      'face 'romacs-agent-glyph-agent))))
 
 (defun romacs-agent-composer--format-key-hint (template)
-  "Format TEMPLATE via `romacs-key-hint', using `ESC' and accent key faces."
+  "Format TEMPLATE via `romacs-key-hint' with accent key faces.
+Replaces `<escape>' with `key-description''s short Escape label."
   (let* ((raw (copy-sequence (romacs-key-hint template 'romacs-agent-composer-hint)))
          (s (if-let* ((pos (string-search "<escape>" raw)))
                 (concat (substring raw 0 pos)
-                        (propertize "ESC" 'face (get-text-property pos 'face raw))
+                        (propertize (key-description [?\e]) 'face (get-text-property pos 'face raw))
                         (substring raw (+ pos (length "<escape>"))))
               raw))
          (i 0) (len (length s)))
@@ -809,6 +810,7 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
               (chat (buffer-local-value 'romacs-agent-composer--chat buf))
               ((buffer-live-p chat)))
     (romacs-agent-composer-open chat (get-buffer-window chat t))))
+(put 'romacs-agent-composer--pill-click 'completion-predicate #'ignore)
 
 (defvar-keymap romacs-agent-composer--pill-map
   :doc "Mouse keymap on the collapsed floating draft pill."
@@ -872,7 +874,7 @@ When ANIMATE is non-nil, register the pill's Romacs mark for active pulsing."
     (romacs-agent-composer--pill-write pill label)
     (when changed
       (modify-frame-parameters frame (romacs-agent-composer--pill-parameters edge))
-      (romacs-layer-show pill :position `(window-bottom ,win) :columns cols :lines 1 :max-lines 1))
+      (romacs-layer-show pill :position `(window-bottom ,win 16 22) :columns cols :lines 1 :max-lines 1))
     (if animate
         (romacs-mark-register
          pill
@@ -1132,7 +1134,7 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
           (when changed
             (with-current-buffer comp (setq romacs-agent-composer--last-rim rim))
             (modify-frame-parameters frame (romacs-agent-composer--frame-parameters rim))
-            (romacs-layer-show comp :position `(window-bottom ,win)
+            (romacs-layer-show comp :position `(window-bottom ,win 16 22)
                                :columns (car size) :lines (cdr size)
                                :max-lines (1+ romacs-agent-composer-max-lines))
             (set-window-margins (frame-root-window frame) 1 1)
