@@ -104,6 +104,8 @@ pub(crate) struct Saver {
     last: Option<Written>,
     /// Passes begun: the last one's number is its image's generation.
     passes: u32,
+    /// The slot of `romacs-live-image-idle-delay`, once found.
+    delay: Option<usize>,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
     why: Option<String>,
@@ -379,6 +381,28 @@ impl Vm {
     #[must_use]
     pub fn live_image_wanted(&self) -> bool {
         self.live_image.asked.is_some() || self.live_image.pass.is_some()
+    }
+
+    /// Whether the session has been idle for `romacs-live-image-idle-delay`
+    /// seconds, with no pass asked for or under way: when the command
+    /// loop's idle check asks Lisp whether to make one
+    /// (`romacs--live-image-idle'). Native, as that check runs every
+    /// millisecond a paint is in flight.
+    pub fn live_image_due(&mut self) -> bool {
+        let Some(since) = self.idle_since.filter(|_| !self.live_image_wanted()) else { return false };
+        let slot = match self.live_image.delay {
+            Some(slot) => slot,
+            None => {
+                let slot = self.slot("romacs-live-image-idle-delay");
+                *self.live_image.delay.insert(slot)
+            }
+        };
+        let delay = self.var(slot);
+        let seconds = delay.integer_value().map(|n| n as f64).or_else(|| match self.object_if(delay) {
+            Some(crate::data::Object::Float(seconds)) => Some(*seconds),
+            _ => None,
+        });
+        seconds.is_some_and(|seconds| since.elapsed().as_secs_f64() >= seconds)
     }
 
     /// Whether a live image's pass is under way: begun, not yet copied.

@@ -30,24 +30,28 @@ pub struct Idle {
 /// auto-save (SAVE),
 /// then, on a pass where none of those ran and no message waits to be
 /// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el)
-/// and, when not, whether to ask for a live image, whose pass the wait
-/// then steps (`romacs--live-image-idle', lisp/vm/live-image.el).
+/// and, with LIVE (the session idle for its live images' delay,
+/// `Vm::live_image_due`), whether to ask for a live image, whose pass the
+/// wait then steps (`romacs--live-image-idle', lisp/vm/live-image.el).
 macro_rules! idle_form {
-    ($save:literal) => {
+    ($save:literal, $live:literal) => {
         concat!("(let* ((notified (romacs--file-notify-idle))
                   (processes (romacs--process-idle)) (isolates (romacs--isolate-idle))
                   (output (or processes isolates notified)) (check (romacs--timer-check-idle))
                   (save ", $save, ")
                   (ran (or output (car check) (eq save t)))
                   (message (not (eq (current-message) (and (boundp 'romacs--echo-shown) romacs--echo-shown))))
-                  (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))
-                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))
-                  (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect) (and (numberp live) live)))))
+                  (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))", $live, "
+                  (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect)))))
              (list ran message (and delays (ceiling (* (apply #'min delays) 1e6))) (eq collect t)))")
     };
 }
-const IDLE: &str = idle_form!("nil");
-const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))");
+const IDLE: &str = idle_form!("nil", "");
+const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))", "");
+const IDLE_LIVE: &str = idle_form!("nil", "
+                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))");
+const IDLE_AUTO_SAVE_LIVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))", "
+                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))");
 
 /// With AUTO_SAVE, the idle auto-save (lisp/vm/keyboard.el) is checked
 /// too, once the command loop's Lisp half is installed, and its delay joins
@@ -63,7 +67,13 @@ const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) 
 /// typed as it began or left by a timer (`with-local-quit`), is the next
 /// key read, and the pass counts as having run.
 pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
-    let Some(value) = vm.eval_as_wait(if auto_save { IDLE_AUTO_SAVE } else { IDLE })? else {
+    let form = match (auto_save, vm.live_image_due()) {
+        (false, false) => IDLE,
+        (true, false) => IDLE_AUTO_SAVE,
+        (false, true) => IDLE_LIVE,
+        (true, true) => IDLE_AUTO_SAVE_LIVE,
+    };
+    let Some(value) = vm.eval_as_wait(form)? else {
         return Ok(Idle { ran: true, message: false, delay: None });
     };
     let (ran, rest) = value.cons_pair()?;
