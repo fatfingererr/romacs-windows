@@ -318,10 +318,11 @@ python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --list   # every 
   evaluates native compilation with, and their geometric mean and median.
   The published tables, from a whole run, hold the three `lisp` members.
 
-Instructions (`instructions:u`, every thread of the process) are the main
-figure, wall time the median of `--runs` (default 3) beside them, each with
-the Romacs/GNU ratio and the change of Romacs's figure since the newest earlier
-saved run that has the row.  Each run is saved as `results.json` and `table.md` under
+Instructions (`instructions:u`, every thread of the process; in GUI rows
+every thread but llvmpipe's) are the main figure, wall time the median of
+`--runs` (default 3) beside them, each with the Romacs/GNU ratio and the
+change of Romacs's figure since the newest earlier saved run that has the row.
+Each run is saved as `results.json` and `table.md` under
 `OUT/<commit>/<UTC time>/` (OUT `~/.cache/romacs/perf-bench`, or
 `$ROMACS_PERFBENCH_OUT`), with each runner's time.
 
@@ -343,6 +344,14 @@ How rows count:
   interpreter, per whole iteration less a run that only loads the file.  elisp-benchmarks members load GNU's
   `.elc` and, when GNU has native compilation, its `.eln` (a third column),
   and Romacs's store; the compiled package is kept between runs.
+* Launch rows start each engine on headless labwc and time it from spawn to
+  the first idle moment after startup, where it exits.  Instructions are
+  every thread's but llvmpipe's, as in per-key rows.  GNU runs under `perf
+  stat` alone, counted exactly.  Romacs and neomacs, which render through GL,
+  also run under `perf record -c`, and what it samples in llvmpipe's threads
+  comes off `perf stat`'s whole count, since `perf stat` cannot tell a
+  command's threads apart.  Samples fall short of a count and the recorder
+  adds wall time, so their figures err high, never low.
 * Per-key rows run in one GUI session per engine on headless labwc, as the
   parity harnesses run both.  Instructions are the whole process's over the
   keys less its idle rate, every thread but llvmpipe's (Mesa's software GL
