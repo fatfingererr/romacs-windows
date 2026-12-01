@@ -32,33 +32,10 @@ fn live_image_start(cx, dir: Value, world_key: Value) {
 // The live images' state: a plist of :asked and :running (t or nil),
 // :abandoned (how many passes ended without an image), :why (why the last
 // did, or nil) and :last, the last image written: a plist of its :file,
-// :at, :generation, :key, :bytes and :pass, the pass's :steps, :slowest
-// (the slowest steps' CPU microseconds and where each began and ended),
-// :copy-us, :p50-us, :p99-us, :max-us, their CPU time's :cpu-p50-us,
-// :cpu-p99-us and :cpu-max-us, :elapsed-ms, :arena-used, :arena-held,
-// :shared, :tombstones and :tombstone-bytes (the free table entries the
-// image keeps) and :write-ms.
+// :at, :generation, :key, :bytes and :pass, the pass's :steps, their CPU
+// time's :cpu-p50-us, :cpu-p99-us and :cpu-max-us, :elapsed-ms and
+// :write-ms.
 defsubr! { name = "romacs--live-image-state", gnu = "romacs:live-image", effect = Reads,
 fn live_image_state(cx) {
     cx.live_image_state()
-}}
-
-// The symbols written since the write generation GENERATION ended, the
-// generation of a live image (its :generation): their values, functions or
-// properties may differ from the image's. Not those EXCLUDE lists.
-defsubr! { name = "romacs--live-image-written", gnu = "romacs:live-image", effect = Reads,
-fn live_image_written(cx, generation: Value; optional exclude: Value) {
-    let generation = generation.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", generation))?;
-    cx.live_image_written(generation, exclude)
-}}
-
-// What a spawn from the session's last live image must carry, past the
-// variables EXCLUDE lists: (written SYMBOL...), the symbols written since
-// the image, whose values and plists go to the child; or (stale SYMBOL
-// WHY), the first whose function, buffer-localness or special declaration
-// changed since (WHY: function, local or special), which no value can
-// carry, so the spawn starts from the world. Nil without an image.
-defsubr! { name = "romacs--live-image-delta", gnu = "romacs:live-image", effect = Reads,
-fn live_image_delta(cx; optional exclude: Value) {
-    cx.live_image_delta(exclude)
 }}

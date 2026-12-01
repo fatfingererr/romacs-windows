@@ -31,11 +31,12 @@ thread_local! {
     static ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread's new blocks come from the save arena: it asked,
-/// one is open, and it is not panicking.
-#[inline(always)]
+/// Whether this thread's new blocks come from the save arena: one is open,
+/// it asked, and it is not panicking. With none open, as but during a
+/// pass, every allocation pays one load of a word, and no more.
+#[inline]
 pub(super) fn routed() -> bool {
-    ROUTED.get() && SAVE_ARENA.get().is_some() && !std::thread::panicking()
+    SAVE_ARENA.is_open() && ROUTED.get() && !std::thread::panicking()
 }
 
 /// A block for LAYOUT from the save arena, zeroed when ZEROED: null when

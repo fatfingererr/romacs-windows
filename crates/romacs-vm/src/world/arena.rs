@@ -187,6 +187,12 @@ impl Slot {
         Slot { base: AtomicUsize::new(0), reserve: AtomicUsize::new(0), lock }
     }
 
+    /// Whether the arena is published, by one relaxed load.
+    #[inline]
+    fn is_open(&self) -> bool {
+        self.base.load(Ordering::Relaxed) != 0
+    }
+
     /// (base, reserve), once published.
     #[inline]
     fn get(&self) -> Option<(usize, usize)> {
@@ -666,6 +672,11 @@ fn owner(at: *mut u8) -> Option<Published> {
     }
     if let Some(first) = FIRST_ARENA.published() && first.holds(at) {
         return Some(first);
+    }
+    // The save arena lies in BUILD, which no other allocator's block does
+    // but the image's: a block elsewhere is told apart with no load.
+    if !(BUILD.0..BUILD.1).contains(&at) {
+        return None;
     }
     save::SAVE_ARENA.published().filter(|saved| saved.holds(at))
 }

@@ -215,19 +215,6 @@ impl Partial {
         self.inner.get_or_insert_with(Box::default)
     }
 
-    /// Where the copy stands: the field or element each level is at, the
-    /// outermost first.
-    #[must_use]
-    pub fn path(&self) -> Vec<usize> {
-        let mut path = vec![self.at];
-        let mut level = self;
-        while let Some(inner) = &level.inner {
-            path.push(inner.at);
-            level = inner;
-        }
-        path
-    }
-
     /// A struct's field is copied as VALUE: the next field is due.
     pub fn field<T: 'static>(&mut self, value: T) {
         self.fields.push(Box::new(value));

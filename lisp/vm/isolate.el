@@ -341,8 +341,17 @@ The frame that resolved it is settled first (`romacs--settle-take')."
 
 (defvar romacs--isolate-live nil
   "The session's live image a worker started now adopts in place of the
-world, as `romacs--live-image-last' gives it, or nil: bound around a
-start that may use it (lisp/vm/live-image.el).")
+world, as `romacs--live-image-for' gives it, or nil: bound around a start
+that may use it (`romacs--isolate-from-image').")
+
+(defun romacs--isolate-from-image (require function)
+  "Call FUNCTION, the workers and zygotes it starts for REQUIRE's features
+starting from the session's live image when one holds them
+\(`romacs--live-image-for'), else from the world."
+  (let* ((image (romacs--live-image-for require))
+         (romacs--isolate-live image)
+         (romacs--isolate-zygotes (if image romacs--isolate-live-zygotes romacs--isolate-zygotes)))
+    (funcall function)))
 
 (defun romacs--isolate-boot-arguments ()
   "The worker's boot arguments for this VM's boot: the live image of this
@@ -539,17 +548,22 @@ one (a zygote's spare child first), else a pooled one started now while the
 pool has room, else one still preparing for its first job.  If its queue
 is full or an ending worker can free room, return IF-BUSY.  Otherwise
 return nil when no worker can take the job.
-Unlike `isolate-spawn', never kill a worker of other features to make room."
+Unlike `isolate-spawn', never kill a worker of other features to make room.
+A worker started for it starts from the session's live image when that
+holds REQUIRE's features (`romacs--isolate-from-image')."
   (when (> isolate-queue-limit 0)
-    (let ((worker (or (isolate-idle-worker require)
-                      (condition-case nil (romacs--isolate-zygote-worker require t)
-                        (isolate-process-limit nil))
-                      (and (not (romacs--isolate-zygote-live-p require))
-                           ;; A worker that cannot start, or prepare, is none.
-                           (condition-case nil (romacs--isolate-warm-pooled require) (error nil)))
-                      (romacs--isolate-with-features (romacs--isolate-unspent) require))))
-      (cond ((and worker (< (isolate-pending worker) isolate-queue-limit)) worker)
-            ((or worker (romacs--isolate-ending-p)) if-busy)))))
+    (romacs--isolate-from-image
+     require
+     (lambda ()
+       (let ((worker (or (isolate-idle-worker require)
+                         (condition-case nil (romacs--isolate-zygote-worker require t)
+                           (isolate-process-limit nil))
+                         (and (not (romacs--isolate-zygote-live-p require))
+                              ;; A worker that cannot start, or prepare, is none.
+                              (condition-case nil (romacs--isolate-warm-pooled require) (error nil)))
+                         (romacs--isolate-with-features (romacs--isolate-unspent) require))))
+         (cond ((and worker (< (isolate-pending worker) isolate-queue-limit)) worker)
+               ((or worker (romacs--isolate-ending-p)) if-busy)))))))
 
 (defun romacs--isolate-with-features (isolates require)
   "The first of ISOLATES whose features are REQUIRE, or nil."
@@ -559,10 +573,8 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
         (setq found isolate)))
     found))
 
-(defun romacs--isolate-submit (isolate function args bindings require directory &optional delta)
-  "Queue (apply FUNCTION ARGS) on ISOLATE: its future.  DELTA, a list of
-\(SYMBOL VALUE PLIST), is set in the worker first: the variables written
-since the live image it booted from (`romacs--live-image-plan')."
+(defun romacs--isolate-submit (isolate function args bindings require directory)
+  "Queue (apply FUNCTION ARGS) on ISOLATE: its future."
   (unless (isolate-live-p isolate)
     (signal 'isolate-died (list isolate)))
   (when (>= (length (aref isolate 5)) isolate-queue-limit)
@@ -579,7 +591,7 @@ since the live image it booted from (`romacs--live-image-plan')."
   ;; The job is frozen once, here: what the worker gets, and what a
   ;; resubmission resends, is this snapshot, whatever the caller does to
   ;; its objects afterwards.
-  (let* ((job (freeze (list function args bindings require directory delta)))
+  (let* ((job (freeze (list function args bindings require directory)))
          (future (romacs--isolate-future isolate romacs--isolate-generation job)))
     ;; What cannot be sent signals here: an argument that cannot freeze
     ;; (`Cannot freeze', above), a full queue (`isolate-queue-full'), a
@@ -648,24 +660,18 @@ A closure object is refused.  The keyword tail of ARGS: :name, :bindings,
 new worker).  With no room in the pool the job waits:
 its future has no isolate until it is dispatched.
 
-The worker sees the session as of its last live image (lisp/vm/live-image.el),
-with the variables written since set to their values now; anything live
-goes in as an argument or a message, as with an Erlang process.  When a
-function was defined or redefined since the image, or a variable written
-since holds what cannot be sent (a closure, a buffer), the job runs on a
-worker of the world, as without an image.  A list, table or keymap a
-global holds and that was changed in place since the image is seen as
-the image held it: give the job such data as an argument."
-  (let* ((plan (and (not (memq :isolate args)) (not (memq :fresh args)) (romacs--isolate-zygotes-p)
-                    (romacs--live-image-plan)))
-         (romacs--isolate-live (car plan))
-         (romacs--isolate-zygotes (if plan romacs--isolate-live-zygotes romacs--isolate-zygotes)))
-    (romacs--isolate-spawn function args (cdr plan))))
+The worker sees the session as its last live image held it
+\(lisp/vm/live-image.el), variables set and containers changed since
+included: live data goes in as arguments or :bindings, as to an Erlang
+process.  A job whose :require names a feature the image lacks runs on a
+worker of the world, as without an image."
+  (if (or (memq :isolate args) (memq :fresh args))
+      (romacs--isolate-spawn function args)
+    (romacs--isolate-from-image (car (cdr (memq :require args)))
+                                (lambda () (romacs--isolate-spawn function args)))))
 
-(defun romacs--isolate-spawn (function args delta)
-  "`isolate-spawn' of FUNCTION with ARGS, its keyword tail too, giving the
-job DELTA, the variables written since the live image it may start from
-\(`romacs--live-image-plan')."
+(defun romacs--isolate-spawn (function args)
+  "`isolate-spawn' of FUNCTION with ARGS, its keyword tail too."
   (let (keys plain)
     (while args
       (if (and (keywordp (car args))
@@ -690,7 +696,7 @@ job DELTA, the variables written since the live image it may start from
         (let* ((degraded (romacs--isolate-refuse-degraded (romacs--isolate-degradation isolate chosen)))
                (future (condition-case err
                            (romacs--isolate-submit isolate function plain (plist-get keys :bindings) require
-                                                   (plist-get keys :directory) delta)
+                                                   (plist-get keys :directory))
                          (error
                           ;; A worker started for this job alone is spent all
                           ;; the same, and ends once idle: none is left behind.

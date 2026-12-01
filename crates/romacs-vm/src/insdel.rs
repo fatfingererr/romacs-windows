@@ -963,6 +963,6 @@ impl Vm {
     pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
         let slot = self.typing_slot(s);
         let cell = &self.slots[slot];
-        !cell.written_since_restore() && cell.function != Value::UNBOUND && cell.function != Value::NIL
+        !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
     }
 }

@@ -50,29 +50,12 @@ one a line, at most 40 of 200 characters each: `isolate-error-backtrace'."
                   #'romacs--isolate-backtrace)
     (mapconcat #'identity (nreverse lines) "\n")))
 
-(defun romacs--isolate-job-call (job)
-  "Call JOB, (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY DELTA): (result
-VALUE).  DELTA's variables, written in the spawner since the live image
-this worker booted from, take their values and plists first; then
-REQUIRE's features are loaded, BINDINGS set and DIRECTORY made current."
-  (let ((function (nth 0 job))
-        (args (thaw (nth 1 job)))
-        (bindings (thaw (nth 2 job)))
-        (directory (nth 4 job)))
-    (dolist (cell (thaw (nth 5 job)))
-      (set-default (car cell) (nth 1 cell))
-      (setplist (car cell) (nth 2 cell)))
-    (dolist (feature (nth 3 job)) (require feature))
-    (dolist (binding bindings) (set (car binding) (cdr binding)))
-    (when directory (setq default-directory directory))
-    (list 'result
-          (apply (if (and (consp function) (eq (car function) 'lambda)) (eval function t) function)
-                 args))))
-
 (defun romacs--isolate-run-job (generation job)
-  "Run JOB, as `romacs--isolate-job-call' calls it, and reply.  An
+  "Run JOB, (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY), and reply.  An
 error's reply carries the backtrace where it was signalled."
   (let* ((function (nth 0 job))
+         (require (nth 3 job))
+         (directory (nth 4 job))
          (before (length features))
          (backtrace nil)
          (romacs--isolate-nested (1+ romacs--isolate-nested))
@@ -97,7 +80,15 @@ error's reply carries the backtrace where it was signalled."
                   (romacs--isolate-claim generation)
                   (prog1
                       (handler-bind-1
-                       (lambda () (romacs--isolate-job-call job))
+                       (lambda ()
+                         (let ((args (thaw (nth 1 job)))
+                               (bindings (thaw (nth 2 job))))
+                           (dolist (feature require) (require feature))
+                           (dolist (binding bindings) (set (car binding) (cdr binding)))
+                           (when directory (setq default-directory directory))
+                           (list 'result
+                                 (apply (if (and (consp function) (eq (car function) 'lambda)) (eval function t) function)
+                                        args))))
                        '(error) (lambda (_error) (setq backtrace (romacs--isolate-backtrace))))
                     ;; The job's end, inside its claim and handler: a
                     ;; collection due, its memory (which replaces the
