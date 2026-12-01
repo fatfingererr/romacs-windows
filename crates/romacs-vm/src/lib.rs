@@ -1825,10 +1825,6 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
-    // CELL(Held)
-    // Weak references to nodes the case tables own.
-    // GC_CLASS(Cache)
-    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -1892,6 +1888,12 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
+    // CELL(Held)
+    // Weak references to nodes the case tables own. After the objects
+    // that own those nodes: a copy meets them there first, in steps, and
+    // these only point at its copies (`Copier::rc_weak`).
+    // GC_CLASS(Cache)
+    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
