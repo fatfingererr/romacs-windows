@@ -34,14 +34,14 @@ pub(super) struct Error {
     pub kind: ErrorKind,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Predicate {
     Capture(CaptureId),
     String(u32),
     Done,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Operation {
     Match,
     Repeat,
@@ -49,13 +49,13 @@ pub(super) enum Operation {
     Accept,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Alternative {
     pub step: StepId,
     pub skips_repeat: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "a step carries independent query and analysis flags"
@@ -102,12 +102,12 @@ impl Step {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Pattern {
     pub predicates: Range<usize>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Start {
     pub symbol: Symbol,
     pub step: StepId,
@@ -116,7 +116,7 @@ pub(super) struct Start {
     pub parent: Option<StepId>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(super) struct Program {
     pub steps: Vec<Step>,
     pub patterns: Vec<Pattern>,
