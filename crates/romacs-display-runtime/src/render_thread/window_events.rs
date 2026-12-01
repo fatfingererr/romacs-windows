@@ -237,8 +237,17 @@ impl RenderApp {
                 // recovery path that requests a redraw on the window
                 // directly. Both need the surface repainted, so the
                 // frame is granted under a reason of its own rather
-                // than rendered unattributed.
-                plan = self.frame_coordinator.platform_redraw_plan(sched_id, tick);
+                // than rendered unattributed, unless a scene drawn
+                // ahead of this tick already did its work.
+                let dirty = self.frame_windows.get(emacs_fid).is_some_and(|window_state| {
+                    window_state.has_presentable_dirty_content()
+                        || window_state.has_presentable_cursor_change()
+                });
+                plan = self.frame_coordinator.platform_redraw_plan(sched_id, tick, dirty);
+                if !plan.should_present {
+                    super::frame_stats::count_plan(&plan);
+                    return;
+                }
             }
             super::frame_stats::count_plan(&plan);
             if plan.reasons.is_empty() {

@@ -522,6 +522,9 @@ struct WindowSched {
     max_rate_anchor: Vec<MaxRateAnchor>,
     /// When the next scene may draw ahead of the platform's pacing.
     next_scene_at: Option<EventTime>,
+    /// A scene drew ahead of the redraw this coordinator asked for, and did
+    /// its work: the platform's tick is still to come.
+    served_ahead: bool,
 }
 
 impl WindowSched {
@@ -765,6 +768,13 @@ impl FrameCoordinator {
         ws.eligible() && ((scene.input && scene.replaces_queued) || ws.next_scene_at.is_none_or(|at| now >= at))
     }
 
+    /// A scene drew ahead of the redraw requested for ID, and did its work:
+    /// the tick the platform delivers for it need draw nothing
+    /// (`platform_redraw_plan`).
+    pub(crate) fn tick_served_ahead(&mut self, id: NativeWindowId) {
+        self.window(id).served_ahead = true;
+    }
+
     /// A scene reached the surface, by either path: the next waits PERIOD.
     pub(crate) fn scene_drawn(&mut self, id: NativeWindowId, now: EventTime, period: Duration) {
         self.window(id).next_scene_at = Some(now.plus(period));
@@ -804,6 +814,8 @@ impl FrameCoordinator {
 
         let due = ws.due.take();
         let work = RenderWork::from_invalidation(due.invalidation);
+        // A tick with work of its own spends the redraw a scene drew ahead of.
+        ws.served_ahead &= work == RenderWork::None;
         FramePlan {
             tick,
             work,
@@ -825,13 +837,19 @@ impl FrameCoordinator {
     /// Nothing is retained across a surface invalidation, hence a full repaint.
     /// Callers reach this only after [`begin_frame`](Self::begin_frame) planned
     /// no work, so it can never downgrade a real demand's work class.
+    ///
+    /// The exception is the tick of a redraw whose work a scene already did
+    /// drawing ahead of it (`tick_served_ahead`): unless the window is DIRTY
+    /// since (whatever asks the window directly marks it so), it draws nothing.
     pub(crate) fn platform_redraw_plan(
         &mut self,
         id: NativeWindowId,
         tick: FrameTick,
+        dirty: bool,
     ) -> FramePlan {
         let ws = self.window(id);
-        if !ws.eligible() {
+        let served = std::mem::take(&mut ws.served_ahead);
+        if !ws.eligible() || (served && !dirty) {
             return FramePlan {
                 tick,
                 work: RenderWork::None,
@@ -991,6 +1009,7 @@ impl FrameCoordinator {
             // window is occluded/hidden and never redeliver it on exposure.
             // Clearing it lets the exposure transition issue a fresh one.
             ws.request_pending = false;
+            ws.served_ahead = false;
         }
         if !was_eligible && now_eligible && ws.has_any_demand() {
             return Self::drive(ws);
@@ -1116,7 +1135,6 @@ impl FrameCoordinator {
     }
 
     /// Whether a redraw request is outstanding for this window.
-    #[cfg(test)]
     pub(crate) fn request_pending(&self, id: NativeWindowId) -> bool {
         self.windows
             .get(&id)

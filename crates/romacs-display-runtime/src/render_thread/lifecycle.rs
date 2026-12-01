@@ -498,7 +498,9 @@ impl RenderApp {
     /// the frame for nothing: a commit before the compositor's next frame
     /// replaces the one it has. A key's scene draws whenever the surface
     /// replaces queued images; any other, with the display's slot spent,
-    /// takes the platform's pace (`FrameCoordinator::scene_slot_open`).
+    /// takes the platform's pace (`FrameCoordinator::scene_slot_open`). A
+    /// redraw already asked for still brings its tick, which this draw has
+    /// served (`FrameCoordinator::tick_served_ahead`).
     fn draw_fresh_scene(&mut self, now: EventTime) {
         use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId, SceneArrival};
         use super::state::SceneDraw;
@@ -519,6 +521,7 @@ impl RenderApp {
             window_state.request_redraw();
             return;
         }
+        let requested = self.frame_coordinator.request_pending(id);
         self.frame_coordinator.submit_demand(
             id,
             FrameDemand {
@@ -532,6 +535,9 @@ impl RenderApp {
             now,
         );
         self.draw_window(window_id);
+        if requested && self.scene == SceneDraw::Drawn {
+            self.frame_coordinator.tick_served_ahead(id);
+        }
     }
 
     /// Reconcile the legacy activity latches into the persistent frame
