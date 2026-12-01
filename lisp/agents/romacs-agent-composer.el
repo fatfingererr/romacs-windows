@@ -248,11 +248,10 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
               (when summary
                 (propertize (concat " · " summary) 'face 'romacs-agent-composer-hint))))))
 
-(defun romacs-agent-composer--rim-face (session running editing &optional slash)
-  "Glass rim & glow face reflecting SESSION, RUNNING, EDITING, and SLASH."
+(defun romacs-agent-composer--rim-face (session _running editing &optional slash)
+  "Glass rim & glow face reflecting SESSION, EDITING, and SLASH."
   (cond (editing 'romacs-agent-glyph-mutate)
         ((and slash (plist-get (cdddr slash) :rim)))
-        (running 'romacs-working-running)
         ((when-let* ((kind (romacs-agent-composer--mode-kind session)))
            (romacs-agent-composer--mode-face kind)))
         (t 'romacs-layer-glow)))

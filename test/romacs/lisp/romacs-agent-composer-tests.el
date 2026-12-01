@@ -32,7 +32,7 @@
         (s-run (romacs-agent--make :id "c3" :harness 'agy :state 'running :options '(:mode "default"))))
     (should (eq (romacs-agent-composer--rim-face s-plan nil nil) 'romacs-agent-mode-plan))
     (should (eq (romacs-agent-composer--rim-face s-ask nil nil) 'romacs-layer-glow))
-    (should (eq (romacs-agent-composer--rim-face s-run t nil) 'romacs-working-running))
+    (should (eq (romacs-agent-composer--rim-face s-run t nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-plan nil t) 'romacs-agent-glyph-mutate))
     (let ((h-plan (romacs-agent-composer--header s-plan 90 nil nil nil))
           (h-ask (romacs-agent-composer--header s-ask 90 nil nil nil))
