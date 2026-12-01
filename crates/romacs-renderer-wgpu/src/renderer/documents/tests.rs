@@ -52,7 +52,7 @@ fn a_document_quad_maps_device_pixels_to_clip_space() {
     assert_eq!((c.position, c.uv), ([1.0, -1.0], [1.0, 1.0]));
     assert_eq!((d.position, d.uv), ([-1.0, -1.0], [0.0, 1.0]));
     let [centre, ..] = quad([4.0, 2.0, 8.0, 4.0], (8, 4), [0.0; 4]);
-    assert_eq!(centre.position, [0.0, 0.0]);
+    assert_eq!(centre.position.map(f32::to_bits), [0.0f32, 0.0].map(f32::to_bits));
 }
 
 #[test]

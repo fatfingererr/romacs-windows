@@ -50,14 +50,23 @@ pub trait DocumentGpuHost {
     /// Make (or remake at a new size) surface `id`'s target: `logical` size
     /// in logical pixels at `scale`, installed in the shader-surface cache
     /// for compositing. Answers its size in device pixels.
+    ///
+    /// # Errors
+    /// Returns an error if the target texture cannot be created.
     fn document_target(&mut self, id: u32, logical: (u32, u32), scale: f32) -> Result<(u32, u32), String>;
     /// Upload a page picture of surface `id`: `rgba` is opaque RGBA8,
     /// `width` by `height`, row-major without padding.
+    ///
+    /// # Errors
+    /// Returns an error if the buffer size does not match `width * height * 4`.
     fn document_page_upload(&mut self, id: u32, key: PageKey, width: u32, height: u32, rgba: &[u8]) -> Result<(), String>;
     /// Forget a page picture of surface `id`. Idempotent.
     fn document_page_drop(&mut self, id: u32, key: PageKey);
     /// Draw surface `id`'s target as `draw` says. A page `draw` names that
     /// was never uploaded is left out.
+    ///
+    /// # Errors
+    /// Returns an error if surface `id` has no target or the draw batch fails.
     fn document_draw(&mut self, id: u32, draw: &DocumentDraw) -> Result<(), String>;
     /// Release every GPU resource of surface `id`. Idempotent.
     fn document_free(&mut self, id: u32);

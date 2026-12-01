@@ -1862,34 +1862,14 @@ fn evaluate(
                     live_presentation.changed();
                     continue;
                 }
-                // A native model's event runs its special-event binding
-                // (lisp/graphics/romacs-model.el), then the frame repaints.
-                // Its callbacks may read input: they get the keys queued
-                // ahead, as a command does.
-                if live && let InputEvent::Model { id, event } = &event {
+                // A native model's or document view's event runs its
+                // special-event binding, then the frame repaints. Its
+                // callbacks may read input: they get the keys queued ahead.
+                if live && matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. }) {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    vm.enter_busy();
-                    let (result, closed) = lent.run(&host, |_| vm.run_model_event(*id, event));
-                    vm.leave_busy();
-                    if let Err(error) = result { echo::show(&mut vm, &error)?; }
-                    if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
+                    if run_surface_event(&mut vm, &host, lent, &event)? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                     }
-                    live_presentation.changed();
-                    continue;
-                }
-                // A document view's event runs its special-event binding
-                // (lisp/documents/documents.el), as a model's does.
-                if live && let InputEvent::Document { id, event } = &event {
-                    let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    vm.enter_busy();
-                    let (result, closed) = lent.run(&host, |_| vm.run_document_event(*id, event));
-                    vm.leave_busy();
-                    if let Err(error) = result { echo::show(&mut vm, &error)?; }
-                    if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
-                        return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
-                    }
-                    live_presentation.changed();
                     continue;
                 }
                 if live && let InputEvent::WindowFocus { focused, .. } = event {
@@ -2144,6 +2124,29 @@ fn next_presentation(host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>) -> 
     let mut shared = host.borrow_mut();
     shared.presentation = shared.presentation.checked_add(1).ok_or("presentation exhausted")?;
     Ok(shared.presentation)
+}
+
+/// Run a model or document special event, returning whether to shut down.
+fn run_surface_event(
+    vm: &mut Vm,
+    host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
+    lent: Lent<'_>,
+    event: &InputEvent,
+) -> Result<bool, String> {
+    let Lent { live, width, height } = lent;
+    vm.enter_busy();
+    let (result, closed) = Lent { live, width, height }.run(host, |_| match event {
+        InputEvent::Model { id, event } => vm.run_model_event(*id, event),
+        InputEvent::Document { id, event } => vm.run_document_event(*id, event),
+        _ => Ok(()),
+    });
+    vm.leave_busy();
+    if let Err(error) = result { echo::show(vm, &error)?; }
+    if closed && close_window(vm, host, Lent { live, width, height })? {
+        return Ok(true);
+    }
+    live.changed();
+    Ok(false)
 }
 
 /// A native close: GUI quit, lent like any Lisp the loop runs, whose

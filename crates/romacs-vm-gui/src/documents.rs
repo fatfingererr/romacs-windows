@@ -47,14 +47,16 @@ pub fn target(target: Target) -> LinkTarget {
     }
 }
 
-/// Where TEXT is on PAGES, read SEARCH_BATCH pages at a time in parallel.
+/// Where TEXT is on PAGES, read `SEARCH_BATCH` pages at a time in parallel.
 fn search(engine: &Engine, id: DocId, pages: std::ops::RangeInclusive<u32>, text: &str) -> Result<Vec<(u32, PageRect)>, romacs_documents::Error> {
     let pages: Vec<u32> = pages.collect();
     let mut hits = Vec::new();
     for batch in pages.chunks(SEARCH_BATCH as usize) {
         let found: Vec<_> = std::thread::scope(|scope| {
             let jobs: Vec<_> = batch.iter().map(|&page| scope.spawn(move || (page, engine.search(id, page, text)))).collect();
-            jobs.into_iter().map(|job| job.join().expect("a search thread does not panic")).collect()
+            jobs.into_iter()
+                .map(|job| job.join().unwrap_or_else(|_| (0, Err(romacs_documents::Error::MuPdf("search thread panicked".into())))))
+                .collect()
         });
         for (page, rects) in found {
             hits.extend(rects?.into_iter().map(|rect| (page, rect)));

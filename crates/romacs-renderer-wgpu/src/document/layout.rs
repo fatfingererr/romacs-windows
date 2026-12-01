@@ -96,6 +96,7 @@ impl Column {
 }
 
 #[cfg(test)]
+#[expect(clippy::float_cmp, reason = "exact fixture geometry")]
 mod tests {
     use super::*;
 

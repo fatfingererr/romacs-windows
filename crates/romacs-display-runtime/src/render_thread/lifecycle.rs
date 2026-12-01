@@ -440,7 +440,18 @@ impl RenderApp {
                 window_state.request_redraw();
             }
         }
-        let mut deadline = match service.wake {
+        match self.next_wake_deadline(service.wake, now) {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
+    fn next_wake_deadline(
+        &mut self,
+        wake: super::frame_sched::LoopWake,
+        now: EventTime,
+    ) -> Option<std::time::Instant> {
+        let mut deadline = match wake {
             super::frame_sched::LoopWake::At(at) => Some(at.instant()),
             super::frame_sched::LoopWake::Idle => None,
         };
@@ -467,7 +478,6 @@ impl RenderApp {
             let image_poll = now.plus(IMAGE_DECODE_POLL_INTERVAL).into_instant();
             deadline = Some(deadline.map_or(image_poll, |d| d.min(image_poll)));
         }
-
         if let Some(animation) = self.service_text_animations(now.into_instant()) {
             deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
         }
@@ -480,10 +490,7 @@ impl RenderApp {
             let stats = stats.into_instant();
             deadline = Some(deadline.map_or(stats, |d| d.min(stats)));
         }
-        match deadline {
-            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+        deadline
     }
 
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw

@@ -11,12 +11,14 @@ use std::ffi::{CStr, OsStr, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+type OpenLibraries = HashMap<Option<Vec<u8>>, &'static Library>;
+
 /// The process's open libraries by the name they were asked for, None the
 /// process itself. None is ever closed, so every address found in one stays
 /// good. They are the process's, not the heap's: an image holds none, and a
 /// binding opens its library again where it next runs.
-fn libraries() -> &'static Mutex<HashMap<Option<Vec<u8>>, &'static Library>> {
-    static OPEN: OnceLock<Mutex<HashMap<Option<Vec<u8>>, &'static Library>>> = OnceLock::new();
+fn libraries() -> &'static Mutex<OpenLibraries> {
+    static OPEN: OnceLock<Mutex<OpenLibraries>> = OnceLock::new();
     OPEN.get_or_init(Mutex::default)
 }
 

@@ -3553,6 +3553,9 @@ pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
 /// A foreign call of WHAT is about to run: what it does is past this
 /// boundary. In a build it is not made, as `sqlite_open` is not: the form
 /// that calls is deferred to restore.
+///
+/// # Errors
+/// Returns an error if the current host policy forbids foreign calls.
 // HOST(acquisition): the world build's guard on foreign calls; the call is classed where it runs
 pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     effect(Class::Acquisition, || format!("foreign {}", what()))

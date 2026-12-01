@@ -21,7 +21,7 @@
 (declare-function gnosis-export-parse-themata "gnosis-export-import" (&optional separator))
 (declare-function pdf-view-goto-page "pdf-view" (page &optional window))
 (declare-function doc-view-goto-page "doc-view" (page))
-(declare-function documents-goto-page "documents" (page))
+(declare-function documents-goto-page "documents" (page &optional y center))
 
 (define-error 'gnosis-lecture-error "Lecture media unavailable" 'user-error)
 

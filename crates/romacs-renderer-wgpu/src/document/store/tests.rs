@@ -8,6 +8,12 @@ struct Host {
 }
 
 impl DocumentGpuHost for Host {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "small positive test pixel dimensions"
+    )]
     fn document_target(&mut self, id: u32, logical: (u32, u32), scale: f32) -> Result<(u32, u32), String> {
         self.log.push(format!("target {id} {logical:?}"));
         Ok(((logical.0 as f32 * scale) as u32, (logical.1 as f32 * scale) as u32))
@@ -138,7 +144,7 @@ fn marks_on_shown_pages_become_tints() {
     ]));
     store.tick(now, &mut host);
     let tints = &host.draws.last().unwrap().tints;
-    assert_eq!(tints.iter().filter(|t| t.color == [1.0, 1.0, 0.0, 0.4]).count(), 1);
+    assert_eq!(tints.iter().filter(|t| t.color.map(f32::to_bits) == [1.0f32, 1.0, 0.0, 0.4].map(f32::to_bits)).count(), 1);
 }
 
 #[test]

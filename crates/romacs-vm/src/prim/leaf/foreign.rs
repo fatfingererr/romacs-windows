@@ -1,6 +1,6 @@
 //! Foreign functions' Lisp side: types and values read from Lisp, results
 //! made into Lisp (`crate::foreign`).
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::foreign::native::{self, Signature};
 use crate::foreign::{Datum, Type, encode};
 use num_bigint::BigInt;

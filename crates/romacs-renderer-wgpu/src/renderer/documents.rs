@@ -71,22 +71,22 @@ fn edge(px: u32) -> f32 {
 /// Two triangles covering `rect` (device pixels x0 y0 x1 y1 in a target of
 /// `size_px`) in clip space, with page UVs and `color`.
 fn quad(rect: [f32; 4], size_px: (u32, u32), color: [f32; 4]) -> [DocumentVertex; 6] {
-    let (w, h) = (edge(size_px.0), edge(size_px.1));
+    let (width, height) = (edge(size_px.0), edge(size_px.1));
     let [x0, y0, x1, y1] = rect;
-    let corner = |x: f32, y: f32, u: f32, v: f32| DocumentVertex {
-        position: [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0],
-        uv: [u, v],
+    let corner = |px: f32, py: f32, uv_x: f32, uv_y: f32| DocumentVertex {
+        position: [px / width * 2.0 - 1.0, 1.0 - py / height * 2.0],
+        uv: [uv_x, uv_y],
         color,
     };
-    let (a, b) = (corner(x0, y0, 0.0, 0.0), corner(x1, y0, 1.0, 0.0));
-    let (c, d) = (corner(x1, y1, 1.0, 1.0), corner(x0, y1, 0.0, 1.0));
-    [a, b, c, a, c, d]
+    let (tl, tr) = (corner(x0, y0, 0.0, 0.0), corner(x1, y0, 1.0, 0.0));
+    let (br, bl) = (corner(x1, y1, 1.0, 1.0), corner(x0, y1, 0.0, 1.0));
+    [tl, tr, br, tl, br, bl]
 }
 
 /// A straight-alpha sRGB tint as the linear colour the sRGB target blends.
-fn linear_tint([r, g, b, a]: [f32; 4]) -> [f32; 4] {
-    let c = Color { r, g, b, a }.srgb_to_linear();
-    [c.r, c.g, c.b, c.a]
+fn linear_tint(srgb: [f32; 4]) -> [f32; 4] {
+    let linear = Color { r: srgb[0], g: srgb[1], b: srgb[2], a: srgb[3] }.srgb_to_linear();
+    [linear.r, linear.g, linear.b, linear.a]
 }
 
 /// `draw`'s quads in a target of `size_px`; a page not in `pages` is left out.
@@ -126,7 +126,7 @@ fn document_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<DocumentVertex>() as wgpu::BufferAddress,
                 step_mode: wgpu::VertexStepMode::Vertex,
@@ -136,7 +136,7 @@ fn document_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(entry_point),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: DOCUMENT_FORMAT,
                 blend,

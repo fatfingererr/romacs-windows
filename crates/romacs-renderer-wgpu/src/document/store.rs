@@ -46,6 +46,10 @@ pub trait Pending: Send {
 pub trait PageSource: Send + Sync {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending>;
     fn link_at(&self, page: u32, x: f32, y: f32) -> Option<DocumentEvent>;
+    /// Extract the selected text and highlight rectangles between `from` and `to`.
+    ///
+    /// # Errors
+    /// Returns an error if the document engine fails to read the page.
     fn select(&self, page: u32, from: (f32, f32), to: (f32, f32)) -> Result<(String, Vec<PageRect>), String>;
 }
 
@@ -67,6 +71,7 @@ struct Drag {
     to: (f32, f32),
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "independent view state flags")]
 struct Doc {
     source: Option<Arc<dyn PageSource>>,
     sizes: Vec<(f32, f32)>,
@@ -118,6 +123,7 @@ pub struct Ticked {
 }
 
 impl Doc {
+    #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn new(logical: (u32, u32)) -> Self {
         Self {
             source: None, sizes: Vec::new(), logical, fit: DocumentFit::Width, column: layout::column(&[], 1.0, logical.0 as f32),
@@ -126,6 +132,7 @@ impl Doc {
         }
     }
 
+    #[expect(clippy::cast_precision_loss, reason = "surface dimensions in logical pixels fit in f32")]
     fn surface(&self) -> (f32, f32) {
         (self.logical.0 as f32, self.logical.1 as f32)
     }
@@ -165,7 +172,7 @@ impl Doc {
     fn place(&self) -> Option<DocumentPlace> {
         let (i, _) = self.column.page_at(self.top + self.surface().1 / 3.0)?;
         let top = ((self.top - self.column.tops[i]) / self.column.scale).max(0.0);
-        Some(DocumentPlace { page: i as u32 + 1, top, scale: self.column.scale })
+        Some(DocumentPlace { page: u32::try_from(i).unwrap_or(u32::MAX - 1) + 1, top, scale: self.column.scale })
     }
 }
 
@@ -286,7 +293,7 @@ impl DocumentStore {
         let answers = self.answers.clone();
         answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let moved = (drag.to.0 - drag.from.0).hypot(drag.to.1 - drag.from.1) >= CLICK_SLOP;
-        let page = page as u32 + 1;
+        let page = u32::try_from(page).unwrap_or(u32::MAX - 1) + 1;
         std::thread::spawn(move || {
             let event = if moved {
                 source.select(page, from, to).ok().map(|(text, rects)| DocumentEvent::Selected { page, text, rects })
@@ -309,7 +316,7 @@ impl DocumentStore {
         let scale = self.scale;
         let ids: Vec<u32> = self.docs.keys().copied().collect();
         for id in ids {
-            let doc = self.docs.get_mut(&id).expect("listed");
+            let Some(doc) = self.docs.get_mut(&id) else { continue };
             doc.moving = ease(doc, elapsed);
             ticked.moving |= doc.moving;
             if doc.dirty {
@@ -336,7 +343,7 @@ impl DocumentStore {
         let Some(doc) = self.docs.get_mut(&id) else { return };
         match opened {
             Ok((source, sizes)) => {
-                let pages = sizes.len() as u32;
+                let pages = u32::try_from(sizes.len()).unwrap_or(u32::MAX);
                 doc.source = Some(source);
                 doc.sizes = sizes;
                 doc.relayout();
@@ -400,19 +407,24 @@ fn ease(doc: &mut Doc, elapsed: Duration) -> bool {
 }
 
 fn tell_place(id: u32, doc: &mut Doc, events: &mut Vec<(u32, DocumentEvent)>) {
-    let place = doc.place();
-    if place.is_some() && place != doc.told {
-        doc.told = place;
-        events.push((id, DocumentEvent::Moved(place.expect("checked"))));
+    if let Some(place) = doc.place() && Some(place) != doc.told {
+        doc.told = Some(place);
+        events.push((id, DocumentEvent::Moved(place)));
     }
 }
 
 /// The picture of page I (zero-based) DOC wants at SCALE device pixels per logical one.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "page width is clamped to 1..=MAX_PICTURE"
+)]
 fn wanted_key(doc: &Doc, i: usize, scale: f32) -> PageKey {
     let (w, h) = doc.column.sizes[i];
     let most = MAX_PICTURE as f32 * (w / h.max(1.0)).min(1.0);
     let width = (w * scale).round().clamp(1.0, most.max(1.0)) as u32;
-    PageKey { page: i as u32 + 1, width, invert: doc.invert }
+    PageKey { page: u32::try_from(i).unwrap_or(u32::MAX - 1) + 1, width, invert: doc.invert }
 }
 
 /// Redraw DOC's surface: its target, the pages it shows (or their nearest

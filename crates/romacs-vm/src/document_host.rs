@@ -17,7 +17,6 @@ pub trait DocumentHost: Send + Sync {
     fn query(&self, path: &str, password: Option<&str>, query: DocumentQuery) -> Result<DocumentAnswer, String>;
 }
 
-// CELL(Plain): set once at startup to the embedder's host, which holds no Lisp value.
 static HOST: OnceLock<Box<dyn DocumentHost>> = OnceLock::new();
 
 /// Make HOST the process's document engine; a second call is ignored.

@@ -1,6 +1,6 @@
 //! Foreign functions (Romacs only): C libraries called from Lisp, over
 //! `prim/leaf/foreign.rs`. `lisp/romacs-foreign.el` wraps them.
-use super::*;
+use super::Value;
 
 // Call the C function FUNCTION: an address, or (LIBRARY . NAME), LIBRARY a
 // file name, a list of them of which the first that opens is used, or nil

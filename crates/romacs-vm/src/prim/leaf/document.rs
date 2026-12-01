@@ -15,15 +15,15 @@ fn error(message: impl Into<String>) -> Fault {
 /// The most marks one request carries.
 const MAX_MARKS: usize = 4096;
 
+fn parse_natural(value: Value) -> R<u32> {
+    value.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
 impl Leaf<'_> {
     fn doc_number(&self, value: Value) -> R<f32> {
         #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, reason = "a view's numbers are small")]
         let number = value.integer_value().map(|n| n as f32).map_or_else(|| self.float_value(value).map(|x| x as f32), Ok);
-        number.ok().filter(|x| x.is_finite()).ok_or(Fault::Wrong("numberp", value))
-    }
-
-    fn doc_natural(&self, value: Value) -> R<u32> {
-        value.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or(Fault::Wrong("natnump", value))
+        number.ok().filter(|x| x.is_finite()).ok_or_else(|| Fault::Wrong("numberp", value))
     }
 
     fn doc_items(&self, value: Value, max: usize) -> R<Vec<Value>> {
@@ -44,7 +44,7 @@ impl Leaf<'_> {
     pub(crate) fn document_create(&mut self, path: Value, password: Value, width: Value, height: Value) -> Out {
         let path = std::path::PathBuf::from(self.string_text(path)?);
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
-        let size = (self.doc_natural(width)?.max(1), self.doc_natural(height)?.max(1));
+        let size = (parse_natural(width)?.max(1), parse_natural(height)?.max(1));
         let id = self.vm.with_display(|display| {
             if !display.open { return Err(error("Documents are shown on a graphical display")); }
             let id = display.surfaces.allocate();
@@ -52,12 +52,12 @@ impl Leaf<'_> {
             display.surfaces.insert(id, 0);
             Ok(id)
         }).unwrap_or_else(|| Err(error("Documents are shown on a graphical display")))?;
-        Ok(Value::integer(i64::from(id)).expect("a surface id is a fixnum"))
+        Value::integer(i64::from(id)).map_err(Fault::Error)
     }
 
     /// Send CHANGE to the live view ID.
     pub(crate) fn document_update(&mut self, id: Value, change: DocumentChange) -> Out {
-        let id = u32::try_from(self.doc_natural(id)?).map_err(|_| error("Document view id out of range"))?;
+        let id = parse_natural(id)?;
         self.vm.ui_ref(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()
             .ok_or_else(|| error("Document view is destroyed"))?;
         self.vm.with_window_system_host(|host| host.update_document(id, change).map_err(error))
@@ -72,7 +72,7 @@ impl Leaf<'_> {
 
     pub(crate) fn document_goto(&mut self, id: Value, page: Value, y: Value, center: Value) -> Out {
         let y = if y == Value::NIL { None } else { Some(self.doc_number(y)?) };
-        let change = DocumentChange::Goto { page: self.doc_natural(page)?.max(1), y, center: center != Value::NIL };
+        let change = DocumentChange::Goto { page: parse_natural(page)?.max(1), y, center: center != Value::NIL };
         self.document_update(id, change)
     }
 
@@ -95,7 +95,7 @@ impl Leaf<'_> {
     pub(crate) fn document_marks(&mut self, id: Value, marks: Value) -> Out {
         let marks = self.doc_items(marks, MAX_MARKS)?.into_iter().map(|mark| {
             match self.doc_items(mark, 3)?[..] {
-                [page, rect, color] => Ok(DocumentMark { page: self.doc_natural(page)?.max(1), rect: self.doc_numbers(rect)?, color: self.doc_numbers(color)? }),
+                [page, rect, color] => Ok(DocumentMark { page: parse_natural(page)?.max(1), rect: self.doc_numbers(rect)?, color: self.doc_numbers(color)? }),
                 _ => Err(error("A mark is (PAGE (X0 Y0 X1 Y1) (R G B A))")),
             }
         }).collect::<R<Vec<_>>>()?;
@@ -103,7 +103,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn document_resize(&mut self, id: Value, width: Value, height: Value) -> Out {
-        let change = DocumentChange::Resize { width: self.doc_natural(width)?.max(1), height: self.doc_natural(height)?.max(1) };
+        let change = DocumentChange::Resize { width: parse_natural(width)?.max(1), height: parse_natural(height)?.max(1) };
         self.document_update(id, change)
     }
 
@@ -134,15 +134,15 @@ impl Leaf<'_> {
             "info" => DocumentQuery::Info,
             "labels" => DocumentQuery::Labels,
             "outline" => DocumentQuery::Outline,
-            "text" => DocumentQuery::Text { page: self.doc_natural(n(1)?)? },
-            "links" => DocumentQuery::Links { page: self.doc_natural(n(1)?)? },
-            "search" => DocumentQuery::Search { first: self.doc_natural(n(1)?)?, last: self.doc_natural(n(2)?)?, text: self.string_text(n(3)?)? },
+            "text" => DocumentQuery::Text { page: parse_natural(n(1)?)? },
+            "links" => DocumentQuery::Links { page: parse_natural(n(1)?)? },
+            "search" => DocumentQuery::Search { first: parse_natural(n(1)?)?, last: parse_natural(n(2)?)?, text: self.string_text(n(3)?)? },
             "select" => DocumentQuery::Select {
-                page: self.doc_natural(n(1)?)?,
+                page: parse_natural(n(1)?)?,
                 from: (self.doc_number(n(2)?)?, self.doc_number(n(3)?)?),
                 to: (self.doc_number(n(4)?)?, self.doc_number(n(5)?)?),
             },
-            "picture" => DocumentQuery::Picture { page: self.doc_natural(n(1)?)?, width: self.doc_natural(n(2)?)?, file: self.string_text(n(3)?)?.into() },
+            "picture" => DocumentQuery::Picture { page: parse_natural(n(1)?)?, width: parse_natural(n(2)?)?, file: self.string_text(n(3)?)?.into() },
             _ => return Err(error("A document query is (info), (labels), (outline), (text PAGE), (links PAGE), (search FIRST LAST TEXT), (select PAGE X0 Y0 X1 Y1) or (picture PAGE WIDTH FILE)")),
         })
     }
@@ -170,7 +170,7 @@ impl Leaf<'_> {
     }
 
     fn doc_answer(&mut self, answer: DocumentAnswer) -> Value {
-        let natural = |n: u32| Value::integer(i64::from(n)).expect("a u32 is a fixnum");
+        let natural = doc_natural;
         match answer {
             DocumentAnswer::Info { pages, title } => {
                 let title = self.doc_optional_string(title.as_deref());
@@ -208,13 +208,18 @@ impl Leaf<'_> {
 
     fn doc_link(&mut self, rect: &PageRect, target: &LinkTarget) -> Value {
         let rect = self.doc_rect(rect);
-        let rest = match target {
+        let tail = match target {
             LinkTarget::Page { page, y } => {
                 let y = y.map_or(Value::NIL, |y| self.float(f64::from(y)));
-                self.doc_plist(vec![(":page", Value::integer(i64::from(*page)).expect("fixnum")), (":y", y)])
+                self.doc_plist(vec![(":page", doc_natural(*page)), (":y", y)])
             }
             LinkTarget::Uri(uri) => { let uri = self.doc_string(uri); self.doc_plist(vec![(":uri", uri)]) }
         };
-        self.cons(rect, rest)
+        self.cons(rect, tail)
     }
+}
+
+fn doc_natural(n: u32) -> Value {
+    // Every u32 fits in a 62-bit fixnum.
+    Value::fixnum(i64::from(n)).unwrap_or(Value::NIL)
 }

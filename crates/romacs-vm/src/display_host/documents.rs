@@ -9,7 +9,7 @@ impl Vm {
     /// reads: `(romacs-document ID TYPE PLIST)`.
     pub(crate) fn document_event_value(&mut self, id: u32, event: &DocumentEvent) -> Value {
         let kind = self.intern("romacs-document");
-        let id = Value::integer(i64::from(id)).expect("a surface id is a fixnum");
+        let id = natural(id);
         let ty = self.intern(event.kind());
         let plist = self.document_event_plist(event);
         self.list_value(&[kind, id, ty, plist])
@@ -70,5 +70,6 @@ impl Vm {
 }
 
 fn natural(n: u32) -> Value {
-    Value::integer(i64::from(n)).expect("a u32 is a fixnum")
+    // Every u32 fits in a 62-bit fixnum.
+    Value::fixnum(i64::from(n)).unwrap_or(Value::NIL)
 }

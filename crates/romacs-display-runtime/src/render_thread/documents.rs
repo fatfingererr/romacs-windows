@@ -106,6 +106,7 @@ impl RenderApp {
         if self.documents.is_empty() {
             return;
         }
+        #[expect(clippy::cast_possible_truncation, reason = "display scale factor fits in f32")]
         let scale = self.frame_windows.windows.values().filter(|w| w.window().is_some())
             .map(|w| w.scale_factor() as f32).fold(0.0f32, f32::max);
         self.documents.set_scale(scale);
@@ -126,18 +127,18 @@ impl RenderApp {
 
     pub(super) fn request_documents_redraw(&mut self) {
         self.frame_windows.mark_top_level_dirty();
-        self.frame_windows.for_each_top_level_window(|window| window.request_redraw());
+        self.frame_windows.for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
     }
 }
 
 /// Logical pixels a wheel DELTA scrolls a view by (positive down), at
 /// SCALE device pixels per logical one.
-pub(super) fn wheel_pixels(delta: winit::event::MouseScrollDelta, scale: f32) -> f32 {
+pub(super) fn wheel_pixels(delta: winit::event::MouseScrollDelta, scale: f64) -> f32 {
     match delta {
         winit::event::MouseScrollDelta::LineDelta(_, lines)
         | winit::event::MouseScrollDelta::ContinuousLineDelta(_, lines) => -lines * 3.0 * 40.0,
         #[expect(clippy::cast_possible_truncation, reason = "a wheel's pixels are small")]
-        winit::event::MouseScrollDelta::PixelDelta(position) => -(position.y as f32) / scale.max(0.1),
+        winit::event::MouseScrollDelta::PixelDelta(position) => -(position.y / scale.max(0.1)) as f32,
         _ => 0.0,
     }
 }

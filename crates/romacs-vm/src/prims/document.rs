@@ -1,6 +1,6 @@
 //! Document views and the document engine (Romacs only), over
 //! `prim/leaf/document.rs`. lisp/documents/documents.el is what uses them.
-use super::*;
+use super::Value;
 use romacs_display_protocol::document::DocumentChange;
 
 // Show the document in PATH, opened with PASSWORD (nil for none), in a new
