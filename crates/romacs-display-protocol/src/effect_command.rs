@@ -357,7 +357,7 @@ const fn konst_contains(haystack: &str, needle: &[u8]) -> bool {
 }
 
 fn is_unit_interval(property: &str) -> bool {
-    property.contains("opacity") || property == "trail_size"
+    property.contains("opacity")
 }
 
 fn is_duration(object: &Map<String, JsonValue>) -> bool {

@@ -60,7 +60,6 @@ symbol_property!(crate::TransitionEasing);
 symbol_property!(crate::TransitionEffect);
 symbol_property!(crate::TransitionAxisPreference);
 symbol_property!(crate::TransitionDirection);
-symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
 symbol_property!(crate::window_animation::MotionKind);
 
@@ -113,7 +112,6 @@ mod tests;
 #[must_use]
 pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
     match effect.replace('-', "_").as_str() {
-        "cursor_motion" => Some(crate::visual_config::CursorMotionConfig::PROPERTIES),
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
         "buffer_transition" => Some(crate::visual_config::BufferTransitionConfig::PROPERTIES),

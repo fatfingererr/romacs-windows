@@ -1,7 +1,6 @@
 use crate::{
-    CursorAnimStyle, EffectOperation, EffectValue, TransitionEasing, TransitionEffect, VisualConfig,
+    CursorLookStyle, EffectOperation, EffectValue, TransitionEasing, TransitionEffect, VisualConfig,
 };
-use std::time::Duration;
 
 #[test]
 fn effect_updates_reject_unknown_properties_and_wrong_types() {
@@ -9,24 +8,24 @@ fn effect_updates_reject_unknown_properties_and_wrong_types() {
 
     let unknown = config
         .apply_effects(&[EffectOperation::set(
-            "cursor-motion",
-            [("sped", EffectValue::Number(12.0))],
+            "cursor-look",
+            [("glo-reach", EffectValue::Number(12.0))],
         )])
         .unwrap_err();
     assert_eq!(
         unknown.to_string(),
-        "effect `cursor-motion` has no property `sped`"
+        "effect `cursor-look` has no property `glo-reach`"
     );
 
     let wrong_type = config
         .apply_effects(&[EffectOperation::set(
-            "cursor-motion",
-            [("speed", EffectValue::Symbol("fast".to_owned()))],
+            "cursor-look",
+            [("glow-reach", EffectValue::Symbol("far".to_owned()))],
         )])
         .unwrap_err();
     assert_eq!(
         wrong_type.to_string(),
-        "effect `cursor-motion` property `speed` expects a number"
+        "effect `cursor-look` property `glow-reach` expects a number"
     );
 }
 
@@ -35,7 +34,7 @@ fn operations_are_atomic() {
     let config = VisualConfig::default();
     let error = config
         .apply_effects(&[
-            EffectOperation::set("cursor-motion", [("enabled", EffectValue::Bool(false))]),
+            EffectOperation::set("cursor-look", [("glow-reach", EffectValue::Number(9.0))]),
             EffectOperation::set("missing-effect", [("enabled", EffectValue::Bool(true))]),
         ])
         .unwrap_err();
@@ -48,12 +47,10 @@ fn one_registry_configures_motion_and_window_transitions() {
     let configured = VisualConfig::default()
         .apply_effects(&[
             EffectOperation::set(
-                "cursor-motion",
+                "cursor-look",
                 [
-                    ("enabled", EffectValue::Bool(true)),
-                    ("speed", EffectValue::Number(18.0)),
-                    ("style", EffectValue::Symbol("ease-in-out-cubic".to_owned())),
-                    ("duration", EffectValue::Number(0.2)),
+                    ("style", EffectValue::Symbol("plain".to_owned())),
+                    ("glow-reach", EffectValue::Number(18.0)),
                 ],
             ),
             EffectOperation::set(
@@ -66,15 +63,8 @@ fn one_registry_configures_motion_and_window_transitions() {
         ])
         .unwrap();
 
-    assert_eq!(configured.cursor_motion.speed, 18.0);
-    assert_eq!(
-        configured.cursor_motion.style,
-        CursorAnimStyle::EaseInOutCubic
-    );
-    assert_eq!(
-        configured.cursor_motion.duration,
-        Duration::from_millis(200)
-    );
+    assert_eq!(configured.cursor_look.glow_reach, 18.0);
+    assert_eq!(configured.cursor_look.style, CursorLookStyle::Plain);
     assert_eq!(
         configured.scroll_transition.effect,
         TransitionEffect::PageCurl
@@ -86,7 +76,7 @@ fn one_registry_configures_motion_and_window_transitions() {
     assert!(
         configured
             .effect_names()
-            .contains(&"cursor-motion".to_owned())
+            .contains(&"cursor-look".to_owned())
     );
 }
 
@@ -135,10 +125,8 @@ fn registry_rejects_renderer_unsafe_numeric_ranges() {
 
     for (effect, property, value) in [
         ("cursor-look", "glow-reach", -1.0),
-        ("cursor-motion", "speed", -1.0),
-        ("cursor-motion", "duration", -0.1),
+        ("cursor-look", "ghost-opacity", -0.1),
         ("cursor-look", "glow-opacity", 1.1),
-        ("cursor-motion", "trail-size", 1.1),
     ] {
         let error = config
             .apply_effects(&[EffectOperation::set(
@@ -288,8 +276,8 @@ fn every_effect_publishes_a_schema_for_every_property_it_accepts() {
             crate::window_animation::WindowAnimationsConfig::PROPERTIES,
         ),
         (
-            "cursor-motion",
-            crate::visual_config::CursorMotionConfig::PROPERTIES,
+            "cursor-look",
+            crate::visual_config::CursorLookConfig::PROPERTIES,
         ),
         (
             "buffer-transition",

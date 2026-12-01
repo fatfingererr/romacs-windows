@@ -721,8 +721,8 @@ pub struct AnimatedCursor {
 }
 
 /// How the cursor is drawn: `plain' draws GNU's shapes square and flat;
-/// `soft', the default, lights the selected cursor with a glow, shows an
-/// unselected or unfocused one as a faint ghost, and morphs between kinds.
+/// `soft', the default, lights the selected cursor with a glow and shows an
+/// unselected or unfocused one as a faint ghost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[derive(strum::VariantNames)]
@@ -733,60 +733,9 @@ pub enum CursorLookStyle {
     Soft,
 }
 
-/// Cursor animation style.
-///
-/// Controls how the smooth cursor interpolates between positions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[repr(u8)]
-#[non_exhaustive]
-#[derive(strum::VariantNames, num_enum::IntoPrimitive, num_enum::FromPrimitive)]
-// See `MotionKind`: strum's casing is a separate attribute from serde's, and
-// publishing `Exponential` where the registry accepts `exponential` puts a
-// value in a menu that is then refused.
-#[strum(serialize_all = "kebab-case")]
-pub enum CursorAnimStyle {
-    /// Exponential decay. No fixed duration; `speed` controls rate.
-    #[num_enum(default)]
-    Exponential = 0,
-    /// Critically-damped spring. Physics-based, natural feel.
-    CriticallyDampedSpring = 1,
-    /// Ease-out quadratic: gentle deceleration.
-    EaseOutQuad = 2,
-    /// Ease-out cubic: stronger deceleration.
-    EaseOutCubic = 3,
-    /// Ease-out exponential: sharp initial speed, rapid deceleration.
-    EaseOutExpo = 4,
-    /// Ease-in-out cubic: smooth S-curve acceleration + deceleration.
-    EaseInOutCubic = 5,
-    /// Linear: constant speed.
-    Linear = 6,
-    /// Neovide's per-corner exponential easing with distance-adjusted timing.
-    Neovide = 7,
-}
-
-impl CursorAnimStyle {
-    #[cfg(test)]
-    /// Decode a numeric style, using exponential decay for unknown values.
-    pub(crate) fn from_u8(v: u8) -> Self {
-        Self::from(v)
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Easing functions (t in 0.0..=1.0, returns 0.0..=1.0)
+// Easing (t in 0.0..=1.0, returns 0.0..=1.0)
 // ---------------------------------------------------------------------------
-
-/// Ease-out quadratic: `−t(t−2)` — gentle deceleration.
-pub fn ease_out_quad(t: f32) -> f32 {
-    -t * (t - 2.0)
-}
-
-/// Ease-out cubic: `(t−1)³ + 1` — stronger deceleration.
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let n = t - 1.0;
-    n * n * n + 1.0
-}
 
 /// Ease-out exponential: `1 − 2^(−10t)` — sharp deceleration.
 pub fn ease_out_expo(t: f32) -> f32 {
@@ -795,21 +744,6 @@ pub fn ease_out_expo(t: f32) -> f32 {
     } else {
         1.0 - 2f32.powf(-10.0 * t)
     }
-}
-
-/// Ease-in-out cubic: smooth S-curve.
-pub fn ease_in_out_cubic(t: f32) -> f32 {
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        let n = -2.0 * t + 2.0;
-        1.0 - n * n * n / 2.0
-    }
-}
-
-/// Linear easing (identity).
-pub fn ease_linear(t: f32) -> f32 {
-    t
 }
 
 /// 2D transform matrix

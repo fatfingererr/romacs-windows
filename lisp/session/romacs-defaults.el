@@ -90,8 +90,7 @@
     (recentf-mode t)
     (global-auto-revert-mode t idle)
     (column-number-mode t)
-    ;; A steady cursor: the renderer animates its motion, and a blink
-    ;; would flash it away mid-glide.
+    ;; A steady cursor, never blinked away while the eye looks for it.
     (blink-cursor-mode nil)
     ;; The bar cursor in every buffer (romacs-cursor.el).
     ,@(and (fboundp 'romacs-cursor-shape-mode) '((romacs-cursor-shape-mode t)))
