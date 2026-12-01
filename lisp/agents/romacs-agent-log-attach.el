@@ -36,7 +36,9 @@
 (defvar romacs-agent-log--sending)
 (defvar romacs-agent-log-draft-replaced-hook)
 (defvar romacs-agent-composer--chat)
+(defvar romacs-agent-composer--open)
 (declare-function romacs-agent-log--commands-p "romacs-agent-log" ())
+(declare-function romacs-agent-composer-fit "romacs-agent-composer" (comp &optional window force))
 
 (defun romacs-agent-log-attach--owner ()
   "The chat buffer owning the current draft (this buffer or a composer's chat)."
@@ -285,7 +287,11 @@ at the composer's start."
   (unless (and romacs-agent-log-attach--overlay (overlay-buffer romacs-agent-log-attach--overlay))
     (setq romacs-agent-log-attach--overlay (make-overlay 1 1 nil nil nil)))
   (overlay-put romacs-agent-log-attach--overlay 'before-string (romacs-attach-tray-string))
-  (romacs-agent-log-attach-place))
+  (romacs-agent-log-attach-place)
+  (when (and (boundp 'romacs-agent-composer--open)
+             (memq (current-buffer) romacs-agent-composer--open)
+             (fboundp 'romacs-agent-composer-fit))
+    (romacs-agent-composer-fit (current-buffer))))
 
 (defun romacs-agent-log-attach-place ()
   "Keep the chips above the composer's line, its prompt mark included:
@@ -299,7 +305,9 @@ the separator, written again, takes that line's start with it."
   "The draft was sent or replaced: what was pending on it lands nowhere."
   (romacs-agent-log-attach--forget-paste romacs-agent-log-attach--paste)
   (dolist (gone romacs-agent-log-attach--unlinked) (set-marker (nth 1 gone) nil))
-  (setq romacs-agent-log-attach--unlinked nil))
+  (setq romacs-agent-log-attach--unlinked nil)
+  (when (and (markerp romacs-agent-log--input) (= romacs-agent-log--input (point-max)))
+    (romacs-agent-log-attach-sync)))
 
 (defun romacs-agent-log-attach-setup ()
   "Make the current chat a tray host whose chips are its composer's links."

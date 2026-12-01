@@ -39,6 +39,8 @@
 (defvar romacs-agent-log--composer)
 (defvar romacs-agent-log-queue--editing)
 (defvar romacs-agent-log-draft-replaced-hook)
+(defvar romacs-attach-items)
+(declare-function romacs-attach-tray-string "romacs-attach" ())
 (declare-function romacs-agent-id "romacs-agent" (session))
 (declare-function romacs-agent-state "romacs-agent" (session))
 (declare-function romacs-agent-harness "romacs-agent" (session))
@@ -347,20 +349,56 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
                 pos (if nl (1+ nl) (1+ len)))))
       (if limit (min total limit) (max 1 total)))))
 
+(defun romacs-agent-composer--attach-lines (buffer columns)
+  "Visual text rows occupied by BUFFER's attachment chip tray at COLUMNS.
+Thumbnail chips use a 2-em + 2px-margin image (~2.2 text rows per wrapped
+row); non-image file chips occupy 1 text row per wrapped line."
+  (if (not (buffer-live-p buffer))
+      0
+    (with-current-buffer buffer
+      (let ((items (and (boundp 'romacs-attach-items) romacs-attach-items)))
+        (if (not items)
+            0
+          (let* ((has-thumb (cl-some (lambda (it) (plist-get it :pixels)) items))
+                 (tray (and (fboundp 'romacs-attach-tray-string) (romacs-attach-tray-string)))
+                 (text (if (and (stringp tray) (string-suffix-p "\n" tray))
+                           (substring tray 0 -1)
+                         (or tray "")))
+                 (thumb-extra (* 4 (cl-count-if (lambda (it) (plist-get it :pixels)) items)))
+                 (cols (max 1 columns))
+                 (w (+ (string-width text) thumb-extra))
+                 (rows (max 1 (ceiling (max 1 (1+ w)) (float cols)))))
+            (if has-thumb (1+ (* rows 2)) rows)))))))
+
+(defun romacs-agent-composer--line-display-width (bol eol)
+  "Visual column width of the current buffer line BOL..EOL, respecting
+string `display' overlays such as shortened image attachment links."
+  (let ((w (string-width (buffer-substring-no-properties bol eol))))
+    (dolist (ov (overlays-in bol eol))
+      (let ((disp (overlay-get ov 'display)))
+        (when (stringp disp)
+          (let ((ob (max bol (overlay-start ov)))
+                (oe (min eol (overlay-end ov))))
+            (when (< ob oe)
+              (setq w (+ w (- (string-width disp)
+                              (string-width (buffer-substring-no-properties ob oe))))))))))
+    (max 0 w)))
+
 (defun romacs-agent-composer--buffer-lines (buffer columns limit)
-  "Visual line count of BUFFER wrapped to COLUMNS, stopping once LIMIT is reached."
+  "Visual line count of BUFFER (including attachment tray) wrapped to COLUMNS,
+stopping once LIMIT is reached."
   (with-current-buffer buffer
     (save-excursion
       (save-restriction
         (widen)
         (goto-char (point-min))
         (let ((cols (max 1 columns))
-              (total 0)
+              (total (romacs-agent-composer--attach-lines buffer columns))
               (done nil))
           (while (and (not done) (< total limit))
             (let* ((bol (point))
                    (eol (line-end-position))
-                   (w (string-width (buffer-substring-no-properties bol eol))))
+                   (w (romacs-agent-composer--line-display-width bol eol)))
               (setq total (+ total (max 1 (ceiling (max 1 (1+ w)) (float cols)))))
               (goto-char eol)
               (if (eobp)
@@ -665,10 +703,10 @@ their bottom pill reappears when the chat comes back into a window.")
   (interactive nil romacs-agent-composer-mode)
   (romacs-agent-composer--with-chat #'romacs-agent-log-history-next))
 
-(defun romacs-agent-composer-attach ()
-  "Attach a file or image into the composer."
-  (interactive nil romacs-agent-composer-mode)
-  (romacs-agent-composer--with-chat #'romacs-agent-chat-attach))
+(defun romacs-agent-composer-attach (&optional ask)
+  "Attach a file or image into the composer, forwarding prefix ASK."
+  (interactive "P" romacs-agent-composer-mode)
+  (romacs-agent-composer--with-chat #'romacs-agent-chat-attach ask))
 
 (defun romacs-agent-composer-menu ()
   "Hide the composer (keeping its draft) and open the owning chat's menu."

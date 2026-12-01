@@ -248,7 +248,7 @@
               (let ((synced 0))
                 (push chat romacs-agent-composer--drafts)
                 (romacs-agent-composer--hooks t)
-                (should (memq #'romacs-agent-composer--follow window-configuration-change-hook))
+                (should (memq #'romacs-agent-composer--follow (default-value 'window-configuration-change-hook)))
                 (cl-letf (((symbol-function 'get-buffer-window) (lambda (b &optional _) (and (eq b chat) 'fake-win)))
                           ((symbol-function 'romacs-agent-composer-sync-pill)
                            (lambda (c &optional _w) (when (eq c chat) (cl-incf synced)))))
@@ -256,7 +256,7 @@
                   (should (= synced 1)))
                 (kill-buffer chat)
                 (should-not (memq chat romacs-agent-composer--drafts))
-                (should-not (memq #'romacs-agent-composer--follow window-configuration-change-hook))))))
+                (should-not (memq #'romacs-agent-composer--follow (default-value 'window-configuration-change-hook)))))))
       (when (buffer-live-p chat) (kill-buffer chat))
       (romacs-agent-composer--hooks nil))))
 
@@ -368,6 +368,43 @@
         (romacs-agent-composer-slash-clear chat)
         (kill-buffer chat))
       (romacs-agent-composer--hooks nil))))
+
+(ert-deftest romacs-agent-composer-accounts-for-attach-tray-and-link-display ()
+  (let* ((session (romacs-agent--make :id "fc-att-lines" :harness 'agy :provider "agy" :state 'idle :caught-up t))
+         (chat (generate-new-buffer " *test-fc-att-lines*"))
+         (romacs-agent-composer--open nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
+                  ((symbol-function 'romacs-agent-composer-fit) #'ignore))
+          (with-current-buffer chat
+            (romacs-agent-log-mode)
+            (setq romacs-agent-log--session session
+                  romacs-agent-log--end (point-min-marker)
+                  romacs-agent-log--input (point-min-marker))
+            (let ((comp (romacs-agent-composer-buffer chat))
+                  (fit-calls 0))
+              (with-current-buffer comp
+                ;; Long markdown link shortened by a display overlay counts its displayed width.
+                (insert "Check [image](/a/very/long/path/that/would/otherwise/wrap/twice/across/the/line/shot.png) ok")
+                (let ((ov (make-overlay 7 90 nil t nil)))
+                  (overlay-put ov 'display "▣ shot.png")
+                  (should (= (romacs-agent-composer--buffer-lines comp 60 10) 1))
+                  (delete-overlay ov))
+                ;; An image thumbnail chip adds 3 visual rows (2-em + margin); a file chip adds 1.
+                (cl-letf (((symbol-function 'romacs-attach-tray-string)
+                           (lambda () "  shot.png 1400×900 · 61 kB\n")))
+                  (let ((romacs-attach-items (list (list :id "1" :pixels '(1400 . 900) :name "shot.png"))))
+                    (should (= (romacs-agent-composer--attach-lines comp 80) 3)))
+                  (let ((romacs-attach-items (list (list :id "2" :name "notes.txt"))))
+                    (should (= (romacs-agent-composer--attach-lines comp 80) 1))))
+                ;; Redisplaying the attachment tray refits an open floating composer.
+                (push comp romacs-agent-composer--open)
+                (cl-letf (((symbol-function 'romacs-agent-composer-fit)
+                           (lambda (b &rest _) (when (eq b comp) (cl-incf fit-calls)))))
+                  (let ((romacs-agent-log-attach--reading t))
+                    (romacs-agent-log-attach--redisplay)))
+                (should (= fit-calls 1))))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
 
 (provide 'romacs-agent-composer-tests)
 ;;; romacs-agent-composer-tests.el ends here
