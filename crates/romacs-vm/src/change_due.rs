@@ -1,0 +1,74 @@
+//! What insdel.c's protocol finds due around a change of the current
+//! buffer, read natively for the protocol's entries (prims/change.rs):
+//! each answer is GNU's own test, read live where GNU reads it.
+use crate::*;
+use data::Object;
+use prim::Fault;
+
+type Faulty<T> = std::result::Result<T, Fault>;
+
+impl Vm {
+    /// The current buffer is unmodified (SAVE_MODIFF >= MODIFF).
+    pub(crate) fn change_unmodified(&mut self) -> Faulty<bool> {
+        let buffer = self.buffer_cell();
+        Ok(!self.buffer_state(buffer).map_err(Fault::Error)?.modified())
+    }
+
+    /// Whether `inhibit-modification-hooks' is set.
+    pub(crate) fn change_inhibited(&mut self) -> Faulty<bool> {
+        let slot = self.change_slots().inhibit_hooks;
+        Ok(self.change_value(slot)? != Value::NIL)
+    }
+
+    /// prepare_to_modify_buffer_1's region save is due: the mark is active
+    /// and set, `saved-region-selection' is nil, and `select-active-regions'
+    /// asks for it under `transient-mark-mode' (`only' for a temporary one).
+    pub(crate) fn selection_due(&mut self) -> Faulty<bool> {
+        let slots = self.change_slots();
+        if self.change_value(slots.mark_active)? == Value::NIL { return Ok(false); }
+        let buffer = self.buffer_cell();
+        let marked = self.buffer_mark_value(buffer)
+            .is_some_and(|mark| matches!(self.object_if(mark), Some(Object::Marker(m)) if m.buffer != Value::NIL));
+        // A void `saved-region-selection' (no simple.el) asks for none.
+        let saved = self.variable_value(slots.saved_selection).map_err(Fault::Error)?;
+        if !marked || saved != Value::NIL { return Ok(false); }
+        let select = self.change_value(slots.select_regions)?;
+        let transient = self.change_value(slots.transient_mark)?;
+        let only = Value::reference(self.slot("only") + 1, 7);
+        Ok(if select == only {
+            self.cons_pair(transient).is_ok_and(|(head, _)| head == only)
+        } else {
+            select != Value::NIL && transient != Value::NIL
+        })
+    }
+
+    /// signal_after_change defers the current buffer's change under
+    /// `combine-after-change-calls': `before-change-functions' is nil or
+    /// only a local `syntax-ppss-flush-cache' over a nil default, and the
+    /// buffer has no overlays.
+    pub(crate) fn after_change_deferred(&mut self) -> Faulty<bool> {
+        let slots = self.change_slots();
+        if self.change_value(slots.combine)? == Value::NIL { return Ok(false); }
+        let before = self.change_value(slots.before)?;
+        if before != Value::NIL && !self.only_ppss_flush(before, slots.before)? { return Ok(false); }
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        Ok(!self.buffer_has_overlays(index))
+    }
+
+    /// BEFORE, the value of `before-change-functions' (at SLOT), is
+    /// (t syntax-ppss-flush-cache) over a nil default.
+    fn only_ppss_flush(&mut self, before: Value, slot: usize) -> Faulty<bool> {
+        let Ok((head, rest)) = self.cons_pair(before) else { return Ok(false) };
+        let Ok((member, tail)) = self.cons_pair(rest) else { return Ok(false) };
+        let flush = Value::reference(self.slot("syntax-ppss-flush-cache") + 1, 7);
+        Ok(head == Value::TRUE && member == flush && tail == Value::NIL
+            && matches!(self.default_value(slot).map_err(Fault::Error)?, Value::NIL | Value::UNBOUND))
+    }
+
+    /// Changes deferred under `combine-after-change-calls' wait to be run
+    /// (the Lisp half's queue, void before it is installed).
+    pub(crate) fn after_changes_pending(&mut self) -> Faulty<bool> {
+        let slot = self.change_slots().combined;
+        Ok(self.change_value(slot)? != Value::NIL)
+    }
+}

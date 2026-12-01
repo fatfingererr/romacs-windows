@@ -144,6 +144,7 @@ mod tzfile;
 mod undo;
 mod insdel;
 mod change_hold;
+mod change_due;
 mod indirect;
 use romacs_brand as brand;
 mod gc;

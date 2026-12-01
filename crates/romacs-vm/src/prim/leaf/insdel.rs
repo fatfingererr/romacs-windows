@@ -3,6 +3,67 @@
 use super::*;
 pub(crate) use crate::insdel::Prepared;
 
+/// The change protocol's holds and native reads (prims/change.rs).
+impl Leaf<'_> {
+    /// Bind the variable V to VALUE for the activation the next `Step::Call`
+    /// opens; false, nothing done, when a watcher would hear it.
+    pub(crate) fn bind_for_step(&mut self, v: Value, value: Value) -> std::result::Result<bool, Fault> {
+        let slot = self.symbol_slot(v)?;
+        self.vm.bind_for_step(slot, value).map_err(Fault::Error)
+    }
+    /// Hold POSITION for the next `Step::Call`'s activation: the hold, or
+    /// None where positions stay as they are.
+    pub(crate) fn hold_position(&mut self, position: i64) -> std::result::Result<Option<usize>, Fault> {
+        self.vm.hold_position(position).map_err(Fault::Error)
+    }
+    pub(crate) fn held_position(&self, at: usize) -> std::result::Result<i64, Fault> {
+        self.vm.held_position(at).map_err(Fault::Error)
+    }
+    /// Release the innermost binding, a hold this activation made, once the
+    /// Lisp it was held across has returned.
+    pub(crate) fn release_hold(&mut self) -> std::result::Result<(), Fault> {
+        let Some(&(slot, payload, owner, _)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
+        debug_assert_eq!(slot, self.vm.hold_slot, "the innermost binding is the hold");
+        if slot != self.vm.hold_slot { return Ok(()); }
+        self.vm.mutator.dynamic.pop();
+        self.vm.release_hold(payload, owner).map_err(Fault::Error)
+    }
+    /// Unbind what this body bound for an activation it opens no more.
+    pub(crate) fn unbind_unused(&mut self) -> std::result::Result<(), Fault> {
+        self.vm.unbind_unused().map_err(Fault::Error)
+    }
+    pub(crate) fn hold_reset(&mut self, hook: Value) -> usize {
+        self.vm.hold_reset(hook)
+    }
+    pub(crate) fn disarm_reset(&mut self, at: usize) {
+        self.vm.disarm_reset(at)
+    }
+    pub(crate) fn change_unmodified(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.change_unmodified()
+    }
+    pub(crate) fn change_inhibited(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.change_inhibited()
+    }
+    pub(crate) fn change_lock_due(&mut self) -> std::result::Result<bool, Fault> {
+        let buffer = self.vm.buffer_cell();
+        self.vm.change_lock_due(buffer)
+    }
+    pub(crate) fn selection_due(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.selection_due()
+    }
+    pub(crate) fn after_change_deferred(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.after_change_deferred()
+    }
+    pub(crate) fn after_changes_pending(&mut self) -> std::result::Result<bool, Fault> {
+        self.vm.after_changes_pending()
+    }
+    /// Whether the current buffer has overlays (buffer_has_overlays).
+    pub(crate) fn has_overlays(&mut self) -> std::result::Result<bool, Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(self.vm.buffer_has_overlays(index))
+    }
+}
+
 impl Leaf<'_> {
     pub(crate) fn prepare_change(&mut self, start: i64, end: i64) -> std::result::Result<Prepared, Fault> {
         self.vm.prepare_change(start, end)
@@ -41,12 +102,15 @@ impl Leaf<'_> {
         self.vm.set_undo_list_of(index - 1, value);
         true
     }
+    #[inline]
     pub(crate) fn typing_symbol(&mut self, s: crate::insdel::Typing) -> Value {
         self.vm.typing_symbol(s)
     }
+    #[inline]
     pub(crate) fn typing_function_own(&mut self, s: crate::insdel::Typing) -> bool {
         self.vm.typing_function_own(s)
     }
+    #[inline]
     pub(crate) fn typing_variable_plain(&mut self, s: crate::insdel::Typing) -> bool {
         self.vm.typing_variable_plain(s)
     }
