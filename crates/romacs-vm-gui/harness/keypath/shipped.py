@@ -24,10 +24,11 @@ DIFFERENCES = {
     "romacs": (
         "Launched as `romacs-vm-gui --loadup` itself, not through the server-first launcher.",
         "`--trace-latency` writes input and settlement receipts to stderr.",
-        "Installed as `forge install` does: Lisp compiled ahead of use and the world built beside the executable.",
+        "Installed as an installer does: Lisp compiled ahead of use and the world built beside the executable.",
         "Harness `--load` file: Iosevka 12 pt, the fixture's foreground and background, a magenta caret.",
         "Harness `--load` file: the caret neither blinks nor animates (no glide, trail, morph or colour cycle).",
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
+        "Harness `--load` file: the fixture's mode is called directly (no `auto-mode-alist`); F8 is the warm barrier.",
         "Chat fixture: the composer, against a local fake Codex, shows no mode line.",
     ),
     "gnu": (
@@ -35,15 +36,18 @@ DIFFERENCES = {
         "Harness `--load` file: Iosevka 12 pt, the fixture's foreground and background, a magenta caret.",
         "Harness `--load` file: the caret does not blink.",
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
+        "Harness `--load` file: the fixture's mode is called directly (no `auto-mode-alist`); F8 is the warm barrier.",
     ),
     "zed": (
         "Settings: Iosevka 16 px, a theme of the fixture's colours with a magenta caret, the caret does not blink.",
+        "Theme: the active line, highlighted line and gutter take the background colour (no current-line highlight).",
+        "Launched with `--foreground` and a private `--user-data-dir`.",
         "Settings: no language servers (the sandbox has no network to fetch them), no update check, no telemetry.",
         "Settings: no restored session, worktrees trusted without a prompt; the fixture opens at its insertion column.",
     ),
     "romacs-term": (
         "Romacs as in its editor rows; the harness `--load` file opens `romacs-term` on the raw cat fixture.",
-        "The terminal buffer shows no mode line.",
+        "The terminal buffer shows no mode line; `ROMACS_PRESENT_TRACE` records its native presents.",
     ),
     "ghostty": (
         "Config: Iosevka 12 pt without contextual alternates, the fixture's colours, a steady magenta block caret.",
@@ -123,7 +127,7 @@ def prepared(text):
 
 
 def install(args, binary, env_for):
-    """Stage BINARY as an installation under --output, as `forge install`
+    """Stage BINARY as an installation under --output, as an installer
     makes one: its Lisp compiled ahead of use, then the world its launches
     restore built beside it (EXECUTABLE.worlds). Both run in the sandbox the
     sessions use, so the world's key is theirs; both are quick once current.

@@ -265,8 +265,8 @@ def phase_report(result, name):
     details.extend(f"{count} × {cause}" for cause, count in counts["reasons"].items()
                    if cause != counts["reason"])
     summary = latency_summary([key for key in keys if not key.get("reason")])
-    if name != "held" and (moved := placement(keys)):
-        details.append(moved)
+    if name == "sentence":
+        details.append(placement(keys))
     if name == "held" and keys:
         held = keys[0]["held"]
         details.append("p50/p95/max ms " + "/".join(display(held[k]) for k in ("p50_ms", "p95_ms", "max_ms"))
@@ -291,7 +291,7 @@ def placement(keys):
     ink of a closer an electric pair had put there."""
     shifted = sum(any(key.get("cell_shift_px") or ()) for key in keys)
     paired = sum(bool(key.get("over_ink")) for key in keys)
-    return f"{shifted} shifted, {paired} over a paired closer" if shifted or paired else ""
+    return f"{shifted} shifted, {paired} over a paired closer"
 
 
 def world_note(row):
@@ -299,6 +299,8 @@ def world_note(row):
     world = row.get("world")
     if not row["app"].startswith("romacs"):
         return ""
+    if world is None:
+        return ", no world report (no session)"
     if shipped.restored(world):
         return ", world restored" + (" (installed)" if world.get("installed") else "")
     return f", world NOT restored: {json.dumps(world)}"

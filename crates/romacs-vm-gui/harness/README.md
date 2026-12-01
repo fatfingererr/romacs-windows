@@ -752,7 +752,7 @@ no startup screen over the fixture. Neither Emacs runs with -Q, and the
 fresh HOME holds no init file. Each app keeps its own electric pairs,
 indentation, line numbers, mode line, bars and caret shape. Romacs runs
 `--loadup`, as an installed session does. Before any session the harness
-stages the Romacs binary under `--output` as `forge install` does. It
+stages the Romacs binary under `--output` as an installer does. It
 compiles the Lisp with `--compile-lisp-tree` and builds the world with
 `--world-build` into `romacs-vm-gui.worlds` beside the binary. Each session
 restores that world, and a Romacs session that boots Lisp from source is
@@ -849,6 +849,9 @@ An electric pair's closer can stand in a key's cell until the key moves
 it on. That key is scored by its own settled ink, and is refused only
 when the cell shows the same ink before and after. Each sentence row's
 detail counts its shifted keys and its keys over a paired closer.
+Before a timed window, prime the same `--output` with a smoke run: the
+first installation of a binary compiles its Lisp for minutes. Keep
+`--output` short, since labwc's socket path must fit 108 bytes.
 The native keyboard queues the sentence and spaces physical presses by
 100 ms. The report includes the actual spacing when the host runs late.
 Spaces retain advance and first-change evidence. Individual keys with
