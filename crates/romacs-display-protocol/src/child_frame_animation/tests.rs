@@ -18,18 +18,14 @@ fn an_easing_slot_builds_a_tween_carrying_the_slide_distance() {
     assert_eq!(tween.easing, TransitionEasing::EaseOutCubic);
     assert!(tween.bezier.is_none(), "a named easing carries no points");
 
-    // The slide distance is the one property this module adds over the
-    // window-animation slots; it travels on the slot, not the spec, because
+    // The slide distance travels on the slot, not the spec, because
     // the fade and the displacement share one curve by design.
     assert!((default_child_frame_open().slide_pixels - 8.0).abs() < 1e-6);
     assert!((default_child_frame_close().slide_pixels).abs() < 1e-6);
 }
 
 #[test]
-fn a_spring_slot_translates_stiffness_the_same_way_window_animations_do() {
-    // The niri conversion is restated here rather than shared; this test is
-    // what keeps the copy honest -- if the two ever diverge, one of them
-    // means something other than what a niri config says.
+fn a_spring_slot_translates_stiffness_as_niri_does() {
     let movement = ChildFrameAnimation {
         enabled: true,
         ..default_child_frame_movement()

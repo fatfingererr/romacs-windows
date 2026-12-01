@@ -146,14 +146,8 @@ pub(crate) enum DemandReason {
     EditorCommit,
     CursorAnimation,
     FiniteEffect,
-    /// Panes travelling between two layouts: a morph changes where the panes
-    /// are drawn, so it needs frames even when the content is unchanged and
-    /// nothing else on screen is moving.
-    PaneMotion,
     /// A child frame travelling through its lifecycle: a popup fading in or
-    /// out, drifting to a new anchor. Distinct from `PaneMotion` (which is
-    /// whole-layout tiling morphs) so diagnostics can answer why a popup is
-    /// still being redrawn after its parent's layout has settled.
+    /// out, drifting to a new anchor.
     ChildFrameMotion,
     Video,
     /// Animated shader surfaces visible in a composited frame

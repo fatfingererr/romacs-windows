@@ -1,38 +1,15 @@
 use super::*;
 
-use crate::render_thread::render_quality::WindowAnimationSpecs;
-
 use romacs_display_protocol::frame_glyphs::WindowInfo;
-use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
 use romacs_display_protocol::presentation_origin::{
     BufferModiff, InteractionSessionId, PresentationOrigin,
 };
-use romacs_display_protocol::motion_spec::TransitionEasing;
 use romacs_display_protocol::types::{Color, DisplayWindowId, Rect};
-use std::time::Duration;
 
 use crate::render_thread::frame_compositor::MeasurementBaseline;
 
-fn now() -> EventTime {
+fn now() -> romacs_display_protocol::frame_time::EventTime {
     romacs_display_protocol::frame_time::observe_platform_now()
-}
-
-/// Pane motion is off by default (`PaneMotionConfig::default().enabled` is
-/// false) and forced to `Instant` outside full quality, and `try_new` builds no
-/// morph for `Instant`. Every test here therefore enables it explicitly, or it
-/// would observe "no morph" for a reason that has nothing to do with the origin.
-fn tween() -> WindowAnimationSpecs {
-    let spec = MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(Duration::from_millis(100)).expect("a positive duration"),
-        easing: TransitionEasing::Linear,
-        bezier: None,
-    });
-    WindowAnimationSpecs {
-        resize: spec,
-        movement: spec,
-        open: spec,
-        close: spec,
-    }
 }
 
 fn window(id: i64, bounds: Rect) -> WindowInfo {
@@ -74,7 +51,6 @@ fn during_a_drag() -> PresentationOrigin {
 
 /// A compositor showing one window 200px tall, ready to be measured against.
 fn showing_a_window(render: &mut GuiFrameRenderState) {
-    render.compositor.pane_motion = tween();
     render.compositor.baseline = Some(MeasurementBaseline {
         presentation: romacs_display_protocol::frame_chrome::PresentationId::new(1),
         window_infos: vec![window(1, Rect::new(0.0, 0.0, 400.0, 200.0))],
@@ -98,30 +74,6 @@ fn install(render: &mut GuiFrameRenderState, frame: FrameGlyphBuffer) {
 }
 
 #[test]
-fn an_ordinary_presentation_that_rearranges_the_panes_builds_a_morph() {
-    // The contrast case. Without it every assertion below passes for the wrong
-    // reason: pane motion is disabled in a default build, so "no morph" is the
-    // answer whatever the origin says.
-    let mut render = render_state();
-    showing_a_window(&mut render);
-    install(&mut render, resized(PresentationOrigin::Ordinary));
-    assert!(
-        render.compositor.layout.wants_frames(),
-        "an ordinary layout change is something to travel to"
-    );
-}
-
-#[test]
-fn a_presentation_composed_during_a_drag_builds_no_pane_morph() {
-    // The step's whole purpose: the divider must arrive where the hand put it,
-    // not spring toward it a frame later and get overtaken by the next commit.
-    let mut render = render_state();
-    showing_a_window(&mut render);
-    install(&mut render, resized(during_a_drag()));
-    assert!(!render.compositor.layout.wants_frames());
-}
-
-#[test]
 fn a_presentation_composed_during_a_drag_arms_no_scroll_reflow_or_shown_text() {
     // A mode-line drag re-wraps the window it shrinks, so a gate that covered
     // only pane motion would still animate the text sliding inside the pane
@@ -136,39 +88,14 @@ fn a_presentation_composed_during_a_drag_arms_no_scroll_reflow_or_shown_text() {
 
 #[test]
 fn a_drag_discards_layout_motion_an_earlier_install_had_already_armed() {
-    // Observations survive an install that no frame drew, and a pane morph
-    // survives across installs by design. Skipping the measurement without
-    // clearing would animate the drag with the previous commit's motion.
+    // Observations survive an install that no frame drew. Skipping the
+    // measurement without clearing would animate the drag with the previous
+    // commit's motion.
     let mut render = render_state();
     showing_a_window(&mut render);
     install(&mut render, resized(PresentationOrigin::Ordinary));
-    assert!(render.compositor.layout.wants_frames());
     assert!(!render.compositor.pending.shown_text_replaced.is_empty());
 
     install(&mut render, resized(during_a_drag()));
-    assert!(!render.compositor.layout.wants_frames());
     assert!(render.compositor.pending.shown_text_replaced.is_empty());
-}
-
-#[test]
-fn an_ordinary_presentation_arriving_after_a_drag_animates_again() {
-    // Suppression is carried on the presentation, so it lifts when the
-    // producer stops stamping it — with no end-of-session message that could
-    // arrive out of order with the drag's final frames.
-    let mut render = render_state();
-    showing_a_window(&mut render);
-    install(&mut render, resized(during_a_drag()));
-    assert!(!render.compositor.layout.wants_frames());
-
-    let mut after = frame_of(
-        3,
-        Rect::new(0.0, 0.0, 400.0, 300.0),
-        PresentationOrigin::Ordinary,
-    );
-    after.window_infos[0].window_start = 700;
-    install(&mut render, after);
-    assert!(
-        render.compositor.layout.wants_frames(),
-        "the drag ended, so the next layout change travels"
-    );
 }

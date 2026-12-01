@@ -1,4 +1,4 @@
-;;; romacs-effects-tests.el --- A window-animation slot's options  -*- lexical-binding: t -*-
+;;; romacs-effects-tests.el --- An animation slot's options  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -10,11 +10,7 @@
 (require 'romacs-effects)
 
 (defconst romacs-effects-tests--slots
-  '((window-open (enabled t) (kind 'easing) (duration 0.15) (easing 'ease-out-expo) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800))
-    (window-close (enabled nil) (kind 'easing) (duration 0.15) (easing 'ease-out-quad) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800))
-    (window-resize (enabled t) (kind 'spring) (duration 0.15) (easing 'ease-out-quad) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800))
-    (window-movement (enabled t) (kind 'spring) (duration 0.15) (easing 'ease-out-quad) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800))
-    (child-frame-open (enabled t) (kind 'easing) (duration 0.14) (easing 'ease-out-cubic) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800) (slide-pixels 8.0) (scale-from 1.0))
+  '((child-frame-open (enabled t) (kind 'easing) (duration 0.14) (easing 'ease-out-cubic) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800) (slide-pixels 8.0) (scale-from 1.0))
     (child-frame-close (enabled t) (kind 'easing) (duration 0.09) (easing 'ease-out-cubic) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800) (slide-pixels 0.0) (scale-from 1.0))
     (child-frame-movement (enabled nil) (kind 'spring) (duration 0.15) (easing 'ease-out-quad) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800) (slide-pixels 0.0) (scale-from 1.0))
     (child-frame-resize (enabled t) (kind 'easing) (duration 0.08) (easing 'ease-out-cubic) (bezier-x1 0.0) (bezier-y1 0.0) (bezier-x2 1.0) (bezier-y2 1.0) (damping-ratio 1.0) (stiffness 800) (slide-pixels 0.0) (scale-from 1.0)))
@@ -40,7 +36,9 @@ written-out options of the slots were before the table.")
 
 (ert-deftest romacs-effects-an-option-takes-its-override-and-its-condition ()
   (let ((options (romacs-effects-tests--expansion
-                  '(romacs-effects--defslot probe "a probe moving" "it jumps" :kind 'easing :slide 3.0))))
+                  '(romacs-effects--defslot probe "a probe moving" "it jumps"
+                                            :group 'romacs-child-frame :master 'probe-off
+                                            :kind 'easing :slide 3.0))))
     (should (equal (assq 'kind options) '(kind 'easing)))
     (should (equal (assq 'duration options) '(duration 0.15)))
     (should (equal (assq 'slide-pixels options) '(slide-pixels 3.0)))
@@ -59,13 +57,11 @@ written-out options of the slots were before the table.")
     (should (equal (nth 3 option) "Whether a probe moving is animated.
 When nil, it jumps happens immediately.
 
-Turning every window-animation slot off also stops the compositor from keeping
-the previous frame in a texture, which it must do to animate from it — see
-`probe-off' for the cheaper way to say that."))
+`probe-off' turns every slot of its kind off at once."))
     (should (equal (last option 2) '(:group 'romacs-child-frame))))
-  (should (equal (get 'romacs-window-movement-bezier-y2 'variable-documentation)
-                 "The second control point's value of the Bezier curve for a window that moves without changing size.
-Used only when `romacs-window-movement-easing' is `cubic-bezier'.  These are the same four
+  (should (equal (get 'romacs-child-frame-open-bezier-y2 'variable-documentation)
+                 "The second control point's value of the Bezier curve for a child frame appearing.
+Used only when `romacs-child-frame-open-easing' is `cubic-bezier'.  These are the same four
 numbers a niri configuration writes as `cubic-bezier(x1, y1, x2, y2)'.
 
 Time is clamped to 0.0-1.0 so the curve stays solvable; value is deliberately

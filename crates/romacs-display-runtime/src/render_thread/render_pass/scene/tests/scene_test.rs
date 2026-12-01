@@ -4,8 +4,6 @@
 mod native_boundary;
 #[path = "pane_size_boundary_test.rs"]
 mod pane_size_boundary;
-#[path = "pinned_lifecycle_test.rs"]
-mod pinned_lifecycle;
 #[path = "retained_owner_test.rs"]
 mod retained_owner;
 #[path = "frame_submission_test.rs"]
@@ -53,63 +51,6 @@ fn linear_second() -> MotionSpec {
         bezier: None,
     })
 }
-fn window(
-    id: i64,
-    bounds: romacs_display_protocol::types::Rect,
-) -> romacs_display_protocol::frame_glyphs::WindowInfo {
-    romacs_display_protocol::frame_glyphs::WindowInfo {
-        window_id: DisplayWindowId::new(id),
-        buffer_id: id as u64 + 100,
-        window_start: 1,
-        window_end: 100,
-        buffer_size: 1000,
-        buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
-        bounds,
-        geometry: Default::default(),
-        mode_line_height: 0.0,
-        header_line_height: 0.0,
-        tab_line_height: 0.0,
-        selected: false,
-        is_minibuffer: false,
-        char_height: 16.0,
-        buffer_name: "scratch".into(),
-    }
-}
-fn install_layout(
-    render: &mut GuiFrameRenderState,
-    root: &FrameGlyphBuffer,
-    origin: romacs_display_protocol::frame_time::EventTime,
-) {
-    render.measure_pane_layout(Some(root), origin);
-    render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));
-    render.begin_presentable_render();
-}
-fn seed_pending_layout(
-    render: &mut GuiFrameRenderState,
-    root: &FrameGlyphBuffer,
-    origin: romacs_display_protocol::frame_time::EventTime,
-) {
-    use romacs_display_protocol::types::Rect;
-    render.compositor.pane_motion = crate::render_thread::render_quality::WindowAnimationSpecs {
-        resize: linear_second(),
-        movement: linear_second(),
-        open: linear_second(),
-        close: linear_second(),
-    };
-    let mut before = root.clone();
-    before.window_infos = vec![window(1, Rect::new(0.0, 0.0, W as f32, 48.0))];
-    install_layout(render, &before, origin);
-    let mut after = root.clone();
-    after.window_infos = vec![window(1, Rect::new(32.0, 0.0, 64.0, 48.0))];
-    install_layout(render, &after, origin);
-    let composition = render.sample_pane_layout(
-        &super::super::surface::SurfaceAcquired::for_test(),
-        FrameSample::new(origin.plus(Duration::from_millis(100)), Duration::ZERO),
-        crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid::new(1.0),
-    );
-    render.publish_submitted_projection(composition.projection);
-}
-
 #[test]
 fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     if !in_gpu_budget_child(
@@ -166,12 +107,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     controls.set_redirects(vec![(42, Some(43))]);
     controls.focus(42, true);
     render.apply_frame_opacity(&controls);
-    seed_pending_layout(&mut render, &root, origin);
-    let interaction = format!("{:?}", render.compositor.interaction);
-    let baseline = format!(
-        "{:?}",
-        render.compositor.baseline.as_ref().unwrap().window_infos
-    );
     let current_frame = render.compositor.current_frame.clone();
     let placement = render.compositor.child_frames.frames[&43]
         .frame
@@ -209,18 +144,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
             size,
         );
         assert_eq!(render.compositor.current_frame, current_frame);
-        assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
-        assert_eq!(
-            format!(
-                "{:?}",
-                render.compositor.baseline.as_ref().unwrap().window_infos
-            ),
-            baseline
-        );
-        assert!(
-            render.compositor.layout.wants_frames(),
-            "admission cannot settle undrawn pane motion"
-        );
         assert_eq!(render.compositor.child_frames.frames[&43].frame, child);
         assert_eq!(render.compositor.child_frames.frames[&44].frame, sibling);
         assert_eq!(
@@ -306,7 +229,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
         super::super::composition_targets::prepare_child_targets(&mut renderer, &mut render, size),
         Err(super::super::surface::FrameRenderFailure::WindowNotReady)
     ));
-    assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
     drop(pressure);
     let picture =
         super::super::composition_targets::prepare_child_targets(&mut renderer, &mut render, size)
@@ -333,95 +255,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
 }
 
 use super::*;
-
-#[test]
-fn production_split_delete_placements_keep_background_opacity() {
-    use crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid;
-    use romacs_display_protocol::types::Rect;
-    use romacs_renderer_wgpu::PaneSource;
-    let mut renderer =
-        romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for runtime pane regression");
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = renderer.acquire_snapshot(size).unwrap();
-    let new = renderer.acquire_snapshot(size).unwrap();
-    for splitting in [true, false] {
-        let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
-        render.compositor.pane_motion =
-            crate::render_thread::render_quality::WindowAnimationSpecs {
-                resize: linear_second(),
-                movement: linear_second(),
-                open: linear_second(),
-                close: linear_second(),
-            };
-        let single = vec![window(1, Rect::new(0.0, 0.0, W as f32, 48.0))];
-        let split = vec![
-            window(1, Rect::new(0.0, 0.0, 48.0, 48.0)),
-            window(2, Rect::new(48.0, 0.0, 48.0, 48.0)),
-        ];
-        let mut before = picture(42, 0, W as f32);
-        before.height = H as f32;
-        before.background_alpha = 0.5;
-        before.window_infos = if splitting {
-            single.clone()
-        } else {
-            split.clone()
-        };
-        let mut after = before.clone();
-        after.background = Color::BLUE;
-        after.window_infos = if splitting { split } else { single };
-        draw_root(&mut renderer, &mut render, old.view(), &before);
-        draw_root(&mut renderer, &mut render, new.view(), &after);
-        install_layout(&mut render, &before, origin);
-        install_layout(&mut render, &after, origin);
-        let target = target(&renderer);
-        let view = target.create_view(&Default::default());
-        for millis in [0, 500, 1000] {
-            let sample =
-                FrameSample::new(origin.plus(Duration::from_millis(millis)), Duration::ZERO);
-            let composition = render.sample_pane_layout(
-                &super::super::surface::SurfaceAcquired::for_test(),
-                sample,
-                PixelGrid::new(1.0),
-            );
-            assert!(!composition.blits.is_empty());
-            if millis < 1000 {
-                assert!(
-                    composition
-                        .blits
-                        .iter()
-                        .any(|p| p.source == PaneSource::Previous)
-                );
-            }
-            eprintln!(
-                "runtime pane split={splitting} {millis}: {:?}",
-                composition.blits
-            );
-            renderer.render_pane_layout(
-                new.bind_group(),
-                Some(old.bind_group()),
-                &view,
-                (W as f32, H as f32),
-                &composition.blits,
-            );
-            let data = pixels(&renderer, &target);
-            for x in 2..W - 2 {
-                let bg = px(&data, x, 40);
-                assert!(
-                    (127..=129).contains(&bg[3]),
-                    "runtime pane split={splitting} {millis} x{x}: {bg:?}"
-                );
-            }
-            let outside = px(&data, 80, 60);
-            assert_eq!(outside, [0, 0, 188, 128], "outside actual pane placements");
-            assert_eq!(
-                px(&data, 20, 20),
-                [255; 4],
-                "opaque foreground inside surviving pane"
-            );
-        }
-    }
-}
 
 #[test]
 fn expired_child_lifecycle_needs_no_scratch_under_unchanged_pressure() {
@@ -657,7 +490,6 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
     let view = texture.create_view(&Default::default());
     draw_root(&mut renderer, &mut render, &view, &root);
     let before = pixels(&renderer, &texture);
-    let interaction = format!("{:?}", render.compositor.interaction);
     let style = ChildFrameStyle::default();
     assert!(matches!(
         render_frame_content_overlays(
@@ -674,7 +506,6 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
         Err(super::super::surface::FrameRenderFailure::WindowNotReady)
     ));
     assert_eq!(pixels(&renderer, &texture), before);
-    assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
     render.child_opacity_src =
         super::super::composition_targets::prepare_child_targets(
             &mut renderer,

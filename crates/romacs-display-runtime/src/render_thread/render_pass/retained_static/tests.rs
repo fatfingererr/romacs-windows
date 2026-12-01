@@ -35,12 +35,12 @@ fn the_retained_front_layer_excludes_filled_boxes() {
     );
     let mut frame = cursor_frame();
     render.set_current_frame(Some(frame.clone()), Default::default(), Default::default());
-    assert!(!super::is_eligible(true, &[], &render));
+    assert!(!super::is_eligible(true, &render));
 
     frame.window_cursors[0].style = CursorStyle::Bar(2.0);
     render.set_current_frame(Some(frame), Default::default(), Default::default());
-    assert!(super::is_eligible(true, &[], &render));
-    assert!(!super::is_eligible(false, &[], &render));
+    assert!(super::is_eligible(true, &render));
+    assert!(!super::is_eligible(false, &render));
 }
 
 #[test]

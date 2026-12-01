@@ -9,7 +9,6 @@
 //! supply provenance only where pixels genuinely cannot say (that a buffer
 //! replacement was a navigation, for instance).
 
-pub(in crate::render_thread) mod pane_layout;
 pub(in crate::render_thread) mod reflow;
 pub(in crate::render_thread) mod scroll;
 pub(in crate::render_thread) mod selection;
@@ -43,82 +42,6 @@ pub(in crate::render_thread) struct TransitionInputs {
 }
 
 impl GuiFrameRenderState {
-    /// Start carrying the panes to where the incoming presentation puts them.
-    ///
-    /// Measured at install, the only moment both layouts exist. A morph
-    /// already in flight is replaced rather than blended: the destination has
-    /// changed, so where the old motion was heading no longer exists. Its
-    /// panes jump, which is the honest behaviour until step 11 gives
-    /// interrupted motion a continuous retarget.
-    pub(in crate::render_thread) fn measure_pane_layout(
-        &mut self,
-        next: Option<&romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-        now: romacs_display_protocol::frame_time::EventTime,
-    ) {
-        let specs = self.compositor.pane_motion;
-        let (Some(previous), Some(next)) = (self.compositor.baseline.as_ref(), next) else {
-            self.compositor.layout = super::layout_driver::LayoutDriver::Settled;
-            return;
-        };
-        // The whole decision is the driver's, made once from one delta. Nothing
-        // here may reach past it and touch the motion.
-        let delta = super::layout_driver::LayoutDelta {
-            previous: &previous.window_infos,
-            next: &next.window_infos,
-        };
-        let driver = std::mem::take(&mut self.compositor.layout);
-        self.compositor.layout = driver.on_commit(delta, specs, now);
-    }
-
-    /// Place the panes for the frame about to be drawn.
-    ///
-    /// Called once per composition, before anything reads the projection, so
-    /// the transform hit testing uses and the placement the pass draws come
-    /// from one sample of one motion — there is no second evaluation that
-    /// could land on the other side of a frame boundary.
-    ///
-    /// Returns the placements to draw, empty when nothing is moving. The
-    /// emptiness is the signal: an empty result means the pass composes the
-    /// frame the ordinary way, with no offscreen and no per-pane blit.
-    pub(in crate::render_thread) fn sample_pane_layout(
-        &mut self,
-        _acquired: &crate::render_thread::render_pass::surface::SurfaceAcquired,
-        frame: romacs_display_protocol::frame_time::FrameSample,
-        grid: super::continuity::pane_layout::PixelGrid,
-    ) -> super::continuity::pane_layout::PaneLayoutComposition {
-        let Some(presentation) = self
-            .compositor
-            .current_frame
-            .as_ref()
-            .map(|frame| frame.presentation_id)
-        else {
-            self.compositor.layout = super::layout_driver::LayoutDriver::Settled;
-            return super::continuity::pane_layout::PaneLayoutComposition::default();
-        };
-        let driver = std::mem::take(&mut self.compositor.layout);
-        let (driver, composition) = driver.on_frame(presentation, frame, grid);
-        self.compositor.layout = driver;
-        composition
-    }
-
-    /// Publish the interaction projection of the latest submitted frame.
-    ///
-    /// The single writer of `compositor.interaction`, and it runs on the
-    /// submission path. Do not publish abandoned render attempts. Input keeps
-    /// using the latest submitted geometry without waiting for optional native
-    /// presentation feedback; this is not proof that the compositor displayed it.
-    pub(in crate::render_thread) fn publish_submitted_projection(
-        &mut self,
-        projection: Option<romacs_display_protocol::InteractionProjection>,
-    ) {
-        if let Some(projection) = projection {
-            self.compositor.interaction = Some(projection);
-        } else if self.compositor.interaction_stale {
-            self.compositor.interaction = None;
-        }
-        self.compositor.interaction_stale = false;
-    }
-
     /// Measure how far each window's viewport moved into the presentation being
     /// installed, comparing it with the one being replaced.
     ///

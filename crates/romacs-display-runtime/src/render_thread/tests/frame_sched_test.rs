@@ -872,7 +872,6 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "editor_commit",
             "cursor_animation",
             "finite_effect",
-            "pane_motion",
             "child_frame_motion",
             "video",
             "shader_surface",
@@ -885,7 +884,7 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "animated_border",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 14);
+    assert_eq!(DemandReason::COUNT, 13);
 }
 
 #[test]

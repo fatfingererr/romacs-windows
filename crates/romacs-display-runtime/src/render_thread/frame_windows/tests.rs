@@ -1444,94 +1444,13 @@ fn a_new_window_has_never_had_its_titlebar_clicked() {
     assert!(chrome.last_titlebar_click.is_none());
 }
 
-#[test]
-fn a_hit_test_goes_through_the_projection_rather_than_the_raw_surface_point() {
-    use romacs_display_protocol::{
-        DisplayWindowId, FrameRect, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,
-        PresentedTextPosition, frame_chrome::PresentationId,
-    };
-
-    // The guard for the whole reason `inverse_map` exists. If a future change
-    // resolved hits straight from the surface coordinates again, every other
-    // test would still pass — they all run against a settled frame, where the
-    // projection is the identity — and only a click landing mid-`split-window`
-    // would show it, by selecting the wrong position.
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    let presentation = PresentationId::new(11);
-    let window = DisplayWindowId::new(4);
-    let mut root = make_frame(0x42, 0);
-    root.presentation_id = presentation;
-    root.install_presented_hit_index(
-        PresentedHitIndex::from_parts(
-            presentation,
-            vec![PresentedHitRegion::new(
-                Some(window),
-                PresentedRegionKind::TextBody,
-                FrameRect::new(0.0, 0.0, 400.0, 600.0).unwrap(),
-                0,
-            )],
-            vec![PresentedTextPosition::new(
-                window,
-                FrameRect::new(60.0, 30.0, 8.0, 16.0).unwrap(),
-                <PhantomBufferPosition>::POSITION,
-                0,
-                0,
-            )],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    render.set_current_frame(Some(root), Default::default(), Default::default());
-
-    // The pane is drawn 200px right of where its content belongs: mid-morph of
-    // a horizontal split. A click at surface x=260 is 60px into the content.
-    let pane = romacs_display_protocol::PaneProjection::new(
-        romacs_display_protocol::LiveDisplayWindowId::try_from(window).unwrap(),
-        romacs_display_protocol::GeometryRect::<
-            romacs_display_protocol::RootSurfaceSpace,
-            romacs_display_protocol::LogicalPixels,
-        >::new(200.0, 0.0, 400.0, 600.0)
-        .unwrap(),
-        romacs_display_protocol::GeometryPoint::<
-            romacs_display_protocol::PresentationFrameSpace,
-            romacs_display_protocol::LogicalPixels,
-        >::from_px(0.0, 0.0)
-        .unwrap(),
-    )
-    .unwrap();
-    render.compositor.interaction = Some(romacs_display_protocol::InteractionProjection::new(
-        presentation,
-        vec![pane],
-    ));
-
-    let hit = render
-        .presented_region_hit(0x42, presentation, 260.0, 30.0)
-        .unwrap()
-        .expect("the moving pane still covers the point");
-    assert_eq!(
-        hit.text_position().unwrap().buffer_position(),
-        <PhantomBufferPosition>::POSITION,
-        "the raw surface x would have missed the glyph at content x=60 entirely"
-    );
-}
-
-/// The buffer position the projection test's single glyph carries.
-struct PhantomBufferPosition;
-impl PhantomBufferPosition {
-    const POSITION: i64 = 77;
-}
-
 // =======================================================================
-// Scroll-bar hover: which bar the pointer is over during a pane morph
+// Scroll-bar hover: which bar the pointer is over
 // =======================================================================
 
-/// The window whose scroll bar is drawn under the pointer.
+/// A window whose scroll bar is away from the pointer.
 const SCROLL_BAR_POINTED_AT: i64 = 1;
-/// The window whose scroll bar sits at the pointer's *unprojected* position.
+/// The window whose scroll bar sits at the pointer's position.
 const SCROLL_BAR_AT_RAW_COORDINATES: i64 = 2;
 
 /// A frame with one vertical scroll bar per window, far enough apart that no
@@ -1567,28 +1486,6 @@ fn frame_with_two_scroll_bars(
     frame
 }
 
-/// A pane drawn 200px right of where its content belongs, as one is partway
-/// through a horizontal `split-window`.
-fn scroll_bar_pane_displaced_by_200px(
-    presentation: romacs_display_protocol::PresentationId,
-) -> romacs_display_protocol::InteractionProjection {
-    use romacs_display_protocol::{
-        GeometryPoint, GeometryRect, InteractionProjection, LiveDisplayWindowId, LogicalPixels,
-        PaneProjection, PresentationFrameSpace, RootSurfaceSpace,
-    };
-
-    let pane = PaneProjection::new(
-        LiveDisplayWindowId::try_from(romacs_display_protocol::types::DisplayWindowId::new(4))
-            .expect("a non-zero window id is live"),
-        GeometryRect::<RootSurfaceSpace, LogicalPixels>::new(200.0, 0.0, 400.0, 600.0)
-            .expect("a fixture's pane rect is valid geometry"),
-        GeometryPoint::<PresentationFrameSpace, LogicalPixels>::from_px(0.0, 0.0)
-            .expect("the frame origin is a valid content origin"),
-    )
-    .expect("a 200px translation is representable");
-    InteractionProjection::new(presentation, vec![pane])
-}
-
 fn render_at_pointer(frame: &FrameGlyphBuffer, x: f32, y: f32) -> GuiFrameRenderState {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
@@ -1608,31 +1505,7 @@ fn render_at_pointer(frame: &FrameGlyphBuffer, x: f32, y: f32) -> GuiFrameRender
 }
 
 #[test]
-fn the_scroll_bar_a_pointer_highlights_is_the_one_drawn_under_it_while_its_pane_moves() {
-    // If `hovered_scroll_bar` stopped projecting the pointer, a hover
-    // mid-`split-window` would brighten the thumb of whichever bar sits at the
-    // pointer's raw coordinates instead of the one under the pointer — and
-    // every other hover test would still pass, because they run against
-    // settled frames where the projection is the identity.
-    let presentation = romacs_display_protocol::PresentationId::new(11);
-    let frame = frame_with_two_scroll_bars(presentation);
-    let mut render = render_at_pointer(&frame, 250.0, 40.0);
-    render.compositor.interaction = Some(scroll_bar_pane_displaced_by_200px(presentation));
-
-    assert_eq!(
-        render.hovered_scroll_bar(&frame),
-        Some(romacs_display_protocol::ScrollBarIdentity::new(
-            romacs_display_protocol::types::DisplayWindowId::new(SCROLL_BAR_POINTED_AT),
-            false,
-        )),
-        "surface x=250 is 50px into the destination, inside the first window's bar"
-    );
-}
-
-#[test]
-fn a_settled_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
-    // The other half of the claim: projecting must displace nothing while
-    // nothing is moving, which is every frame outside a layout morph.
+fn a_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
     let presentation = romacs_display_protocol::PresentationId::new(11);
     let frame = frame_with_two_scroll_bars(presentation);
     let render = render_at_pointer(&frame, 250.0, 40.0);
@@ -1643,7 +1516,7 @@ fn a_settled_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
             romacs_display_protocol::types::DisplayWindowId::new(SCROLL_BAR_AT_RAW_COORDINATES),
             false,
         )),
-        "with no pane in motion the pointer is over the bar its own coordinates name"
+        "the pointer is over the bar its own coordinates name"
     );
 }
 

@@ -43,7 +43,6 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
     assert_eq!(
         policy.plan_frame(true),
         RenderFeaturePlan {
-            compose_offscreen: false,
             accept_derived_effects: false,
             apply_frame_post: false,
         }
@@ -101,5 +100,5 @@ fn reduced_motion_turns_every_animation_off() {
     let effective = with_motion(requested);
     assert!(!effective.cursor_motion.enabled);
     assert!(effective.cursor_look.morph.is_zero());
-    assert!(effective.window_animations.off && effective.child_frame_animations.off);
+    assert!(effective.child_frame_animations.off);
 }

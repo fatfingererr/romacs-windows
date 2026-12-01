@@ -3,7 +3,7 @@
 //! The compositor holds the immutable editor scene the render thread is
 //! currently presenting, plus every piece of renderer-owned visual state
 //! layered over it: retained scene textures, cursor visuals, child-frame
-//! presentations, the composition ring, and media surfaces.
+//! presentations, and media surfaces.
 //!
 //! GNU-compatible editor state stays authoritative and changes atomically;
 //! nothing here mutates window geometry or re-runs Lisp. See
@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::child_frames::ChildFrameManager;
 use super::cursor::CursorState;
-use super::transitions::TransitionState;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtlas};
 
@@ -22,7 +21,6 @@ mod child_frames;
 pub(in crate::render_thread) mod continuity;
 mod cursor;
 pub(in crate::render_thread) mod layout_continuity;
-pub(in crate::render_thread) mod layout_driver;
 mod media;
 pub(in crate::render_thread) mod motion;
 
@@ -55,7 +53,6 @@ pub(crate) struct FrameCompositor {
     pub(super) cursor_dirty: bool,
     pub(super) visual_cursors: HashMap<i64, CursorState>,
     pub renderer_effects: RendererFrameEffects,
-    pub transitions: TransitionState,
     /// Retained cursorless static scene for the compositor-only fast path
     /// (frame scheduling plan, Stage 4). Built lazily from the current frame
     /// and reused across cursor-only frames; invalidated on any full render.
@@ -98,26 +95,8 @@ pub(crate) struct FrameCompositor {
     /// This advances only when a frame is composed, so it always names the
     /// pixels that were last on screen.
     pub(super) baseline: Option<MeasurementBaseline>,
-    /// How a surface point maps into the presentation currently displayed.
-    ///
-    /// Built alongside the composition it describes, so hit testing asks about
-    /// the pixels that were actually drawn. `None` before the first install;
-    /// while nothing is in motion it is the settled projection, which maps by
-    /// identity — the ordinary case, not a fallback.
-    pub(super) interaction: Option<romacs_display_protocol::InteractionProjection>,
-    /// A morph ended by force (`settle_top_level_pane_layouts`) left
-    /// `interaction` mid-flight: the next submitted frame, settled, maps by
-    /// identity again.
-    pub(super) interaction_stale: bool,
-    /// How panes should travel, from the current quality policy.
-    pub(super) pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs,
     /// How child frames live and die, from the current quality policy.
     pub(super) child_frame_motion: crate::render_thread::render_quality::ChildFrameMotionSpecs,
-    /// What the compositor is doing about the layout: settled, or carrying the
-    /// panes between two of them. A state machine rather than an `Option`,
-    /// because every question about it is then a `match` the compiler requires
-    /// — see [`layout_driver`].
-    pub(super) layout: layout_driver::LayoutDriver,
 }
 
 /// What the compositor measured when the current presentation was installed.
@@ -201,7 +180,6 @@ impl FrameCompositor {
             cursor_dirty: false,
             visual_cursors: HashMap::new(),
             renderer_effects: RendererFrameEffects::default(),
-            transitions: TransitionState::default(),
             retained_static: None,
             root_picture: None,
             incoming_scroll_anchors: ScrollAnchorsByWindow::default(),
@@ -209,12 +187,8 @@ impl FrameCompositor {
             scroll_anchors: ScrollAnchorsByWindow::default(),
             reflow_imprints: ReflowImprintsByWindow::default(),
             baseline: None,
-            interaction: None,
-            interaction_stale: false,
-            pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs::INSTANT,
             child_frame_motion:
                 crate::render_thread::render_quality::ChildFrameMotionSpecs::INSTANT,
-            layout: layout_driver::LayoutDriver::default(),
             pending: PendingContinuity::default(),
         }
     }

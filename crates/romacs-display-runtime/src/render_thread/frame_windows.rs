@@ -23,7 +23,6 @@ use super::state::{
     PointerAppearanceState, PresentedInteractionKey, PresentedPointerHit, PresentedPressCapture,
     WindowChrome,
 };
-use super::transitions::clear_frame_transition_textures;
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
 use romacs_display_protocol::frame_time::EventTime;
@@ -513,10 +512,6 @@ impl GuiFrameRenderState {
             let compatible = matches!(state, SurfaceState::Drawable(next)
                 if surface.content_surface() == next.content_surface());
             if !compatible {
-                // Historical pane UVs describe the old content geometry. Keep
-                // motion/interaction CPU state, but use the established missing-
-                // history fallback until an acquired frame publishes placement.
-                self.compositor.layout.discard_outgoing_picture();
                 self.mark_dirty();
             }
         }
@@ -621,10 +616,6 @@ impl GuiFrameRenderState {
     /// Where a frame-local surface point lands in the presentation being shown.
     ///
     /// The only way to obtain the `PresentationFramePoint` a hit query needs.
-    /// While the frame is settled this is the identity and the answer equals
-    /// the input; while panes are morphing it undoes the transform the layout
-    /// pass drew with, so hit testing and rendering agree by construction
-    /// rather than by two call sites happening to compute the same thing.
     ///
     /// Returns `None` only when the point is outside representable geometry.
     fn inverse_map(
@@ -638,30 +629,7 @@ impl GuiFrameRenderState {
             romacs_display_protocol::LogicalPixels,
         >::from_px(x, y)
         .ok()?;
-        self.interaction_projection(frame).map(point)
-    }
-
-    /// The projection for `frame`.
-    ///
-    /// `sample_pane_layout` is the single writer of `compositor.interaction`,
-    /// and it writes only while a morph is in flight. Everything else — a
-    /// settled root frame, a child frame, a presentation installed but not yet
-    /// composed — takes the identity projection synthesised here. Writing a
-    /// settled projection at install as well would be redundant at best, and
-    /// wrong while a morph was running: it would claim the panes were at their
-    /// destination when the last frame drawn had them mid-flight.
-    fn interaction_projection(
-        &self,
-        frame: &FrameGlyphBuffer,
-    ) -> std::borrow::Cow<'_, romacs_display_protocol::InteractionProjection> {
-        match &self.compositor.interaction {
-            Some(projection) if projection.presentation() == frame.presentation_id => {
-                std::borrow::Cow::Borrowed(projection)
-            }
-            _ => std::borrow::Cow::Owned(romacs_display_protocol::InteractionProjection::settled(
-                frame.presentation_id,
-            )),
-        }
+        romacs_display_protocol::InteractionProjection::settled(frame.presentation_id).map(point)
     }
 
     /// The immutable buffer currently shown for `target_frame_id`.
@@ -685,14 +653,7 @@ impl GuiFrameRenderState {
     /// The scroll bar the pointer is over in `frame`, if any.
     ///
     /// Resolved here rather than while drawing, because it is a question about
-    /// the composition and the renderer is handed the answer. Asking it at the
-    /// draw site meant comparing the window's `mouse_pos` — a root-surface
-    /// position — against glyph rects that belong to the destination
-    /// presentation. Those are the same pixel only while the panes are
-    /// settled; for the length of a `split-window` morph a pane's content is
-    /// drawn translated away from where its destination rect says it is, so
-    /// the highlight would land on whichever bar happened to sit at the
-    /// pointer's unprojected coordinates, or on none.
+    /// the composition and the renderer is handed the answer.
     ///
     /// `frame` is the buffer being drawn rather than a frame id: a retained
     /// cursor cell renders a mini-frame of the same presentation, and the
@@ -1141,20 +1102,15 @@ impl GuiFrameRenderState {
         scroll_anchors: super::frame_compositor::ScrollAnchorsByWindow,
         reflow_imprints: super::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
-        // One observation for the whole install: every measurement below is
-        // about the same moment, so they must not each mint a slightly later
-        // time and disagree about when the presentation arrived.
-        let installed_at = romacs_display_protocol::frame_time::observe_platform_now();
         // Selection is observed unconditionally: it is not layout motion.
         self.observe_selection_change(frame.as_ref());
-        // Viewport, reflow and pane motion are all measured against the
+        // Viewport and reflow are measured against the
         // presentation being replaced, while both sets of anchors are still in
         // hand — but only when this presentation is something to travel to.
         super::frame_compositor::layout_continuity::LayoutContinuity::of(
             frame.as_ref(),
             &scroll_anchors,
             &reflow_imprints,
-            installed_at,
         )
         .apply(self);
         // Staged, not installed: these describe the incoming presentation, and
@@ -1418,7 +1374,6 @@ impl GuiFrameWindowState {
             // the new size; every other backend reconfigures in place, as
             // the same contract verifies for Vulkan.
             native.surface_configure_or_rebuild(device, instance);
-            clear_frame_transition_textures(&mut self.render.compositor.transitions);
             self.render.compositor.dirty = true;
         }
     }
@@ -2334,25 +2289,9 @@ impl GuiFrameWindowManager {
         });
     }
 
-    /// Publish how panes should travel under the current quality policy.
-    ///
-    /// Only affects morphs measured after this point: one already in flight
-    /// finishes on the spec it started with, because retargeting a motion
-    /// mid-flight is a separate question (step 11) and stopping it dead would
-    /// leave panes wherever the policy change happened to catch them.
-    pub(super) fn apply_top_level_pane_motion(
-        &mut self,
-        specs: crate::render_thread::render_quality::WindowAnimationSpecs,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.compositor.pane_motion = specs;
-        });
-    }
-
     /// Publish how child frames should live and die under the current policy.
     ///
-    /// Like the pane-motion publication above, this only affects lifecycle
-    /// events measured after this point: a fade already in flight finishes on
+    /// This only affects lifecycle events measured after this point: a fade already in flight finishes on
     /// the spec it started with.
     pub(super) fn apply_top_level_child_frame_motion(
         &mut self,
@@ -2360,22 +2299,6 @@ impl GuiFrameWindowManager {
     ) {
         self.for_each_top_level_window_mut(|window_state| {
             window_state.render.compositor.child_frame_motion = specs;
-        });
-    }
-
-    /// End every running pane morph of every top-level window, so its panes
-    /// show where the presentation puts them; repaint the windows where one
-    /// ran.
-    pub(super) fn settle_top_level_pane_layouts(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            if window_state.render.compositor.layout.wants_frames() {
-                window_state.render.compositor.layout =
-                    crate::render_thread::frame_compositor::layout_driver::LayoutDriver::Settled;
-                window_state.render.compositor.interaction_stale = true;
-                window_state.render.compositor.current_scene_generation =
-                    crate::render_thread::frame_state::next_scene_generation();
-                window_state.render.mark_dirty();
-            }
         });
     }
 
@@ -2417,9 +2340,6 @@ impl GuiFrameWindowManager {
             // Retained cursorless scene: texture + view + bind group.
             render.compositor.retained_static = None;
             render.compositor.root_picture = None;
-            // Composition ring.
-            clear_frame_transition_textures(&mut render.compositor.transitions);
-            render.compositor.layout.discard_outgoing_picture();
             // Full-frame post shader composition target.
             render.frame_post_src = None;
             render.native_content_src = None;

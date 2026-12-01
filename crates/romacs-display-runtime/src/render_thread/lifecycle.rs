@@ -612,22 +612,8 @@ impl RenderApp {
                     DemandReason::CursorAnimation,
                     dynamic_animation_rate,
                 ),
-                // A morph is the one animation whose state lives entirely in
-                // the compositor rather than in a renderer effect list, so it
-                // is invisible to every demand above. Without a standing demand
-                // of its own the panes advance only on frames some *other*
-                // activity happened to schedule — a cursor blink, an incoming
-                // commit — so a `split-window` on an idle frame simply arrives,
-                // with a burst of motion in the middle if the cursor happened
-                // to blink during it.
-                (
-                    dynamic_effects_allowed && window_state.render.compositor.layout.wants_frames(),
-                    DemandReason::PaneMotion,
-                    dynamic_animation_rate,
-                ),
-                // Child-frame lifecycle animation is the same shape: its state
-                // lives in the child-frame manager, invisible to every demand
-                // above. Unlike the ambient families it is not gated on
+                // Child-frame lifecycle animation lives in the child-frame
+                // manager, invisible to every demand above. Unlike the ambient families it is not gated on
                 // dynamic quality -- a fade is a finite burst the user asked
                 // for, not standing ambient demand, and it draws the popup's
                 // own pixels onto the retained root scene. Sampled at the

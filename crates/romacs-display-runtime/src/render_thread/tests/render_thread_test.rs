@@ -651,67 +651,6 @@ fn reduced_motion_ends_the_layer_animations_already_running() {
 }
 
 #[test]
-fn reduced_motion_settles_a_pane_resize_already_running() {
-    use super::frame_compositor::layout_driver::{LayoutDelta, LayoutDriver};
-    use romacs_display_protocol::frame_glyphs::WindowInfo;
-    use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-    use romacs_display_protocol::types::Rect;
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    let window = |id: i64, bounds: Rect| WindowInfo {
-        window_id: DisplayWindowId::new(id),
-        buffer_id: id as u64 + 100,
-        window_start: 1,
-        window_end: 100,
-        buffer_size: 1000,
-        buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
-        bounds,
-        geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        mode_line_height: 20.0,
-        header_line_height: 0.0,
-        tab_line_height: 0.0,
-        selected: false,
-        is_minibuffer: false,
-        char_height: 16.0,
-        buffer_name: String::from("scratch"),
-    };
-    let tween = MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::motion_spec::TransitionEasing::Linear,
-        bezier: None,
-    });
-    let specs = super::render_quality::WindowAnimationSpecs { resize: tween, movement: tween, open: tween, close: tween };
-    let one = vec![window(1, Rect::new(0.0, 0.0, 800.0, 600.0))];
-    let two = vec![window(1, Rect::new(0.0, 0.0, 400.0, 600.0)), window(2, Rect::new(400.0, 0.0, 400.0, 600.0))];
-    let driver = LayoutDriver::default().on_commit(
-        LayoutDelta { previous: &one, next: &two },
-        specs,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    assert!(driver.wants_frames(), "a split resizing the panes");
-    // A frame drawn mid-morph publishes where its panes were.
-    let presentation = romacs_display_protocol::PresentationId::new(1);
-    let sample = romacs_display_protocol::frame_time::FrameSample::new(
-        romacs_display_protocol::frame_time::observe_platform_now().plus(std::time::Duration::from_millis(50)),
-        std::time::Duration::ZERO,
-    );
-    let grid = super::frame_compositor::continuity::pane_layout::PixelGrid::new(1.0);
-    let (driver, composition) = driver.on_frame(presentation, sample, grid);
-    assert!(composition.projection.is_some(), "a mid-morph projection");
-    let render = &mut app.frame_windows.primary_window_mut().expect("test app has a primary window").render;
-    render.compositor.layout = driver;
-    render.publish_submitted_projection(composition.projection);
-
-    app.requested_visual_config.motion.reduced = true;
-    app.apply_requested_visual_config();
-    let render = &mut app.frame_windows.primary_window_mut().expect("primary").render;
-    assert!(!render.compositor.layout.wants_frames(), "reduced motion lands the panes where the presentation puts them");
-    // The next submitted frame is settled: clicks map by identity again.
-    render.publish_submitted_projection(None);
-    assert!(render.compositor.interaction.is_none(), "no mid-morph mapping left");
-}
-
-#[test]
 fn clipboard_command_before_display_initialization_returns_an_explicit_error() {
     let comms = ThreadComms::new();
     let (emacs, render) = comms.split();

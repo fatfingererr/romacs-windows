@@ -1,5 +1,4 @@
-//! How a child frame's lifecycle animates: five slots in the same vocabulary
-//! the window animations use.
+//! How a child frame's lifecycle animates: five slots in niri's vocabulary.
 //!
 //! A child frame (posframe, Corfu, a Romacs layer) is a floating overlay
 //! composited over its parent, so its animation questions are the window
@@ -20,25 +19,16 @@
 //! Whether any of them applies to a frame is its [`Layer`], which
 //! Lisp's `romacs-layer-animation` sets.
 //!
-//! # Why a copy of the ten window-animation slots rather than a shared type
+//! # Why scalars rather than a `MotionSpec`
 //!
-//! [`crate::window_animation::WindowAnimation`] is deliberately flat: the
-//! effect registry reflects config structs through serde and can carry only
-//! scalar property values. Two slots here need one property the window ones
-//! do not have — `slide-pixels`, how far the frame displaces while it fades
-//! — and nesting a `WindowAnimation` inside this struct would serialize to
-//! an object and break `romacs-effect-get` for the slot. So the ten scalars
-//! are restated here and the conversion to a [`MotionSpec`] mirrors
-//! [`crate::window_animation::WindowAnimation::motion`] instead of sharing
-//! code. The test beside the definition pins the two behaviours together;
-//! that is cheaper than a registry that cannot express the slot.
+//! The effect registry reflects config structs through serde and can carry
+//! only scalar property values, so a slot states its curve as scalars and
+//! [`ChildFrameAnimation::motion`] converts it to a [`MotionSpec`].
 
 use crate::motion_spec::{
-    AngularFrequency, DampingRatio, MotionDuration, MotionSpec, SpringSpec, TransitionEasing,
-    TweenSpec, UnitBezier,
-};
-use crate::window_animation::{
-    MAX_DAMPING_RATIO, MAX_SLOWDOWN, MIN_DAMPING_RATIO, MIN_SLOWDOWN, MotionKind,
+    AngularFrequency, DampingRatio, MAX_DAMPING_RATIO, MAX_SLOWDOWN, MIN_DAMPING_RATIO,
+    MIN_SLOWDOWN, MotionDuration, MotionKind, MotionSpec, SpringSpec, TransitionEasing, TweenSpec,
+    UnitBezier,
 };
 use std::time::Duration;
 
@@ -119,9 +109,7 @@ impl ChildFrameAnimation {
     /// The spec the renderer samples, or `Instant` when there is nothing to
     /// animate.
     ///
-    /// Clamped rather than rejected, for the same reason
-    /// [`crate::window_animation::WindowAnimation::motion`] is: a partial
-    /// effect-profile push must not silently revert the user's whole child
+    /// Clamped rather than rejected: a partial effect-profile push must not silently revert the user's whole child
     /// frame configuration because one number was out of range.
     #[must_use]
     pub fn motion(&self, globals: ChildFrameAnimationsConfig) -> MotionSpec {
@@ -169,17 +157,16 @@ impl ChildFrameAnimation {
 
     /// This slot's undamped angular frequency, in radians per second.
     ///
-    /// Same parameterisation as
-    /// [`crate::window_animation::WindowAnimation::omega`]; see that method
-    /// for the niri conversion.
+    /// niri computes `omega0 = sqrt(stiffness / mass)` with mass fixed at 1,
+    /// and its `damping_ratio` is ours verbatim.
     #[must_use]
     pub fn omega(&self) -> f32 {
         f64::from(self.stiffness.max(1)).sqrt() as f32
     }
 }
 
-/// Global controls over every child-frame slot, matching
-/// [`crate::window_animation::WindowAnimationsConfig`].
+/// Global controls over every child-frame slot, matching niri's
+/// `animations { }` block.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChildFrameAnimationsConfig {
     /// Master off switch. Every slot resolves to `MotionSpec::Instant`.

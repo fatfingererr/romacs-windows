@@ -1,6 +1,6 @@
 //! Complete user-facing visual configuration snapshot.
 //!
-//! Cursor behavior, window and child-frame animations share one control
+//! Cursor behavior and child-frame animations share one control
 //! plane even though the renderer stores and executes them in different
 //! subsystems.  Keeping that distinction behind `VisualConfig` gives Elisp a
 //! single named, typed, atomic interface without flattening the runtime model.
@@ -9,10 +9,6 @@ use crate::child_frame_animation::{
     ChildFrameAnimation, ChildFrameAnimationsConfig, default_child_frame_close,
     default_child_frame_movement, default_child_frame_open, default_child_frame_resize,
     default_child_frame_selection,
-};
-use crate::window_animation::{
-    WindowAnimation, WindowAnimationsConfig, default_window_close, default_window_movement,
-    default_window_open, default_window_resize,
 };
 use crate::CursorAnimStyle;
 use std::time::Duration;
@@ -69,8 +65,8 @@ impl Default for CursorLookConfig {
     }
 }
 
-/// Motion as a whole: REDUCED turns every animation off, the cursor's,
-/// windows' and layers', for the user or the desktop that
+/// Motion as a whole: REDUCED turns every animation off, the cursor's
+/// and layers', for the user or the desktop that
 /// asks for less motion.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionConfig {
@@ -86,21 +82,6 @@ pub struct VisualConfig {
     pub cursor_look: CursorLookConfig,
     #[serde(default)]
     pub motion: MotionConfig,
-    /// Global controls over every window-animation slot below.
-    #[serde(default)]
-    pub window_animations: WindowAnimationsConfig,
-    /// A window appearing: `split-window` and anything else that adds one.
-    #[serde(default = "default_window_open")]
-    pub window_open: WindowAnimation,
-    /// A window going away: `delete-window`, `delete-other-windows`.
-    #[serde(default = "default_window_close")]
-    pub window_close: WindowAnimation,
-    /// A surviving window whose *size* changes. Drives geometry.
-    #[serde(default = "default_window_resize")]
-    pub window_resize: WindowAnimation,
-    /// A surviving window that only moves. Drives geometry.
-    #[serde(default = "default_window_movement")]
-    pub window_movement: WindowAnimation,
     /// Global controls over every child-frame-animation slot below.
     #[serde(default)]
     pub child_frame_animations: ChildFrameAnimationsConfig,
@@ -122,22 +103,16 @@ pub struct VisualConfig {
     pub child_frame_selection: ChildFrameAnimation,
 }
 
-/// Written out rather than derived, because the four window-animation slots do
-/// not share a default: opening and closing are easings, resizing and moving
-/// are springs, and closing ships disabled. A `#[derive(Default)]` would give
-/// all four the same value and silently ignore the `#[serde(default = ...)]`
-/// attributes above, which only apply to deserialization.
+/// Written out rather than derived, because the child-frame slots do not
+/// share a default. A `#[derive(Default)]` would give them all the same value
+/// and silently ignore the `#[serde(default = ...)]` attributes above, which
+/// only apply to deserialization.
 impl Default for VisualConfig {
     fn default() -> Self {
         Self {
             cursor_motion: CursorMotionConfig::default(),
             cursor_look: CursorLookConfig::default(),
             motion: MotionConfig::default(),
-            window_animations: WindowAnimationsConfig::default(),
-            window_open: default_window_open(),
-            window_close: default_window_close(),
-            window_resize: default_window_resize(),
-            window_movement: default_window_movement(),
             child_frame_animations: ChildFrameAnimationsConfig::default(),
             child_frame_open: default_child_frame_open(),
             child_frame_close: default_child_frame_close(),

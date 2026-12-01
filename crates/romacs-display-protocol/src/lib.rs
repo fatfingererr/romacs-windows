@@ -50,7 +50,6 @@ pub(crate) mod tty_palette;
 pub mod types;
 pub(crate) mod ui_types;
 pub(crate) mod visual_config;
-pub(crate) mod window_animation;
 pub mod window_chrome;
 pub mod x11_colors;
 pub(crate) mod xterm_palette;
