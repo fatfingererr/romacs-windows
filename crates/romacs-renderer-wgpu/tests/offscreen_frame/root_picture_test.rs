@@ -319,7 +319,7 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
         frame.background_alpha = alpha;
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
-        h.renderer.cursor_streak = scene.streak.then(|| romacs_renderer_wgpu::CursorStreak {
+        h.renderer.cursor_frame.streak = scene.streak.then(|| romacs_renderer_wgpu::CursorStreak {
             from: romacs_display_protocol::types::Rect::new(1.0 + 2.0 * CELL, 1.0 + 4.0 * ROW, CELL, ROW),
             to: romacs_display_protocol::types::Rect::new(1.0 + 2.0 * CELL, 1.0 + ROW, CELL, ROW),
             progress: 0.2,

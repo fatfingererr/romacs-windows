@@ -42,7 +42,7 @@ pub(super) fn render_frame_root_glyphs(
     }
     // The cursor's light is the renderer's before any root is painted: a
     // child frame drawn after the root reads it too.
-    renderer.cursor_focused = render.cursor.focused();
+    renderer.cursor_frame.focused = render.cursor.focused();
     let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
         .filter(|_| pictured(render, frame, pointer_selection.is_some(), hovered_scroll_bar.is_some()));
     if let Some(size) = size
