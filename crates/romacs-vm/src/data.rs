@@ -1104,6 +1104,7 @@ impl Vm {
                             .filter(|&n| n <= crate::lstring::MAX_CHAR)
                             .ok_or("character required")?;
                         s.set_code(coordinates::CharOffset(index), code)?;
+                        self.display_state.string_writes += 1;
                     }
                     Object::BoolVector(v) => {
                         if index >= v.len { return Err("index out of range".into()); }
@@ -1121,6 +1122,7 @@ impl Vm {
                         let octet = u8::try_from(code)
                             .map_err(|_| "Attempt to store non-byte value into unibyte string")?;
                         *v.get_mut(index).ok_or("index out of range")? = octet;
+                        self.display_state.string_writes += 1;
                     }
                     Object::SubCharTable(_) | Object::MapKeymapCursor(_)
                     | Object::Float(_)

@@ -934,6 +934,7 @@ mod leaf {
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
             // The old text is wiped where it lies, not only replaced, and
             // past L1's hooks, which would keep a copy of it (P0A-8): an
@@ -1002,6 +1003,7 @@ mod leaf {
         }
         pub fn fill_string(&mut self, value: Value, code: u32) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let view = self.string_view(value)?;
             let mut bytes = Vec::new();
             if view.multibyte {
@@ -2253,7 +2255,7 @@ mod leaf {
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
     #[cfg(test)]
-    pub(crate) use display_hosted::NO_RUNS;
+    pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     #[cfg(test)]
     pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
@@ -2277,7 +2279,7 @@ pub(crate) fn name_lookups() -> usize {
 }
 pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
-pub(crate) use leaf::{NO_RUNS, NO_TAILS, TAILS_PASSED};
+pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 
 /// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
 pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {
