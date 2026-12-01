@@ -308,8 +308,10 @@ stamp, and this thread, the one that forks."
   ;; Before the collection: the identity's hashing threads are gone by the
   ;; first fork, which refuses while another thread runs.
   (romacs--compiled-lisp-identity)
-  ;; Compacted, with room to grow: a child's allocations go to fresh pages.
-  (romacs--isolate-compact-next)
+  ;; Collected, with room to grow: a child's allocations push into the
+  ;; reserve, not a copy of a grown table.  Not compacted: a compaction
+  ;; stores back every reference, dirtying the world image's pages, and
+  ;; leaves the children no cheaper.
   (garbage-collect)
   (romacs--isolate-reserve romacs--isolate-zygote-headroom)
   (romacs--isolate-name-process "romacs-zygote")
