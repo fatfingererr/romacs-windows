@@ -14,6 +14,12 @@
 (require 'romacs-markdown-mode)
 (require 'romacs-agent-log)
 (require 'romacs-complete)
+(require 'org-agenda)
+(require 'org-colview)
+(require 'dired)
+(require 'image-dired)
+(require 'picture)
+(require 'romacs-term)
 
 (defmacro romacs-defaults-wrap-tests--on (&rest body)
   "Run BODY with `romacs-defaults-mode' on, then as it was.
@@ -85,6 +91,69 @@ does (`romacs-defaults-start')."
       (with-temp-buffer
         (text-mode)
         (should (equal (list truncate-lines (and visual-line-mode t)) '(nil t)))))))
+
+(ert-deftest romacs-defaults-wrap-tests-the-org-agenda-truncates-and-moves-by-lines ()
+  (romacs-defaults-wrap-tests--on
+    (with-temp-buffer
+      (org-agenda-mode)
+      (should (equal (list truncate-lines line-move-visual (and visual-line-mode t))
+                     '(t nil nil))))))
+
+(define-derived-mode romacs-defaults-wrap-tests--table-mode special-mode "Table"
+  "A table mode that does not truncate its own lines.")
+
+(ert-deftest romacs-defaults-wrap-tests-excluded-modes-truncate ()
+  (romacs-defaults-wrap-tests--on
+    (dolist (mode '(completion-list-mode image-dired-thumbnail-mode))
+      (should (equal (cons mode (romacs-defaults-wrap-tests--state mode))
+                     (list mode t t nil))))
+    (let ((dired (dired-noselect temporary-file-directory)))
+      (unwind-protect
+          (with-current-buffer dired
+            (should (equal (list truncate-lines (and visual-line-mode t)) '(t nil))))
+        (kill-buffer dired)))
+    ;; A mode derived from an excluded one; the option is the user's.
+    (let ((romacs-wrap-excluded-modes '(special-mode)))
+      (should (equal (romacs-defaults-wrap-tests--state 'romacs-defaults-wrap-tests--table-mode)
+                     '(t t nil))))
+    (should (equal (romacs-defaults-wrap-tests--state 'romacs-defaults-wrap-tests--table-mode)
+                   '(nil t t)))))
+
+(ert-deftest romacs-defaults-wrap-tests-picture-mode-gets-its-own-line-commands ()
+  (romacs-defaults-wrap-tests--on
+    (with-temp-buffer
+      (text-mode)
+      (picture-mode)
+      (should (equal (list truncate-lines (and visual-line-mode t)) '(t nil)))
+      (should (eq (key-binding (kbd "C-k")) 'picture-clear-line))
+      (should (eq (key-binding (kbd "C-e")) 'picture-end-of-line))
+      (picture-mode-exit)
+      (should (equal (list truncate-lines (and visual-line-mode t)) '(nil t))))))
+
+(ert-deftest romacs-defaults-wrap-tests-turn-on-visual-line-mode-is-gnus ()
+  (with-temp-buffer
+    (setq truncate-lines t)
+    (turn-on-visual-line-mode)
+    (should visual-line-mode)
+    (should-not truncate-lines)))
+
+(ert-deftest romacs-defaults-wrap-tests-org-column-view-truncates ()
+  (romacs-defaults-wrap-tests--on
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (org-mode)
+      (insert "* Heading\n:PROPERTIES:\n:EFFORT: 1\n:END:\n")
+      (goto-char (point-min))
+      (should visual-line-mode)
+      (org-columns)
+      (should truncate-lines)
+      (org-columns-quit)
+      (should-not truncate-lines))))
+
+(ert-deftest romacs-defaults-wrap-tests-a-terminal-truncates ()
+  (with-temp-buffer
+    (romacs-term--prepare default-directory)
+    (should truncate-lines)))
 
 (ert-deftest romacs-defaults-wrap-tests-the-switch-gives-gnus-truncation-back ()
   (let ((was romacs-defaults-mode))

@@ -543,6 +543,7 @@ the terminal's helper process belongs to this session alone.
   (setq default-directory directory
         major-mode 'romacs-term-mode mode-name "Term"
         buffer-file-name nil buffer-read-only t)
+  (setq-local truncate-lines t)
   (use-local-map romacs-term-mode-map))
 
 (defun romacs-term--bound ()
