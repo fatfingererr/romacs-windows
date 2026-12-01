@@ -4,6 +4,24 @@ use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::presentation_origin::BufferModiff;
 use romacs_display_protocol::types::DisplayWindowId;
 
+impl ScrollDisplacement {
+    /// The pixel distance, when it is a fact rather than a guess.
+    const fn exact_pixels(self) -> Option<f32> {
+        match self {
+            Self::Exact { pixels, .. } => Some(pixels),
+            Self::Ambiguous { .. } | Self::NoOverlap { .. } => None,
+        }
+    }
+
+    const fn direction(self) -> ScrollDirection {
+        match self {
+            Self::Exact { direction, .. }
+            | Self::Ambiguous { direction, .. }
+            | Self::NoOverlap { direction } => direction,
+        }
+    }
+}
+
 /// A text row showing `[start, end)` at `pixel_y`.
 fn text_row(start: usize, end: usize, pixel_y: f32) -> GlyphRow {
     let mut row = GlyphRow::new(GlyphRowRole::Text);
@@ -33,7 +51,6 @@ fn window_at(window_start: i64) -> WindowInfo {
         buffer_modiff: BufferModiff::new(1),
         bounds: romacs_display_protocol::types::Rect::new(0.0, 0.0, 800.0, 600.0),
         geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        line_number_field: None,
         mode_line_height: 20.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -41,8 +58,6 @@ fn window_at(window_start: i64) -> WindowInfo {
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::from("scratch"),
-        buffer_file_name: String::new(),
-        modified: false,
     }
 }
 

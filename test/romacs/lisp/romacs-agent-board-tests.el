@@ -713,8 +713,11 @@ Record each chat shown in `shown' as (SESSION ACTION)."
   (romacs-agent-board-tests--watch-tree
     (should (string-match-p "Lane[^\n]*Workers"
                             (romacs-agent-board-tests--activity lead)))
-    (should (string-match-p "Writer[^\n]*Job · forge-check\\_>"
-                            (romacs-agent-board-tests--activity lane)))
+    (let ((line (cdr (assoc "writer" (romacs-agent-board-tests--activity-rows
+                                     (romacs-agent-board-tests--activity lane))))))
+      (should (string-match-p "Writer.*waiting: a job" line))
+      (should-not (string-search "forge-check.service" line))
+      (should (string-search "forge-check.service" (get-text-property 0 'help-echo line))))
     (should (equal (romacs-agent-board-tests--ids (rows :project "/p/one"))
                    '("/p/one" "lead" "lane" "writer")))))
 
@@ -747,7 +750,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
       (romacs-agent-board-tests--flush-worker-rows)
       (should (string-match-p "Worker[^\n]*Working"
                               (romacs-agent-board-tests--activity writer)))
-      (should (string-match-p "Writer[^\n]*Job · forge-check\\_>"
+      (should (string-match-p "Writer[^\n]*waiting: a job"
                               (romacs-agent-board-tests--activity lane))))))
 
 ;;; Delegated threads in chat

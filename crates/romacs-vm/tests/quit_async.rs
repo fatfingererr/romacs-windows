@@ -108,6 +108,25 @@ fn a_pathological_regexp_quits() {
     assert_eq!(eval(&mut vm, "quit-flag"), "nil");
 }
 
+#[test]
+fn a_buffer_completion_regexp_quits() {
+    let (mut vm, signal) = busy_vm();
+    let setup = r#"(progn (defvar completion-ignore-case nil)
+                         (defvar completion-regexp-list nil)
+                         (defvar parse-sexp-lookup-properties nil)
+                         (get-buffer-create (make-string 40 ?a))
+                         (internal-complete-buffer "a" nil t))"#;
+    let expected = format!("({:?})", "a".repeat(40));
+    assert_eq!(eval(&mut vm, setup), expected);
+    let source = r#"(let ((parse-sexp-lookup-properties t)
+                         (completion-regexp-list '("\\(a*\\)*\\1b")))
+                     (condition-case nil (internal-complete-buffer "a" nil t)
+                       (quit 'quit)))"#;
+    assert_eq!(quit_into(&mut vm, &signal, source), "quit");
+    assert_eq!(eval(&mut vm, "quit-flag"), "nil");
+    assert_eq!(eval(&mut vm, r#"(internal-complete-buffer "a" nil t)"#), expected);
+}
+
 /// The Lisp a read's wait runs quits as any other, and its caller sees `quit',
 /// which `romacs--host-event' takes for the read's key, rather than an error
 /// named after one. A press stops a loop at a safepoint and a regexp in its

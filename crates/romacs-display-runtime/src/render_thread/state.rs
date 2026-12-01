@@ -13,7 +13,7 @@ pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
 pub(super) use romacs_display_protocol::PointerAppearancePhase;
 use romacs_display_protocol::{
-    EffectsConfig, FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
+    FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
     InteractionId, PointerAppearanceId, PointerAppearanceSelection, PresentationId,
     PresentedResizeAxis, VisualConfig,
 };
@@ -25,7 +25,6 @@ use super::frame_windows::{
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
 pub(super) use super::toolbar::ToolbarResources;
-use super::transitions::TransitionPolicy;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -264,38 +263,6 @@ pub(super) struct FpsCounter {
     /// Wall-clock start of this frame's CPU render span. Not frame time:
     /// this measures work, and a frame-domain clock would read zero.
     pub(super) cpu_span_start: Instant,
-}
-
-/// Typing-speed overlay state for one native GUI frame window.
-#[derive(Default)]
-pub(super) struct TypingSpeedState {
-    /// Key press timestamps for WPM calculation.
-    pub(super) key_press_times: Vec<EventTime>,
-    /// Smoothed WPM value for display.
-    pub(super) displayed_wpm: f32,
-}
-
-/// Idle dim overlay state for one native GUI frame window.
-pub(super) struct IdleDimState {
-    pub(super) last_activity_time: EventTime,
-    pub(super) current_alpha: f32,
-    pub(super) active: bool,
-}
-
-impl IdleDimState {
-    /// Idle state for a window that has just been created.
-    ///
-    /// There is no `Default`: "no activity recorded" has no honest zero value.
-    /// Seeding with `None` and treating it as "idle forever" would dim a
-    /// freshly-opened window immediately, so creation counts as activity and
-    /// the caller must say when it happened.
-    pub(super) fn new(at: EventTime) -> Self {
-        Self {
-            last_activity_time: at,
-            current_alpha: 0.0,
-            active: false,
-        }
-    }
 }
 
 impl Default for FpsCounter {
@@ -797,8 +764,9 @@ pub(super) struct RenderGpuContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SceneDraw {
     Drawn,
-    /// Just ingested: it draws this event-loop pass if it can.
-    Arrived,
+    /// Just ingested: it draws this event-loop pass if it can, INPUT when a
+    /// scene ingested since the last draw carries a key's effect.
+    Arrived { input: bool },
     /// It takes the platform's pace, like any redraw.
     Waiting,
 }
@@ -887,9 +855,6 @@ pub(super) struct RenderApp {
     pub(super) cursor_defaults: CursorState,
 
     pub(super) requested_visual_config: VisualConfig,
-    pub(super) effects: EffectsConfig,
-
-    pub(super) transition_policy: TransitionPolicy,
 
     pub(super) frame_windows: GuiFrameWindowManager,
     /// The child frames the last paint scene showed (core-free hosts).
@@ -995,21 +960,16 @@ impl RenderApp {
         }
         let effective = next_policy.effective_visual_config();
         self.cursor_defaults.apply_visual_config(effective);
-        self.transition_policy = next_policy.transition_policy();
-        self.frame_windows
-            .apply_top_level_transition_policy(self.transition_policy);
         self.frame_windows
             .apply_top_level_pane_motion(next_policy.pane_motion());
         self.frame_windows
-            .apply_top_level_child_frame_motion(next_policy.child_frame_motion());
-        self.effects = effective.effects.clone();
+            .apply_top_level_layer_glow_rise(next_policy.layer_glow_rise());
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.effects = self.effects.clone();
             renderer.cursor_look = effective.cursor_look.clone();
         }
         // Motion turned off ends what runs, not only what starts, however
         // it was turned off: reduced motion, the user, or the adapter.
-        if effective.child_frame_animations.off {
+        if next_policy.layer_glow_rise().is_instant() {
             self.frame_windows.finish_top_level_child_frame_animations();
         }
         if effective.window_animations.off {
@@ -1098,8 +1058,6 @@ impl RenderApp {
                 romacs_display_protocol::frame_time::observe_platform_now(),
             ),
             requested_visual_config,
-            effects: EffectsConfig::default(),
-            transition_policy: TransitionPolicy::default(),
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),

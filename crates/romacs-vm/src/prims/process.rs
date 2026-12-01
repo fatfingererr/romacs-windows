@@ -188,7 +188,30 @@ fn set_process_filter(cx, process: Value, filter: Value) {
     }
     cx.set_process_slot(process, Slot::Filter, filter)?;
     put_childp(cx, process, ":filter", filter)?;
+    cx.setup_process_decoder(process)?;
     Ok(filter)
+}}
+
+// setup_process_coding_systems: decode PROCESS's output as its filter and
+// buffer now ask (`setup_process_decoder').  For subprocess.el.
+defsubr! { name = "romacs--proc-setup-decoder", gnu = "romacs:process", effect = Global,
+fn proc_setup_decoder(cx, process: Value) {
+    check_process(cx, process)?;
+    cx.setup_process_decoder(process)?;
+    Ok(Value::NIL)
+}}
+
+// The default filter's check of its TEXT before it changes the buffer:
+// the error, without the coding system, that inserting TEXT at position
+// AT of a multibyte buffer would signal (a five-byte character, text.rs
+// `Unheld'), or nil.  A string flagged UTF-8 is held without a scan.
+defsubr! { name = "romacs--unheld-text", gnu = "romacs:process", effect = Pure,
+fn unheld_text(cx, text: Value, at: Value) {
+    let at = at.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", at))?;
+    Ok(match cx.unheld_text(text, at)? {
+        None => Value::NIL,
+        Some(message) => cx.make_string(message.into_bytes(), true),
+    })
 }}
 
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,
@@ -442,6 +465,15 @@ defsubr! { name = "romacs--proc-select", gnu = "process.c:5358", effect = Global
 fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value, send_proc: Value) {
     let seconds = if seconds == Value::NIL { None } else { Some(cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds)))?) };
     cx.process_select(wait_proc, just_this_one != Value::NIL, seconds, read_kbd != Value::NIL, send_proc)
+}}
+
+// GNU maybe_quit, where wait_reading_process_output calls it at the top of
+// each round and as it ends (process.c:5422, 6204): a C-g a timer, filter
+// or sentinel held under `inhibit-quit' quits now. Returns nil.
+defsubr! { name = "romacs--maybe-quit", gnu = "process.c:5422", effect = Global,
+fn maybe_quit(cx) {
+    cx.maybe_quit()?;
+    Ok(Value::NIL)
 }}
 
 // How many waits on processes have found something to handle since startup (output,

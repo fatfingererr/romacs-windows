@@ -1,10 +1,9 @@
 ;;; agent-service-rows.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; The agents service's list of N sessions, half of them delegated: ten
-;; sessions' events remake their rows, their parents' and the index, a
-;; cost that N does not change (romacs-agent-service.el).  Measured at a
-;; slope of 6.5 instructions a unit of N (the tables' own growth); 50
-;; leaves room for that, and none for a pass over the rows.
+;; The service's list of N sessions, half delegated: ten delegates change
+;; their last activity time.  The service checks their parents' summaries
+;; and records the ten changed rows.  A slope budget of 50 leaves room
+;; for variation in table lookups and none for a pass over the list.
 (scaling-probe agent-service-rows :n 400 :slope 50
   :setup (progn (scaling--agent) (require 'romacs-agent-service)
                 (clrhash romacs-agent--sessions)
@@ -19,5 +18,11 @@
                 (let ((list (romacs-agent-service--list-make)))
                   (romacs-agent-service--apply list (romacs-agent-service--whole-updates list))
                   list))
-  :body (romacs-agent-service--apply it (romacs-agent-service--rows-of
-                                         it (mapcar (lambda (i) (format "%08d-service" i)) (number-sequence 1 19 2)))))
+  :body (let ((ids (mapcar (lambda (i) (format "%08d-service" i)) (number-sequence 1 19 2)))
+              (romacs-agent-event-functions nil))
+          (dolist (id ids)
+            (let ((session (gethash id romacs-agent--sessions)))
+              (romacs-agent--raise session (list :type 'changed :time (1+ (romacs-agent-last-time session))))))
+          (let ((change (romacs-agent-service--apply it (romacs-agent-service--rows-of it ids))))
+            (unless (= (length (nth 1 change)) (length ids))
+              (error "Expected %d changed agent service rows" (length ids))))))

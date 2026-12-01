@@ -74,7 +74,7 @@ mod environment;
 mod watchers;
 mod user_db;
 mod locale_info;
-pub use command::{CommandEvent, CommandOutcome, CommandSignal};
+pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::ProcessWatch;
 pub use layout_host::LayoutHost;
@@ -156,10 +156,6 @@ mod epoch;
 mod slots;
 mod stamps;
 mod boundary;
-#[cfg(feature = "owner-heaps")]
-mod owner_heaps;
-#[cfg(feature = "owner-heaps")]
-mod value_cells;
 mod heap_part;
 mod gc_mark;
 mod table;
@@ -239,6 +235,7 @@ mod productivity;
 mod protocol;
 mod reader;
 mod regexp;
+mod line_events;
 mod syntax_index;
 mod markdown;
 mod syntax_scan;
@@ -1344,10 +1341,6 @@ pub(crate) enum Let {
     Default,
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
-    /// A `Plain` let that turned the running mutator's cell on
-    /// (`value_cells.rs`): its unbind turns the cell off again.
-    #[cfg(feature = "owner-heaps")]
-    Cell,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
@@ -1406,12 +1399,18 @@ pub struct Vm {
     charsets: charset::Registry,
     // GC_CLASS(Root)
     standard_case_tables: [Value; 4],
+    // GC_CLASS(Root)
+    json_empty_vector: Value,
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
     /// The slots insdel's bracket reads on every change, once resolved.
     // GC_CLASS(Free)
     change_slots: Option<insdel::ChangeSlots>,
+    /// The symbols the native typing path names on every key, each resolved
+    /// on first use (usize::MAX until then).
+    // GC_CLASS(Free)
+    typing_slots: [usize; insdel::TYPING_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1485,20 +1484,21 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The owner turns on this mutator (`owner_heaps.rs`): buffers' heaps by
-    /// object index, no Value; a compaction forwards the indices.
-    #[cfg(feature = "owner-heaps")]
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    owner_turns: owner_heaps::Turns,
-    /// The objects whose storage records its own writes (`gc::shares_storage`),
-    /// as the last minor found them all, or None where no minor since a full,
-    /// a promotion or a restore knows them: the minor that needs them then
-    /// asks every object its kind (`Vm::minor`).
+    /// The objects holding char-table nodes (`gc::shares_nodes`), as the
+    /// last collection left them all, or None where no collection since a
+    /// compaction, a promotion or a restore knows them: the minor that needs
+    /// them then asks every object its kind (`Vm::node_holders`).
     #[snapshot(at_rest)]
     // Object indices and call-cache ids, as a minor reads them (gc.rs).
     // GC_CLASS(Free)
     shared_holders: Option<Vec<u32>>,
+    /// `char_table::writes` when the last collection or promotion ended:
+    /// while it is unchanged, no char-table node was written since, and a
+    /// minor reads no holder of one (`Vm::node_holders`). 0 after a restore,
+    /// which the process's count is past once anything wrote a node.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    node_writes: u64,
     /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
     /// the expander's forms, by variable slot, while the value is the same
     /// object: dropped when that value dies, rewritten when it moves.
@@ -1575,12 +1575,9 @@ pub struct Vm {
     // GC_CLASS(Free)
     treesit_plain: Vec<u64>,
     /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it left as they are.
+    /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
-    /// The last frame was that: the next parses, whatever it shows.
-    // GC_CLASS(Free)
-    treesit_parse_owed: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -1960,8 +1957,10 @@ impl Vm {
         let mut vm = Self {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
+            json_empty_vector: Value::NIL,
             command_point: (0, Value::NIL),
             change_slots: None,
+            typing_slots: [usize::MAX; insdel::TYPING_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
@@ -1988,9 +1987,8 @@ impl Vm {
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
+            node_writes: 0,
             caches_filled: Vec::new(),
-            #[cfg(feature = "owner-heaps")]
-            owner_turns: owner_heaps::Turns::default(),
             names_added: Vec::new(),
             payload_settled: 0,
             mode_line_forms: Default::default(),
@@ -2009,7 +2007,6 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
-            treesit_parse_owed: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],
@@ -2182,8 +2179,6 @@ impl Vm {
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
-        #[cfg(feature = "owner-heaps")]
-        vm.make_permanent_cells();
         vm.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
         vm.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
         vm.initialize_conditions();
@@ -3883,30 +3878,23 @@ impl Vm {
             // REENTRY(unbind_forwarded, rooted): it roots OLD and OWNER itself
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
-        let (value, notified) = self.unlet_watchers(base, value);
-        // The `let` that turned the mutator's cell on turns it off, a
-        // watcher's error or not (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        if kind == Let::Cell {
-            return self.end_cell_binding(slot, value, notified);
-        }
-        notified?;
+        let value = self.unlet_watchers(base, value)?;
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())
     }
     /// The watchers of the variable at BASE told of an unbinding that puts
-    /// VALUE back: the value read back, and whether one signalled.
-    pub(crate) fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> (Value, Result<()>) {
-        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return (value, Ok(())) };
+    /// VALUE back: the value read back, unless one signalled.
+    fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> Result<Value> {
+        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return Ok(value) };
         let frame = self.root_frame(&[value]);
         // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
         let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
             // REENTRY(notify_watchers, rooted): the popped VALUE is a frame, read back for the restore
             else { self.notify_watchers(base, value, "unlet") };
         let [value] = self.release_frame(frame);
-        (value, notified)
+        notified.map(|()| value)
     }
     /// OWNER's local of the variable at BASE, if OWNER is live and still has
     /// one.

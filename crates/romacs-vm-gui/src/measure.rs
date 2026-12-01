@@ -394,6 +394,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pointer_hit_below_truncated_line_measures_only_visible_text() {
+        let mut h = hosted();
+        let measured = Rc::new(std::cell::Cell::new(0));
+        h.vm.set_layout_host(Some(Box::new(Counting {
+            host: Host { engine: h.engine.clone() },
+            measured: measured.clone(),
+        })));
+        let mut differences = Vec::new();
+        for preceding_rows in [0, 3] {
+            let counts = [100_000, 10_000_000].map(|length| {
+                h.eval(&format!(r#"(progn (erase-buffer) (setq truncate-lines t)
+                  (dotimes (_ {preceding_rows}) (insert "before\n"))
+                  (insert (make-string {length} ?x) "\nafter\n")
+                  (goto-char 1) (set-window-start nil 1))"#));
+                measured.set(0);
+                let hit = h.eval(&format!(
+                    "(nth 1 (posn-at-x-y 2 (+ 2 (* {} (frame-char-height))) (selected-window)))",
+                    preceding_rows + 1
+                ));
+                let expected = (preceding_rows * 7 + length + 2).to_string();
+                assert_eq!(hit, expected, "GNU hits the first character after the truncated line");
+                measured.get()
+            });
+            if counts[0] != counts[1] {
+                differences.push(format!(
+                    "after {preceding_rows} rows: expected GNU tail-independent work, Romacs measured {counts:?}"
+                ));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+
     /// Asking about a position far below the window lays out the window
     /// and the row its bottom cuts, not the text between.
     #[test]

@@ -377,6 +377,11 @@ impl Leaf<'_> {
         Ok(message)
     }
 
+    /// GNU maybe_quit: a quit `quit-flag' holds, raised.
+    pub(crate) fn maybe_quit(&mut self) -> Result<()> {
+        self.vm.quit_fault()
+    }
+
     /// handle_child_signal, polled: record every live child's status change.
     pub(crate) fn reap_children(&mut self) {
         // With no deleted child and no process, there is nothing to reap, and
@@ -449,7 +454,13 @@ impl Leaf<'_> {
             self.vm.subprocesses.activity += 1;
             return self.process_select_ready(decrypted, Vec::new());
         }
-        let timeout = seconds.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
+        // A C-g this round's timers took into `quit-flag' quits at the
+        // next round's top (`romacs--maybe-quit'), after what is ready now
+        // is read, as GNU's does; the poll wakes only for a press still
+        // counted, so it does not wait for it. A reader's wait (GNU's
+        // READ_KBD -1) leaves it to read_char.
+        let held = !read_kbd && self.vm.quit_held();
+        let timeout = if held { Some(0.0) } else { seconds }.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
         // A worker's interrupt or termination is its quit before the wait
         // blocks (one an `inhibit-quit' since unbound held) and once it ended
         // the wait; one still held leaves the events to dispatch.
@@ -689,7 +700,9 @@ impl Leaf<'_> {
     /// the CR a DOS end of line may continue; then
     /// read_process_output_set_last_coding_system.
     fn process_decode(&mut self, proc: Value, mut bytes: &[u8], last: bool) -> Out {
-        let coding = self.process(proc)?.get(Slot::Decode);
+        let process = self.process(proc)?;
+        let decoder = process.get(Slot::Decoder);
+        let coding = if decoder == Value::NIL { process.get(Slot::Decode) } else { decoder };
         if !last {
             let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(bytes) } else { 0 };
             if keep == 0 && bytes.last() == Some(&b'\r') && self.coding_eol_dos(coding)? {
@@ -702,6 +715,8 @@ impl Leaf<'_> {
         let text = self.decode_output(bytes, coding)?;
         let last_used = self.intern("last-coding-system-used");
         let used = self.variable_value(last_used)?.unwrap_or(Value::NIL);
+        // What detection found decodes the next read too.
+        self.process_mut(proc).set(Slot::Decoder, used);
         if self.process(proc)?.get(Slot::Decode) != used {
             self.process_mut(proc).set(Slot::Decode, used);
             if self.process(proc)?.get(Slot::Encode) == Value::NIL && self.channel(proc).is_some_and(|c| c.outfd.is_some()) {
@@ -709,6 +724,39 @@ impl Leaf<'_> {
             }
         }
         Ok(text)
+    }
+    /// The error, without the coding system, that inserting TEXT at
+    /// position AT of a multibyte buffer would signal (a five-byte
+    /// character, text.rs `Unheld'), or None: the default filter's check
+    /// before it changes the buffer. A string flagged UTF-8 is held without
+    /// a scan.
+    pub(crate) fn unheld_text(&self, text: Value, at: usize) -> Result<Option<String>> {
+        if self.vm.string_flagged_utf8(text) {
+            return Ok(None);
+        }
+        let view = self.vm.str_view(text).ok_or_else(|| Fault::Wrong("stringp", text))?;
+        Ok(crate::text::check_held(view.bytes(), at).err())
+    }
+
+    /// setup_process_coding_systems: decode PROC's output with its decoding
+    /// coding system, made raw-text (keeping its EOL) when the default filter
+    /// inserts into a unibyte buffer, which takes the output as bytes. GNU
+    /// skips a process without descriptors, whose decoder they index;
+    /// PROC's own slot needs no descriptor, so a process is set up before
+    /// it is spawned.
+    pub(crate) fn setup_process_decoder(&mut self, proc: Value) -> Result<()> {
+        let process = self.process(proc)?;
+        let (coding, filter, buffer) = (process.get(Slot::Decode), process.get(Slot::Filter), process.get(Slot::Buffer));
+        let unibyte = filter == self.intern("internal-default-process-filter")
+            && self.buffer_state(buffer).is_some_and(|b| b.live)
+            && { let multibyte = self.intern("enable-multibyte-characters"); self.buffer_local_read(multibyte, buffer)? == Value::NIL };
+        let decoder = if unibyte {
+            crate::prim::prims::write_coding::raw_text_coding_system(self, coding)?.map_err(|lazy| Fault::Wrong("coding-system-p", lazy))?
+        } else {
+            coding
+        };
+        self.process_mut(proc).set(Slot::Decoder, decoder);
+        Ok(())
     }
     pub(super) fn coding_spec_checked(&mut self, coding: Value) -> Result<Value> {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
@@ -1382,6 +1430,18 @@ impl Leaf<'_> {
 }
 
 impl Vm {
+    /// buffer.c Fset_buffer_multibyte's last step: setup_process_coding_systems
+    /// for BUFFER's process, if it has one.
+    pub(crate) fn setup_buffer_process_decoder(&mut self, buffer: Value) -> std::result::Result<(), String> {
+        let mut cx = Leaf::new(self);
+        let process = cx.buffer_process(buffer);
+        if process == Value::NIL { return Ok(()); }
+        cx.setup_process_decoder(process).map_err(|fault| match fault {
+            Fault::Error(text) => text,
+            _ => "set-buffer-multibyte cannot set up its process's decoding".into(),
+        })
+    }
+
     /// The descriptors of every process the wait selects on, each with the
     /// poll events it waits for: what an owner's loop waits on beside its
     /// spawner (`romacs--isolate-wait`).

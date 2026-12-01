@@ -217,7 +217,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
         report.push(printed(&mut vm, "(let ((f romacs-complete--layer))
             (list romacs-complete-position (frame-parameter f 'romacs-layer-radius) (frame-parameter f 'romacs-layer-shadow)
                   (frame-parameter f 'romacs-layer-face) (frame-parameter f 'child-frame-border-width)
-                  (stringp (frame-parameter f 'background-color)) (frame-parameter f 'romacs-layer-edge)
+                  (stringp (frame-parameter f 'background-color))
                   (pcase-let ((`(,l ,_ ,w ,_) (romacs-complete--placement f 3)))
                     (= (+ l (frame-parameter f 'child-frame-border-width) (/ w 2)) (/ (frame-native-width) 2)))))"));
         // Each position moves the same panel, glass, centred and as wide,
@@ -230,8 +230,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                               (let ((romacs-complete-position position))
                                 (romacs-complete--frame)
                                 (cons position (append (romacs-complete--placement f 3)
-                                                       (list (frame-parameter f 'romacs-layer-radius)
-                                                             (frame-parameter f 'romacs-layer-edge))))))
+                                                       (list (frame-parameter f 'romacs-layer-radius))))))
                             '(top center bottom)))))"));
         // At `bottom' over a short selected window the panel shows only
         // the rows that fit above its mode line.
@@ -272,8 +271,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                   (let ((tops (mapcar (lambda (toast) (cdr (frame-position (romacs-layer--frame (car toast))))) romacs-layer--toasts)))
                     (equal tops (sort (copy-sequence tops) #'<)))
                   (let ((f (romacs-layer--frame (caar romacs-layer--toasts))))
-                    (list (frame-parameter f 'romacs-layer-edge)
-                          (= (+ (car (frame-position f)) (frame-pixel-width f) 12 (frame-internal-border-width)) (frame-native-width))))
+                    (= (+ (car (frame-position f)) (frame-pixel-width f) 12 (frame-internal-border-width)) (frame-native-width)))
                   (current-message)))"));
         // One toast at a time by default: a new message replaces the shown
         // one in its own layer. `Quit' never shows; a command's error and an
@@ -400,15 +398,15 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
         report
     }).unwrap().join().unwrap();
     assert_eq!(report, ["(pgtk t t nil nil pgtk)", "None", r#"(ran "rc-ahead-target")"#,
-                        "(top t t romacs-layer-glass 10 t top t)",
+                        "(top t t romacs-layer-glass 10 t t)",
                         // Layers are placed in the frame's native pixels, outside the
                         // 6-pixel internal border of the pane gap (VM2-PANE-CHROME),
                         // centred on the frame, and the status bar takes a line above
                         // the minibuffer and is the windows' mode line, so a window
                         // ends where its band would start (VM2-STATUS-BAR).
-                        "(768 ((top 330 93 600 80 t top) (center 330 260 600 80 t top) (bottom 330 468 600 80 t top)))",
+                        "(768 ((top 330 93 600 80 t) (center 330 260 600 80 t) (bottom 330 468 600 80 t)))",
                         "(200 7 0)", "(\"cand-06\" (5 5 60 180 200) 2 t)",
-                        "((\"four\" \"three\" \"two\") t (top t) nil)",
+                        "((\"four\" \"three\" \"two\") t t nil)",
                         "((1 t \"second\") nil romacs-layer-toast-error romacs-layer-toast-error nil (t t t t) t)",
                         "(\"Wrote ~/.../romacs-defaults.el\" \"Open /tmp/long-directory/test.el or\\nhttps://example.org/tmp/long-directory/test.el\" \"Wrote\\n/.../aaaaaaaaaaa...aaaaaaaaaaaaaaaaa.txt\" \"abcdefghijk\\nlmnopqrstuv ...\" \"line one\\nline two ...\" \"Wrote\\n/.../界界界界界...界界界界界界界.txt\" \"aaaaaaa\\tbbbbbbb\\tccccccc\\tddddddd\\nlast row\" \"! aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nsecond\")",
                         "(\"a      \\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ...\" 8)",

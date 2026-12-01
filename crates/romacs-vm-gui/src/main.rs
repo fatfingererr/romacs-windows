@@ -596,7 +596,7 @@ pub(crate) fn frames_alike(a: &romacs_layout_input::FrameSnapshot, b: &romacs_la
         && a.children.len() == b.children.len()
         && a.children.iter().zip(&b.children).all(|(a, b)| (a.id, a.x, a.y, a.width, a.height, a.border, a.border_color, a.background, a.background_alpha, a.radius)
             == (b.id, b.x, b.y, b.width, b.height, b.border, b.border_color, b.background, b.background_alpha, b.radius)
-            && (a.animation, a.edge, a.selection) == (b.animation, b.edge, b.selection) && windows_alike(&a.windows, &b.windows))
+            && a.selection == b.selection && windows_alike(&a.windows, &b.windows))
 }
 
 fn paints_alike(a: &romacs_layout_input::WindowSnapshot, b: &romacs_layout_input::WindowSnapshot) -> bool {
@@ -1237,12 +1237,9 @@ fn paint(
     let layout_start = Instant::now();
     let (snapshot, selected) = (&shown.snapshot, shown.selected);
     let cursor = selected.map(|selected| (selected, cursor_colour(snapshot)));
-    let (mut frame, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
-    let (mut children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
+    let (frame, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
+    let (children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
     ends.extend(child_ends);
-    if selected.is_some() {
-        steady_cursors(&mut frame, &mut children, snapshot);
-    }
     let layout_ns = layout_start.elapsed().as_nanos();
     let diagnostic_start = Instant::now();
     let resolved_fonts = frame.fonts.len();
@@ -1274,7 +1271,7 @@ fn paint(
     let status_bar = shown.snapshot.status_bar.as_ref().map(|bar| romacs_layout::status_bar_extents(&frame, bar)).unwrap_or_default();
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
-    vm.typing_submitted(&submit_scene_receipt(sender, vm.typing_picture(snapshot).as_ref(), &ends, (frame, children), &shown.animations, presentation)?);
+    vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
     images.borrow_mut().retire_surfaces(sender)?;
     let submit_ns = submit_start.elapsed().as_nanos();
     let activation_start = Instant::now();
@@ -1330,6 +1327,22 @@ fn record_painted(shared: &mut prompt::Shared, shown: Shown) -> Shown {
     shown
 }
 
+/// EVENT as the command loop's input: the event to lend it for the Lisp
+/// reader, if LIVE, and the key or pointer it stands for. A pointer's is
+/// nothing without a host keyboard, or outside the windows of PAINTED, where
+/// the loop's own clicks have run; but a release ends a PRESSED one anywhere.
+fn command_input(event: InputEvent, live: bool, painted: &romacs_layout_input::FrameSnapshot, pressed: bool) -> (Option<InputEvent>, Option<romacs_vm::CommandEvent>) {
+    let read = native::reaches_reader(&event, Some(painted), pressed);
+    if matches!(event, InputEvent::PositionedPointer(_)) && !(live && read) { return (None, None); }
+    let raw = match &event {
+        &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } if live =>
+            Some(InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id }),
+        InputEvent::PositionedPointer(_) => Some(event.clone()),
+        _ => None,
+    };
+    (raw, native::translate(event))
+}
+
 /// A mouse button event over the root frame's tab bar as the Lisp that
 /// runs its binding (`romacs--tab-bar-click'): the column of the painted
 /// character under the pointer, past the last one when none is.
@@ -1365,21 +1378,6 @@ fn status_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
     Some(format!("(romacs--status-bar-click {column} 'mouse-{button})"))
 }
 
-/// No cursor colour cycle in any window of SNAPSHOT, its child frames'
-/// too: a minibuffer a layer hosts has its cursor there.
-fn steady_cursors(frame: &mut romacs_display_protocol::FrameGlyphBuffer, children: &mut [romacs_display_protocol::FrameGlyphBuffer],
-                  snapshot: &romacs_layout_input::FrameSnapshot) {
-    let mut effects = romacs_display_protocol::EffectsConfig::default();
-    effects.cursor_color_cycle.enabled = false;
-    let steady = |buffer: &mut romacs_display_protocol::FrameGlyphBuffer, windows: &[romacs_layout_input::PlacedWindowSnapshot]| {
-        for window in windows {
-            buffer.set_window_cursor_effects(romacs_display_protocol::DisplayWindowId::new(window.snapshot.id as i64), effects.clone());
-        }
-    };
-    steady(frame, &snapshot.windows);
-    for (buffer, child) in children.iter_mut().zip(&snapshot.children) { steady(buffer, &child.windows); }
-}
-
 /// Lay out and submit a frame for a prompt waiting inside a command
 /// (prompt.rs). The same cursor policy as `paint`; no VM access, because the
 /// evaluator is suspended in Lisp and redisplay already ran in its own engine.
@@ -1391,10 +1389,9 @@ fn paint_prompt(
     frame: &romacs_vm::HostFrame<'_>,
 ) -> Result<(usize, Vec<romacs_vm::WindowEnd>, SubmissionReceipt), String> {
     let cursor = Some((frame.selected, cursor_colour(&frame.frame)));
-    let (mut glyphs, mut ends) = engine.layout_frame(&frame.frame, presentation, cursor)?;
-    let (mut children, child_ends) = engine.layout_children(&frame.frame, presentation, cursor)?;
+    let (glyphs, mut ends) = engine.layout_frame(&frame.frame, presentation, cursor)?;
+    let (children, child_ends) = engine.layout_children(&frame.frame, presentation, cursor)?;
     ends.extend(child_ends);
-    steady_cursors(&mut glyphs, &mut children, &frame.frame);
     let count = glyphs.glyphs.len();
     let observed = SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed).then(|| {
         std::iter::once(&glyphs).chain(&children).flat_map(|frame| {
@@ -1407,7 +1404,7 @@ fn paint_prompt(
         }).collect::<Vec<_>>()
     });
     images.borrow_mut().publish(sender, std::iter::once(&glyphs).chain(&children))?;
-    let receipt = submit_scene_receipt(sender, frame.typing.as_ref(), &ends, (glyphs, children), &frame.text_animations, presentation)?;
+    let receipt = submit_scene_receipt(sender, (frame.typing.as_ref(), frame.input), &ends, (glyphs, children), &frame.text_animations, presentation)?;
     images.borrow_mut().retire_surfaces(sender)?;
     if let Some(observed) = observed {
         crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","presentation":presentation,"glyphs":observed}));
@@ -1429,17 +1426,18 @@ fn submitted_window(picture: Option<&romacs_vm::TypingPicture>, ends: &[romacs_v
 }
 
 /// Submit the scene, and its receipt once the render thread took it: stamped
-/// here, on the evaluator thread, as `submit_scene` returns.
+/// here, on the evaluator thread, as `submit_scene` returns. PICTURE is the
+/// pending step's window, INPUT whether the scene is a key's first.
 fn submit_scene_receipt(
     sender: &PaintSender,
-    picture: Option<&romacs_vm::TypingPicture>,
+    (picture, input): (Option<&romacs_vm::TypingPicture>, bool),
     ends: &[romacs_vm::WindowEnd],
     (frame, children): (FrameGlyphBuffer, Vec<FrameGlyphBuffer>),
     animations: &[(u64, romacs_display_protocol::text_animation::TextAnimation)],
     presentation: u64,
 ) -> Result<SubmissionReceipt, String> {
     let window = submitted_window(picture, ends, (&frame, &children));
-    sender.submit_scene(frame, children, placed_animations(animations, ends))?;
+    sender.submit_scene(frame, children, placed_animations(animations, ends), input)?;
     let submitted_at = romacs_display_protocol::frame_time::observe_platform_now();
     Ok(SubmissionReceipt { presentation, submitted_at, window })
 }
@@ -1454,7 +1452,7 @@ fn native_admission(event: InputEvent)
     let ingress = delivery.as_ref().and_then(romacs_display_protocol::input_progress::InputDelivery::ingress);
     // Each pressed key's ingress on CLOCK_MONOTONIC, for latency to a
     // point outside the editor (terminal_latency_live.py).
-    if tracing() && let Some(at) = ingress {
+    if tracing() && matches!(event, InputEvent::Key { .. }) && let Some(at) = ingress {
         crate::diagnostic_line(&json!({"diagnostic":"key-ingress","monotonic_ns":latency::monotonic_ns(at.into_instant())}));
     }
     (event, delivery, ingress)
@@ -1840,7 +1838,7 @@ fn evaluate(
                 let (event, delivery, ingress) = native_admission(event);
                 received = ingress;
                 // read_char's timer_stop_idle: Emacs is idle until a key arrives.
-                if live && timers::ends_idle(&event) { vm.timer_stop_idle(); }
+                if live && timers::ends_idle(&event, Some(&previous.frame.snapshot)) { vm.timer_stop_idle(); }
                 command_start = Instant::now();
                 if live && let InputEvent::WindowResize { width: w, height: h, scale_factor, .. } = event {
                     // A HiDPI output: images decode at its device pixels.
@@ -1857,8 +1855,9 @@ fn evaluate(
                     continue;
                 }
                 // A click on the tab bar or the status bar runs its binding
-                // there and then.
-                if live && let Some(click) = tab_bar_click(&previous, &event).or_else(|| status_bar_click(&previous, &event)) {
+                // there and then; a window's press ends in its release.
+                let held = host.borrow().pressed && native::releases(&event);
+                if live && !held && let Some(click) = tab_bar_click(&previous, &event).or_else(|| status_bar_click(&previous, &event)) {
                     if let Err(error) = vm.eval_source(&click) { echo::show(&mut vm, &error)?; }
                     live_presentation.changed();
                     continue;
@@ -1923,12 +1922,7 @@ fn evaluate(
                 }
                 // The Lisp command loop reads the key itself, from the queue
                 // lent to the host keyboard.
-                let raw = match &event {
-                    &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } if live =>
-                        Some(InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id }),
-                    _ => None,
-                };
-                let key = native::translate(event);
+                let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
             };

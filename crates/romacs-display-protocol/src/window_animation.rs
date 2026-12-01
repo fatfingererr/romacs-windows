@@ -29,13 +29,13 @@
 //! [`TransitionEasing::Spring`] already exists and is a *different thing*: a
 //! fixed-shape curve over normalized tween time. Letting `:easing spring` mean
 //! "a real second-order spring parameterised by damping-ratio and stiffness"
-//! here, while it keeps its old meaning on `scroll-transition`, is a trap this
-//! file would have to document forever.
+//! here, while it keeps its curve meaning on every other easing slot, is a trap
+//! this file would have to document forever.
 
 use crate::motion_spec::{
-    AngularFrequency, DampingRatio, MotionDuration, MotionSpec, SpringSpec, TweenSpec, UnitBezier,
+    AngularFrequency, DampingRatio, MotionDuration, MotionSpec, SpringSpec, TransitionEasing,
+    TweenSpec, UnitBezier,
 };
-use crate::scroll_animation::TransitionEasing;
 use std::time::Duration;
 
 /// Which family of curve a slot uses.
@@ -271,7 +271,7 @@ pub(crate) fn default_window_resize() -> WindowAnimation {
 /// `delete-window`, `delete-other-windows`, `enlarge-window-horizontally`,
 /// `shrink-window-horizontally`, deleting the first or middle of three columns,
 /// and `balance-windows` all classify as `resize`. `window-swap-states` changes
-/// no rect at all, so it is a buffer transition rather than a pane morph.
+/// no rect at all, so it is no pane morph.
 ///
 /// Kept rather than deleted because it is niri's vocabulary, it is the natural
 /// home for the curve if a layout operation ever does produce a pure

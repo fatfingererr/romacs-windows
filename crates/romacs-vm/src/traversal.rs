@@ -379,7 +379,7 @@ macro_rules! store_half {
             unsafe {
                 let i = &*pc;
                 let Some(index) = private_cons(e.vm, *r.add(i.d)) else { return sealed_call(e, r, pc) };
-                if e.vm.conses.store_flags_inline(index) != 0 {
+                if e.vm.conses.flags() != 0 {
                     return $flagged(e, r, pc);
                 }
                 let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };

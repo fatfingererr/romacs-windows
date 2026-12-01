@@ -408,6 +408,34 @@ fn buffer_name_has_raw(name: &str) -> bool {
     name.chars().any(|c| u32::from(c) >= RAW_NAME_BASE + 0x80)
 }
 
+/// A model name character in Lisp's character space.
+pub(crate) fn buffer_name_code(c: char) -> u32 {
+    let code = u32::from(c);
+    if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code }
+}
+
+/// NAME encoded for a matcher that reads GNU internal bytes.
+pub(crate) fn buffer_name_bytes(name: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !buffer_name_has_raw(name) {
+        return std::borrow::Cow::Borrowed(name.as_bytes());
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    for code in name.chars().map(buffer_name_code) {
+        let mut encoded = [0; 5];
+        let n = lstring::char_string(code, &mut encoded);
+        bytes.extend_from_slice(&encoded[..n]);
+    }
+    std::borrow::Cow::Owned(bytes)
+}
+
+/// A buffer name ready to enter Lisp's heap.
+pub(crate) fn buffer_name_object(name: &str) -> Object {
+    match buffer_name_bytes(name) {
+        std::borrow::Cow::Borrowed(_) => Object::String(Box::new(data::LispString::new(name))),
+        std::borrow::Cow::Owned(bytes) => data::string_object(data::LispString::from_bytes(bytes, true)),
+    }
+}
+
 /// The text GNU displays for the name: a raw byte as `\NNN`.
 pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
     if !buffer_name_has_raw(name) {
@@ -549,18 +577,7 @@ impl Vm {
     }
     /// The Lisp string of the buffer name NAME.
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
-        if !buffer_name_has_raw(name) {
-            return self.allocate_object(Object::String(Box::new(data::LispString::new(name))));
-        }
-        let mut bytes = Vec::with_capacity(name.len());
-        for c in name.chars() {
-            let code = u32::from(c);
-            let code = if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code };
-            let mut encoded = [0; 5];
-            let n = lstring::char_string(code, &mut encoded);
-            bytes.extend_from_slice(&encoded[..n]);
-        }
-        self.make_lisp_string(bytes, true)
+        self.allocate_object(buffer_name_object(name))
     }
     /// The model's name for the Lisp string VALUE, or None for another
     /// object.
@@ -1283,7 +1300,7 @@ impl Vm {
             let view = self.str_view(v).ok_or("string required")?.to_owned();
             if p == DecodeUtf8 {
                 if view.is_multibyte() { return Ok(v); }
-                let (bytes, _) = crate::text::octets_as_multibyte(view.bytes());
+                let (bytes, _) = crate::text::internal_as_multibyte(view.bytes());
                 return Ok(self.make_lisp_string(bytes, true));
             }
             if !view.is_multibyte() { return Ok(v); }
@@ -1337,10 +1354,13 @@ impl Vm {
         let replacement = match (&self.objects[index], text) {
             (Object::Buffer(t), false) => {
                 let mut b = Self::unibyte_storage(t)?;
+                // A position moves back one byte per raw-byte character before it.
+                let raw_bytes = t.raw_byte_offsets();
+                let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
                 for (overlay, start, end) in &mut overlays {
                     let o = self.overlay(*overlay)?;
                     for anchor in [o.start, o.end].into_iter().flatten() { b.anchors.remove(anchor); }
-                    (*start, *end) = (t.raw_compaction(*start), t.raw_compaction(*end));
+                    (*start, *end) = (compact(*start), compact(*end));
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
             }
@@ -1352,17 +1372,16 @@ impl Vm {
                 let (text, grown) = Text::decode_binary(b)?;
                 let mut a: crate::annotations::AnnotatedBuffer = text.into();
                 // The markers keep their bytes, moved past the raw bytes
-                // that grew (str_as_multibyte), and must start characters.
+                // that grew (str_as_multibyte); one inside a character
+                // moves past it, as GNU's does.
                 let text = a.as_str().as_bytes();
                 let map = |i: usize| i + grown.partition_point(|&g| g < i);
-                if !b.anchors.is_empty()
-                    && (1..b.bytes.len()).any(|i| (text[map(i)] & 0xc0) == 0x80 && b.anchors.any_between(i as u32, i as u32)) {
-                    return Err("cannot decode buffer with a marker inside a character".into());
-                }
+                let mut anchors = b.anchors.clone();
+                markers_past_characters(&mut anchors, b.bytes.len(), |i| (text[map(i)] & 0xc0) == 0x80);
                 // An overlay's end inside a character moves past it.
                 let character = |i: usize| (map(i)..).find(|&at| text.get(at).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len());
                 for (_, start, end) in &mut overlays { (*start, *end) = (character(*start), character(*end)); }
-                *a.anchors = b.anchors.clone();
+                *a.anchors = anchors;
                 for &g in grown.iter().rev() {
                     assert!(a.anchors.insert(g as u32 + 1, 1, true));
                 }
@@ -1377,6 +1396,7 @@ impl Vm {
         if let Some(o) = replacement {
             *self.objects.entry_mut(index) = o;
             self.adopt_overlays(buffer, overlays)?;
+            self.setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }
@@ -1402,7 +1422,7 @@ impl Vm {
         b.anchors = (*t.anchors).clone();
         // Each raw-byte character shrinks to its byte: the markers move
         // as for the deletion of its second byte.
-        for &p in t.raw_offsets().iter().rev() {
+        for &p in t.raw_byte_offsets().iter().rev() {
             assert!(b.anchors.delete(p + 1, p + 2));
         }
         Ok(b)
@@ -2299,8 +2319,12 @@ impl Vm {
                 install_change(&mut buffer.properties, change, range, faces);
                 self.display_state.version += 1;
             }
-            Object::String(string) | Object::RawString(string) => install_change(&mut string.properties, change, range, faces),
+            Object::String(string) | Object::RawString(string) => {
+                install_change(&mut string.properties, change, range, faces);
+                self.display_state.string_writes += 1;
+            }
             Object::Bytes(bytes) => {
+                self.display_state.string_writes += 1;
                 let mut string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
                 install_change(&mut string.properties, change, range, faces);
                 *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
@@ -2809,5 +2833,21 @@ impl Vm {
             }
         }
         Ok(())
+    }
+}
+
+/// ANCHORS, a unibyte text's LEN bytes' markers, moved past each character
+/// the text becomes multibyte (set-buffer-multibyte) that they would be
+/// inside, as GNU's are: CONTINUES says whether byte I continues one, its
+/// bytes kept (none of a character grows).
+fn markers_past_characters(anchors: &mut crate::anchors::AnchorTree, len: usize, continues: impl Fn(usize) -> bool) {
+    let mut i = 1;
+    while !anchors.is_empty() && i < len {
+        if !continues(i) { i += 1; continue; }
+        let end = (i..len).find(|&j| !continues(j)).unwrap_or(len);
+        if anchors.any_between(i as u32, end as u32 - 1) {
+            assert!(anchors.delete(i as u32, end as u32) && anchors.insert(i as u32, (end - i) as u32, true));
+        }
+        i = end;
     }
 }

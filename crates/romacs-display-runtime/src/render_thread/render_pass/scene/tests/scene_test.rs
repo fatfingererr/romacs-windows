@@ -44,7 +44,6 @@ fn draw_root(
         None,
         None,
         None,
-        None,
     );
 }
 fn linear_second() -> MotionSpec {
@@ -67,7 +66,6 @@ fn window(
         buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
         bounds,
         geometry: Default::default(),
-        line_number_field: None,
         mode_line_height: 0.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -75,8 +73,6 @@ fn window(
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: "scratch".into(),
-        buffer_file_name: String::new(),
-        modified: false,
     }
 }
 fn install_layout(
@@ -427,89 +423,49 @@ fn production_split_delete_placements_keep_background_opacity() {
     }
 }
 
+/// A layer's rising glow is drawn straight onto the surface: it needs no
+/// child picture, even under held pressure, and settles once it ends.
 #[test]
-fn expired_child_lifecycle_needs_no_scratch_under_unchanged_pressure() {
+fn a_rising_glow_needs_no_scratch_under_unchanged_pressure() {
     if !in_gpu_budget_child(
-        "render_thread::render_pass::scene::tests::expired_child_lifecycle_needs_no_scratch_under_unchanged_pressure",
+        "render_thread::render_pass::scene::tests::a_rising_glow_needs_no_scratch_under_unchanged_pressure",
     ) {
         return;
     }
-    for closing in [false, true] {
-        let mut renderer =
-            romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for lifecycle expiry regression");
-        let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
-        let mut root = FrameGlyphBuffer::with_size(W as f32, H as f32);
-        root.set_frame_identity(
-            DisplayFrameId::new(42),
-            DisplayFrameId::new(0),
-            0.0,
-            0.0,
-            0,
-            false,
-            0.0,
-            Color::BLACK,
-            false,
-            1.0,
-        );
-        render.set_current_frame(Some(root), Default::default(), Default::default());
-        assert!(
-            render
-                .compositor
-                .child_frames
-                .update_frame(picture(43, 42, 64.0))
-        );
-        if closing {
-            assert!(render.compositor.child_frames.retire_frame(
-                43,
-                linear_second(),
-                origin,
-                0.0,
-                1.0
-            ));
-        } else {
-            render.compositor.child_frames.begin_open_animation(
-                43,
-                linear_second(),
-                origin,
-                0.0,
-                1.0,
-            );
-        }
-        let pressure = renderer
-            .acquire_snapshot(SnapshotSize::new(512, 506).unwrap())
-            .unwrap();
-        let size = SnapshotSize::new(W, H).unwrap();
-        renderer.set_frame_sample(FrameSample::new(
-            origin.plus(Duration::from_millis(999)),
-            Duration::ZERO,
-        ));
-        assert!(matches!(
-            super::super::composition_targets::prepare_child_targets(
-                &mut renderer,
-                &mut render,
-                size
-            ),
-            Err(super::super::surface::FrameRenderFailure::WindowNotReady)
-        ));
-        renderer.set_frame_sample(FrameSample::new(
-            origin.plus(Duration::from_millis(1000)),
-            Duration::ZERO,
-        ));
-        let picture = super::super::composition_targets::prepare_child_targets(
-            &mut renderer,
-            &mut render,
-            size,
-        )
+    let mut renderer =
+        romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for glow rise regression");
+    let origin = observe_platform_now();
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut root = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    root.set_frame_identity(
+        DisplayFrameId::new(42),
+        DisplayFrameId::new(0),
+        0.0,
+        0.0,
+        0,
+        false,
+        0.0,
+        Color::BLACK,
+        false,
+        1.0,
+    );
+    render.set_current_frame(Some(root), Default::default(), Default::default());
+    let mut layer = picture(43, 42, 64.0);
+    layer.layer.glow = Some(Color::from_pixel(0xd48a20));
+    assert!(render.compositor.child_frames.update_frame(layer));
+    render.compositor.child_frames.begin_glow_rise(43, linear_second(), origin);
+    let pressure = renderer
+        .acquire_snapshot(SnapshotSize::new(512, 506).unwrap())
         .unwrap();
+    let size = SnapshotSize::new(W, H).unwrap();
+    for (millis, rising) in [(999, true), (1000, false)] {
+        renderer.set_frame_sample(FrameSample::new(origin.plus(Duration::from_millis(millis)), Duration::ZERO));
+        let picture = super::super::composition_targets::prepare_child_targets(&mut renderer, &mut render, size)
+            .expect("a rising glow needs no scratch");
         assert!(picture.is_none());
-        assert!(!render.compositor.child_frames.has_animation_activity());
-        assert_eq!(
-            render.compositor.child_frames.frames.contains_key(&43),
-            !closing
-        );
-        drop(pressure);
+        assert_eq!(render.compositor.child_frames.has_animation_activity(), rising);
     }
+    drop(pressure);
 }
 
 use super::super::tests::in_gpu_budget_child;

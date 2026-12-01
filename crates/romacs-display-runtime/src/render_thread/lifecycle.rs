@@ -389,18 +389,6 @@ impl RenderApp {
         self.frame_windows
             .tick_top_level_cursor_size_animations(now);
 
-        if self.effects.idle_dim.enabled {
-            let idle_dim_config = self.effects.idle_dim.clone();
-            self.frame_windows
-                .tick_top_level_idle_dim(&idle_dim_config, now);
-        } else {
-            self.frame_windows.clear_top_level_idle_dim();
-        }
-
-        if self.effects.cursor_pulse.enabled && self.effects.cursor_glow.enabled {
-            self.frame_windows.mark_top_level_dirty();
-        }
-
         // The busy indicator appears or goes on the last frame, which the
         // evaluator does not repaint while it runs.
         if self.busy_toast.update(now, || self.comms.evaluator_busy_for()) {
@@ -502,26 +490,32 @@ impl RenderApp {
     /// until the last frame's callback, which a running animation keeps
     /// pending, so a typed character behind a gliding cursor would wait out
     /// the frame for nothing: a commit before the compositor's next frame
-    /// replaces the one it has. With the display's slot spent, it takes the
-    /// platform's pace.
+    /// replaces the one it has. A key's scene draws whenever the surface
+    /// replaces queued images; any other, with the display's slot spent,
+    /// takes the platform's pace (`FrameCoordinator::scene_slot_open`). A
+    /// redraw already asked for still brings its tick, which this draw has
+    /// served (`FrameCoordinator::tick_served_ahead`).
     fn draw_fresh_scene(&mut self, now: EventTime) {
-        use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId};
+        use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId, SceneArrival};
         use super::state::SceneDraw;
-        if self.scene != SceneDraw::Arrived {
+        let SceneDraw::Arrived { input } = self.scene else {
             return;
-        }
+        };
         let Some(window_state) = self.frame_windows.primary_window() else {
             return;
         };
         let Some(window_id) = window_state.window().map(|window| window.id()) else {
             return;
         };
+        let replaces_queued = window_state.lifecycle.native()
+            .is_some_and(super::frame_windows::GuiFrameNativeWindowState::replaces_queued_images);
         let id = NativeWindowId(self.frame_windows.primary_event_frame_id());
-        if !self.frame_coordinator.scene_slot_open(id, now) {
+        if !self.frame_coordinator.scene_slot_open(id, now, SceneArrival { input, replaces_queued }) {
             self.scene = SceneDraw::Waiting;
             window_state.request_redraw();
             return;
         }
+        let requested = self.frame_coordinator.request_pending(id);
         self.frame_coordinator.submit_demand(
             id,
             FrameDemand {
@@ -535,6 +529,9 @@ impl RenderApp {
             now,
         );
         self.draw_window(window_id);
+        if requested && self.scene == SceneDraw::Drawn {
+            self.frame_coordinator.tick_served_ahead(id);
+        }
     }
 
     /// Reconcile the legacy activity latches into the persistent frame
@@ -601,11 +598,9 @@ impl RenderApp {
                     && window_state.render.present_mapping().is_some(),
             );
 
-            // Stage 6: each active render-effect family (and dirty content,
-            // cursor animation, and transitions) submits its own typed demand
-            // so diagnostics can attribute the demand, rather than one opaque
-            // catch-all. All use the same repaint invalidation and cadence, so
-            // aggregate behavior is unchanged; only the reason differs.
+            // Stage 6: each active animation family (and dirty content)
+            // submits its own typed demand so diagnostics can attribute the
+            // demand, rather than one opaque catch-all.
             let fx = &window_state.render.compositor.renderer_effects;
             let effect_demands = [
                 (
@@ -614,44 +609,13 @@ impl RenderApp {
                     max_rate,
                 ),
                 (
-                    dynamic_effects_allowed && fx.cursor_effects_active(),
-                    DemandReason::CursorEffect,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.window_effects_active(),
-                    DemandReason::WindowEffect,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.text_effects_active(),
-                    DemandReason::TextEffect,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.scroll_effects_active(),
-                    DemandReason::ScrollEffect,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.decorative_effects_active(),
-                    DemandReason::DecorativeEffect,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.transient_effects_active(),
-                    DemandReason::TransientEffect,
+                    dynamic_effects_allowed && fx.needs_redraw(),
+                    DemandReason::AnimatedBorder,
                     dynamic_animation_rate,
                 ),
                 (
                     dynamic_effects_allowed && window_state.render.cursor.is_animating(),
                     DemandReason::CursorAnimation,
-                    dynamic_animation_rate,
-                ),
-                (
-                    dynamic_effects_allowed
-                        && window_state.render.compositor.transitions.has_active(),
-                    DemandReason::Transition,
                     dynamic_animation_rate,
                 ),
                 // A morph is the one animation whose state lives entirely in
@@ -667,12 +631,11 @@ impl RenderApp {
                     DemandReason::PaneMotion,
                     dynamic_animation_rate,
                 ),
-                // Child-frame lifecycle animation is the same shape: its state
-                // lives in the child-frame manager, invisible to every demand
+                // A layer's rising glow is the same shape: its state lives
+                // in the child-frame manager, invisible to every demand
                 // above. Unlike the ambient families it is not gated on
-                // dynamic quality -- a fade is a finite burst the user asked
-                // for, not standing ambient demand, and it draws the popup's
-                // own pixels onto the retained root scene. Sampled at the
+                // dynamic quality -- it is a finite burst as a layer
+                // appears, not standing ambient demand. Sampled at the
                 // observed now rather than a presentation tick: a demand check
                 // only answers "is it still running", and sampling is
                 // monotonic in `now`, so an early sample can at worst retract
@@ -770,32 +733,6 @@ impl RenderApp {
                     .retract(id, DemandReason::FrameShader);
             }
 
-            // Infinite ambient effect: cursor color cycle animates whenever a
-            // cursor exists in a committed frame. Its configured cadence is
-            // non-zero in the control-plane type and capped to the display rate
-            // at this scheduling boundary; the draw path no longer latches
-            // continuation. Policy (Stage 7): unfocused windows pause ambient
-            // demand, while hollow cursor visuals do not
-            // contribute to the aggregate rate because the cycle cannot change
-            // their pixels. Color remains a function of elapsed presentation
-            // time, not the number of ticks.
-            let cycle_frame = if dynamic_effects_allowed {
-                window_state.render.compositor.current_frame.as_deref()
-            } else {
-                None
-            };
-            let cycle_action = Self::reconcile_cursor_color_cycle_demand(
-                &mut self.frame_coordinator,
-                id,
-                cycle_frame,
-                &self.effects,
-                dynamic_animation_rate,
-                now,
-            );
-            if cycle_action == PacingAction::RequestRedraw {
-                action = PacingAction::RequestRedraw;
-            }
-
             // A cursor-layer change (a motion step) needs its frame now. It
             // changes only the cursor layer, so it asks for a composite of the
             // retained scene; a content repaint owed on the same pass has
@@ -864,101 +801,6 @@ impl RenderApp {
             .and_then(|monitor| monitor.current_video_mode())
             .and_then(|mode| mode.refresh_rate_millihertz().map(|rate| rate.get()));
         Self::display_rate_limit(reported_millihertz)
-    }
-
-    /// Convert the user-facing integer rate into the scheduler's valid rate
-    /// domain, never scheduling faster than the target display can present.
-    pub(super) fn cursor_color_cycle_rate(
-        configured_fps: romacs_display_protocol::FrameRate,
-        display_max_rate: std::num::NonZeroU16,
-    ) -> std::num::NonZeroU16 {
-        let display_hz = u32::from(display_max_rate.get());
-        let effective_hz = configured_fps.get().min(display_hz);
-        std::num::NonZeroU16::new(effective_hz as u16)
-            .expect("a non-zero frame rate capped to a non-zero display rate stays non-zero")
-    }
-
-    /// Derive standing cursor-cycle demand from every cursor visual the
-    /// renderer will color-cycle. `None` represents no visible cycle work;
-    /// otherwise the fastest enabled profile wins and is display-capped.
-    pub(super) fn cursor_color_cycle_cadence(
-        frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        global_effects: &romacs_display_protocol::EffectsConfig,
-        display_max_rate: std::num::NonZeroU16,
-    ) -> Option<std::num::NonZeroU16> {
-        frame
-            .window_cursors
-            .iter()
-            .filter(|cursor| !cursor.style.is_hollow())
-            .filter_map(|cursor| {
-                let cycle = &frame
-                    .effective_window_cursor_effects(cursor.window_id, global_effects)
-                    .cursor_color_cycle;
-                cycle
-                    .enabled
-                    .then(|| Self::cursor_color_cycle_rate(cycle.fps, display_max_rate))
-            })
-            .max_by_key(|rate| rate.get())
-    }
-
-    /// Translate renderer-visible cursor state into one typed standing demand.
-    /// This is the policy seam between visual configuration and the generic
-    /// frame coordinator: lifecycle code does not reconstruct the cadence,
-    /// invalidation, or diagnostic reason independently.
-    pub(super) fn cursor_color_cycle_demand(
-        frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        global_effects: &romacs_display_protocol::EffectsConfig,
-        display_max_rate: std::num::NonZeroU16,
-        window_focused: bool,
-    ) -> Option<super::frame_sched::FrameDemand> {
-        use super::frame_sched::{Cadence, DemandReason, FrameDemand, Invalidation, LayerMask};
-
-        if !window_focused {
-            return None;
-        }
-        let rate = Self::cursor_color_cycle_cadence(
-            frame,
-            global_effects,
-            display_max_rate,
-        )?;
-        Some(FrameDemand {
-            invalidation: Invalidation::CompositeOnly {
-                layers: LayerMask::CURSOR_EFFECTS,
-            },
-            cadence: Cadence::MaxRate(rate),
-            reason: DemandReason::CursorColorCycle,
-        })
-    }
-
-    /// Atomically reconcile the cursor-cycle producer's standing demand with
-    /// the generic coordinator. This is the runtime integration seam: absent,
-    /// hollow, disabled, or unfocused cursor state withdraws the
-    /// producer; visible cycling state submits its exact typed demand.
-    pub(super) fn reconcile_cursor_color_cycle_demand(
-        coordinator: &mut super::frame_sched::FrameCoordinator,
-        id: super::frame_sched::NativeWindowId,
-        frame: Option<&romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-        global_effects: &romacs_display_protocol::EffectsConfig,
-        display_max_rate: std::num::NonZeroU16,
-        now: EventTime,
-    ) -> super::frame_sched::PacingAction {
-        use super::frame_sched::{DemandReason, PacingAction};
-
-        let demand = frame.and_then(|frame| {
-            Self::cursor_color_cycle_demand(
-                frame,
-                global_effects,
-                display_max_rate,
-                coordinator.is_focused(id),
-            )
-        });
-        match demand {
-            Some(demand) => coordinator.submit_demand(id, demand, now),
-            None => {
-                coordinator.retract(id, DemandReason::CursorColorCycle);
-                PacingAction::Sleep
-            }
-        }
     }
 
     pub(super) fn observe_pending_content(&mut self, surface: winit::dpi::PhysicalSize<u32>) {

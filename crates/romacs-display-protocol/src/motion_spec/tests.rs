@@ -244,3 +244,216 @@ fn deserializing_rejects_values_the_constructors_reject() {
     assert!(serde_json::from_str::<DampingRatio>("0.0").is_err());
     assert!(serde_json::from_str::<AngularFrequency>("8.0").is_ok());
 }
+
+// =======================================================================
+// TransitionEasing: the curves a tween is shaped by
+// =======================================================================
+
+#[test]
+fn easing_apply() {
+    // EaseOutQuad: starts fast, ends slow
+    assert!(TransitionEasing::EaseOutQuad.apply(0.5) > 0.5);
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(0.0), 0.0);
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(1.0), 1.0);
+
+    // Linear
+    let v = TransitionEasing::Linear.apply(0.5);
+    assert!((v - 0.5).abs() < 0.001);
+
+    // Spring: should converge to 1.0
+    assert!(TransitionEasing::Spring.apply(0.8) > 0.95);
+}
+
+#[test]
+fn easing_default_is_ease_out_quad() {
+    assert_eq!(TransitionEasing::default(), TransitionEasing::EaseOutQuad);
+}
+
+#[test]
+fn easing_roundtrip() {
+    let easings = [
+        TransitionEasing::EaseOutQuad,
+        TransitionEasing::EaseOutCubic,
+        TransitionEasing::Spring,
+        TransitionEasing::Linear,
+        TransitionEasing::EaseInOutCubic,
+    ];
+    for easing in &easings {
+        assert_eq!(
+            TransitionEasing::from_str(easing.as_str()),
+            *easing,
+            "Roundtrip failed for {:?}",
+            easing
+        );
+    }
+}
+
+#[test]
+fn easing_clamps_input() {
+    // Negative values should clamp to 0
+    assert_eq!(TransitionEasing::Linear.apply(-1.0), 0.0);
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(-0.5), 0.0);
+    // Values > 1 should clamp to 1
+    assert_eq!(TransitionEasing::Linear.apply(2.0), 1.0);
+    assert_eq!(TransitionEasing::EaseOutCubic.apply(1.5), 1.0);
+    // Spring at clamped t=1 is very close to 1.0 but uses exponential decay
+    let spring_at_max = TransitionEasing::Spring.apply(10.0);
+    assert!(
+        (spring_at_max - 1.0).abs() < 0.01,
+        "Spring at clamped max should be ~1.0, got {}",
+        spring_at_max
+    );
+}
+
+#[test]
+fn easing_all_boundaries() {
+    let easings = [
+        TransitionEasing::EaseOutQuad,
+        TransitionEasing::EaseOutCubic,
+        TransitionEasing::Spring,
+        TransitionEasing::Linear,
+        TransitionEasing::EaseInOutCubic,
+    ];
+    for easing in &easings {
+        let at_zero = easing.apply(0.0);
+        let at_one = easing.apply(1.0);
+        assert!(
+            at_zero.abs() < 0.001,
+            "{:?} at t=0 should be ~0, got {}",
+            easing,
+            at_zero
+        );
+        // Spring uses exponential decay: 1-(1+w)*e^(-w) which doesn't
+        // reach exactly 1.0 at t=1.0 for finite omega. Use wider tolerance.
+        let tolerance = if *easing == TransitionEasing::Spring {
+            0.01
+        } else {
+            0.001
+        };
+        assert!(
+            (at_one - 1.0).abs() < tolerance,
+            "{:?} at t=1 should be ~1, got {}",
+            easing,
+            at_one
+        );
+    }
+}
+
+#[test]
+fn easing_monotonicity() {
+    let easings = [
+        TransitionEasing::EaseOutQuad,
+        TransitionEasing::EaseOutCubic,
+        TransitionEasing::Spring,
+        TransitionEasing::Linear,
+        TransitionEasing::EaseInOutCubic,
+    ];
+    for easing in &easings {
+        let mut prev = easing.apply(0.0);
+        for i in 1..=100 {
+            let t = i as f32 / 100.0;
+            let val = easing.apply(t);
+            assert!(
+                val >= prev - 0.001,
+                "{:?} not monotonic at t={}: {} < {}",
+                easing,
+                t,
+                val,
+                prev
+            );
+            prev = val;
+        }
+    }
+}
+
+#[test]
+fn easing_ease_out_cubic_deceleration() {
+    // Ease-out cubic should produce > 0.5 at t=0.5 (front-loaded)
+    let mid = TransitionEasing::EaseOutCubic.apply(0.5);
+    assert!(
+        mid > 0.5,
+        "EaseOutCubic at 0.5 should be > 0.5, got {}",
+        mid
+    );
+    // And it should be larger than EaseOutQuad at the same point
+    let quad_mid = TransitionEasing::EaseOutQuad.apply(0.5);
+    assert!(
+        mid > quad_mid,
+        "EaseOutCubic({}) should > EaseOutQuad({}) at t=0.5",
+        mid,
+        quad_mid
+    );
+}
+
+#[test]
+fn easing_ease_in_out_cubic_symmetry() {
+    // EaseInOutCubic should be symmetric: f(0.5-x) + f(0.5+x) ≈ 1.0
+    for i in 0..=10 {
+        let x = i as f32 / 20.0; // 0.0, 0.05, ..., 0.5
+        let left = TransitionEasing::EaseInOutCubic.apply(0.5 - x);
+        let right = TransitionEasing::EaseInOutCubic.apply(0.5 + x);
+        assert!(
+            (left + right - 1.0).abs() < 0.01,
+            "Symmetry broken at offset {}: f({})={}, f({})={}, sum={}",
+            x,
+            0.5 - x,
+            left,
+            0.5 + x,
+            right,
+            left + right
+        );
+    }
+}
+
+#[test]
+fn easing_from_str_all_aliases() {
+    assert_eq!(
+        TransitionEasing::from_str("ease-out"),
+        TransitionEasing::EaseOutQuad
+    );
+    assert_eq!(
+        TransitionEasing::from_str("ease-out-quad"),
+        TransitionEasing::EaseOutQuad
+    );
+    assert_eq!(
+        TransitionEasing::from_str("quad"),
+        TransitionEasing::EaseOutQuad
+    );
+    assert_eq!(
+        TransitionEasing::from_str("ease-out-cubic"),
+        TransitionEasing::EaseOutCubic
+    );
+    assert_eq!(
+        TransitionEasing::from_str("cubic"),
+        TransitionEasing::EaseOutCubic
+    );
+    assert_eq!(
+        TransitionEasing::from_str("spring"),
+        TransitionEasing::Spring
+    );
+    assert_eq!(
+        TransitionEasing::from_str("damped"),
+        TransitionEasing::Spring
+    );
+    assert_eq!(
+        TransitionEasing::from_str("linear"),
+        TransitionEasing::Linear
+    );
+    assert_eq!(
+        TransitionEasing::from_str("ease-in-out"),
+        TransitionEasing::EaseInOutCubic
+    );
+    assert_eq!(
+        TransitionEasing::from_str("ease-in-out-cubic"),
+        TransitionEasing::EaseInOutCubic
+    );
+    // Unknown falls back to EaseOutQuad
+    assert_eq!(
+        TransitionEasing::from_str("unknown"),
+        TransitionEasing::EaseOutQuad
+    );
+    assert_eq!(
+        TransitionEasing::from_str(""),
+        TransitionEasing::EaseOutQuad
+    );
+}

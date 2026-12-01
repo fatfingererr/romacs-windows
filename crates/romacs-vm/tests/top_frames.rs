@@ -6,8 +6,8 @@
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "only uses the display host on a prelude-only VM")]
 mod gui_probe;
-
 /// A host whose display shows any number of top-level frames, and which
 /// is never asked for input.
 struct Display;

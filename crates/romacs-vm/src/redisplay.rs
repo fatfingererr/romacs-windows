@@ -817,9 +817,11 @@ fn point_line_snapshot(published: &romacs_layout_input::WindowSnapshot, point: u
         mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
         vscroll_px: 0, hscroll: published.hscroll, faces, tab_width: published.tab_width, wrap: published.wrap,
         cursor_off: false, cursor: Default::default(), stretches, images, wrap_flips, line_numbers: None,
-        // Only the fringes' widths place the row; their bitmaps' faces are not kept.
+        // Only the fringes' widths and the glyphs a truncated or continued
+        // row ends in place the row; their bitmaps' faces are not kept.
         chrome: WindowChrome { left_fringe: published.chrome.left_fringe, right_fringe: published.chrome.right_fringe,
-            left_margin: published.chrome.left_margin, right_margin: published.chrome.right_margin, ..WindowChrome::default() },
+            left_margin: published.chrome.left_margin, right_margin: published.chrome.right_margin,
+            line_glyphs: published.chrome.line_glyphs, ..WindowChrome::default() },
     })
 }
 

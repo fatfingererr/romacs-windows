@@ -934,6 +934,7 @@ mod leaf {
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
             // The old text is wiped where it lies, not only replaced, and
             // past L1's hooks, which would keep a copy of it (P0A-8): an
@@ -1002,6 +1003,7 @@ mod leaf {
         }
         pub fn fill_string(&mut self, value: Value, code: u32) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
+            self.vm.display_state.string_writes += 1;
             let view = self.string_view(value)?;
             let mut bytes = Vec::new();
             if view.multibyte {
@@ -1302,14 +1304,20 @@ mod leaf {
         fn symbol_slot(&self, v: Value) -> std::result::Result<usize, Fault> {
             self.symbol_index(v).ok_or_else(|| Fault::Wrong("symbolp", v))
         }
+        pub(crate) fn symbol_name_ref(&self, v: Value) -> std::result::Result<&str, Fault> {
+            if v == Value::NIL { return Ok("nil"); }
+            if v == Value::TRUE { return Ok("t"); }
+            Ok(&self.vm.symbol_names[self.symbol_slot(v)?])
+        }
         pub fn symbol_name(&self, v: Value) -> std::result::Result<String, Fault> {
-            if v == Value::NIL {
-                return Ok("nil".into());
+            self.symbol_name_ref(v).map(str::to_owned)
+        }
+        /// Like GNU's JSON reader, every empty JSON array uses one vector.
+        pub(crate) fn json_empty_vector(&mut self) -> Value {
+            if self.vm.json_empty_vector == Value::NIL {
+                self.vm.json_empty_vector = self.vector_from(Vec::new());
             }
-            if v == Value::TRUE {
-                return Ok("t".into());
-            }
-            Ok(self.vm.symbol_names[self.symbol_slot(v)?].clone())
+            self.vm.json_empty_vector
         }
         /// Outermost saved default, before alias resolution (GNU eval.c:747).
         /// `None` means no saved binding; a saved void value is a condition.
@@ -2193,6 +2201,7 @@ mod leaf {
     mod l1_barrier;
     mod boundary;
     mod fontify_stops;
+    mod line_events;
     mod markdown;
     mod compiled_lisp;
     mod casetab;
@@ -2217,6 +2226,7 @@ mod leaf {
     mod value_order;
     mod completion;
     pub(crate) use completion::{OrderlessPass, OrderlessSpec};
+    pub(crate) use insert_rows::PrintedRows;
     mod backtrace;
     mod profiler;
     mod text_properties;
@@ -2237,6 +2247,8 @@ mod leaf {
     mod random;
     mod labeled_restrictions;
     mod hash_walk;
+    mod insert_rows;
+    mod match_rows;
     mod width;
     pub(crate) mod graphics;
     mod coding_safe;
@@ -2246,7 +2258,7 @@ mod leaf {
     mod display_hosted;
     pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
     #[cfg(test)]
-    pub(crate) use display_hosted::NO_RUNS;
+    pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     #[cfg(test)]
     pub(crate) use display_elements::{NO_TAILS, TAILS_PASSED};
     mod text_pixel_size;
@@ -2270,7 +2282,7 @@ pub(crate) fn name_lookups() -> usize {
 }
 pub(crate) use leaf::{Leaf, Kind, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
-pub(crate) use leaf::{NO_RUNS, NO_TAILS, TAILS_PASSED};
+pub(crate) use leaf::{NO_RUNS, NO_TAILS, RUN_CHARS, TAILS_PASSED};
 
 /// Redisplay's window start over the host's layout (Leaf::hosted_window_start).
 pub(crate) fn hosted_window_start(vm: &mut Vm, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, String> {

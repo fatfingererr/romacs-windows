@@ -52,6 +52,16 @@
     (flush-quit-during-plan flush-lines "x\nx\n" ("x") :quit-during-plan t)
     (flush-before-hook-protects-span flush-lines "x\nx\n" ("x") :hooks protect-span)
     (flush-text-read-only flush-lines "x\nx\n" ("x") :props ((3 4 read-only protected)))
+    (keep-text-read-only keep-lines "a\nx\nb\nx\nc\n" ("x") :props ((9 10 read-only protected)))
+    (dedup-text-read-only delete-duplicate-lines "a\na\nb\nb\n" (:beg :end)
+     :props ((7 8 read-only protected)))
+    (keep-quit-during-plan keep-lines "a\nx\nb\nx\n" ("x") :quit-during-plan t)
+    (dedup-quit-during-plan delete-duplicate-lines "a\na\n" (:beg :end) :quit-during-plan t)
+    (flush-after-clears-modified flush-lines "x\nx\nx\n" ("x") :hooks clear-modified-after)
+    (flush-cover-clears-modified flush-lines "x\nx\nx\n" ("x") :hooks clear-modified)
+    (flush-cover-uninhibits flush-lines "x\nx\nx\n" ("x") :hooks uninhibit
+     :props ((5 6 read-only protected)) :inhibit-read-only (protected))
+    (flush-after-hook-signals flush-lines "x\nx\n" ("x") :hooks signal-after)
     (flush-text-inhibited flush-lines "x\nx\n" ("x")
      :props ((3 4 read-only protected)) :inhibit-read-only (protected))
     (flush-read-only-island flush-lines "x\nkeep\nx\n" ("^x")
@@ -190,11 +200,16 @@
   (save-restriction (widen) (edit-loops--text (buffer-string))))
 
 (defun edit-loops--install-hooks (kind)
-  (let (protected first-after)
+  (let (protected first-after (befores 0))
+    (when (memq kind '(clear-modified clear-modified-after))
+      (add-hook 'first-change-hook
+                (lambda () (push (list 'first-change) edit-loops--log))
+                nil t))
     (add-hook 'before-change-functions
               (lambda (beg end)
                 (push (list 'before beg end) edit-loops--log)
                 (push (list 'before beg end (edit-loops--buffer-text)) edit-loops--changes)
+                (edit-loops--before-hook kind (cl-incf befores))
                 (pcase kind
                   ('match (push (list 'before-match (edit-loops--match-data)) edit-loops--log))
                   ('protect-span
@@ -211,6 +226,23 @@
                   (edit-loops--after-hook kind)))
               nil t)))
 
+(defun edit-loops--before-hook (kind calls)
+  "Act for KIND on the CALLSth before-change call: the second is a
+transaction's covering notice, and in GNU the second edit's own."
+  (when (= calls 2)
+    (pcase kind
+      ('clear-modified (set-buffer-modified-p nil))
+      ('uninhibit (setq inhibit-read-only nil))
+      ('retouch-cover (edit-loops--retouch)))))
+
+(defun edit-loops--retouch ()
+  "Move the chars tick and leave the text as it was."
+  (save-excursion
+    (let ((buffer-undo-list t) (inhibit-read-only t))
+      (goto-char (point-max))
+      (insert "z")
+      (delete-char -1))))
+
 (defun edit-loops--after-hook (kind)
   (pcase kind
     ('match (push (list 'after-match (edit-loops--match-data)) edit-loops--log)
@@ -223,6 +255,9 @@
     ('protect-next (unless (= (point-min) (point-max))
                      (put-text-property (point-min) (1+ (point-min)) 'read-only t)))
     ('widen (widen))
+    ('clear-modified-after (set-buffer-modified-p nil))
+    ('retouch-after (edit-loops--retouch))
+    ('signal-after (error "Edit-loops after-change hook signals"))
     ('quit (push (list 'requested-quit inhibit-quit) edit-loops--log)
            (setq quit-flag t))))
 

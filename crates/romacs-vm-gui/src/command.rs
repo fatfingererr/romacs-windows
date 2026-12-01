@@ -38,6 +38,7 @@ impl Commands {
         let keys: Vec<String> = self.pending.iter().map(|event| match event {
             CommandEvent::Character(code) => code.to_string(),
             CommandEvent::Named(name) => format!("(intern {})", crate::startup::lisp_string(name)),
+            CommandEvent::Pointer(_) => "nil".into(),
         }).collect();
         if !vm.eval_source(&format!("(keymapp (key-binding (vector {})))", keys.join(" ")))?.is_nil() { return Ok(None); }
         let events = std::mem::take(&mut self.pending);

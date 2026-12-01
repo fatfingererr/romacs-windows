@@ -915,7 +915,13 @@ impl Vm {
                 if let Some(timeout) = timeout { self.wait("romacs--isolate-wait", || std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)))); }
                 return Ok(interrupted);
             }
-            let ready = self.wait("romacs--isolate-wait", || crate::subprocess::poll(&fds, timeout)).map_err(|e| e.to_string())?;
+            // The main VM's wait ends on a C-g, as a process wait does
+            // (`poll_quittable'): `isolate-await' pumps it, half a second at
+            // a time. A worker or an owner reads its wake pipe and its
+            // spawner's socket here itself, and keeps its own poll.
+            let main = self.isolates.parent.is_none() && self.worker_wake_fd().is_none() && self.owner_control_fd().is_none();
+            let ready = if main { self.poll_quittable(&fds, timeout) } else { self.wait("romacs--isolate-wait", || crate::subprocess::poll(&fds, timeout)) }
+                .map_err(|e| e.to_string())?;
             let ready: Vec<RawFd> = fds.iter().zip(ready).filter(|(_, r)| *r != 0).map(|((fd, _), _)| *fd).collect();
             let mut news = false;
             if let Some(wake) = self.worker_wake_fd() && ready.contains(&wake) {

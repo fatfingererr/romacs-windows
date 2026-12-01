@@ -94,6 +94,21 @@
   (should (eq (romacs-agent-ui--row-key '(:state "failed" :unseen t)) 'failed))
   (should (eq (romacs-agent-ui--row-key '(:state "failed")) 'idle)))
 
+(ert-deftest romacs-agent-state-watch-labels-name-the-job ()
+  (dolist (case '(("forge-watch-20261130T123602-tf-autorevert-10bc5cb2-9e9627308a.service"
+                   . "waiting: landing of tf-autorevert")
+                  ("forge-queued-heavy-process-path-quitfix2.service" . "waiting: process path quitfix2")
+                  ("forge-light-scaling-probe" . "waiting: scaling probe")
+                  ("forge-queued-light-editor-devcheck.service" . "waiting: dev-check")
+                  ("forge-heavy-editor-dev-check-proof.service" . "waiting: dev-check")
+                  ("dev-check.service" . "waiting: dev-check")
+                  ("forge-queued-light-editor-devcheck2.service" . "waiting: editor devcheck2")
+                  ("forge-heavy-adev-check.service" . "waiting: adev check")
+                  ("demo-devchecker.service" . "waiting: a job")
+                  ("worker.service" . "waiting: a job")
+                  ("forge-queued-light.service" . "waiting: a job")))
+    (should (equal (nth 2 (romacs-agent-ui--state-of 'watching (car case))) (cdr case)))))
+
 (defmacro romacs-agent-state-tests--recorded (fields &rest body)
   "BODY with `session', of FIELDS, its manifest in the private `dir'."
   (declare (indent 1))

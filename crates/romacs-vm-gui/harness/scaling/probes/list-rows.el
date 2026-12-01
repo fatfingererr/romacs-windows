@@ -17,7 +17,7 @@
                     (setq-local romacs-list-group-kind 'group
                                 romacs-list-line-function
                                 (lambda (row width) (romacs-list-cells columns row width "  " t))
-                                romacs-list-banner 'thread
+                                romacs-list-banner t
                                 scaling--list-rows
                                 (cl-loop for i below n
                                          collect (list :kind (if (zerop (% i 10)) 'group 'item) :id i)))
