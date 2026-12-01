@@ -3591,7 +3591,8 @@ impl Vm {
         let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
         let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = rule.string_columns(&b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?);
+        let column = b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?.char_indices()
+            .fold(0, |column, (at, c)| column + rule.columns(b.column_code(line_start + at, c), column));
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,

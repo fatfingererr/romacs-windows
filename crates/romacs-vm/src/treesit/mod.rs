@@ -463,7 +463,13 @@ impl<T: Chunks> native::Source for Reader<'_, T> {
         let chunk = text.chunk_from(at);
         let chunk = &chunk[..chunk.len().min(self.visible.1 - at)];
         match text.raw_in(at..at + chunk.len()).first() {
-            Some(&p) if p as usize == at => native::Chunk::Raw([chunk[0] - crate::text::RAW_LEAD_SHIFT, chunk[1]]),
+            Some(&p) if p as usize == at => {
+                let len = crate::text::placeholder_len(chunk[0]);
+                let mut bytes = [0; 4];
+                bytes[..len].copy_from_slice(&chunk[..len]);
+                bytes[0] = crate::text::internal_lead(bytes[0]);
+                native::Chunk::Raw { bytes, len }
+            }
             Some(&p) => native::Chunk::Text(&chunk[..p as usize - at]),
             None => native::Chunk::Text(chunk),
         }

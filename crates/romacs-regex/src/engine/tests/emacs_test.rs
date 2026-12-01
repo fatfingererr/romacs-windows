@@ -696,6 +696,49 @@ fn test_multibyte_charset_match_position() {
     assert_eq!(regs.end[0], 8, "á is 2 bytes in UTF-8, ends at byte 8");
 }
 
+/// A bracket's characters beyond Unicode are their own codes, as GNU's range
+/// table holds them: none stands in for another, nor for U+FFFD.
+#[test]
+fn test_multibyte_charset_beyond_unicode_matches_only_its_own_codes() {
+    crate::test_utils::init_test_tracing();
+    let syn = DefaultSyntaxLookup;
+    // Patterns and text in Emacs's internal form.
+    let search = |pattern: &[u8], text: &[u8]| {
+        let compiled = crate::engine::compile::regex_compile_lisp(&crate::case_table::EmacsStr::multibyte(pattern), false, false).unwrap();
+        re_search(&compiled, text, 0, text.len() as isize, &syn, 0).map(|(at, _)| at)
+    };
+    // [#x110000] over #x11F600 then #x110000.
+    assert_eq!(search(b"[\xf4\x90\x80\x80]", b"a\xf4\x9f\x98\x80b\xf4\x90\x80\x80"), Some(6));
+    // [U+FFF8-U+10008] over #x110000 then U+FFFD.
+    assert_eq!(search(b"[\xef\xbf\xb8-\xf0\x90\x80\x88]", b"a\xf4\x90\x80\x80b\xef\xbf\xbd"), Some(6));
+    // Every code from #x80 on is non-ASCII.
+    assert_eq!(search(b"[[:nonascii:]]", b"a\xf4\x90\x80\x80"), Some(1));
+}
+
+/// GNU's ISPRINT and ISGRAPH read the code: a lone surrogate, a code beyond
+/// Unicode and a raw byte have no category, so are neither, where U+FFFD is
+/// both.
+#[test]
+fn test_print_and_graph_refuse_codes_without_a_category() {
+    crate::test_utils::init_test_tracing();
+    let syn = DefaultSyntaxLookup;
+    let search = |pattern: &[u8], text: &[u8]| {
+        let compiled = crate::engine::compile::regex_compile_lisp(&crate::case_table::EmacsStr::multibyte(pattern), false, false).unwrap();
+        re_search(&compiled, text, 0, text.len() as isize, &syn, 0).map(|(at, _)| at)
+    };
+    // #xD800, #x110000 and the raw byte #xE9, each before and after U+FFFD.
+    for code in [&b"\xed\xa0\x80"[..], b"\xf4\x90\x80\x80", b"\xc1\xa9"] {
+        let before = [code, b"\xef\xbf\xbd"].concat();
+        let after = [&b"\xef\xbf\xbd"[..], code].concat();
+        for class in [&b"[[:print:]]"[..], b"[[:graph:]]"] {
+            assert_eq!(search(class, &before), Some(code.len()), "{class:?} {code:?}");
+        }
+        for class in [&b"[^[:print:]]"[..], b"[^[:graph:]]"] {
+            assert_eq!(search(class, &after), Some(3), "{class:?} {code:?}");
+        }
+    }
+}
+
 // Regression tests for the byte-shift bug: when an alternation/quantifier
 // splices an `on_failure_jump` (or similar) AHEAD of an already-emitted
 // `Charset`/`CharsetNot` opcode, the opcode's byte position shifts.  The
