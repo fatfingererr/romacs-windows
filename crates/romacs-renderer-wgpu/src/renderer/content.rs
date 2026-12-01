@@ -217,18 +217,14 @@ impl WgpuRenderer {
         pointer_selection: Option<romacs_display_protocol::PointerAppearanceSelection>,
         scissor: Option<(u32, u32, u32, u32)>,
         content_alpha: f32,
-        content_scale: f32,
-        content_pivot: [f32; 2],
     ) {
-        let draw = self.parameters_for(
+        let draw = self.parameters_with_alpha(
             [
                 surface_width as f32 / self.scale_factor,
                 surface_height as f32 / self.scale_factor,
             ],
             0.0,
             content_alpha,
-            content_scale,
-            content_pivot,
         );
         if self.may_reset_arenas() {
             self.arenas.glyph.begin_frame();

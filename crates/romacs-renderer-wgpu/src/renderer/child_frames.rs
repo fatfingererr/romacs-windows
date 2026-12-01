@@ -736,8 +736,6 @@ impl WgpuRenderer {
             pointer_selection,
             Some(scissor),
             alpha,
-            1.0,
-            [0.0; 2],
         );
 
         let outer_bw = child.outer_border_width
