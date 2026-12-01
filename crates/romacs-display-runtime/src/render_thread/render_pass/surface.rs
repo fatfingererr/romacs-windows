@@ -48,32 +48,13 @@ impl FrameRenderFailure {
 /// error — and work done above those returns is either thrown away or, worse,
 /// leaves state describing a frame that nobody ever composed.
 ///
-/// Three things in the draw order may therefore run only below acquisition:
-/// materializing the frame, sampling the pane layout, and draining the pending
-/// continuity observations. Each of those takes one of these, and this type has
-/// no public constructor and a private field, so [`acquire_current_texture`] is
-/// the only thing that can produce one. Moving such a call above acquisition is
-/// a compile error rather than a comment somebody has to notice.
-///
-/// That distinction is not hypothetical: both a projection published for a
-/// frame that was abandoned, and a settled projection discarded by the
-/// compositor-only path, were shipped bugs whose root cause was this ordering
-/// being enforced by prose.
+/// Materializing the frame may therefore run only below acquisition: it
+/// takes one of these, and this type has no public constructor and a private
+/// field, so [`acquire_current_texture`] is the only thing that can produce
+/// one. Moving that call above acquisition is a compile error rather than a
+/// comment somebody has to notice.
 #[derive(Debug)]
 pub(in crate::render_thread) struct SurfaceAcquired(());
-
-impl SurfaceAcquired {
-    /// A stand-in for a test that is exercising one phase in isolation.
-    ///
-    /// `#[cfg(test)]`, so production still has exactly one way to obtain the
-    /// proof — acquiring a surface. A test asserting what a phase computes is
-    /// not asserting anything about the draw order, and should not have to
-    /// stand up a GPU surface to say so.
-    #[cfg(test)]
-    pub(in crate::render_thread) const fn for_test() -> Self {
-        Self(())
-    }
-}
 
 /// A frame's surface, and the proof that acquiring it succeeded.
 pub(in crate::render_thread) struct AcquiredSurface {

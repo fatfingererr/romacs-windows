@@ -180,8 +180,7 @@ pub enum InputEvent {
     /// pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
-    /// the presentation, and the two are different pixels for the length of a
-    /// pane morph.
+    /// the presentation.
     FileDrop {
         paths: Vec<String>,
     },

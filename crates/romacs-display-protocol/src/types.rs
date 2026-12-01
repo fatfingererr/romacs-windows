@@ -741,7 +741,7 @@ pub enum CursorLookStyle {
 #[repr(u8)]
 #[non_exhaustive]
 #[derive(strum::VariantNames, num_enum::IntoPrimitive, num_enum::FromPrimitive)]
-// See `MotionKind`: strum's casing is a separate attribute from serde's, and
+// strum's casing is a separate attribute from serde's, and
 // publishing `Exponential` where the registry accepts `exponential` puts a
 // value in a menu that is then refused.
 #[strum(serialize_all = "kebab-case")]

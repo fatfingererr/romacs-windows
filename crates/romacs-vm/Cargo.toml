@@ -90,9 +90,6 @@ test-hooks = []
 # The safepoint-gap probe (src/gap_probe.rs): a test build's record of the
 # spans no quit poll reaches. Off in every shipped build.
 safepoint-gap-probe = []
-# Each mutator's own value cells (src/value_cells.rs). Off in the default
-# build, which it leaves unchanged.
-owner-heaps = []
 
 [dev-dependencies]
 # This crate with its test hooks, for its own tests.

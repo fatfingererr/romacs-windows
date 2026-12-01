@@ -58,3 +58,13 @@ fn compiled_lisp_stats(cx) {
     }
     Ok(plist)
 }}
+
+// (romacs--compiled-lisp-identity): the compile identity that keys this
+// process's compiled Lisp, made now when nothing has asked it yet; nil
+// without a store, or when it cannot be made yet, which a later load asks
+// again.  A zygote asks it before it forks, so each child inherits it
+// instead of making it at its first compiled load.  Not in GNU.
+defsubr! { name = "romacs--compiled-lisp-identity", gnu = "romacs:compiled-lisp", effect = Global,
+fn compiled_lisp_identity(cx) {
+    Ok(crate::compiled_lisp::identity().map_or(Value::NIL, |identity| cx.string(identity)))
+}}

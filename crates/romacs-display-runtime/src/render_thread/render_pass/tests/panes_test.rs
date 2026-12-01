@@ -239,9 +239,9 @@ fn a_root_with_panes_never_takes_the_retained_static_path() {
     let mut without = with_panes.clone();
     without.foreign_panes.clear();
     render.compositor.current_frame = Some(Arc::new(without));
-    assert!(super::super::retained_static::is_eligible(true, &[], &render), "without panes the path is open");
+    assert!(super::super::retained_static::is_eligible(true, &render), "without panes the path is open");
     render.compositor.current_frame = Some(Arc::new(with_panes));
-    assert!(!super::super::retained_static::is_eligible(true, &[], &render));
+    assert!(!super::super::retained_static::is_eligible(true, &render));
 }
 
 /// The scenes a pane's animations hold leave with its layers, for the

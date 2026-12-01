@@ -4,18 +4,12 @@
 //! overlays composited on top of the parent frame within a single winit window.
 //!
 //! A child frame is drawn whole, in place and opaque from the frame it
-//! arrives on, and is gone on the frame after its removal. A Romacs layer
-//! (one that glows) has the one motion left: its glow rises to its settled
-//! opacity over [`ChildFrameEntry::glow_rise`], after its content already
-//! shows.
+//! arrives on, and is gone on the frame after its removal; a layer's glow
+//! too shows whole on its first frame.
 
 use std::collections::HashMap;
 
-use romacs_display_protocol::frame_time::{EventTime, FrameSample};
-use romacs_display_protocol::motion_spec::MotionSpec;
-
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
-use crate::render_thread::frame_compositor::motion::Motion;
 use romacs_display_protocol::{
     PlaceChildQuery, PresentedClip, PresentedFramePlacement, PresentedFrameScene,
 };
@@ -36,18 +30,6 @@ pub(crate) struct ChildFrameEntry {
     /// Unique per-install stamp; the face aggregation signature uses it to
     /// detect that this entry's frame payload was replaced.
     pub ingest_seq: u64,
-    /// A layer's glow rising from nothing as it appears, while it rises.
-    pub(in crate::render_thread) glow_rise: Option<Motion>,
-}
-
-impl ChildFrameEntry {
-    /// The fraction of its settled opacity SAMPLE draws the frame's glow at.
-    pub(crate) fn glow(&self, sample: FrameSample) -> f32 {
-        self.glow_rise.map_or(1.0, |rise| {
-            let progress = rise.sample(sample);
-            if progress.finished { 1.0 } else { progress.content_mix.get() }
-        })
-    }
 }
 
 /// Manages all child frames for the render thread.
@@ -80,59 +62,6 @@ impl ChildFrameManager {
         self.frame_counter += 1;
     }
 
-    /// Raise `frame_id`'s glow on SPEC from ORIGIN, when it is a layer
-    /// that glows.
-    ///
-    /// The caller decides "fresh" (it sees the map before the install);
-    /// re-delivering an existing frame must not restart the rise.
-    pub(crate) fn begin_glow_rise(&mut self, frame_id: u64, spec: MotionSpec, origin: EventTime) {
-        if let Some(entry) = self.frames.get_mut(&frame_id)
-            && entry.frame.layer.glow.is_some()
-        {
-            entry.glow_rise = Motion::start(spec, origin);
-        }
-    }
-
-    /// Drop each glow rise finished at SAMPLE. Returns whether any was, so
-    /// the caller repaints the settled glow once more.
-    pub(crate) fn settle_finished_glows(&mut self, sample: FrameSample) -> bool {
-        let mut changed = false;
-        for entry in self.frames.values_mut() {
-            if entry.glow_rise.is_some_and(|rise| rise.sample(sample).finished) {
-                entry.glow_rise = None;
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    /// End every glow rise at once, as a key does. Returns whether any ran.
-    pub(crate) fn finish_animations(&mut self) -> bool {
-        let mut changed = false;
-        for entry in self.frames.values_mut() {
-            changed |= entry.glow_rise.take().is_some();
-        }
-        changed
-    }
-
-    /// Whether any glow is rising.
-    ///
-    /// Conservative by design: it reads state, not sampled progress, so it
-    /// stays true until a finished rise is settled. The retained-static path
-    /// consults it to stay ineligible: its texture is rebuilt only on a
-    /// scene-generation change, so blitting it would freeze the glow at
-    /// whatever it was when the texture was built.
-    pub(crate) fn has_animation_activity(&self) -> bool {
-        self.frames.values().any(|entry| entry.glow_rise.is_some())
-    }
-
-    /// Whether any glow is still rising at SAMPLE and needs another frame.
-    pub(crate) fn has_active_animation(&self, sample: FrameSample) -> bool {
-        self.frames
-            .values()
-            .any(|entry| entry.glow_rise.is_some_and(|rise| !rise.sample(sample).finished))
-    }
-
     /// Insert or update a child frame, recompute absolute position, rebuild render order.
     ///
     /// Returns true only when the rendered payload changed. Repeated delivery of
@@ -144,12 +73,6 @@ impl ChildFrameManager {
         let abs_x = outer.x();
         let abs_y = outer.y();
         let z_order = buf.frame_placement.z_order();
-        // Taken before the payload below replaces the entry wholesale: a
-        // rising glow belongs to the layer, not to one payload.
-        let previous_glow_rise = self
-            .frames
-            .get(&frame_id.get())
-            .and_then(|entry| entry.glow_rise);
         let existing = self.frames.get_mut(&frame_id.get());
 
         let glyph_count = buf.glyphs.len();
@@ -217,9 +140,6 @@ impl ChildFrameManager {
                 z_path: placed.z_path().to_vec(),
                 last_updated: self.frame_counter,
                 ingest_seq: super::frame_state::next_scene_generation(),
-                // A payload refresh mid-rise continues it: restarting the
-                // glow on every keystroke would read as flicker.
-                glow_rise: previous_glow_rise,
             },
         );
 

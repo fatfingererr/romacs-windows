@@ -61,7 +61,6 @@ mod surface_resize;
 #[path = "tests/time_discipline_test.rs"]
 mod time_discipline_test;
 mod toolbar;
-mod transitions;
 mod ui_commands;
 mod window_commands;
 mod window_events;
