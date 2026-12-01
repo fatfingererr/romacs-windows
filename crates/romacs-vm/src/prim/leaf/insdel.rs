@@ -22,9 +22,11 @@ impl Leaf<'_> {
     /// Release the innermost binding, a hold this activation made, once the
     /// Lisp it was held across has returned.
     pub(crate) fn release_hold(&mut self) -> std::result::Result<(), Fault> {
+        // HOST(dynamic:saved): reads the innermost binding to release a hold, not a saved value
         let Some(&(slot, payload, owner, _)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
         debug_assert_eq!(slot, self.vm.hold_slot, "the innermost binding is the hold");
         if slot != self.vm.hold_slot { return Ok(()); }
+        // HOST(dynamic:saved): pops the hold read above; its release frees an anchor, no saved value
         self.vm.mutator.dynamic.pop();
         self.vm.release_hold(payload, owner).map_err(Fault::Error)
     }
@@ -82,6 +84,10 @@ impl Leaf<'_> {
     /// INHIBITED (modification hooks were inhibited when it was prepared).
     pub(crate) fn change_deactivates_mark(&mut self, inhibited: bool) -> std::result::Result<(), Fault> {
         if inhibited { Ok(()) } else { self.vm.mark_deactivated() }
+    }
+    /// `Vm::insert_plain`: ARG in by the quiet kernel, or false.
+    pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> std::result::Result<bool, Fault> {
+        self.vm.insert_plain(arg, before_markers)
     }
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> std::result::Result<i64, Fault> {
         self.vm.insert_change(arg, inherit, before_markers)

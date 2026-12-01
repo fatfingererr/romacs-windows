@@ -32,6 +32,10 @@ impl Vm {
         // A void `saved-region-selection' (no simple.el) asks for none.
         let saved = self.variable_value(slots.saved_selection).map_err(Fault::Error)?;
         if !marked || saved != Value::NIL { return Ok(false); }
+        // GNU's simple.el always sets the extractor; one that is nil saves
+        // nothing (no simple.el), as the Lisp bracket did.
+        let extract = self.slot("region-extract-function");
+        if self.change_value(extract)? == Value::NIL { return Ok(false); }
         let select = self.change_value(slots.select_regions)?;
         let transient = self.change_value(slots.transient_mark)?;
         let only = Value::reference(self.slot("only") + 1, 7);

@@ -1398,12 +1398,19 @@ impl AnnotatedBuffer {
     /// empty range at point, markers following by their insertion types.
     /// False for the general call.
     pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
+        #[cfg(test)]
+        if self.state.live && self.text.point.0 != self.text.len_bytes() {
+            QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
+        }
+        self.insert_utf8_at_point(s)
+    }
+    /// `quiet_insert_utf8`'s storage, for the general call's plain text
+    /// (`Vm::insert_plain`), which the quiet path's count leaves out.
+    pub fn insert_utf8_at_point(&mut self, s: &str) -> bool {
         if !self.state.live { return false; }
         if self.text.point.0 == self.text.len_bytes() {
             return self.append_utf8(s);
         }
-        #[cfg(test)]
-        QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
         let at = self.text.point;
         self.replace(at..at, s.as_bytes()).is_ok()
     }

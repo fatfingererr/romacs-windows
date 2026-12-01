@@ -4092,10 +4092,9 @@ unsafe fn take_step(
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let mut handlers = None;
-        // What the step's body bound for the activation its call opens
-        // (`Vm::bind_for_step`); a continuation's are in its own already.
-        let bound = std::mem::take(&mut e.vm.mutator.step_bound);
+        // BOUND: what the step's body bound for the activation its call
+        // opens (`Vm::bind_for_step`); a continuation's are in its own already.
+        let (mut handlers, bound) = (None, std::mem::take(&mut e.vm.mutator.step_bound));
         let (f, args, then, saved) = match step {
             Err(Some((condition, data))) => {
                 e.escape = Some(Escape::Signal(condition, data));

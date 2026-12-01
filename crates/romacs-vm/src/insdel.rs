@@ -157,6 +157,7 @@ impl Vm {
             mark_active: self.slot("mark-active"),
             select_regions: self.slot("select-active-regions"),
             deactivate: self.slot("deactivate-mark"),
+            // HOST(delayed-variable): names the slot; reads go through change_value
             transient_mark: self.slot("transient-mark-mode"),
             saved_selection: self.slot("saved-region-selection"),
             combine: self.slot("combine-after-change-calls"),
@@ -663,6 +664,49 @@ impl Vm {
         Ok(after - point)
     }
 
+    /// `insert_change' of ARG, after its hooks, by the quiet kernel
+    /// (`quiet_insert_utf8'), as a quiet insertion stores: only for a
+    /// character or a property-free multibyte string into a buffer whose
+    /// text has no intervals or overlays, is its own and lives, and not
+    /// before markers. With no intervals there is nothing to inherit or to
+    /// refuse as read-only. True once the text and its undo record are in;
+    /// false, nothing done, for `insert_change'.
+    pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> Faulty<bool> {
+        if before_markers { return Ok(false); }
+        // The text, copied out of its string: short on the stack.
+        let (mut short, long): ([u8; 64], String);
+        let text: &str = match self.object_if(arg) {
+            Some(Object::String(s)) if s.is_utf8() && s.properties.is_empty() && s.as_str().len() <= 64 => {
+                let n = s.as_str().len();
+                short = [0; 64];
+                short[..n].copy_from_slice(s.as_str().as_bytes());
+                std::str::from_utf8(&short[..n]).map_err(|e| Fault::Error(e.to_string()))?
+            }
+            Some(Object::String(s)) if s.is_utf8() && s.properties.is_empty() => { long = s.as_str().to_owned(); &long }
+            Some(_) => return Ok(false),
+            None => match arg.integer_value().and_then(|c| u32::try_from(c).ok()).and_then(char::from_u32) {
+                Some(c) => { short = [0; 64]; c.encode_utf8(&mut short) }
+                None => return Ok(false),
+            },
+        };
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let Object::Buffer(b) = &self.objects[index] else { return Ok(false) };
+        if b.properties.has_intervals() || !b.intervals.is_empty() || b.base != Value::NIL || !b.indirect.is_empty() || !b.state.live {
+            return Ok(false);
+        }
+        let unmodified = !b.state.modified();
+        let point = self.point_char()?;
+        let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(false) };
+        if !b.insert_utf8_at_point(text) { return Ok(false); }
+        #[cfg(test)]
+        PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
+        self.display_state.version += 1;
+        if self.undo_list_of(index) != Value::TRUE {
+            self.record_insert(index, point, text.chars().count() as i64, unmodified).map_err(Fault::Error)?;
+        }
+        Ok(true)
+    }
+
     /// Whether an insertion in the current buffer may bring its properties as
     /// runs (`insert_prepared'): a multibyte buffer sharing its text with no
     /// other, whose `deactivate-mark' no watcher hears.
@@ -886,6 +930,17 @@ mod kernel_tests {
 thread_local! {
     /// The edit preparations this thread has made (`prepare_change_at`).
     static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+thread_local! {
+    /// The general call's insertions stored by the quiet kernel
+    /// (`Vm::insert_plain`).
+    static PLAIN_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The general call's quiet-kernel insertions on this thread so far.
+#[cfg(test)]
+pub(crate) fn plain_inserts() -> usize {
+    PLAIN_INSERTS.with(std::cell::Cell::get)
 }
 /// The edit preparations this thread has made so far.
 #[cfg(test)]

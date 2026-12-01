@@ -65,6 +65,7 @@ impl Vm {
 
     /// The position the hold at AT has moved to (marker_position).
     pub(crate) fn held_position(&self, at: usize) -> Result<i64> {
+        // HOST(dynamic:saved): a hold's payload is its anchor, not a saved value
         let (_, payload, buffer, _) = self.mutator.dynamic[at];
         let anchor = Anchor::from_bits((payload.integer_value().ok_or("a held anchor")? + FIXNUM_OFFSET) as u64);
         let Some(Object::Buffer(b)) = self.object_if(buffer).filter(|_| self.live_buffer_value(buffer)) else {
@@ -84,6 +85,7 @@ impl Vm {
 
     /// The hook ran to its end: its reset at AT does nothing.
     pub(crate) fn disarm_reset(&mut self, at: usize) {
+        // HOST(dynamic:saved): a reset's payload, disarmed; no variable's saved value
         self.mutator.dynamic[at].1 = Value::NIL;
     }
 

@@ -82,14 +82,17 @@ fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::r
     let kind = saved[0].integer_value().expect("insert kind");
     let next = saved[1].integer_value().expect("argument index");
     let arg = saved[ARGS + next as usize];
-    cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?;
+    if !cx.insert_plain(arg, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
     saved[1] = fixnum(next + 1);
     let point = cx.point_char()?;
     let start = match cx.string_chars(arg) {
         Some(_) if kind & 4 == 0 => change::position(saved[2])?,
         length => point - length.unwrap_or(1) as i64,
     };
-    change::after(cx, start, point, 0, saved[3], saved[4], overlays, Resume::InsertNext, saved)
+    // The last argument of an insertion that runs nothing after it.
+    let last = ARGS + next as usize + 1 == saved.len() && kind & SELF_INSERT == 0;
+    let resume = if last { Resume::InsertReturn } else { Resume::InsertNext };
+    change::after(cx, start, point, 0, saved[3], saved[4], overlays, resume, saved)
 }
 
 /// The before entry's continuation: [PRESERVE, OVERLAYS, REGISTERS..].

@@ -23,9 +23,11 @@ type Answer<T> = std::result::Result<T, Fault>;
 /// Where a change's caller goes on once an entry that called Lisp is done:
 /// its continuation (prims/insdel.rs), named by a register. A before
 /// entry's gets registers [PRESERVE, OVERLAYS, CALLER..], an after
-/// entry's [CALLER..].
+/// entry's [CALLER..]. After the last change of an insertion that runs
+/// nothing more (`InsertReturn') or of a deletion (`DeleteDone'), the
+/// primitive returns: its after hooks then run in its own activation.
 #[derive(Clone, Copy)]
-pub(crate) enum Resume { InsertEdit, InsertNext, DeleteEdit, DeleteDone }
+pub(crate) enum Resume { InsertEdit, InsertNext, DeleteEdit, DeleteDone, InsertReturn }
 
 /// An entry's outcome: done at once, with the before entry's PRESERVE and
 /// OVERLAYS (nil for an after entry), so the caller goes straight on; or a
@@ -39,14 +41,28 @@ impl Resume {
             Some(0) => super::insdel::insert_edit,
             Some(1) => super::insdel::insert_next,
             Some(2) => super::insdel::delete_edit,
-            _ => super::insdel::delete_done,
+            Some(3) => super::insdel::delete_done,
+            _ => returned_nil,
+        }
+    }
+    /// The value the primitive returns after this change, when it returns
+    /// next: a deletion's result, the caller's first register.
+    fn returns(code: Value, caller: &[Value]) -> Option<Value> {
+        match code.integer_value() {
+            Some(3) => Some(caller[0]),
+            Some(4) => Some(Value::NIL),
+            _ => None,
         }
     }
 }
 
+fn returned_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(Value::NIL))
+}
+
 fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 /// A change position from a register or an argument.
-pub(super) fn position(v: Value) -> Answer<i64> { v.integer_value().ok_or(Fault::Wrong("fixnump", v)) }
+pub(super) fn position(v: Value) -> Answer<i64> { v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v)) }
 fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
     values.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail))
 }
@@ -519,7 +535,13 @@ fn after_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>> 
         }
         Some(DRAIN | AFTER) => {
             saved[A_PHASE] = fixnum(AFTER_DONE);
-            after_signal(cx, saved)?.map(|args| (Typing::SignalAfterChange, args))
+            let Some(args) = after_signal(cx, saved)? else { return Ok(None) };
+            // The primitive's last step: its own activation binds.
+            if let Some(result) = Resume::returns(saved[A_RESUME], &saved[A_WIDTH..])
+                && bind_inhibition(cx)? {
+                return signalled_after(cx, &args, result).map(Some);
+            }
+            Some((Typing::SignalAfterChange, args))
         }
         _ => None,
     };
@@ -559,14 +581,16 @@ fn after_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 //
 // Arguments: (BEG END LENGTH BEHIND IN-FRONT OVERLAYS BOUND). Registers:
 //   [T-PHASE, T-BEG, T-END, T-LENGTH, T-BEHIND, T-IN-FRONT, T-RESET,
-//    T-PAIRS, T-FUNCTIONS, T-CURRENT, WALK..]
+//    T-PAIRS, T-FUNCTIONS, T-CURRENT, WALK.., RESULT]
+// RESULT is the value the activation returns once the hooks have run.
 const T_PHASE: usize = 0;
 const T_BEG: usize = 1;
 const T_RESET: usize = 6;
 const T_PAIRS: usize = 7;
 const T_FUNCTIONS: usize = 8;
 const T_WALK: usize = 10;
-const T_WIDTH: usize = T_WALK + hook_walk::WIDTH;
+const T_RESULT: usize = T_WALK + hook_walk::WIDTH;
+const T_WIDTH: usize = T_RESULT + 1;
 
 const T_HOOK: i64 = 0;
 const T_OVERLAY: i64 = 1;
@@ -579,18 +603,25 @@ fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value,
     if bound == Value::NIL && !bind_inhibition(cx)? {
         return bounce(cx, Typing::SignalAfterChange, vec![beg, end, length, behind, in_front, overlays, bound]);
     }
+    signalled_after(cx, &[beg, end, length, behind, in_front, overlays], Value::NIL)
+}}
+
+/// signal_after_change's hooks with ARGS (BEG END LENGTH BEHIND IN-FRONT
+/// OVERLAYS), `inhibit-modification-hooks' bound for this activation,
+/// which then returns RESULT.
+fn signalled_after(cx: &mut Leaf<'_>, args: &[Value], result: Value) -> Next {
     let mut saved = vec![Value::NIL; T_WIDTH];
     saved[T_PHASE] = fixnum(T_HOOK);
-    saved[T_BEG..T_BEG + 5].copy_from_slice(&[beg, end, length, behind, in_front]);
-    saved[T_PAIRS] = overlays;
+    saved[T_BEG..T_BEG + 5].copy_from_slice(&args[..5]);
+    (saved[T_PAIRS], saved[T_RESULT]) = (args[5], result);
     let hook = cx.typing_symbol(Typing::AfterChangeFunctions);
     if let Some(w) = hook_walk::start(cx, hook)? {
-        saved[T_WALK..].copy_from_slice(&w);
+        saved[T_WALK..T_RESULT].copy_from_slice(&w);
         saved[T_RESET] = fixnum(cx.hold_reset(hook) as i64);
     }
     let next = after_hooks(cx, saved);
     unbound_if_done(cx, next)
-}}
+}
 
 fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     loop {
@@ -601,7 +632,7 @@ fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 (f, vec![overlay, Value::TRUE, saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]])
             }),
             Some(T_BEHIND) | Some(T_IN_FRONT) => insert_hook(cx, &mut saved),
-            _ => return Ok(Step::Done(Value::NIL)),
+            _ => return Ok(Step::Done(saved[T_RESULT])),
         };
         match call {
             Some((f, args)) => return Ok(Step::Call { f, args, then: hooks_called, saved }),
@@ -619,7 +650,7 @@ fn after_hooks(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
 fn hooks_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     if saved[T_PHASE].integer_value() == Some(T_HOOK) {
-        hook_walk::past(cx, &mut saved[T_WALK..]);
+        hook_walk::past(cx, &mut saved[T_WALK..T_RESULT]);
     }
     after_hooks(cx, saved)
 }
@@ -629,7 +660,7 @@ fn hooks_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn after_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<Value>)>> {
     if saved[T_WALK] != Value::NIL {
         let args = [saved[T_BEG], saved[T_BEG + 1], saved[T_BEG + 2]];
-        if let Some(f) = hook_walk::next(cx, &mut saved[T_WALK..], &args)? { return Ok(Some((f, args.to_vec()))); }
+        if let Some(f) = hook_walk::next(cx, &mut saved[T_WALK..T_RESULT], &args)? { return Ok(Some((f, args.to_vec()))); }
         if let Some(at) = saved[T_RESET].integer_value() { cx.disarm_reset(at as usize); }
     }
     saved[T_PHASE] = fixnum(T_OVERLAY);
