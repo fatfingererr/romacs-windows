@@ -196,86 +196,6 @@ fn a_cursor_move_is_drawn_where_it_lands_and_owes_no_second_frame() {
     }
 }
 
-/// A frame whose cursor stands in WINDOW at ROW (rows of 16 px), windows 7
-/// and 9 both showing buffer 1 from START at MODIFF.
-fn frame_in_window(window: i64, row: f32, start: i64, modiff: u64) -> FrameGlyphBuffer {
-    let mut frame = frame_with_cursor_at(window, 8.0, row * 16.0);
-    for id in [7, 9] {
-        frame.add_window_info(
-            DisplayWindowId::new(id),
-            1,
-            start,
-            start + 500,
-            1000,
-            romacs_display_protocol::presentation_origin::BufferModiff::new(modiff),
-            if id == 7 { 0.0 } else { 400.0 },
-            0.0,
-            400.0,
-            600.0,
-            0.0,
-            0.0,
-            0.0,
-            id == window,
-            false,
-            16.0,
-            String::from("b"),
-        );
-    }
-    frame
-}
-
-/// FRAME arrives in APP's window and its cursor lands; whether that left a
-/// streak to draw.
-fn arrive(app: &mut RenderApp, frame: FrameGlyphBuffer) -> bool {
-    let streak = app.render_policy.effective_visual_config().cursor_streak;
-    let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
-    app.refresh_frame_state();
-    let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    RenderApp::land_cursor(render, &streak);
-    render.cursor.streak_running()
-}
-
-/// A jump of five rows or more in one window leaves a streak, drawn only in
-/// the frames after the one that shows the cursor landed, until it fades;
-/// four rows, a window switch (C-x o), typing and a scroll leave none, and
-/// the frame a window switch draws is the last it asks for.
-#[test]
-fn a_jump_streaks_after_its_frame_and_a_switch_an_edit_or_a_scroll_does_not() {
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    assert!(!arrive(&mut app, frame_in_window(7, 0.0, 1, 1)));
-    assert!(arrive(&mut app, frame_in_window(7, 9.0, 1, 1)), "a jump of nine rows");
-    let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    let start = romacs_display_protocol::frame_time::observe_platform_now();
-    let at = |ms| start.plus(std::time::Duration::from_millis(ms));
-    assert_eq!(render.cursor.streak_for_frame(at(0)), None, "its destination frame draws the cursor alone");
-    assert!(render.cursor.streak_for_frame(at(8)).is_some(), "the next frame draws the streak");
-    assert_eq!(render.cursor.streak_for_frame(at(100)), None, "faded");
-    assert!(!render.cursor.streak_running(), "and asks for no more frames");
-
-    assert!(!arrive(&mut app, frame_in_window(7, 13.0, 1, 1)), "four rows");
-    assert!(!arrive(&mut app, frame_in_window(9, 0.0, 1, 1)), "C-x o");
-    let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.begin_presentable_render();
-    app.refresh_frame_state();
-    let render = &app.frame_windows.primary_window().unwrap().render;
-    assert!(!render.has_presentable_dirty_content(), "the switch's frame is the last");
-    assert!(!arrive(&mut app, frame_in_window(9, 9.0, 1, 2)), "typing, a yank");
-    assert!(!arrive(&mut app, frame_in_window(9, 0.0, 300, 2)), "a scroll or a recenter");
-}
-
-/// Reduced motion leaves no streak however far the cursor jumps.
-#[test]
-fn reduced_motion_never_streaks() {
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    app.requested_visual_config.motion.reduced = true;
-    app.apply_requested_visual_config();
-    assert!(!arrive(&mut app, frame_in_window(7, 0.0, 1, 1)));
-    assert!(!arrive(&mut app, frame_in_window(7, 20.0, 1, 1)));
-}
-
 #[test]
 fn s1b_empty_ime_clear_preserves_clean_and_dirty_state() {
     let mut app = make_test_app();
@@ -911,7 +831,7 @@ fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
 #[test]
 fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     let mut app = make_test_app();
-    app.requested_visual_config.cursor_streak.enabled = true;
+    app.requested_visual_config.window_animations.off = false;
     let requested = app.requested_visual_config.clone();
 
     app.install_backend_profile(RenderBackendProfile::hardware());
@@ -921,13 +841,8 @@ fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     );
 
     app.install_backend_profile(RenderBackendProfile::software());
-    assert!(app.requested_visual_config.cursor_streak.enabled);
-    assert!(
-        !app.render_policy
-            .effective_visual_config()
-            .cursor_streak
-            .enabled
-    );
+    assert!(!app.requested_visual_config.window_animations.off);
+    assert!(app.render_policy.effective_visual_config().window_animations.off);
 
     app.install_backend_profile(RenderBackendProfile::hardware());
     assert_eq!(

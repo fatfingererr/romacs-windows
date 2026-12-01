@@ -70,7 +70,6 @@ impl RenderApp {
         reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) {
         let frame_id = frame.frame_placement.frame();
-        let streak = self.render_policy.effective_visual_config().cursor_streak;
         if let Some(primary_frame) = self
             .frame_windows
             .primary_window_mut()
@@ -79,7 +78,6 @@ impl RenderApp {
             let presentation = Self::ingest_top_level_render_frame(
                 primary_frame,
                 frame,
-                &streak,
                 scroll_anchors,
                 reflow_imprints,
             );
@@ -168,7 +166,6 @@ impl RenderApp {
     fn ingest_top_level_render_frame(
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        streak: &romacs_display_protocol::CursorStreakConfig,
         scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
         reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
@@ -195,23 +192,8 @@ impl RenderApp {
             reflow_imprints,
         );
         Self::sync_render_cursor(render);
-        Self::land_cursor(render, streak);
         render.mark_dirty();
         presentation
-    }
-
-    /// RENDER's frame has arrived: its active cursor lands where the frame
-    /// puts it, and a jump within its window starts a streak under STREAK
-    /// (`CursorState::land`).  A blinked-off cursor has not moved.
-    pub(super) fn land_cursor(render: &mut GuiFrameRenderState, streak: &romacs_display_protocol::CursorStreakConfig) {
-        if Self::cursor_blinked_off(render) {
-            return;
-        }
-        let landing = render.cursor.target_cloned().and_then(|target| {
-            let frame = render.compositor.current_frame.as_deref()?;
-            crate::render_thread::cursor::Landing::of(frame, &target, render.emacs_frame_id)
-        });
-        render.cursor.land(landing, streak);
     }
 
     fn sync_render_cursor(render: &mut GuiFrameRenderState) -> Option<CursorSyncOutcome> {

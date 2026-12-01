@@ -22,7 +22,7 @@ fn backend_profile_projects_wgpu_device_cost_class_once() {
 #[test]
 fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
     let mut requested = VisualConfig::default();
-    requested.cursor_streak.enabled = true;
+    requested.window_animations.off = false;
 
     let policy = RenderQualityPolicy::negotiate(RenderBackendProfile::software(), &requested);
 
@@ -32,8 +32,8 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
         None,
         "software compatibility has a hard zero-cadence bound"
     );
-    assert!(!policy.effective_visual_config().cursor_streak.enabled);
-    assert!(requested.cursor_streak.enabled);
+    assert!(policy.effective_visual_config().window_animations.off);
+    assert!(!requested.window_animations.off);
     assert_eq!(
         policy.frame_post_disposition(),
         FramePostDisposition::SuppressedByQualityPolicy
@@ -95,6 +95,5 @@ fn reduced_motion_turns_every_animation_off() {
     let mut requested = VisualConfig::default();
     requested.motion.reduced = true;
     let effective = with_motion(requested);
-    assert!(!effective.cursor_streak.enabled);
     assert!(effective.window_animations.off);
 }

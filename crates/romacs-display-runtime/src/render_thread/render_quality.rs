@@ -316,11 +316,10 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
     if config.motion.reduced { motionless(config) } else { config }
 }
 
-/// CONFIG with nothing moving: no cursor streak, no window animation.
-/// Every animation's switch is here, so reduced motion and a software
-/// adapter cannot drift apart; a layer's glow rise asks `layer_glow_rise`.
+/// CONFIG with nothing moving: no window animation.  Every animation's
+/// switch is here, so reduced motion and a software adapter cannot drift
+/// apart; a layer's glow rise asks `layer_glow_rise`.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
-    config.cursor_streak.enabled = false;
     config.window_animations.off = true;
     config
 }

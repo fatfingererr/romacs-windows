@@ -177,8 +177,6 @@ pub(crate) enum DemandReason {
     Redisplay,
     /// A box border drawn in an animated style.
     AnimatedBorder,
-    /// A jumped cursor's streak fading into it (`romacs-cursor-streak-*').
-    CursorStreak,
 }
 
 impl DemandReason {

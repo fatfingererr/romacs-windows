@@ -1,9 +1,7 @@
 //! The cursor as drawn on its first frame after a move: its look's light
-//! where it stands, and a jump's streak under the text.
+//! where it stands.
 use super::*;
 use romacs_display_protocol::frame_glyphs::WindowCursor;
-use romacs_display_protocol::types::Rect;
-use romacs_renderer_wgpu::CursorStreak;
 
 /// A bar cursor of window ID at X, 20: the selected window's when ACTIVE.
 fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
@@ -41,7 +39,6 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
     frame.window_cursors.push(bar(1, 10.0, false));
     frame.window_cursors.push(bar(2, 70.0, true));
     h.renderer.cursor_focused = true;
-    h.renderer.cursor_streak = None;
     let drawn = draw(&mut h, &frame, "window-switch");
     let background = pxb(&drawn, 50, 4);
     assert_ne!(pxb(&drawn, 75, 28), background, "the selected bar is lit round it");
@@ -49,29 +46,4 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
     for x in 20..62 {
         assert_eq!(pxb(&drawn, x, 28), background, "nothing between the two windows at x {x}");
     }
-}
-
-/// A jump's streak runs from where the cursor was into it, under the
-/// text, and is gone once it has faded.
-#[test]
-fn a_streak_runs_from_the_old_spot_into_the_cursor_until_it_has_faded() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.window_cursors.push(WindowCursor { y: 44.0, ..bar(1, 40.0, true) });
-    let streak = |progress| CursorStreak {
-        from: Rect::new(40.0, 4.0, 8.0, 16.0),
-        to: Rect::new(40.0, 44.0, 8.0, 16.0),
-        progress,
-    };
-    h.renderer.cursor_streak = None;
-    let plain = draw(&mut h, &frame, "no-streak");
-    h.renderer.cursor_streak = Some(streak(0.0));
-    let streaked = draw(&mut h, &frame, "streak");
-    h.renderer.cursor_streak = Some(streak(1.0));
-    let faded = draw(&mut h, &frame, "faded");
-    assert_ne!(pxb(&streaked, 44, 30), pxb(&plain, 44, 30), "the streak lies between the two spots");
-    assert_eq!(pxb(&streaked, 20, 30), pxb(&plain, 20, 30), "and nowhere off its path");
-    assert_eq!(faded, plain, "a faded streak leaves nothing");
 }

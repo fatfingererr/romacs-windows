@@ -33,26 +33,8 @@ impl Default for CursorLookConfig {
     }
 }
 
-/// The streak a cursor leaves when it jumps within its window: ENABLED, a
-/// jump of ROWS lines or more, the window showing the same text from the
-/// same start, draws a tapered streak from where the cursor was into it,
-/// fading over DURATION once the cursor shows where it landed.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CursorStreakConfig {
-    pub enabled: bool,
-    pub rows: u32,
-    pub duration: Duration,
-}
-
-impl Default for CursorStreakConfig {
-    fn default() -> Self {
-        Self { enabled: true, rows: 5, duration: Duration::from_millis(100) }
-    }
-}
-
-/// Motion as a whole: REDUCED turns every animation off, the cursor's
-/// streak, windows' and layers', for the user or the desktop that asks for
-/// less motion.
+/// Motion as a whole: REDUCED turns every animation off, windows' and
+/// layers', for the user or the desktop that asks for less motion.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionConfig {
     pub reduced: bool,
@@ -64,8 +46,6 @@ pub struct MotionConfig {
 pub struct VisualConfig {
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
-    #[serde(default)]
-    pub cursor_streak: CursorStreakConfig,
     #[serde(default)]
     pub motion: MotionConfig,
     /// Global controls over every window-animation slot below.
@@ -94,7 +74,6 @@ impl Default for VisualConfig {
     fn default() -> Self {
         Self {
             cursor_look: CursorLookConfig::default(),
-            cursor_streak: CursorStreakConfig::default(),
             motion: MotionConfig::default(),
             window_animations: WindowAnimationsConfig::default(),
             window_open: default_window_open(),
@@ -114,5 +93,4 @@ crate::effect_schema!(CursorLookConfig {
     glow_opacity: f32,
     ghost_opacity: f32,
 });
-crate::effect_schema!(CursorStreakConfig { enabled: bool, rows: u32, duration: Duration });
 crate::effect_schema!(MotionConfig { reduced: bool });

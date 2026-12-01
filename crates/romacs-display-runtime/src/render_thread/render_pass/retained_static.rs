@@ -55,9 +55,6 @@ pub(super) fn is_eligible(
 ) -> bool {
     compositor_only_hint
         && render.compositor.current_frame.as_deref().is_some_and(top_layer_cursors)
-        // A streak is drawn under the text, which a cursor-only composite
-        // over the retained scene cannot do.
-        && !render.cursor.streak_running()
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
         && pane_placements.is_empty()
         && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())

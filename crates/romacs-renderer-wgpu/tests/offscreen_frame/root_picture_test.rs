@@ -1,6 +1,6 @@
 //! A frame drawn through the root picture equals the same frame drawn whole,
 //! byte for byte, over a sequence of frames: edits in either of two windows,
-//! a scroll, cursor moves and styles, a streak, a blink, a selection and a
+//! a scroll, cursor moves and styles, a blink, a selection and a
 //! theme change, with a mode line, a border, a scroll bar, a boxed face and
 //! a wave underline on screen; at a whole and at a fractional device scale,
 //! and with rows that share slot ids.
@@ -18,8 +18,6 @@ struct Scene {
     fg: Color,
     bg: Color,
     cursor: (usize, usize, CursorStyle),
-    /// A streak under the text into the left window's second row.
-    streak: bool,
     /// A fringe bitmap wider than its column on the other window's last row.
     fringe: bool,
 }
@@ -232,13 +230,11 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
         fg: Color::rgb(0.9, 0.9, 0.85),
         bg: Color::rgb(0.10, 0.12, 0.16),
         cursor: (0, 0, CursorStyle::FilledBox),
-        streak: false,
         fringe: false,
     };
     let mut steps = vec![("start", start.clone(), true)];
     let mut next = |name, change: &dyn Fn(&mut Scene), visible| {
         let mut scene = steps.last().unwrap().1.clone();
-        scene.streak = false;
         change(&mut scene);
         steps.push((name, scene, visible));
     };
@@ -250,7 +246,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
         &|s| s.cursor = (1, 2, CursorStyle::FilledBox),
         true,
     );
-    next("cursor streaks", &|s| s.streak = true, true);
     next("a character is typed", &|s| s.left[2] = "thxird", true);
     next(
         "a character is typed in the other window",
@@ -319,11 +314,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
         frame.background_alpha = alpha;
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
-        h.renderer.cursor_streak = scene.streak.then(|| romacs_renderer_wgpu::CursorStreak {
-            from: romacs_display_protocol::types::Rect::new(1.0 + 2.0 * CELL, 1.0 + 4.0 * ROW, CELL, ROW),
-            to: romacs_display_protocol::types::Rect::new(1.0 + 2.0 * CELL, 1.0 + ROW, CELL, ROW),
-            progress: 0.2,
-        });
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
         h.renderer.render_frame_glyphs(
             &whole_view,
@@ -384,7 +374,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
     for name in [
         "cursor blinks off",
         "cursor blinks on",
-        "cursor streaks",
         "a bar cursor",
         "a hollow cursor",
     ] {
