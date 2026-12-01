@@ -77,6 +77,43 @@ struct Asked {
     world: [u8; 32],
 }
 
+/// What a live image held of each symbol beyond its value, by slot: its
+/// function's version (`Slot::version`), whether and how it may be
+/// buffer-local, whether it is declared special, and whether its value
+/// cell was bound. A spawn from the image carries a written symbol's value
+/// and plist only while the first three are as the image held them
+/// (`Vm::live_image_delta`); one void in the image and void still is as the
+/// image held it, whatever wrote it meanwhile (a `let', a `put'). Taken as
+/// the pass begins, in this process's heap, never the arena's.
+#[derive(Clone, Default)]
+pub(crate) struct Marks(Vec<Mark>);
+
+/// One symbol's `Marks`.
+#[derive(Clone, Copy)]
+struct Mark {
+    version: u64,
+    localness: crate::Localness,
+    special: bool,
+    bound: bool,
+}
+
+impl Marks {
+    fn of(slots: &crate::slots::Slots) -> Self {
+        Self(slots.iter().map(|slot| Mark { version: slot.version, localness: slot.localness, special: slot.declared_special,
+                                            bound: slot.raw_value() != crate::Value::UNBOUND }).collect())
+    }
+}
+
+/// Why a spawn cannot start from the last live image: a symbol written
+/// since whose function, localness or special declaration changed, which
+/// no value carried to the child can say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stale {
+    Function,
+    Local,
+    Special,
+}
+
 /// A pass under way: the copy so far, in the save arena, and what the VM
 /// was when the last step ended.
 struct Pass {
@@ -84,6 +121,7 @@ struct Pass {
     partial: ManuallyDrop<Partial>,
     guard: Guard,
     generation: u32,
+    marks: Marks,
     started: Instant,
     steps: Vec<u32>,
     cpu: Vec<u32>,
@@ -114,7 +152,10 @@ pub(crate) struct Saver {
     asked: Option<Asked>,
     pass: Option<Pass>,
     writer: Option<std::thread::JoinHandle<Result<Written, String>>>,
+    /// The marks of the image being written, then of the last written.
+    writing: Option<Marks>,
     last: Option<Written>,
+    last_marks: Option<Marks>,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
     why: Option<String>,
@@ -128,13 +169,13 @@ impl Saver {
 
     /// Begin a pass at GENERATION, the VM being GUARD now; abandoned at
     /// once when no save arena could be opened.
-    fn begin(&mut self, generation: u32, guard: Guard) {
+    fn begin(&mut self, generation: u32, guard: Guard, marks: Marks) {
         if let Err(why) = arena::open_save() {
             self.abandon(&why);
             return;
         }
         let pass = Pass { copier: ManuallyDrop::new(Copier::new()), partial: ManuallyDrop::new(Partial::default()), guard,
-                          generation, started: Instant::now(), steps: Vec::new(), cpu: Vec::new(), slowest: Vec::new() };
+                          generation, marks, started: Instant::now(), steps: Vec::new(), cpu: Vec::new(), slowest: Vec::new() };
         self.pass = Some(pass);
     }
 
@@ -154,7 +195,10 @@ impl Saver {
     fn poll_writer(&mut self) {
         if self.writer.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
             match self.writer.take().map(std::thread::JoinHandle::join) {
-                Some(Ok(Ok(written))) => self.last = Some(written),
+                Some(Ok(Ok(written))) => {
+                    self.last = Some(written);
+                    self.last_marks = self.writing.take();
+                }
                 Some(Ok(Err(why))) => self.why = Some(why),
                 Some(Err(_)) => self.why = Some("the live image's writer panicked".into()),
                 None => {}
@@ -208,7 +252,8 @@ impl Saver {
     /// the copy handed to a writer.
     fn finish(&mut self, copy: Vm) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
-        let Pass { copier, partial, generation, started, steps, cpu, slowest, .. } = pass;
+        let Pass { copier, partial, generation, marks, started, steps, cpu, slowest, .. } = pass;
+        self.writing = Some(marks);
         let (copy, shared) = {
             let _routing = arena::Routing::begin();
             // The pass's bookkeeping is the arena's: freed into it, with the
@@ -330,7 +375,7 @@ impl Vm {
         if saver.wants_start() {
             match self.copy_at_rest() {
                 // The image holds what was written before this generation.
-                Ok(()) => saver.begin(self.slots.advance(), Guard::of(self)),
+                Ok(()) => saver.begin(self.slots.advance(), Guard::of(self), Marks::of(&self.slots)),
                 Err(why) => saver.abandon(&why),
             }
         }
@@ -376,6 +421,44 @@ impl Vm {
     #[must_use]
     pub fn live_image_last(&self) -> Option<&Written> {
         self.live_image.last.as_ref()
+    }
+
+    /// What a spawn from the last live image must carry to its child: the
+    /// symbols of the initial obarray written since the image (`Slots::
+    /// advance`), but those EXCLUDED lists, the VM's own (named `#:...`),
+    /// and those void then and now, by slot, whose values and plists go
+    /// with the spawn. Or the first that cannot be carried and why: its
+    /// function, localness or special declaration changed since. None
+    /// without an image.
+    pub(crate) fn live_image_delta(&self, excluded: &std::collections::HashSet<usize>) -> Option<Result<Vec<usize>, (usize, Stale)>> {
+        let generation = self.live_image.last.as_ref()?.generation;
+        let marks = self.live_image.last_marks.as_ref()?;
+        let mut written = Vec::new();
+        for (slot, cell) in self.slots.iter().enumerate() {
+            // A symbol no name reaches is read only through what holds it;
+            // the VM's own cells (the current buffer, a frame) are this
+            // process's.
+            if !cell.written_after(generation) || excluded.contains(&slot) || !self.initial_obarray.get(slot).copied().unwrap_or(false)
+                || self.symbol_names.get(slot).is_some_and(|name| name.starts_with("#:")) {
+                continue;
+            }
+            let fresh = Mark { version: 1, localness: crate::Localness::Never, special: false, bound: false };
+            let mark = marks.0.get(slot).copied().unwrap_or(fresh);
+            if !mark.bound && cell.raw_value() == crate::Value::UNBOUND && cell.version == mark.version {
+                continue;
+            }
+            // A symbol made since is new to the image: its function too.
+            let unchanged_function = cell.version == mark.version && (marks.0.get(slot).is_some() || cell.function == crate::Value::UNBOUND);
+            let stale = if !unchanged_function { Some(Stale::Function) }
+                else if cell.localness != mark.localness { Some(Stale::Local) }
+                else if cell.declared_special != mark.special { Some(Stale::Special) }
+                else { None };
+            if let Some(stale) = stale {
+                return Some(Err((slot, stale)));
+            }
+            written.push(slot);
+        }
+        Some(Ok(written))
     }
 
     /// Take the writer's outcome when it ended: what the state says next.

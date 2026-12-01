@@ -115,3 +115,37 @@ impl Leaf<'_> {
         Ok(written.into_iter().rev().fold(Value::NIL, |tail, slot| self.cons(Value::reference(slot + 1, 7), tail)))
     }
 }
+
+impl Leaf<'_> {
+    /// `romacs--live-image-delta': (written SYMBOL...) or (stale SYMBOL WHY),
+    /// nil without an image.
+    pub(crate) fn live_image_delta(&mut self, exclude: Value) -> crate::prim::Out {
+        let mut excluded = std::collections::HashSet::new();
+        let mut tail = exclude;
+        while let Some((symbol, rest)) = self.pair(tail) {
+            if let Some(slot) = self.symbol_index(symbol) { excluded.insert(slot); }
+            tail = rest;
+        }
+        self.vm.live_image_poll();
+        let symbol = |slot: usize| Value::reference(slot + 1, 7);
+        Ok(match self.vm.live_image_delta(&excluded) {
+            None => Value::NIL,
+            Some(Ok(slots)) => {
+                let list = slots.into_iter().rev().fold(Value::NIL, |tail, slot| self.cons(symbol(slot), tail));
+                let head = self.intern("written");
+                self.cons(head, list)
+            }
+            Some(Err((slot, why))) => {
+                let why = self.intern(match why {
+                    crate::world::save::Stale::Function => "function",
+                    crate::world::save::Stale::Local => "local",
+                    crate::world::save::Stale::Special => "special",
+                });
+                let tail = self.cons(why, Value::NIL);
+                let tail = self.cons(symbol(slot), tail);
+                let head = self.intern("stale");
+                self.cons(head, tail)
+            }
+        })
+    }
+}

@@ -51,8 +51,10 @@ one a line, at most 40 of 200 characters each: `isolate-error-backtrace'."
     (mapconcat #'identity (nreverse lines) "\n")))
 
 (defun romacs--isolate-run-job (generation job)
-  "Run JOB, (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY), and reply.  An
-error's reply carries the backtrace where it was signalled."
+  "Run JOB, (FUNCTION ARGS BINDINGS REQUIRE DIRECTORY DELTA), and reply.
+DELTA's variables, written in the spawner since the live image this
+worker booted from, take their values and plists first.  An error's
+reply carries the backtrace where it was signalled."
   (let* ((function (nth 0 job))
          (require (nth 3 job))
          (directory (nth 4 job))
@@ -83,6 +85,9 @@ error's reply carries the backtrace where it was signalled."
                        (lambda ()
                          (let ((args (thaw (nth 1 job)))
                                (bindings (thaw (nth 2 job))))
+                           (dolist (cell (thaw (nth 5 job)))
+                             (set-default (car cell) (nth 1 cell))
+                             (setplist (car cell) (nth 2 cell)))
                            (dolist (feature require) (require feature))
                            (dolist (binding bindings) (set (car binding) (cdr binding)))
                            (when directory (setq default-directory directory))

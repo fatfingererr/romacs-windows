@@ -78,7 +78,24 @@ call fails the owner is `refused', and killed: a zygote refused meanwhile
 \(its preparation failed, say) settles its calls with
 `isolate-zygote-refused' and the reason, a feature absent in it with
 `owner-unprepared'.  `isolate-process-limit' without room for its
-process; `isolate-zygote-refused' when REQUIRE's zygote was refused."
+process; `isolate-zygote-refused' when REQUIRE's zygote was refused.
+
+The owner starts with the session as of its last live image
+\(lisp/vm/live-image.el), the variables written since set to their values
+now; from then on it sees only what its calls give it, as an Erlang
+process does.  When a function was defined or redefined since the image,
+or a variable written since holds what cannot be sent, it starts from the
+world instead, as without an image.  A list, table or keymap a global
+holds and that was changed in place since the image is seen as the image
+held it: give such data in a call."
+  (let* ((plan (romacs--live-image-plan))
+         (romacs--isolate-live (car plan))
+         (romacs--isolate-zygotes (if plan romacs--isolate-live-zygotes romacs--isolate-zygotes)))
+    (owner--spawn-from require (cdr plan))))
+
+(defun owner--spawn-from (require delta)
+  "`owner--spawn' of REQUIRE, its start given DELTA, the variables written
+since the live image its zygote booted from (`romacs--live-image-plan')."
   (let* ((zygote (gethash require romacs--isolate-zygotes))
          ;; One gone or stale is replaced, and counts until it is reaped.
          (usable (and zygote (memq (aref zygote 3) '(preparing ready))
@@ -96,7 +113,7 @@ process; `isolate-zygote-refused' when REQUIRE's zygote was refused."
       (signal 'isolate-process-limit (list (length romacs--isolates) (isolate--process-limit))))
     (let* ((isolate (romacs--isolate-zygote-child zygote))
            (start (progn (aset isolate 10 'owner)
-                         (romacs--isolate-submit isolate 'owner--start (list require) nil nil nil)))
+                         (romacs--isolate-submit isolate 'owner--start (list require) nil nil nil delta)))
            (owner (record 'owner isolate start)))
       (isolate-on-done start (lambda (future)
                                (unless (eq (aref future 3) 'done) (owner-kill owner))))

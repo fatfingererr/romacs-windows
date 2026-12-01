@@ -30,13 +30,17 @@ and writes it to `romacs-live-image-directory' from another thread.")
 ~/.local/state).")
 
 (defvar romacs-live-image-process-local
-  '(timer-list timer-idle-list
+  '(timer-list timer-idle-list timer-event-last timer-event-last-1 timer-event-last-2
     this-command last-command real-this-command real-last-command this-original-command
     last-command-event last-input-event last-nonmenu-event last-event-frame last-repeatable-command
-    current-prefix-arg prefix-arg last-prefix-arg deactivate-mark)
-  "Variables each process has its own of: the timers and the command
-loop's.  Written since the session's live image, they ask for no new one,
-and a worker of the image sets its own.")
+    current-prefix-arg prefix-arg last-prefix-arg deactivate-mark
+    romacs--old-selected-frame romacs--old-selected-window romacs--window-change-record
+    romacs--isolates romacs--isolate-generation romacs--isolate-waiting romacs--isolate-inbox
+    romacs--live-image-asked)
+  "Variables each process has its own of: the timers', the command
+loop's, the window change functions' and the workers'.  Written since the
+session's live image, they ask for no new one, and a worker of the image
+keeps its own.")
 
 (defvar romacs--live-image-asked nil
   "The last pass asked for: (TIME ABANDONED STREAK), when it was asked,
@@ -97,6 +101,29 @@ not abandoned too lately (`romacs--live-image-backoff')."
                (romacs--live-image-ask state)
                t))))))
 
+(defun romacs--live-image-plan ()
+  "What a spawn now may start from: (IMAGE . DELTA), IMAGE the session's
+last live image as `romacs--live-image-last' gives it, DELTA a list of
+\(SYMBOL VALUE PLIST), each variable written since the image but
+`romacs-live-image-process-local', which the child sets; nil when the
+spawn starts from the world.  It does when there is no image, a function
+was defined or redefined since, a variable's buffer-localness or special
+declaration changed, one written was made void, or a value or plist
+cannot be sent (`freeze').  A list, table or keymap a global holds and
+that was changed in place is not seen: the child holds it as the image
+did."
+  (let ((image (romacs--live-image-last)))
+    (when (and image (eq isolate-boot 'world) isolate-world (file-exists-p (plist-get image :file)))
+      (let ((written (romacs--live-image-delta romacs-live-image-process-local))
+            (delta nil))
+        (when (and (eq (car written) 'written)
+                   (catch 'void
+                     (dolist (symbol (cdr written) t)
+                       (unless (default-boundp symbol) (throw 'void nil))
+                       (push (list symbol (default-value symbol) (symbol-plist symbol)) delta)))
+                   (condition-case nil (progn (freeze delta) t) (error nil)))
+          (cons image (nreverse delta)))))))
+
 (defun romacs--live-image-adopted ()
   "In a worker restored from a live image: drop what the session's
 process held and this one does not, once.  Its timers, which would run
@@ -108,7 +135,8 @@ agent service, whose sockets are the session's."
     (ignore-errors (delete-process process)))
   (setq romacs--isolates nil romacs--isolate-inbox nil romacs--isolate-waiting nil
         romacs--isolate-deferred nil romacs--isolate-forks nil)
-  (clrhash romacs--isolate-zygotes)
+  (clrhash romacs--isolate-world-zygotes)
+  (clrhash romacs--isolate-live-zygotes)
   (setq romacs--inotify-watch-list nil)
   (dolist (variable '(romacs-agent-service--listeners romacs-agent-service--peers))
     (when (boundp variable) (set variable nil))))

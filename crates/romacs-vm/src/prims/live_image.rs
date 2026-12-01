@@ -48,3 +48,14 @@ fn live_image_written(cx, generation: Value; optional exclude: Value) {
     let generation = generation.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", generation))?;
     cx.live_image_written(generation, exclude)
 }}
+
+// What a spawn from the session's last live image must carry, past the
+// variables EXCLUDE lists: (written SYMBOL...), the symbols written since
+// the image, whose values and plists go to the child; or (stale SYMBOL
+// WHY), the first whose function, buffer-localness or special declaration
+// changed since (WHY: function, local or special), which no value can
+// carry, so the spawn starts from the world. Nil without an image.
+defsubr! { name = "romacs--live-image-delta", gnu = "romacs:live-image", effect = Reads,
+fn live_image_delta(cx; optional exclude: Value) {
+    cx.live_image_delta(exclude)
+}}

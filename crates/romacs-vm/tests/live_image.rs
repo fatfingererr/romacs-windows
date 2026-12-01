@@ -139,6 +139,13 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert_eq!(adopted["counts"], json!(before), "the image holds every kind as the VM did");
     assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" t)");
     assert_eq!(adopted["fresh"], "((y y y) 43)");
+    // Written since the image: a variable is carried by its value, a
+    // function no spawn can carry makes it start from the world.
+    eval(&mut vm, "(setq live-vector (vector 'y))");
+    let delta = eval(&mut vm, "(let ((delta (romacs--live-image-delta '(live-garbage)))) (list (car delta) (memq 'live-vector delta)))");
+    assert_eq!(delta, "(written (live-vector))", "a variable written since the image is carried");
+    eval(&mut vm, "(fset 'live-function (lambda () 0))");
+    assert_eq!(eval(&mut vm, "(romacs--live-image-delta)"), "(stale live-function function)");
     // Something runs between two steps: the pass is abandoned, and the VM
     // is as the run left it.
     ask(&mut vm, &dir);
