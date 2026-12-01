@@ -1,2 +1,1 @@
 # PKG/FEATURE BINARY_ID  # why the binary needs the feature
-romacs-vm/owner-heaps romacs-vm  # value cells (value_cells_tests)
