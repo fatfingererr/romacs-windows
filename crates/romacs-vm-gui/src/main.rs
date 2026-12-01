@@ -1271,7 +1271,7 @@ fn paint(
     let status_bar = shown.snapshot.status_bar.as_ref().map(|bar| romacs_layout::status_bar_extents(&frame, bar)).unwrap_or_default();
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
-    vm.typing_submitted(&submit_scene_receipt(sender, vm.typing_picture(snapshot).as_ref(), &ends, (frame, children), &shown.animations, presentation)?);
+    vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
     images.borrow_mut().retire_surfaces(sender)?;
     let submit_ns = submit_start.elapsed().as_nanos();
     let activation_start = Instant::now();
@@ -1420,7 +1420,7 @@ fn paint_prompt(
         }).collect::<Vec<_>>()
     });
     images.borrow_mut().publish(sender, std::iter::once(&glyphs).chain(&children))?;
-    let receipt = submit_scene_receipt(sender, frame.typing.as_ref(), &ends, (glyphs, children), &frame.text_animations, presentation)?;
+    let receipt = submit_scene_receipt(sender, (frame.typing.as_ref(), frame.input), &ends, (glyphs, children), &frame.text_animations, presentation)?;
     images.borrow_mut().retire_surfaces(sender)?;
     if let Some(observed) = observed {
         crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","presentation":presentation,"glyphs":observed}));
@@ -1442,17 +1442,18 @@ fn submitted_window(picture: Option<&romacs_vm::TypingPicture>, ends: &[romacs_v
 }
 
 /// Submit the scene, and its receipt once the render thread took it: stamped
-/// here, on the evaluator thread, as `submit_scene` returns.
+/// here, on the evaluator thread, as `submit_scene` returns. PICTURE is the
+/// pending step's window, INPUT whether the scene is a key's first.
 fn submit_scene_receipt(
     sender: &PaintSender,
-    picture: Option<&romacs_vm::TypingPicture>,
+    (picture, input): (Option<&romacs_vm::TypingPicture>, bool),
     ends: &[romacs_vm::WindowEnd],
     (frame, children): (FrameGlyphBuffer, Vec<FrameGlyphBuffer>),
     animations: &[(u64, romacs_display_protocol::text_animation::TextAnimation)],
     presentation: u64,
 ) -> Result<SubmissionReceipt, String> {
     let window = submitted_window(picture, ends, (&frame, &children));
-    sender.submit_scene(frame, children, placed_animations(animations, ends))?;
+    sender.submit_scene(frame, children, placed_animations(animations, ends), input)?;
     let submitted_at = romacs_display_protocol::frame_time::observe_platform_now();
     Ok(SubmissionReceipt { presentation, submitted_at, window })
 }
