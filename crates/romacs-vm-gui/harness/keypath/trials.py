@@ -18,6 +18,7 @@ HELD_SETTLE_NS = 500_000_000
 CADENCE_NS = 100_000_000
 SETTLE_NS = 150_000_000
 MAX_SETTLE_NS = 1_500_000_000
+RETURN_HOLD_NS = 2_000_000
 PHASES = ("single", "sentence", "held")
 
 
@@ -275,15 +276,15 @@ def phase(lab, marker, app, root, spec, row, seed):
         ensure_baseline(lab, marker, time.monotonic_ns())
         target = target_time(seed, spec.refresh)
         if row == "held":
-            trial = held_trial(lab, marker, app, target)
-            yield trial
-            typed = len(trial["letters"])
+            yield held_trial(lab, marker, app, target)
+            lab.tape.discard_before(time.monotonic_ns())
+            # As many letters as the app drew, however late: the motion
+            # workloads that follow start from the same caret.
+            return_caret(lab, marker, app, root, spec, (BACKSPACE, 0), 0)
         else:
             yield from tap_trial(lab, marker, app, text, target)
-            typed = len(text)
-        lab.tape.discard_before(time.monotonic_ns())
-        # The motion workloads that follow start from the same caret.
-        reset(lab, spec.terminal, typed, root)
+            lab.tape.discard_before(time.monotonic_ns())
+            reset(lab, spec.terminal, len(text), root)
 
 
 def warmup(lab, marker, process, root, spec):
@@ -305,3 +306,53 @@ def observe_refresh(lab, roi, hz):
         "problem": (frame_problem(frames[:-2]) or
                     next(("present missing its region pixels" for f in frames[:-2]
                           if f.pixels is None or f.losses), None)) if roi[2] else None}
+
+
+def near(a: Box | None, b: Box | None) -> bool:
+    return bool(a and b) and abs(a[0]-b[0]) <= 1 and abs(a[1]-b[1]) <= 1
+
+
+def caret_now(lab, view, since):
+    """The caret of the last three presents since SINCE when they agree."""
+    recent = [cursor(f) for f in lab.tape.frames(view.roi, since)[-3:]]
+    return recent[0] if len(recent) == 3 and len(set(recent)) == 1 else None
+
+
+def settled_caret(lab, view, app, label, accept=lambda caret: True, timeout=4):
+    """The caret once three presents since now agree on one ACCEPT takes;
+    an error naming the last caret seen at the TIMEOUT."""
+    since, seen = time.monotonic_ns(), []
+    def check():
+        seen.append(caret_now(lab, view, since))
+        return seen[-1] if seen[-1] and accept(seen[-1]) else None
+    try:
+        return wait(check, label, timeout, app)
+    except RuntimeError as exc:
+        raise RuntimeError(f"{exc}: last caret {next((c for c in reversed(seen) if c), None)}, "
+                           f"origin {view.caret}") from None
+
+
+def at_origin(lab, view, app):
+    settled_caret(lab, view, app, "caret settled at its origin", lambda caret: near(caret, view.caret))
+
+
+def return_caret(lab, view, app, root, spec, back, axis):
+    """Return the caret to its origin: the terminal's out-of-band reset, or
+    the key BACK once for each step the caret still stands away along AXIS,
+    each shown before the next is pressed, however many keys the app took."""
+    if spec.terminal:
+        terminal_reset(root)
+        return at_origin(lab, view, app)
+    caret = settled_caret(lab, view, app, "caret before returning")
+    for _ in range(60):
+        if near(caret, view.caret):
+            return None
+        if abs(caret[axis] - view.caret[axis]) <= 1:
+            raise RuntimeError(f"caret returned beside its origin: {caret}, not {view.caret}")
+        if caret[axis] < view.caret[axis]:
+            raise RuntimeError(f"caret returned past its origin: {caret} before {view.caret}")
+        lab.keys.press(back[0], mods=back[1], hold_ns=RETURN_HOLD_NS)
+        moved_from = caret
+        caret = settled_caret(lab, view, app, "caret moved by a return key",
+                              lambda now: not near(now, moved_from))
+    raise RuntimeError("caret did not return to its origin")

@@ -94,6 +94,8 @@ class Keys:
         ready = self.read()
         if ready.get("type") != "ready" or ready.get("clock_id") != time.CLOCK_MONOTONIC:
             raise RuntimeError("keyboard did not establish CLOCK_MONOTONIC")
+        if ready.get("modifiers") != SHIFT | CONTROL:
+            raise RuntimeError("keyboard helper predates Shift and Control; rebuild it with build-native.sh")
         rate, delay = ready.get("repeat_rate"), ready.get("repeat_delay_ms")
         if (rate, delay) != (RATE, DELAY):
             raise RuntimeError(f"seat announced repeat {rate} Hz after {delay} ms, expected {RATE} / {DELAY}")

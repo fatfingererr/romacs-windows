@@ -851,6 +851,14 @@ a narrow column of rows below the caret, and the held one reaches as
 many rows as its repeats. The wrap row says how many keys landed on a
 continuation row: ink right of the caret on a row whose line is blank.
 A held motion row counts each step as a held letter row counts letters.
+Its key is held 510 ms, for about seven steps, shorter than a held
+letter, so a caret moving down from the middle of the window stays clear
+of every app's scroll margin. A step down shorter than half a row is
+refused as a scrolled view. The held letter row and every motion row
+return the caret one key at a time, each shown before the next, so a
+late letter or step cannot leave the next workload off its origin. The
+keyboard helper announces Shift and Control, and an older build is
+refused: rebuild it with `build-native.sh`.
 
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present that shows that cell's settled ink mask. Ink

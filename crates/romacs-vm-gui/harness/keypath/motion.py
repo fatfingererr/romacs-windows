@@ -8,15 +8,14 @@ endpoint is."""
 from dataclasses import dataclass, replace
 import time
 
-from lab import CONTROL, HEIGHT, wait
+from lab import CONTROL, HEIGHT
 from score import Box, crop, cursor, frame_slots, held_summary, ink
-from trials import (HELD_SETTLE_NS, MAX_SETTLE_NS, SETTLE_NS, around, frame_evidence,
-                    frame_problem, settle, target_time, terminal_reset)
+from trials import (HELD_SETTLE_NS, MAX_SETTLE_NS, SETTLE_NS, around, at_origin, frame_evidence,
+                    frame_problem, near, return_caret, settle, target_time)
 
 EMACSEN = ("gnu", "romacs")
 # evdev codes
-F, B, N, P, LEFT, RIGHT, UP, DOWN = 33, 48, 49, 25, 105, 106, 103, 108
-BACK_HOLD_NS = 2_000_000
+F, B, N, P, LEFT, RIGHT, UP, DOWN_ARROW = 33, 48, 49, 25, 105, 106, 103, 108
 # Shorter than a held letter: about seven steps, so a caret moving down
 # from the middle of the window stays clear of every app's scroll margin.
 HELD_MOTION_NS = 510_000_000
@@ -37,7 +36,7 @@ class Motion:
 
 MOTIONS = {
     "forward": Motion(0, (F, CONTROL), (B, CONTROL), (RIGHT, 0), (LEFT, 0)),
-    "down": Motion(1, (N, CONTROL), (P, CONTROL), (DOWN, 0), (UP, 0)),
+    "down": Motion(1, (N, CONTROL), (P, CONTROL), (DOWN_ARROW, 0), (UP, 0)),
 }
 PHASES = ("forward", "forward-held", "down", "down-held")
 DOWN = ("down", "down-held")
@@ -53,10 +52,6 @@ def region(marker, motion, held) -> Box:
     left, top = max(0, x - 4*marker.pitch), max(0, y - 8)
     rows = 11 if held else 4
     return left, top, 12*marker.pitch, min(HEIGHT - top, rows*height + 16)
-
-
-def near(a: Box | None, b: Box | None) -> bool:
-    return bool(a and b) and abs(a[0]-b[0]) <= 1 and abs(a[1]-b[1]) <= 1
 
 
 def moved_problem(origin: Box, destination: Box, axis: int, pitch: int) -> str | None:
@@ -181,52 +176,6 @@ def held_trial(lab, view, app, key, motion, target):
                 repeat_steady=held_summary(stamps[1:]), reason=problem, presents=frame_evidence(frames))
 
 
-def caret_now(lab, view, since):
-    """The caret of the last three presents since SINCE when they agree."""
-    recent = [cursor(f) for f in lab.tape.frames(view.roi, since)[-3:]]
-    return recent[0] if len(recent) == 3 and len(set(recent)) == 1 else None
-
-
-def settled_caret(lab, view, app, label, accept=lambda caret: True, timeout=4):
-    """The caret once three presents since now agree on one ACCEPT takes;
-    an error naming the last caret seen at the TIMEOUT."""
-    since, seen = time.monotonic_ns(), []
-    def check():
-        seen.append(caret_now(lab, view, since))
-        return seen[-1] if seen[-1] and accept(seen[-1]) else None
-    try:
-        return wait(check, label, timeout, app)
-    except RuntimeError as exc:
-        raise RuntimeError(f"{exc}: last caret {next((c for c in reversed(seen) if c), None)}, "
-                           f"origin {view.caret}") from None
-
-
-def at_origin(lab, view, app):
-    settled_caret(lab, view, app, "caret settled at its origin", lambda caret: near(caret, view.caret))
-
-
-def go_back(lab, view, app, root, spec, back, axis):
-    """Return the caret to its origin: the terminal's out-of-band reset, or
-    the undoing key once for each motion the caret still stands away, each
-    shown before the next is pressed."""
-    if spec.terminal:
-        terminal_reset(root)
-        return at_origin(lab, view, app)
-    caret = settled_caret(lab, view, app, "caret before returning")
-    for _ in range(60):
-        if near(caret, view.caret):
-            return None
-        if abs(caret[axis] - view.caret[axis]) <= 1:
-            raise RuntimeError(f"caret returned beside its origin: {caret}, not {view.caret}")
-        if caret[axis] < view.caret[axis]:
-            raise RuntimeError(f"caret returned past its origin: {caret} before {view.caret}")
-        lab.keys.press(back[0], mods=back[1], hold_ns=BACK_HOLD_NS)
-        moved_from = caret
-        caret = settled_caret(lab, view, app, "caret moved by a return key",
-                              lambda now: not near(now, moved_from))
-    raise RuntimeError("caret did not return to its origin")
-
-
 def phase(lab, marker, app, root, spec, row, seed):
     """Drive the motion workload ROW: taps of one motion key, or one held."""
     held = row.endswith("-held")
@@ -239,4 +188,4 @@ def phase(lab, marker, app, root, spec, row, seed):
         target = target_time(seed, spec.refresh)
         yield (held_trial if held else tap_trial)(lab, view, app, key, motion, target)
         lab.tape.discard_before(time.monotonic_ns())
-        go_back(lab, view, app, root, spec, back, motion.axis)
+        return_caret(lab, view, app, root, spec, back, motion.axis)

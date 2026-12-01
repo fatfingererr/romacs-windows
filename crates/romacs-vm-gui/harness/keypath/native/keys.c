@@ -87,7 +87,7 @@ int main(void) {
     wl_keyboard_add_listener(client, &keyboard_events, &repeat);
     if (wl_display_roundtrip(w.display)<0 || repeat.rate < 0 || repeat.delay < 0)
         die("read the seat's wl_keyboard.repeat_info");
-    printf("{\"type\":\"ready\",\"clock_id\":%u,\"repeat_rate\":%d,\"repeat_delay_ms\":%d}\n",
+    printf("{\"type\":\"ready\",\"clock_id\":%u,\"repeat_rate\":%d,\"repeat_delay_ms\":%d,\"modifiers\":3}\n",
            w.clock_id, repeat.rate, repeat.delay);
     wl_keyboard_release(client);
     fflush(stdout);
