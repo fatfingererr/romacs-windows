@@ -158,6 +158,11 @@ pub(crate) struct Mutator {
     /// when bound, kind).
     // GC_CLASS(Root)
     pub(crate) dynamic: Vec<(usize, Value, Value, Let)>,
+    /// The bindings a primitive's body made for the continuation activation
+    /// its `Step::Call` opens (`Vm::bind_for_step`): the engine counts them
+    /// inside it, so its return and its escapes unbind them.
+    // GC_CLASS(Free)
+    pub(crate) step_bound: usize,
     // Quitting and the escapes being unwound: the host's `C-g' word, and
     // what routes a quit or an escape through the engines (quit.rs).
     /// A primitive Lisp called runs a native loop that stops consistently at
@@ -282,6 +287,7 @@ impl Mutator {
             quit_unwinding: Default::default(),
             rooted_write: Default::default(),
             deferred_writes: Default::default(),
+            step_bound: 0,
             unwinding: Default::default(),
             aftermath_runs: Default::default(),
             process_signals: true,
