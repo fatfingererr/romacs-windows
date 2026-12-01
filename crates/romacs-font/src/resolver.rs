@@ -469,8 +469,8 @@ impl FontResolver {
         // family with CH required. Measured against GNU 32.0.50 PGTK: 😀
         // under a monospace face lands on Noto Color Emoji in both; plain
         // enumeration order picked an icon font instead.
-        for face in catalog::sort_faces(&primary.family, ch) {
-            let font = match self.instance(&face, request.pixel_size) {
+        for face in catalog::sort_faces(&primary.family, ch).iter() {
+            let font = match self.instance(face, request.pixel_size) {
                 Ok(font) => font,
                 Err(error) => {
                     tracing::debug!(target: "font_resolver", %error, "skipping unopenable fallback");
