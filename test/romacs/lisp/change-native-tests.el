@@ -8,6 +8,7 @@
 
 (require 'ert)
 (require 'syntax)
+(require 'cl-lib)
 
 (defun change-native-tests--ppss-run ()
   "Edits around a populated `syntax-ppss' cache; the cache after each."
@@ -106,5 +107,72 @@
                 (setq log (cdr log)))
               (should (= calls 2))))
         (remove-variable-watcher 'inhibit-modification-hooks watch)))))
+
+;; An empty insertion changes nothing, and runs no hook and no twin
+;; (insert_from_string's early return); a long insertion at the end
+;; flushes once, as GNU does.
+(ert-deftest change-native-empty-and-long-insertions-flush-as-gnu ()
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"s\" c)\n(d (e\n  f))\n;; x\n(g \"h\")\n(i)\n")
+    (let ((syntax-ppss-max-span 6) (out nil))
+      (syntax-ppss 34) (syntax-ppss 25) (syntax-ppss 12)
+      (goto-char 20)
+      (funcall (byte-compile (lambda () (insert ""))))
+      (push (list (copy-tree syntax-ppss-wide) syntax-propertize--done) out)
+      (goto-char (point-max))
+      (funcall (byte-compile (lambda () (insert (make-string 200 ?y)))))
+      (push (list (copy-tree syntax-ppss-wide) syntax-propertize--done (buffer-size)) out)
+      (should (equal (nreverse out)
+                     '((((12 1 1 8 nil nil nil 0 nil nil (1) nil)
+                         (34 1 32 33 nil nil nil 0 nil nil (32) nil)
+                         (25 1 15 18 nil nil nil 1 nil nil (15) nil)
+                         (12 1 1 8 nil nil nil 0 nil nil (1) nil))
+                        44)
+                       (((12 1 1 8 nil nil nil 0 nil nil (1) nil)
+                         (34 1 32 33 nil nil nil 0 nil nil (32) nil)
+                         (25 1 15 18 nil nil nil 1 nil nil (15) nil)
+                         (12 1 1 8 nil nil nil 0 nil nil (1) nil))
+                        44 243)))))))
+
+;; Romacs's warm-restart retry: a modified visited buffer whose base has a
+;; local `warm-restart-lock-pending' locks its file on its next edit, even
+;; with no hook to run, and only that once.
+(ert-deftest change-native-warm-restart-edit-locks-its-file ()
+  (skip-unless (fboundp 'romacs--insert-printed))
+  (with-temp-buffer
+    (let ((locked nil))
+      (setq buffer-file-name "/tmp/change-native-lock.el"
+            buffer-file-truename "/tmp/change-native-lock.el")
+      (insert "abc")
+      (set-buffer-modified-p t)
+      (setq-local warm-restart-lock-pending t)
+      (cl-letf (((symbol-function 'lock-file) (lambda (file) (push file locked))))
+        (funcall (byte-compile (lambda () (insert "x") (insert "y")))))
+      (should (equal locked '("/tmp/change-native-lock.el")))
+      (should-not (local-variable-p 'warm-restart-lock-pending))
+      (setq buffer-file-name nil))))
+
+;; Under `combine-after-change-calls' a change in another buffer runs the
+;; deferred batch's execution, which, as GNU's, defers it again there.
+(ert-deftest change-native-combined-changes-pass-to-the-next-buffer ()
+  (let ((log nil) (a (get-buffer-create " *change-native-combine*")))
+    (with-current-buffer a
+      (erase-buffer)
+      (insert "abc")
+      (setq-local after-change-functions
+                  (list (lambda (b e l) (push (list 'a b e l) log)))))
+    (unwind-protect
+        (let ((combine-after-change-calls t))
+          (with-current-buffer a (goto-char 2) (insert "X"))
+          (with-temp-buffer
+            (insert "abc")
+            (goto-char 2)
+            (funcall (byte-compile (lambda () (insert "q"))))
+            (push 'in-b log))
+          (push 'body-end log))
+      (combine-after-change-execute))
+    (kill-buffer a)
+    (should (equal (nreverse log) '(in-b body-end)))))
 
 ;;; change-native-tests.el ends here
