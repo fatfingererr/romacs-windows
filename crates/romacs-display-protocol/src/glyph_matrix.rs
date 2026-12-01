@@ -12,11 +12,10 @@ fn default_frame_alpha() -> [f32; 2] {
     [-1.0; 2]
 }
 
-use super::effect_config::EffectsConfig;
 use super::face::{BoxVerticalEdges, FaceAttributes, UnderlineStyle};
 use super::frame_chrome::{FrameChrome, FrameChromeContent, PresentationId};
 use super::frame_glyphs::{
-    ContentTransitionHint, CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer,
+    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer,
     FringeBitmapData, FringeSide, GlyphRowRole, MaterializedFaceData, PhysCursor,
     PresentedWindowGeometry, WindowCursor, WindowInfo,
 };
@@ -1800,7 +1799,6 @@ pub struct FrameDisplayState {
     pub frame_alpha: [f32; 2],
     pub no_accept_focus: bool,
     pub window_infos: Vec<WindowInfo>,
-    pub transition_hints: Vec<ContentTransitionHint>,
     /// Window background rectangles.
     pub backgrounds: Vec<BackgroundItem>,
     /// Face-backed rectangular fills for redisplay-owned blank cells.
@@ -1813,8 +1811,6 @@ pub struct FrameDisplayState {
     /// (`FrameGlyphBuffer::cursor_blinked_off`).
     #[serde(default)]
     pub cursor_blinked_off: bool,
-    /// Per-window cursor effect profiles.
-    pub cursor_effects_by_window: HashMap<DisplayWindowId, EffectsConfig>,
     /// Scroll bars.
     pub scroll_bars: Vec<ScrollBarItem>,
     /// Authoritative active cursor for the frame.
@@ -2333,13 +2329,11 @@ impl FrameDisplayState {
             frame_alpha: [-1.0; 2],
             no_accept_focus: false,
             window_infos: Vec::new(),
-            transition_hints: Vec::new(),
             backgrounds: Vec::new(),
             face_fills: Vec::new(),
             borders: Vec::new(),
             cursors: Vec::new(),
             cursor_blinked_off: false,
-            cursor_effects_by_window: HashMap::default(),
             scroll_bars: Vec::new(),
             phys_cursor: None,
             fringe_bitmaps: HashMap::default(),
@@ -2439,9 +2433,7 @@ impl FrameDisplayState {
             color: c.color,
             cursor_fg: c.cursor_fg,
         });
-        state.cursor_effects_by_window = buf.cursor_effects_by_window.clone();
         state.fringe_bitmaps = buf.fringe_bitmaps.clone();
-        state.transition_hints = buf.transition_hints.clone();
         state.cursor_blinked_off = buf.cursor_blinked_off;
         // Render buffers do not retain buffer-position semantics. Non-active
         // entries therefore round-trip as paint-only cursors; the active entry
@@ -2588,8 +2580,6 @@ impl FrameDisplayState {
 
         // --- Grid conversion ---
 
-        // Copy transition hints
-        buf.transition_hints = self.transition_hints.clone();
         buf.frame_chrome = self.frame_chrome.clone();
         buf.panes = self.panes.clone();
         buf.status_bar = self.status_bar;
@@ -2622,7 +2612,6 @@ impl FrameDisplayState {
                 active: false,
             });
         }
-        buf.cursor_effects_by_window = self.cursor_effects_by_window.clone();
         buf.cursor_blinked_off = self.cursor_blinked_off;
 
         if let Some(cursor) = self.phys_cursor.clone() {

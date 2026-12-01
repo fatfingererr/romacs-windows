@@ -21,8 +21,6 @@ struct Scene {
     glide: Option<(f32, bool)>,
     /// A fringe bitmap wider than its column on the other window's last row.
     fringe: bool,
-    /// The renderer's scroll bar track opacity.
-    track_opacity: f32,
 }
 
 const ROW: f32 = 12.0;
@@ -253,7 +251,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
         cursor: (0, 0, CursorStyle::FilledBox),
         glide: None,
         fringe: false,
-        track_opacity: 0.6,
     };
     let mut steps = vec![("start", start.clone(), true)];
     let mut next = |name, change: &dyn Fn(&mut Scene), visible| {
@@ -328,7 +325,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
     next("a cursor in a line of two heights", &|s| { s.first = 0; s.cursor = (0, 4, CursorStyle::FilledBox); }, true);
     next("a fringe indicator on a line with no text", &|s| { s.right[3] = ""; s.fringe = true; }, true);
     next("the fringe indicator goes", &|s| s.fringe = false, true);
-    next("the scroll bar's track opacity changes", &|s| s.track_opacity = 0.2, true);
     steps
 }
 
@@ -337,14 +333,12 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
         eprintln!("SKIP: no GPU adapter");
         return;
     };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     h.renderer.set_scale_factor(scale);
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let mut order = Vec::new();
     for (name, scene, visible) in sequence() {
         let mut frame = scene_frame(&scene, scale, shared_slots);
         frame.background_alpha = alpha;
-        h.renderer.effects.scroll_bar.track_opacity = scene.track_opacity;
         let mapping = mapping_for_scale(&frame, W, H, scale);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         let (whole_texture, whole_view) = make_tex(&h.renderer, "whole");
@@ -355,7 +349,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             mapping,
             visible,
             animated(&scene),
-            None,
             None,
             None,
         );
@@ -431,7 +424,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
     );
     assert_eq!(painted["a theme change"], Painted::Direct);
     assert_eq!(painted["nothing changed"], Painted::Whole);
-    assert_eq!(painted["the scroll bar's track opacity changes"], Painted::Direct, "a setting the picture was drawn under changed");
 }
 
 #[test]
@@ -461,7 +453,6 @@ fn a_frame_through_the_root_picture_equals_it_drawn_whole_at_a_fractional_scale(
 #[test]
 fn moving_filled_box_matches_whole_over_adjacent_ink() {
     let mut h = try_harness().expect("this comparison requires a GPU adapter");
-    h.renderer.effects.cursor_color_cycle.enabled = false;
 
     for (label, scale, frame_alpha, base_alpha, cursor_alpha) in [
         ("opaque", 1.0, 1.0, 1.0, 1.0),
@@ -542,7 +533,6 @@ fn moving_filled_box_matches_whole_over_adjacent_ink() {
                 mapping,
                 visible,
                 animated_cursor,
-                None,
                 None,
                 None,
             );
@@ -642,7 +632,6 @@ fn typing_through_the_root_picture_equals_whole_frames() {
     use Painted::{Clean, Direct, Regions, Whole};
 
     let mut h = try_harness().expect("typing pixel comparison requires an offscreen GPU adapter");
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
     let steps = [
         (["WiW", ""], (0, 3), Direct),
@@ -660,7 +649,7 @@ fn typing_through_the_root_picture_equals_whole_frames() {
         let mapping = mapping_for(&frame, W, H);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         h.renderer.render_frame_glyphs(
-            &h.view, &frame, &mut h.atlas, mapping, true, None, None, None, None,
+            &h.view, &frame, &mut h.atlas, mapping, true, None, None, None,
         );
         let whole = read_back(&h);
         let target = PaintTarget { view: &h.view, mapping, cursor_visible: true, animated_cursor: None };

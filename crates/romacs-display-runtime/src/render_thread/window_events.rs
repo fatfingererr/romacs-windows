@@ -121,26 +121,6 @@ impl RenderApp {
             .unwrap_or(0)
     }
 
-    fn record_typing_speed_keypress(&mut self, window_id: WindowId) {
-        if !self.effects.typing_speed.enabled {
-            return;
-        }
-        let now = romacs_display_protocol::frame_time::observe_platform_now();
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            window_state.render.record_typing_keypress(now);
-        }
-    }
-
-    pub(super) fn record_idle_dim_activity(&mut self, window_id: WindowId) {
-        if !self.effects.idle_dim.enabled {
-            return;
-        }
-        let now = romacs_display_protocol::frame_time::observe_platform_now();
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            window_state.render.record_idle_activity(now);
-        }
-    }
-
     /// `WindowEvent::Occluded` for native frame `emacs_frame_id`.
     ///
     /// Occlusion is scheduling input: an occluded window presents nothing;
@@ -415,10 +395,6 @@ impl RenderApp {
 
             WindowEvent::Focused(focused) => {
                 let emacs_fid = self.emacs_frame_for_window_event(window_id);
-                if let Some(sched_id) = self.frame_windows.event_frame_for_winit(window_id) {
-                    self.frame_coordinator
-                        .set_focused(super::frame_sched::NativeWindowId(sched_id), focused);
-                }
                 self.handle_window_focus_models(emacs_fid, focused);
                 if let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
                     window.render.compositor.focus_animations(focused);
@@ -485,8 +461,8 @@ impl RenderApp {
                 // only place winit distinguishes left from right, and they
                 // must be recorded before anything consumes the aggregate.
                 self.track_modifier_key(physical_key, state == ElementState::Pressed);
-                // Input never waits for a layer: a key ends every layer
-                // animation where Lisp already put the layer.
+                // Input never waits for a layer: a key settles every
+                // layer's rising glow.
                 if state == ElementState::Pressed {
                     self.frame_windows.finish_top_level_child_frame_animations();
                 }
@@ -556,8 +532,6 @@ impl RenderApp {
                                 },
                                 ingress,
                             );
-                            self.record_idle_dim_activity(window_id);
-                            self.record_typing_speed_keypress(window_id);
                             handled_via_text = true;
                         } else if let Some(keys) =
                             Self::translate_committed_text(s, ordinary_modifiers)
@@ -588,8 +562,6 @@ impl RenderApp {
                                     },
                                     ingress.take(),
                                 );
-                                self.record_idle_dim_activity(window_id);
-                                self.record_typing_speed_keypress(window_id);
                             }
                             handled_via_text = true;
                         }
@@ -620,12 +592,6 @@ impl RenderApp {
                                     self.frame_windows.get_by_winit_mut(window_id)
                             {
                                 window_state.set_mouse_hidden_for_typing(true);
-                            }
-                            if state == ElementState::Pressed {
-                                self.record_typing_speed_keypress(window_id);
-                            }
-                            if self.effects.idle_dim.enabled {
-                                self.record_idle_dim_activity(window_id);
                             }
                             self.send_native_key(
                                 window_id,
@@ -704,9 +670,6 @@ impl RenderApp {
                     state.alt_key(),
                     state.meta_key()
                 );
-                if self.modifiers != old_modifiers {
-                    self.record_idle_dim_activity(window_id);
-                }
             }
 
             WindowEvent::Ime(ime_event) => match ime_event {
@@ -774,8 +737,6 @@ impl RenderApp {
                                 pressed: true,
                                 emacs_frame_id: self.emacs_frame_for_window_event(window_id),
                             });
-                            self.record_idle_dim_activity(window_id);
-                            self.record_typing_speed_keypress(window_id);
                         }
                     }
                 }

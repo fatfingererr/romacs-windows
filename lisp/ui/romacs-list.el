@@ -5,7 +5,8 @@
 
 ;;; Commentary:
 ;; A list: rows drawn as lines in a buffer of `romacs-list-mode' (or a mode
-;; derived from it), under a banner (romacs-banner.el) and over a line of
+;; derived from it), under a banner (the working thread, romacs-working.el)
+;; and over a line of
 ;; key hints.  What a row is belongs to the mode: a plist with at least
 ;; :id, which names it across redraws, and :kind.  The list owns drawing,
 ;; point kept on its row across redraws in every window showing it, row
@@ -22,8 +23,7 @@
 ;;                                  before each group but the first
 ;;   `romacs-list-empty-function'   the text shown with no rows
 ;;   `romacs-list-hint-function'    the last line, WIDTH wide
-;;   `romacs-list-banner'           its banner's pattern, nil for none
-;;   `romacs-list-banner-faces'     its colours, 1 to 4 faces
+;;   `romacs-list-banner'           whether it has a banner
 ;;   `romacs-list-live-function'    whether ROWS have something live: the
 ;;                                  banner moves only then
 ;;   `romacs-list-fresh-function'   a live row as it is now, for its cells
@@ -43,10 +43,9 @@
 (require 'subr-x)
 
 (declare-function romacs-truncate "romacs-truncate" (string width &optional padding))
-(declare-function romacs-banner-still "romacs-banner" (pattern cols rows faces &optional epoch moving))
-(declare-function romacs-banner-show "romacs-banner" (id buffer start pattern cols rows faces moving &optional epoch))
-(declare-function romacs-banner-stop "romacs-banner" (id))
-(declare-function romacs-banner-random-epoch "romacs-banner" ())
+(declare-function romacs-working-still "romacs-working" (cols work &optional running-face))
+(declare-function romacs-working-show "romacs-working" (id buffer start cols &optional work running-face))
+(declare-function romacs-working-stop "romacs-working" (id))
 (declare-function hl-line-highlight "hl-line" ())
 
 (defgroup romacs-list nil
@@ -83,13 +82,8 @@ first.  Nil: no groups.")
   "The list's last line, a function of its width giving it, or nil for none.")
 
 (defvar-local romacs-list-banner nil
-  "The pattern of the list's banner, its first line, as
-`romacs-banner-still' takes it, `random' for one of them chosen as the
-buffer is drawn first, or nil for no banner.  A mode sets its default;
-`romacs-list-banners' chooses per mode.")
-
-(defvar-local romacs-list-banner-faces '(romacs-working-running)
-  "The banner's colour stops, 1 to 4 faces: their foregrounds.")
+  "Whether the list's first line is a banner: the chat's working thread
+\(romacs-working.el), moving while the list has something live.")
 
 (defvar-local romacs-list-live-function #'ignore
   "Whether the list's rows, its argument, have something live: its banner
@@ -104,20 +98,6 @@ again of, once a second.")
 `romacs-list-enter' goes into: nil, the top.")
 
 (defvar-local romacs-list-level nil "The list's level, unless its mode keeps it elsewhere.")
-
-(defcustom romacs-list-banners nil
-  "Each list's banner, by its major mode: (MODE . PATTERN), PATTERN one
-of `romacs-banner-still''s, `random' for one chosen as each list is
-drawn first, or nil for none.  A mode not named keeps its own (the agent
-board's is `thread')."
-  :type '(alist :key-type (symbol :tag "Major mode")
-                :value-type (choice (const :tag "The chat's working thread" thread)
-                                    (const wave) (const rain) (const sparkle) (const sweep)
-                                    (const :tag "One at random" random)
-                                    (const :tag "None" nil)))
-  :group 'romacs-list)
-
-(defconst romacs-list--patterns '(thread wave rain sparkle sweep) "The banner's patterns.")
 
 ;;; Rows in the buffer
 
@@ -225,27 +205,18 @@ cell could not keep its width."
 
 ;;; The banner
 
-(defvar-local romacs-list--pattern nil "The banner's pattern, chosen as the list is drawn first.")
-(defvar-local romacs-list--epoch nil "The seed of the banner's randomness, set once a list.")
-
-(defun romacs-list--banner-pattern ()
-  "The list's banner pattern, chosen once a buffer: `romacs-list-banners'
-for its mode, else the mode's own; `random', one of them."
-  (car (with-memoization romacs-list--pattern
-         (let* ((chosen (assq major-mode romacs-list-banners))
-                (pattern (if chosen (cdr chosen) romacs-list-banner)))
-           (list (if (eq pattern 'random) (seq-random-elt romacs-list--patterns) pattern))))))
-
 (defun romacs-list--banner-id ()
   "The id the buffer's banner shows by."
   (cons 'romacs-list (current-buffer)))
 
-(defun romacs-list--banner (pattern rows width)
-  "WIDTH columns of the banner in PATTERN at rest, for ROWS."
-  (require 'romacs-banner)
-  (romacs-banner-still pattern width 1 romacs-list-banner-faces
-                       (with-memoization romacs-list--epoch (romacs-banner-random-epoch))
-                       (funcall romacs-list-live-function rows)))
+(defun romacs-list--banner-work (rows)
+  "The banner's work for ROWS: running while they have something live."
+  (if (funcall romacs-list-live-function rows) 'running 'idle))
+
+(defun romacs-list--banner (rows width)
+  "WIDTH columns of the banner at rest, for ROWS."
+  (require 'romacs-working)
+  (romacs-working-still width (romacs-list--banner-work rows)))
 
 ;;; Drawing
 
@@ -267,7 +238,7 @@ for its mode, else the mode's own; `random', one of them."
 
 (defun romacs-list--stop-banner ()
   "Show the list's banner no more: there is none unless one was shown."
-  (when (featurep 'romacs-banner) (romacs-banner-stop (romacs-list--banner-id))))
+  (when (featurep 'romacs-working) (romacs-working-stop (romacs-list--banner-id))))
 
 (defun romacs-list-draw (rows width)
   "Draw ROWS, WIDTH columns wide, in the current buffer: the row point was
@@ -275,18 +246,17 @@ on stays under point, else its line.  Shown anew, point is on the first
 row, in a level past its heading."
   (let ((id (plist-get (romacs-list-row) :id))
         (line (line-number-at-pos))
-        (pattern (romacs-list--banner-pattern))
         (inhibit-read-only t))
     (setq romacs-list--width width)
     (erase-buffer)
-    (when pattern (insert (romacs-list--banner pattern rows width) "\n"))
+    (when romacs-list-banner (insert (romacs-list--banner rows width) "\n"))
     (if rows
         (romacs-list--insert-rows rows width)
       (insert (funcall romacs-list-empty-function) "\n"))
     (when romacs-list-hint-function (insert (funcall romacs-list-hint-function width)))
-    (if pattern
-        (romacs-banner-show (romacs-list--banner-id) (current-buffer) (point-min) pattern width 1
-                            romacs-list-banner-faces (funcall romacs-list-live-function rows) romacs-list--epoch)
+    (if romacs-list-banner
+        (romacs-working-show (romacs-list--banner-id) (current-buffer) (point-min) width
+                             (romacs-list--banner-work rows))
       (romacs-list--stop-banner))
     (goto-char (point-min))
     (cond ((romacs-list-goto id))

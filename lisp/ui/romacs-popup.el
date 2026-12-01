@@ -1,4 +1,4 @@
-;;; romacs-popup.el --- Romacs's floating menus: one look, motion and keyboard model  -*- lexical-binding: t -*-
+;;; romacs-popup.el --- Romacs's floating menus: one look and keyboard model  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -108,14 +108,13 @@ one) gives its keys its link colour, else the text's.  Run from
 (add-hook 'romacs-chrome-faces-functions #'romacs-popup--key-spec)
 
 (defconst romacs-popup-look
-  '((panel :radius 8 :padding 10 :motion slide :edge bottom)
-    (palette :radius 8 :padding 10 :motion slide :edge top)
-    (cursor :radius 6 :padding 4 :motion fade :edge top)
-    (hints :radius 6 :padding 4 :motion fade :edge bottom)
-    (card :radius 8 :padding 12 :motion fade :edge bottom)
-    (viewer :radius 10 :padding 12 :motion fade :edge bottom))
-  "Each menu kind's look: corner radius and padding in pixels, and its
-motion: `slide' fades in sliding from its EDGE, `fade' only fades.")
+  '((panel :radius 8 :padding 10)
+    (palette :radius 8 :padding 10)
+    (cursor :radius 6 :padding 4)
+    (hints :radius 6 :padding 4)
+    (card :radius 8 :padding 12)
+    (viewer :radius 10 :padding 12))
+  "Each menu kind's look: corner radius and padding in pixels.")
 
 (defvar romacs-popup--panels (make-hash-table :test 'eq)
   "BUFFER -> t for buffers shown as `panel' menus: while one shows, no
@@ -127,11 +126,10 @@ so what depends on one being shown (transient-map hints) can follow.")
 
 (defun romacs-popup--parameters (kind face)
   "The frame parameters of a KIND menu in FACE: its glass, or GNU's square
-child frame while `romacs-layer-glass' is nil, and its motion."
+child frame while `romacs-layer-glass' is nil."
   (let ((look (alist-get kind romacs-popup-look)))
     `(,@(romacs-layer-glass-parameters romacs-layer-glass face
                                        (plist-get look :padding) (plist-get look :radius))
-      (romacs-layer-motion . ,(plist-get look :motion))
       (romacs-popup-kind . ,kind))))
 
 (cl-defun romacs-popup-show (kind buffer &key anchor columns lines max-lines (face 'romacs-popup))
@@ -179,7 +177,7 @@ MAX-LINES lines (by default the kind's); FACE paints its background."
 (put 'romacs-popup--panel-killed 'permanent-local-hook t)
 
 (defun romacs-popup-hide (buffer)
-  "Hide the menu showing BUFFER, which fades; its frame is kept."
+  "Hide the menu showing BUFFER; its frame is kept."
   (let ((panel (and (get-buffer buffer) (romacs-popup-panel-p (get-buffer buffer)))))
     (romacs-layer-hide buffer)
     (when panel

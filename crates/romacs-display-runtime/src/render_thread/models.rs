@@ -106,8 +106,7 @@ impl RenderApp {
 
     /// Top-level window `emacs_frame_id` submitted a frame whose fresh
     /// glyph passes composited `picture`; `blends_older` is whether its
-    /// composition also showed an older picture
-    /// ([`super::render_pass::model_provenance::blends_older_pictures`]).
+    /// composition also showed an older picture (a pane morph).
     /// The presentation branch of `render_frame_window_impl`.
     pub(super) fn note_models_frame_submitted(
         &mut self,
@@ -123,9 +122,8 @@ impl RenderApp {
     }
 
     /// [`Self::note_models_presented`] for a frame whose composition also
-    /// shows pixels of an older picture than its fresh glyph passes
-    /// ([`super::render_pass::model_provenance::blends_older_pictures`]):
-    /// `picture` is what those passes composited.
+    /// shows pixels of an older picture than its fresh glyph passes (a pane
+    /// morph): `picture` is what those passes composited.
     pub(super) fn note_models_presented_blended(
         &mut self,
         emacs_frame_id: u64,

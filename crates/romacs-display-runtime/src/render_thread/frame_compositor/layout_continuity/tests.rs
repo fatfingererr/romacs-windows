@@ -7,7 +7,7 @@ use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec
 use romacs_display_protocol::presentation_origin::{
     BufferModiff, InteractionSessionId, PresentationOrigin,
 };
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 use romacs_display_protocol::types::{Color, DisplayWindowId, Rect};
 use std::time::Duration;
 
@@ -45,7 +45,6 @@ fn window(id: i64, bounds: Rect) -> WindowInfo {
         buffer_modiff: BufferModiff::new(1),
         bounds,
         geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        line_number_field: None,
         mode_line_height: 20.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -53,8 +52,6 @@ fn window(id: i64, bounds: Rect) -> WindowInfo {
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::from("scratch"),
-        buffer_file_name: String::new(),
-        modified: false,
     }
 }
 
@@ -81,7 +78,6 @@ fn showing_a_window(render: &mut GuiFrameRenderState) {
     render.compositor.baseline = Some(MeasurementBaseline {
         presentation: romacs_display_protocol::frame_chrome::PresentationId::new(1),
         window_infos: vec![window(1, Rect::new(0.0, 0.0, 400.0, 200.0))],
-        background: Color::BLACK,
     });
 }
 
@@ -152,18 +148,6 @@ fn a_drag_discards_layout_motion_an_earlier_install_had_already_armed() {
     install(&mut render, resized(during_a_drag()));
     assert!(!render.compositor.layout.wants_frames());
     assert!(render.compositor.pending.shown_text_replaced.is_empty());
-}
-
-#[test]
-fn a_theme_change_committed_during_a_drag_is_still_observed() {
-    // `suppresses_layout_motion` is about layout. Dropping the cross-fade too
-    // would mean a theme changed mid-drag appears with no transition at all.
-    let mut render = render_state();
-    showing_a_window(&mut render);
-    let mut frame = resized(during_a_drag());
-    frame.background = Color::WHITE;
-    install(&mut render, frame);
-    assert!(render.compositor.pending.theme.is_some());
 }
 
 #[test]

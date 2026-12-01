@@ -76,8 +76,3 @@ pub const fn supports_graphical_face_attribute(
         | GraphicalFaceAttribute::Extend => true,
     }
 }
-
-/// Re-exported effect configuration module for renderer internals and callers.
-pub mod effect_config {
-    pub use romacs_display_protocol::effect_config::*;
-}

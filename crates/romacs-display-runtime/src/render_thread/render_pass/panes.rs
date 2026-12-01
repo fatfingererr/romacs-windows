@@ -106,7 +106,6 @@ fn draw_picture(
         0.0,
         None,
         1.0,
-        [rect.x(), rect.y()],
     );
     Ok(Some(shown.head))
 }

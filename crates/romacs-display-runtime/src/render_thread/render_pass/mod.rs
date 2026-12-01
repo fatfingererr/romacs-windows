@@ -29,23 +29,17 @@
 //!    will answer from. Sampling above the early returns would leave a
 //!    projection describing a frame nobody composed.
 //! 3. The continuity drain runs *after* the surface-loss paths — it is in
-//!    `full_render::detect_transitions`, below every `?` here. An observation
-//!    dropped on one of those returns would lose the scroll measured at
-//!    install, with no later chance to plan it.
+//!    `full_render::drain_continuity`, below every `?` here. An observation
+//!    dropped on one of those returns would be lost with no later chance to
+//!    read it.
 //!
 //! All three are enforced by [`surface::SurfaceAcquired`], which only
 //! `surface::acquire_current_texture` can construct and which each of the three
 //! phases requires. Moving one of them above acquisition does not compile.
 
-// Several render entry points carry the recurring `bg_gradient` RGB-pair tuple
-// parameter, which mirrors the renderer-wgpu API surface; a local type alias
-// would not be reused, so the type-complexity lint is allowed module-wide.
-#![allow(clippy::type_complexity)]
-
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
 mod full_render;
-pub(in crate::render_thread) mod model_provenance;
 mod panes;
 mod present;
 pub(in crate::render_thread) mod retained_static;
@@ -77,8 +71,8 @@ struct RenderedFrameSurface {
     /// What the composed picture holds of the native models (design §6.2).
     models: super::models::ModelPicture,
     /// Whether the composition also shows an older picture than its fresh
-    /// glyph passes, which `models` cannot describe
-    /// ([`model_provenance::blends_older_pictures`]).
+    /// glyph passes, which `models` cannot describe (SOL-REVIEW-2 MUST 2): a
+    /// pane morph placing composition-ring pictures.
     blends_older: bool,
 }
 
@@ -96,7 +90,6 @@ struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &'a ToolbarResources,
@@ -123,7 +116,6 @@ fn render_frame_window_contents(
         inputs.present_mapping,
         cursor_visible,
         inputs.root_animated_cursor,
-        inputs.bg_gradient,
     );
     // Owners' panes, over the root and under its children and overlays.
     let panes_animating = panes::render_pane_layers(renderer, render, surface_view, frame, native.content_size())?;
@@ -180,7 +172,6 @@ fn composition_surface(
 fn render_frame_window_contents_to_surface(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
@@ -197,12 +188,10 @@ fn render_frame_window_contents_to_surface(
         return Err(FrameRenderFailure::WindowNotReady);
     };
     let surface = composition_surface(&mut window_state.render, native.surface_state())?;
-    let frame_has_theme_transition = window_state
-        .render
-        .pending_theme_change()
-        .ok_or(FrameRenderFailure::AwaitingContent)?;
-    let feature_plan =
-        render_policy.plan_frame(frame_has_theme_transition, renderer.has_frame_post());
+    if !window_state.render.has_current_frame() {
+        return Err(FrameRenderFailure::AwaitingContent);
+    }
+    let feature_plan = render_policy.plan_frame(renderer.has_frame_post());
     let targets = composition_targets::prepare_frame_targets_for_scene(
         renderer,
         &mut window_state.render,
@@ -214,7 +203,6 @@ fn render_frame_window_contents_to_surface(
     let result = render_frame_window_contents_reserved(
         renderer,
         window_state,
-        bg_gradient,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,
@@ -234,7 +222,6 @@ fn render_frame_window_contents_to_surface(
 fn render_frame_window_contents_reserved(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
@@ -360,7 +347,7 @@ fn render_frame_window_contents_reserved(
     // running.
     let need_offscreen = feature_plan.compose_offscreen || !pane_blits.is_empty();
 
-    let (mut frame, mut hints) = render
+    let mut frame = render
         .take_current_frame_for_render(&acquired)
         .ok_or(FrameRenderFailure::AwaitingContent)?;
     romacs_display_protocol::present_trace::record(
@@ -368,7 +355,6 @@ fn render_frame_window_contents_reserved(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    feature_plan.prepare_frame(&mut frame, &mut hints);
     render.begin_presentable_render();
     if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
         let frame = std::sync::Arc::make_mut(&mut frame);
@@ -405,7 +391,7 @@ fn render_frame_window_contents_reserved(
             FrameRenderFailure::WindowNotReady
         })?;
     // Full-frame post shader: compose the ENTIRE frame (content,
-    // transitions, overlays, cursor) into an intermediate texture and
+    // overlays, cursor) into an intermediate texture and
     // shade it into the swapchain as the LAST step, so every present is
     // uniformly post-processed (Ghostty semantics — cursor included) and
     // partial-damage frames cannot mix shaded and unshaded regions.
@@ -430,7 +416,6 @@ fn render_frame_window_contents_reserved(
         present_mapping,
         root_animated_cursor,
         animated_cursor,
-        bg_gradient,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,
@@ -503,7 +488,7 @@ fn render_frame_window_contents_reserved(
         // for every frame afterwards, until some later morph happened to
         // publish again.
         // Eligibility excludes every composition that shows an older
-        // picture (pane placement, transitions, child crossfades): the
+        // picture (pane placement, child crossfades): the
         // raster's own provenance is the whole picture.
         return Ok(RenderedFrameSurface {
             output,
@@ -516,7 +501,7 @@ fn render_frame_window_contents_reserved(
 
     // Rotated here rather than at the top of the frame: every path above
     // returns without composing anything, and advancing for a frame that
-    // is never drawn would retire the picture a transition still needs.
+    // is never drawn would retire the picture a pane motion still needs.
     let composition = need_offscreen
         .then(|| composition_targets::advance_frame_composition(renderer, render, surface_size))
         .flatten();
@@ -529,7 +514,6 @@ fn render_frame_window_contents_reserved(
             composition,
             &composition_view,
             &frame,
-            &hints,
             &inputs,
             feature_plan.accept_derived_effects,
             &pane_blits,
@@ -541,7 +525,6 @@ fn render_frame_window_contents_reserved(
             render,
             &composition_view,
             &frame,
-            &hints,
             &inputs,
             feature_plan.accept_derived_effects,
         ),
@@ -559,9 +542,9 @@ fn render_frame_window_contents_reserved(
     // models its glyph passes (root and child frames) composited now, so a
     // fully clipped glyph pictures nothing.
     let models = super::models::picture_of(renderer.take_drawn_surfaces(), models);
-    // Asked after the composition, so a transition or child crossfade that
-    // finished this frame (showing the new picture alone) no longer counts.
-    let blends_older = model_provenance::blends_older_pictures(render, !pane_blits.is_empty());
+    // A pane morph places composition-ring pictures, which may hold a model
+    // at an older snapshot than the fresh passes composited.
+    let blends_older = !pane_blits.is_empty();
 
     let _non_root = romacs_renderer_wgpu::diagnostics::Span::new(
         romacs_display_protocol::present_trace::Stage::NonRootStart,

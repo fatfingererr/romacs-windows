@@ -395,3 +395,39 @@ fn point_moves_while_the_face_table_grows_lay_out_as_whole() {
     window.point_byte = window.text.utf8.char_indices().nth(1).map_or(0, |c| c.0);
     both(&mut engine, &frame(vec![window]), 2);
 }
+
+/// The frame the engine sends shares its glyphs with the frame it keeps:
+/// sending copies none. When the next frame only moves point, or only
+/// blinks a cursor off, the engine edits what it keeps; each frame it sent
+/// before keeps the glyphs it was sent with, and each new one still equals
+/// a whole layout (`both`).
+#[test]
+fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
+    let mut engine = LayoutEngine::new().unwrap();
+    let mut rng = Rng(77);
+    let mut window = snapshot(&mut rng, 1);
+    window.mode_line = Some(TextSlice { utf8: "-:--  band".into(), face_runs: vec![], raw: vec![], extends: vec![] });
+    let bounds: Vec<usize> = window.text.utf8.char_indices().map(|(at, _)| at).collect();
+    let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
+    let mut sent = vec![];
+    for (step, &point) in bounds.iter().step_by(bounds.len().div_ceil(6).max(1)).enumerate() {
+        window.point_byte = point;
+        window.cursor_off = step % 3 == 2;
+        let frame = frame(vec![window.clone()]);
+        let (painted, _) = engine.layout_frame(&frame, step as u64 + 1, cursor).unwrap();
+        let kept = &engine.last.as_ref().unwrap().frame;
+        assert!(painted.glyphs.shares(&kept.glyphs), "step {step}: the frame sent is not a copy of the one kept");
+        sent.push((painted.glyphs.to_vec(), painted));
+        for (n, (glyphs, earlier)) in sent.iter().enumerate() {
+            assert_eq!(&earlier.glyphs[..], &glyphs[..], "step {step}: frame {n} sent earlier changed");
+        }
+        both(&mut engine, &frame, 100 + step as u64);
+    }
+    // A frame sent and then edited by its receiver leaves the engine's alone.
+    let (mut painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 200, cursor).unwrap();
+    let kept = engine.last.as_ref().unwrap().frame.glyphs.to_vec();
+    painted.glyphs.clear();
+    assert_eq!(&engine.last.as_ref().unwrap().frame.glyphs[..], &kept[..]);
+    let (again, _) = engine.layout_frame(&frame(vec![window]), 201, cursor).unwrap();
+    assert_eq!(&again.glyphs[..], &kept[..], "the next blink frame has the kept glyphs");
+}

@@ -1,14 +1,13 @@
 //! Shared protocol types between layout, renderer, and runtime crates.
 
 // The wide scene-/glyph-builder and FFI-index constructors in this crate
-// (frame_glyphs, scroll_animation, transition_policy) mirror fixed wire/data
+// (frame_glyphs) mirror fixed wire/data
 // layouts; folding their parameters into structs is a separate refactor, so
 // `too_many_arguments` is allowed crate-wide rather than at each of the ~15 sites.
 #![allow(clippy::too_many_arguments)]
 
 pub mod call_count;
 pub mod animated_visual;
-pub(crate) mod child_frame_animation;
 pub mod cursor;
 pub(crate) mod effect_command;
 pub mod effect_config;
@@ -26,6 +25,7 @@ pub mod image_diagnostic;
 pub mod input_progress;
 pub mod interaction_projection;
 pub mod key_repeat_log;
+pub(crate) mod layer;
 pub mod menu;
 pub mod meter;
 pub mod model;
@@ -40,14 +40,12 @@ pub mod presentation_origin;
 pub(crate) mod presented_frame;
 pub mod presented_pointer;
 pub mod scene;
-pub mod scroll_animation;
 pub mod scroll_input;
 pub mod submission;
 pub(crate) mod snapshot_text;
 pub mod terminal_color;
 pub mod text_animation;
 pub(crate) mod toolbar_icon;
-pub mod transition_policy;
 pub(crate) mod tty_palette;
 pub mod types;
 pub(crate) mod ui_types;
@@ -72,15 +70,14 @@ pub use modifier_policy::*;
 pub use present_mapping::*;
 pub use window_chrome::*;
 
-pub use child_frame_animation::*;
+pub use layer::*;
 pub use presented_frame::*;
 pub use presented_pointer::*;
 pub use scene::*;
-pub use scroll_animation::*;
+pub use motion_spec::TransitionEasing;
 pub use scroll_input::*;
 pub use terminal_color::TerminalColor;
 pub use toolbar_icon::*;
-pub use transition_policy::*;
 pub use tty_palette::TtyPalette;
 pub use types::*;
 pub use ui_types::*;

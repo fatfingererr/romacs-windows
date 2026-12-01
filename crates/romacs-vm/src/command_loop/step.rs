@@ -46,7 +46,7 @@ fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut
         let label = symbol(vm, Name::Command);
         vm.root_frame(&[label, vm.rooted(out, 0), Value::NIL])
     });
-    let outcome = super::turn::turn(m, gc, &spec, true, typing.take(), |m, gc| run(m, gc, &state, tick));
+    let outcome = super::turn::turn(m, gc, &spec, typing.take(), |m, gc| run(m, gc, &state, tick));
     m.leaf((spec, state), |vm, (spec, state)| {
         vm.drop_frame(spec);
         vm.drop_frame(state);

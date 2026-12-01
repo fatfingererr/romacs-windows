@@ -20,7 +20,7 @@
 
 use romacs_display_protocol::frame_time::{EventTime, FrameSample};
 use romacs_display_protocol::motion_spec::{MotionSpec, UnitInterval};
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 
 /// Where a motion is at one instant.
 #[derive(Clone, Copy, Debug, PartialEq)]

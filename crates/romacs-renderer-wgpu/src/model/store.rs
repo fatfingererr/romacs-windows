@@ -117,8 +117,7 @@ struct Entry {
     /// What each showing window presented, for picks.
     presented: BTreeMap<WindowKey, Snapshot>,
     /// Windows whose older pictures (composition ring, pinned pane
-    /// pictures, frame/theme transition and child resize crossfade
-    /// sources) may still hold this model's pixels, whether or not the
+    /// pictures and child resize crossfade sources) may still hold this model's pixels, whether or not the
     /// window shows it now: every window that presented it, until that
     /// window's older-picture owners are all discarded (see
     /// [`ModelStore::presented_blended`]).
@@ -429,8 +428,8 @@ impl ModelStore {
             entry.queued_pick = None;
             entry.rendered = None;
             entry.presented.clear();
-            // Every window's composition ring, transition and crossfade
-            // sources died with the device.
+            // Every window's composition ring and crossfade sources died
+            // with the device.
             entry.pictured_in.clear();
             entry.readiness.left_all();
             // Provenance is gone first, so settling cannot report a stale
@@ -815,8 +814,8 @@ impl ModelStore {
     }
 
     /// `window` presented a frame whose composition also shows an older
-    /// picture than its fresh glyph passes (a pane morph, a frame or theme
-    /// transition, a child resize crossfade), with `fresh` what those
+    /// picture than its fresh glyph passes (a pane morph, a child resize
+    /// crossfade), with `fresh` what those
     /// passes composited. The older pixels may hold any model the window
     /// presented before at an older snapshot, which one snapshot cannot
     /// describe (SOL-REVIEW-2 MUST 2). So every model the window now
@@ -827,16 +826,15 @@ impl ModelStore {
     ///
     /// "May still picture" is not current membership (SOL-REVIEW-3 MUST 1):
     /// a window that was hidden or occluded, or presented frames without
-    /// the model, keeps its composition ring and transition sources, which
-    /// a crossfade after exposure blends in. It is every model the window
+    /// the model, keeps its composition ring and crossfade sources, which
+    /// a blend after exposure reads. It is every model the window
     /// presented, fresh or blended, hidden or not, until its older-picture
     /// owners are all discarded: when the window is destroyed
     /// ([`Self::window_destroyed`]), on device loss ([`Self::renderer_lost`]),
     /// or when the model is freed. A settled frame proves nothing here: the
     /// ring's previous slot can be older than the last presented frame
     /// (retained-static frames do not rotate it), and a surface resize
-    /// flushes the ring and frame transitions but not child crossfade
-    /// sources. The cost is a lowered fence during a later blend in a window
+    /// flushes the ring but not child crossfade sources. The cost is a lowered fence during a later blend in a window
     /// that once showed the model.
     pub fn presented_blended(&mut self, window: WindowKey, fresh: &BTreeMap<u32, Snapshot>) {
         self.note_pictured(window, fresh);

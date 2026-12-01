@@ -540,42 +540,49 @@ fn imaged() -> Session {
     session_on(24, Box::new(Decoder { pgtk: gui_probe::Pgtk, next: 0 }))
 }
 
-/// CHANGE, made in place to what rows read, shows at the next redisplay of a
-/// window MAKE and SETTINGS made that reused its last: with point moved
-/// within the window (FIRST) or left where it was (""). The window reuses
-/// its last again after; `force-window-update' in the twin is the oracle.
+const POINT_AT_CHANGE: [(&str, &str); 2] = [("moved", "(forward-char 1)"), ("still", "t")];
+
 fn changed_in_place(name: &str, start: fn() -> Session, make: fn(&mut Session), settings: &str, change: &str) {
-    for first in ["(forward-char 1)", ""] {
+    for point in POINT_AT_CHANGE {
         let (mut reuses, mut full) = (start(), start());
-        for s in [&mut reuses, &mut full] {
-            s.eval("(setq-default mode-line-format \"band\")");
-            make(s);
-            s.eval(settings);
-            for _ in 0..3 { s.paint(); }
-        }
-        let step = |reuses: &mut Session, full: &mut Session, form: &str| {
-            for s in [&mut *reuses, &mut *full] { s.eval(form); }
-            full.eval("(force-window-update)");
-            (reuses.shown(), full.shown())
-        };
-        let before = reuses.count("windows-reused");
-        for at in 0..3 {
-            let (reused, forced) = step(&mut reuses, &mut full, "(forward-char 1)");
-            assert_eq!(reused, forced, "{name}: step {at}, before the change");
-        }
-        assert!(reuses.count("windows-reused") > before, "{name}: the window is reused before the change");
-        let rebuilt = reuses.count("windows-rebuilt");
-        for s in [&mut reuses, &mut full] { s.eval(change); }
-        let (reused, forced) = step(&mut reuses, &mut full, if first.is_empty() { "t" } else { first });
-        assert_eq!(reused, forced, "{name}: the change {change} shows, point {}", if first.is_empty() { "still" } else { "moved" });
-        assert!(reuses.count("windows-rebuilt") > rebuilt, "{name}: {change} is converted for, point {}", if first.is_empty() { "still" } else { "moved" });
-        let before = reuses.count("windows-reused");
-        for at in 0..4 {
-            let (reused, forced) = step(&mut reuses, &mut full, "(forward-char 1)");
-            assert_eq!(reused, forced, "{name}: step {at}, after the change");
-        }
-        assert!(reuses.count("windows-reused") > before, "{name}: the window is reused again after {change}");
+        compare_row_change(name, &mut reuses, &mut full, make, settings, change, point);
     }
+}
+
+/// A change to what rows read must show at the next redisplay and allow reuse again.
+/// The twin forces each redisplay to get its expected result.
+fn compare_row_change(
+    name: &str, reuses: &mut Session, full: &mut Session, make: fn(&mut Session),
+    settings: &str, change: &str, (point, motion): (&str, &str),
+) {
+    for s in [&mut *reuses, &mut *full] {
+        s.eval("(setq-default mode-line-format \"band\")");
+        make(s);
+        s.eval(settings);
+        for _ in 0..3 { s.paint(); }
+    }
+    let step = |reuses: &mut Session, full: &mut Session, form: &str| {
+        for s in [&mut *reuses, &mut *full] { s.eval(form); }
+        full.eval("(force-window-update)");
+        (reuses.shown(), full.shown())
+    };
+    let before = reuses.count("windows-reused");
+    for at in 0..3 {
+        let (reused, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(reused, forced, "{name}: step {at}, before the change");
+    }
+    assert!(reuses.count("windows-reused") > before, "{name}: the window is reused before the change");
+    let rebuilt = reuses.count("windows-rebuilt");
+    for s in [&mut *reuses, &mut *full] { s.eval(change); }
+    let (reused, forced) = step(reuses, full, motion);
+    assert_eq!(reused, forced, "{name}: the change {change} shows, point {point}");
+    assert!(reuses.count("windows-rebuilt") > rebuilt, "{name}: {change} is converted for, point {point}");
+    let before = reuses.count("windows-reused");
+    for at in 0..4 {
+        let (reused, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(reused, forced, "{name}: step {at}, after the change");
+    }
+    assert!(reuses.count("windows-reused") > before, "{name}: the window is reused again after {change}");
 }
 
 /// 60 lines of text with what display tables, control characters, raw bytes
@@ -623,13 +630,36 @@ fn a_buffer_display_table_changed_in_place_shows_where_the_window_is_reused() {
 fn a_glyph_vector_changed_in_place_shows_where_the_window_is_reused() {
     changed_in_both("(aset (aref buffer-display-table ?z) 0 ?R)", "(progn (setq-local buffer-display-table (make-display-table)) (aset buffer-display-table ?z (vector ?Q)))");
 }
+fn row_variable_session() -> Session {
+    let mut s = session();
+    s.vm.eval_source(r#"(setq redisplay-test-defaults
+        (mapcar (lambda (variable)
+                  (cons variable
+                        (when (default-boundp variable)
+                          (list (default-value variable)))))
+                '(nobreak-char-display nobreak-char-ascii-display glyphless-char-display
+                  r1-parent default-text-properties display-raw-bytes-as-hex)))"#).unwrap();
+    s
+}
+
+fn reset_row_variable_trial(s: &mut Session) {
+    s.vm.eval_source(r#"(progn
+        (unless (kill-buffer "tricky") (error "Could not discard the trial buffer"))
+        (dolist (binding redisplay-test-defaults)
+          (if (cdr binding)
+              (set-default (car binding) (cadr binding))
+            (makunbound (car binding)))))"#).unwrap();
+}
+
 #[test]
 fn display_variables_rows_read_show_where_the_window_is_reused() {
+    let (mut reuses, mut full) = (row_variable_session(), row_variable_session());
     for (change, settings) in [
         ("(setq nobreak-char-display nil)", "t"),
         ("(setq nobreak-char-ascii-display t)", "t"),
         ("(setq glyphless-char-display (let ((table (copy-sequence glyphless-char-display))) (aset table ?z 'zero-width) table))", "t"),
-        ("(aset glyphless-char-display ?z 'zero-width)", "t"),
+        // Keep the saved default's table intact while testing an in-place edit.
+        ("(aset glyphless-char-display ?z 'zero-width)", "(setq glyphless-char-display (copy-sequence glyphless-char-display))"),
         ("(aset r1-parent ?z [?Q])", "(progn (setq r1-parent (make-char-table 'display-table)) (setq-local buffer-display-table (make-display-table)) (set-char-table-parent buffer-display-table r1-parent))"),
         ("(setq-local line-prefix \"> \")", "t"),
         // A window a host lays out refuses line and wrap prefixes (display_hosted.rs):
@@ -638,7 +668,14 @@ fn display_variables_rows_read_show_where_the_window_is_reused() {
         ("(setq default-text-properties '(face bold))", "t"),
         ("(setq-local char-property-alias-alist '((invisible hidden-too)))", "(let ((inhibit-modification-hooks t)) (save-excursion (goto-char 1) (put-text-property 1 4 'hidden-too t)))"),
         ("(setq display-raw-bytes-as-hex t)", "(progn (goto-char (point-min)) (insert (string-to-multibyte (unibyte-string 200 201)) \" raw\n\") (goto-char (point-min)))"),
-    ] { changed_in_both(change, settings); }
+    ] {
+        for (path, make) in PATHS {
+            for point in POINT_AT_CHANGE {
+                compare_row_change(path, &mut reuses, &mut full, make, settings, change, point);
+                for s in [&mut reuses, &mut full] { reset_row_variable_trial(s); }
+            }
+        }
+    }
 }
 
 /// An image whose file is rewritten and flushed, and one that did not exist.

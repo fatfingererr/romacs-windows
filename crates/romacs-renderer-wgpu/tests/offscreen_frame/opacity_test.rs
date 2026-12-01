@@ -50,119 +50,7 @@ fn pane_previous_patches_interpolate_complete_colored_pictures() {
     }
 }
 
-#[test]
-fn dispatched_scale_zoom_preserves_overlap_opacity_and_outside_pixels() {
-    use romacs_display_protocol::{
-        DirectionlessTransitionEffect, ResolvedTransitionEffect, TransitionEasing,
-    };
-    let mut h = try_harness().expect("GPU required for ScaleZoom regression");
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    let bounds = romacs_display_protocol::types::Rect::new(8.0, 8.0, 80.0, 48.0);
-    for alpha in [1.0, 0.5] {
-        let mut frame = picture();
-        frame.background = Color::GREEN;
-        frame.background_alpha = alpha;
-        // A broad foreground stipple interior remains fully covered after the
-        // production scale resampling, unlike a one-pixel glyph stem.
-        frame.faces.get_mut(&FaceId::new(0)).unwrap().stipple =
-            Some(Box::new(romacs_display_protocol::StipplePattern {
-                width: 1,
-                height: 1,
-                bits: vec![1],
-            }));
-        frame.add_stretch(20.0, 16.0, 16.0, 24.0, Color::BLACK, FaceId::new(0), false);
-        render(&mut h, &frame, old.view());
-        render(&mut h, &frame, new.view());
-        for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let view = h.view.clone();
-            render(&mut h, &frame, &view);
-            let before = read_back(&h);
-            h.renderer.render_transition_effect(
-                &h.view,
-                old.bind_group(),
-                new.bind_group(),
-                progress,
-                0.0,
-                &bounds,
-                ResolvedTransitionEffect::Directionless(DirectionlessTransitionEffect::ScaleZoom),
-                TransitionEasing::Linear,
-                W,
-                H,
-                frame.background,
-                frame.background_alpha,
-            );
-            let pixels = read_back(&h);
-            let bg = px(&pixels, 70, 45);
-            eprintln!("ScaleZoom {alpha}/{progress}: {bg:?}");
-            assert!(
-                bg[3].abs_diff((255.0_f32 * alpha).round() as u8) <= 1,
-                "ScaleZoom overlap background {alpha}/{progress}: {bg:?}"
-            );
-            for x in [8, 9] {
-                assert!(
-                    px(&pixels, x, 32)[3].abs_diff((255.0_f32 * alpha).round() as u8) <= 1,
-                    "ScaleZoom geometric complement {alpha}/{progress}: {:?}",
-                    px(&pixels, x, 32)
-                );
-            }
-            assert!(
-                opaque_text(&pixels) > 0,
-                "ScaleZoom opaque foreground {alpha}/{progress}"
-            );
-            assert_eq!(px(&pixels, 2, 2), px(&before, 2, 2));
-            assert_eq!(px(&pixels, 94, 62), px(&before, 94, 62));
-        }
-    }
-}
-
 use super::*;
-
-#[test]
-fn dispatched_parallax_adds_overlapping_faded_pictures() {
-    use romacs_display_protocol::{
-        AxisMotionTransitionEffect, ResolvedTransitionEffect, TransitionAxis, TransitionDirection,
-        TransitionEasing,
-    };
-    let mut h = try_harness().expect("GPU required for shared weighted transition regression");
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    for alpha in [1.0, 0.5] {
-        let mut frame = picture();
-        frame.background = Color::GREEN;
-        frame.background_alpha = alpha;
-        render(&mut h, &frame, old.view());
-        render(&mut h, &frame, new.view());
-        let view = h.view.clone();
-        render(&mut h, &frame, &view);
-        h.renderer.render_transition_effect(
-            &h.view,
-            old.bind_group(),
-            new.bind_group(),
-            0.5,
-            0.0,
-            &romacs_display_protocol::types::Rect::new(8.0, 8.0, 80.0, 48.0),
-            ResolvedTransitionEffect::AxisMotion {
-                effect: AxisMotionTransitionEffect::Parallax,
-                axis: TransitionAxis::Horizontal,
-                direction: TransitionDirection::Forward,
-                distance: 32.0,
-            },
-            TransitionEasing::Linear,
-            W,
-            H,
-            frame.background,
-            frame.background_alpha,
-        );
-        let bg = px(&read_back(&h), 48, 48);
-        assert!(
-            bg[3].abs_diff((255.0_f32 * alpha).round() as u8) <= 1,
-            "parallax overlap {alpha}: {bg:?}"
-        );
-    }
-}
 
 use romacs_renderer_wgpu::{
     SnapshotSize,
@@ -227,7 +115,6 @@ fn native_inset_clear_matches_completed_content_opacity() {
                 &mut h.atlas,
                 mapping_for(&frame, cw, ch),
                 false,
-                None,
                 None,
                 None,
                 None,
@@ -303,7 +190,6 @@ fn render(h: &mut Harness, frame: &FrameGlyphBuffer, view: &wgpu::TextureView) {
         None,
         None,
         None,
-        None,
     );
 }
 
@@ -315,40 +201,6 @@ fn opaque_text(buf: &[u8]) -> usize {
             p[0] > 245 && p[1] > 245 && p[2] > 245 && p[3] == 255
         })
         .count()
-}
-
-#[test]
-fn background_alpha_keeps_text_opaque_through_crossfade() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let frame = picture();
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    render(&mut h, &frame, old.view());
-    render(&mut h, &frame, new.view());
-    for mix in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        h.renderer.render_crossfade(
-            &h.view,
-            old.bind_group(),
-            new.bind_group(),
-            mix,
-            &romacs_display_protocol::types::Rect::new(0.0, 0.0, W as f32, H as f32),
-            W,
-            H,
-        );
-        let pixels = read_back(&h);
-        assert!(
-            (127..=129).contains(&px(&pixels, 80, 50)[3]),
-            "background opacity must not compound at mix {mix}"
-        );
-        assert!(
-            opaque_text(&pixels) > 0,
-            "same foreground stays opaque at mix {mix}"
-        );
-    }
 }
 
 #[test]
@@ -379,7 +231,7 @@ fn background_alpha_survives_identity_frame_post() {
 }
 
 #[test]
-fn child_background_alpha_and_lifecycle_opacity_apply_once() {
+fn child_background_alpha_and_frame_opacity_apply_once() {
     let Some(mut h) = try_harness() else {
         eprintln!("SKIP: no GPU adapter");
         return;
@@ -396,7 +248,6 @@ fn child_background_alpha_and_lifecycle_opacity_apply_once() {
                 &mut h.atlas,
                 mapping_for(&parent, W, H),
                 false,
-                None,
                 None,
                 None,
                 None,
@@ -422,7 +273,6 @@ fn child_background_alpha_and_lifecycle_opacity_apply_once() {
                     None,
                     alpha,
                     1.0,
-                    [0.0; 2],
                 )
                 .expect("child picture admitted");
             let pixels = read_back(&h);
@@ -436,136 +286,6 @@ fn child_background_alpha_and_lifecycle_opacity_apply_once() {
             }
         }
     }
-}
-
-#[test]
-fn dispatched_crossfade_and_slide_replace_the_previous_picture() {
-    use romacs_display_protocol::{
-        DirectionlessTransitionEffect, ResolvedTransitionEffect, TransitionAxis,
-        TransitionDirection, TransitionEasing,
-    };
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let frame = picture();
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    render(&mut h, &frame, old.view());
-    render(&mut h, &frame, new.view());
-    let bounds = romacs_display_protocol::types::Rect::new(0.0, 0.0, W as f32, H as f32);
-    for mix in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let destination = h.view.clone();
-        render(&mut h, &frame, &destination);
-        h.renderer.render_transition_effect(
-            &h.view,
-            old.bind_group(),
-            new.bind_group(),
-            mix,
-            0.0,
-            &bounds,
-            ResolvedTransitionEffect::Directionless(DirectionlessTransitionEffect::Crossfade),
-            TransitionEasing::Linear,
-            W,
-            H,
-            frame.background,
-            frame.background_alpha,
-        );
-        let pixels = read_back(&h);
-        assert!((127..=129).contains(&px(&pixels, 80, 50)[3]));
-        assert!(opaque_text(&pixels) > 0, "dispatched crossfade at {mix}");
-    }
-    for axis in [TransitionAxis::Horizontal, TransitionAxis::Vertical] {
-        for direction in [TransitionDirection::Forward, TransitionDirection::Backward] {
-            for mix in [0.0, 0.5, 1.0] {
-                let destination = h.view.clone();
-                render(&mut h, &frame, &destination);
-                let distance = if axis == TransitionAxis::Horizontal {
-                    W
-                } else {
-                    H
-                } as f32;
-                h.renderer.render_transition_slide(
-                    &h.view,
-                    old.bind_group(),
-                    new.bind_group(),
-                    mix,
-                    axis,
-                    direction,
-                    &bounds,
-                    distance,
-                    W,
-                    H,
-                );
-                let pixels = read_back(&h);
-                assert!(
-                    (127..=129).contains(&px(&pixels, 80, 50)[3]),
-                    "slide {axis:?} {direction:?} {mix}"
-                );
-                assert!(
-                    pixels
-                        .chunks_exact(4)
-                        .any(|p| p[0] > 245 && p[1] > 245 && p[2] > 245 && p[3] == 255)
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn transition_postprocess_preserves_alpha_and_color_modulation() {
-    use romacs_display_protocol::{
-        ResolvedTransitionEffect, TransitionDirection, TransitionEasing,
-        VerticalPostProcessTransitionEffect,
-    };
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let mut frame = picture();
-    frame.background = Color::new(0.5, 0.5, 0.5, 1.0);
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    render(&mut h, &frame, old.view());
-    render(&mut h, &frame, new.view());
-    let destination = h.view.clone();
-    render(&mut h, &frame, &destination);
-    let bounds = romacs_display_protocol::types::Rect::new(0.0, 0.0, W as f32, H as f32);
-    h.renderer.render_transition_effect(
-        &h.view,
-        old.bind_group(),
-        new.bind_group(),
-        0.0,
-        0.0,
-        &bounds,
-        ResolvedTransitionEffect::VerticalPostProcess {
-            effect: VerticalPostProcessTransitionEffect::ColorTemperature,
-            direction: TransitionDirection::Forward,
-            distance: H as f32,
-        },
-        TransitionEasing::Linear,
-        W,
-        H,
-        frame.background,
-        frame.background_alpha,
-    );
-    let pixels = read_back(&h);
-    let bg = px(&pixels, 80, 50);
-    assert!(
-        (127..=129).contains(&bg[3]),
-        "postprocess background: {bg:?}"
-    );
-    assert!(
-        bg[0] > bg[2],
-        "temperature tint must survive premultiplied copy: {bg:?}"
-    );
-    assert!(
-        pixels
-            .chunks_exact(4)
-            .any(|p| p[0] > 245 && p[1] > 245 && p[2] > 230 && p[3] == 255)
-    );
 }
 
 fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32) {
@@ -589,7 +309,6 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             None,
             alpha,
             1.0,
-            [0.0; 2],
         )
         .expect("child picture admitted");
 }
@@ -743,7 +462,6 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
             None,
             1.0,
             1.0,
-            [0.0; 2],
         )
     };
     let view = h.view.clone();
@@ -771,107 +489,6 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
     render(&mut h, &parent, &view);
     draw(&mut h, &child).unwrap();
     assert_eq!(read_back(&h), normal);
-}
-
-#[test]
-fn source_over_transitions_fill_uncovered_geometry_with_the_background() {
-    use romacs_display_protocol::{
-        HorizontalTransitionEffect, ResolvedTransitionEffect, TransitionAxis, TransitionDirection,
-        TransitionEasing, VerticalTransitionEffect,
-    };
-    let mut h = try_harness().expect("GPU required for transition coverage regression");
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    let bounds = romacs_display_protocol::types::Rect::new(8.0, 8.0, 80.0, 48.0);
-    let effects = [
-        // Mid-flip the picture spans only x in roughly 36..60.
-        (
-            ResolvedTransitionEffect::CardFlip {
-                axis: TransitionAxis::Horizontal,
-            },
-            0.4,
-        ),
-        // Halfway through a scroll twice the region's height, both tilted
-        // pictures sit wholly outside it.
-        (
-            ResolvedTransitionEffect::Vertical {
-                effect: VerticalTransitionEffect::Tilt,
-                direction: TransitionDirection::Forward,
-                distance: 96.0,
-            },
-            0.5,
-        ),
-        // Past halfway the old picture has faded out entirely while the
-        // last lines have not begun their reveal.
-        (
-            ResolvedTransitionEffect::Horizontal {
-                effect: HorizontalTransitionEffect::TypewriterReveal,
-                direction: TransitionDirection::Forward,
-            },
-            0.6,
-        ),
-    ];
-    for alpha in [1.0, 0.5] {
-        let mut frame = picture();
-        frame.background = Color::GREEN;
-        frame.background_alpha = alpha;
-        render(&mut h, &frame, old.view());
-        render(&mut h, &frame, new.view());
-        let expected = (255.0_f32 * alpha).round() as u8;
-        for (effect, progress) in effects {
-            let view = h.view.clone();
-            render(&mut h, &frame, &view);
-            let before = read_back(&h);
-            h.renderer.render_transition_effect(
-                &h.view,
-                old.bind_group(),
-                new.bind_group(),
-                progress,
-                0.0,
-                &bounds,
-                effect,
-                TransitionEasing::Linear,
-                W,
-                H,
-                frame.background,
-                frame.background_alpha,
-            );
-            let pixels = read_back(&h);
-            if matches!(effect, ResolvedTransitionEffect::Horizontal { .. }) {
-                let p = px(&pixels, 86, 54);
-                assert!(
-                    p[3].abs_diff(expected) <= 1,
-                    "unrevealed typewriter line at alpha {alpha}: {p:?}"
-                );
-                continue;
-            }
-            // No pixel of the transitioned region is left more transparent
-            // than the frame background, wherever the pictures moved.
-            let thinnest = (8..56)
-                .flat_map(|y| (8..88).map(move |x| (x, y)))
-                .min_by_key(|&(x, y)| px(&pixels, x, y)[3])
-                .unwrap();
-            let p = px(&pixels, thinnest.0, thinnest.1);
-            eprintln!("{effect:?} {alpha}: thinnest {thinnest:?} {p:?}");
-            assert!(
-                p[3] >= expected.saturating_sub(1),
-                "{effect:?} uncovered pixel {thinnest:?} at alpha {alpha}: {p:?}"
-            );
-            if matches!(effect, ResolvedTransitionEffect::CardFlip { .. }) {
-                // Mid-flip the corners are background only, at exactly its alpha.
-                for (x, y) in [(9, 9), (9, 32), (86, 54)] {
-                    let p = px(&pixels, x, y);
-                    assert!(
-                        p[3].abs_diff(expected) <= 1,
-                        "CardFlip uncovered pixel ({x},{y}) at alpha {alpha}: {p:?}"
-                    );
-                }
-            }
-            assert_eq!(px(&pixels, 2, 2), px(&before, 2, 2));
-            assert_eq!(px(&pixels, 94, 62), px(&before, 94, 62));
-        }
-    }
 }
 
 #[test]

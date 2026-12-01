@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape, Size};
 use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec, UnitBezier};
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 use romacs_display_protocol::text_animation::LogoColours;
 use romacs_scene::diff::{Diff, Op, Rev};
 use romacs_scene::motion::{Animate, Policy, Repeat};

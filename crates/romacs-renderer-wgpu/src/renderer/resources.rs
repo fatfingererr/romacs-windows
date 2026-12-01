@@ -16,9 +16,6 @@ use crate::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVer
 pub(crate) struct Pipelines {
     pub(crate) rect: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) background_rect: DeferredResource<wgpu::RenderPipeline>,
-    pub(crate) transition_background_add: DeferredResource<wgpu::RenderPipeline>,
-    pub(crate) transition_composition_marked: DeferredResource<wgpu::RenderPipeline>,
-    pub(crate) transition_uncovered_background: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) background_rounded_rect: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) transparent_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) rounded_rect: DeferredResource<wgpu::RenderPipeline>,
@@ -31,7 +28,6 @@ pub(crate) struct Pipelines {
     pub(super) surface_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(super) native_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) composition: DeferredResource<wgpu::RenderPipeline>,
-    pub(crate) crossfade_add: DeferredResource<wgpu::RenderPipeline>,
     pub(super) picture_interpolate: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) opaque_image: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_background_rect: DeferredResource<wgpu::RenderPipeline>,
@@ -193,18 +189,6 @@ mod deferred_tests {
             ("rect", &renderer.pipelines.rect),
             ("background_rect", &renderer.pipelines.background_rect),
             (
-                "transition_background_add",
-                &renderer.pipelines.transition_background_add,
-            ),
-            (
-                "transition_composition_marked",
-                &renderer.pipelines.transition_composition_marked,
-            ),
-            (
-                "transition_uncovered_background",
-                &renderer.pipelines.transition_uncovered_background,
-            ),
-            (
                 "background_rounded_rect",
                 &renderer.pipelines.background_rounded_rect,
             ),
@@ -219,7 +203,6 @@ mod deferred_tests {
             ("surface_copy", &renderer.pipelines.surface_copy),
             ("native_copy", &renderer.pipelines.native_copy),
             ("composition", &renderer.pipelines.composition),
-            ("crossfade_add", &renderer.pipelines.crossfade_add),
             (
                 "picture_interpolate",
                 &renderer.pipelines.picture_interpolate,

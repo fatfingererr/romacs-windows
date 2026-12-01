@@ -76,7 +76,6 @@ fn install_complete_window_geometry(
                 ..crate::PresentedWindowRegions::default()
             },
         },
-        line_number_field: None,
         mode_line_height: 0.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -84,8 +83,6 @@ fn install_complete_window_geometry(
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::new(),
-        buffer_file_name: String::new(),
-        modified: false,
     });
 }
 
@@ -2883,7 +2880,7 @@ fn frame_display_state_serde_round_trip() {
     );
 }
 
-/// Integer-keyed maps (faces, fringe bitmaps, per-window effects) must
+/// Integer-keyed maps (faces, fringe bitmaps) must
 /// survive JSON, where keys are strings.
 #[test]
 fn frame_display_state_integer_map_keys_round_trip() {
@@ -2891,16 +2888,9 @@ fn frame_display_state_integer_map_keys_round_trip() {
     state
         .faces
         .insert(FaceId::new(42), Face::new(FaceId::new(42)));
-    state
-        .cursor_effects_by_window
-        .insert(crate::types::DisplayWindowId::new(7), Default::default());
     let json = serde_json::to_string(&state).expect("serialize");
     let back: FrameDisplayState = serde_json::from_str(&json).expect("deserialize");
     assert!(back.faces.contains_key(&FaceId::new(42)));
-    assert!(
-        back.cursor_effects_by_window
-            .contains_key(&crate::types::DisplayWindowId::new(7))
-    );
 }
 
 /// The resolved font table and `Face::default_resolved_font_id` must survive

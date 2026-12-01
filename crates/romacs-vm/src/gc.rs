@@ -1186,9 +1186,8 @@ impl Vm {
     }
     /// Where a compaction moves each table's entries, and the fillers
     /// in front of each (`Table::compaction_map`), in the order conses,
-    /// closures, cells, objects; what follows an object's index past the
-    /// tables moves with it (`owner-heaps`' owner buffers).
-    fn compaction_maps(&mut self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
+    /// closures, cells, objects.
+    fn compaction_maps(&self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
         let tables = [
             self.conses.compaction_map(pads),
             self.closures.compaction_map(pads),
@@ -1197,8 +1196,6 @@ impl Vm {
         ];
         let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
         let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
-        #[cfg(feature = "owner-heaps")]
-        self.owner_turns.compacted(&maps[3]);
         (fill, maps)
     }
     /// Whether this collection compacts the tables, moving their entries
@@ -1214,11 +1211,6 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
-        // An owner's entries never move (`owner_heaps.rs`).
-        #[cfg(feature = "owner-heaps")]
-        if self.has_owned_cards() {
-            return false;
-        }
         self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
     }
     /// A collection stopped: the tables hold no marks.
@@ -2061,7 +2053,7 @@ impl Vm {
         self.undo_list_index();
         let undo_limits = self.undo_view();
         let mut pending = self.mark_roots(roots, in_obarray, matches!(r#for, MarkFor::Minor));
-        self.binding_roots(&mut pending, &keep);
+        self.binding_roots(&mut pending);
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
@@ -3544,31 +3536,23 @@ mod tests {
 
 impl Vm {
     /// The running mutator's bindings, to rewrite: the saved values and
-    /// their buffers, and its value cells (`value_cells.rs`).
+    /// their buffers.
     fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
         // HOST(dynamic:saved): collector: marks the saved values
         for (_, v, buffer, _) in &mut self.mutator.dynamic {
             rewrite(v);
             rewrite(buffer);
         }
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(rewrite);
     }
-    /// The running mutator's bindings as roots onto PENDING, those KEEP
-    /// takes: each binding's saved and active values, buffer and symbol,
-    /// and its value cells, roots of every collection, a minor's too, as no
-    /// card records their writes (`value_cells.rs`).
-    fn binding_roots(&mut self, pending: &mut Vec<Value>, keep: &impl Fn(&Value) -> bool) {
+    /// The running mutator's bindings as roots onto PENDING: each binding's
+    /// saved and active values, buffer and symbol.
+    fn binding_roots(&self, pending: &mut Vec<Value>) {
         // HOST(dynamic:saved): collector: forwards the saved values
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             // Both saved and active values stay roots even if Lisp switches
             // away from their buffer during the dynamic extent.
             pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(&mut |v| if keep(v) { pending.push(*v) });
-        #[cfg(not(feature = "owner-heaps"))]
-        let _ = keep;
     }
 }
 

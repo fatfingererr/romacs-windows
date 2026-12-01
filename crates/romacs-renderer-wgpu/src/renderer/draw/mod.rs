@@ -33,13 +33,7 @@ impl WgpuRenderer {
         background.a *= opacity;
         let mut draw = self.begin_draw(placement.target);
         let size = draw.target.surface.logical_size();
-        draw.parameters = draw.renderer.parameters_for(
-            [size.width(), size.height()],
-            0.0,
-            opacity,
-            1.0,
-            [0.0; 2],
-        );
+        draw.parameters = draw.renderer.parameters_with_alpha([size.width(), size.height()], 0.0, opacity);
         draw.renderer.paint_blit(
             draw.target,
             &draw.parameters,
