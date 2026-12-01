@@ -1,91 +1,8 @@
-use super::{
-    CursorColorPolicy, CursorShape, FilledBoxPresentation, PresentedCursorPaint,
-    ResolvedCursorPaint,
-};
-use romacs_display_protocol::CursorColorCycleConfig;
+use super::{CursorShape, FilledBoxPresentation, PresentedCursorPaint, ResolvedCursorPaint};
 use romacs_display_protocol::frame_glyphs::DisplaySlotId;
-use romacs_display_protocol::frame_time::observe_platform_now;
 use romacs_display_protocol::types::{
     AnimatedCursor, Color, DisplayFrameId, DisplayWindowId, Rect,
 };
-
-#[test]
-fn color_cycle_origin_inherits_the_gnu_resolved_cursor_paint() {
-    let cycle = CursorColorCycleConfig::default();
-    let resolved = ResolvedCursorPaint::new(Color::WHITE, Color::BLACK);
-    let origin = observe_platform_now();
-
-    let presented = PresentedCursorPaint::resolve(
-        resolved,
-        CursorColorPolicy::Cycle {
-            config: &cycle,
-            origin,
-        },
-        origin,
-    );
-
-    assert_eq!(presented.body_background, Color::WHITE);
-    assert_eq!(presented.glyph_foreground, Color::BLACK);
-}
-
-#[test]
-fn color_cycle_depends_on_target_time_not_delivered_tick_count() {
-    let cycle = CursorColorCycleConfig {
-        speed: 0.5,
-        saturation: 1.0,
-        lightness: 0.5,
-        ..Default::default()
-    };
-    let resolved = ResolvedCursorPaint::new(Color::BLACK, Color::WHITE);
-    let origin = observe_platform_now();
-    let target = origin.plus(std::time::Duration::from_millis(500));
-    let policy = CursorColorPolicy::Cycle {
-        config: &cycle,
-        origin,
-    };
-
-    let direct = PresentedCursorPaint::resolve(resolved, policy, target);
-    for skipped_sample in [40, 80, 120, 250] {
-        let _ = PresentedCursorPaint::resolve(
-            resolved,
-            policy,
-            origin.plus(std::time::Duration::from_millis(skipped_sample)),
-        );
-    }
-    let after_intermediate_samples = PresentedCursorPaint::resolve(resolved, policy, target);
-
-    assert_eq!(direct, after_intermediate_samples);
-}
-
-#[test]
-fn color_cycle_retains_frame_scale_precision_after_a_year() {
-    let cycle = CursorColorCycleConfig {
-        speed: 0.5,
-        saturation: 1.0,
-        lightness: 0.5,
-        ..Default::default()
-    };
-    let resolved = ResolvedCursorPaint::new(Color::WHITE, Color::BLACK);
-    let origin = observe_platform_now();
-    let after_a_year = origin.plus(std::time::Duration::from_secs(365 * 24 * 60 * 60));
-    let policy = CursorColorPolicy::Cycle {
-        config: &cycle,
-        origin,
-    };
-
-    let first = PresentedCursorPaint::resolve(resolved, policy, after_a_year);
-    let next = PresentedCursorPaint::resolve(
-        resolved,
-        policy,
-        after_a_year.plus(std::time::Duration::from_secs_f64(1.0 / 24.0)),
-    );
-
-    assert_ne!(
-        first, next,
-        "adjacent 24 Hz samples must remain distinct after a year of uptime"
-    );
-    assert_eq!(first.body_background, Color::WHITE);
-}
 
 #[test]
 fn vertical_motion_does_not_inverse_the_destination_glyph_before_the_box_arrives() {
@@ -105,11 +22,8 @@ fn vertical_motion_does_not_inverse_the_destination_glyph_before_the_box_arrives
         corners: None,
         frame_id: DisplayFrameId::new(0),
     };
-    let paint = PresentedCursorPaint::resolve(
-        ResolvedCursorPaint::new(Color::WHITE, Color::BLACK),
-        CursorColorPolicy::Inherit,
-        observe_platform_now(),
-    );
+    let paint =
+        PresentedCursorPaint::resolve(ResolvedCursorPaint::new(Color::WHITE, Color::BLACK));
 
     let presentation = FilledBoxPresentation::resolve(
         window_id,
@@ -138,11 +52,8 @@ fn horizontal_and_vertical_motion_share_one_in_flight_contract() {
         col: 1,
     };
     let destination = Rect::new(22.0, 28.0, 12.0, 18.0);
-    let paint = PresentedCursorPaint::resolve(
-        ResolvedCursorPaint::new(Color::WHITE, Color::BLACK),
-        CursorColorPolicy::Inherit,
-        observe_platform_now(),
-    );
+    let paint =
+        PresentedCursorPaint::resolve(ResolvedCursorPaint::new(Color::WHITE, Color::BLACK));
     let moving_from = |x, y| AnimatedCursor {
         window_id,
         x,
@@ -183,11 +94,8 @@ fn settled_box_owns_the_matching_inverse_video_cell() {
         col: 1,
     };
     let destination = Rect::new(22.0, 28.0, 12.0, 18.0);
-    let paint = PresentedCursorPaint::resolve(
-        ResolvedCursorPaint::new(Color::WHITE, Color::BLACK),
-        CursorColorPolicy::Inherit,
-        observe_platform_now(),
-    );
+    let paint =
+        PresentedCursorPaint::resolve(ResolvedCursorPaint::new(Color::WHITE, Color::BLACK));
 
     let presentation =
         FilledBoxPresentation::resolve(window_id, destination_slot, destination, None, paint);

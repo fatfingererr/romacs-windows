@@ -154,8 +154,6 @@ mod slots;
 mod stamps;
 mod boundary;
 #[cfg(feature = "owner-heaps")]
-mod owner_heaps;
-#[cfg(feature = "owner-heaps")]
 mod value_cells;
 mod heap_part;
 mod gc_mark;
@@ -1489,12 +1487,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     caches_filled: Vec<u32>,
-    /// The owner turns on this mutator (`owner_heaps.rs`): buffers' heaps by
-    /// object index, no Value; a compaction forwards the indices.
-    #[cfg(feature = "owner-heaps")]
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    owner_turns: owner_heaps::Turns,
     /// The objects holding char-table nodes (`gc::shares_nodes`), as the
     /// last collection left them all, or None where no collection since a
     /// compaction, a promotion or a restore knows them: the minor that needs
@@ -1586,12 +1578,9 @@ pub struct Vm {
     // GC_CLASS(Free)
     treesit_plain: Vec<u64>,
     /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it left as they are.
+    /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
-    /// The last frame was that: the next parses, whatever it shows.
-    // GC_CLASS(Free)
-    treesit_parse_owed: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -2003,8 +1992,6 @@ impl Vm {
             shared_holders: None,
             node_writes: 0,
             caches_filled: Vec::new(),
-            #[cfg(feature = "owner-heaps")]
-            owner_turns: owner_heaps::Turns::default(),
             names_added: Vec::new(),
             payload_settled: 0,
             mode_line_forms: Default::default(),
@@ -2023,7 +2010,6 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
-            treesit_parse_owed: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],

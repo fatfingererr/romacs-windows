@@ -231,8 +231,10 @@ fn a_small_edit_is_parsed_off_the_evaluator() {
 }
 
 /// A frame `defer_parse' starts shows a small edit without its parse, and
-/// so without `pre-redisplay-functions' or fontification; the next frame
-/// runs them, however small its own edit. A larger edit never waits.
+/// so without `pre-redisplay-functions' or fontification. A key that comes
+/// before the next frame is shown so too, until the edits since the last
+/// parse pass the limit; a frame with no edit since runs them. A larger
+/// edit never waits.
 #[test]
 fn a_small_edit_shows_for_one_frame_before_its_parse() {
     let mut vm = gnu_lisp(&[]);
@@ -260,12 +262,30 @@ fn a_small_edit_shows_for_one_frame_before_its_parse() {
     vm.eval_source("(insert \"y\")").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(2 2 t)", "the next frame parses, a new edit or not");
+    assert_eq!(counts(&mut vm), "(1 1 nil)", "a key that came first waits too");
+    assert!(vm.deferred_parse_done());
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(2 2 t)", "a frame with no edit since parses");
+    assert!(!vm.deferred_parse_done());
+    // Keys that keep coming first wait until their edits pass the limit.
+    vm.eval_source("(progn (setq fontified 0) (insert \"abcd\"))").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done());
+    vm.eval_source("(insert \"efgh\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done(), "eight bytes since the parse: at the limit");
+    vm.eval_source("(insert \"i\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(3 3 t)", "past the limit the frame parses");
     assert!(!vm.deferred_parse_done());
     vm.eval_source("(progn (setq fontified 0) (insert (make-string 100 ?z)))").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(3 3 t)", "a large edit waits for its parse");
+    assert_eq!(counts(&mut vm), "(4 4 t)", "a large edit waits for its parse");
     assert!(!vm.deferred_parse_done());
     // A parser nothing asks, as an embedded one out of view, holds no one up.
     vm.eval_source("(setq treesit-test-idle (treesit-parser-create 'c nil nil 'idle))").unwrap();

@@ -96,6 +96,10 @@ pub(crate) struct Registry {
     /// the frame.
     // CELL(Plain)
     pub edited: std::cell::Cell<i64>,
+    /// `edited' when a frame last showed the text before its parse: a frame
+    /// with no edit since parses (`Vm::defer_parse').
+    // CELL(Plain)
+    pub kept: std::cell::Cell<i64>,
 }
 /// A copy of a text (a snapshot or a cloned buffer) has no parsers.
 impl Clone for Registry {
@@ -249,13 +253,21 @@ impl Registry {
             visit(parser);
         }
     }
-    /// Whether a parse is due for an edit of LIMIT bytes at most.
+    /// Whether a parse is due for an edit of LIMIT bytes at most, some of
+    /// it since a frame last showed the text before its parse: a parser
+    /// still to reparse, its reparse not landed.
     pub(crate) fn small_edit_due(&self, limit: i64, shared: bool) -> bool {
-        (1..=limit).contains(&self.edited.get())
+        let edited = self.edited.get();
+        (1..=limit).contains(&edited) && edited != self.kept.get()
             && self.parsers.iter().any(|(_, core)| {
-                let core = core.borrow();
-                core.need_reparse && core.can_parse_ahead(shared)
+                let mut core = core.borrow_mut();
+                core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
             })
+    }
+    /// A frame fontifies a window of the text: the next edit counts from here.
+    pub(crate) fn fontified(&self) {
+        self.edited.set(0);
+        self.kept.set(0);
     }
     /// treesit_record_change_1 for every parser of TEXT, edited already,
     /// the change's CHARGE bytes added to `edited`.
@@ -463,7 +475,13 @@ impl<T: Chunks> native::Source for Reader<'_, T> {
         let chunk = text.chunk_from(at);
         let chunk = &chunk[..chunk.len().min(self.visible.1 - at)];
         match text.raw_in(at..at + chunk.len()).first() {
-            Some(&p) if p as usize == at => native::Chunk::Raw([chunk[0] - crate::text::RAW_LEAD_SHIFT, chunk[1]]),
+            Some(&p) if p as usize == at => {
+                let len = crate::text::placeholder_len(chunk[0]);
+                let mut bytes = [0; 4];
+                bytes[..len].copy_from_slice(&chunk[..len]);
+                bytes[0] = crate::text::internal_lead(bytes[0]);
+                native::Chunk::Raw { bytes, len }
+            }
             Some(&p) => native::Chunk::Text(&chunk[..p as usize - at]),
             None => native::Chunk::Text(chunk),
         }

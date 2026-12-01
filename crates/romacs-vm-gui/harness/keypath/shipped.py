@@ -30,7 +30,7 @@ DIFFERENCES = {
         "`--trace-latency` writes input and settlement receipts to stderr.",
         "Installed as an installer does: Lisp compiled ahead of use and the world built beside the executable.",
         "Harness `--load` file: Iosevka 12 pt, the fixture's foreground and background, a magenta caret.",
-        "Harness `--load` file: the caret neither blinks nor animates (no glide, trail, morph or colour cycle).",
+        "Harness `--load` file: the caret neither blinks nor animates (no glide, trail or morph).",
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
         "Harness `--load` file: F8 is the warm barrier.",
         EXPLICIT_ROWS,

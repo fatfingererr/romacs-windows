@@ -8,6 +8,13 @@ use super::super::vertex::RectVertex;
 use super::WgpuRenderer;
 use super::frame_pass::{ChromeLayerVertices, FrameParams, FramePassCtx};
 
+/// A scroll bar thumb's corner radius, as a fraction of its shorter side.
+pub(super) const SCROLL_BAR_THUMB_RADIUS: f32 = 0.4;
+/// How much of its colour's alpha a scroll bar track shows.
+const SCROLL_BAR_TRACK_OPACITY: f32 = 0.6;
+/// How much brighter the thumb of the scroll bar under the pointer is.
+const SCROLL_BAR_HOVER_BRIGHTNESS: f32 = 1.4;
+
 /// The smallest rectangle holding POINTS; None for none.
 fn bounding_box(points: impl Iterator<Item = [f32; 2]>) -> Option<romacs_display_protocol::types::Rect> {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -97,12 +104,12 @@ impl WgpuRenderer {
                     track_color,
                     thumb_color,
                 } => {
-                    // Draw scroll bar track (subtle, configurable opacity)
+                    // Draw scroll bar track (subtle)
                     let subtle_track = Color::new(
                         track_color.r,
                         track_color.g,
                         track_color.b,
-                        track_color.a * self.effects.scroll_bar.track_opacity,
+                        track_color.a * SCROLL_BAR_TRACK_OPACITY,
                     );
                     self.add_rect(&mut cursor_vertices, *x, *y, *width, *height, &subtle_track);
 
@@ -121,7 +128,7 @@ impl WgpuRenderer {
                     // draw site could tell.
                     let hovered = hovered_scroll_bar
                         .is_some_and(|bar| glyph.scroll_bar_identity() == Some(bar));
-                    let bright = self.effects.scroll_bar.hover_brightness;
+                    let bright = SCROLL_BAR_HOVER_BRIGHTNESS;
                     let effective_thumb = if hovered {
                         Color::new(
                             (thumb_color.r * bright).min(1.0),
@@ -172,9 +179,6 @@ impl WgpuRenderer {
         layers: &mut ChromeLayerVertices,
     ) {
         let animated_cursor = &animated_cursor.copied();
-        let cursor_effects = frame
-            .effective_window_cursor_effects(cursor.window_id, &self.effects)
-            .clone();
         self.emit_cursor_visual(
             cursor.window_id,
             frame.cursor_draw_rect(
@@ -187,7 +191,6 @@ impl WgpuRenderer {
             cursor.style,
             &cursor.color,
             cursor.cursor_fg,
-            &cursor_effects,
             cursor_visible,
             animated_cursor,
             cursor.active,

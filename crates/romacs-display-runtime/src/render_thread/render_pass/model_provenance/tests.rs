@@ -35,15 +35,15 @@ fn compositions_showing_an_older_picture_are_recognised_while_they_run() {
     // A pane morph places ring pictures.
     assert!(blends_older_pictures(&render, true), "pane morph");
 
-    // A theme crossfade blends the previous composition in.
+    // A crossfade blends the previous composition in.
     let old = renderer.acquire_snapshot(size).unwrap();
     render
         .compositor
         .transitions
-        .start_theme_crossfade_for_test(old, tween_100ms(), origin);
+        .start_crossfade_for_test(old, tween_100ms(), origin);
     assert!(
         blends_older_pictures(&render, false),
-        "theme crossfade"
+        "crossfade"
     );
     render.compositor.transitions.clear_active_for_test();
     assert!(!blends_older_pictures(&render, false));

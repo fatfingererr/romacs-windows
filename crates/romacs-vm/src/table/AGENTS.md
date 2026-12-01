@@ -1,8 +1,7 @@
 # crates/romacs-vm/src/table
-A table's entries, colours and cards, and the owner heaps over them:
-`crates/romacs-vm/src/table.rs` holds the table, `crates/romacs-vm/src/table/storage.rs`
-its elements, `crates/romacs-vm/src/table/open.rs` where allocation takes free
-entries, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heaps`).
+A table's entries, colours and cards: `crates/romacs-vm/src/table.rs` holds
+the table, `crates/romacs-vm/src/table/storage.rs` its elements,
+`crates/romacs-vm/src/table/open.rs` where allocation takes free entries.
 
 ## Boundary
 - Every element is reached through `Storage`: one at a time by `at` and
@@ -16,7 +15,7 @@ entries, `crates/romacs-vm/src/table/owner.rs` the owner heaps (`owner-heaps`).
 ## Hot paths
 - A hot handler, or a helper it inlines, makes no cold call that returns a
   value: a miss leaves by tail call for its slow handler. Inline tests read
-  `Table::inline_len`, `inline_get` and `store_flags_inline`.
+  `Table::inline_len` and `inline_get`.
 
 ## Unsafe sites
 `store_parts`' unchecked card and colour are kept for cost: the checked path

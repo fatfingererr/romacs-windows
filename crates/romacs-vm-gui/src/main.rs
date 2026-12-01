@@ -1234,12 +1234,9 @@ fn paint(
     let layout_start = Instant::now();
     let (snapshot, selected) = (&shown.snapshot, shown.selected);
     let cursor = selected.map(|selected| (selected, cursor_colour(snapshot)));
-    let (mut frame, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
-    let (mut children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
+    let (frame, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
+    let (children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
     ends.extend(child_ends);
-    if selected.is_some() {
-        steady_cursors(&mut frame, &mut children, snapshot);
-    }
     let layout_ns = layout_start.elapsed().as_nanos();
     let diagnostic_start = Instant::now();
     let resolved_fonts = frame.fonts.len();
@@ -1271,7 +1268,7 @@ fn paint(
     let status_bar = shown.snapshot.status_bar.as_ref().map(|bar| romacs_layout::status_bar_extents(&frame, bar)).unwrap_or_default();
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
-    vm.typing_submitted(&submit_scene_receipt(sender, vm.typing_picture(snapshot).as_ref(), &ends, (frame, children), &shown.animations, presentation)?);
+    vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
     images.borrow_mut().retire_surfaces(sender)?;
     let submit_ns = submit_start.elapsed().as_nanos();
     let activation_start = Instant::now();
@@ -1378,21 +1375,6 @@ fn status_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
     Some(format!("(romacs--status-bar-click {column} 'mouse-{button})"))
 }
 
-/// No cursor colour cycle in any window of SNAPSHOT, its child frames'
-/// too: a minibuffer a layer hosts has its cursor there.
-fn steady_cursors(frame: &mut romacs_display_protocol::FrameGlyphBuffer, children: &mut [romacs_display_protocol::FrameGlyphBuffer],
-                  snapshot: &romacs_layout_input::FrameSnapshot) {
-    let mut effects = romacs_display_protocol::EffectsConfig::default();
-    effects.cursor_color_cycle.enabled = false;
-    let steady = |buffer: &mut romacs_display_protocol::FrameGlyphBuffer, windows: &[romacs_layout_input::PlacedWindowSnapshot]| {
-        for window in windows {
-            buffer.set_window_cursor_effects(romacs_display_protocol::DisplayWindowId::new(window.snapshot.id as i64), effects.clone());
-        }
-    };
-    steady(frame, &snapshot.windows);
-    for (buffer, child) in children.iter_mut().zip(&snapshot.children) { steady(buffer, &child.windows); }
-}
-
 /// Lay out and submit a frame for a prompt waiting inside a command
 /// (prompt.rs). The same cursor policy as `paint`; no VM access, because the
 /// evaluator is suspended in Lisp and redisplay already ran in its own engine.
@@ -1404,10 +1386,9 @@ fn paint_prompt(
     frame: &romacs_vm::HostFrame<'_>,
 ) -> Result<(usize, Vec<romacs_vm::WindowEnd>, SubmissionReceipt), String> {
     let cursor = Some((frame.selected, cursor_colour(&frame.frame)));
-    let (mut glyphs, mut ends) = engine.layout_frame(&frame.frame, presentation, cursor)?;
-    let (mut children, child_ends) = engine.layout_children(&frame.frame, presentation, cursor)?;
+    let (glyphs, mut ends) = engine.layout_frame(&frame.frame, presentation, cursor)?;
+    let (children, child_ends) = engine.layout_children(&frame.frame, presentation, cursor)?;
     ends.extend(child_ends);
-    steady_cursors(&mut glyphs, &mut children, &frame.frame);
     let count = glyphs.glyphs.len();
     let observed = SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed).then(|| {
         std::iter::once(&glyphs).chain(&children).flat_map(|frame| {
@@ -1420,7 +1401,7 @@ fn paint_prompt(
         }).collect::<Vec<_>>()
     });
     images.borrow_mut().publish(sender, std::iter::once(&glyphs).chain(&children))?;
-    let receipt = submit_scene_receipt(sender, frame.typing.as_ref(), &ends, (glyphs, children), &frame.text_animations, presentation)?;
+    let receipt = submit_scene_receipt(sender, (frame.typing.as_ref(), frame.input), &ends, (glyphs, children), &frame.text_animations, presentation)?;
     images.borrow_mut().retire_surfaces(sender)?;
     if let Some(observed) = observed {
         crate::diagnostic_line(&json!({"diagnostic":"submitted-scene","presentation":presentation,"glyphs":observed}));
@@ -1442,17 +1423,18 @@ fn submitted_window(picture: Option<&romacs_vm::TypingPicture>, ends: &[romacs_v
 }
 
 /// Submit the scene, and its receipt once the render thread took it: stamped
-/// here, on the evaluator thread, as `submit_scene` returns.
+/// here, on the evaluator thread, as `submit_scene` returns. PICTURE is the
+/// pending step's window, INPUT whether the scene is a key's first.
 fn submit_scene_receipt(
     sender: &PaintSender,
-    picture: Option<&romacs_vm::TypingPicture>,
+    (picture, input): (Option<&romacs_vm::TypingPicture>, bool),
     ends: &[romacs_vm::WindowEnd],
     (frame, children): (FrameGlyphBuffer, Vec<FrameGlyphBuffer>),
     animations: &[(u64, romacs_display_protocol::text_animation::TextAnimation)],
     presentation: u64,
 ) -> Result<SubmissionReceipt, String> {
     let window = submitted_window(picture, ends, (&frame, &children));
-    sender.submit_scene(frame, children, placed_animations(animations, ends))?;
+    sender.submit_scene(frame, children, placed_animations(animations, ends), input)?;
     let submitted_at = romacs_display_protocol::frame_time::observe_platform_now();
     Ok(SubmissionReceipt { presentation, submitted_at, window })
 }

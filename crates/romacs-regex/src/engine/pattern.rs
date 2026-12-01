@@ -129,7 +129,7 @@ pub struct CompiledPattern {
     /// Multibyte (non-ASCII) character ranges for Charset/CharsetNot opcodes.
     /// Key = bytecode position of the Charset/CharsetNot opcode.
     /// Value = list of inclusive (start_char, end_char) character ranges.
-    pub(crate) multibyte_charsets: FxHashMap<usize, Vec<(char, char)>>,
+    pub(crate) multibyte_charsets: FxHashMap<usize, Vec<(u32, u32)>>,
 
     /// Per-charset POSIX character class flags.
     ///

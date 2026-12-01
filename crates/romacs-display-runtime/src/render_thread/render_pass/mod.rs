@@ -37,11 +37,6 @@
 //! `surface::acquire_current_texture` can construct and which each of the three
 //! phases requires. Moving one of them above acquisition does not compile.
 
-// Several render entry points carry the recurring `bg_gradient` RGB-pair tuple
-// parameter, which mirrors the renderer-wgpu API surface; a local type alias
-// would not be reused, so the type-complexity lint is allowed module-wide.
-#![allow(clippy::type_complexity)]
-
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
 mod full_render;
@@ -96,7 +91,6 @@ struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &'a ToolbarResources,
@@ -123,7 +117,6 @@ fn render_frame_window_contents(
         inputs.present_mapping,
         cursor_visible,
         inputs.root_animated_cursor,
-        inputs.bg_gradient,
     );
     // Owners' panes, over the root and under its children and overlays.
     let panes_animating = panes::render_pane_layers(renderer, render, surface_view, frame, native.content_size())?;
@@ -180,7 +173,6 @@ fn composition_surface(
 fn render_frame_window_contents_to_surface(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
@@ -214,7 +206,6 @@ fn render_frame_window_contents_to_surface(
     let result = render_frame_window_contents_reserved(
         renderer,
         window_state,
-        bg_gradient,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,
@@ -234,7 +225,6 @@ fn render_frame_window_contents_to_surface(
 fn render_frame_window_contents_reserved(
     renderer: &mut WgpuRenderer,
     window_state: &mut GuiFrameWindowState,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
@@ -368,7 +358,7 @@ fn render_frame_window_contents_reserved(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    feature_plan.prepare_frame(&mut frame, &mut hints);
+    feature_plan.prepare_frame(&mut hints);
     render.begin_presentable_render();
     if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
         let frame = std::sync::Arc::make_mut(&mut frame);
@@ -430,7 +420,6 @@ fn render_frame_window_contents_reserved(
         present_mapping,
         root_animated_cursor,
         animated_cursor,
-        bg_gradient,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,

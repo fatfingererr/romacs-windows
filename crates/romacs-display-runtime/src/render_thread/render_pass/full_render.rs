@@ -206,14 +206,10 @@ fn detect_transitions(
     accept_derived_effects: bool,
 ) {
     let pending_continuity = render.take_pending_continuity(acquired, accept_derived_effects);
-    renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
-        detect_frame_transitions(
-            renderer,
-            &mut render.compositor.transitions,
-            &renderer.effects.clone(),
-            hints,
-            pending_continuity,
-            &mut render.compositor.dirty,
-        );
-    });
+    detect_frame_transitions(
+        renderer,
+        &mut render.compositor.transitions,
+        hints,
+        pending_continuity,
+    );
 }

@@ -26,8 +26,8 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
   (the escape kept unless they make their own), then its frame popped.
 - A turn closes on every exit: `romacs-turn-end` iff `owner--turn-start`
   returned (a hook that is still `ignore` is skipped, a void one starts
-  nothing), then the step's typing end, then `boundary()`. Typing begins
-  once per step and ends once, in the command's turn or else in the step.
+  nothing), then the step's typing end. Typing begins once per step and
+  ends once, in the command's turn or else in the step.
 - The step's and the prologue's own writes (`put`) tell no watcher, as
   GNU's C assigns them; a cell's go straight to the stream unless a world
   build tracks it.

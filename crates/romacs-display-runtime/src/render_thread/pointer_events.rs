@@ -879,7 +879,6 @@ impl RenderApp {
         state: ElementState,
         button: MouseButton,
     ) {
-        self.record_idle_dim_activity(window_id);
         if button == MouseButton::Left {
             self.route_model_button(window_id, state);
         }
@@ -896,7 +895,6 @@ impl RenderApp {
             let mut event = None;
             let mut captured_events = Vec::new();
             let mut handled_chrome = false;
-            let mut delivered_mouse_button = false;
             if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
                 let x = window_state.render.mouse_pos.0;
                 let y = window_state.render.mouse_pos.1;
@@ -1161,7 +1159,6 @@ impl RenderApp {
                                     .interaction
                                     .toolbar_press_captured = false;
                             }
-                            delivered_mouse_button = true;
                         }
                         Err(error) => {
                             tracing::error!(
@@ -1181,22 +1178,6 @@ impl RenderApp {
             if let Some(event) = event {
                 self.dispatch_pointer_input(event, window_id);
             }
-            if state == ElementState::Pressed
-                && self.effects.click_halo.enabled
-                && delivered_mouse_button
-                && let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id)
-                && let Some((x, y)) = window_state.render.root_frame_point_from_surface(
-                    window_state.render.mouse_pos.0,
-                    window_state.render.mouse_pos.1,
-                )
-            {
-                window_state.render.trigger_click_halo(
-                    x,
-                    y,
-                    romacs_display_protocol::frame_time::observe_platform_now(),
-                    self.effects.click_halo.duration_ms,
-                );
-            }
         }
     }
 
@@ -1205,7 +1186,6 @@ impl RenderApp {
         window_id: WindowId,
         position: PhysicalPosition<f64>,
     ) {
-        self.record_idle_dim_activity(window_id);
         let modifiers = self.modifiers;
         let pointer_frame = self.frame_windows.event_frame_for_winit(window_id);
         if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
@@ -1576,7 +1556,6 @@ impl RenderApp {
                 });
                 self.comms.send_input(input);
             }
-            self.record_idle_dim_activity(window_id);
         }
     }
 }

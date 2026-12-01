@@ -492,6 +492,12 @@ impl Vm {
         Ok(self.allocate_object(Object::Bignum(Box::new(integer))))
     }
 
+    /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
+    /// false when no flag is at hand.
+    pub(crate) fn string_flagged_utf8(&self, value: Value) -> bool {
+        value.index_if(0).is_some_and(|index| matches!(self.objects.get(index.wrapping_sub(1)),
+            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
+    }
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         let index = value.index_if(0)?;
@@ -549,10 +555,6 @@ impl Vm {
         self.charge_payload(payload_bytes(&object));
         self.allocation.allocated += profiled_bytes(&object) as u64;
         self.allocation.consed.count(&object);
-        // A handle's card is its kind's (`owner_heaps.rs`).
-        #[cfg(feature = "owner-heaps")]
-        let index = match self.allocate_handle(object) { Ok(index) => index, Err(object) => self.objects.alloc(object) };
-        #[cfg(not(feature = "owner-heaps"))]
         let index = self.objects.alloc(object);
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }
         Value::reference(index + 1, 0)

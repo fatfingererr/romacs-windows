@@ -309,8 +309,6 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
         false,
         16.0,
         String::new(),
-        String::new(),
-        false,
     );
     window
         .render
@@ -572,7 +570,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         false,
         None,
         None,
-        None,
         base_selection,
     );
     let base = presented_pointer_runtime_render_readback(&harness);
@@ -585,7 +582,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         &mut harness.atlas,
         test_present_mapping(&frame, 140, 24),
         false,
-        None,
         None,
         None,
         hover_selection,
@@ -616,7 +612,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         &mut harness.atlas,
         test_present_mapping(&frame, 140, 24),
         false,
-        None,
         None,
         None,
         leave_selection,

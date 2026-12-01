@@ -19,14 +19,13 @@ use super::cursor::{CursorState, CursorTarget};
 pub(crate) use super::frame_compositor::{FrameCompositor, RetainedStatic};
 use super::{PixelPolicy, geometry_hints::apply_window_geometry_hints};
 use super::state::{
-    FpsCounter, GuiChromeInteractionState, IdleDimState, ImeCursorArea, PendingPointerDamage,
+    FpsCounter, GuiChromeInteractionState, ImeCursorArea, PendingPointerDamage,
     PointerAppearanceState, PresentedInteractionKey, PresentedPointerHit, PresentedPressCapture,
-    TypingSpeedState, WindowChrome,
+    WindowChrome,
 };
 use super::transitions::clear_frame_transition_textures;
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
-use romacs_display_protocol::effect_config::IdleDimConfig;
 use romacs_display_protocol::frame_time::EventTime;
 use romacs_display_protocol::{
     DeviceScale, FrameRect, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
@@ -70,6 +69,12 @@ impl GuiFrameNativeWindowState {
     /// surface frame transparency would only darken the frame.
     pub(super) fn composites_alpha(&self) -> bool {
         self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+    }
+
+    /// Whether a present replaces an image still queued for the display
+    /// (`pacing::replaces_queued`), so a frame may draw ahead of the refresh.
+    pub(super) fn replaces_queued_images(&self) -> bool {
+        crate::presentation::pacing::replaces_queued(self.surface_config.present_mode)
     }
 
     pub(super) fn content_insets(&self) -> romacs_display_protocol::ContentInsets {
@@ -307,8 +312,6 @@ pub(crate) struct ChromeState {
 pub(crate) struct OverlayState {
     pub visual_bell_start: Option<romacs_display_protocol::frame_time::EventTime>,
     pub(super) fps: FpsCounter,
-    pub(super) typing_speed: TypingSpeedState,
-    pub(super) idle_dim: IdleDimState,
     /// The evaluator has been busy long enough to say so (busy_toast.rs).
     pub busy: bool,
 }
@@ -472,8 +475,6 @@ impl GuiFrameRenderState {
                     enabled: fps_enabled,
                     ..FpsCounter::default()
                 },
-                typing_speed: TypingSpeedState::default(),
-                idle_dim: IdleDimState::new(at),
                 busy: false,
             },
             frame_post_src: None,
@@ -2332,24 +2333,6 @@ impl GuiFrameWindowManager {
             dirty |= window_state.render.tick_cursor_size_animation(at);
         });
         dirty
-    }
-
-    pub(super) fn tick_top_level_idle_dim(
-        &mut self,
-        config: &IdleDimConfig,
-        now: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_idle_dim(config, now);
-        });
-        dirty
-    }
-
-    pub(super) fn clear_top_level_idle_dim(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.clear_idle_dim();
-        });
     }
 
     pub(super) fn remove_child_frame_from_top_level_windows(&mut self, frame_id: u64) -> bool {

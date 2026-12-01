@@ -4,14 +4,13 @@
 ;; screen over the fixture, and the fixture itself (shipped.py lists them).
 (setq inhibit-startup-screen t)
 (when (fboundp 'blink-cursor-mode) (blink-cursor-mode -1))
-;; Romacs draws a magenta caret where it is: no glide, trail, morph or
-;; colour cycle that a row would wait on or that would hide the letter.
+;; Romacs draws a magenta caret where it is: no glide, trail or morph
+;; that a row would wait on or that would hide the letter.
 ;; Other motion stays as shipped, and the desktop cannot reduce it.
 (with-eval-after-load 'romacs-effects
   (set-default 'romacs-motion-follow-desktop nil)
   (set-default 'romacs-cursor-motion-enabled nil)
-  (set-default 'romacs-cursor-look-morph 0)
-  (set-default 'romacs-effect-cursor-color-cycle '(:enabled nil)))
+  (set-default 'romacs-cursor-look-morph 0))
 (set-face-attribute 'default nil :family "Iosevka" :height 120
                     :foreground "#e0e0e0" :background "#181818")
 (defun keypath-cursor ()
