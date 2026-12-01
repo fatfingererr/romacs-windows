@@ -805,8 +805,8 @@ forge run --class light --nice 19 --wait --timeout 24 -- \
 
 Use `--app` and `--fixture` repeatedly to select a smaller run. A full
 refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
-after known unsupported combinations, including the GNU Markdown
-availability check. Each session runs single, sentence, and held
+after known unsupported combinations. A Markdown row is n/a in an
+Emacs whose visit of the file gives no Markdown mode. Each session runs single, sentence, and held
 workloads. Smoke uses 20 single presses and one 10 keys/s sentence.
 Timed uses 120 single presses and 12 sentences. Calibration types and
 deletes five real keys before scoring. Both Emacsen then finish the

@@ -74,21 +74,21 @@ The ready marker names the major mode the buffer is in."
     (add-to-list 'treesit-extra-load-path grammars))
   (let ((mode (intern (getenv "KEYPATH_MODE")))
         (explicit (getenv "KEYPATH_EXPLICIT")))
-    (cond
-     ((and (eq mode 'markdown-mode) (not (fboundp mode)))
-      (keypath-ready "n/a stock GNU supplies no Markdown mode"))
-     ((and explicit (not (fboundp mode)))
-      (keypath-ready (format "refused unavailable mode %s" mode)))
-     (t
+    (if (and explicit (not (fboundp mode)))
+        (keypath-ready (format "refused unavailable mode %s" mode))
       (keypath-visit mode explicit)
-      (keypath-editor-spot)
       (cond
+       ;; A visit that falls back to no Markdown mode has none to measure.
+       ((and (eq mode 'markdown-mode) (memq major-mode '(fundamental-mode text-mode)))
+        (keypath-ready (format "n/a the visit gave %s, no Markdown mode" major-mode)))
        ((and explicit (not (eq major-mode mode)))
         (keypath-ready (format "refused %s activated %s" mode major-mode)))
        ((and (string-suffix-p "-ts-mode" (symbol-name major-mode))
              (null (treesit-parser-list)))
         (keypath-ready (format "refused %s has no active parser" major-mode)))
-       (t (keypath-ready (format "ready %s" major-mode))))))))
+       (t
+        (keypath-editor-spot)
+        (keypath-ready (format "ready %s" major-mode)))))))
 
 (defun keypath-terminal ()
   "Open the raw cat fixture in a private Romacs terminal."
