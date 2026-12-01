@@ -742,10 +742,26 @@ use the real configuration directories for their logins:
 Zed, Ghostty and Alacritty on an isolated 1280×900 Wayland output at
 scale 1. Romacs also runs the terminal fixtures in `romacs-term`. Every
 app/fixture starts with a private HOME, XDG directories, and TMPDIR, no
-session D-Bus, and a maximized window. All apps request Iosevka at 12 pt
-(16 px in Zed), the same foreground and background, and a steady magenta
-caret. Cursor geometry is calibrated from pixels. App chrome and glyph
-rasterization may still differ.
+session D-Bus, and a maximized window. Cursor geometry is calibrated from
+pixels.
+
+Each app runs as shipped. The harness shares only what makes the
+comparison possible: Iosevka at 12 pt (16 px in Zed), the same foreground
+and background, a steady magenta caret, Romacs's caret animation off, and
+no startup screen over the fixture. Neither Emacs runs with -Q, and the
+fresh HOME holds no init file. Each app keeps its own electric pairs,
+indentation, line numbers, mode line, bars and caret shape. Romacs runs
+`--loadup`, as an installed session does. Before any session the harness
+stages the Romacs binary under `--output` as `forge install` does. It
+compiles the Lisp with `--compile-lisp-tree` and builds the world with
+`--world-build` into `romacs-vm-gui.worlds` beside the binary. Each session
+restores that world, and a Romacs session that boots Lisp from source is
+refused. The sandbox has a root of the user's own with the host's
+top-level directories bound back. The world store refuses a `/` that
+shows as another user's, and bubblewrap shows the host's `/` that way.
+The report's header gives each Romacs session's world line. Its "As
+shipped, except" section lists every remaining difference, one line per
+app, from [keypath/shipped.py](keypath/shipped.py).
 
 Build the keyboard and heartbeat helpers outside the checkout. The patched
 labwc recipe uses the repo's pinned wlroots and Mesa. Point `--mesa` at the
@@ -813,7 +829,8 @@ the app's graphics information when its logs expose it.
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present that shows that cell's settled ink mask. Ink
 is a pixel more than 48 in some channel from the background and not the
-magenta caret, so antialiased fringes stay out of the mask. A present
+background lit by the magenta caret (the caret, its edge, or Romacs's
+glow around it), so antialiased fringes stay out of the mask. A present
 shows the letter when its ink differs from the settled mask in at most
 3 pixels or a tenth of the settled ink, whichever is more. A sentence
 key's settled mask comes from the presents before the next key, when the
@@ -828,6 +845,10 @@ The sentence starts at the mode's indentation, and Markdown at column 0
 of its paragraph line in every app. Its expected cells are
 spaced from the calibrated caret by the fixed input string. A stable
 observed insertion shift is recorded with the expected and scored cells.
+An electric pair's closer can stand in a key's cell until the key moves
+it on. That key is scored by its own settled ink, and is refused only
+when the cell shows the same ink before and after. Each sentence row's
+detail counts its shifted keys and its keys over a paired closer.
 The native keyboard queues the sentence and spaces physical presses by
 100 ms. The report includes the actual spacing when the host runs late.
 Spaces retain advance and first-change evidence. Individual keys with

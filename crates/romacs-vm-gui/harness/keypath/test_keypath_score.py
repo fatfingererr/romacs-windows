@@ -1,7 +1,7 @@
 """Synthetic frame evidence for the key-to-pixels endpoint."""
 import unittest
 
-from score import Frame, cursor, frame_slots, held_summary, key_record, latency_summary, refresh_summary
+from score import Frame, cursor, frame_slots, held_summary, ink, key_record, latency_summary, refresh_summary
 
 PAPER = bytes((24, 24, 24, 255))
 CARET = bytes((255, 0, 255, 255))
@@ -41,6 +41,11 @@ class InkEndpoint(unittest.TestCase):
         self.assertIsNone(row["reason"])
         self.assertIsNone(row["tL_ns"])
         self.assertGreater(row["tC_ns"], row["t0_ns"])
+
+    def test_a_caret_glow_is_not_ink(self):
+        glow = bytes((105, 15, 105, 255))
+        faint = bytes((0x35, 0x15, 0x35, 255))
+        self.assertEqual(ink(glow + faint + WHITE + GREEN), bytes((0, 0, 1, 1)))
 
     def test_caret_detection_stays_on_pixel_boundaries(self):
         green_then_caret = bytes((24, 255, 0, 255)) + CARET
@@ -121,6 +126,33 @@ class Recolouring(unittest.TestCase):
         row = key_record(tape, 1, GLYPH_CELL, settle_by=tape[2].ns + 1)
         self.assertFalse(row["settled_before_next_key"])
         self.assertEqual(row["tL_ns"], tape[3].ns)
+
+
+class PairedCloser(unittest.TestCase):
+    """An electric pair's closer stands in the cell until the key moves it on."""
+
+    def test_a_letter_replacing_a_closer_is_scored_by_its_own_ink(self):
+        tape = glyphs(WRONG, WRONG, LETTER, LETTER)
+        row = key_record(tape, 1, GLYPH_CELL)
+        self.assertIsNone(row["reason"])
+        self.assertTrue(row["over_ink"])
+        self.assertEqual(row["tC_ns"], tape[2].ns)
+        self.assertEqual(row["tL_ns"], tape[2].ns)
+
+    def test_a_space_moving_a_closer_on_leaves_the_cell_blank(self):
+        tape = glyphs(WRONG, WRONG, BLANK, BLANK)
+        row = key_record(tape, 1, GLYPH_CELL, blank=True)
+        self.assertIsNone(row["reason"])
+        self.assertTrue(row["over_ink"])
+
+    def test_unchanged_ink_is_no_evidence_of_the_key(self):
+        tape = glyphs(LETTER, LETTER, LETTER, LETTER)
+        self.assertEqual(key_record(tape, 1, GLYPH_CELL)["reason"],
+                         "insertion cell shows the same ink before and after")
+
+    def test_a_blank_cell_is_not_over_ink(self):
+        tape = glyphs(BLANK, BLANK, LETTER, LETTER)
+        self.assertFalse(key_record(tape, 1, GLYPH_CELL)["over_ink"])
 
 
 class FrameAccounting(unittest.TestCase):

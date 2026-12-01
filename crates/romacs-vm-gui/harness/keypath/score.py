@@ -33,9 +33,16 @@ def near(rgb, color):
     return all(abs(a - b) <= TOLERANCE for a, b in zip(rgb, color))
 
 
+def caret_light(rgb) -> bool:
+    """Whether RGB is the paper lit by the caret's colour: the caret itself,
+    its antialiased edge, or a glow around it (Romacs's soft caret)."""
+    share = (rgb[0] - BG[0]) / (CURSOR[0] - BG[0])
+    return 0 <= share <= 1 and near(rgb, [b + share*(c - b) for b, c in zip(BG, CURSOR)])
+
+
 def ink(cell: bytes) -> bytes:
     return bytes(max(abs(a - b) for a, b in zip(cell[i:i+3], BG)) > INK_DELTA
-                 and not near(cell[i:i+3], CURSOR) for i in range(0, len(cell), 4))
+                 and not caret_light(cell[i:i+3]) for i in range(0, len(cell), 4))
 
 
 def cursor(frame: Frame) -> Box | None:
@@ -127,12 +134,16 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_b
     window = settled_window(after, masks, None if blank else settle_by)
     after, masks = after[:window], masks[:window]
     final = masks[-1]
+    # An electric pair's closer can stand in the cell before the key; the
+    # key moves it on, and its own settled ink is what the cell must show.
+    prior = ink(baseline)
     record |= dict(tC_ns=changed, settled_mask_sha256=sha256(final).hexdigest(),
-                   settled_ink_pixels=sum(final), settled_before_next_key=window < len(cells))
+                   settled_ink_pixels=sum(final), settled_before_next_key=window < len(cells),
+                   over_ink=any(prior))
     if masks[-2] != final:
         return record | dict(reason="insertion cell did not settle")
-    if any(ink(baseline)):
-        return record | dict(reason="insertion cell already contains ink")
+    if any(prior) and prior == final:
+        return record | dict(reason="insertion cell shows the same ink before and after")
     if bool(any(final)) == blank:
         return record | dict(reason="settled pixels do not show the expected ink or space")
     if blank:

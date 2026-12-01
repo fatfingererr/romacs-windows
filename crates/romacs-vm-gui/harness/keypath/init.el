@@ -1,9 +1,8 @@
 ;;; init.el --- Private key-to-pixels fixture -*- lexical-binding: t; -*-
-(setq inhibit-startup-screen t
-      auto-save-timeout nil
-      create-lockfiles nil
-      make-backup-files nil
-      ring-bell-function #'ignore)
+;; Each Emacs runs as it ships.  This file sets only what the comparison
+;; needs: the shared font and colours, a steady magenta caret, no startup
+;; screen over the fixture, and the fixture itself (shipped.py lists them).
+(setq inhibit-startup-screen t)
 (when (fboundp 'blink-cursor-mode) (blink-cursor-mode -1))
 ;; Romacs draws a magenta caret where it is: no glide, trail, morph or
 ;; colour cycle that a row would wait on or that would hide the letter.
@@ -13,9 +12,6 @@
   (set-default 'romacs-cursor-motion-enabled nil)
   (set-default 'romacs-cursor-look-morph 0)
   (set-default 'romacs-effect-cursor-color-cycle '(:enabled nil)))
-(when (fboundp 'menu-bar-mode) (menu-bar-mode -1))
-(when (fboundp 'tool-bar-mode) (tool-bar-mode -1))
-(when (fboundp 'scroll-bar-mode) (scroll-bar-mode -1))
 (set-face-attribute 'default nil :family "Iosevka" :height 120
                     :foreground "#e0e0e0" :background "#181818")
 (defun keypath-cursor ()
@@ -25,7 +21,6 @@
     (set-face-background 'cursor "#ff00ff")))
 (keypath-cursor)
 (add-hook 'window-setup-hook #'keypath-cursor)
-(setq-default cursor-type 'box truncate-lines t mode-line-format nil)
 
 (defun keypath-ready (text)
   "Write fixture status TEXT for the driver."
@@ -77,9 +72,6 @@ and open a blank span."
       (keypath-ready (format "refused unavailable mode %s" mode)))
      (t
       (funcall mode)
-      (setq-local mode-line-format nil display-line-numbers nil)
-      (when (fboundp 'electric-pair-local-mode) (electric-pair-local-mode -1))
-      (when (fboundp 'electric-indent-local-mode) (electric-indent-local-mode -1))
       (keypath-editor-spot)
       (cond
        ((not (or (eq major-mode mode)

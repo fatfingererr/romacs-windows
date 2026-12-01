@@ -83,16 +83,13 @@ def make_zed(root):
     config = data / "config"
     themes = config / "themes"
     themes.mkdir(parents=True)
+    # As Zed ships, but for the shared font, colours and steady caret, and
+    # what the offline sandbox cannot use (shipped.DIFFERENCES).
     settings = {
-        "theme": "Keypath", "buffer_font_family": FONT, "buffer_font_size": 16,
-        "buffer_font_features": {"calt": False}, "buffer_line_height": {"custom": 1.2},
-        "cursor_shape": "bar", "cursor_blink": False, "show_whitespaces": "none",
-        "gutter": {"line_numbers": False}, "indent_guides": {"enabled": False}, "vim_mode": False,
-        "enable_language_server": False, "show_completions_on_input": False,
-        "auto_update": False, "restore_on_startup": "none",
+        "theme": "Keypath", "buffer_font_family": FONT, "buffer_font_size": 16, "cursor_blink": False,
+        "enable_language_server": False, "auto_update": False, "restore_on_startup": "none",
         "session": {"trust_all_worktrees": True, "restore_unsaved_buffers": False},
-        "telemetry": {"diagnostics": False, "metrics": False}, "show_edit_predictions": False,
-        "use_autoclose": False, "use_auto_surround": False, "soft_wrap": "none",
+        "telemetry": {"diagnostics": False, "metrics": False},
     }
     styles = {"editor.background": BG, "background": BG, "text": FG,
               "editor.foreground": FG, "editor.gutter.background": BG,
@@ -141,16 +138,23 @@ blinking = "Never"
     return config
 
 
-def emacs_command(app, binary, env, args):
-    if args.grammars:
-        env["KEYPATH_GRAMMARS"] = str(args.grammars)
-    if app == "gnu":
-        return [binary, "-Q", "--load", INIT]
+def romacs_env(env, args):
+    """ENV with the Romacs runtime of ARGS and the shared font."""
     env.update(ROMACS_GUI_FONT=FONT, ROMACS_GUI_FONT_SIZE="12",
                ROMACS_RUNTIME_ROOT=str(args.runtime))
     if args.lisp:
         env["ROMACS_LISP_DIR"] = str(args.lisp)
-    return [binary, "-Q", "--loadup", "--trace-latency", "--load", INIT]
+    return env
+
+
+def emacs_command(app, binary, env, args):
+    # Each Emacs as shipped: no -Q, and a fresh HOME with no init file.
+    if args.grammars:
+        env["KEYPATH_GRAMMARS"] = str(args.grammars)
+    if app == "gnu":
+        return [binary, "--load", INIT]
+    romacs_env(env, args)
+    return [binary, "--loadup", "--trace-latency", "--load", INIT]
 
 
 def prepare(root, app, fixture, binary, wayland, args):
@@ -190,8 +194,7 @@ def version(binary, app, env, args):
         digest = file_digest(source, "sha256").hexdigest()
     argv = [binary, "--version"]
     if app.startswith("romacs"):
-        env = env.copy()
-        emacs_command(app, binary, env, args)
+        env = romacs_env(env.copy(), args)
         # The GUI has no --version option. Identify its executable by digest
         # and record the emulated Emacs version from its matching runtime.
         argv = [binary, "--batch", "-Q", "--eval", '(princ emacs-version)']
