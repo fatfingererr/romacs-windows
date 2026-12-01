@@ -76,7 +76,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
-pub use subprocess::ProcessWatch;
+pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
@@ -1634,6 +1634,9 @@ pub struct Vm {
     /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
     // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
+    /// The terminals' hosts this process runs (`terminal_host.rs`): none in
+    /// a copy, whose process has its own.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     terminal_bindings: Vec<terminal_host::TerminalBinding>,
     /// The buffer list's order (buffer_order.rs): roots for collection.
@@ -1932,7 +1935,9 @@ pub struct Vm {
     // Custom symbols' entries are read with their symbol, and will shade at their store.
     // GC_CLASS(Owed)
     conditions: conditions::Registry,
-    /// Embedder `Rooted` handles; see handle.rs.
+    /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
+    /// embedder holds.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
 }

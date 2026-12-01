@@ -62,6 +62,52 @@ pub trait Schema: 'static {
     {
         Some(self.copy(c))
     }
+    /// Whether this value holds a container of more than `LARGE` elements,
+    /// whose copy should be made in steps: a sequence's element is copied
+    /// whole unless it is. Containers answer by their length, without
+    /// looking at their elements.
+    fn large(&self) -> bool {
+        false
+    }
+}
+
+/// The elements past which a container's copy is made in steps.
+pub const LARGE: usize = 256;
+
+/// Scalars a step copies between two looks at the clock.
+const SCALARS: usize = 4096;
+
+/// The LEN elements AT gives copied into the sequence NEW makes, by PUSH,
+/// a step at a time from P's element on (`Schema::copy_step`): each element
+/// resumes in itself, and scalars go a block at a time. The sequence, once
+/// every element is in it.
+pub(crate) fn copy_elements<'a, T: Schema + 'a, S: 'static>(len: usize, at: impl Fn(usize) -> &'a T, p: &mut Partial, c: &mut Copier,
+                                                          new: impl FnOnce() -> S, mut push: impl FnMut(&mut S, T)) -> Option<S> {
+    let mut made = p.made.take().map_or_else(new, |made| *made.downcast::<S>().expect("one type made"));
+    while p.at < len {
+        if T::LEAF {
+            let end = (p.at + SCALARS).min(len);
+            for item in p.at..end {
+                push(&mut made, at(item).copy(c));
+            }
+            p.at = end;
+        } else if at(p.at).large() {
+            let Some(copy) = at(p.at).copy_step(p.inner(), c) else {
+                p.made = Some(Box::new(made));
+                return None;
+            };
+            push(&mut made, copy);
+            p.next();
+        } else {
+            push(&mut made, at(p.at).copy(c));
+            p.at += 1;
+        }
+        if p.at < len && (if T::LEAF { c.spent() } else { c.tick() }) {
+            p.made = Some(Box::new(made));
+            return None;
+        }
+    }
+    Some(made)
 }
 
 /// A pass that makes an image's values hold nothing of the executable,

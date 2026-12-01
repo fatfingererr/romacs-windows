@@ -320,13 +320,23 @@ The frame that resolved it is settled first (`romacs--settle-take')."
 
 ;;;; Spawning
 
+(defvar romacs--isolate-live nil
+  "The session's live image a worker started now adopts in place of the
+world, as `romacs--live-image-last' gives it, or nil: bound around a
+start that may use it (lisp/vm/live-image.el).")
+
 (defun romacs--isolate-boot-arguments ()
-  "The worker's boot arguments for this VM's boot: the world it adopts,
-else the chain from source (a VM that booted from source, or whose world
-is gone), else a bare VM.  A worker with no world boots slower; one that
+  "The worker's boot arguments for this VM's boot: the live image of this
+session it adopts (`romacs--isolate-live'), else the world it adopts, else
+the chain from source (a VM that booted from source, or whose world is
+gone), else a bare VM.  A worker with no world boots slower; one that
 cannot adopt the world refuses it once (the `world-refused' row of
 `romacs--isolate-transition')."
-  (cond ((and (eq isolate-boot 'world) isolate-world)
+  (cond ((and romacs--isolate-live (eq isolate-boot 'world) isolate-world)
+         (append (list "--live-image" (plist-get romacs--isolate-live :file) (cdr isolate-world)
+                       (number-to-string (plist-get romacs--isolate-live :generation)))
+                 (and isolate-compiled-store (list "--compiled-store" isolate-compiled-store))))
+        ((and (eq isolate-boot 'world) isolate-world)
          (append (list "--world" (car isolate-world) (cdr isolate-world))
                  (and isolate-compiled-store (list "--compiled-store" isolate-compiled-store))))
         ((memq isolate-boot '(world source)) (list "--source"))

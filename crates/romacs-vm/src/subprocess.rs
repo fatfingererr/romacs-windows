@@ -623,6 +623,14 @@ impl Drop for ProcessWatch {
     }
 }
 
+/// Whether any of FDS has an event now, without waiting: what an
+/// embedder's idle work asks between its steps (romacs-vm-gui's live
+/// image), as `ProcessWatch` would wake it.
+#[must_use]
+pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
+    poll_now(fds).is_ok_and(|events| events.iter().any(|&event| event != 0))
+}
+
 /// FDS's events now, without waiting: a query, which any caller may make.
 pub(crate) fn poll_now(fds: &[(RawFd, i16)]) -> io::Result<Vec<i16>> {
     match poll_millis(fds, 0) {

@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{command, echo, fonts, grammars, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
+use romacs_vm_gui::{command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
 mod latency;
 mod title;
 mod trigger;
@@ -2080,7 +2080,8 @@ fn evaluate(
                 // quit key runs into the debugger.
                 vm.take_debug_event();
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
-                match terminal_wait::wait(sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
+                // A live image's pass steps here first, while nothing else is due.
+                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
                     terminal_wait::Wake::Input(event) => queue(&host).push_back(event),
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},

@@ -34,7 +34,7 @@ pub struct Copier {
 }
 
 /// Elements copied between two looks at the clock.
-const TICKS: u32 = 64;
+const TICKS: u32 = 8;
 
 impl Copier {
     /// A copier whose steps take as long as they need (`until`).
@@ -74,24 +74,51 @@ impl Copier {
     /// gets a weak pointer to the copy it is making, which a weak pointer
     /// met meanwhile shares.
     pub fn rc<T: ?Sized + 'static>(&mut self, address: usize, make: impl FnOnce(&mut Self) -> std::rc::Rc<T>) -> std::rc::Rc<T> {
-        if let Some(weak) = self.shared.get(&address) {
-            let weak = weak.downcast_ref::<std::rc::Weak<T>>().expect("one type at one address");
-            // Only a value being made has no strong copy yet: a cycle of
-            // strong pointers, which no copy can make.
-            return weak.upgrade().expect("a cycle of shared pointers");
+        if let Some(copy) = self.rc_made(address) {
+            return copy;
         }
         let copy = make(self);
+        self.rc_keep(address, copy)
+    }
+
+    /// The copy of the `Rc` at ADDRESS, once one is made.
+    pub fn rc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::rc::Rc<T>> {
+        let weak = self.shared.get(&address)?.downcast_ref::<std::rc::Weak<T>>().expect("one type at one address");
+        // Only a value being made has no strong copy yet: a cycle of
+        // strong pointers, which no copy can make.
+        Some(weak.upgrade().expect("a cycle of shared pointers"))
+    }
+
+    /// COPY as the copy of the `Rc` at ADDRESS: or the one a weak pointer
+    /// made meanwhile, which the copy shares already.
+    pub fn rc_keep<T: ?Sized + 'static>(&mut self, address: usize, copy: std::rc::Rc<T>) -> std::rc::Rc<T> {
+        if let Some(made) = self.rc_made(address) {
+            return made;
+        }
         self.shared.insert(address, Box::new(std::rc::Rc::downgrade(&copy)));
         copy
     }
 
     /// As `rc`, for an `Arc`.
     pub fn arc<T: ?Sized + 'static>(&mut self, address: usize, make: impl FnOnce(&mut Self) -> std::sync::Arc<T>) -> std::sync::Arc<T> {
-        if let Some(weak) = self.shared.get(&address) {
-            let weak = weak.downcast_ref::<std::sync::Weak<T>>().expect("one type at one address");
-            return weak.upgrade().expect("a cycle of shared pointers");
+        if let Some(copy) = self.arc_made(address) {
+            return copy;
         }
         let copy = make(self);
+        self.arc_keep(address, copy)
+    }
+
+    /// As `rc_made`, for an `Arc`.
+    pub fn arc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::sync::Arc<T>> {
+        let weak = self.shared.get(&address)?.downcast_ref::<std::sync::Weak<T>>().expect("one type at one address");
+        Some(weak.upgrade().expect("a cycle of shared pointers"))
+    }
+
+    /// As `rc_keep`, for an `Arc`.
+    pub fn arc_keep<T: ?Sized + 'static>(&mut self, address: usize, copy: std::sync::Arc<T>) -> std::sync::Arc<T> {
+        if let Some(made) = self.arc_made(address) {
+            return made;
+        }
         self.shared.insert(address, Box::new(std::sync::Arc::downgrade(&copy)));
         copy
     }
@@ -160,11 +187,40 @@ impl Partial {
         self.inner.get_or_insert_with(Box::default)
     }
 
+    /// Where the copy stands: the field or element each level is at, the
+    /// outermost first.
+    #[must_use]
+    pub fn path(&self) -> Vec<usize> {
+        let mut path = vec![self.at];
+        let mut level = self;
+        while let Some(inner) = &level.inner {
+            path.push(inner.at);
+            level = inner;
+        }
+        path
+    }
+
     /// A struct's field is copied as VALUE: the next field is due.
     pub fn field<T: 'static>(&mut self, value: T) {
         self.fields.push(Box::new(value));
         self.inner = None;
         self.at += 1;
+    }
+
+    /// An element is copied: the next one is due, its partial reused.
+    pub fn next(&mut self) {
+        self.at += 1;
+        if let Some(inner) = &mut self.inner {
+            inner.clear();
+        }
+    }
+
+    /// Where nothing was copied yet, keeping what is allocated.
+    fn clear(&mut self) {
+        self.at = 0;
+        self.fields.clear();
+        self.made = None;
+        self.inner = None;
     }
 
     /// The fields copied, in order, to assemble the struct.
@@ -201,15 +257,26 @@ pub trait Disarm: Sized {
 pub trait Pointee {
     /// A copy in a new box.
     fn copy_box(&self, c: &mut Copier) -> Box<Self>;
+    /// A copy in a new box, in steps (`Schema::copy_step`).
+    fn copy_box_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Box<Self>>;
     /// A copy in a new `Rc`, made through `Copier::rc` at ADDRESS.
     fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self>;
     /// A copy in a new `Arc`, made through `Copier::arc` at ADDRESS.
     fn copy_arc(&self, address: usize, c: &mut Copier) -> std::sync::Arc<Self>;
+    /// As `copy_rc`, in steps.
+    fn copy_rc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::rc::Rc<Self>>;
+    /// As `copy_arc`, in steps.
+    fn copy_arc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>>;
+    /// Whether the pointee is `large` (`Schema::large`).
+    fn large_pointee(&self) -> bool;
 }
 
 impl<T: crate::Schema> Pointee for T {
     fn copy_box(&self, c: &mut Copier) -> Box<Self> {
         Box::new(self.copy(c))
+    }
+    fn copy_box_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Box<Self>> {
+        self.copy_step(p, c).map(Box::new)
     }
     fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self> {
         // Made cyclic, so a weak pointer to it met while it is copied shares it.
@@ -224,11 +291,43 @@ impl<T: crate::Schema> Pointee for T {
             self.copy(c)
         }))
     }
+    // Made in steps, and shared once made: a weak pointer to it met
+    // meanwhile makes it whole (`Copier::rc_weak`), and that one is kept.
+    fn copy_rc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::rc::Rc<Self>> {
+        if let Some(made) = c.rc_made(address) {
+            return Some(made);
+        }
+        let copy = self.copy_step(p, c)?;
+        Some(c.rc_keep(address, std::rc::Rc::new(copy)))
+    }
+    fn copy_arc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>> {
+        if let Some(made) = c.arc_made(address) {
+            return Some(made);
+        }
+        let copy = self.copy_step(p, c)?;
+        Some(c.arc_keep(address, std::sync::Arc::new(copy)))
+    }
+    fn large_pointee(&self) -> bool {
+        self.large()
+    }
 }
 
 impl<T: crate::Schema> Pointee for [T] {
     fn copy_box(&self, c: &mut Copier) -> Box<Self> {
         self.iter().map(|item| item.copy(c)).collect()
+    }
+    fn copy_box_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Box<Self>> {
+        crate::schema::copy_elements(self.len(), |at| &self[at], p, c, || Vec::with_capacity(self.len()), Vec::push)
+            .map(Vec::into_boxed_slice)
+    }
+    fn copy_rc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::rc::Rc<Self>> {
+        Some(self.copy_rc(address, c))
+    }
+    fn copy_arc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>> {
+        Some(self.copy_arc(address, c))
+    }
+    fn large_pointee(&self) -> bool {
+        self.len() > crate::schema::LARGE
     }
     fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self> {
         c.rc(address, |c| self.iter().map(|item| item.copy(c)).collect())
@@ -245,6 +344,18 @@ macro_rules! text_pointee {
             impl Pointee for $t {
                 fn copy_box(&self, _: &mut Copier) -> Box<Self> {
                     Box::from(self)
+                }
+                fn copy_box_step(&self, _: &mut Partial, c: &mut Copier) -> Option<Box<Self>> {
+                    Some(self.copy_box(c))
+                }
+                fn copy_rc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::rc::Rc<Self>> {
+                    Some(self.copy_rc(address, c))
+                }
+                fn copy_arc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>> {
+                    Some(self.copy_arc(address, c))
+                }
+                fn large_pointee(&self) -> bool {
+                    false
                 }
                 fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self> {
                     c.rc(address, |_| std::rc::Rc::from(self))

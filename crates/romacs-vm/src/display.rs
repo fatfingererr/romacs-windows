@@ -307,23 +307,28 @@ pub(super) struct DisplayState {
     /// Pruned in `delete_window_value`: ids are monotonic and never reused, so
     /// an unpruned map would grow for the life of the VM once windows start
     /// churning.
+    #[snapshot(fresh)]
     previous: std::collections::BTreeMap<u64, WindowSnapshot>,
     /// Per window id, what its last full snapshot read (`ShownKey`), for
     /// GNU's redisplay shortcuts (`Vm::reuse_shown`).
+    #[snapshot(fresh)]
     shown: std::collections::BTreeMap<u64, Shown>,
     /// Per window id, the window laid out from its start under a key
     /// (`Vm::window_layout`): by its last paint, or since by redisplay or a
     /// motion, painted or not. A face change misses by the key's face
     /// revision; dropped when the window publishes again, as what its bands
     /// then paint may change the layout under the same key.
+    #[snapshot(fresh)]
     laid: std::collections::BTreeMap<u64, (ShownKey, Laid)>,
     /// The window being redisplayed in full, and the rows its text was
     /// converted in so far, by id, under what the conversion read
     /// (`shown_rows`): its next question reads them again. Empty outside.
     converting: Option<u64>,
+    #[snapshot(fresh)]
     walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
     /// `shown' when a frame last skipped the hooks (`Vm::defer_parse'), until
     /// the hooks run: they are told what changed since they last ran.
+    #[snapshot(fresh)]
     hooked: Option<std::collections::BTreeMap<u64, Shown>>,
     /// The last overlay revision given (`Vm::overlay_changed`): overlays
     /// are display state no buffer modification tick counts, and each
@@ -331,8 +336,10 @@ pub(super) struct DisplayState {
     pub(super) overlays: u64,
     /// Per window id, how its last publication's display text maps to
     /// buffer text, when overlay strings were spliced in.
+    #[snapshot(fresh)]
     segments: std::collections::BTreeMap<u64, Vec<mini_window::Segment>>,
     /// Per window id, the buffer byte its last publication's text starts at.
+    #[snapshot(fresh)]
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
@@ -469,11 +476,6 @@ impl DisplayState {
     /// what a layout found is this process's (`world_quiescent`).
     pub(crate) fn laid_empty(&self) -> bool {
         self.laid.is_empty() && self.walks.is_empty()
-    }
-    /// Forget every window's layout record: a copy's (`Vm::rest_copy`).
-    pub(crate) fn forget_laid(&mut self) {
-        self.laid.clear();
-        self.walks.clear();
     }
     /// A layout record of no window: what an image must refuse.
     #[cfg(test)]

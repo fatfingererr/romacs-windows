@@ -1,6 +1,8 @@
 //! `--isolate FD`: this binary as a worker isolate (`romacs_vm::isolate`,
 //! lisp/vm/isolate.el). The worker boots as its spawner did: `--world
-//! STORE KEY` adopts that exact world and refuses any other, `--source`
+//! STORE KEY` adopts that exact world and refuses any other, `--live-image
+//! FILE KEY GENERATION` the live image of its spawner's session made from
+//! the world KEY at that write generation (lisp/vm/live-image.el), `--source`
 //! runs the GNU loadup chain from source, `--bare` is a VM with the Lisp
 //! prelude alone; `--compiled-store DIR` loads compiled Lisp from the
 //! store its spawner loads from. It then serves the spawner on descriptor
@@ -8,7 +10,17 @@
 use romacs_vm::Vm;
 use std::path::PathBuf;
 
-enum Boot { World(PathBuf, [u8; 32]), Source, Bare }
+enum Boot { World(PathBuf, [u8; 32]), Live(PathBuf, [u8; 32], u32), Source, Bare }
+
+/// HEX, 64 hexadecimal digits, as a key.
+fn key(hex: &str) -> Result<[u8; 32], String> {
+    let mut key = [0u8; 32];
+    if hex.len() != 64 { return Err("world key must be 64 hexadecimal digits".into()); }
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
+    }
+    Ok(key)
+}
 
 struct Start { fd: i32, parent: Option<i32>, boot: Boot, compiled: Option<PathBuf> }
 
@@ -21,13 +33,13 @@ fn parse(args: Vec<String>) -> Result<Start, String> {
             "--parent" => parent = Some(args.next().ok_or("missing parent pid")?.parse::<i32>().map_err(|e| e.to_string())?),
             "--world" => {
                 let store = PathBuf::from(args.next().ok_or("missing world store")?);
-                let hex = args.next().ok_or("missing world key")?;
-                let mut key = [0u8; 32];
-                if hex.len() != 64 { return Err("world key must be 64 hexadecimal digits".into()); }
-                for (i, byte) in key.iter_mut().enumerate() {
-                    *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
-                }
-                boot = Some(Boot::World(store, key));
+                boot = Some(Boot::World(store, key(&args.next().ok_or("missing world key")?)?));
+            }
+            "--live-image" => {
+                let file = PathBuf::from(args.next().ok_or("missing live image")?);
+                let world = key(&args.next().ok_or("missing world key")?)?;
+                let generation = args.next().ok_or("missing generation")?.parse::<u32>().map_err(|e| e.to_string())?;
+                boot = Some(Boot::Live(file, world, generation));
             }
             "--compiled-store" => compiled = Some(PathBuf::from(args.next().ok_or("missing compiled store")?)),
             "--source" => boot = Some(Boot::Source),
@@ -50,7 +62,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let socket = romacs_vm::isolate_worker_socket(fd, parent)?;
     let _ = romacs_vm::host::set_thread_name("romacs-worker");
     romacs_vm::host::lower_priority(romacs_vm::host::Priority::Worker);
-    if let (Boot::World(..), Some(store)) = (&boot, compiled) {
+    if let (Boot::World(..) | Boot::Live(..), Some(store)) = (&boot, compiled) {
         super::batch::configure_worker_compiled_lisp(store);
     }
     super::spawn_evaluator(move || -> Result<(), String> {
@@ -86,8 +98,27 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 vm.eval_source("(setq noninteractive t)")?;
                 (vm, "world")
             }
+            Boot::Live(file, world, generation) => {
+                let vm = match super::world::adopt_live(&file, &world, generation) {
+                    Ok(vm) => vm,
+                    Err(reason) => {
+                        let reason = format!("isolate live image unavailable: {reason}");
+                        romacs_vm::isolate_refuse(socket, &reason)?;
+                        return Err(reason);
+                    }
+                };
+                let mut vm = *vm;
+                // The session's own state, buffers' directories and the
+                // environment lists, is kept; startup is not run again: the
+                // session ran it.
+                vm.live_reinit();
+                vm.eval_source("(romacs--live-image-adopted)")?;
+                vm.eval_source("(setq noninteractive t)")?;
+                (vm, "live")
+            }
         };
-        vm.eval_source(&format!("(setq isolate-boot '{name})"))?;
+        // A worker of a live image boots its own workers as its session did.
+        vm.eval_source(&format!("(setq isolate-boot '{})", if name == "live" { "world" } else { name }))?;
         // An owner forked from this worker lays its master's windows out
         // with it (`owner-window--start`).
         vm.set_owner_display(Some(Box::new(romacs_vm_gui::owner_display::OwnerDisplay::default())));

@@ -14,6 +14,9 @@
 //!   may have at-rest fields (`#[snapshot(at_rest)]` on a field): the
 //!   restoring process remakes them as their defaults (`Schema::renew`).
 //!
+//! - `#[snapshot(fresh)]` on a field: a copy (`Schema::copy`) makes it anew
+//!   as its default, for what the copy's process makes for itself (a
+//!   derived cache); it is walked and settled as any other.
 //! - `#[snapshot(copied = PATH)]` on a struct: a copy (`Schema::copy`) is
 //!   passed through the function PATH, which makes of it what an image
 //!   needs of a copy of this type (a table made dense, say).
@@ -40,6 +43,7 @@ pub fn derive_snapshot(input: TokenStream) -> TokenStream {
 struct Marks {
     root: bool,
     at_rest: bool,
+    fresh: bool,
     copied: Option<syn::Path>,
 }
 
@@ -51,10 +55,12 @@ fn marks(attrs: &[Attribute]) -> syn::Result<Marks> {
                 marks.root = true;
             } else if meta.path.is_ident("at_rest") {
                 marks.at_rest = true;
+            } else if meta.path.is_ident("fresh") {
+                marks.fresh = true;
             } else if meta.path.is_ident("copied") {
                 marks.copied = Some(meta.value()?.parse()?);
             } else {
-                return Err(meta.error("expected `root`, `at_rest` or `copied`"));
+                return Err(meta.error("expected `root`, `at_rest`, `fresh` or `copied`"));
             }
             Ok(())
         })?;
@@ -75,6 +81,7 @@ struct Field<'a> {
     ty: &'a syn::Type,
     cfgs: Vec<&'a Attribute>,
     at_rest: bool,
+    fresh: bool,
 }
 
 fn fields(fields: &Fields) -> syn::Result<Vec<Field<'_>>> {
@@ -84,7 +91,8 @@ fn fields(fields: &Fields) -> syn::Result<Vec<Field<'_>>> {
         } else {
             (Member::Unnamed(Index::from(at)), at.to_string())
         };
-        Ok(Field { member, label, ty: &field.ty, cfgs: cfgs(&field.attrs), at_rest: marks(&field.attrs)?.at_rest })
+        let marks = marks(&field.attrs)?;
+        Ok(Field { member, label, ty: &field.ty, cfgs: cfgs(&field.attrs), at_rest: marks.at_rest, fresh: marks.fresh })
     }).collect()
 }
 
@@ -142,7 +150,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 /// each at-rest one its default; the struct made from them passed through
 /// COPIED.
 fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
-    let (walked, rest): (Vec<_>, Vec<_>) = fields.iter().partition(|field| !field.at_rest);
+    let (walked, rest): (Vec<_>, Vec<_>) = fields.iter().partition(|field| !field.at_rest && !field.fresh);
     let fix = |made: Tokens| copied.map_or_else(|| made.clone(), |path| quote! { #path(#made) });
     let defaults: Vec<_> = rest.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::std::default::Default::default(), }).collect();
     let copies = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
@@ -163,7 +171,9 @@ fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
     });
     let assembled = walked.iter().map(|Field { member, ty, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::copy::next_field::<#ty>(&mut copied), });
     let stepped = fix(quote! { Self { #(#assembled)* #(#defaults)* } });
+    let large = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* if ::romacs_snapshot::Schema::large(&self.#member) { return true; } });
     quote! {
+        fn large(&self) -> bool { #(#large)* false }
         fn copy(&self, c: &mut ::romacs_snapshot::Copier) -> Self { let _ = &c; #whole }
         fn copy_step(&self, p: &mut ::romacs_snapshot::Partial, c: &mut ::romacs_snapshot::Copier) -> ::std::option::Option<Self> {
             let mut k = 0usize;
@@ -207,7 +217,98 @@ fn enum_copy(data: &syn::DataEnum) -> syn::Result<Tokens> {
         arms.push(quote! { #(#cfgs)* #arm });
     }
     let body = if data.variants.is_empty() { quote! { match *self {} } } else { quote! { match self { #(#arms)* } } };
-    Ok(quote! { fn copy(&self, c: &mut ::romacs_snapshot::Copier) -> Self { let _ = &c; #body } })
+    let steps = enum_copy_steps(data)?;
+    Ok(quote! {
+        fn copy(&self, c: &mut ::romacs_snapshot::Copier) -> Self { let _ = &c; #body }
+        #steps
+    })
+}
+
+/// An enum's copy in steps: a variant's payload field by field, as a
+/// struct's (`struct_copy`); an at-rest variant, and one with no fields,
+/// in one step.
+fn enum_copy_steps(data: &syn::DataEnum) -> syn::Result<Tokens> {
+    if data.variants.is_empty() {
+        return Ok(Tokens::new());
+    }
+    let mut arms = Vec::new();
+    for variant in &data.variants {
+        let ident = &variant.ident;
+        let cfgs = cfgs(&variant.attrs);
+        let fields = fields(&variant.fields)?;
+        if marks(&variant.attrs)?.at_rest || fields.is_empty() {
+            let pattern = match &variant.fields {
+                Fields::Named(_) => quote! { Self::#ident { .. } },
+                Fields::Unnamed(_) => quote! { Self::#ident(..) },
+                Fields::Unit => quote! { Self::#ident },
+            };
+            arms.push(quote! { #(#cfgs)* #pattern => ::std::option::Option::Some(::romacs_snapshot::Schema::copy(self, c)), });
+            continue;
+        }
+        let bindings: Vec<_> = (0..fields.len()).map(|at| format_ident!("f{}", at)).collect();
+        let members: Vec<_> = fields.iter().map(|field| &field.member).collect();
+        let types: Vec<_> = fields.iter().map(|field| field.ty).collect();
+        let steps = bindings.iter().map(|binding| quote! {
+            {
+                if p.at == k {
+                    match ::romacs_snapshot::Schema::copy_step(#binding, p.inner(), c) {
+                        ::std::option::Option::Some(copy) => p.field(copy),
+                        ::std::option::Option::None => return ::std::option::Option::None,
+                    }
+                    if c.tick() {
+                        return ::std::option::Option::None;
+                    }
+                }
+                k += 1;
+            }
+        });
+        let (pattern, made) = if let Fields::Named(_) = &variant.fields {
+            (quote! { Self::#ident { #(#members: #bindings),* } },
+             quote! { Self::#ident { #(#members: ::romacs_snapshot::copy::next_field::<#types>(&mut copied)),* } })
+        } else {
+            (quote! { Self::#ident(#(#bindings),*) },
+             quote! { Self::#ident(#(::romacs_snapshot::copy::next_field::<#types>(&mut copied)),*) })
+        };
+        arms.push(quote! {
+            #(#cfgs)* #pattern => {
+                let mut k = 0usize;
+                #(#steps)*
+                let _ = k;
+                let mut copied = p.take_fields();
+                ::std::option::Option::Some(#made)
+            }
+        });
+    }
+    let large = data.variants.iter().map(|variant| {
+        let ident = &variant.ident;
+        let cfgs = cfgs(&variant.attrs);
+        let bindings: Vec<_> = (0..variant.fields.len()).map(|at| format_ident!("f{}", at)).collect();
+        let members = variant.fields.iter().enumerate().map(|(at, field)| field.ident.clone().map_or_else(|| Member::Unnamed(Index::from(at)), Member::Named));
+        let pattern = match &variant.fields {
+            Fields::Named(_) => quote! { Self::#ident { #(#members: #bindings),* } },
+            Fields::Unnamed(_) => quote! { Self::#ident(#(#bindings),*) },
+            Fields::Unit => quote! { Self::#ident },
+        };
+        let at_rest = marks(&variant.attrs).is_ok_and(|marks| marks.at_rest);
+        if at_rest || bindings.is_empty() {
+            let pattern = match &variant.fields {
+                Fields::Named(_) => quote! { Self::#ident { .. } },
+                Fields::Unnamed(_) => quote! { Self::#ident(..) },
+                Fields::Unit => quote! { Self::#ident },
+            };
+            quote! { #(#cfgs)* #pattern => false, }
+        } else {
+            quote! { #(#cfgs)* #pattern => false #(|| ::romacs_snapshot::Schema::large(#bindings))*, }
+        }
+    });
+    Ok(quote! {
+        fn copy_step(&self, p: &mut ::romacs_snapshot::Partial, c: &mut ::romacs_snapshot::Copier) -> ::std::option::Option<Self> {
+            match self { #(#arms)* }
+        }
+        fn large(&self) -> bool {
+            match self { #(#large)* }
+        }
+    })
 }
 
 /// A struct's walk, settling and renewal, field by field.
@@ -229,8 +330,8 @@ fn enum_bodies(data: &syn::DataEnum) -> syn::Result<(Tokens, Tokens, Tokens)> {
         let label = ident.to_string();
         let cfgs = cfgs(&variant.attrs);
         let fields = fields(&variant.fields)?;
-        if let Some(field) = fields.iter().find(|field| field.at_rest) {
-            return Err(Error::new_spanned(&field.member, "a variant's payload is at rest whole: mark the variant"));
+        if let Some(field) = fields.iter().find(|field| field.at_rest || field.fresh) {
+            return Err(Error::new_spanned(&field.member, "a variant's payload is at rest or copied whole: mark the variant, or a struct's field"));
         }
         if marks(&variant.attrs)?.at_rest || fields.is_empty() {
             let pattern = match &variant.fields {

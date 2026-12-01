@@ -160,12 +160,10 @@ impl Vm {
     /// Made at rest as a copy must be for a live image, on its writer's
     /// thread: what the copy keeps of the session's own host is forgotten.
     /// A live process becomes one that ended (its descriptors were never
-    /// the copy's), the terminals' bindings and the embedder's handles go,
-    /// and so do windows' layout records and a time zone rule.
+    /// the copy's), and a time zone rule goes. The terminals' bindings, the
+    /// embedder's handles and the windows' layouts the copy made fresh
+    /// (`#[snapshot(fresh)]`).
     pub(crate) fn rest_copy(&mut self) {
-        self.terminal_bindings.clear();
-        self.rooted = crate::handle::RootSet::default();
-        self.display_state.forget_laid();
         self.local_zone = LocalZone::Process;
         for object in self.objects.collector_entries_mut() {
             if let crate::data::Object::Process(process) = object {

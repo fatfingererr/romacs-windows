@@ -29,7 +29,9 @@ pub struct Idle {
 /// busy connection never starves the workers, ripe timers, the idle
 /// auto-save (SAVE),
 /// then, on a pass where none of those ran and no message waits to be
-/// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el).
+/// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el)
+/// and, when not, whether to ask for a live image, whose pass the wait
+/// then steps (`romacs--live-image-idle', lisp/vm/live-image.el).
 macro_rules! idle_form {
     ($save:literal) => {
         concat!("(let* ((notified (romacs--file-notify-idle))
@@ -39,7 +41,8 @@ macro_rules! idle_form {
                   (ran (or output (car check) (eq save t)))
                   (message (not (eq (current-message) (and (boundp 'romacs--echo-shown) romacs--echo-shown))))
                   (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))
-                  (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect)))))
+                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))
+                  (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect) (and (numberp live) live)))))
              (list ran message (and delays (ceiling (* (apply #'min delays) 1e6))) (eq collect t)))")
     };
 }

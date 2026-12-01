@@ -48,6 +48,23 @@ pub enum Wake {
     Closed,
 }
 
+/// What `wait` would wake for now, without waiting: None when nothing is
+/// ready yet. Input first, as `wait` takes it.
+pub fn poll(input: &Receiver<InputEvent>, terminal: &Receiver<()>, processes: &[(std::os::fd::RawFd, i16)]) -> Option<Wake> {
+    use crossbeam_channel::TryRecvError;
+    match input.try_recv() {
+        Ok(event) => return Some(Wake::Input(event)),
+        Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
+        Err(TryRecvError::Empty) => {}
+    }
+    match terminal.try_recv() {
+        Ok(()) => return Some(Wake::Terminal),
+        Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
+        Err(TryRecvError::Empty) => {}
+    }
+    romacs_vm::ready_now(processes).then_some(Wake::Process)
+}
+
 /// Block for input, a terminal, one of the PROCESSES descriptors
 /// (`Vm::process_wait_fds'), or TIMEOUT, input first.
 pub fn wait(input: &Receiver<InputEvent>, terminal: &Receiver<()>, timeout: Option<Duration>,

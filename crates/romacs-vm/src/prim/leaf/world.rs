@@ -56,6 +56,7 @@ impl Leaf<'_> {
 
     /// The live images' state, as `romacs--live-image-state' says it.
     pub(crate) fn live_image_state(&mut self) -> crate::prim::Out {
+        self.vm.live_image_poll();
         let (asked, running, abandoned, why, last) = self.vm.live_image_state();
         let (why, last) = (why.map(str::to_owned), last.cloned());
         let why = why.map_or(Value::NIL, |why| self.string(&why));
@@ -69,18 +70,34 @@ impl Leaf<'_> {
 
     /// WRITTEN as a plist: its file, generation, key, length and pass.
     fn written_plist(&mut self, written: &crate::world::save::Written) -> Value {
-        let mut steps = written.pass.steps.clone();
-        steps.sort_unstable();
-        let at = |q: f64| steps.get(((steps.len() as f64 - 1.0) * q).round() as usize).copied().map_or(Value::NIL, |us| count(u64::from(us)));
+        let quantiles = |times: &[u32]| {
+            let mut times = times.to_vec();
+            times.sort_unstable();
+            let at = |q: f64| times.get(((times.len() as f64 - 1.0) * q).round() as usize).copied().map_or(Value::NIL, |us| count(u64::from(us)));
+            [at(0.5), at(0.99), at(1.0)]
+        };
+        let steps = &written.pass.steps;
+        let [p50, p99, max] = quantiles(steps);
+        let [cpu50, cpu99, cpumax] = quantiles(&written.pass.cpu);
         let total: u64 = steps.iter().map(|&us| u64::from(us)).sum();
         let file = self.string(&written.path.to_string_lossy());
         let key: String = written.key.iter().map(|b| format!("{b:02x}")).collect();
         let key = self.string(&key);
-        let pass = plist(self, &[("steps", count(steps.len() as u64)), ("copy-us", count(total)), ("p50-us", at(0.5)), ("p99-us", at(0.99)),
-            ("max-us", at(1.0)), ("elapsed-ms", count(written.pass.elapsed.as_millis() as u64)),
+        let slowest: Vec<Value> = written.pass.slowest.iter().map(|(us, began, ended)| {
+            let mut path = |path: &[usize]| path.iter().rev().fold(Value::NIL, |tail, &at| self.cons(count(at as u64), tail));
+            let (began, ended) = (path(began), path(ended));
+            let tail = self.cons(ended, Value::NIL);
+            let tail = self.cons(began, tail);
+            self.cons(count(u64::from(*us)), tail)
+        }).collect();
+        let slowest = slowest.into_iter().rev().fold(Value::NIL, |tail, row| self.cons(row, tail));
+        let pass = plist(self, &[("steps", count(steps.len() as u64)), ("slowest", slowest), ("copy-us", count(total)), ("p50-us", p50), ("p99-us", p99),
+            ("max-us", max), ("cpu-p50-us", cpu50), ("cpu-p99-us", cpu99), ("cpu-max-us", cpumax), ("elapsed-ms", count(written.pass.elapsed.as_millis() as u64)),
             ("arena-used", count(written.pass.arena.0 as u64)), ("arena-held", count(written.pass.arena.1)),
             ("shared", count(written.pass.shared as u64)), ("write-ms", count(written.pass.written.as_millis() as u64))]);
-        plist(self, &[("file", file), ("generation", count(u64::from(written.generation))), ("key", key),
+        let at = written.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
+        let at = self.float(at);
+        plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("key", key),
             ("bytes", count(written.bytes as u64)), ("pass", pass)])
     }
 

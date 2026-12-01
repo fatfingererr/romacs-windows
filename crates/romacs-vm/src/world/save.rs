@@ -38,6 +38,8 @@ pub enum Stepped {
 #[derive(Clone, Debug)]
 pub struct Written {
     pub path: PathBuf,
+    /// When it was written.
+    pub at: std::time::SystemTime,
     pub generation: u32,
     pub key: [u8; 32],
     pub bytes: usize,
@@ -49,6 +51,9 @@ pub struct Written {
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub steps: Vec<u32>,
+    /// Each step's CPU time on the VM's thread, in microseconds: its wall
+    /// time less what the scheduler gave other threads meanwhile.
+    pub cpu: Vec<u32>,
     pub elapsed: Duration,
     /// The arena's span used, and the bytes its memory file held.
     pub arena: (usize, u64),
@@ -56,7 +61,13 @@ pub struct Report {
     pub shared: usize,
     /// How long the writer took, once written.
     pub written: Duration,
+    /// The slowest steps by their CPU time: each one's microseconds, where
+    /// it began and where it ended (`Partial::path`), the slowest first.
+    pub slowest: Vec<(u32, Vec<usize>, Vec<usize>)>,
 }
+
+/// The slow steps a report keeps.
+const SLOWEST: usize = 8;
 
 /// The live image a session asks for (`romacs--live-image-start`): where
 /// it goes, and the world it derives from.
@@ -75,6 +86,8 @@ struct Pass {
     generation: u32,
     started: Instant,
     steps: Vec<u32>,
+    cpu: Vec<u32>,
+    slowest: Vec<(u32, Vec<usize>, Vec<usize>)>,
 }
 
 /// What changes whenever anything runs in the VM: the calls entered (any
@@ -121,7 +134,7 @@ impl Saver {
             return;
         }
         let pass = Pass { copier: ManuallyDrop::new(Copier::new()), partial: ManuallyDrop::new(Partial::default()), guard,
-                          generation, started: Instant::now(), steps: Vec::new() };
+                          generation, started: Instant::now(), steps: Vec::new(), cpu: Vec::new(), slowest: Vec::new() };
         self.pass = Some(pass);
     }
 
@@ -157,6 +170,8 @@ impl Saver {
             return Stepped::Abandoned;
         }
         let start = Instant::now();
+        let cpu = thread_cpu();
+        let path = pass.partial.path();
         pass.copier.until(Some(start + budget));
         let copied = {
             let Some(_routing) = arena::Routing::begin() else {
@@ -167,6 +182,13 @@ impl Saver {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.copy_step(partial, copier)))
         };
         pass.steps.push(u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX));
+        let took = u32::try_from(thread_cpu().saturating_sub(cpu).as_micros()).unwrap_or(u32::MAX);
+        pass.cpu.push(took);
+        if pass.slowest.len() < SLOWEST || pass.slowest.last().is_some_and(|&(least, ..)| took > least) {
+            pass.slowest.push((took, path, pass.partial.path()));
+            pass.slowest.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            pass.slowest.truncate(SLOWEST);
+        }
         match copied {
             Ok(None) => Stepped::Copying,
             Ok(Some(copy)) => {
@@ -186,7 +208,7 @@ impl Saver {
     /// the copy handed to a writer.
     fn finish(&mut self, copy: Vm) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
-        let Pass { copier, partial, generation, started, steps, .. } = pass;
+        let Pass { copier, partial, generation, started, steps, cpu, slowest, .. } = pass;
         let (copy, shared) = {
             let _routing = arena::Routing::begin();
             // The pass's bookkeeping is the arena's: freed into it, with the
@@ -198,7 +220,7 @@ impl Saver {
             (Copy(Box::new(copy)), shared)
         };
         let arena_size = arena::save_census().map_or((0, 0), |(census, held)| (census.used, held));
-        let report = Report { steps, elapsed: started.elapsed(), arena: arena_size, shared, written: Duration::ZERO };
+        let report = Report { steps, cpu, elapsed: started.elapsed(), arena: arena_size, shared, written: Duration::ZERO, slowest };
         let previous = self.last.as_ref().map(|written| written.path.clone());
         let spawned = std::thread::Builder::new().name("romacs-live-image".into())
             .spawn(move || write(copy, &asked, generation, previous, report));
@@ -211,6 +233,13 @@ impl Saver {
             }
         }
     }
+}
+
+/// This thread's CPU time so far.
+fn thread_cpu() -> Duration {
+    // HOST(rustix::time, pure): this thread's CPU clock, for a pass's report
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(u64::try_from(now.tv_sec).unwrap_or(0), u32::try_from(now.tv_nsec).unwrap_or(0))
 }
 
 /// A completed copy, which its writer thread owns.
@@ -255,7 +284,8 @@ fn write(copy: Copy, asked: &Asked, generation: u32, previous: Option<PathBuf>, 
         let _ = crate::host::remove_file(previous);
     }
     report.written = start.elapsed();
-    Ok(Written { path, generation, key, bytes, pass: report })
+    // HOST(std::time::SystemTime::now, pure): when the image was written, for its report
+    Ok(Written { path, at: std::time::SystemTime::now(), generation, key, bytes, pass: report })
 }
 
 /// COPY written as the image KEY to DIR, at GENERATION: its path and length.
@@ -346,6 +376,11 @@ impl Vm {
     #[must_use]
     pub fn live_image_last(&self) -> Option<&Written> {
         self.live_image.last.as_ref()
+    }
+
+    /// Take the writer's outcome when it ended: what the state says next.
+    pub(crate) fn live_image_poll(&mut self) {
+        self.live_image.poll_writer();
     }
 
     /// The live images' state: (asked, running, abandoned, why the last

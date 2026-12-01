@@ -105,6 +105,28 @@ impl Schema for ropey::Rope {
         }
         built.finish()
     }
+    fn large(&self) -> bool {
+        self.len_bytes() > 64 * super::LARGE
+    }
+    // Chunk by chunk, from the byte P is at.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, |made| *made.downcast().expect("a rope built"));
+        if p.at < self.len_bytes() {
+            let (chunks, start, _, _) = self.chunks_at_byte(p.at);
+            // The chunk P is in starts at START: what of it was built is skipped.
+            let mut skip = p.at - start;
+            for chunk in chunks {
+                built.append(&chunk[skip..]);
+                p.at += chunk.len() - skip;
+                skip = 0;
+                if p.at < self.len_bytes() && c.tick() {
+                    p.made = Some(Box::new(built));
+                    return None;
+                }
+            }
+        }
+        Some(built.finish())
+    }
 }
 
 impl Schema for num_bigint::BigUint {
@@ -185,19 +207,13 @@ macro_rules! sequences {
             fn copy(&self, c: &mut Copier) -> Self {
                 self.iter().map(|item| item.copy(c)).collect()
             }
-            // Element by element: a step ends where the clock says.
+            fn large(&self) -> bool {
+                self.len() > super::LARGE
+            }
+            // Element by element, each resuming in itself: a step ends
+            // where the clock says.
             fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-                let at = &mut p.at;
-                let made = p.made.get_or_insert_with(|| Box::new($($t)::+::<T>::with_capacity(self.len())))
-                    .downcast_mut::<$($t)::+<T>>().expect("one type made");
-                while let Some(item) = self.get(*at) {
-                    made.$push(item.copy(c));
-                    *at += 1;
-                    if c.tick() && *at < self.len() {
-                        return None;
-                    }
-                }
-                Some(p.take_made())
+                super::copy_elements(self.len(), |at| &self[at], p, c, || $($t)::+::<T>::with_capacity(self.len()), |made, copy| made.$push(copy))
             }
         }
         sequences!($($rest)*);
@@ -249,6 +265,9 @@ impl<T: Schema> Schema for Option<T> {
             Some(value) => value.copy_step(p, c).map(Some),
             None => Some(None),
         }
+    }
+    fn large(&self) -> bool {
+        self.as_ref().is_some_and(Schema::large)
     }
 }
 
@@ -409,6 +428,9 @@ impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHa
         }
         copy
     }
+    fn large(&self) -> bool {
+        self.len() > super::LARGE
+    }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         if p.made.is_none() {
             let hasher = self.hasher().copy(c);
@@ -449,6 +471,9 @@ impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schem
         }
         copy
     }
+    fn large(&self) -> bool {
+        self.len() > super::LARGE
+    }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         if p.made.is_none() {
             let hasher = self.hasher().copy(c);
@@ -485,6 +510,16 @@ impl<K: Schema + Ord, V: Schema> Schema for std::collections::BTreeMap<K, V> {
     fn copy(&self, c: &mut Copier) -> Self {
         self.iter().map(|(key, value)| (key.copy(c), value.copy(c))).collect()
     }
+    fn large(&self) -> bool {
+        self.len() > super::LARGE
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(Self::new, |made| *made.downcast::<Self>().expect("a map made"));
+        let done = copy_items(self.iter(), p, c, |(key, value), c| {
+            made.insert(key.copy(c), value.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
 impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
@@ -503,6 +538,16 @@ impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
     fn copy(&self, c: &mut Copier) -> Self {
         self.iter().map(|key| key.copy(c)).collect()
     }
+    fn large(&self) -> bool {
+        self.len() > super::LARGE
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(Self::new, |made| *made.downcast::<Self>().expect("a set made"));
+        let done = copy_items(self.iter(), p, c, |key, c| {
+            made.insert(key.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
 impl<T: Schema + Pointee + ?Sized> Schema for Box<T> {
@@ -519,13 +564,19 @@ impl<T: Schema + Pointee + ?Sized> Schema for Box<T> {
     fn copy(&self, c: &mut Copier) -> Self {
         (**self).copy_box(c)
     }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        (**self).copy_box_step(p, c)
+    }
+    fn large(&self) -> bool {
+        (**self).large_pointee()
+    }
 }
 
 /// Shared pointers: the allocation and its value, the first time the walk
 /// meets them; its two counts beside the value. A copy is made once, the
 /// first time a copy meets it (`Copier::rc`).
 macro_rules! shared {
-    ($($t:ident)::+, $copy:ident; $($rest:tt)*) => {
+    ($($t:ident)::+, $copy:ident, $step:ident; $($rest:tt)*) => {
         impl<T: Schema + Pointee + ?Sized> Schema for $($t)::+<T> {
             fn walk(&self, w: &mut Walk<'_>) {
                 if w.first_share($($t)::+::as_ptr(self).cast::<u8>() as usize) {
@@ -546,12 +597,18 @@ macro_rules! shared {
             fn copy(&self, c: &mut Copier) -> Self {
                 (**self).$copy($($t)::+::as_ptr(self).cast::<u8>() as usize, c)
             }
+            fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+                (**self).$step($($t)::+::as_ptr(self).cast::<u8>() as usize, p, c)
+            }
+            fn large(&self) -> bool {
+                (**self).large_pointee()
+            }
         }
         shared!($($rest)*);
     };
     () => {};
 }
-shared!(std::rc::Rc, copy_rc; std::sync::Arc, copy_arc;);
+shared!(std::rc::Rc, copy_rc, copy_rc_step; std::sync::Arc, copy_arc, copy_arc_step;);
 
 /// A weak pointer's value is its strong pointers' to walk. Its copy points
 /// to its value's copy, made now when no copy met it yet, or dangles when
@@ -616,6 +673,12 @@ impl<T: Schema> Schema for std::cell::RefCell<T> {
     fn copy(&self, c: &mut Copier) -> Self {
         Self::new(self.try_borrow().expect(TAKEN_IN_COPY).copy(c))
     }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        self.try_borrow().expect(TAKEN_IN_COPY).copy_step(p, c).map(Self::new)
+    }
+    fn large(&self) -> bool {
+        self.try_borrow().is_ok_and(|value| value.large())
+    }
 }
 
 impl<T: Schema> Schema for std::sync::Mutex<T> {
@@ -634,12 +697,28 @@ impl<T: Schema> Schema for std::sync::Mutex<T> {
         self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).settle(s);
     }
     fn copy(&self, c: &mut Copier) -> Self {
-        let value = match self.try_lock() {
+        Self::new(self.held().copy(c))
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        self.held().copy_step(p, c).map(Self::new)
+    }
+    fn large(&self) -> bool {
+        self.try_lock().is_ok_and(|value| value.large())
+    }
+}
+
+/// A lock a copy reads: held for the copy, a poisoned one's value as any.
+trait Held<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Held<T> for std::sync::Mutex<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T> {
+        match self.try_lock() {
             Ok(value) => value,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => panic!("{TAKEN_IN_COPY}"),
-        };
-        Self::new(value.copy(c))
+        }
     }
 }
 
