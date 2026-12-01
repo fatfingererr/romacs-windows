@@ -104,8 +104,8 @@ pub(crate) struct Saver {
     last: Option<Written>,
     /// Passes begun: the last one's number is its image's generation.
     passes: u32,
-    /// The slot of `romacs-live-image-idle-delay`, once found.
-    delay: Option<usize>,
+    /// The slots of `romacs-live-image-idle-delay` and `isolate-world`, once found.
+    slots: Option<(usize, usize)>,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
     why: Option<String>,
@@ -383,26 +383,33 @@ impl Vm {
         self.live_image.asked.is_some() || self.live_image.pass.is_some()
     }
 
-    /// Whether the session has been idle for `romacs-live-image-idle-delay`
-    /// seconds, with no pass asked for or under way: when the command
-    /// loop's idle check asks Lisp whether to make one
-    /// (`romacs--live-image-idle'). Native, as that check runs every
-    /// millisecond a paint is in flight.
-    pub fn live_image_due(&mut self) -> bool {
-        let Some(since) = self.idle_since.filter(|_| !self.live_image_wanted()) else { return false };
-        let slot = match self.live_image.delay {
-            Some(slot) => slot,
+    /// How long until the session has been idle for
+    /// `romacs-live-image-idle-delay` seconds, zero once it has: when the
+    /// command loop's idle check asks Lisp whether to make a live image
+    /// (`romacs--live-image-idle'), and when its wait must wake to ask. None
+    /// while it is not idle, a pass is asked for or under way, the session
+    /// was restored from no world (`isolate-world`), or the delay is no
+    /// number. Native, as that check runs every millisecond a paint is in
+    /// flight.
+    pub fn live_image_due(&mut self) -> Option<Duration> {
+        let since = self.idle_since.filter(|_| !self.live_image_wanted())?;
+        let (delay, world) = match self.live_image.slots {
+            Some(slots) => slots,
             None => {
-                let slot = self.slot("romacs-live-image-idle-delay");
-                *self.live_image.delay.insert(slot)
+                let slots = (self.slot("romacs-live-image-idle-delay"), self.slot("isolate-world"));
+                *self.live_image.slots.insert(slots)
             }
         };
-        let delay = self.var(slot);
+        if self.var(world) == crate::Value::NIL {
+            return None;
+        }
+        let delay = self.var(delay);
         let seconds = delay.integer_value().map(|n| n as f64).or_else(|| match self.object_if(delay) {
             Some(crate::data::Object::Float(seconds)) => Some(*seconds),
             _ => None,
         });
-        seconds.is_some_and(|seconds| since.elapsed().as_secs_f64() >= seconds)
+        let delay = Duration::try_from_secs_f64(seconds?).ok()?;
+        Some(delay.saturating_sub(since.elapsed()))
     }
 
     /// Whether a live image's pass is under way: begun, not yet copied.

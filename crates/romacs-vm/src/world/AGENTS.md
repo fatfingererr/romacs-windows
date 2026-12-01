@@ -1,0 +1,48 @@
+# crates/romacs-vm/src/world
+World builds and their images: the VM's side of a build's recipe, an
+image's capture and restore (`crates/romacs-vm/src/world/image.rs`), the
+arenas images live in, and live images, the running session copied at
+idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
+
+## Contracts
+- A live image pass reads the VM and never writes it. Its copy allocates
+  from the save arena only inside a step, on the VM's thread. Anything that
+  runs between two steps (a call, an allocation, a collection, a function
+  definition) abandons the pass and drops its arena whole.
+- A pass holds nothing: input, process output, a terminal or a timer due
+  abandons it at once, and the session asks again at its next quiet moment
+  (`crates/romacs-vm-gui/src/live_image.rs`). The idle wait wakes when the
+  delay has passed, so a session with no timer due still asks.
+- Off a pass, routing an allocation costs one relaxed load, and a free
+  looks for the save arena only in the build range that holds it.
+- A worker of a live image has the session as it was when the pass began.
+  What was set since, it gets as arguments; a job whose `:require` names a
+  feature the image lacks starts from the world (`lisp/vm/live-image.el`).
+
+## Tests
+- `cargo test -p romacs-vm --test live_image`: a copy in many steps, the
+  live VM untouched by a completed or an abandoned pass, and a child that
+  adopts the image.
+- `cargo test -p romacs-snapshot --test copy`: the derived copy and steps.
+
+## Traps
+- Some single entries of the function table cost up to 1 ms of CPU in one
+  step while the size estimate calls them small, so a step can pass 2 ms
+  under load 80. The cause is not found. A suspect: a weak pointer met
+  before its target's strong owner copies the target whole, in one step.
+- That is also why the case tables' roots are copied after the objects
+  that own them: met first, their trees were copied in one step.
+- The copy keeps a table's free entries as dead permanent ones, so tables
+  stay dense: 340k to 520k entries, 6.5 to 9.4 MB of an image.
+- A pass begins only after half a second with no timer due. A blinking
+  cursor's timer (on in a -Q session) leaves no such moment until it stops.
+- The save arena has its own lock: under the shared one, a step once spun
+  526 ms on a preempted holder.
+
+## Decisions
+- An image is due when a feature was loaded since the last one, not when
+  a command ran. A child is warm by what its image loaded, and a session
+  set up by timers, agents or a script runs no command, so its only image
+  was taken before the setup.
+- A tree-sitter query is copied as its source: a worker compiles it again
+  at first use.

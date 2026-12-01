@@ -33,6 +33,7 @@ pub struct Idle {
 /// and, with LIVE (the session idle for its live images' delay,
 /// `Vm::live_image_due`), whether to ask for a live image, whose pass the
 /// wait then steps (`romacs--live-image-idle', lisp/vm/live-image.el).
+/// Until that delay has passed, the wait wakes when it does.
 macro_rules! idle_form {
     ($save:literal, $live:literal) => {
         concat!("(let* ((notified (romacs--file-notify-idle))
@@ -67,7 +68,8 @@ const IDLE_AUTO_SAVE_LIVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-s
 /// typed as it began or left by a timer (`with-local-quit`), is the next
 /// key read, and the pass counts as having run.
 pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
-    let form = match (auto_save, vm.live_image_due()) {
+    let live = vm.live_image_due().is_some_and(|left| left.is_zero());
+    let form = match (auto_save, live) {
         (false, false) => IDLE,
         (true, false) => IDLE_AUTO_SAVE,
         (false, true) => IDLE_LIVE,
@@ -85,6 +87,9 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
     if !rest.cons_pair()?.0.is_nil() {
         vm.collect_garbage_until_key();
     }
+    // Idleness began in the form (`romacs--timer-check-idle'): a form that
+    // did not ask about a live image wakes once its delay has passed.
+    let delay = if live { delay } else { sooner(delay, vm.live_image_due()) };
     Ok(Idle { ran, message, delay })
 }
 
@@ -127,6 +132,13 @@ mod tests {
         // The idle collection has its own test below.
         printed(&mut vm, "(setq timer-list nil timer-idle-list nil probe nil romacs-gc-idle-delay nil) (message nil)");
         assert_eq!(idle(&mut vm, true).unwrap(), Idle { ran: false, message: false, delay: None });
+        vm.timer_stop_idle();
+        // A session restored from a world wakes when its live image's delay
+        // has passed, with no timer to wake it, and asks then.
+        printed(&mut vm, "(setq isolate-world '(\"store\" . \"key\") romacs-live-image-idle-delay 30)");
+        let live = idle(&mut vm, true).unwrap();
+        assert!(!live.ran && live.delay.is_some_and(|d| d > Duration::from_secs(20) && d <= Duration::from_secs(30)), "{live:?}");
+        printed(&mut vm, "(setq isolate-world nil)");
         vm.timer_stop_idle();
         // Ordinary timers: the ripe one runs once; the next delay is the far one's.
         printed(&mut vm, "(run-with-timer 0 nil (lambda () (push 'ordinary probe)))
