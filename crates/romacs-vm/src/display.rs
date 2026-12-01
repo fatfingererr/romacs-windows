@@ -161,6 +161,9 @@ pub(crate) struct ShownText {
     images: Vec<romacs_layout_input::InlineImage>,
     wrap_flips: Vec<u32>,
     line_numbers: Option<romacs_layout_input::LineNumbers>,
+    /// Which of its kept walk's marks TEXT's elements are, when one is kept
+    /// (`shown_rows::Walk::published`).
+    marks: Option<shown_rows::Published>,
 }
 
 /// The labels LABELS gives the lines starting at STARTS, (display byte,
@@ -365,6 +368,17 @@ pub(super) struct DisplayState {
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
     pub(super) mode_line_evals: u64,
+    /// The in-place writes to strings' characters and properties: every
+    /// `aset', fill and clear of one, and every property change.
+    pub(crate) string_writes: u64,
+    /// The mutable values the window's conversion read (`Vm::note_read'):
+    /// display specifications, glyph vectors and face lists, which nothing
+    /// in a window's key moves when Lisp changes one in place.
+    pub(crate) read: Vec<Value>,
+    /// It read what no copy compares: a form's or a variable's value.
+    pub(crate) read_unknown: bool,
+    /// It read a string's characters and properties (`Vm::note_string').
+    pub(crate) read_strings: bool,
     /// The layout questions displayed windows answered by approximation
     /// since `romacs--layout-refusals' last took them (VM2-WTPS1).
     pub(crate) refusals: Vec<LayoutRefusal>,
@@ -462,7 +476,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], header: Value::NIL };
+            variables: vec![], tables: vec![], header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -580,6 +594,10 @@ impl DisplayState {
             building_band: false,
             diagnostics: Default::default(),
             mode_line_evals: 0,
+            string_writes: 0,
+            read: vec![],
+            read_unknown: false,
+            read_strings: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
             check_told: std::collections::BTreeMap::new(),
@@ -588,7 +606,7 @@ impl DisplayState {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 29] = [
+const DISPLAY_VARIABLES: [&str; 40] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -600,7 +618,33 @@ const DISPLAY_VARIABLES: [&str; 29] = [
     "hscroll-margin", "maximum-scroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
+    // What the iterator shows a character as (`Look`) and what text reads its
+    // properties by. The prefixes rows start with are watched by frame.el
+    // (`set-buffer-redisplay'), which republishes every window.
+    "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex",
+    "unibyte-display-via-language-environment", "word-wrap-by-category", "char-property-alias-alist", "default-text-properties",
+    "standard-display-table", "glyphless-char-display", "char-width-table",
 ];
+/// NAME's index in `DISPLAY_VARIABLES`.
+const fn display_variable(name: &str) -> usize {
+    let mut i = 0;
+    while i < DISPLAY_VARIABLES.len() {
+        let (a, b) = (DISPLAY_VARIABLES[i].as_bytes(), name.as_bytes());
+        let mut same = a.len() == b.len();
+        let mut k = 0;
+        while same && k < a.len() { same = a[k] == b[k]; k += 1; }
+        if same { return i; }
+        i += 1;
+    }
+    panic!("no such display variable")
+}
+/// The display variables whose lists rows read, changed in place as their
+/// values are (`remove-from-invisibility-spec' deletes from its list). The
+/// remapping's table is keyed on its contents, and the cursor is read again
+/// at each reuse.
+const ROW_LISTS: [usize; 3] = [display_variable("buffer-invisibility-spec"), display_variable("char-property-alias-alist"), display_variable("default-text-properties")];
+/// The display variables that name char tables rows read.
+const ROW_TABLES: [usize; 4] = [display_variable("buffer-display-table"), display_variable("standard-display-table"), display_variable("glyphless-char-display"), display_variable("char-width-table")];
 const MARK_ACTIVE: usize = 6;
 const TRANSIENT_MARK_MODE: usize = 7;
 
@@ -674,6 +718,9 @@ struct ShownKey {
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
     variables: Vec<Value>,
+    /// The char tables its variables name and their parents, and the edits
+    /// of each: one is changed in place (`Vm::table_edits').
+    tables: Vec<(u64, u64)>,
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
@@ -715,6 +762,18 @@ struct Shown {
     /// The key the recorded end was laid out under when redisplay recorded
     /// it since the last paint (`record_end_laid'), else KEY's.
     ended: Option<ShownKey>,
+    /// Where its elements show the buffer's positions, for point to move
+    /// over without converting them again (`reuse_shown').
+    elements: Option<shown_rows::Elements>,
+    /// The lists and vectors its conversion read, as data
+    /// (`read_as_published'); none where one could not be copied.
+    read: Option<Vec<(Value, BoundedDatum)>>,
+    /// The in-place writes to strings (`DisplayState::string_writes') when
+    /// it showed one, before, after or in place of text.
+    strings: Option<u64>,
+    /// The image cache's removals (`ImageCache::removals') when it showed
+    /// an image or its placeholder: a flushed image is decoded again.
+    images: Option<u64>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -1822,6 +1881,7 @@ impl Vm {
     fn splice_mini_window(&mut self, window: Value, buffer: Value, shown: &mut ShownText) -> Result<Option<Vec<mini_window::Segment>>> {
         let spliced = self.splice_overlay_strings(window, buffer, &shown.text.utf8)?;
         if !spliced.has_strings() { return Ok(None); }
+        self.note_string();
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
         let ft = self.display_state.table(&shown.table);
@@ -1884,6 +1944,9 @@ impl Vm {
         let id = self.window(self.var(root))?.id;
         let outer = self.display_state.converting.replace(id);
         self.display_state.walks.remove(&id);
+        self.display_state.read.clear();
+        self.display_state.read_unknown = false;
+        self.display_state.read_strings = false;
         let built = self.rebuild_window(root, slot, width, height);
         self.display_state.walks.remove(&id);
         self.display_state.converting = outer;
@@ -1907,7 +1970,7 @@ impl Vm {
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -1956,9 +2019,10 @@ impl Vm {
         let snapshot = self.publish_window(snapshot);
         let point = self.window_point_value(window)?.as_integer()?;
         let key = self.shown_key(window, width, height)?;
+        let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2550,7 +2614,7 @@ impl Vm {
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let variables = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
+        let variables: Vec<Value> = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
         let selected = self.selected_window_value()?;
@@ -2581,9 +2645,81 @@ impl Vm {
             metrics: (self.window_state.line, self.window_state.column),
             faces: self.display_state.face_revision,
             table: self.display_faces_for(window, buffer)?.id(),
+            tables: self.table_edits(&variables),
             variables,
             header,
         })
+    }
+    /// The char tables VARIABLES, a key's, name and the tables they inherit
+    /// from, each with its edits.
+    fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
+        let mut edits = vec![];
+        for index in ROW_TABLES {
+            let mut table = variables[index];
+            // `set-char-table-parent' refuses a cycle.
+            while let Some(Object::CharTable(t)) = self.object_if(table) {
+                edits.push(t.edits());
+                table = t.parent();
+            }
+        }
+        edits
+    }
+    /// Note VALUE, a list or vector a window's conversion read, for the
+    /// window to be reused only while it is as it was (`read_as_published').
+    pub(crate) fn note_read(&mut self, value: Value) {
+        let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
+        if mutable && self.display_state.converting.is_some() {
+            self.display_state.read.push(value);
+        }
+    }
+    /// Note that a window's conversion read a form's or a variable's value:
+    /// it is not reused.
+    pub(crate) fn note_unknown(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_unknown = true; }
+    }
+    /// Note that a window's conversion showed a string: the window is reused
+    /// only until some string is written in place. A window that shows none
+    /// is reused whatever other code writes.
+    pub(crate) fn note_string(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_strings = true; }
+    }
+    /// VALUE, a list or a vector of glyphs, as data: none where it is too
+    /// large or holds what no copy compares.
+    fn read_copy(&self, value: Value) -> Option<BoundedDatum> {
+        match self.object_if(value) {
+            Some(Object::Vector(items)) => {
+                let items = items.iter().map(|item| BoundedDatum::from_graph(&Graph(self), item.0).ok().map(|d| (*d).clone())).collect::<Option<Vec<_>>>()?;
+                BoundedDatum::new(&romacs_face::Datum::List(items)).ok()
+            }
+            _ => BoundedDatum::from_graph(&Graph(self), value.0).ok(),
+        }
+    }
+    /// Copies of what the conversion under way read (`note_read') and of the
+    /// lists KEY's variables name, with their values: none where one has no
+    /// copy, and the window is not reused.
+    fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
+        let lists: Vec<Value> = ROW_LISTS.iter().map(|&index| key.variables[index]).filter(|&value| self.cons_pair(value).is_ok()).collect();
+        let mut read = std::mem::take(&mut self.display_state.read);
+        read.sort_unstable_by_key(|value| value.0);
+        read.dedup();
+        if std::mem::take(&mut self.display_state.read_unknown) { return None; }
+        read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
+    }
+    /// What the conversion that published SNAPSHOT under KEY read that changes
+    /// in place: copies of its lists (`read_copies'), and the string writes and
+    /// image removals so far where it showed a string or an image.
+    fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<Vec<(Value, BoundedDatum)>>, Option<u64>, Option<u64>) {
+        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
+        let images = snapshot.images.iter().any(|image| image.surface == 0).then(|| self.images.removals());
+        (self.read_copies(key), strings, images)
+    }
+    /// What the window's last conversion read in lists, vectors and strings
+    /// is as it was. Their values are not rooted: a collection that could have moved
+    /// or freed one moved the key (`ShownKey::collections').
+    pub(crate) fn read_as_published(&self, id: u64) -> bool {
+        self.display_state.shown.get(&id).is_some_and(|shown| shown.strings.is_none_or(|writes| writes == self.display_state.string_writes)
+            && shown.images.is_none_or(|removals| removals == self.images.removals())
+            && shown.read.as_ref().is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy))))
     }
     /// GNU redisplay's shortcut for the window in ROOT when nothing it shows
     /// changed since its last full snapshot (`ShownKey`) and point is where
@@ -2602,7 +2738,7 @@ impl Vm {
             return Ok(None);
         };
         let key = self.shown_key(window, width, height)?;
-        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) {
+        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) || !self.read_as_published(id) {
             return Ok(None);
         }
         let point = self.window_point_value(window)?.as_integer()?;
@@ -2617,18 +2753,25 @@ impl Vm {
         }
         if point != shown_point {
             let region = key.variables[MARK_ACTIVE] != Value::NIL && key.variables[TRANSIENT_MARK_MODE] != Value::NIL;
-            // Display elements place the cursor, and line numbers count, by
-            // what they show there.
-            if region || self.display_state.segments(id).is_some() || snapshot.line_numbers.is_some() {
+            // Line numbers count by what they show there.
+            if region || snapshot.line_numbers.is_some() {
                 return Ok(None);
             }
             // Point's row must be one the last paint showed whole, and its
             // cursor in the text area: the point-visibility step's checks.
             let Ok(b) = self.shown_text(key.buffer) else { return Ok(None) };
-            let point_byte = b.byte_of_char(crate::coordinates::CharOffset((point - 1).max(0) as usize))?.0;
-            let base = self.display_state.base(id);
-            let offset = point_byte.wrapping_sub(base);
-            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, base + snapshot.start_byte, point_byte)?
+            let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset((pos - 1).max(0) as usize)).map(|at| at.0);
+            let point_byte = byte_of(point)?;
+            let (start_byte, offset) = if self.display_state.segments(id).is_some() {
+                // Display elements place the cursor: on an element at point.
+                let shown = self.display_state.shown.get(&id).and_then(|shown| shown.elements.as_ref());
+                let Some(offset) = shown.and_then(|elements| elements.at_point(point)) else { return Ok(None) };
+                (byte_of(key.start)?, offset)
+            } else {
+                let base = self.display_state.base(id);
+                (base + snapshot.start_byte, point_byte.wrapping_sub(base))
+            };
+            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, start_byte, point_byte)?
                 || self.hscroll_window(window, Some((&snapshot, offset)))? {
                 return Ok(None);
             }
@@ -3448,7 +3591,8 @@ impl Vm {
         let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
         let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = rule.string_columns(&b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?);
+        let column = b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?.char_indices()
+            .fold(0, |column, (at, c)| column + rule.columns(b.column_code(line_start + at, c), column));
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,

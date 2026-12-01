@@ -310,9 +310,6 @@ pub(super) struct Marking {
     pub(super) closures: RawTable<Closure>,
     pub(super) cells: RawTable<Value>,
     pub(super) objects: RawTable<data::Object>,
-    /// A minor's: its sweep passes the cards no entry was handed out or
-    /// stored into in (`Table::touched`), all old.
-    minor: bool,
     verify: bool,
     n: usize,
     /// Whether this process may hold threads (`threads`): then what the
@@ -397,7 +394,7 @@ impl Marking {
         // SAFETY: the caller's.
         let (conses, closures, cells, objects) = unsafe { (vm.conses.raw(minor), vm.closures.raw(minor), vm.cells.raw(minor), vm.objects.raw(minor)) };
         Self {
-            conses, closures, cells, objects, minor,
+            conses, closures, cells, objects,
             verify: vm.gc_stress.verify, n, graves: threads(vm.gc_stress.threads) > 1, batch: Mutex::default(),
             queue: Injector::new(), outstanding: AtomicUsize::new(0),
             stop: AtomicBool::new(false), parked: AtomicUsize::new(0), park: Mutex::new(()), wake: Condvar::new(),
@@ -699,19 +696,14 @@ impl Marking {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
         vm.objects.unreached(|object| !Grave::takes(object))
     }
-    /// Sweep VM's tables: their freed counts and ends, and the dead with
-    /// side effects.
-    pub(super) fn sweep(&self, vm: &Vm, own: &mut Worker) -> Swept {
+    /// Sweep RANGES of VM's tables, a full's each whole, a minor's set
+    /// cards (`Table::touched`): their freed counts and ends, and the dead
+    /// with side effects.
+    pub(super) fn sweep(&self, vm: &Vm, own: &mut Worker, ranges: &[Vec<Range<usize>>; 4]) -> Swept {
         assert!(self.holds(vm), "a table changed between its mark and its sweep");
         // One batch waits at a time (`DROPPING'); a process with no threads
         // has none.
         let defer = self.graves && !DROPPING.load(Ordering::Acquire);
-        // A full's ranges are its tables, a minor's their set cards.
-        let ranges: [Vec<Range<usize>>; 4] = if self.minor {
-            [vm.conses.touched(), vm.closures.touched(), vm.cells.touched(), vm.objects.touched()]
-        } else {
-            [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()].map(|len| std::iter::once(0..len).collect())
-        };
         let chunks: Vec<(usize, Range<usize>)> = ranges.iter().enumerate()
             .flat_map(|(table, runs)| runs.iter().flat_map(move |run| run.clone().step_by(RANGE).map(move |from| (table, from..(from + RANGE).min(run.end)))))
             .collect();

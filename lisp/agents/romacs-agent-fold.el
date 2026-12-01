@@ -700,6 +700,8 @@ A server runs this at its start, so sessions survive it; a restore
       (romacs-agent--restore-tail)
       (when pending (romacs-agent--restore-progress 'done)))))
 
+(declare-function romacs-agent-cost-start "romacs-agent-cost" ())
+
 (defun romacs-agent-restore-soon ()
   "`romacs-agent-restore' from the command loop, `romacs-agent--restore-turn'
 seconds of it a turn: a server's start answers its socket and shows its
@@ -711,6 +713,8 @@ start, so sessions survive it."
     ;; Restoring as the sessions to load are chosen: one with no row yet
     ;; is listed while a start's fill runs (`romacs-agent-listed-p').
     (setq romacs-agent--restoring t)
+    (require 'romacs-agent-cost)
+    (romacs-agent-cost-start)
     (pcase (condition-case err (pcase-let ((`(,dirs . ,quick) (romacs-agent--start-choice)))
                                  (cons 'chosen (romacs-agent--to-load dirs quick)))
              ;; Not chosen: no start under way, so the next view's asks again.

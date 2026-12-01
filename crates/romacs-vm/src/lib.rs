@@ -236,6 +236,7 @@ mod productivity;
 mod protocol;
 mod reader;
 mod regexp;
+mod line_events;
 mod syntax_index;
 mod markdown;
 mod syntax_scan;
@@ -1411,6 +1412,10 @@ pub struct Vm {
     /// The slots insdel's bracket reads on every change, once resolved.
     // GC_CLASS(Free)
     change_slots: Option<insdel::ChangeSlots>,
+    /// The symbols the native typing path names on every key, each resolved
+    /// on first use (usize::MAX until then).
+    // GC_CLASS(Free)
+    typing_slots: [usize; insdel::TYPING_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1969,6 +1974,7 @@ impl Vm {
             json_empty_vector: Value::NIL,
             command_point: (0, Value::NIL),
             change_slots: None,
+            typing_slots: [usize::MAX; insdel::TYPING_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,

@@ -16,8 +16,6 @@ pub(super) struct Sweep<'a, T, F> {
     pub(super) destroy: &'a mut F,
     pub(super) freed: usize,
     pub(super) last: usize,
-    /// The lowest entry freed, `usize::MAX` before any.
-    pub(super) lowest: usize,
 }
 
 impl<T, F: FnMut(usize, &mut T)> Sweep<'_, T, F> {
@@ -49,7 +47,6 @@ impl<T, F: FnMut(usize, &mut T)> Sweep<'_, T, F> {
                 (self.destroy)(i, entry);
                 *color = self.dead;
                 self.freed += 1;
-                self.lowest = self.lowest.min(i);
                 if self.quarantine { self.last = i + 1; }
             } else if *color != FREE {
                 if *color & IN_USE != 0 && *color != OLD | IN_USE { *color = OLD | IN_USE; }
@@ -79,8 +76,6 @@ impl<T, F: FnMut(usize, &mut T)> Sweep<'_, T, F> {
         if dead == 0 { return; }
         // A byte of 0 or 1 each: their sum, in the top byte.
         self.freed += usize::from(dead.wrapping_mul(LOW_BITS).to_le_bytes()[7]);
-        // The range is swept upward: its first dead is its lowest.
-        if self.lowest == usize::MAX { self.lowest = self.base + at + dead.trailing_zeros() as usize / 8; }
         let (base, entries) = (self.base + at, &mut self.entries[at..at + 8]);
         if dead == LOW_BITS {
             // All eight, the young garbage of a minor's own cards.

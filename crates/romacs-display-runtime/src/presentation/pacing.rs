@@ -1,7 +1,17 @@
 //! Keep obsolete frames out of the interactive presentation queue.
 //! The frame coordinator still paces work; mailbox replaces pending images
-//! instead of making the newest input wait behind them. FIFO is universal.
+//! instead of making the newest input wait behind them, which lets a key's
+//! scene draw the moment it arrives (`FrameCoordinator::scene_slot_open`).
+//! FIFO is universal.
 pub(crate) const MAXIMUM_FRAME_LATENCY: u32 = 1;
+
+/// Whether a present in MODE replaces an image still queued for the display
+/// rather than queueing behind it. Only then can a frame draw ahead of the
+/// refresh without its next acquire waiting for that refresh. The Auto modes
+/// name no queue until wgpu resolves them, so they are not known to.
+pub(crate) fn replaces_queued(mode: wgpu::PresentMode) -> bool {
+    matches!(mode, wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate)
+}
 
 pub(crate) fn present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     let requested = std::env::var("ROMACS_BENCH_PRESENT_MODE").ok();
