@@ -222,5 +222,85 @@ block before left open does not run into it."
     (font-lock-ensure)
     (should (memq 'romacs-markdown-heading-1 (romacs-markdown-mode-tests--faces-at "Shown")))))
 
+;;; A key through JIT Lock, as redisplay drives it
+
+(defconst romacs-markdown-mode-tests--document
+  "# Title\n\nFirst line of a paragraph\nsecond line with *em*\nthird line.\n\nNext *block* here.\n\n- item one\n- item two\n\nSee [ref].\n\nLast paragraph.\n"
+  "Blocks around a paragraph of several lines.")
+
+(defun romacs-markdown-mode-tests--redisplay ()
+  "Face the unfontified text as redisplay does, `jit-lock-function' at the
+start of each unfontified run, in cycles until none is left.  Return the
+calls of the region function."
+  (let* ((calls 0)
+         (count (lambda (&rest _) (setq calls (1+ calls)))))
+    (advice-add 'romacs-markdown--font-lock-region :before count)
+    (unwind-protect
+        (let (pos (cycles 0))
+          ;; A later cycle faces what an earlier one left unfontified
+          ;; behind it.
+          (while (and (< cycles 10) (text-property-any (point-min) (point-max) 'fontified nil))
+            (setq pos (point-min) cycles (1+ cycles))
+            (while (setq pos (text-property-any pos (point-max) 'fontified nil))
+              (jit-lock-function pos)
+              (setq pos (or (next-single-property-change pos 'fontified) (point-max))))))
+      (advice-remove 'romacs-markdown--font-lock-region count))
+    calls))
+
+(defun romacs-markdown-mode-tests--faces ()
+  "The buffer's face runs: (BEG END FACE) for each."
+  (let ((pos (point-min)) runs)
+    (while (< pos (point-max))
+      (let ((next (next-single-property-change pos 'face nil (point-max))))
+        (push (list pos next (get-text-property pos 'face)) runs)
+        (setq pos next)))
+    (nreverse runs)))
+
+(defmacro romacs-markdown-mode-tests--with-jit (text &rest body)
+  "BODY in a `romacs-markdown-mode' buffer holding TEXT, faced through JIT
+Lock as a session faces it."
+  (declare (indent 1))
+  `(romacs-markdown-mode-tests--with ,text
+     (let ((noninteractive nil)) (font-lock-mode 1))
+     (setq-local jit-lock-defer-time nil jit-lock-stealth-time nil jit-lock-context-time 1000)
+     (romacs-markdown-mode-tests--redisplay)
+     ,@body))
+
+(defun romacs-markdown-mode-tests--fresh-faces (text)
+  "TEXT's face runs, faced whole in a buffer of its own."
+  (romacs-markdown-mode-tests--with-jit text
+    (romacs-markdown-mode-tests--faces)))
+
+(defun romacs-markdown-mode-tests--edit (needle edit)
+  "After NEEDLE in the document, EDIT (a function of no arguments); then
+face the text as redisplay does.  Return (CALLS FACES FRESH-FACES)."
+  (romacs-markdown-mode-tests--with-jit romacs-markdown-mode-tests--document
+    (search-forward needle)
+    (funcall edit)
+    (let ((calls (romacs-markdown-mode-tests--redisplay)))
+      (list calls (romacs-markdown-mode-tests--faces)
+            (romacs-markdown-mode-tests--fresh-faces (buffer-string))))))
+
+(ert-deftest romacs-markdown-mode-a-letter-faces-its-block-once ()
+  "A letter typed in a block faces that block in one region call, and
+leaves the faces a fresh fontify of the text gives."
+  (dolist (needle '("second" "First" "Title" "Last" "item one" "Next"))
+    (pcase-let ((`(,calls ,faces ,fresh)
+                 (romacs-markdown-mode-tests--edit needle (lambda () (insert "a")))))
+      (should (equal (list needle calls) (list needle 1)))
+      (should (equal faces fresh)))))
+
+(ert-deftest romacs-markdown-mode-reshaping-edits-face-as-fresh ()
+  "Edits that reshape blocks around them leave a fresh fontify's faces."
+  (dolist (case `(("paragraph" . ,(lambda () (delete-char -1) (insert "x")))
+                  ("third line." . ,(lambda () (delete-char 1)))
+                  ("third line." . ,(lambda () (insert "\n===")))
+                  ("here." . ,(lambda () (insert "\n```")))
+                  ("item two" . ,(lambda () (insert "\n- item three")))
+                  ("paragraph." . ,(lambda () (insert "\n\n[ref]: https://example.org")))
+                  ("Title" . ,(lambda () (delete-region (line-beginning-position) (point))))))
+    (pcase-let ((`(,_ ,faces ,fresh) (romacs-markdown-mode-tests--edit (car case) (cdr case))))
+      (should (equal (list (car case) faces) (list (car case) fresh))))))
+
 (provide 'romacs-markdown-mode-tests)
 ;;; romacs-markdown-mode-tests.el ends here
