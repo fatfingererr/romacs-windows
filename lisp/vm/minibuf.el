@@ -80,9 +80,11 @@ would then change nothing."
       (unless (lookup-key map "\n") (define-key map "\n" 'exit-minibuffer))
       (unless (lookup-key map "\r") (define-key map "\r" 'exit-minibuffer)))))
 
-(defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
-  "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
-INHERIT is INHERIT-INPUT-METHOD."
+(defun romacs--minibuf-enter-check ()
+  "What read_minibuf (minibuf.c:573) does before its first binding: bind
+the stand-in keys (`romacs--minibuf-bind-keys'), refuse a recursive read
+unless `enable-recursive-minibuffers', and signal end of file where there
+is no input to read."
   (romacs--minibuf-bind-keys)
   (when (and (> romacs--minibuf-level 0) (not enable-recursive-minibuffers))
     (if (eq (selected-window) (minibuffer-window))
@@ -92,7 +94,12 @@ INHERIT is INHERIT-INPUT-METHOD."
   ;; without a host keyboard has no terminal input, which batch GNU reports
   ;; at end of file. With a host keyboard (the GUI) it is interactive GNU.
   (unless (or executing-kbd-macro (romacs--host-input-p))
-    (signal 'end-of-file '("Error reading from stdin")))
+    (signal 'end-of-file '("Error reading from stdin"))))
+
+(defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
+  "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
+INHERIT is INHERIT-INPUT-METHOD."
+  (romacs--minibuf-enter-check)
   ;; read_minibuf specbinds `minibuffer-default' and
   ;; `current-minibuffer-command' and increments
   ;; minibuf_level; all are restored by the unwind below. (setq, not let:
