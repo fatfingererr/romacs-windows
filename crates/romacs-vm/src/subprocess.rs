@@ -42,6 +42,9 @@ pub(crate) struct Process {
     pub serial: u64,
     /// GNU p->pid: 0 for none, -2 for a pty-only process.
     pub pid: i64,
+    /// A copy's process has ended (`world::save`): its pipes, pty and
+    /// child were never the copy's.
+    #[snapshot(fresh)]
     pub alive: bool,
     pub tick: u64,
     pub update_tick: u64,

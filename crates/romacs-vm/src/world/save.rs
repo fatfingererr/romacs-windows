@@ -18,7 +18,7 @@ use crate::Vm;
 use romacs_snapshot::{Copier, Partial, Schema};
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What a step did (`Vm::live_image_step`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,9 +102,10 @@ struct Mark {
 }
 
 impl Marks {
-    fn of(slots: &crate::slots::Slots) -> Self {
-        Self(slots.iter().map(|slot| Mark { version: slot.version, localness: slot.localness, special: slot.declared_special,
-                                            bound: slot.raw_value() != crate::Value::UNBOUND }).collect())
+    /// What VM holds of each symbol now.
+    fn of(vm: &Vm) -> Self {
+        Self(vm.slots.iter().enumerate().map(|(at, slot)| Mark { version: slot.version, localness: slot.localness,
+                                                             special: slot.declared_special, bound: vm.var(at) != crate::Value::UNBOUND }).collect())
     }
 }
 
@@ -125,7 +126,7 @@ struct Pass {
     partial: ManuallyDrop<Partial>,
     guard: Guard,
     generation: u32,
-    started: Instant,
+    started: std::time::Instant,
     tombstones: (usize, usize),
     timings: Timings,
 }
@@ -141,7 +142,7 @@ struct Timings {
 impl Timings {
     /// A step from FROM (wall and CPU time) to now, which began at BEGAN
     /// and ended at ENDED (`Partial::path`).
-    fn note(&mut self, from: (Instant, Duration), began: Vec<usize>, ended: Vec<usize>) {
+    fn note(&mut self, from: (std::time::Instant, Duration), began: Vec<usize>, ended: Vec<usize>) {
         self.wall.push(micros(from.0.elapsed()));
         let took = micros(thread_cpu().saturating_sub(from.1));
         self.cpu.push(took);
@@ -195,7 +196,7 @@ impl Saver {
     /// room for SHARED shared allocations; abandoned at once when no save
     /// arena could be opened. Its first step is its beginning, from BEGAN
     /// (wall and CPU time) on.
-    fn begin(&mut self, generation: u32, guard: Guard, shared: usize, tombstones: (usize, usize), began: (Instant, Duration)) {
+    fn begin(&mut self, generation: u32, guard: Guard, shared: usize, tombstones: (usize, usize), began: (std::time::Instant, Duration)) {
         if let Err(why) = arena::open_save() {
             self.abandon(&why);
             return;
@@ -245,7 +246,8 @@ impl Saver {
             self.abandon("the VM ran between two steps");
             return Stepped::Abandoned;
         }
-        let start = Instant::now();
+        // HOST(Instant::now, pure): a step's start, for its budget and its report
+        let start = std::time::Instant::now();
         let cpu = thread_cpu();
         let path = pass.partial.path();
         pass.copier.until(Some(start + budget));
@@ -279,7 +281,7 @@ impl Saver {
     /// The pass's COPY is done, in the step from STEP (wall and CPU time)
     /// on, which began at PATH: handed to a writer with the pass's
     /// bookkeeping, which the writer frees.
-    fn finish(&mut self, copy: Vm, step: (Instant, Duration), path: Vec<usize>) {
+    fn finish(&mut self, copy: Vm, step: (std::time::Instant, Duration), path: Vec<usize>) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
         let Pass { copier, partial, generation, started, tombstones, mut timings, .. } = pass;
         let shared = copier.shared_count();
@@ -292,6 +294,7 @@ impl Saver {
         let report = Report { steps: wall, cpu, elapsed: started.elapsed(), arena: (0, 0), shared, tombstones, written: Duration::ZERO, slowest };
         let previous = self.last.as_ref().map(|written| written.path.clone());
         let spawned = std::thread::Builder::new().name("romacs-live-image".into())
+            // HOST(pure): starts a thread of this process, no outside resource (rule 5)
             .spawn(move || write(copy, &asked, generation, previous, report));
         match spawned {
             Ok(writer) => self.writer = Some(writer),
@@ -311,7 +314,7 @@ fn micros(time: Duration) -> u32 {
 
 /// This thread's CPU time so far.
 fn thread_cpu() -> Duration {
-    // HOST(rustix::time, pure): this thread's CPU clock, for a pass's report
+    // HOST(rustix::query, pure): this thread's CPU clock, for a pass's report
     let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     Duration::new(u64::try_from(now.tv_sec).unwrap_or(0), u32::try_from(now.tv_nsec).unwrap_or(0))
 }
@@ -348,6 +351,7 @@ pub fn live_key(world: &[u8; 32], generation: u32) -> [u8; 32] {
 
 /// The file of this session's live image at GENERATION in DIR.
 fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
+    // HOST(std::process::id, pure): the session's process names its images
     dir.join(format!("live-{}.{generation}.rwi", std::process::id()))
 }
 
@@ -355,30 +359,34 @@ fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
 /// image PREVIOUS: settled in the arena, written to a temporary file that
 /// is synced and renamed into place. The arena is dropped either way.
 fn write(copy: Copy, asked: &Asked, generation: u32, previous: Option<PathBuf>, mut report: Report) -> Result<(Written, Marks), String> {
-    let start = Instant::now();
+    crate::host::assert_off_mutator();
+    // HOST(Instant::now, pure): the writer's start, for the pass's report
+    let start = std::time::Instant::now();
     report.arena = arena::save_census().map_or((0, 0), |(census, held)| (census.used, held));
     let key = live_key(&asked.world, generation);
     let written = write_copy(copy, &asked.dir, generation, key);
     arena::close_save();
     let (path, bytes, marks) = written?;
     if let Some(previous) = previous.filter(|previous| *previous != path) {
+        // HOST(thread): the writer's thread, which holds no session's Vm, removes the image it replaces
         let _ = crate::host::remove_file(previous);
     }
     report.written = start.elapsed();
-    // HOST(std::time::SystemTime::now, pure): when the image was written, for its report
+    // HOST(SystemTime::now, pure): when the image was written, for its report
     Ok((Written { path, at: std::time::SystemTime::now(), generation, key, bytes, pass: report }, marks))
 }
 
 /// COPY written as the image KEY to DIR, at GENERATION: its path, its
 /// length, and what it holds of each symbol (`Marks`).
 fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<(PathBuf, usize, Marks), String> {
+    crate::host::assert_off_mutator();
     let Copy { vm, copier, partial } = copy;
     // The pass's bookkeeping is the arena's: freed into it, with the copies
     // only weak pointers met (`Copier::rc_weak`).
     drop(partial);
     drop(copier);
     // The copy's symbols are the session's as they were when its pass began.
-    let marks = Marks::of(&vm.slots);
+    let marks = Marks::of(&vm);
     let fields = {
         let routing = arena::Routing::begin().ok_or("the save arena is gone")?;
         let prepared = super::image::prepare_live(*vm, key);
@@ -386,18 +394,22 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
         drop(routing);
         prepared.map_err(|why| why.as_str().to_owned())?
     };
+    // HOST(thread): the writer's thread, which holds no session's Vm, makes the images' directory
     crate::host::create_dir_all(dir).map_err(|e| format!("live image directory: {e}"))?;
     let path = image_path(dir, generation);
     let temporary = path.with_extension("tmp");
+    // HOST(thread): the writer's thread, which holds no session's Vm, makes the image's file
     let file = crate::host::open_store_file(&temporary, crate::host::StoreOpen::Write { create: true, truncate: true })
         .map_err(|e| format!("live image: {e}"))?;
     // UNSAFE(write_save's root is a promise only this caller can keep)
     // SAFETY: FIELDS' root is the box `prepare_live` leaked in the arena for
     // this image, which the image owns from here and its restore takes back.
     let bytes = unsafe { arena::write_save(&file, fields) }.map_err(|e| format!("live image: {e}"))?;
-    // HOST(escape): forces the image's writes to disk before it is renamed into place
+    // HOST(thread, escape): the writer's thread, which holds no session's Vm, forces the image's writes to disk before it is renamed into place
     file.sync_all().map_err(|e| format!("live image: {e}"))?;
+    // HOST(thread): the writer's thread, which holds no session's Vm, puts the image in place
     crate::host::rename(&temporary, &path).map_err(|e| format!("live image: {e}"))?;
+    // HOST(thread): the writer's thread, which holds no session's Vm, makes the rename durable
     let _ = crate::host::sync_dir(dir);
     Ok((path, bytes, marks))
 }
@@ -417,7 +429,8 @@ impl Vm {
         let mut saver = std::mem::take(&mut self.live_image);
         saver.poll_writer();
         if saver.wants_start() {
-            let began = (Instant::now(), thread_cpu());
+            // HOST(Instant::now, pure): a pass's beginning is its first step
+            let began = (std::time::Instant::now(), thread_cpu());
             match self.copy_at_rest() {
                 // The image holds what was written before this generation.
                 Ok(()) => {
@@ -514,7 +527,7 @@ impl Vm {
             }
             let fresh = Mark { version: 1, localness: crate::Localness::Never, special: false, bound: false };
             let mark = marks.0.get(slot).copied().unwrap_or(fresh);
-            if !mark.bound && cell.raw_value() == crate::Value::UNBOUND && cell.version == mark.version {
+            if !mark.bound && self.var(slot) == crate::Value::UNBOUND && cell.version == mark.version {
                 continue;
             }
             // A symbol made since is new to the image: its function too.

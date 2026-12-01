@@ -158,6 +158,7 @@ agent service, whose sockets are the session's."
         romacs--isolate-deferred nil romacs--isolate-forks nil)
   (clrhash romacs--isolate-world-zygotes)
   (clrhash romacs--isolate-live-zygotes)
+  (clrhash romacs--isolate-zygote-images)
   (setq romacs--inotify-watch-list nil)
   (dolist (variable '(romacs-agent-service--listeners romacs-agent-service--peers))
     (when (boundp variable) (set variable nil))))

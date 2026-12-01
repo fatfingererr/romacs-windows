@@ -27,6 +27,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm/src/table_storage_tests.rs", 1, "a test of a table's storage refusing a repeated pair, with no VM"),
     ("crates/romacs-vm/src/table_tests.rs", 1, "a test of a table left by a panicking filler, with no VM"),
     ("crates/romacs-vm/src/tls.rs", 1, "a test of the TLS transport's runtime check, which panics before any host call, with no VM"),
+    ("crates/romacs-vm/src/world/save.rs", 1,
+     "a live image's copy step, which only reads the VM and allocates its copy in the save arena: a panic abandons the pass with the arena, and the VM is as it was"),
     ("crates/romacs-vm/src/twin.rs", 1,
      "a mark twin's forked child: its VM is a copy no other process uses, and it sends the panic as its report and ends (`exit_at_once`)"),
     ("crates/romacs-vm/tests/buffer_lifecycle.rs", 1, "a VM made in the closure, which the unwinding drops"),

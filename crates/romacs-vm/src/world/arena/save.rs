@@ -27,7 +27,6 @@ static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(N
 static CLOSING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 thread_local! {
-    // CELL(Plain)
     /// Whether this thread asked for the save arena (`Routing`).
     static ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -86,7 +85,8 @@ pub fn open_save() -> Result<(), String> {
     }
     let reserve = reserve().ok_or("no room under the address-space limit")?;
     let flags = rustix::fs::MemfdFlags::CLOEXEC;
-    // HOST(rustix::file, acquisition): the save arena's memory file, which no other process sees
+    // HOST(rustix::file, pure): in-process memory: the save arena's memory file, which no other process
+    // sees; no Lisp value depends on it
     let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
@@ -131,7 +131,7 @@ pub fn close_save() {
     drop(locked);
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let Some((base, reserve)) = closed else { return };
-    // HOST(acquisition): a thread of the VM's own, which gives back the save arena's memory
+    // HOST(pure): starts a thread of this process, no outside resource (rule 5)
     let closing = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
         map::give_up(base, reserve);
         drop(backing);
