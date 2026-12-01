@@ -537,6 +537,23 @@ impl Vm {
         Ok(())
     }
 
+    /// A quiet insertion of S at point, as the bytecode `insert` op makes
+    /// one (threaded.rs `quiet_insert`): false when the insertion would run
+    /// Lisp or the text is shared, for the general path.
+    pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
+        // A watched write waiting to run goes first, on the general path.
+        if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
+        let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
+        if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(s) {
+            return Ok(false);
+        }
+        self.quiet_inserted(quiet, s.chars().count())?;
+        self.display_state.version += 1;
+        Ok(true)
+    }
+
     /// deactivate-mark set by a change whose hooks were not inhibited.
     pub(crate) fn mark_deactivated(&mut self) -> Faulty<()> {
         let deactivate = self.change_slots().deactivate;
@@ -822,4 +839,124 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn prepares() -> usize {
     PREPARES.with(std::cell::Cell::get)
+}
+
+/// The symbols the native typing path (prims/insdel.rs, prims/hook_walk.rs)
+/// names on every key, resolved to slots once (`Vm::typing_symbol').
+#[derive(Clone, Copy)]
+pub(crate) enum Typing {
+    PostSelfInsertHook,
+    TranslationTableForInput,
+    LastCommandEvent,
+    UndoAutoAmalgamate,
+    UndoAutoLastBoundaryAmalgamatingNumber,
+    UndoAutoLastBoundaryCause,
+    AmalgamatingUndoLimit,
+    ThisCommand,
+    LastCommand,
+    UndoAutoThisCommandAmalgamating,
+    OverwriteMode,
+    AbbrevMode,
+    AutoFillFunction,
+    AutoFillChars,
+    RunHooks,
+    Lambda,
+    Closure,
+    ElectricIndentPostSelfInsertFunction,
+    ElectricAfterCharPos,
+    BlinkParenPostSelfInsertFunction,
+    ElectricPairPostSelfInsertFunction,
+    ElectricPairPsif1,
+    ElectricPairSyntaxInfo,
+    UseRegionP,
+    ElectricPairOpenNewlineBetweenPairsPsif,
+    ElectricIndentMode,
+    ElectricIndentFunctions,
+    ElectricIndentChars,
+    ElectricPairTextSyntaxTable,
+    ElectricPairPairs,
+    ElectricPairTextPairs,
+    ElectricPairOpenNewlineBetweenPairs,
+    InteractiveForm,
+    Eval,
+    List,
+    PrefixNumericValue,
+    CurrentPrefixArg,
+    SyntaxTable,
+    BufferUndoList,
+}
+
+pub(crate) const TYPING_COUNT: usize = 39;
+
+const TYPING_NAMES: [&str; TYPING_COUNT] = [
+    "post-self-insert-hook",
+    "translation-table-for-input",
+    "last-command-event",
+    "undo-auto-amalgamate",
+    "undo-auto--last-boundary-amalgamating-number",
+    "undo-auto--last-boundary-cause",
+    "amalgamating-undo-limit",
+    "this-command",
+    "last-command",
+    "undo-auto--this-command-amalgamating",
+    "overwrite-mode",
+    "abbrev-mode",
+    "auto-fill-function",
+    "auto-fill-chars",
+    "run-hooks",
+    "lambda",
+    "closure",
+    "electric-indent-post-self-insert-function",
+    "electric--after-char-pos",
+    "blink-paren-post-self-insert-function",
+    "electric-pair-post-self-insert-function",
+    "electric--pair-psif-1",
+    "electric-pair-syntax-info",
+    "use-region-p",
+    "electric-pair-open-newline-between-pairs-psif",
+    "electric-indent-mode",
+    "electric-indent-functions",
+    "electric-indent-chars",
+    "electric-pair-text-syntax-table",
+    "electric-pair-pairs",
+    "electric-pair-text-pairs",
+    "electric-pair-open-newline-between-pairs",
+    "interactive-form",
+    "eval",
+    "list",
+    "prefix-numeric-value",
+    "current-prefix-arg",
+    "syntax-table",
+    "buffer-undo-list",
+];
+
+impl Vm {
+    /// The symbol S names, its slot resolved on first use, one by one: a
+    /// VM interns only the names its typing reaches.
+    pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
+        Value::reference(self.typing_slot(s) + 1, 7)
+    }
+
+    fn typing_slot(&mut self, s: Typing) -> usize {
+        let slot = self.typing_slots[s as usize];
+        if slot != usize::MAX { return slot; }
+        let slot = self.slot(TYPING_NAMES[s as usize]);
+        self.typing_slots[s as usize] = slot;
+        slot
+    }
+
+    /// Whether a native write of the variable S names would be a plain
+    /// store: no watcher hears it, and no watched write waits before it.
+    pub(crate) fn typing_variable_plain(&mut self, s: Typing) -> bool {
+        let slot = self.typing_slot(s);
+        self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
+    }
+
+    /// Whether the function S names is still its world's own: defined and
+    /// not written since the world was restored (`romacs--written-p' nil).
+    pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
+        let slot = self.typing_slot(s);
+        let cell = &self.slots[slot];
+        !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
+    }
 }

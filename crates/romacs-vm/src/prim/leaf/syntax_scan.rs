@@ -1172,12 +1172,16 @@ impl Leaf<'_> {
     }
     /// Fchar_syntax.
     pub fn char_syntax(&mut self, character: Value) -> super::super::Out {
+        let table = self.syntax_table_to_read()?;
+        self.char_syntax_with(table, character)
+    }
+    /// Fchar_syntax under `with-syntax-table' TABLE.
+    pub fn char_syntax_with(&mut self, table: Value, character: Value) -> super::super::Out {
         let mut c = self.syntax_character(character)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         if matches!(self.vm.objects[index], data::Object::ByteBuffer(_)) && (128..256).contains(&c) {
             c += crate::lstring::BYTE8_OFFSET;
         }
-        let table = self.syntax_table_to_read()?;
         let code = entry_code(self.vm, &self.vm.char_table_reader(table), c) & 0xff;
         let spec = scan::SYNTAX_CODE_SPEC.get(code as usize).copied().unwrap_or(b' ');
         Ok(Value::integer(i64::from(spec)).expect("character"))
