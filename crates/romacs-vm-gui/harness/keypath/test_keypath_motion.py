@@ -63,7 +63,12 @@ class Arrival(unittest.TestCase):
 
     def test_a_caret_that_stays_is_no_arrival(self):
         tape = [frame(0, [(4, 0)]), frame(2, [(4, 0)]), frame(3, [(4, 0)])]
-        self.assertEqual(arrival(tape, 11_000_000, ORIGIN, 1, PITCH)["reason"], "caret did not move one row down")
+        self.assertEqual(arrival(tape, 11_000_000, ORIGIN, 1, PITCH)["reason"],
+                         "caret stayed at its origin until the settle deadline")
+
+    def test_a_move_up_is_not_down(self):
+        tape = [frame(0, [(4, 4)]), frame(2, [(4, 0)]), frame(3, [(4, 0)])]
+        self.assertEqual(arrival(tape, 11_000_000, (4, 4, 1, 3), 1, PITCH)["reason"], "caret did not move one row down")
 
     def test_ink_beside_the_destination_is_a_continuation_row(self):
         landed = frame(3, [(4, 4)], inked=[(10, 5)])

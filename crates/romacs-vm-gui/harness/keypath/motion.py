@@ -65,6 +65,8 @@ def moved_problem(origin: Box, destination: Box, axis: int, pitch: int) -> str |
     forward."""
     if destination[2] > origin[2] + 2 or destination[3] > origin[3] + 2:
         return "more than one caret drawn"
+    if near(destination, origin):
+        return "caret stayed at its origin until the settle deadline"
     if axis == 0:
         if abs(destination[1] - origin[1]) > 1 or abs(destination[0] - origin[0] - pitch) > 2:
             return "caret did not move one cell forward on its row"
