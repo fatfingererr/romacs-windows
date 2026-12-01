@@ -100,8 +100,9 @@
     ;; buffer, in side-by-side windows too: prose, mail, Org, agents and
     ;; code.  Editing commands act on the rows shown (`visual-line-mode').
     ;; A buffer that truncates its own lines (tables, lists, completion,
-    ;; popups) keeps truncating (`turn-on-visual-line-mode'), and
-    ;; `toggle-truncate-lines' still switches one buffer.
+    ;; popups) or whose mode is in `romacs-wrap-excluded-modes' keeps
+    ;; truncating (`romacs-wrap--turn-on'), and `toggle-truncate-lines'
+    ;; still switches one buffer.
     (word-wrap t)
     (truncate-partial-width-windows nil)
     (org-startup-truncated nil)
