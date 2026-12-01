@@ -75,6 +75,43 @@ impl ChunkCursor {
         (byte + at, at)
     }
 }
+/// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
+/// and deleted, or an overwrite's that differ, since a frame last
+/// fontified a window of it, and that count when a frame last showed it
+/// before its parse or fontification. The text's, not a parser's: an
+/// embedded parser out of view may never catch up, and one a query runs
+/// is not the frame.
+#[derive(Clone, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Unshown {
+    // CELL(Plain)
+    edited: std::cell::Cell<usize>,
+    // CELL(Plain)
+    kept: std::cell::Cell<usize>,
+}
+impl Unshown {
+    fn charge(&self, bytes: usize) {
+        self.edited.set(self.edited.get().saturating_add(bytes));
+    }
+    /// The bytes edited since a frame last fontified a window of the text.
+    pub(crate) fn edited(&self) -> usize {
+        self.edited.get()
+    }
+    /// Whether the edits since a frame last fontified the text are LIMIT
+    /// bytes at most, some of them since a frame last kept it.
+    pub(crate) fn small(&self, limit: i64) -> bool {
+        let edited = self.edited.get();
+        usize::try_from(limit).is_ok_and(|limit| (1..=limit).contains(&edited)) && edited != self.kept.get()
+    }
+    /// A frame showed the text before its parse or fontification.
+    pub(crate) fn kept(&self) {
+        self.kept.set(self.edited.get());
+    }
+    /// A frame fontifies a window of the text: the next edit counts from here.
+    pub(crate) fn fontified(&self) {
+        self.edited.set(0);
+        self.kept.set(0);
+    }
+}
 /// The text of a buffer and its indirect buffers (GNU's `struct
 /// buffer_text`): the characters, their properties and the caches that
 /// read them. Each buffer's view of it is a [`Text`].
@@ -122,6 +159,8 @@ pub struct TextBody {
     /// The tree-sitter parsers of this text (GNU's base buffer
     /// `ts_parser_list'), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
+    /// What redisplay owes this text (`Vm::defer_parse`).
+    pub(crate) unshown: Unshown,
     /// The parse-state summaries of this text, which every change edits.
     // CELL(Plain): Parse-state summaries: positions and syntax codes, no Value.
     pub(crate) syntax: std::cell::RefCell<crate::syntax_index::SyntaxIndex>,
@@ -607,6 +646,7 @@ impl Text {
                 #[cfg(test)]
                 property_edit_visits: 0,
                 treesit: Default::default(),
+                unshown: Default::default(),
                 syntax: Default::default(),
                 markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
             }),
@@ -831,7 +871,7 @@ impl Text {
     /// records would charge it, each changed character's old and new width,
     /// so a few changes far apart still show before their parse.
     pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
-        let charge = if self.body.treesit.is_empty() { 0 } else { self.body.changed_characters_width(r.clone(), replacement)? };
+        let charge = self.body.changed_characters_width(r.clone(), replacement)?;
         self.overwrite_charged(r, replacement, charge)
     }
     /// `overwrite' of R where characters move (transpose-regions): the
@@ -857,17 +897,18 @@ impl Text {
     }
     /// treesit_record_change of the change of OLD to INSERTED bytes, made:
     /// every parser's tree edited, CHARGE bytes against redisplay's budget
-    /// (`Registry::small_edit_due`), the linecol caches moved, and the
-    /// body's open edit entry told (typing.rs): every body write comes here.
+    /// (`Unshown`), the linecol caches moved, and the body's open edit
+    /// entry told (typing.rs): every body write comes here.
     fn ts_record(&mut self, old: Range<usize>, inserted: usize, linecols: Option<(crate::treesit::Linecol, crate::treesit::Linecol)>, charge: usize) {
         let len = self.len_bytes();
         self.body.edits.record(old.start, inserted, len);
+        self.body.unshown.charge(charge);
         if self.body.treesit.is_empty() {
             return;
         }
         let (start, old_end, new_end) = (old.start as i64 + 1, old.end as i64 + 1, (old.start + inserted) as i64 + 1);
         let linecols = linecols.map(|(s, o)| (s, o, crate::treesit::linecol_of_pos(&self.body, new_end, s)));
-        self.body.treesit.record(crate::treesit::Change { start, old_end, new_end, linecols }, &self.body, charge);
+        self.body.treesit.record(crate::treesit::Change { start, old_end, new_end, linecols }, &self.body);
         if let Some(change) = linecols {
             let (begv, zv) = (self.restriction.start.0 as i64 + 1, self.restriction.end.0 as i64 + 1);
             let body = &*self.body;
@@ -1162,8 +1203,8 @@ impl TextBody {
         let width = |s: &[u8]| match s[0] { 0..=0x7f => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, 0xf8 => 5, _ => 0 };
         let old = self.internal(r)?;
         let (mut a, mut b, mut changed) = (&old[..], replacement, 0);
-        // NOPOLL: the overwrite's span, walked once beside the overwrite's own copy of it, only in a buffer
-        // with parsers, inside an edit whose hooks ran and which a quit must not cut (a3 REPORT C8, row 1 parsed).
+        // NOPOLL: the overwrite's span, walked once beside the overwrite's own copy of it, inside an edit whose
+        // hooks ran and which a quit must not cut (a3 REPORT C8, row 1 parsed).
         while !a.is_empty() && !b.is_empty() {
             let (m, n) = (width(a), width(b));
             if m == 0 || n == 0 || m > a.len() || n > b.len() { break; }

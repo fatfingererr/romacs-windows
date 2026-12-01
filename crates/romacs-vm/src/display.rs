@@ -3119,10 +3119,13 @@ impl Vm {
     }
     /// How the window in ROOT fontifies this frame, decided once a frame
     /// (`treesit_parse_pending` keeps count): None when
-    /// `fontification-functions` is nil.
+    /// `fontification-functions` is nil, the text then shown as it is.
     fn fontify_plan(&mut self, root: usize, buffer_slot: usize) -> Result<Option<Plain>> {
         let functions = self.slot("fontification-functions");
-        if self.variable_value(functions)? == Value::NIL { return Ok(None); }
+        if self.variable_value(functions)? == Value::NIL {
+            if let Some(text) = self.treesit_text_of(self.var(buffer_slot))? { text.unshown.fontified(); }
+            return Ok(None);
+        }
         self.treesit_parse_pending(root, buffer_slot).map(Some)
     }
     /// Fontify ahead of its layout the text the window in ROOT showed when
@@ -3218,7 +3221,7 @@ impl Vm {
             return Ok(Plain::Kept);
         }
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
-        text.treesit.fontified();
+        text.unshown.fontified();
         if self.process_jobs.wake().is_none() {
             return Ok(Plain::No);
         }
@@ -3248,21 +3251,36 @@ impl Vm {
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
     /// Whether BUFFER's small edit is still due its parse this frame
-    /// (`Registry::small_edit_due`) once the parse before the frame
-    /// (`treesit_parse_now`) had its try. LIMIT holds
+    /// (`Unshown::small`, `Registry::reparse_due`) once the parse before
+    /// the frame (`treesit_parse_now`) had its try. LIMIT holds
     /// `romacs-treesit-show-before-parse' for the frame, read only for a
     /// text edited since a frame last fontified it.
     fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
-        if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.edited.get() == 0) {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
             return Ok(false);
         }
         let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
         let shared = self.treesit_shared(buffer)?;
-        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.treesit.small_edit_due(limit, shared)) {
+        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.unshown.small(limit) && text.treesit.reparse_due(shared)) {
             return Ok(false);
         }
         let budget = self.treesit_parse_budget();
         Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
+    }
+    /// Whether BUFFER, whose text has no parser, shows its small edit before
+    /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame',
+    /// classic C's), its text edited since a frame last fontified it by
+    /// LIMIT bytes at most (`Unshown::small`).
+    fn fontify_after_frame(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
+            return Ok(false);
+        }
+        let slot = self.slot("romacs-fontify-after-frame");
+        if !self.value_in_buffer(slot, buffer).is_ok_and(|asks| asks != Value::NIL && asks != Value::UNBOUND) {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        Ok(self.treesit_text_of(buffer)?.is_some_and(|text| text.unshown.small(limit)))
     }
     /// `romacs-treesit-parse-budget': the parser's progress checks (a
     /// hundred parser operations each) a frame may spend parsing a small
@@ -3295,8 +3313,10 @@ impl Vm {
         let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
         for window in self.displayed_windows() {
             let buffer = self.window(window)?.buffer;
-            // A text with no parser has nothing to parse or to show first.
+            // A text with no parser has nothing to parse: it shows first
+            // only what its buffer fontifies after the frame.
             if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.is_empty()) {
+                if self.fontify_after_frame(buffer, &mut limit)? { kept.push(window); }
                 continue;
             }
             let due = self.treesit_small_edit_left(buffer, &mut limit)?;
@@ -3324,7 +3344,7 @@ impl Vm {
         let mut ids = Vec::with_capacity(kept.len());
         for window in kept {
             let buffer = self.window(window)?.buffer;
-            if let Some(text) = self.treesit_text_of(buffer)? { text.treesit.kept.set(text.treesit.edited.get()); }
+            if let Some(text) = self.treesit_text_of(buffer)? { text.unshown.kept(); }
             ids.push(self.window(window)?.id);
         }
         self.treesit_deferred = Some(ids);

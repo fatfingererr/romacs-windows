@@ -424,3 +424,74 @@ fn keys_in_a_woken_session_show_their_settled_faces() {
         }
     }
 }
+
+/// A jit-lock buffer in MODE showing TEXT with point after the first
+/// AFTER, its fontification functions counted in `typed-fontify-calls',
+/// the frame drawn once.
+fn jit_lock_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
+    let source = format!(
+        "(progn (require '{feature}) (load \"romacs-treesit\") (defvar typed-fontify-calls 0) \
+           (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") \
+           (insert {text:?}) ({mode}) (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+           (setq-local fontification-functions \
+             (list (lambda (pos) (setq typed-fontify-calls (1+ typed-fontify-calls)) (jit-lock-function pos)))) \
+           (goto-char (point-min)) (search-forward {after:?}))");
+    vm.eval_source(&source).unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+}
+
+/// After a frame of the key typing KEY: the face of the character before
+/// point, whether it is still to fontify, how many times redisplay called
+/// the fontification functions, and whether the frame left the edit to
+/// the next.
+fn jit_lock_key(vm: &mut Vm, key: char) -> (String, String, String, bool) {
+    vm.eval_source(&format!("(progn (setq typed-fontify-calls 0) (let ((last-command-event ?{key})) (self-insert-command 1)))")).unwrap();
+    let unfontified = printed(vm, "(null (get-text-property (1- (point)) 'fontified))");
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let face = printed(vm, "(get-text-property (1- (point)) 'face)");
+    let calls = printed(vm, "typed-fontify-calls");
+    (face, format!("{unfontified} {calls}"), unfontified, vm.deferred_parse_done())
+}
+
+/// A classic C buffer shows a typed character before fontifying it: the
+/// change marks it unfontified as GNU's does, the key's frame calls no
+/// fontification function and draws the face it inherited (a keyword's,
+/// typed inside `return'), and the next frame fontifies it. Keys that come
+/// first are drawn so too until their edits pass the limit; Emacs Lisp
+/// fontifies in the key's own frame.
+#[test]
+fn a_classic_c_key_shows_before_its_fontification() {
+    let user = scratch("classic-c");
+    let seen = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", "int f (void)\n{\n  return 0;\n}\n", "ret");
+        let flag = printed(&mut vm, "romacs-fontify-after-frame");
+        let key = jit_lock_key(&mut vm, 'x');
+        vm.eval_source("(setq typed-fontify-calls 0)").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let next = (printed(&mut vm, "(get-text-property (- (point) 1) 'face)"), printed(&mut vm, "typed-fontify-calls"), vm.deferred_parse_done());
+        // Keys that come before that frame: kept while within 8 bytes.
+        let first = jit_lock_key(&mut vm, 'y').3;
+        vm.eval_source("(insert \"abcdefg\")").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let at_limit = vm.deferred_parse_done();
+        vm.eval_source("(insert \"h\")").unwrap();
+        vm.defer_parse().unwrap();
+        vm.frame_snapshot(800, 600).unwrap();
+        let past = vm.deferred_parse_done();
+        vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        jit_lock_buffer(&mut vm, "elisp-mode", "emacs-lisp-mode", "(defun f ()\n  (when t 0))\n", "whe");
+        let elisp = jit_lock_key(&mut vm, 'x');
+        (flag, key, next, (first, at_limit, past), elisp)
+    });
+    let (flag, (face, calls, unfontified, left), next, (first, at_limit, past), elisp) = seen;
+    assert_eq!(flag, "t", "c-mode asks to fontify after the frame");
+    assert_eq!((face.as_str(), calls.as_str(), unfontified.as_str(), left), ("font-lock-keyword-face", "t 0", "t", true),
+        "the key's frame draws the inherited face and fontifies nothing");
+    assert!(next.0 != "font-lock-keyword-face" && next.1 != "0" && !next.2, "the next frame fontifies: {next:?}");
+    assert_eq!((first, at_limit, past), (true, true, false), "kept while within the limit, then fontified");
+    assert!(elisp.1 != "t 0" && !elisp.3, "Emacs Lisp fontifies in the key's frame: {elisp:?}");
+}

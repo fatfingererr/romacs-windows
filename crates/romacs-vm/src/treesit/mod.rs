@@ -90,16 +90,6 @@ pub(crate) struct Registry {
     pub parsers: Vec<(Value, Rc<RefCell<Core>>)>,
     /// A first parse started before a parser asks for it.
     pub early: Option<Early>,
-    /// Bytes inserted and deleted, or an overwrite's that differ, since a
-    /// frame last fontified a window of the text (`Vm::defer_parse'). The text's, not a parser's: an embedded
-    /// parser out of view may never catch up, and one a query runs is not
-    /// the frame.
-    // CELL(Plain)
-    pub edited: std::cell::Cell<i64>,
-    /// `edited' when a frame last showed the text before its parse: a frame
-    /// with no edit since parses (`Vm::defer_parse').
-    // CELL(Plain)
-    pub kept: std::cell::Cell<i64>,
 }
 /// A copy of a text (a snapshot or a cloned buffer) has no parsers.
 impl Clone for Registry {
@@ -253,26 +243,16 @@ impl Registry {
             visit(parser);
         }
     }
-    /// Whether a parse is due for an edit of LIMIT bytes at most, some of
-    /// it since a frame last showed the text before its parse: a parser
-    /// still to reparse, its reparse not landed.
-    pub(crate) fn small_edit_due(&self, limit: i64, shared: bool) -> bool {
-        let edited = self.edited.get();
-        (1..=limit).contains(&edited) && edited != self.kept.get()
-            && self.parsers.iter().any(|(_, core)| {
-                let mut core = core.borrow_mut();
-                core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
-            })
+    /// Whether a parse is due: a parser still to reparse, its reparse not
+    /// landed (`Vm::defer_parse').
+    pub(crate) fn reparse_due(&self, shared: bool) -> bool {
+        self.parsers.iter().any(|(_, core)| {
+            let mut core = core.borrow_mut();
+            core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
+        })
     }
-    /// A frame fontifies a window of the text: the next edit counts from here.
-    pub(crate) fn fontified(&self) {
-        self.edited.set(0);
-        self.kept.set(0);
-    }
-    /// treesit_record_change_1 for every parser of TEXT, edited already,
-    /// the change's CHARGE bytes added to `edited`.
-    pub(crate) fn record(&self, change: Change, text: &TextBody, charge: usize) {
-        self.edited.set(self.edited.get() + charge as i64);
+    /// treesit_record_change_1 for every parser of TEXT, edited already.
+    pub(crate) fn record(&self, change: Change, text: &TextBody) {
         for (_, core) in &self.parsers {
             core.borrow_mut().record(change, text);
         }
