@@ -1,2 +1,2 @@
 # PKG/FEATURE BINARY_ID  # why the binary needs the feature
-romacs-vm/owner-heaps romacs-vm  # owner turns, cards and the holder test (owner_heaps_tests)
+romacs-vm/owner-heaps romacs-vm  # value cells (value_cells_tests)

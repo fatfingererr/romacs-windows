@@ -118,7 +118,7 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
     frame.char_width = 8.0;
     frame.char_height = 16.0;
     frame.font_catalog_generation = FontCatalogGeneration::from_raw(7);
-    frame.glyphs = vec![
+    *frame.glyphs = vec![
         FrameGlyph::Background { bounds: Rect::new(0.0, 0.0, 320.0, 200.0), color: colour },
         FrameGlyph::Char {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 0),

@@ -3146,7 +3146,6 @@ impl Vm {
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
         let id = self.window(self.var(root))?.id;
         let buffer = self.var(buffer_slot);
-        let limit = if self.treesit_deferred.is_some() { self.treesit_show_limit() } else { 0 };
         // A first parse on its thread: the window takes stopgap faces until
         // it lands, as for a visit's early parse.
         if self.treesit_first_running(buffer)? {
@@ -3163,14 +3162,20 @@ impl Vm {
             }
             return Ok(Plain::Kept);
         }
-        let shared = self.treesit_shared(buffer)?;
-        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
-        if text.treesit.small_edit_due(limit, shared) {
-            self.treesit_deferred.as_mut().expect("a deferred frame").push(id);
+        // Its small edit shows before its parse (`defer_parse').
+        if self.treesit_deferred.as_ref().is_some_and(|kept| kept.contains(&id)) {
             return Ok(Plain::Kept);
         }
-        // This window fontifies now: the next edit counts from here.
-        text.treesit.edited.set(0);
+        // A frame that skips `pre-redisplay-functions' fontifies no buffer
+        // still to reparse, its reparse landed or not: fontifying would
+        // take the reparse without `treesit--pre-redisplay', and lose the
+        // ranges it changed. The window keeps its faces for the next frame.
+        if self.treesit_deferred.is_some() && self.treesit_reparse_pending(buffer)? {
+            self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            return Ok(Plain::Kept);
+        }
+        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
+        text.treesit.fontified();
         if self.process_jobs.wake().is_none() {
             return Ok(Plain::No);
         }
@@ -3195,17 +3200,48 @@ impl Vm {
     /// `romacs-treesit-show-before-parse': the largest edit a frame shows
     /// before parsing it, in bytes; nothing is shown so when it is not a
     /// positive number.
-    fn treesit_show_limit(&mut self) -> i64 {
+    pub(crate) fn treesit_show_limit(&mut self) -> i64 {
         let slot = self.slot("romacs-treesit-show-before-parse");
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
-    /// Build the next frame without the parse a small edit needs, if one is
-    /// due in a shown buffer: a typed character reaches the screen while the
-    /// parser is still to run, as a first parse's text does (`land_treesit').
-    /// It carries the faces it inherited; `pre-redisplay-functions', which
-    /// ask for the parse, and fontification wait for the next frame. That
-    /// frame always parses, so a run of keys cannot starve the faces, and
-    /// tells the hooks every change since the last frame that ran them.
+    /// Whether BUFFER's small edit is still due its parse this frame
+    /// (`Registry::small_edit_due`) once the parse before the frame
+    /// (`treesit_parse_now`) had its try. LIMIT holds
+    /// `romacs-treesit-show-before-parse' for the frame, read only for a
+    /// text edited since a frame last fontified it.
+    fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.edited.get() == 0) {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        let shared = self.treesit_shared(buffer)?;
+        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.treesit.small_edit_due(limit, shared)) {
+            return Ok(false);
+        }
+        let budget = self.treesit_parse_budget();
+        Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
+    }
+    /// `romacs-treesit-parse-budget': the parser's progress checks (a
+    /// hundred parser operations each) a frame may spend parsing a small
+    /// edit before it shows it; none when it is not a positive number, the
+    /// most a parse can count when it is larger.
+    fn treesit_parse_budget(&mut self) -> u32 {
+        let slot = self.slot("romacs-treesit-parse-budget");
+        let budget = self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).unwrap_or(0);
+        u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
+    }
+    /// Parse a small edit due in a shown buffer before the next frame, if
+    /// its parse fits `romacs-treesit-parse-budget' (`treesit_parse_now'):
+    /// the frame shows it with its final faces. Past the budget, build the
+    /// frame without that parse: a typed character reaches the screen while
+    /// the parser is still to run, as a first parse's text does
+    /// (`land_treesit'). It carries the faces it inherited;
+    /// `pre-redisplay-functions', which ask for the parse, and
+    /// fontification wait for a later frame: the next, unless keys come
+    /// first, whose frames are built so too until their edits pass the
+    /// limit. A frame with no edit since parses, so the faces cannot
+    /// starve, and tells the hooks every change since the last frame that
+    /// ran them.
     ///
     /// Where the session can be woken, the parse of such an edit starts on
     /// a thread here (`treesit::ahead`), and frames keep being built this
@@ -3213,13 +3249,14 @@ impl Vm {
     /// no key waits for it.
     pub fn defer_parse(&mut self) -> Result<()> {
         use crate::treesit::ahead::State;
-        let limit = self.treesit_show_limit();
-        let (mut running, mut small) = (false, false);
+        let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
         for window in self.displayed_windows() {
             let buffer = self.window(window)?.buffer;
-            let shared = self.treesit_shared(buffer)?;
-            let due = self.treesit_text_of(buffer)?
-                .is_some_and(|text| text.treesit.small_edit_due(limit, shared));
+            // A text with no parser has nothing to parse or to show first.
+            if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.is_empty()) {
+                continue;
+            }
+            let due = self.treesit_small_edit_left(buffer, &mut limit)?;
             let treeless = !self.treesit_has_tree(buffer)?;
             match self.treesit_run_ahead(buffer, due)? {
                 State::Running => {
@@ -3234,15 +3271,20 @@ impl Vm {
                 }
                 // The trees are there: this frame's parsers take them.
                 State::Landed => {}
-                State::None => small |= due,
+                State::None if due => kept.push(window),
+                State::None => {}
             }
         }
-        // The frame after one that showed an edit unparsed parses it, unless
-        // its parse is still on a thread.
-        if !running && (std::mem::take(&mut self.treesit_parse_owed) || !small) {
+        if !running && kept.is_empty() {
             return Ok(());
         }
-        self.treesit_deferred = Some(Vec::new());
+        let mut ids = Vec::with_capacity(kept.len());
+        for window in kept {
+            let buffer = self.window(window)?.buffer;
+            if let Some(text) = self.treesit_text_of(buffer)? { text.treesit.kept.set(text.treesit.edited.get()); }
+            ids.push(self.window(window)?.id);
+        }
+        self.treesit_deferred = Some(ids);
         let shown = self.display_state.shown.clone();
         self.display_state.hooked.get_or_insert(shown);
         Ok(())
@@ -3251,8 +3293,8 @@ impl Vm {
     pub(crate) fn pre_redisplay_ran(&mut self) {
         self.display_state.hooked = None;
     }
-    /// The frame `defer_parse' started is out: whether one was, and the next
-    /// must then parse and fontify what it left.
+    /// The frame `defer_parse' started is out: whether it left a window
+    /// unparsed, which the next frame parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
         let Some(windows) = self.treesit_deferred.take() else { return false };
         // Windows waiting for a thread's parse are woken by its landing.
@@ -3262,7 +3304,6 @@ impl Vm {
         for id in windows {
             self.display_state.repaint_window(id);
         }
-        self.treesit_parse_owed = true;
         true
     }
     /// Whether a parse landed with windows left plain: they are laid out
