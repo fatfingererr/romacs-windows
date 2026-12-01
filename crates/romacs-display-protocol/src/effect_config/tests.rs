@@ -157,8 +157,7 @@ fn every_symbol_property_offers_names_the_registry_accepts() {
     // validates against serde's names. Those come from different attributes —
     // `strum(serialize_all)` and `serde(rename_all)` — so an enum can publish
     // `Easing` while the registry only accepts `easing`, and the user picks a
-    // value from a menu that is then refused. `MotionKind` shipped exactly that
-    // for one commit.
+    // value from a menu that is then refused.
     //
     // Checked by round-tripping every published name through `apply_effects`,
     // which is the path a customization `:set` will take.

@@ -59,7 +59,6 @@ macro_rules! symbol_property {
 symbol_property!(crate::TransitionEasing);
 symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
-symbol_property!(crate::motion_spec::MotionKind);
 
 /// One property, as a customization widget would need it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

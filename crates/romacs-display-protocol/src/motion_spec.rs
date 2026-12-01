@@ -470,38 +470,5 @@ impl MotionSpec {
     }
 }
 
-/// Which family of curve a slot uses.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[derive(strum::VariantNames)]
-// strum needs its own casing attribute: `serde(rename_all)` does not reach it,
-// and without this `VariantNames` publishes `Easing`/`Spring` — names the
-// registry then refuses, in a menu the user picked them from.
-#[strum(serialize_all = "kebab-case")]
-pub enum MotionKind {
-    /// A fixed-duration curve. Reads `duration` and `easing`.
-    #[default]
-    Easing,
-    /// A second-order spring. Reads `damping_ratio` and `stiffness`.
-    ///
-    /// A spring has no duration, so [`crate::ChildFrameAnimationsConfig::slowdown`] is the
-    /// only way to stretch one out far enough to watch.
-    Spring,
-}
-
-/// niri's documented range for a damping ratio.
-pub(crate) const MIN_DAMPING_RATIO: f32 = 0.1;
-pub(crate) const MAX_DAMPING_RATIO: f32 = 10.0;
-
-/// The floor is not taste. `Motion::rate_at` is a central difference with a
-/// fixed step, and its answer gates both the finish test and the hand-off when
-/// a motion is interrupted, so it stays meaningful only while `omega * step`
-/// is small. Speeding a spring up without bound makes that rate noise.
-pub(crate) const MIN_SLOWDOWN: f32 = 0.05;
-/// Generous on purpose: this is how a spring gets watched. It has no duration
-/// to lengthen by hand, so before this existed the only way to see one was to
-/// rebuild with a probe.
-pub(crate) const MAX_SLOWDOWN: f32 = 20.0;
-
 #[cfg(test)]
 mod tests;
