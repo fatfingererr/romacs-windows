@@ -5844,9 +5844,6 @@ rather than your caller's match data."
 	  (list 'unwind-protect
 	        (cons 'progn body)
 	        (list 'set-match-data saved-match-data t)))))
-;; Romacs compiles this macro's forms itself while its expander is the
-;; one marked here (crates/romacs-vm/src/match_save.rs).
-(put 'save-match-data 'romacs-native-form (cdr (symbol-function 'save-match-data)))
 
 (defun match-string (num &optional string)
   "Return the string of text matched by the previous search or regexp operation.

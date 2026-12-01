@@ -12,7 +12,7 @@ fn ordered_real_ert_dependency_frontier() {
         ("emacs-lisp/debug-early", 6),
         ("emacs-lisp/byte-run", 56),
         ("emacs-lisp/backquote", 16),
-        ("subr", 523),
+        ("subr", 522),
         ("keymap", 25),
         ("emacs-lisp/pcase", 53),
         ("emacs-lisp/gv", 176),

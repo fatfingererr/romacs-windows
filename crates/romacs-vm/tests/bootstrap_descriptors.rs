@@ -231,8 +231,6 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
 // the next real failure is form 141, missing logior (line 1801).
 // The earlier 523-form completion figure came from edited Lisp, not this pin.
 // logior (data.c:3506) advances 140 -> 522/522; add-hook is now defined.
-// save-match-data's `romacs-native-form' mark adds one form: 523/523
-// (579 with byte-run's).
 // Sequential macroexp and pcase then complete; files needs custom's defgroup.
 fn subr_cold_frontier_is_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -256,9 +254,9 @@ fn subr_cold_frontier_is_pinned() {
         Err(e) => e.to_string(),
     };
     eprintln!("subr frontier measured: completed={completed}, total={}, failure={failure}", report["completed_forms"]);
-    assert_eq!(completed, 523, "subr frontier moved; re-measure, do not edit blindly: {failure}");
+    assert_eq!(completed, 522, "subr frontier moved; re-measure, do not edit blindly: {failure}");
     assert!(outcome.is_ok(), "{failure}");
-    assert_eq!(report["completed_forms"], 579, "{failure}");
+    assert_eq!(report["completed_forms"], 578, "{failure}");
     assert_eq!(vm.eval_source("(fboundp 'add-hook)").unwrap().display().unwrap(), "t", "SUBR_ADD_HOOK_MISSING");
     for (relative, expected) in [("lisp/emacs-lisp/macroexp.el", 50), ("lisp/emacs-lisp/pcase.el", 53), ("lisp/files.el", 49)] {
         let path = root.join(relative);
