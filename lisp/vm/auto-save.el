@@ -23,7 +23,10 @@ is missing (do_auto_save_make_dir, its failure ignored)."
          (dir (file-name-directory file)))
     (unless (file-directory-p dir)
       (condition-case nil
-          (with-file-modes #o700 (make-directory dir t))
+          (let ((umask (default-file-modes)))
+            (unwind-protect
+                (progn (set-default-file-modes #o700) (make-directory dir t))
+              (set-default-file-modes umask)))
         (t nil)))
     file))
 

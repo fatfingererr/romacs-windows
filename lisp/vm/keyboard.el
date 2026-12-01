@@ -6,7 +6,7 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM, on first use, by prims/keyboard.rs. The command
+;; Evaluated once per VM, with its prelude (prims/mod.rs `PRELUDES'). The command
 ;; loop's step (keyboard.c command_loop_1), its prologue and the turn each
 ;; command runs in, and the key reader (read_key_sequence, read_char), are
 ;; Rust (crates/romacs-vm/src/command_loop/), as are this command's keys
@@ -427,7 +427,7 @@ wheel counts its turns in the same time as clicks."
       (setcar (nthcdr 3 position) time)
       ;; A wheel over a band has no use for its string.
       (when (and (memq (nth 1 position) '(mode-line header-line)) (not (string-prefix-p "wheel-" text)))
-        (setcar (nthcdr 4 position) (ignore-errors (romacs--band-string-at position))))
+        (setcar (nthcdr 4 position) (condition-case nil (romacs--band-string-at position) (error nil))))
       (cond
        ((string-prefix-p "down-" text)
         (let ((count (romacs--pointer-count base x y time))

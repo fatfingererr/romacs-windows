@@ -7,7 +7,7 @@
 ;;; Commentary:
 
 ;; Evaluated once per VM, after keyboard.el, the Lisp half of keyboard.c,
-;; by prims/keyboard.rs on the first use of either. GNU's read_minibuf
+;; with the VM's prelude (prims/mod.rs `PRELUDES'), before GNU's Lisp. GNU's read_minibuf
 ;; (minibuf.c:573) runs a recursive command loop, which calls Lisp per key,
 ;; so that loop is Lisp here (PRIMITIVE-DOCTRINE section 3): keyboard.el's.
 ;; Every value it keeps across a command is a register of a traced frame.
@@ -63,16 +63,26 @@ innermost-loop checks, which need recursive minibuffers)."
     (interactive "")
     (if (= romacs--minibuf-level 0) (error "Not in a minibuffer"))
     (minibuffer-quit-recursive-edit)))
-(unless (lookup-key minibuffer-local-map "\C-g")
-  (define-key minibuffer-local-map "\C-g" 'abort-minibuffers))
-(unless (lookup-key minibuffer-local-map "\n")
-  (define-key minibuffer-local-map "\n" 'exit-minibuffer))
-(unless (lookup-key minibuffer-local-map "\r")
-  (define-key minibuffer-local-map (kbd "RET") 'exit-minibuffer))
+(defvar romacs--minibuf-keys-bound nil
+  "Non-nil once `romacs--minibuf-bind-keys' ran in this VM.")
+
+(defun romacs--minibuf-bind-keys ()
+  "Bind C-g, C-j and RET in the top-level `minibuffer-local-map' where
+nothing binds them, once per VM, on its first minibuffer read.  Not at
+prelude time: a keymap primitive's first use installs VM2's own
+`global-map' and `esc-map', and subr.el's `defvar's of GNU's would then
+change nothing."
+  (let ((map (default-toplevel-value 'minibuffer-local-map)))
+    (when (and (not romacs--minibuf-keys-bound) (keymapp map))
+      (setq romacs--minibuf-keys-bound t)
+      (unless (lookup-key map "\C-g") (define-key map "\C-g" 'abort-minibuffers))
+      (unless (lookup-key map "\n") (define-key map "\n" 'exit-minibuffer))
+      (unless (lookup-key map "\r") (define-key map "\r" 'exit-minibuffer)))))
 
 (defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
   "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
 INHERIT is INHERIT-INPUT-METHOD."
+  (romacs--minibuf-bind-keys)
   (when (and (> romacs--minibuf-level 0) (not enable-recursive-minibuffers))
     (if (eq (selected-window) (minibuffer-window))
         (signal 'user-error '("Command attempted to use minibuffer while in minibuffer"))
