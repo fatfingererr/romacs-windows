@@ -5578,8 +5578,12 @@ fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     }
     // Only an insertion that runs no Lisp skips the general bracket; its
     // text is checked first, as the protocol's twins run when it is admitted.
-    if !matches!(&vm.objects[a], data::Object::String(chars) if chars.is_utf8() && chars.properties.is_empty()) {
-        return None;
+    match &vm.objects[a] {
+        data::Object::String(chars) if chars.is_utf8() && chars.properties.is_empty() => {
+            // insert_from_string returns at once for an empty string.
+            if chars.len() == 0 { return Some(true); }
+        }
+        _ => return None,
     }
     let quiet = vm.quiet_insertion()?;
     let length = quiet_append(vm, a, b)?;

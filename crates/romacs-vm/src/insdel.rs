@@ -324,8 +324,9 @@ impl Vm {
         prepared.others |= !prepared.modification_hooks.is_empty()
             || prepared.overlays
             || (unmodified && self.change_value(slots.first)? != Value::NIL)
-            // lock_file for a visited file's first change.
-            || (unmodified && self.change_locks_file(buffer)?)
+            // lock_file for a visited file's first change, or its
+            // warm-restart retry.
+            || self.lock_due(buffer, unmodified, slots.lock_pending)?
             // select-active-regions saves the region before it changes.
             || (self.change_value(slots.mark_active)? != Value::NIL
                 && self.change_value(slots.select_regions)? != Value::NIL);
@@ -352,12 +353,22 @@ impl Vm {
     /// while the base has a local `warm-restart-lock-pending'. The Lisp
     /// half's `romacs--change-lock' then decides the rest.
     pub(crate) fn change_lock_due(&mut self, buffer: Value) -> Faulty<bool> {
-        if !self.change_locks_file(buffer)? { return Ok(false); }
-        if !self.buffer_state(buffer).map_err(Fault::Error)?.modified() { return Ok(true); }
-        let base = match self.object_if(buffer) { Some(Object::Buffer(b)) if b.base != Value::NIL => b.base, _ => buffer };
-        let slot = self.change_slots().lock_pending;
-        let index = base.index(0).map_err(Fault::Error)? - 1;
-        Ok(matches!(self.local_at(index, slot), Some(Ok(_))))
+        let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
+        let pending = self.change_slots().lock_pending;
+        self.lock_due(buffer, unmodified, pending)
+    }
+
+    /// `change_lock_due` of BUFFER, UNMODIFIED or not, PENDING the slot of
+    /// `warm-restart-lock-pending`.
+    fn lock_due(&mut self, buffer: Value, unmodified: bool, pending: usize) -> Faulty<bool> {
+        if !unmodified {
+            // No buffer has ever had the retry pending: nothing to look up.
+            if self.slots[pending].localness == crate::Localness::Never { return Ok(false); }
+            let base = match self.object_if(buffer) { Some(Object::Buffer(b)) if b.base != Value::NIL => b.base, _ => buffer };
+            let index = base.index(0).map_err(Fault::Error)? - 1;
+            if !matches!(self.local_at(index, pending), Some(Ok(_))) { return Ok(false); }
+        }
+        self.change_locks_file(buffer)
     }
 
     /// verify_interval_modification for an insertion at POSITION (byte AT):
@@ -548,7 +559,7 @@ impl Vm {
     /// `quiet_inserted'.
     pub(crate) fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
         // Its watchers are Lisp, and this insertion is the one that runs none.
-        let deactivate = self.change_slots().deactivate;
+        let ChangeSlots { deactivate, combined, .. } = self.change_slots();
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
@@ -569,7 +580,10 @@ impl Vm {
         // No intervals or overlays, and the notice is known not due.
         let buffer = self.current_buffer_value().ok()?;
         let prepared = self.prepare_change_at(buffer, at, at, None, false, false).ok()?;
-        if prepared.after { return None; }
+        // After hooks, and deferred changes waiting to run, are the general
+        // call's. A change with neither that GNU would only record under
+        // `combine-after-change-calls' calls no hook when they run.
+        if prepared.after || self.changes_pending_in(combined).ok()? { return None; }
         if prepared.before {
             let mut cx = crate::prim::Leaf::new(self);
             if !crate::prim::prims::change::quiet_before(&mut cx, &prepared, at).ok()? { return None; }
@@ -596,6 +610,7 @@ impl Vm {
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> Faulty<bool> {
         // A watched write waiting to run goes first, on the general path.
         if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
+        if s.is_empty() { return Ok(true); }
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };

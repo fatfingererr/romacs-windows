@@ -1396,7 +1396,8 @@ impl AnnotatedBuffer {
     /// The quiet insertion of S at point (`threaded::quiet_insert`): an
     /// append at the end, else the general kernel's replacement of the
     /// empty range at point, markers following by their insertion types.
-    /// False for the general call.
+    /// False only for a dead buffer or a failed replacement: the protocol's
+    /// twins have run by then, and must not run again.
     pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
         #[cfg(test)]
         if self.state.live && self.text.point.0 != self.text.len_bytes() {
@@ -1408,8 +1409,9 @@ impl AnnotatedBuffer {
     /// (`Vm::insert_plain`), which the quiet path's count leaves out.
     pub fn insert_utf8_at_point(&mut self, s: &str) -> bool {
         if !self.state.live { return false; }
-        if self.text.point.0 == self.text.len_bytes() {
-            return self.append_utf8(s);
+        // An append too long for the tail's fast path takes the kernel's.
+        if self.text.point.0 == self.text.len_bytes() && self.append_utf8(s) {
+            return true;
         }
         let at = self.text.point;
         self.replace(at..at, s.as_bytes()).is_ok()

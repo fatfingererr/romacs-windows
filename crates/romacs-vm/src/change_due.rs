@@ -73,6 +73,16 @@ impl Vm {
     /// (the Lisp half's queue, void before it is installed).
     pub(crate) fn after_changes_pending(&mut self) -> Faulty<bool> {
         let slot = self.change_slots().combined;
+        self.changes_pending_in(slot)
+    }
+
+    /// `after_changes_pending`, SLOT the queue's.
+    pub(crate) fn changes_pending_in(&mut self, slot: usize) -> Faulty<bool> {
+        // The Lisp half's own plain variable, void until it is installed:
+        // never buffer-local, its value cell is its value.
+        if self.slots[slot].localness == crate::Localness::Never {
+            return Ok(!matches!(self.var(slot), Value::NIL | Value::UNBOUND));
+        }
         Ok(self.change_value(slot)? != Value::NIL)
     }
 }
