@@ -1324,7 +1324,8 @@ or nil once the echo area is cleared.")
 
 (defun romacs-complete--message (text)
   "Show TEXT, the echo area's new message, as a toast, unless a function
-of `romacs-layer-echo-claim-functions' shows it otherwise.  TEXT nil,
+of `romacs-layer-echo-claim-functions' shows it otherwise, which hides a
+toast of the same text.  TEXT nil,
 the echo area's clearing, hides the toasts, as GNU's echo area clears;
 a clearing that makes way for the message a command left keeps that
 message's kind (`romacs-layer-toast-kind')."
@@ -1336,7 +1337,8 @@ message's kind (`romacs-layer-toast-kind')."
    ((seq-some (lambda (regexp) (string-match-p regexp text)) romacs-layer-toast-ignore)
     (setq romacs-layer--command-error nil))
    ((run-hook-with-args-until-success 'romacs-layer-echo-claim-functions text)
-    (setq romacs-layer--command-error nil))
+    (setq romacs-layer--command-error nil)
+    (romacs-layer-toast-hide-text text))
    (t (romacs-layer-toast text (romacs-layer-toast-kind)))))
 
 (defun romacs-complete--hide-message ()

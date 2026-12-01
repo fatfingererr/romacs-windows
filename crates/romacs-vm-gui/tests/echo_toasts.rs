@@ -3,7 +3,8 @@
 //! as the GUI reads them (`Presentation::host_command'): a command that
 //! leaves the shown message again (eldoc's pre-command refresh) keeps its
 //! toast, neither hidden nor rebuilt, and up longer; other faces or text
-//! replace it; no message, C-g and a minibuffer hide it.
+//! replace it; no message, C-g and a minibuffer hide it; the same text of
+//! another kind is another toast; a claimed message hides its toast.
 use romacs_vm_gui::{fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -132,6 +133,16 @@ fn a_message_a_command_leaves_again_keeps_its_toast() {
         // A toast shown directly: the next command without a message hides it.
         printed(&mut s.vm, "(romacs-layer-toast \"direct\")");
         report.push(s.command(&[97], "nil"));
+        // The same text as an error is another toast, drawn as one.
+        report.push(printed(&mut s.vm, "(progn (romacs-layer-toast \"X\") (romacs-layer-toast \"X\" 'error)
+            (prog1 (list (length romacs-layer--toasts) (nth 5 (car romacs-layer--toasts))
+                         (frame-parameter (romacs-layer--frame-of (caar romacs-layer--toasts)) 'romacs-layer-glow-face))
+              (romacs-layer-toast-clear)))"));
+        // A message another layer claims hides its toast of the same text.
+        printed(&mut s.vm, "(setq romacs-layer-toast-max 1)");
+        s.command(&[97], "\"42\"");
+        printed(&mut s.vm, "(add-hook 'romacs-layer-echo-claim-functions (lambda (text) (equal text \"42\")))");
+        report.push(s.command(&[97], "\"42\""));
         report
     }).unwrap().join().unwrap();
     assert_eq!(report, [
@@ -145,5 +156,7 @@ fn a_message_a_command_leaves_again_keeps_its_toast() {
         "(0)",
         "((\"two\") nil t (hide stack) \"two\")",
         "(nil nil nil (hide hide) nil)",
+        "(2 error romacs-layer-toast-error)",
+        "(nil nil nil (hide stack) \"42\")",
     ]);
 }
