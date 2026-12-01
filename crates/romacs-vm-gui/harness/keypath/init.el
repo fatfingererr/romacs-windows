@@ -5,13 +5,10 @@
       make-backup-files nil
       ring-bell-function #'ignore)
 (when (fboundp 'blink-cursor-mode) (blink-cursor-mode -1))
-;; Romacs draws a magenta caret where it is: no glide, trail or morph
-;; that a row would wait on or that would hide the letter.
-;; Other motion stays as shipped, and the desktop cannot reduce it.
+;; Romacs draws a magenta caret where it is.  Motion stays as shipped,
+;; and the desktop cannot reduce it.
 (with-eval-after-load 'romacs-effects
-  (set-default 'romacs-motion-follow-desktop nil)
-  (set-default 'romacs-cursor-motion-enabled nil)
-  (set-default 'romacs-cursor-look-morph 0))
+  (set-default 'romacs-motion-follow-desktop nil))
 (when (fboundp 'menu-bar-mode) (menu-bar-mode -1))
 (when (fboundp 'tool-bar-mode) (tool-bar-mode -1))
 (when (fboundp 'scroll-bar-mode) (scroll-bar-mode -1))

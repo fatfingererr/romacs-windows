@@ -1660,41 +1660,6 @@ impl WgpuRenderer {
         vertices.push(v(x0, y1));
     }
 
-    /// Add an arbitrary quad (4 corners) to the vertex list (6 vertices = 2 triangles).
-    /// Corners order: [TL, TR, BR, BL].
-    fn add_quad(&self, vertices: &mut Vec<RectVertex>, corners: &[(f32, f32); 4], color: &Color) {
-        let color_arr = [color.r, color.g, color.b, color.a];
-        let [tl, tr, br, bl] = *corners;
-
-        // Triangle 1: TL, TR, BL
-        vertices.push(RectVertex {
-            position: [tl.0, tl.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [tr.0, tr.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [bl.0, bl.1],
-            color: color_arr,
-        });
-
-        // Triangle 2: TR, BR, BL
-        vertices.push(RectVertex {
-            position: [tr.0, tr.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [br.0, br.1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [bl.0, bl.1],
-            color: color_arr,
-        });
-    }
-
     /// Get the wgpu device.
     pub fn device(&self) -> &Arc<wgpu::Device> {
         &self.device

@@ -701,25 +701,6 @@ impl Rect {
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 }
 
-/// Animated cursor position override for smooth cursor motion.
-///
-/// When cursor animation is enabled, the render thread interpolates the cursor
-/// position and passes this struct to the renderer instead of using the raw
-/// frame glyph coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AnimatedCursor {
-    pub window_id: DisplayWindowId,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    /// When Some, draw cursor as a quad from these 4 corner positions (spring trail).
-    /// Order: [top-left, top-right, bottom-right, bottom-left].
-    pub corners: Option<[(f32, f32); 4]>,
-    /// Which frame owns this cursor (0 = root frame, non-zero = child frame_id)
-    pub frame_id: DisplayFrameId,
-}
-
 /// How the cursor is drawn: `plain' draws GNU's shapes square and flat;
 /// `soft', the default, lights the selected cursor with a glow and shows an
 /// unselected or unfocused one as a faint ghost.

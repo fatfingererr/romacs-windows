@@ -1007,7 +1007,6 @@ impl RenderApp {
                 render: GuiFrameRenderState::new_without_device(
                     0,
                     false,
-                    romacs_display_protocol::frame_time::observe_platform_now(),
                 ),
             });
         }

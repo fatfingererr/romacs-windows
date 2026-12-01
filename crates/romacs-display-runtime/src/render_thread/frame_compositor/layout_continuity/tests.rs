@@ -13,10 +13,6 @@ use std::time::Duration;
 
 use crate::render_thread::frame_compositor::MeasurementBaseline;
 
-fn now() -> EventTime {
-    romacs_display_protocol::frame_time::observe_platform_now()
-}
-
 /// Pane motion is off by default (`PaneMotionConfig::default().enabled` is
 /// false) and forced to `Instant` outside full quality, and `try_new` builds no
 /// morph for `Instant`. Every test here therefore enables it explicitly, or it
@@ -83,7 +79,7 @@ fn showing_a_window(render: &mut GuiFrameRenderState) {
 }
 
 fn render_state() -> GuiFrameRenderState {
-    GuiFrameRenderState::new_without_device(0x42, false, now())
+    GuiFrameRenderState::new_without_device(0x42, false)
 }
 
 /// The window is 100px shorter than the baseline's, so its pane moved and its

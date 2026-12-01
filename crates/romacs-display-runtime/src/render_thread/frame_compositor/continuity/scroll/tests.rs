@@ -395,7 +395,6 @@ fn taking_pending_continuity_leaves_nothing_for_a_second_pass() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.compositor.pending.scrolls.push(ScrollObservation {
         window: DisplayWindowId::new(3),
@@ -442,7 +441,6 @@ fn the_quality_plan_decides_whether_derived_effects_run() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     assert!(
         !render

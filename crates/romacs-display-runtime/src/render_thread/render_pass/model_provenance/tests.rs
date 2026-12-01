@@ -26,7 +26,7 @@ fn compositions_showing_an_older_picture_are_recognised_while_they_run() {
         return;
     };
     let origin = frame_time::observe_platform_now();
-    let mut render = GuiFrameRenderState::new(ROOT, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(ROOT, renderer.device(), 1.0, false);
     let size = SnapshotSize::new(80, 40).unwrap();
 
 

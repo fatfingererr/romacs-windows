@@ -25,7 +25,7 @@ use romacs_display_protocol::face::{Face, FaceAttributes, UnderlineStyle};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, MaterializedFaceData};
 use romacs_display_protocol::types::FaceId;
 use romacs_display_protocol::types::Rect;
-use romacs_display_protocol::types::{AnimatedCursor, Color};
+use romacs_display_protocol::types::Color;
 use std::collections::HashSet;
 
 /// Snap a glyph origin's physical-pixel position to the nearest whole pixel with
@@ -212,7 +212,6 @@ impl WgpuRenderer {
         offset_x: f32,
         offset_y: f32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         clip_corner_radius: f32,
         pointer_selection: Option<romacs_display_protocol::PointerAppearanceSelection>,
         scissor: Option<(u32, u32, u32, u32)>,
@@ -514,19 +513,9 @@ impl WgpuRenderer {
             }
         }
 
-        let animated_cursor_with_offset = animated_cursor.map(|animated| AnimatedCursor {
-            x: animated.x + offset_x,
-            y: animated.y + offset_y,
-            corners: animated
-                .corners
-                .map(|corners| corners.map(|(x, y)| (x + offset_x, y + offset_y))),
-            ..animated
-        });
-
         // One entry per window (the selected window's is `active'): every
         // cursor draws through the emitter the frame pass uses, so a child
-        // frame's looks and moves as the root frame's does.
-        let mut behind_text_cursor_vertices: Vec<RectVertex> = Vec::new();
+        // frame's looks as the root frame's does.
         let mut cursor_glow_vertices = Vec::new();
         for cursor in &frame.window_cursors {
             let (x, y, width, height) = frame.cursor_draw_rect(
@@ -536,22 +525,18 @@ impl WgpuRenderer {
                 (cursor.x, cursor.y, cursor.width, cursor.height),
             );
             self.emit_cursor_visual(
-                cursor.window_id,
                 (x + offset_x, y + offset_y, width, height),
-                cursor.slot_id,
                 cursor.style,
                 &cursor.color,
                 cursor.cursor_fg,
                 cursor_visible,
-                &animated_cursor_with_offset,
                 cursor.active,
                 &mut cursor_bg_vertices,
-                &mut behind_text_cursor_vertices,
                 &mut cursor_glow_vertices,
                 &mut cursor_vertices,
             );
         }
-        let cursor_inverse_video = self.active_cursor_inverse_video(frame, cursor_visible, animated_cursor.as_ref());
+        let cursor_inverse_video = self.active_cursor_inverse_video(frame, cursor_visible);
 
         // --- Step 2: Collect text glyphs (with overstrike and composed) ---
         let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
@@ -1319,15 +1304,6 @@ impl WgpuRenderer {
                 pass.set_bind_group(0, draw.binding(), &[]);
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 pass.draw(0..cursor_bg_vertices.len() as u32, 0..1);
-            }
-            if let Some(upload) =
-                self.arenas
-                    .rect
-                    .upload(&self.device, &self.queue, &behind_text_cursor_vertices)
-            {
-                pass.set_pipeline(rect_pl);
-                pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..behind_text_cursor_vertices.len() as u32, 0..1);
             }
 
             // --- Draw rounded box fills ---

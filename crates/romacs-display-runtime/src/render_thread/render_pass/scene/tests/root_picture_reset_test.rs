@@ -45,7 +45,7 @@ fn text(second: &str) -> FrameGlyphBuffer {
 fn root(renderer: &mut WgpuRenderer, render: &mut GuiFrameRenderState, frame: &FrameGlyphBuffer) -> Vec<u8> {
     let target = target(renderer);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    render_frame_root_glyphs(renderer, render, &view, frame, mapping(frame, W, H), true, None);
+    render_frame_root_glyphs(renderer, render, &view, frame, mapping(frame, W, H), true);
     pixels(renderer, &target)
 }
 
@@ -53,8 +53,7 @@ fn root(renderer: &mut WgpuRenderer, render: &mut GuiFrameRenderState, frame: &F
 #[expect(clippy::default_trait_access, reason = "a pending window's chrome, as the device-recreation test builds it")]
 fn a_reset_drops_the_root_picture_and_the_next_frame_is_drawn_whole() {
     let mut a = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real device A required");
-    let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, a.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, a.device(), 1.0, false);
     // A frame drawn directly, then one the picture shows and patches.
     root(&mut a, &mut render, &text("second"));
     root(&mut a, &mut render, &text("secXnd"));
@@ -85,9 +84,9 @@ fn a_reset_drops_the_root_picture_and_the_next_frame_is_drawn_whole() {
     drop(b);
     // A fresh renderer and window state drawing the same frame whole.
     let mut c = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real device C required");
-    let mut fresh = GuiFrameRenderState::new(43, c.device(), 1.0, false, origin);
+    let mut fresh = GuiFrameRenderState::new(43, c.device(), 1.0, false);
     let target = target(&c);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    c.render_frame_glyphs(&view, &frame, fresh.compositor.glyph_atlas.as_mut().unwrap(), mapping(&frame, W, H), true, None, None, None);
+    c.render_frame_glyphs(&view, &frame, fresh.compositor.glyph_atlas.as_mut().unwrap(), mapping(&frame, W, H), true, None, None);
     assert_eq!(after_reset, pixels(&c, &target), "the first frame after a reset is the whole pass's pixels");
 }

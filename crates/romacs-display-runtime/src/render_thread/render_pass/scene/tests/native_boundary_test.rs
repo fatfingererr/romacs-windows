@@ -25,7 +25,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     }
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required");
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
     root.set_frame_identity(
@@ -91,7 +91,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         retained.view(),
         &root,
         false,
-        None,
         &style,
         false,
     )
@@ -167,7 +166,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
             &view,
             &root,
             false,
-            None,
             &style,
             false,
         )
@@ -191,7 +189,7 @@ fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls
     let size = SnapshotSize::new(W, H).unwrap();
     for (background_alpha, whole_alpha) in [(1.0, 1.0), (0.5, 0.5)] {
         let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
         let mut old_frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
         old_frame.background = Color::GREEN;
         old_frame.background_alpha = background_alpha;

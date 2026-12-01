@@ -20,7 +20,7 @@ fn pinned(
     romacs_display_protocol::frame_time::EventTime,
 ) {
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let (mut before, after) = install_pane_change(&mut render, origin, 1);
     render.set_surface_state(
         SurfaceState::from_device_size(width, H, DeviceScale::new(1.0).unwrap()).unwrap(),
@@ -49,7 +49,6 @@ fn pinned(
         false,
         None,
         None,
-        None,
     );
     drop(old);
     renderer.set_frame_sample(FrameSample::new(
@@ -72,7 +71,6 @@ fn pinned(
         render.compositor.glyph_atlas.as_mut().unwrap(),
         mapping(&after, width, H),
         false,
-        None,
         None,
         None,
     );

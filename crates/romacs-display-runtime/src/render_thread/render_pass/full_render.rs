@@ -108,7 +108,6 @@ pub(super) fn through_composition_ring(
         composition_view,
         frame,
         true,
-        inputs.animated_cursor,
         inputs.child_frame_style,
         inputs.scroll_indicators_enabled,
         inputs.toolbar,

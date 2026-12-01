@@ -72,7 +72,6 @@ fn render(h: &mut Harness, frame: &FrameGlyphBuffer, view: &wgpu::TextureView) {
         false,
         None,
         None,
-        None,
     );
 }
 

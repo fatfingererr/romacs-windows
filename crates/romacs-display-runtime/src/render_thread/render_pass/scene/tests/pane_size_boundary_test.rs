@@ -81,7 +81,7 @@ fn fractional_outgoing_panes_use_final_native_conversion_and_settle_direct() {
     let size = SnapshotSize::new(W, H).unwrap();
     for kind in 0..3 {
         let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
         let (before, after) = install_pane_change(&mut render, origin, kind);
         let surface = mapping(&after, W, H).surface();
         let old = render
@@ -223,7 +223,7 @@ fn pane_conversion_refuses_before_motion_and_recovers_under_held_pressure() {
     for active in [false, true] {
         let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real GPU required");
         let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
         let (before, after) = install_pane_change(&mut render, origin, 1);
         let surface = mapping(&after, W, H).surface();
         let old = render
@@ -352,7 +352,6 @@ fn pane_conversion_refuses_before_motion_and_recovers_under_held_pressure() {
             &view,
             &after,
             false,
-            None,
             &style,
             false,
         )
@@ -375,8 +374,7 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
         return;
     }
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real GPU required");
-    let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = pane_frame();
     root.background_alpha = 0.5;
     render.set_current_frame(
@@ -448,7 +446,6 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
         native.view(),
         &root,
         false,
-        None,
         &style,
         false,
     )

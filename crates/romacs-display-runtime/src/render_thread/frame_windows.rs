@@ -26,7 +26,6 @@ use super::state::{
 use super::transitions::clear_frame_transition_textures;
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
-use romacs_display_protocol::frame_time::EventTime;
 use romacs_display_protocol::{
     DeviceScale, FrameRect, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
     PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
@@ -423,13 +422,11 @@ impl GuiFrameRenderState {
         device: &wgpu::Device,
         scale_factor: f64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self::with_glyph_atlas(
             emacs_frame_id,
             Some(WgpuGlyphAtlas::new_with_scale(device, scale_factor as f32)),
             fps_enabled,
-            at,
         )
     }
 
@@ -443,9 +440,8 @@ impl GuiFrameRenderState {
     pub(super) fn new_without_device(
         emacs_frame_id: u64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
-        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled, at)
+        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled)
     }
 
     /// The one construction path shared by the device and device-less
@@ -454,7 +450,6 @@ impl GuiFrameRenderState {
         emacs_frame_id: u64,
         glyph_atlas: Option<WgpuGlyphAtlas>,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self {
             emacs_frame_id,
@@ -2048,7 +2043,6 @@ impl GuiFrameWindowManager {
                         device,
                         scale_factor,
                         self.fps_enabled,
-                        romacs_display_protocol::frame_time::observe_platform_now(),
                     );
                     render.set_surface_state(
                         SurfaceState::from_device_size(
@@ -2151,7 +2145,6 @@ impl GuiFrameWindowManager {
             render: GuiFrameRenderState::new_without_device(
                 frame,
                 false,
-                romacs_display_protocol::frame_time::observe_platform_now(),
             ),
         });
         self.adopt_primary_frame_id(frame);

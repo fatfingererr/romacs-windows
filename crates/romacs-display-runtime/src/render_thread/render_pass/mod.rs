@@ -79,17 +79,11 @@ struct RenderedFrameSurface {
 /// The inputs one frame's content draw needs that are fixed for the whole
 /// frame, whichever composition strategy runs.
 ///
-/// Bundled rather than threaded positionally because two of the fields have
-/// the same type and different scope — `root_animated_cursor` is
-/// `animated_cursor` filtered to the root frame — and a positional list makes
-/// swapping them trivially easy to write and impossible to see. The two flags
-/// that genuinely differ per call, `cursor_visible` and `include_overlays`,
-/// stay explicit arguments for the same reason: they are the choice, not the
+/// The two flags that genuinely differ per call, `cursor_visible` and
+/// `include_overlays`, stay explicit arguments: they are the choice, not the
 /// context.
 struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
-    root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
-    animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &'a ToolbarResources,
@@ -115,7 +109,6 @@ fn render_frame_window_contents(
         frame,
         inputs.present_mapping,
         cursor_visible,
-        inputs.root_animated_cursor,
     );
     // Owners' panes, over the root and under its children and overlays.
     let panes_animating = panes::render_pane_layers(renderer, render, surface_view, frame, native.content_size())?;
@@ -139,7 +132,6 @@ fn render_frame_window_contents(
         surface_view,
         frame,
         cursor_visible,
-        inputs.animated_cursor,
         inputs.child_frame_style,
         inputs.scroll_indicators_enabled,
         inputs.toolbar,
@@ -250,11 +242,6 @@ fn render_frame_window_contents_reserved(
     }
     RenderApp::begin_fps_cpu_span(&mut render.overlays.fps);
     RenderApp::update_fps_counter(&mut render.overlays.fps, renderer.frame_sample());
-
-    // INTERIM: the cursor is drawn where its frame puts it; the renderer's
-    // animated-cursor parameter goes once the effect gallery is gone.
-    let animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor> = None;
-    let root_animated_cursor = animated_cursor;
 
     // Targets were admitted without draining the retained frame or continuity.
     // Validate geometry before acquisition; obscured content is not drawable.
@@ -411,8 +398,6 @@ fn render_frame_window_contents_reserved(
 
     let inputs = FrameDrawInputs {
         present_mapping,
-        root_animated_cursor,
-        animated_cursor,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,

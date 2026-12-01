@@ -151,7 +151,6 @@ fn render_root(
         false,
         None,
         None,
-        None,
     );
     (texture, r.take_drawn_surfaces())
 }
@@ -173,13 +172,12 @@ fn render_child(
         false,
         None,
         None,
-        None,
     );
     r.take_drawn_surfaces();
     r.collect_referenced_surfaces();
     let child = frame(true);
     r.render_frame_content(
-        &view, &child, atlas, W, H, 16.0, 16.0, false, None, 0.0, None, None, 1.0, 1.0, [0.0; 2],
+        &view, &child, atlas, W, H, 16.0, 16.0, false, 0.0, None, None, 1.0, 1.0, [0.0; 2],
     );
     (texture, r.take_drawn_surfaces())
 }

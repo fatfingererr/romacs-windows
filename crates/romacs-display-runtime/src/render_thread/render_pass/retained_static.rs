@@ -168,7 +168,6 @@ pub(super) fn draw(
         frame,
         inputs.present_mapping,
         true,
-        inputs.animated_cursor,
         hovered_scroll_bar,
     );
     frame_stats::count(&frame_stats::COMPOSITE_ONLY_FRAMES);

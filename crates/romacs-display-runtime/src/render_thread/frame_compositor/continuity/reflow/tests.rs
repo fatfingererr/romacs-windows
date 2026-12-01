@@ -534,7 +534,6 @@ fn empty_render() -> crate::render_thread::frame_windows::GuiFrameRenderState {
     crate::render_thread::frame_windows::GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     )
 }
 

@@ -68,7 +68,6 @@ fn child_focus_opacity_invalidates_retained_scene_without_new_payload() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let root = make_frame(0x42, 0);
     render.set_current_frame(Some(root), Default::default(), Default::default());
@@ -152,7 +151,6 @@ fn gnu_frame_alpha_focus_and_nil_retains_last_native_opacity() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut controls = crate::thread_comm::FrameOpacityState::default();
     controls.accept(0x42, [0.8, 0.4], 0.2);
@@ -196,7 +194,6 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let initial_surface =
         SurfaceState::from_device_size(1162, 1194, DeviceScale::new(1.75).unwrap()).unwrap();
@@ -234,7 +231,6 @@ fn suspended_surface_cannot_retain_a_drawable_present_mapping() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
     frame.presentation_id = PresentationId::new(7);
@@ -267,7 +263,6 @@ fn zero_size_observation_stays_suspended_after_scale_refresh() {
         render: GuiFrameRenderState::new_without_device(
             42,
             false,
-            romacs_display_protocol::frame_time::observe_platform_now(),
         ),
     };
     window.render.set_current_frame(
@@ -417,7 +412,6 @@ fn dirty_render_state_without_current_frame_is_not_presentable() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.mark_dirty();
@@ -439,7 +433,6 @@ fn dirty_render_state_with_current_frame_is_presentable() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.set_current_frame(
@@ -462,7 +455,6 @@ fn beginning_presentable_render_consumes_dirty_content() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.set_current_frame(
@@ -521,7 +513,6 @@ fn frame_render_state_remove_child_frame_marks_dirty_when_removed() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(
         Some(make_frame(0x42, 0)),
@@ -548,7 +539,6 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(7);
@@ -573,7 +563,6 @@ fn presented_pointer_hit_selects_the_displayed_root_or_child_map_in_local_coordi
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = PresentationId::new(21);
@@ -624,7 +613,6 @@ fn replacing_a_frame_clears_pointer_appearance_from_the_retired_presentation() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut old = make_frame(0x42, 0);
     old.presentation_id = PresentationId::new(7);
@@ -664,7 +652,6 @@ fn replacing_or_removing_a_child_clears_only_its_pointer_appearance() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = PresentationId::new(7);
@@ -717,7 +704,6 @@ fn runtime_semantic_hit_query_uses_target_frame_presentation_and_rejects_stale_i
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let presentation = PresentationId::new(7);
     let window = DisplayWindowId::new(9);
@@ -770,7 +756,6 @@ fn frame_render_state_remove_child_frame_ignores_late_stale_update() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(
         Some(make_frame(0x42, 0)),
@@ -804,7 +789,6 @@ fn frame_render_state_show_child_frame_allows_fresh_update_after_removal() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(
         Some(make_frame(0x42, 0)),
@@ -835,7 +819,6 @@ fn frame_render_state_ignores_identical_child_frame_update() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(
         Some(make_frame(0x42, 0)),
@@ -865,7 +848,6 @@ fn frame_render_state_remove_child_cursor_clears_preedit() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.cursor.set_target(CursorTarget::new(7, (1.0, 2.0, 3.0, 4.0), 0x99));
     render.set_ime_preedit("preedit".to_string(), Some((7, 7)));
@@ -887,7 +869,6 @@ fn frame_render_state_preedit_update_replaces_composition_and_preserves_cursor()
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.set_ime_preedit("ni".to_string(), Some((2, 2)));
@@ -1348,7 +1329,6 @@ fn a_hit_test_goes_through_the_projection_rather_than_the_raw_surface_point() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let presentation = PresentationId::new(11);
     let window = DisplayWindowId::new(4);
@@ -1482,7 +1462,6 @@ fn render_at_pointer(frame: &FrameGlyphBuffer, x: f32, y: f32) -> GuiFrameRender
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_mouse_pos((x, y));
     render.set_surface_state(
