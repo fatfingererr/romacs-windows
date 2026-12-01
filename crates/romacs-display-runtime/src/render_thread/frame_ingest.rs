@@ -247,7 +247,7 @@ impl RenderApp {
         render.compositor.current_frame.as_ref().is_some_and(|frame| frame.cursor_blinked_off)
     }
 
-    /// Advance child-frame animation and resync the primary frame's cursor
+    /// Tick the child frames' liveness counter and resync the primary frame's cursor
     /// and IME anchor, once per loop wake. Frames arrive through
     /// [`Self::ingest_paint`].
     pub(super) fn refresh_frame_state(&mut self) {

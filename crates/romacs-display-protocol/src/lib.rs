@@ -8,7 +8,6 @@
 
 pub mod call_count;
 pub mod animated_visual;
-pub(crate) mod child_frame_animation;
 pub mod cursor;
 pub(crate) mod effect_command;
 pub mod effect_config;
@@ -26,6 +25,7 @@ pub mod image_diagnostic;
 pub mod input_progress;
 pub mod interaction_projection;
 pub mod key_repeat_log;
+pub(crate) mod layer;
 pub mod menu;
 pub mod meter;
 pub mod model;
@@ -68,7 +68,7 @@ pub use modifier_policy::*;
 pub use present_mapping::*;
 pub use window_chrome::*;
 
-pub use child_frame_animation::*;
+pub use layer::*;
 pub use presented_frame::*;
 pub use presented_pointer::*;
 pub use scene::*;

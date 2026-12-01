@@ -169,7 +169,7 @@ pub(super) fn prepare_frame_targets_for_scene(
     let size =
         SnapshotSize::new(content.device_width().get(), content.device_height().get()).unwrap();
     let sample = renderer.frame_sample();
-    reclaim_finished_child_composition(render, sample);
+    settle_finished_glows(render, sample);
     if !plan.apply_frame_post
         || render
             .frame_post_src
@@ -231,29 +231,20 @@ pub(super) fn prepare_child_targets(
     render: &mut GuiFrameRenderState,
     size: SnapshotSize,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    reclaim_finished_child_composition(render, renderer.frame_sample());
-    let children = &render.compositor.child_frames;
-    let needs_picture = children.has_dying()
-        || children.frames.values().any(|entry| {
-            entry.frame.background_alpha != 1.0
-                || entry.applied_frame_alpha != 1.0
-                // Dormant policy components are not applied picture opacity.
-                || entry.animation.is_some()
-        });
+    settle_finished_glows(render, renderer.frame_sample());
+    let needs_picture = render.compositor.child_frames.frames.values().any(|entry| {
+        entry.frame.background_alpha != 1.0 || entry.applied_frame_alpha != 1.0
+    });
     mandatory_child_target(renderer, needs_picture, size)
 }
 
-fn reclaim_finished_child_composition(
+fn settle_finished_glows(
     render: &mut GuiFrameRenderState,
     sample: romacs_display_protocol::frame_time::FrameSample,
 ) {
-    if render
-        .compositor
-        .child_frames
-        .reclaim_finished_composition(sample)
-    {
+    if render.compositor.child_frames.settle_finished_glows(sample) {
         // Settled state may become retained-static eligible; retire any texture
-        // of the old animated scene as well as requesting its final repaint.
+        // of the rising glow's scene as well as requesting its final repaint.
         render.compositor.current_scene_generation =
             crate::render_thread::frame_state::next_scene_generation();
         render.mark_dirty();

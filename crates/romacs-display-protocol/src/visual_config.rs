@@ -5,11 +5,6 @@
 //! subsystems.  Keeping that distinction behind `VisualConfig` gives Elisp a
 //! single named, typed, atomic interface without flattening the runtime model.
 
-use crate::child_frame_animation::{
-    ChildFrameAnimation, ChildFrameAnimationsConfig, default_child_frame_close,
-    default_child_frame_movement, default_child_frame_open, default_child_frame_resize,
-    default_child_frame_selection,
-};
 use crate::CursorAnimStyle;
 use std::time::Duration;
 
@@ -82,25 +77,6 @@ pub struct VisualConfig {
     pub cursor_look: CursorLookConfig,
     #[serde(default)]
     pub motion: MotionConfig,
-    /// Global controls over every child-frame-animation slot below.
-    #[serde(default)]
-    pub child_frame_animations: ChildFrameAnimationsConfig,
-    /// A child frame appearing: posframe and Corfu popups fading in.
-    #[serde(default = "default_child_frame_open")]
-    pub child_frame_open: ChildFrameAnimation,
-    /// A child frame going away: `delete-frame` on a child frame.
-    #[serde(default = "default_child_frame_close")]
-    pub child_frame_close: ChildFrameAnimation,
-    /// A child frame whose anchor moved. Drives placement only.
-    #[serde(default = "default_child_frame_movement")]
-    pub child_frame_movement: ChildFrameAnimation,
-    /// A child frame whose size changes: its rect tweens, content placed
-    /// as it settles.
-    #[serde(default = "default_child_frame_resize")]
-    pub child_frame_resize: ChildFrameAnimation,
-    /// A layer's selection highlight moving between rows.
-    #[serde(default = "default_child_frame_selection")]
-    pub child_frame_selection: ChildFrameAnimation,
 }
 
 /// Written out rather than derived, because the child-frame slots do not
@@ -113,12 +89,6 @@ impl Default for VisualConfig {
             cursor_motion: CursorMotionConfig::default(),
             cursor_look: CursorLookConfig::default(),
             motion: MotionConfig::default(),
-            child_frame_animations: ChildFrameAnimationsConfig::default(),
-            child_frame_open: default_child_frame_open(),
-            child_frame_close: default_child_frame_close(),
-            child_frame_movement: default_child_frame_movement(),
-            child_frame_resize: default_child_frame_resize(),
-            child_frame_selection: default_child_frame_selection(),
         }
     }
 }

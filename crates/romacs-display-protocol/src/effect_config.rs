@@ -1,5 +1,6 @@
 //! The schema of the renderer's behavioural slots: what each property of
-//! cursor motion, cursor look, motion and child-frame animation is, published to Lisp by `romacs-effect-schema`.
+//! cursor motion, cursor look and motion is, published to Lisp by
+//! `romacs-effect-schema`.
 
 /// What one effect property is, in enough detail to build a typed
 /// customization widget for it.
@@ -112,13 +113,6 @@ pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
         "cursor_motion" => Some(crate::visual_config::CursorMotionConfig::PROPERTIES),
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
-        "child_frame_animations" => {
-            Some(crate::child_frame_animation::ChildFrameAnimationsConfig::PROPERTIES)
-        }
-        "child_frame_open" | "child_frame_close" | "child_frame_movement"
-        | "child_frame_resize" | "child_frame_selection" => {
-            Some(crate::child_frame_animation::ChildFrameAnimation::PROPERTIES)
-        }
         _ => None,
     }
 }

@@ -59,8 +59,9 @@ pub(crate) struct FrameCompositor {
     /// rows each frame changes (`romacs_renderer_wgpu::RootPicture`; the
     /// pass decides when a frame is drawn through it, `render_pass::scene`).
     pub(in crate::render_thread) root_picture: Option<romacs_renderer_wgpu::RootPicture>,
-    /// How child frames live and die, from the current quality policy.
-    pub(super) child_frame_motion: crate::render_thread::render_quality::ChildFrameMotionSpecs,
+    /// How a layer's glow rises as it appears, from the current quality
+    /// policy.
+    pub(super) layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec,
 }
 
 impl FrameCompositor {
@@ -98,8 +99,7 @@ impl FrameCompositor {
             renderer_effects: RendererFrameEffects::default(),
             retained_static: None,
             root_picture: None,
-            child_frame_motion:
-                crate::render_thread::render_quality::ChildFrameMotionSpecs::INSTANT,
+            layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec::Instant,
         }
     }
 }

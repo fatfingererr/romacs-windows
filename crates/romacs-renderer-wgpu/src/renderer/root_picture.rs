@@ -493,7 +493,7 @@ fn with_glyphs(
     cursors: bool,
     draw: impl FnOnce(&FrameGlyphBuffer),
 ) {
-    let all = std::mem::replace(&mut frame.glyphs, glyphs);
+    let all = std::mem::replace(&mut frame.glyphs, glyphs.into());
     let kept = if cursors {
         Vec::new()
     } else {

@@ -616,7 +616,7 @@ fn installing_frame_emits_activation_before_replaced_presentation_retirement() {
 }
 
 #[test]
-fn reduced_motion_ends_the_layer_animations_already_running() {
+fn reduced_motion_ends_a_layer_glow_rise_already_running() {
     use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
     let mut app = make_test_app();
     app.install_backend_profile(RenderBackendProfile::hardware());
@@ -636,14 +636,15 @@ fn reduced_motion_ends_the_layer_animations_already_running() {
             romacs_display_protocol::DisplayFrameId::new(parent),
             0.0, 0.0, z, false, 0.0, romacs_display_protocol::Color::BLACK, false, 1.0,
         );
+        frame.layer.glow = Some(romacs_display_protocol::Color::BLACK);
         manager(&mut app).update_frame(frame);
     }
-    manager(&mut app).begin_open_animation(7, spec, origin, 8.0, 1.0);
-    assert!(manager(&mut app).has_animation_activity(), "a layer opening");
+    manager(&mut app).begin_glow_rise(7, spec, origin);
+    assert!(manager(&mut app).has_animation_activity(), "a layer's glow rising");
 
     app.requested_visual_config.motion.reduced = true;
     app.apply_requested_visual_config();
-    assert!(!manager(&mut app).has_animation_activity(), "reduced motion ends it where Lisp put it");
+    assert!(!manager(&mut app).has_animation_activity(), "reduced motion settles it");
 }
 
 #[test]

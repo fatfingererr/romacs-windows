@@ -96,9 +96,8 @@ pub(crate) fn issue_through<C, R>(carrier: &mut C, vm: fn(&mut C) -> &mut Vm, cl
 
 impl Vm {
     /// The one boundary routine (SPEC §0, §3), for every KIND: L1's settle,
-    /// then P2's commit and freeze point and O7's version and pin
-    /// publication (both empty on beta), then `segment_boundary`, last. It
-    /// runs no Lisp and writes nothing logged. A boundary of another kind
+    /// then O7's version and pin publication (empty on beta), then
+    /// `segment_boundary`, last. It runs no Lisp and writes nothing logged. A boundary of another kind
     /// finding a take pending settles it late; one finding an issued escape
     /// commits it first, in its own boundary, so no boundary erases it.
     pub(crate) fn boundary(&mut self, kind: Kind) {
