@@ -50,6 +50,8 @@ pub use gc_mark::{forbid_threads as forbid_gc_threads, set_workers as set_gc_wor
 pub use quit::QuitSignal;
 #[cfg(feature = "test-hooks")]
 pub use hash::declaration_stores;
+#[cfg(feature = "test-hooks")]
+pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
 mod display_host;
@@ -164,8 +166,6 @@ mod epoch;
 mod slots;
 mod stamps;
 mod boundary;
-#[cfg(feature = "owner-heaps")]
-mod value_cells;
 mod heap_part;
 mod gc_mark;
 mod table;
@@ -1351,10 +1351,6 @@ pub(crate) enum Let {
     Default,
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
-    /// A `Plain` let that turned the running mutator's cell on
-    /// (`value_cells.rs`): its unbind turns the cell off again.
-    #[cfg(feature = "owner-heaps")]
-    Cell,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
@@ -2204,8 +2200,6 @@ impl Vm {
         // Declared automatically local at its first lookup (`Vm::binding`).
         vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
         vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
-        #[cfg(feature = "owner-heaps")]
-        vm.make_permanent_cells();
         vm.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
         vm.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
         vm.initialize_conditions();
@@ -3905,30 +3899,23 @@ impl Vm {
             // REENTRY(unbind_forwarded, rooted): it roots OLD and OWNER itself
             return self.unbind_forwarded(slot, fwd, value, owner, kind);
         }
-        let (value, notified) = self.unlet_watchers(base, value);
-        // The `let` that turned the mutator's cell on turns it off, a
-        // watcher's error or not (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        if kind == Let::Cell {
-            return self.end_cell_binding(slot, value, notified);
-        }
-        notified?;
+        let value = self.unlet_watchers(base, value)?;
         if slot != self.buffer_slot || value == Value::NIL || self.live_buffer_value(value) {
             self.set_var(slot, value);
         }
         Ok(())
     }
     /// The watchers of the variable at BASE told of an unbinding that puts
-    /// VALUE back: the value read back, and whether one signalled.
-    pub(crate) fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> (Value, Result<()>) {
-        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return (value, Ok(())) };
+    /// VALUE back: the value read back, unless one signalled.
+    fn unlet_watchers(&mut self, base: Option<usize>, value: Value) -> Result<Value> {
+        let Some(base) = base.filter(|&base| self.variable_trapped(base)) else { return Ok(value) };
         let frame = self.root_frame(&[value]);
         // REENTRY(notify_watchers_at, rooted): the popped VALUE and OWNER are a frame, read back for the restore
         let notified = if self.localized(base) { self.notify_watchers_at(base, value, "set", Some(Value::NIL)) }
             // REENTRY(notify_watchers, rooted): the popped VALUE is a frame, read back for the restore
             else { self.notify_watchers(base, value, "unlet") };
         let [value] = self.release_frame(frame);
-        (value, notified)
+        notified.map(|()| value)
     }
     /// OWNER's local of the variable at BASE, if OWNER is live and still has
     /// one.

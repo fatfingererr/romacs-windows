@@ -111,8 +111,9 @@ pub(crate) struct FrameCompositor {
     pub(super) interaction_stale: bool,
     /// How panes should travel, from the current quality policy.
     pub(super) pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs,
-    /// How child frames live and die, from the current quality policy.
-    pub(super) child_frame_motion: crate::render_thread::render_quality::ChildFrameMotionSpecs,
+    /// How a layer's glow rises as it appears, from the current quality
+    /// policy.
+    pub(super) layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec,
     /// What the compositor is doing about the layout: settled, or carrying the
     /// panes between two of them. A state machine rather than an `Option`,
     /// because every question about it is then a `match` the compiler requires
@@ -212,8 +213,7 @@ impl FrameCompositor {
             interaction: None,
             interaction_stale: false,
             pane_motion: crate::render_thread::render_quality::WindowAnimationSpecs::INSTANT,
-            child_frame_motion:
-                crate::render_thread::render_quality::ChildFrameMotionSpecs::INSTANT,
+            layer_glow_rise: romacs_display_protocol::motion_spec::MotionSpec::Instant,
             layout: layout_driver::LayoutDriver::default(),
             pending: PendingContinuity::default(),
         }

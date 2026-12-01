@@ -934,8 +934,7 @@ impl Vm {
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
     /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH), (working WORK EPOCH FACE BEATS) or
-    /// (banner PATTERN EPOCH FACES).
+    /// (logo CELL-ASPECT EPOCH) or (working WORK EPOCH FACE BEATS).
     /// They travel with the frame, so each frame the display shows says
     /// which animations it has: none once the buffer is no longer shown.
     /// The block's row in WINDOW is counted here, from the window start
@@ -973,10 +972,10 @@ impl Vm {
             // Keyed by animation and window: each window showing one has its
             // own motion.
             let window = self.window(window)?.id;
-            // A working thread or a banner is placed by the host on the row
-            // its layout lays START on: START as a byte of the text it published.
+            // A working thread is placed by the host on the row its layout
+            // lays START on: START as a byte of the text it published.
             let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Banner { .. } => {
+                TextAnimationKind::Working { .. } => {
                     let byte = self.shown_text(buffer).ok().and_then(|b| {
                         let pos = (start.max(1) as usize - 1).min(b.len_chars());
                         b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
@@ -993,15 +992,14 @@ impl Vm {
         }
         Ok(animations)
     }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH),
-    /// (working WORK EPOCH FACE BEATS) or (banner PATTERN EPOCH FACES), its
-    /// faces read as this frame freezes, so a theme switch recolours it.
+    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH) or
+    /// (working WORK EPOCH FACE BEATS), its faces read as this frame
+    /// freezes, so a theme switch recolours it.
     fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
         use romacs_display_protocol::text_animation::TextAnimationKind;
         let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
         let logo = self.intern("logo");
         let working = self.intern("working");
-        let banner = self.intern("banner");
         Ok(match self.list_values(kind)?[..] {
             [head, cell_aspect, epoch] if head == logo => {
                 let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
@@ -1030,22 +1028,6 @@ impl Vm {
                 TextAnimationKind::Working { work, beats: natural(beats)?, epoch: natural(epoch)?,
                                              colour: self.display_face(&face)?.foreground,
                                              bead: self.display_face("default")?.foreground }
-            }
-            // (banner PATTERN EPOCH FACES): lisp/ui/romacs-banner.el's,
-            // its colour stops FACES' foregrounds, read as each frame
-            // freezes so a theme switch recolours it.
-            [head, pattern, epoch, faces] if head == banner => {
-                let pattern = self.symbol_name_of(pattern).as_deref().and_then(romacs_logo::banner::Pattern::named)
-                    .ok_or("banner pattern required")?;
-                let mut colours = vec![];
-                for face in self.list_values(faces)? {
-                    let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-                    colours.push(self.display_face(&face)?.foreground);
-                }
-                if !(1..=romacs_logo::banner::MAX_STOPS).contains(&colours.len()) {
-                    return Err("1 to 4 banner faces required".into());
-                }
-                TextAnimationKind::Banner { pattern, epoch: natural(epoch)?, colours }
             }
             _ => return Err("bad text animation kind".into()),
         })
@@ -1262,10 +1244,6 @@ impl Vm {
             };
             // All FRAME's reads come before its windows' redisplay, which runs
             // Lisp that may collect and move it.
-            let edge = match self.frame_parameter_of(frame, "romacs-layer-edge")? {
-                Some(v) if v == self.intern("top") => romacs_layout_input::LayerEdge::Top,
-                _ => romacs_layout_input::LayerEdge::Bottom,
-            };
             let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
                 .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
             let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
@@ -1274,10 +1252,6 @@ impl Vm {
                 Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
                 _ => None,
             };
-            // A layer whose `romacs-layer-motion' is `fade' (a chip, hints)
-            // only fades: the slide and tweens are off for it.
-            let fade = self.intern("fade");
-            let fades = self.frame_parameter_of(frame, "romacs-layer-motion")? == Some(fade);
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
@@ -1293,28 +1267,11 @@ impl Vm {
                     if face.background == default.background { face.background = background; }
                 }
             }
-            let animation = match self.layer_animation() {
-                romacs_layout_input::LayerAnimation::Full if fades => romacs_layout_input::LayerAnimation::Reduced,
-                animation => animation,
-            };
             children.push(romacs_layout_input::ChildFrameSnapshot { id, x, y, width, height, border, border_color,
                                                                      background, background_alpha, windows,
-                                                                     animation, edge, selection,
-                                                                     radius, glow, shadow, outline });
+                                                                     selection, radius, glow, shadow, outline });
         }
         Ok(children)
-    }
-    /// `romacs-layer-animation': nil (or void, where romacs-layer.el is not
-    /// loaded) none, `reduced' fades only, anything else all.
-    fn layer_animation(&mut self) -> romacs_layout_input::LayerAnimation {
-        use romacs_layout_input::LayerAnimation;
-        let slot = self.slot("romacs-layer-animation");
-        match self.variable_value(slot) {
-            Ok(v) if v == Value::NIL || v == Value::UNBOUND => LayerAnimation::Off,
-            Ok(v) if v == self.intern("reduced") => LayerAnimation::Reduced,
-            Ok(_) => LayerAnimation::Full,
-            Err(_) => LayerAnimation::Off,
-        }
     }
     /// The exact list returned by the family setter, held in a lazy traced slot.
     pub fn font_alternative_family_root(&self) -> crate::handle::Local<'_> {

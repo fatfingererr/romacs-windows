@@ -24,20 +24,24 @@ GAP = 32  # blank cells between the caret and the line's existing text
 @dataclass(frozen=True)
 class Fixture:
     suffix: str
+    # The mode an EXPLICIT row's Emacsen call. Any other row visits its file
+    # as a user does, and the app picks the mode (auto-mode-alist and
+    # major-mode-remap-alist); MODE then only names the row.
     mode: str
     line: str
     # Zed's caret column. The Emacsen take the mode's indentation, except
     # that a fixture at column 0 starts there in every app.
     column: int = 4
+    explicit: bool = False
 
 
 FIXTURES = {
     "text": Fixture("txt", "text-mode", "Synthetic text fixture, line {i}."),
     "markdown": Fixture("md", "markdown-mode", "Paragraph **{i}** and `code`.", column=0),
     "elisp": Fixture("el", "emacs-lisp-mode", '(message "fixture {i}")'),
-    "c-ts": Fixture("c", "c-ts-mode", "int value_{i} = {i};"),
-    "c-classic": Fixture("c", "c-mode", "int value_{i} = {i};"),
-    "rust": Fixture("rs", "rust-ts-mode", "const VALUE_{i}: u32 = {i};"),
+    "c-ts": Fixture("c", "c-ts-mode", "int value_{i} = {i};", explicit=True),
+    "c-classic": Fixture("c", "c-mode", "int value_{i} = {i};", explicit=True),
+    "rust": Fixture("rs", "rust-ts-mode", "const VALUE_{i}: u32 = {i};", explicit=True),
     "python": Fixture("py", "python-mode", "value_{i} = {i}"),
     "org": Fixture("org", "org-mode", "* Heading {i}"),
 }
@@ -83,16 +87,13 @@ def make_zed(root):
     config = data / "config"
     themes = config / "themes"
     themes.mkdir(parents=True)
+    # As Zed ships, but for the shared font, colours and steady caret, and
+    # what the offline sandbox cannot use (shipped.DIFFERENCES).
     settings = {
-        "theme": "Keypath", "buffer_font_family": FONT, "buffer_font_size": 16,
-        "buffer_font_features": {"calt": False}, "buffer_line_height": {"custom": 1.2},
-        "cursor_shape": "bar", "cursor_blink": False, "show_whitespaces": "none",
-        "gutter": {"line_numbers": False}, "indent_guides": {"enabled": False}, "vim_mode": False,
-        "enable_language_server": False, "show_completions_on_input": False,
-        "auto_update": False, "restore_on_startup": "none",
+        "theme": "Keypath", "buffer_font_family": FONT, "buffer_font_size": 16, "cursor_blink": False,
+        "enable_language_server": False, "auto_update": False, "restore_on_startup": "none",
         "session": {"trust_all_worktrees": True, "restore_unsaved_buffers": False},
-        "telemetry": {"diagnostics": False, "metrics": False}, "show_edit_predictions": False,
-        "use_autoclose": False, "use_auto_surround": False, "soft_wrap": "none",
+        "telemetry": {"diagnostics": False, "metrics": False},
     }
     styles = {"editor.background": BG, "background": BG, "text": FG,
               "editor.foreground": FG, "editor.gutter.background": BG,
@@ -141,16 +142,23 @@ blinking = "Never"
     return config
 
 
-def emacs_command(app, binary, env, args):
-    if args.grammars:
-        env["KEYPATH_GRAMMARS"] = str(args.grammars)
-    if app == "gnu":
-        return [binary, "-Q", "--load", INIT]
+def romacs_env(env, args):
+    """ENV with the Romacs runtime of ARGS and the shared font."""
     env.update(ROMACS_GUI_FONT=FONT, ROMACS_GUI_FONT_SIZE="12",
                ROMACS_RUNTIME_ROOT=str(args.runtime))
     if args.lisp:
         env["ROMACS_LISP_DIR"] = str(args.lisp)
-    return [binary, "-Q", "--loadup", "--trace-latency", "--load", INIT]
+    return env
+
+
+def emacs_command(app, binary, env, args):
+    # Each Emacs as shipped: no -Q, and a fresh HOME with no init file.
+    if args.grammars:
+        env["KEYPATH_GRAMMARS"] = str(args.grammars)
+    if app == "gnu":
+        return [binary, "--load", INIT]
+    romacs_env(env, args)
+    return [binary, "--loadup", "--trace-latency", "--load", INIT]
 
 
 def prepare(root, app, fixture, binary, wayland, args):
@@ -178,6 +186,8 @@ def prepare(root, app, fixture, binary, wayland, args):
         data = make_zed(root)
         return [binary, "--foreground", "--user-data-dir", data, f"{path}:{LINE}:{FIXTURES[fixture].column+1}"], env
     env.update(KEYPATH_FILE=str(path), KEYPATH_MODE=FIXTURES[fixture].mode)
+    if FIXTURES[fixture].explicit:
+        env["KEYPATH_EXPLICIT"] = "1"
     if FIXTURES[fixture].column == 0:
         env["KEYPATH_COLUMN"] = "0"
     return emacs_command(app, binary, env, args), env
@@ -190,8 +200,7 @@ def version(binary, app, env, args):
         digest = file_digest(source, "sha256").hexdigest()
     argv = [binary, "--version"]
     if app.startswith("romacs"):
-        env = env.copy()
-        emacs_command(app, binary, env, args)
+        env = romacs_env(env.copy(), args)
         # The GUI has no --version option. Identify its executable by digest
         # and record the emulated Emacs version from its matching runtime.
         argv = [binary, "--batch", "-Q", "--eval", '(princ emacs-version)']

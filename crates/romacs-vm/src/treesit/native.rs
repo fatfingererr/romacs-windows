@@ -14,7 +14,7 @@ mod query_oracle;
 
 pub(crate) use ffi::{TSInputEdit, TSPoint};
 use ffi::TSNode;
-pub(crate) use super::query::{Match, PredicateStep, Query};
+pub(crate) use super::query::{GrammarGraphs, Match, PredicateStep, Query};
 
 pub(crate) const ABI_VERSION: u32 = tree_sitter::LANGUAGE_VERSION as u32;
 pub(crate) const MIN_ABI_VERSION: u32 = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION as u32;

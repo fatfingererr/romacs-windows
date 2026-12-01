@@ -994,8 +994,6 @@ top-level frame goes, giving that frame its minibuffer window back."
            (frame (make-frame `((parent-frame . ,root)
                                 (minibuffer . ,(minibuffer-window root))
                                 (visibility . nil)
-                                ;; It opens from its top and grows downward.
-                                (romacs-layer-edge . top)
                                 ,@romacs-layer-frame-parameters)))
            (window (frame-root-window frame)))
       (set-window-buffer window (romacs-complete--candidates-buffer))
@@ -1324,7 +1322,7 @@ or nil once the echo area is cleared.")
 (defun romacs-complete--message (text)
   "Show TEXT, the echo area's new message, as a toast, unless a function
 of `romacs-layer-echo-claim-functions' shows it otherwise.  TEXT nil,
-the echo area's clearing as the next command starts, fades the toasts,
+the echo area's clearing as the next command starts, hides the toasts,
 as GNU's echo area clears."
   (cond
    ((null text) (setq romacs-layer--command-error nil) (romacs-complete--hide-message))

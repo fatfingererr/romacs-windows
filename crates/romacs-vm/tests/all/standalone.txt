@@ -8,3 +8,4 @@ live_image: installs a #[global_allocator], and an executable has one
 primitive_call_cost: counts instructions, and another test's char-table write renews a syntax table's flat view mid-measurement
 success_allocations: installs a #[global_allocator], and an executable has one
 world_image: installs a #[global_allocator], and an executable has one
+treesit_shared_graphs: registers the bundled grammars for its process, which then shadow the system grammars other tests load

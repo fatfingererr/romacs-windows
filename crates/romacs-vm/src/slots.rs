@@ -23,8 +23,7 @@ const CARD: usize = 64;
 
 /// A symbol's slot. Its value cell is this module's: every read and write of
 /// it goes through the funnel below (`Vm::var`, `Vm::set_var` and the
-/// current buffer's), where a per-mutator cell and a pinned world version
-/// can come in; the collector, the image and the restore read it raw
+/// current buffer's); the collector, the image and the restore read it raw
 /// (`Slot::raw_value`, registered in `tests/no_remote_references.rs`'s
 /// `PAST_THE_BARRIER`, which holds every name past the funnel).
 #[derive(romacs_snapshot::Snapshot)]
@@ -44,9 +43,6 @@ pub(crate) struct Slot {
     /// The write generation of the last write (`Slots::generation`), 0 when
     /// none since the world's restore.
     written: u32,
-    /// The slot's per-mutator cell (`value_cells.rs`), 0 for none.
-    #[cfg(feature = "owner-heaps")]
-    cell: u32,
 }
 impl Slot {
     pub(crate) const fn new() -> Self {
@@ -58,15 +54,7 @@ impl Slot {
             localness: crate::Localness::Never,
             declared_special: false,
             written: 0,
-            #[cfg(feature = "owner-heaps")]
-            cell: 0,
         }
-    }
-    /// The slot's per-mutator cell, 0 for none (`value_cells.rs`).
-    #[cfg(feature = "owner-heaps")]
-    #[inline(always)]
-    pub(crate) fn cell(&self) -> u32 {
-        self.cell
     }
     /// Whether the symbol was written since the world was restored: its
     /// definitions are not the world's (`romacs--written-p').
@@ -105,83 +93,38 @@ impl crate::Vm {
     /// SLOT's value cell: the stored value, no buffer-local, forwarding or
     /// watcher (`Vm::variable_value` reads those on top of it). Every read of
     /// a value cell enters here.
-    /// With `owner-heaps`, the running mutator's cell when it is on
-    /// (`value_cells.rs`).
     #[inline(always)]
     pub(crate) fn var(&self, slot: usize) -> Value {
-        #[cfg(feature = "owner-heaps")]
-        if let Some(&v) = self.on_cell(slot) {
-            return v;
-        }
         self.slots[slot].value
     }
     /// Store VALUE in SLOT's value cell, through the slot's write handout
     /// (its card, its written bit, L1's image). Every write enters here.
-    /// With `owner-heaps`, into the running mutator's cell when it is on.
     #[inline(always)]
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
-        #[cfg(feature = "owner-heaps")]
-        if let Some(v) = self.on_cell_mut(slot) {
-            *v = value;
-            return;
-        }
         self.slots[slot].value = value;
     }
     /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
     #[inline(always)]
     pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
-        #[cfg(feature = "owner-heaps")]
-        if let Some(v) = self.on_cell_mut(slot) {
-            return std::mem::replace(v, value);
-        }
         std::mem::replace(&mut self.slots[slot].value, value)
     }
-    /// SLOT's cell in the running mutator, if it has one and it is on.
-    #[cfg(feature = "owner-heaps")]
-    #[inline(always)]
-    fn on_cell(&self, slot: usize) -> Option<&Value> {
-        let cell = self.slots[slot].cell as usize;
-        if cell == 0 { return None; }
-        self.mutator.value_cells.get(cell).filter(|&&v| v != crate::value_cells::NO_CELL)
-    }
-    /// As `on_cell`, to write.
-    #[cfg(feature = "owner-heaps")]
-    #[inline(always)]
-    fn on_cell_mut(&mut self, slot: usize) -> Option<&mut Value> {
-        let cell = self.slots[slot].cell as usize;
-        if cell == 0 { return None; }
-        self.mutator.value_cells.get_mut(cell).filter(|v| **v != crate::value_cells::NO_CELL)
-    }
     /// The current buffer's cell: the buffer its slot holds, nil before the
-    /// first one. With `owner-heaps`, the running mutator's own (D5).
+    /// first one.
     #[inline(always)]
     pub(crate) fn buffer_cell(&self) -> Value {
-        #[cfg(feature = "owner-heaps")]
-        return self.mutator.value_cells[crate::value_cells::BUFFER_CELL as usize];
-        #[cfg(not(feature = "owner-heaps"))]
         self.slots[self.buffer_slot].value
     }
     /// Make VALUE the current buffer's cell's value.
     #[inline(always)]
     pub(crate) fn set_buffer_cell(&mut self, value: Value) {
-        #[cfg(feature = "owner-heaps")]
-        { self.mutator.value_cells[crate::value_cells::BUFFER_CELL as usize] = value; }
-        #[cfg(not(feature = "owner-heaps"))]
-        {
-            let slot = self.buffer_slot;
-            self.slots[slot].value = value;
-        }
+        let slot = self.buffer_slot;
+        self.slots[slot].value = value;
     }
     /// As `set_buffer_cell`; the value it held.
     #[inline(always)]
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
-        #[cfg(feature = "owner-heaps")]
-        return std::mem::replace(&mut self.mutator.value_cells[crate::value_cells::BUFFER_CELL as usize], value);
-        #[cfg(not(feature = "owner-heaps"))]
-        {
-            let slot = self.buffer_slot;
-            std::mem::replace(&mut self.slots[slot].value, value)
-        }
+        let slot = self.buffer_slot;
+        std::mem::replace(&mut self.slots[slot].value, value)
     }
 }
 
@@ -239,12 +182,6 @@ impl<'a> IntoIterator for &'a Slots {
 }
 
 impl Slots {
-    /// Give slot I the per-mutator cell CELL (`value_cells.rs`): a field of
-    /// the slot's own, not its value, so no write handout.
-    #[cfg(feature = "owner-heaps")]
-    pub(crate) fn set_cell(&mut self, i: usize, cell: u32) {
-        self.list[i].cell = cell;
-    }
     /// The slow path of a write to slot I of a flagged heap, before the write.
     #[cold]
     #[inline(never)]
