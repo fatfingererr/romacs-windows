@@ -1200,8 +1200,7 @@ journals what its harness writes."
                 (unwind-protect
                     (progn
                       (setq seen nil)
-                      (update "sessionUpdate" "agent_thought_chunk"
-                              "content" (romacs-mcp--object "type" "text" "text" "Checking"))
+                      (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
                       (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'task)
                                                            (equal (plist-get e :id) "sa-k")
                                                            (eq (plist-get e :state) 'stopped)))
@@ -1246,8 +1245,8 @@ journals what its harness writes."
             (puthash "u" uncaught romacs-agent--sessions)
             (cl-letf (((symbol-function 'romacs-agent--agy-settled-subagents)
                        (lambda (&rest _) (ert-fail "Replay must never read AGY brain files"))))
-              (should-not (plist-get (romacs-agent--agy-decode-context replay-copy 'out usage) :settled-subagents))
-              (should-not (plist-get (romacs-agent--agy-decode-context uncaught 'out usage) :settled-subagents))
+              (should-not (plist-get (romacs-agent--agy-decode-context replay-copy 'out usage) :brain-scan))
+              (should-not (plist-get (romacs-agent--agy-decode-context uncaught 'out usage) :brain-scan))
               (romacs-agent--record replay-copy (romacs-agent-agy-tests--json
                                                  (romacs-mcp--object "seq" 1 "out" usage)))
               (romacs-agent--record uncaught (romacs-agent-agy-tests--json
@@ -1287,6 +1286,141 @@ journals what its harness writes."
       (update "sessionUpdate" "usage_update" "used" 950 "size" 1048576)
       (should (plist-get (romacs-agent-driver-state session) :msg-open))
       (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'message-end)) seen)))))
+
+(ert-deftest romacs-agent-agy-brain-scans-only-on-usage-update-and-skips-unchanged-mtime ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-mtime-" t))
+        (root-sid "66666666-6666-4666-8666-666666666666"))
+    (unwind-protect
+        (romacs-agent-agy-tests--with (:config-dir agy-home)
+          (let ((romacs-agent-ui--children-timer 'coalesced)
+                (scans 0)
+                (json-reads 0)
+                (orig-settled (symbol-function 'romacs-agent--agy-settled-subagents))
+                (orig-read (symbol-function 'romacs-agent--agy-read-json))
+                (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+            (echo)
+            (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                 "result" (romacs-agent-agy-tests--session-result root-sid))
+            (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+            (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-m" "Scanner")
+            (let ((prompt (romacs-agent--agy-input session "stream work" 60)))
+              (romacs-agent--line session prompt)
+              (echo)
+              (update "sessionUpdate" "tool_call" "toolCallId" "sa-m" "name" "invoke_subagent"
+                      "status" "in_progress"
+                      "args" (romacs-mcp--object "Role" "Scanner" "TypeName" "self" "Prompt" "S"))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-m" "name" "invoke_subagent"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Role" "Scanner" "TypeName" "self" "Prompt" "S")
+                      "rawOutput" (romacs-mcp--object "conversationId" "child-m"))
+              (cl-letf (((symbol-function 'romacs-agent--agy-settled-subagents)
+                         (lambda (s st) (cl-incf scans) (funcall orig-settled s st)))
+                        ((symbol-function 'romacs-agent--agy-read-json)
+                         (lambda (f) (cl-incf json-reads) (funcall orig-read f))))
+                ;; Streamed chunks and foreground tool updates trigger zero brain scans.
+                (update "sessionUpdate" "agent_thought_chunk"
+                        "content" (romacs-mcp--object "type" "text" "text" "Thinking"))
+                (update "sessionUpdate" "agent_message_chunk"
+                        "content" (romacs-mcp--object "type" "text" "text" "Streaming."))
+                (update "sessionUpdate" "tool_call" "toolCallId" "fg-m" "name" "read_file"
+                        "status" "in_progress" "args" (romacs-mcp--object "Path" "/tmp/x"))
+                (update "sessionUpdate" "tool_call_update" "toolCallId" "fg-m" "name" "read_file"
+                        "status" "completed")
+                (should (= scans 0))
+                (should (= json-reads 0))
+                ;; First usage_update scans brain and caches directory/child mtimes.
+                (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
+                (should (= scans 1))
+                (should (> json-reads 0))
+                ;; Second usage_update with unchanged mtimes skips all JSON reads.
+                (let ((reads-after-first json-reads))
+                  (update "sessionUpdate" "usage_update" "used" 520 "size" 1048576)
+                  (should (= scans 2))
+                  (should (= json-reads reads-after-first)))))))
+      (delete-directory agy-home t))))
+
+(ert-deftest romacs-agent-agy-reused-role-ignores-previous-turn-subagent ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-role-" t))
+        (root-sid "77777777-7777-4777-8777-777777777777"))
+    (unwind-protect
+        (romacs-agent-agy-tests--with (:config-dir agy-home)
+          (let ((romacs-agent-ui--children-timer 'coalesced)
+                (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+            (echo)
+            (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                 "result" (romacs-agent-agy-tests--session-result root-sid))
+            (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+            ;; Turn 1: Worker launches and finishes; child-old record + reply stay on disk.
+            (let ((p1 (romacs-agent--agy-input session "turn one" 70)))
+              (romacs-agent--line session p1)
+              (echo)
+              (update "sessionUpdate" "tool_call" "toolCallId" "sa-old" "name" "invoke_subagent"
+                      "status" "in_progress"
+                      "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "Old"))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-old" "name" "invoke_subagent"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "Old"))
+              (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-old" "Worker")
+              (romacs-agent-agy-tests--write-msg
+               agy-home "antigravity-cli" root-sid "old-reply" "child-old" root-sid "2026-12-01T09:10:00Z")
+              (out "jsonrpc" "2.0" "id" (gethash "id" p1) "result" (romacs-mcp--object "stopReason" "end_turn"))
+              (should (member "child-old" (plist-get (romacs-agent-driver-state session) :seen-subagents))))
+            ;; Turn 2: Reuses Role "Worker" without conversationId.
+            (let ((p2 (romacs-agent--agy-input session "turn two" 71)))
+              (romacs-agent--line session p2)
+              (echo)
+              (update "sessionUpdate" "tool_call" "toolCallId" "sa-new" "name" "invoke_subagent"
+                      "status" "in_progress"
+                      "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "New"))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-new" "name" "invoke_subagent"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "New"))
+              (update "sessionUpdate" "agent_message_chunk"
+                      "content" (romacs-mcp--object "type" "text" "text" "Running new worker."))
+              ;; Repro A: before child-new.json exists, child-old must not settle sa-new.
+              (update "sessionUpdate" "usage_update" "used" 700 "size" 1048576)
+              (should (equal (plist-get (gethash "sa-new" (romacs-agent-subagents session)) :state) "running"))
+              (should (romacs-agent--background-waiting-p session))
+              (should (equal (mapcar #'car (plist-get (romacs-agent-driver-state session) :subagents)) '("sa-new")))
+              ;; Repro B: once child-new.json + reply exist, sa-new uniquely matches child-new and completes.
+              (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-new" "Worker")
+              (romacs-agent-agy-tests--write-msg
+               agy-home "antigravity-cli" "child-new" "new-launch" root-sid "child-new" "2026-12-01T09:15:00Z")
+              (romacs-agent-agy-tests--write-msg
+               agy-home "antigravity-cli" root-sid "new-reply" "child-new" root-sid "2026-12-01T09:15:05Z")
+              (update "sessionUpdate" "usage_update" "used" 750 "size" 1048576)
+              (should (equal (plist-get (gethash "sa-new" (romacs-agent-subagents session)) :state) "completed"))
+              (should-not (plist-get (romacs-agent-driver-state session) :subagents)))))
+      (delete-directory agy-home t))))
+
+(ert-deftest romacs-agent-agy-late-superseded-response-after-steer-done-emits-no-second-done ()
+  (romacs-agent-agy-tests--with ()
+    (let ((seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "88888888-8888-4888-8888-888888888888"))
+      (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+      (let ((p1 (romacs-agent--agy-input session "first" 80))
+            (p2 (romacs-agent--agy-input session "steer" 81)))
+        (romacs-agent--line session p1)
+        (echo)
+        (romacs-agent--line session p2)
+        (echo)
+        (should (member (gethash "id" p1) (plist-get (romacs-agent-driver-state session) :superseded-prompts)))
+        ;; Steered prompt p2 finishes first.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" p2) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (= 1 (cl-count-if (lambda (e) (eq (plist-get e :type) 'done)) seen)))
+        (should (eq (romacs-agent-state session) 'idle))
+        ;; Late cancelled response for superseded p1 must emit no second done event.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" p1) "result" (romacs-mcp--object "stopReason" "cancelled"))
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (eq (romacs-agent-state session) 'idle))
+        (should-not (member (gethash "id" p1) (plist-get (romacs-agent-driver-state session) :superseded-prompts)))))))
 
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

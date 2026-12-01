@@ -483,6 +483,10 @@ toggling `--dangerously-skip-permissions' is required."
          (plist-get state :subagents)
          (zerop (hash-table-count (romacs-agent-approvals session))))))
 
+(defun romacs-agent--agy-clear-background-waiting (session)
+  "Clear SESSION's parked background-waiting flag."
+  (romacs-agent--apply-driver-state session '(:waiting-bg nil)))
+
 (defun romacs-agent--agy-option-id (options allow always)
   "Pick the ACP permission optionId from OPTIONS for ALLOW and ALWAYS."
   (let ((opts (if (vectorp options) (append options nil) nil)))
@@ -757,7 +761,14 @@ SUBAGENTS is the driver state's active subagent list, when available."
       (let* ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
              (images (append (or (gethash "images" object) nil) nil))
              (subagents (plist-get state :subagents))
+             (old-id (plist-get state :prompt))
+             (superseded (plist-get state :superseded-prompts))
+             (next-superseded (if (and old-id (not (equal old-id id)))
+                                  (seq-take (cons old-id (remove old-id superseded)) 16)
+                                superseded))
              (patch (append (list :prompt id :msg-open nil :waiting-bg nil :open-tools nil)
+                            (unless (equal next-superseded superseded)
+                              (list :superseded-prompts next-superseded))
                             (when subagents
                               (list :subagents (mapcar (lambda (entry)
                                                          (list (car entry) (nth 1 entry) (nth 2 entry) id))
@@ -789,10 +800,11 @@ with OPTIONS."
       (push (list :config "mode" want-mode) configs))
     (nreverse configs)))
 
-(defun romacs-agent--agy-end-subagents (state end-state &optional prompt-id)
+(defun romacs-agent--agy-end-subagents (state end-state &optional prompt-id existing-ids)
   "Task and state events ending active subagents in STATE with END-STATE.
 When PROMPT-ID is non-nil, only entries launched in PROMPT-ID (or with no
-recorded prompt id) are ended."
+recorded prompt id) are ended.  EXISTING-IDS are recorded into
+`:seen-subagents' when no active entries remain."
   (when-let* ((subagents (plist-get state :subagents)))
     (let ((ending nil)
           (remaining nil))
@@ -801,10 +813,17 @@ recorded prompt id) are ended."
             (push entry ending)
           (push entry remaining)))
       (when ending
-        (cons (list :type 'handshake :state (list :subagents (nreverse remaining)))
-              (mapcar (lambda (entry)
-                        (list :type 'task :id (car entry) :state end-state :subagent t))
-                      (nreverse ending)))))))
+        (let* ((ending (nreverse ending))
+               (remaining (nreverse remaining))
+               (ended-ids (delq nil (mapcar #'cadr ending)))
+               (seen (romacs-agent--agy-keep-seen
+                      (plist-get state :seen-subagents)
+                      (if remaining ended-ids (append existing-ids ended-ids)))))
+          (cons (list :type 'handshake
+                      :state (list :subagents remaining :seen-subagents seen :brain-stamp nil))
+                (mapcar (lambda (entry)
+                          (list :type 'task :id (car entry) :state end-state :subagent t))
+                        ending)))))))
 
 (defun romacs-agent--agy-answer-session (context state result)
   "Decode ACP `session/new' or `session/resume' RESULT."
@@ -867,8 +886,13 @@ recorded prompt id) are ended."
 
 (defun romacs-agent--agy-answer-prompt (context state result err object &optional id)
   "Decode ACP `session/prompt' RESULT or ERR for request ID."
-  (let ((active (plist-get state :prompt)))
-    (unless (and active id (not (equal id active)))
+  (let ((active (plist-get state :prompt))
+        (superseded (plist-get state :superseded-prompts)))
+    (cond
+     ((and id (member id superseded))
+      (list (list :type 'handshake :state (list :superseded-prompts (remove id superseded)))))
+     ((and active id (not (equal id active))) nil)
+     (t
       (let* ((stop (and (hash-table-p result) (romacs-agent--value (gethash "stopReason" result))))
              (cancelled (equal stop "cancelled"))
              (reply (plist-get context :reply))
@@ -880,14 +904,14 @@ recorded prompt id) are ended."
              (subagent-end (if (or is-error cancelled) 'stopped 'completed)))
         (append
          (romacs-agent--agy-close-message state reply)
-         (romacs-agent--agy-end-subagents state subagent-end id)
+         (romacs-agent--agy-end-subagents state subagent-end id (plist-get context :existing-subagent-ids))
          (list (list :type 'handshake
-                     :state (list :prompt nil :limit-notice nil :waiting-bg nil :open-tools nil)))
+                     :state (list :prompt nil :limit-notice nil :waiting-bg nil :open-tools nil :brain-stamp nil)))
          (when rate-limit (list rate-limit))
          (list (list :type 'done :text reply :error (or is-error cancelled)
                      :interrupted cancelled :reason reason :limit (and limit t)
                      :failure (and (romacs-agent--agy-auth-error-p object) 'authentication)
-                     :context-window (plist-get state :window))))))))
+                     :context-window (plist-get state :window)))))))))
 
 (defun romacs-agent--agy-answer (context id object)
   "Decode JSON-RPC response OBJECT for request ID using CONTEXT."
@@ -938,18 +962,24 @@ recorded prompt id) are ended."
   (or (hash-table-p (gethash "args" update))
       (not (null (romacs-agent--value (gethash "rawInput" update))))))
 
-(defun romacs-agent--agy-subagent-start (raw-name id input update shown failed state)
+(defun romacs-agent--agy-subagent-start (raw-name id input update shown failed state &optional context)
   "Task and state events starting a subagent for RAW-NAME call ID."
   (when (and (equal raw-name "invoke_subagent") (not shown) (not failed))
     (let* ((title (or (and (hash-table-p input) (gethash "description" input)) "subagent"))
            (conv-id (romacs-agent--agy-subagent-conv-id update))
            (entry (list id conv-id title (plist-get state :prompt)))
            (next (append (cl-remove id (plist-get state :subagents) :key #'car :test #'equal)
-                         (list entry))))
-      (list (list :type 'handshake :state (list :subagents next))
+                         (list entry)))
+           (existing-ids (plist-get context :existing-subagent-ids))
+           (seen (plist-get state :seen-subagents))
+           (new-seen (romacs-agent--agy-keep-seen
+                      seen (if conv-id (remove conv-id existing-ids) existing-ids)))
+           (patch (append (list :subagents next :brain-stamp nil)
+                          (unless (equal new-seen seen) (list :seen-subagents new-seen)))))
+      (list (list :type 'handshake :state patch)
             (list :type 'task :id id :task id :state 'started :subagent t :background t :title title)))))
 
-(defun romacs-agent--agy-subagent-kill (subagents ids)
+(defun romacs-agent--agy-subagent-kill (subagents ids &optional seen)
   "Task and state events stopping entries in SUBAGENTS matched by IDS vector."
   (when (and subagents (vectorp ids))
     (let ((targets (append ids nil))
@@ -960,21 +990,28 @@ recorded prompt id) are ended."
             (push entry stopped)
           (push entry remaining)))
       (when stopped
-        (cons (list :type 'handshake :state (list :subagents (nreverse remaining)))
-              (mapcar (lambda (entry) (list :type 'task :id (car entry) :state 'stopped :subagent t))
-                      (nreverse stopped)))))))
+        (let* ((stopped (nreverse stopped))
+               (next-seen (romacs-agent--agy-keep-seen seen (delq nil (mapcar #'cadr stopped)))))
+          (cons (list :type 'handshake
+                      :state (list :subagents (nreverse remaining) :seen-subagents next-seen :brain-stamp nil))
+                (mapcar (lambda (entry) (list :type 'task :id (car entry) :state 'stopped :subagent t))
+                        stopped)))))))
 
 (defun romacs-agent--agy-subagent-ended (raw-name id input update shown ended failed state)
   "Task and state events after RAW-NAME call ID ends with ENDED and FAILED."
-  (let ((subagents (plist-get state :subagents)))
+  (let ((subagents (plist-get state :subagents))
+        (seen (plist-get state :seen-subagents)))
     (when ended
       (pcase raw-name
         ("invoke_subagent"
          (when-let* ((shown) (existing (assoc id subagents)))
            (cond
             (failed
-             (list (list :type 'handshake :state (list :subagents (cl-remove id subagents :key #'car :test #'equal)))
-                   (list :type 'task :id id :state 'failed :subagent t)))
+             (let ((next-seen (romacs-agent--agy-keep-seen seen (delq nil (list (nth 1 existing))))))
+               (list (list :type 'handshake
+                           :state (list :subagents (cl-remove id subagents :key #'car :test #'equal)
+                                        :seen-subagents next-seen :brain-stamp nil))
+                     (list :type 'task :id id :state 'failed :subagent t))))
             ((when-let* ((conv-id (romacs-agent--agy-subagent-conv-id update))
                          ((not (equal conv-id (nth 1 existing)))))
                (let ((next (mapcar (lambda (e)
@@ -982,16 +1019,18 @@ recorded prompt id) are ended."
                                          (list id conv-id (nth 2 e) (nth 3 e))
                                        e))
                                    subagents)))
-                 (list (list :type 'handshake :state (list :subagents next)))))))))
+                 (list (list :type 'handshake
+                             :state (list :subagents next :seen-subagents (remove conv-id seen) :brain-stamp nil)))))))))
         ("send_message"
          (when-let* (((not failed))
                      (entry (romacs-agent--agy-subagent-entry subagents (and (hash-table-p input) (gethash "recipient" input)))))
-           (list (list :type 'task :id (car entry) :state 'progress :subagent t :activity "Message sent"))))
+           (list (list :type 'handshake :state '(:brain-stamp nil))
+                 (list :type 'task :id (car entry) :state 'progress :subagent t :activity "Message sent"))))
         ("manage_subagents"
          (when (and (not failed) (hash-table-p input))
            (pcase (gethash "action" input)
              ("kill_all" (romacs-agent--agy-end-subagents state 'stopped))
-             ("kill" (romacs-agent--agy-subagent-kill subagents (gethash "conversation_ids" input))))))))))
+             ("kill" (romacs-agent--agy-subagent-kill subagents (gethash "conversation_ids" input) seen)))))))))
 
 (defun romacs-agent--agy-tool-events (context update)
   "Decode ACP `tool_call' or `tool_call_update' UPDATE with CONTEXT."
@@ -1017,7 +1056,7 @@ recorded prompt id) are ended."
            (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
            (unless shown
              (list (list :type 'tool :state 'started :id id :name name :input input)))
-           (romacs-agent--agy-subagent-start raw-name id input update shown failed state)
+           (romacs-agent--agy-subagent-start raw-name id input update shown failed state context)
            (when ended
              (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
                                  :output (romacs-agent--agy-output update))
@@ -1057,29 +1096,39 @@ recorded prompt id) are ended."
             (when (numberp used) (list (list :type 'usage :context-used used)))
             (when patch (list (list :type 'handshake :state patch))))))
 
-(defun romacs-agent--agy-settle-subagents (state settled)
-  "Return (EVENTS . NEXT-STATE) for SETTLED alist against driver STATE."
+(defun romacs-agent--agy-settle-subagents (state scan)
+  "Return (EVENTS . NEXT-STATE) for brain SCAN against driver STATE."
   (let ((subagents (plist-get state :subagents)))
-    (if (or (null settled) (null subagents))
+    (if (or (null scan) (null subagents))
         (cons nil state)
-      (let (done remaining)
+      (let* ((settled (plist-get scan :settled))
+             (matched-ids (plist-get scan :matched-ids))
+             (stamp (plist-get scan :brain-stamp))
+             (done nil) (remaining nil) (changed nil))
         (dolist (entry subagents)
-          (if (assoc (car entry) settled) (push entry done) (push entry remaining)))
-        (if (null done)
-            (cons nil state)
-          (let* ((done (nreverse done))
-                 (remaining (nreverse remaining))
-                 (clear-bg (and (null remaining) (plist-get state :waiting-bg)))
-                 (patch (append (list :subagents remaining) (when clear-bg '(:waiting-bg nil))))
-                 (next (plist-put (copy-sequence state) :subagents remaining))
-                 (events (cons (list :type 'handshake :state patch)
-                               (mapcar (lambda (entry)
-                                         (list :type 'task :id (car entry)
-                                               :state (cdr (assoc (car entry) settled))
-                                               :subagent t))
-                                       done))))
-            (when clear-bg (setq next (plist-put next :waiting-bg nil)))
-            (cons events next)))))))
+          (let ((cid (or (nth 1 entry) (cdr (assoc (car entry) matched-ids)))))
+            (unless (equal cid (nth 1 entry)) (setq changed t))
+            (if (assoc (car entry) settled)
+                (push (list (car entry) cid (nth 2 entry) (nth 3 entry)) done)
+              (push (list (car entry) cid (nth 2 entry) (nth 3 entry)) remaining))))
+        (let* ((done (nreverse done))
+               (remaining (nreverse remaining))
+               (clear-bg (and (null remaining) (plist-get state :waiting-bg)))
+               (seen (romacs-agent--agy-keep-seen
+                      (plist-get state :seen-subagents) (delq nil (mapcar #'cadr done))))
+               (patch (append (when (or done changed) (list :subagents remaining))
+                              (when done (list :seen-subagents seen))
+                              (when clear-bg '(:waiting-bg nil))
+                              (list :brain-stamp (and remaining stamp))))
+               (next (copy-sequence state)))
+          (cl-loop for (k v) on patch by #'cddr do (setq next (plist-put next k v)))
+          (cons (cons (list :type 'handshake :state patch)
+                      (mapcar (lambda (entry)
+                                (list :type 'task :id (car entry)
+                                      :state (cdr (assoc (car entry) settled))
+                                      :subagent t))
+                              done))
+                next))))))
 
 (defun romacs-agent--agy-config-update (state update)
   "Decode a `config_option_update' UPDATE under driver STATE."
@@ -1094,7 +1143,7 @@ recorded prompt id) are ended."
   "Decode ACP `session/update' payload UPDATE with CONTEXT."
   (let* ((kind (gethash "sessionUpdate" update))
          (settled-res (romacs-agent--agy-settle-subagents
-                       (plist-get context :state) (plist-get context :settled-subagents)))
+                       (plist-get context :state) (plist-get context :brain-scan)))
          (settled-events (car settled-res))
          (state (cdr settled-res))
          (ctx (if settled-events (plist-put (copy-sequence context) :state state) context))
@@ -1146,6 +1195,19 @@ recorded prompt id) are ended."
 
 (defconst romacs-agent--agy-max-message-files 256
   "Maximum number of message files read from a session's `messages/' directory.")
+
+(defconst romacs-agent--agy-max-seen-subagents 256
+  "Maximum number of retired subagent ids retained in driver state.")
+
+(defun romacs-agent--agy-keep-seen (seen ids)
+  "Return SEEN with non-nil string IDS added, deduped and bounded."
+  (let ((next seen))
+    (dolist (id ids)
+      (when (and (stringp id) (not (member id next)))
+        (push id next)))
+    (if (> (length next) romacs-agent--agy-max-seen-subagents)
+        (seq-take next romacs-agent--agy-max-seen-subagents)
+      next)))
 
 (defun romacs-agent--agy-native-id-p (id)
   "Whether ID is a safe Antigravity conversation identifier."
@@ -1282,8 +1344,9 @@ Returns `(ok . TIME)', `none' if absent or without root messages, or
                   (latest (cons 'ok latest))
                   (t 'none))))))))
 
-(defun romacs-agent--agy-match-subagents (subagents records)
-  "Match active SUBAGENTS entries to disk RECORDS as ((TOOL-ID . RECORD) ...)."
+(defun romacs-agent--agy-match-subagents (subagents records &optional seen)
+  "Match active SUBAGENTS entries to disk RECORDS as ((TOOL-ID . RECORD) ...).
+SEEN lists retired conversation ids excluded from role-only fallback matching."
   (let ((claimed (make-hash-table :test #'equal))
         (matched nil)
         (unmatched nil))
@@ -1293,7 +1356,10 @@ Returns `(ok . TIME)', `none' if absent or without root messages, or
           (progn (puthash conv-id t claimed)
                  (push (cons (car entry) rec) matched))
         (unless (nth 1 entry) (push entry unmatched))))
-    (let ((pool (cl-remove-if (lambda (r) (gethash (plist-get r :id) claimed)) records)))
+    (let ((pool (cl-remove-if (lambda (r)
+                                (let ((cid (plist-get r :id)))
+                                  (or (gethash cid claimed) (member cid seen))))
+                              records)))
       (dolist (entry unmatched)
         (let ((title (nth 2 entry)))
           (when (and (stringp title) (not (string-empty-p title))
@@ -1313,45 +1379,109 @@ Returns `(ok . TIME)', `none' if absent or without root messages, or
           ('none 'completed)
           (`(ok . ,root-time) (when (time-less-p root-time reply-time) 'completed))))))))
 
+(defun romacs-agent--agy-session-brain (session)
+  "Return `(ROOT VARIANT . SYS-DIR)' for SESSION's live brain dir, or nil."
+  (when-let* ((sid (romacs-agent-harness-session session))
+              ((romacs-agent--agy-native-id-p sid))
+              (home (romacs-agent--home 'agy (romacs-agent-config-dir session)))
+              ((stringp home))
+              ((file-directory-p home))
+              (root (directory-file-name (file-truename home)))
+              (brain (romacs-agent--agy-brain-dir root sid)))
+    (cons root brain)))
+
+(defun romacs-agent--agy-existing-subagent-ids (session)
+  "List existing safe `.json' stems in SESSION's `subagents/' directory."
+  (when-let* ((info (romacs-agent--agy-session-brain session))
+              (sub-dir (romacs-agent--agy-safe-path (cddr info) '("subagents") 'directory))
+              (files (let ((case-fold-search nil))
+                       (ignore-errors (directory-files sub-dir nil "\\.json\\'" t
+                                                       (1+ romacs-agent--agy-max-subagent-files)))))
+              ((<= (length files) romacs-agent--agy-max-subagent-files)))
+    (cl-loop for name in files
+             for stem = (file-name-sans-extension name)
+             when (romacs-agent--agy-native-id-p stem) collect stem)))
+
+(defun romacs-agent--agy-mtime (path)
+  "Modification time of PATH, or nil if absent."
+  (when-let* ((attrs (and (stringp path) (file-attributes path))))
+    (file-attribute-modification-time attrs)))
+
+(defun romacs-agent--agy-brain-stamp (root variant sys-dir subagents)
+  "Modification-time snapshot of SYS-DIR and known active child paths."
+  (list (romacs-agent--agy-mtime (romacs-agent--agy-safe-path sys-dir '("subagents") 'directory))
+        (romacs-agent--agy-mtime (romacs-agent--agy-safe-path sys-dir '("messages") 'directory))
+        (cl-loop for entry in subagents
+                 for cid = (nth 1 entry)
+                 when (romacs-agent--agy-native-id-p cid)
+                 collect (list cid
+                               (romacs-agent--agy-mtime
+                                (romacs-agent--agy-safe-path sys-dir (list "subagents" (concat cid ".json")) 'file))
+                               (romacs-agent--agy-mtime
+                                (romacs-agent--agy-safe-path
+                                 root (list variant "brain" cid ".system_generated" "messages") 'directory))))))
+
 (defun romacs-agent--agy-settled-subagents (session state)
   "Inspect AGY brain records for active subagents in SESSION under STATE.
-Returns an alist ((TOOL-ID . END-STATE) ...) of settled subagents, or nil."
-  (let* ((sid (romacs-agent-harness-session session))
-         (home (and (romacs-agent--agy-native-id-p sid)
-                    (romacs-agent--home 'agy (romacs-agent-config-dir session))))
-         (root (and (stringp home) (file-directory-p home)
-                    (directory-file-name (file-truename home))))
-         (brain (and root (romacs-agent--agy-brain-dir root sid)))
-         (records (and brain (romacs-agent--agy-read-subagents (cdr brain))))
-         (matched (and records (romacs-agent--agy-match-subagents (plist-get state :subagents) records))))
-    (when matched
-      (let* ((need-replies (cl-some (lambda (pair)
-                                      (not (equal (plist-get (cdr pair) :state) "SUBAGENT_STATE_KILLED")))
-                                    matched))
-             (replies (and need-replies (romacs-agent--agy-parent-replies (cdr brain)))))
-        (delq nil (mapcar (lambda (pair)
-                            (when-let* ((end (romacs-agent--agy-child-end-state
-                                              root (car brain) sid replies (cdr pair))))
-                              (cons (car pair) end)))
-                          matched))))))
+Returns nil when directory and known-child mtimes match `:brain-stamp', or
+a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
+  (when-let* ((info (romacs-agent--agy-session-brain session))
+              (root (car info))
+              (variant (cadr info))
+              (sys-dir (cddr info))
+              (subagents (plist-get state :subagents))
+              (stamp (romacs-agent--agy-brain-stamp root variant sys-dir subagents))
+              ((not (equal stamp (plist-get state :brain-stamp)))))
+    (let* ((records (romacs-agent--agy-read-subagents sys-dir))
+           (matched (and records (romacs-agent--agy-match-subagents
+                                  subagents records (plist-get state :seen-subagents))))
+           (matched-ids (mapcar (lambda (p) (cons (car p) (plist-get (cdr p) :id))) matched))
+           (need-replies (cl-some (lambda (pair)
+                                    (not (equal (plist-get (cdr pair) :state) "SUBAGENT_STATE_KILLED")))
+                                  matched))
+           (replies (and matched need-replies (romacs-agent--agy-parent-replies sys-dir)))
+           (settled (and matched
+                         (delq nil (mapcar (lambda (pair)
+                                             (when-let* ((end (romacs-agent--agy-child-end-state
+                                                               root variant (romacs-agent-harness-session session)
+                                                               replies (cdr pair))))
+                                               (cons (car pair) end)))
+                                           matched))))
+           (remaining (cl-loop for entry in subagents
+                               unless (assoc (car entry) settled)
+                               collect (let ((cid (or (nth 1 entry) (cdr (assoc (car entry) matched-ids)))))
+                                         (list (car entry) cid (nth 2 entry) (nth 3 entry)))))
+           (next-stamp (if (and remaining (not (equal remaining subagents)))
+                           (romacs-agent--agy-brain-stamp root variant sys-dir remaining)
+                         stamp)))
+      (list :settled settled :matched-ids matched-ids :brain-stamp next-stamp))))
 
 (defun romacs-agent--agy-update-context (session state update)
   "Read decode context for ACP `session/update' payload UPDATE."
-  (let ((kind (and (hash-table-p update) (gethash "sessionUpdate" update))))
+  (let* ((kind (and (hash-table-p update) (gethash "sessionUpdate" update)))
+         (live (romacs-agent--live-p session))
+         (tool-kind (member kind '("tool_call" "tool_call_update")))
+         (tid (and tool-kind (gethash "toolCallId" update)))
+         (shown (and (stringp tid) (gethash tid (romacs-agent-tools session))))
+         (raw-name (and tool-kind (not shown)
+                        (romacs-agent--agy-tool-name
+                         (or (romacs-agent--value (gethash "name" update))
+                             (romacs-agent--value (gethash "title" update))))))
+         (status (and tool-kind (romacs-agent--value (gethash "status" update)))))
     (append (list :state state :reply (romacs-agent-reply session))
-            (when (member kind '("tool_call" "tool_call_update"))
-              (let ((tid (gethash "toolCallId" update)))
-                (list :shown (and (stringp tid) (gethash tid (romacs-agent-tools session))))))
+            (when tool-kind (list :shown shown))
             (when (equal kind "plan")
               (list :marks (list (cons "completed" (romacs-agent-glyph 'ok))
                                  (cons "in_progress" (romacs-agent-glyph 'step-doing))
                                  (cons 'default (romacs-agent-glyph 'step-todo)))))
-            (when (and (romacs-agent--live-p session)
-                       (plist-get state :subagents)
-                       (member kind '("usage_update" "agent_thought_chunk" "agent_message_chunk"
-                                      "tool_call" "tool_call_update")))
-              (when-let* ((settled (romacs-agent--agy-settled-subagents session state)))
-                (list :settled-subagents settled))))))
+            (when (and live (not shown) (null (plist-get state :subagents))
+                       (equal raw-name "invoke_subagent")
+                       (not (member status '("completed" "failed" "cancelled" "error"))))
+              (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session)))
+                (list :existing-subagent-ids ids)))
+            (when (and live (plist-get state :subagents) (equal kind "usage_update"))
+              (when-let* ((scan (romacs-agent--agy-settled-subagents session state)))
+                (list :brain-scan scan))))))
 
 (defun romacs-agent--agy-decode-context (session direction line)
   "Read the values needed to decode Antigravity LINE in DIRECTION."
@@ -1366,12 +1496,17 @@ Returns an alist ((TOOL-ID . END-STATE) ...) of settled subagents, or nil."
                                 (romacs-agent-approvals session)))))
      ((and method id) (list :state state))
      ((not method)
-      (list :state state
-            :harness-session (romacs-agent-harness-session session)
-            :options (romacs-agent-options session)
-            :bypass (romacs-agent--agy-bypass-p session)
-            :reply (romacs-agent-reply session)
-            :interrupted (romacs-agent-interrupted session)))
+      (append (list :state state
+                    :harness-session (romacs-agent-harness-session session)
+                    :options (romacs-agent-options session)
+                    :bypass (romacs-agent--agy-bypass-p session)
+                    :reply (romacs-agent-reply session)
+                    :interrupted (romacs-agent-interrupted session))
+              (when (and (romacs-agent--live-p session)
+                         (plist-get state :subagents)
+                         (equal (romacs-agent-driver-rpc-method id) "session/prompt"))
+                (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session)))
+                  (list :existing-subagent-ids ids)))))
      ((equal method "session/update")
       (let ((params (gethash "params" line)))
         (romacs-agent--agy-update-context
@@ -1409,6 +1544,7 @@ Returns an alist ((TOOL-ID . END-STATE) ...) of settled subagents, or nil."
   :input #'romacs-agent--agy-input
   :steerable #'romacs-agent--agy-steerable-p
   :background-waiting #'romacs-agent--agy-background-waiting-p
+  :clear-background-waiting #'romacs-agent--agy-clear-background-waiting
   :interrupt #'romacs-agent--agy-interrupt
   :respond #'romacs-agent--agy-respond
   :request-event #'romacs-agent--agy-request-event

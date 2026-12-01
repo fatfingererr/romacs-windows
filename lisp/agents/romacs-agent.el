@@ -1156,6 +1156,8 @@ instances) is derived again when it changes.")
   :background-waiting (SESSION)   optional: whether SESSION's open turn is
       parked waiting on background workers
       (`romacs-agent--background-waiting-p');
+  :clear-background-waiting (SESSION)   optional: clear SESSION's parked
+      background-waiting state immediately when a waiting turn resumes;
   :interrupt (SESSION)   the object interrupting its turn, `signal' (the
       run ends by SIGTERM), or nil when there is no turn to interrupt;
   :respond (SESSION REQUEST-ID ALLOW MESSAGE)   the object answering an
@@ -2144,7 +2146,8 @@ what the turn it goes on from answered; any other its MESSAGES' own
                (romacs-agent-own-turn session) (plist-get request :own))
          (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session))))
         ((romacs-agent--background-waiting-p session)
-         (romacs-agent--apply-driver-state session '(:waiting-bg nil))
+         (when-let* ((clear (romacs-agent--harness-get session :clear-background-waiting)))
+           (funcall clear session))
          (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session)))))
   (romacs-agent--after-write "romacs-agent-input-functions"
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions

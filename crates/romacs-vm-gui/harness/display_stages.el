@@ -64,8 +64,7 @@ and is refused when one did not."
   buffer)
 
 (defvar romacs-agent-log--ticker)
-(defvar romacs-mark-animate)
-(declare-function romacs-agent-log--edit-draft "romacs-agent-log" (fn &key show replaced))
+(defvar romacs-agent-composer-floating)
 
 (defun display-stages--chat (chars)
   "Show an agent chat of CHARS characters over 100 turns, point at its end;
@@ -73,7 +72,11 @@ return its buffer.  Its session says what one in use says, so its header
 does: a permission mode, a model, how full its context is, a turn running.
 The chat's 1 s ticker is stopped: whether a tick of the wall clock lands in
 a step is the host's load, so `chat-tick' runs what it does as its step."
-  (let* ((buffer (scaling--big-chat chars))
+  ;; Inline-composer chat geometry matches the single-window stage bars;
+  ;; `agent_live.py' covers the default floating composer end-to-end.
+  (require 'romacs-agent-composer)
+  (let* ((buffer (let ((romacs-agent-composer-floating nil))
+                   (scaling--big-chat chars)))
          (session (buffer-local-value 'romacs-agent-log--session buffer)))
     (advice-add 'romacs-agent-log--tick-start :override #'ignore)
     (dolist (event '((:type session :model "claude-opus-5-5" :permission-mode "acceptEdits")
@@ -219,16 +222,9 @@ line's end; return it."
           (romacs-agent-log--tick)))
 ;; Point moves in the chat's composer: the frame changes, its header does not.
 (display-stages-scenario chat-cursor :paints t
-  :setup (let ((chat (display-stages--chat 100000)))
-           (when (boundp 'romacs-mark-animate)
-             (setq romacs-mark-animate nil))
-           (with-current-buffer chat
-             (romacs-agent-log--edit-draft
-              (lambda ()
-                (goto-char (point-max))
-                (insert "some words typed in the composer"))
-              :show 'ensure))
-           (window-buffer (selected-window)))
+  :setup (with-current-buffer (display-stages--chat 100000)
+           (insert "some words typed in the composer")
+           (current-buffer))
   :body (if (cl-evenp i) (backward-char 1) (forward-char 1)))
 ;; Collections.  A full collection marks all that lives: the world, the
 ;; libraries loaded, what a scenario made.  What a session ran before
