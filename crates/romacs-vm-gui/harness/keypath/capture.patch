@@ -1,0 +1,359 @@
+--- a/meson.build
++++ b/meson.build
+@@ -162,6 +162,8 @@
+   server_protos,
+   wayland_server,
+   wlroots,
++  dependency('egl'),
++  dependency('glesv2'),
+   xkbcommon,
+ 	xcb_ewmh,
+   xcb_icccm,
+--- a/src/output.c
++++ b/src/output.c
+@@ -38,6 +38,7 @@
+ #include "session-lock.h"
+ #include "view.h"
+ #include "xwayland.h"
++#include "rig_capture.inc"
+ 
+ #if WLR_HAS_X11_BACKEND
+ 	#include <wlr/backend/x11.h>
+@@ -692,6 +693,8 @@
+ 		wlr_log(WLR_ERROR, "unable to init output renderer");
+ 		return;
+ 	}
++
++	rig_capture_init(wlr_output);
+ 
+ 	output = znew(*output);
+ 	output->wlr_output = wlr_output;
+--- /dev/null
++++ b/src/rig_capture.inc
+@@ -0,0 +1,326 @@
++/* Private headless capture. FD 8 is a 16-byte x,y,w,h request (w=0 disables
++ * readback); FD 9 is a pre-sized tape. All fields are native-endian. */
++#include <EGL/egl.h>
++#include <GLES3/gl3.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <wlr/backend/headless.h>
++#include <wlr/render/egl.h>
++#include <wlr/render/gles2.h>
++#include <wlr/types/wlr_buffer.h>
++
++enum rig_record_kind { RIG_COMMIT = 1, RIG_DAMAGE, RIG_PRESENT, RIG_PIXELS, RIG_LOST };
++
++struct rig_record {
++	uint32_t kind, size, seq, flags;
++	uint64_t ns;
++	int32_t x, y, w, h;
++};
++
++struct rig_roi { int32_t x, y, w, h; };
++
++struct rig_readback {
++	GLuint pbo;
++	GLsync fence;
++	struct wlr_buffer *buffer;
++	struct rig_roi roi;
++	uint32_t seq;
++};
++
++struct rig_capture {
++	struct wl_listener commit, present, destroy;
++	struct wl_event_source *timer;
++	struct wlr_renderer *renderer;
++	struct wlr_egl *egl;
++	const struct rig_roi *request;
++	unsigned char *tape;
++	size_t used, capacity;
++	bool overflow;
++	struct rig_readback slots[8];
++};
++
++static uint64_t
++rig_ns(struct timespec t)
++{
++	return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
++}
++
++static unsigned char *
++rig_record(struct rig_capture *rig, struct rig_record row, size_t payload)
++{
++	row.size = sizeof(row) + payload;
++	if (row.size > rig->capacity - rig->used) {
++		if (!rig->overflow) {
++			wlr_log(WLR_ERROR, "rig tape full");
++			rig->overflow = true;
++		}
++		return NULL;
++	}
++	unsigned char *next = rig->tape + rig->used;
++	memcpy(next, &row, sizeof(row));
++	rig->used += row.size;
++	return next + sizeof(row);
++}
++
++struct rig_context {
++	EGLDisplay display;
++	EGLSurface draw, read;
++	EGLContext context;
++};
++
++static bool
++rig_make_current(struct rig_capture *rig, struct rig_context *previous)
++{
++	*previous = (struct rig_context) {
++		eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW),
++		eglGetCurrentSurface(EGL_READ), eglGetCurrentContext(),
++	};
++	return eglMakeCurrent(wlr_egl_get_display(rig->egl), EGL_NO_SURFACE,
++		EGL_NO_SURFACE, wlr_egl_get_context(rig->egl));
++}
++
++static void
++rig_restore(struct rig_capture *rig, struct rig_context previous)
++{
++	EGLDisplay display = previous.display == EGL_NO_DISPLAY
++		? wlr_egl_get_display(rig->egl) : previous.display;
++	eglMakeCurrent(display, previous.draw, previous.read, previous.context);
++}
++
++static void
++rig_lost(struct rig_capture *rig, uint32_t seq, uint32_t reason)
++{
++	rig_record(rig, (struct rig_record) {
++		.kind = RIG_LOST, .seq = seq, .flags = reason,
++	}, 0);
++}
++
++static void
++rig_release(struct rig_readback *slot)
++{
++	glDeleteSync(slot->fence);
++	slot->fence = NULL;
++	wlr_buffer_unlock(slot->buffer);
++	slot->buffer = NULL;
++}
++
++static int
++rig_poll(void *data)
++{
++	struct rig_capture *rig = data;
++	struct rig_context previous;
++	if (!rig_make_current(rig, &previous)) {
++		for (size_t i = 0; i < sizeof(rig->slots)/sizeof(*rig->slots); i++) {
++			if (rig->slots[i].fence) {
++				rig_lost(rig, rig->slots[i].seq, 7);
++			}
++		}
++		return 0;
++	}
++
++	GLint pack;
++	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
++	bool pending = false;
++	for (size_t i = 0; i < sizeof(rig->slots)/sizeof(*rig->slots); i++) {
++		struct rig_readback *slot = &rig->slots[i];
++		if (!slot->fence) {
++			continue;
++		}
++		GLenum status = glClientWaitSync(slot->fence, 0, 0);
++		if (status == GL_TIMEOUT_EXPIRED) {
++			pending = true;
++			continue;
++		}
++		struct rig_roi roi = slot->roi;
++		size_t stride = (size_t)roi.w * 4;
++		if (status == GL_WAIT_FAILED) {
++			rig_lost(rig, slot->seq, 5);
++		} else {
++			glBindBuffer(GL_PIXEL_PACK_BUFFER, slot->pbo);
++			unsigned char *pixels = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
++				stride * roi.h, GL_MAP_READ_BIT);
++			if (pixels) {
++				struct timespec now;
++				clock_gettime(CLOCK_MONOTONIC, &now);
++				unsigned char *dest = rig_record(rig, (struct rig_record) {
++					.kind = RIG_PIXELS, .seq = slot->seq, .ns = rig_ns(now),
++					.x = roi.x, .y = roi.y, .w = roi.w, .h = roi.h,
++				}, stride * roi.h);
++				if (dest) {
++					memcpy(dest, pixels, stride * roi.h);
++				}
++				if (!glUnmapBuffer(GL_PIXEL_PACK_BUFFER)) {
++					rig_lost(rig, slot->seq, 6);
++				}
++			} else {
++				rig_lost(rig, slot->seq, 4);
++			}
++		}
++		rig_release(slot);
++	}
++	glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
++	rig_restore(rig, previous);
++	if (pending) {
++		wl_event_source_timer_update(rig->timer, 2);
++	}
++	return 0;
++}
++
++static void
++rig_read_region(struct rig_capture *rig, struct wlr_buffer *buffer,
++	struct rig_roi roi, uint32_t seq)
++{
++	if (roi.x < 0 || roi.y < 0 || roi.w < 1 || roi.h < 1 ||
++			roi.w > buffer->width || roi.h > buffer->height ||
++			roi.x > buffer->width - roi.w || roi.y > buffer->height - roi.h) {
++		rig_lost(rig, seq, 1);
++		return;
++	}
++	struct rig_readback *slot = NULL;
++	for (size_t i = 0; i < sizeof(rig->slots)/sizeof(*rig->slots); i++) {
++		if (!rig->slots[i].fence) {
++			slot = &rig->slots[i];
++			break;
++		}
++	}
++	if (!slot) {
++		rig_lost(rig, seq, 2);
++		return;
++	}
++
++	GLuint fbo = wlr_gles2_renderer_get_buffer_fbo(rig->renderer, buffer);
++	struct rig_context previous;
++	if (!fbo || !rig_make_current(rig, &previous)) {
++		rig_lost(rig, seq, 3);
++		return;
++	}
++	GLint pack, framebuffer;
++	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &framebuffer);
++	if (!slot->pbo) {
++		glGenBuffers(1, &slot->pbo);
++	}
++	glBindBuffer(GL_PIXEL_PACK_BUFFER, slot->pbo);
++	glBufferData(GL_PIXEL_PACK_BUFFER, (size_t)roi.w * roi.h * 4, NULL, GL_STREAM_READ);
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
++	/* wlroots renders output-buffer coordinates directly into this FBO. */
++	glReadPixels(roi.x, roi.y, roi.w, roi.h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
++	GLenum error = glGetError();
++	if (error == GL_NO_ERROR) {
++		slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++	}
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
++	glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
++	if (slot->fence) {
++		slot->buffer = wlr_buffer_lock(buffer);
++		slot->roi = roi;
++		slot->seq = seq;
++		glFlush();
++		wl_event_source_timer_update(rig->timer, 2);
++	} else {
++		rig_lost(rig, seq, 3);
++	}
++	rig_restore(rig, previous);
++}
++
++static void
++rig_commit(struct wl_listener *listener, void *data)
++{
++	struct rig_capture *rig = wl_container_of(listener, rig, commit);
++	const struct wlr_output_event_commit *event = data;
++	const struct wlr_output_state *state = event->state;
++	uint32_t seq = event->output->commit_seq;
++	rig_record(rig, (struct rig_record) {
++		.kind = RIG_COMMIT, .seq = seq, .ns = rig_ns(event->when), .flags = state->committed,
++	}, 0);
++	if (state->committed & WLR_OUTPUT_STATE_DAMAGE) {
++		int count;
++		const pixman_box32_t *boxes = pixman_region32_rectangles(&state->damage, &count);
++		for (int i = 0; i < count; i++) {
++			rig_record(rig, (struct rig_record) {
++				.kind = RIG_DAMAGE, .seq = seq, .x = boxes[i].x1, .y = boxes[i].y1,
++				.w = boxes[i].x2 - boxes[i].x1, .h = boxes[i].y2 - boxes[i].y1,
++			}, 0);
++		}
++	} else if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
++		rig_record(rig, (struct rig_record) {
++			.kind = RIG_DAMAGE, .seq = seq, .flags = 1,
++			.w = state->buffer->width, .h = state->buffer->height,
++		}, 0);
++	}
++	struct rig_roi roi = *rig->request;
++	if ((state->committed & WLR_OUTPUT_STATE_BUFFER) && roi.w) {
++		rig_read_region(rig, state->buffer, roi, seq);
++	}
++}
++
++static void
++rig_present(struct wl_listener *listener, void *data)
++{
++	struct rig_capture *rig = wl_container_of(listener, rig, present);
++	const struct wlr_output_event_present *event = data;
++	rig_record(rig, (struct rig_record) {
++		.kind = RIG_PRESENT, .seq = event->commit_seq, .ns = rig_ns(event->when),
++		.flags = event->presented,
++	}, 0);
++}
++
++static void
++rig_destroy(struct wl_listener *listener, void *data)
++{
++	(void)data;
++	struct rig_capture *rig = wl_container_of(listener, rig, destroy);
++	wl_event_source_remove(rig->timer);
++	wl_list_remove(&rig->commit.link);
++	wl_list_remove(&rig->present.link);
++	wl_list_remove(&rig->destroy.link);
++	struct rig_context previous;
++	bool current = rig_make_current(rig, &previous);
++	for (size_t i = 0; i < sizeof(rig->slots)/sizeof(*rig->slots); i++) {
++		struct rig_readback *slot = &rig->slots[i];
++		if (slot->fence) {
++			rig_lost(rig, slot->seq, 8);
++			if (current) {
++				rig_release(slot);
++			} else {
++				wlr_buffer_unlock(slot->buffer);
++			}
++		}
++		if (current && slot->pbo) {
++			glDeleteBuffers(1, &slot->pbo);
++		}
++	}
++	if (current) {
++		rig_restore(rig, previous);
++	}
++	munmap((void *)rig->request, sizeof(*rig->request));
++	munmap(rig->tape, rig->capacity);
++	free(rig);
++}
++
++static void
++rig_capture_init(struct wlr_output *output)
++{
++	struct stat request, tape;
++	if (!wlr_output_is_headless(output) || !wlr_renderer_is_gles2(server.renderer)
++			|| !getenv("RIG_OUTPUT_TAPE") || fstat(8, &request) || fstat(9, &tape)
++			|| request.st_size != sizeof(struct rig_roi) || tape.st_size < 4096) {
++		return;
++	}
++	struct rig_capture *rig = znew(*rig);
++	rig->capacity = tape.st_size;
++	rig->renderer = server.renderer;
++	rig->egl = wlr_gles2_renderer_get_egl(rig->renderer);
++	rig->request = mmap(NULL, sizeof(*rig->request), PROT_READ, MAP_SHARED, 8, 0);
++	rig->tape = mmap(NULL, rig->capacity, PROT_READ | PROT_WRITE, MAP_SHARED, 9, 0);
++	assert(rig->request != MAP_FAILED && rig->tape != MAP_FAILED);
++	rig->timer = wl_event_loop_add_timer(wl_display_get_event_loop(server.wl_display), rig_poll, rig);
++	assert(rig->timer);
++	rig->commit.notify = rig_commit;
++	wl_signal_add(&output->events.commit, &rig->commit);
++	rig->present.notify = rig_present;
++	wl_signal_add(&output->events.present, &rig->present);
++	rig->destroy.notify = rig_destroy;
++	wl_signal_add(&output->events.destroy, &rig->destroy);
++}

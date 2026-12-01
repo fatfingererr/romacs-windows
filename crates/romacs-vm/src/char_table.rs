@@ -973,7 +973,8 @@ pub(super) struct CharTable {
     default: Value,
     parent: Value,
     extras: Vec<Value>,
-    /// Counts the writes to its characters, for what is derived from them.
+    /// Counts the writes to its characters, default, parent and extra slots,
+    /// for what is derived from them.
     edits: u64,
     /// This table among all others, made, copied or read (`fresh_serial`):
     /// what derived data keys on, since an address may be reused or moved.
@@ -1042,6 +1043,10 @@ impl CharTable {
     pub(super) fn parent(&self) -> Value {
         self.parent
     }
+    /// This table among all others, and how often it was written.
+    pub(super) fn edits(&self) -> (u64, u64) {
+        (self.serial, self.edits)
+    }
     pub(super) fn purpose(&self) -> Value {
         self.purpose
     }
@@ -1051,11 +1056,13 @@ impl CharTable {
     /// Extra slot I, which must exist, as VALUE.
     pub(super) fn set_extra(&mut self, i: usize, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.extras[i] = value;
     }
     /// Every extra slot, as VALUES, one each.
     pub(super) fn set_extras(&mut self, values: &[Value]) {
         for &value in values { wrote(&CharTableSlot::Value(value)); }
+        self.edits += 1;
         self.extras.copy_from_slice(values);
     }
     pub fn new(purpose: Value) -> Self {
@@ -1177,6 +1184,7 @@ impl CharTable {
     }
     pub(super) fn set_default(&mut self, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.default = value;
     }
     pub(super) fn set_purpose(&mut self, value: Value) {
@@ -1185,6 +1193,7 @@ impl CharTable {
     }
     pub(super) fn set_parent(&mut self, value: Value) {
         wrote(&CharTableSlot::Value(value));
+        self.edits += 1;
         self.parent = value;
     }
     /// The ASCII slot read again from the root, after a write below it

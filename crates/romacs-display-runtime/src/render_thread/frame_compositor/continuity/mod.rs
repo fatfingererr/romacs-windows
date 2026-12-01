@@ -13,7 +13,6 @@ pub(in crate::render_thread) mod pane_layout;
 pub(in crate::render_thread) mod reflow;
 pub(in crate::render_thread) mod scroll;
 pub(in crate::render_thread) mod selection;
-pub(in crate::render_thread) mod theme;
 
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 use romacs_display_protocol::frame_glyphs::BufferViewportRegion;
@@ -32,9 +31,7 @@ pub(in crate::render_thread) struct ScrollObservation {
     /// Present only when the two presentations describe compatible pixels.
     ///
     /// A transition blits the retained image of the previous presentation into
-    /// the new one's clip, so it needs both to own the same region. Effects that
-    /// merely draw over the window — momentum glow, line spacing, velocity fade
-    /// — sample nothing and must not inherit that restriction.
+    /// the new one's clip, so it needs both to own the same region.
     pub(in crate::render_thread) transition: Option<TransitionInputs>,
 }
 
@@ -232,26 +229,6 @@ impl GuiFrameRenderState {
             }
             _ => None,
         };
-    }
-}
-
-impl GuiFrameRenderState {
-    /// Record whether the frame's theme changed into the presentation being
-    /// installed.
-    ///
-    /// Only a positive detection overwrites the pending value. Recomputing it
-    /// unconditionally would clear a change detected on a presentation that was
-    /// then superseded before any frame drew it, and the user would change
-    /// theme and see nothing.
-    pub(in crate::render_thread) fn observe_theme_change(
-        &mut self,
-        next: Option<&romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-    ) {
-        if let (Some(previous), Some(next)) = (self.compositor.baseline.as_ref(), next)
-            && let Some(change) = theme::theme_change(previous, next)
-        {
-            self.compositor.pending.theme = Some(change);
-        }
     }
 }
 

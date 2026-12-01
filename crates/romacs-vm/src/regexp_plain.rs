@@ -7,6 +7,21 @@ use crate::{Value, Vm, prim};
 use romacs_regex as regex;
 
 impl Vm {
+    #[inline(always)]
+    fn regexp_plain_slot(&self, pattern: Value, posix: bool, key: Translation) -> Option<usize> {
+        let view = self.str_view(pattern)?;
+        let multibyte = view.is_multibyte();
+        self.mutator_rest.regexp_cache.find(view.bytes(), |entry| entry.multibyte == multibyte
+            && entry.posix == posix && entry.translation == key && entry.syntax.is_none() && !entry.reads_lookup)
+    }
+
+    /// A cached plain case-sensitive file name pattern needs no syntax
+    /// preparation or compilation to establish its validity.
+    #[inline]
+    pub(crate) fn file_name_pattern_cached(&self, pattern: Value) -> bool {
+        self.regexp_plain_slot(pattern, false, Translation::None).is_some()
+    }
+
     /// PATTERN's cached compilation for POSIX and KEY when it reads no syntax
     /// or category table (`reads_lookup`), found from the string's own bytes:
     /// such a pattern matches alike under any table, so its search needs
@@ -17,10 +32,7 @@ impl Vm {
     #[inline(always)]
     pub(super) fn regexp_plain_hit(&mut self, pattern: Value, posix: bool, key: Translation, multibyte: bool)
         -> Option<PatternId> {
-        let view = self.str_view(pattern)?;
-        let pattern_multibyte = view.is_multibyte();
-        let slot = self.mutator_rest.regexp_cache.find(view.bytes(), |e| e.multibyte == pattern_multibyte
-            && e.posix == posix && e.translation == key && e.syntax.is_none() && !e.reads_lookup)?;
+        let slot = self.regexp_plain_slot(pattern, posix, key)?;
         self.mutator_rest.regexp_cache.touch(slot, Some(multibyte))
     }
 

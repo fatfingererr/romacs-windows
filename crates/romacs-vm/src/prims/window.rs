@@ -505,6 +505,11 @@ fn posn_at_point(cx; optional pos: Value, window: Value) {
     cx.quittable(|cx| cx.posn_at_point(pos, window))
 }}
 
+defsubr! { name = "posn-at-x-y", gnu = "keyboard.c:13012", effect = Reads,
+fn posn_at_x_y(cx, x: Value, y: Value; optional frame_or_window: Value, whole: Value) {
+    cx.quittable(|cx| cx.posn_at_x_y(x, y, frame_or_window, whole))
+}}
+
 defsubr! { name = "frame-native-width", gnu = "frame.c:4381", effect = Reads,
 fn frame_native_width(cx; optional frame: Value) {
     cx.windows().frame_native_size(frame, true)

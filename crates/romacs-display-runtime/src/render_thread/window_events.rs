@@ -121,26 +121,6 @@ impl RenderApp {
             .unwrap_or(0)
     }
 
-    fn record_typing_speed_keypress(&mut self, window_id: WindowId) {
-        if !self.effects.typing_speed.enabled {
-            return;
-        }
-        let now = romacs_display_protocol::frame_time::observe_platform_now();
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            window_state.render.record_typing_keypress(now);
-        }
-    }
-
-    pub(super) fn record_idle_dim_activity(&mut self, window_id: WindowId) {
-        if !self.effects.idle_dim.enabled {
-            return;
-        }
-        let now = romacs_display_protocol::frame_time::observe_platform_now();
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            window_state.render.record_idle_activity(now);
-        }
-    }
-
     /// `WindowEvent::Occluded` for native frame `emacs_frame_id`.
     ///
     /// Occlusion is scheduling input: an occluded window presents nothing;
@@ -193,6 +173,25 @@ impl RenderApp {
         }
     }
 
+    /// PLAN, a tick of window EMACS_FID that nothing we scheduled explains,
+    /// replaced by what it draws; whether it draws. This is the one place
+    /// that knows why the tick came: from the window system (expose, resize,
+    /// first map) or from a recovery path that requests a redraw on the
+    /// window directly. Both need the surface repainted, so the frame is
+    /// granted under a reason of its own rather than rendered unattributed,
+    /// unless a scene drawn ahead of this tick already did its work.
+    fn grant_unexplained_tick(&mut self, emacs_fid: u64, plan: &mut super::frame_sched::FramePlan) -> bool {
+        let dirty = self.frame_windows.get(emacs_fid).is_some_and(|window_state| {
+            window_state.has_presentable_dirty_content() || window_state.has_presentable_cursor_change()
+        });
+        let id = super::frame_sched::NativeWindowId(emacs_fid);
+        *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
+        if !plan.should_present {
+            super::frame_stats::count_plan(plan);
+        }
+        plan.should_present
+    }
+
     /// Draw WINDOW_ID's next frame: what the platform's redraw asks for, and
     /// what a scene that just arrived does without waiting for it
     /// (`draw_fresh_scene').
@@ -230,15 +229,8 @@ impl RenderApp {
                 super::frame_stats::count_plan(&plan);
                 return;
             }
-            if !plan.should_present {
-                // Nothing we scheduled explains this tick, and this is
-                // the one place that knows why: the event came from the
-                // window system (expose, resize, first map) or from a
-                // recovery path that requests a redraw on the window
-                // directly. Both need the surface repainted, so the
-                // frame is granted under a reason of its own rather
-                // than rendered unattributed.
-                plan = self.frame_coordinator.platform_redraw_plan(sched_id, tick);
+            if !plan.should_present && !self.grant_unexplained_tick(emacs_fid, &mut plan) {
+                return;
             }
             super::frame_stats::count_plan(&plan);
             if plan.reasons.is_empty() {
@@ -403,10 +395,6 @@ impl RenderApp {
 
             WindowEvent::Focused(focused) => {
                 let emacs_fid = self.emacs_frame_for_window_event(window_id);
-                if let Some(sched_id) = self.frame_windows.event_frame_for_winit(window_id) {
-                    self.frame_coordinator
-                        .set_focused(super::frame_sched::NativeWindowId(sched_id), focused);
-                }
                 self.handle_window_focus_models(emacs_fid, focused);
                 if let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
                     window.render.compositor.focus_animations(focused);
@@ -473,8 +461,8 @@ impl RenderApp {
                 // only place winit distinguishes left from right, and they
                 // must be recorded before anything consumes the aggregate.
                 self.track_modifier_key(physical_key, state == ElementState::Pressed);
-                // Input never waits for a layer: a key ends every layer
-                // animation where Lisp already put the layer.
+                // Input never waits for a layer: a key settles every
+                // layer's rising glow.
                 if state == ElementState::Pressed {
                     self.frame_windows.finish_top_level_child_frame_animations();
                 }
@@ -544,8 +532,6 @@ impl RenderApp {
                                 },
                                 ingress,
                             );
-                            self.record_idle_dim_activity(window_id);
-                            self.record_typing_speed_keypress(window_id);
                             handled_via_text = true;
                         } else if let Some(keys) =
                             Self::translate_committed_text(s, ordinary_modifiers)
@@ -576,8 +562,6 @@ impl RenderApp {
                                     },
                                     ingress.take(),
                                 );
-                                self.record_idle_dim_activity(window_id);
-                                self.record_typing_speed_keypress(window_id);
                             }
                             handled_via_text = true;
                         }
@@ -608,12 +592,6 @@ impl RenderApp {
                                     self.frame_windows.get_by_winit_mut(window_id)
                             {
                                 window_state.set_mouse_hidden_for_typing(true);
-                            }
-                            if state == ElementState::Pressed {
-                                self.record_typing_speed_keypress(window_id);
-                            }
-                            if self.effects.idle_dim.enabled {
-                                self.record_idle_dim_activity(window_id);
                             }
                             self.send_native_key(
                                 window_id,
@@ -692,9 +670,6 @@ impl RenderApp {
                     state.alt_key(),
                     state.meta_key()
                 );
-                if self.modifiers != old_modifiers {
-                    self.record_idle_dim_activity(window_id);
-                }
             }
 
             WindowEvent::Ime(ime_event) => match ime_event {
@@ -762,8 +737,6 @@ impl RenderApp {
                                 pressed: true,
                                 emacs_frame_id: self.emacs_frame_for_window_event(window_id),
                             });
-                            self.record_idle_dim_activity(window_id);
-                            self.record_typing_speed_keypress(window_id);
                         }
                     }
                 }

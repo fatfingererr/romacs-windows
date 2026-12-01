@@ -98,12 +98,12 @@ fn a_local_keeps_its_obarray_symbol_and_a_reused_slot_has_none() {
     assert_eq!(vm.display(none).unwrap(), "(nil nil)");
 }
 
-/// A minor reads an old buffer again for its text, but its locals only
-/// when something was stored into them since the last collection: every
-/// store goes through `Vm::store_local`, which marks the buffer. So a
-/// minor's work on locals does not grow with the old buffers that hold
-/// them, and a young value stored into an old buffer's local, by a set or
-/// by a new local, survives it.
+/// A minor reads an old buffer's locals only when something was stored
+/// into the buffer since the last collection: every store into them goes
+/// through `Vm::store_local`, which marks the buffer. So a minor's work on
+/// locals does not grow with the old buffers that hold them, and a young
+/// value stored into an old buffer's local, by a set or by a new local,
+/// survives it.
 #[test]
 fn a_minor_reads_only_the_locals_stored_into_since() {
     let mut vm = Vm::new();

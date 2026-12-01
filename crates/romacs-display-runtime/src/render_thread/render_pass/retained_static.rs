@@ -58,7 +58,6 @@ pub(super) fn is_eligible(
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
         && pane_placements.is_empty()
         && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())
-        && !render.compositor.transitions.has_active()
         && !window_has_active_overlays(render)
         && pointer_appearance_allowed(&render.pointer_appearance)
         && !render.has_pointer_paint_damage()
@@ -242,26 +241,16 @@ pub(in crate::render_thread) fn retained_scene_is_current(
 
 /// Whether any dynamic overlay is active. Overlays are not part of the
 /// retained static scene, so their presence forces the full render path.
-///
-/// Idle dimming is included: it is a post-content overlay drawn *after* the
-/// cursor (glyphs.rs draw_post_content_effects, after draw_cursor_layer), so
-/// in a full render the cursor is dimmed too. The composite fast path draws
-/// the cursor over the already-dimmed retained scene, which would leave the
-/// cursor undimmed — and the retained scene's validity is not keyed on dim
-/// alpha. Falling back to the full render whenever dimming is active keeps
-/// both correct.
 pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
     render.overlays.visual_bell_start.is_some()
         || render.has_ime_preedit()
-        || render.overlays.idle_dim.active
         // The FPS counter is redrawn from a live timer every frame; the
         // retained scene would freeze it, so a full render is required
         // while it is shown.
         || render.overlays.fps.enabled
-        // A child frame mid-lifecycle-animation (or its retained corpse)
-        // must not be frozen into the retained texture at whatever alpha
-        // the last build saw: the fade draws through full renders until
-        // the corpse is gone and the texture rebuilds without it.
+        // A layer whose glow is rising must not be frozen into the
+        // retained texture at whatever glow the last build saw: the rise
+        // draws through full renders until it settles.
         || render.compositor.child_frames.has_animation_activity()
 }
 
@@ -301,15 +290,6 @@ pub(super) fn ensure_retained_static_texture(
     );
     let bind_group = renderer.create_texture_bind_group(texture.view());
     render.compositor.retained_static = Some(RetainedStatic::new(texture, bind_group));
-}
-
-// Inactive parameters do not affect body pixels. In particular, startup's
-// Lisp gallery rounds colors through sRGB strings even for disabled effects.
-// Check activation rather than comparing complete configuration snapshots.
-pub(super) fn static_body_effects(effects: &romacs_display_protocol::EffectsConfig) -> bool {
-    !effects.has_enabled_effects_other_than_cursor_color_cycle()
-        && effects.bg_pattern.style == 0
-        && effects.mode_line_separator.style == 0
 }
 
 #[cfg(test)]

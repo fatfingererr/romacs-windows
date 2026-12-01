@@ -22,13 +22,6 @@ use std::sync::atomic::Ordering;
 /// would not compile.
 struct AtRest(Vm);
 
-/// VM as a capture writes it (`Vm::at_rest_for_image`), for a test of what
-/// the capture asks of it.
-#[cfg(all(test, feature = "owner-heaps"))]
-pub(crate) fn at_rest_for_test(vm: Vm) -> Result<Vm, String> {
-    vm.at_rest_for_image().map(|at_rest| at_rest.0)
-}
-
 /// The boxed root an image is written for: VM and what the embedder carries.
 fn image_root<T>(vm: AtRest, carry: T) -> usize {
     Box::into_raw(Box::new((vm.0, carry))) as usize
@@ -41,9 +34,6 @@ impl Vm {
     /// the process that restores the image all of it is old.
     fn at_rest_for_image(mut self) -> Result<AtRest, String> {
         self.world_quiescent()?;
-        // The slots hold what the permanent cells do (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        self.write_back_permanent_cells();
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
@@ -164,8 +154,6 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut c
     // settles the heap first (`World::publish_world`). A capture cannot
     // itself, as it needs the tables dense.
     vm.require_no_l1_images()?;
-    #[cfg(feature = "owner-heaps")]
-    vm.require_no_owner_heaps()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
@@ -318,9 +306,6 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();
-    // No world build captures this VM: buffers take their own cards now.
-    #[cfg(feature = "owner-heaps")]
-    root.0.owner_heaps_restored();
     // With the other counters of the process: what the VM stores from now
     // on is stamped at or above the epoch its last collection ended at.
     crate::epoch::raise(root.0.allocation.since);

@@ -1,9 +1,8 @@
 //! The turn pair (command-loop DESIGN §2.3.1): a turn brackets one run of
 //! Lisp the loop dispatches (a command, the loop's prologue). `turn` opens
-//! it with `boundary()` when it dispatches and `(owner--turn-start KIND
-//! OBJECT)`, runs its body, and closes it on every exit, normal or not:
-//! `(romacs-turn-end KIND OUTCOME)` iff the start returned, then the step's
-//! typing end, then `boundary()`. On beta nothing keeps a label stack
+//! it with `(owner--turn-start KIND OBJECT)`, runs its body, and closes it on
+//! every exit, normal or not: `(romacs-turn-end KIND OUTCOME)` iff the start
+//! returned, then the step's typing end. On beta nothing keeps a label stack
 //! (§2.7): KIND goes to the owner hooks and no further. The Lisp entry
 //! `romacs--turn` lands with its first caller (L1b-0).
 use super::{Args, Done, M, Name, arg, call_named, call_to, escape, landed, place, put, symbol};
@@ -69,15 +68,13 @@ fn owner_kind(vm: &mut Vm, label: Value) -> Value {
 }
 
 /// The turn SPEC (`LABEL`, `OBJECT`, `VALUE`) around BODY, its value in
-/// SPEC's `VALUE`. DISPATCH runs `boundary()` at both ends. STEP, a command
-/// step's typing, ends at the close whether or not the turn dispatches.
+/// SPEC's `VALUE`. STEP, a command step's typing, ends at the close.
 /// Both owner hooks are read as the turn opens, and the end's definition
 /// kept for its close: a definition made during the turn (a reload of
 /// owner.el) neither ends a turn it did not start nor leaves one unended.
 /// Returns how the turn ended, after its close ran on every exit.
-pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, dispatch: bool, step: Option<StepId>,
+pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, step: Option<StepId>,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
-    if dispatch { m.leaf((), |vm, ()| boundary(vm, Edge::Open)); }
     let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), end_callable(vm)));
     let started = start(m, gc.by_ref(), spec, start_hook);
     let mut outcome = match started {
@@ -87,7 +84,6 @@ pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, 
     if started == Ok(true) && let Some(callable) = &end_hook { outcome = end(m, gc, spec, callable, outcome); }
     if let Some(callable) = end_hook { m.leaf(callable, Vm::drop_frame); }
     if let Some(id) = step { m.leaf((id, outcome.is_ok()), |vm, (id, local)| vm.typing_end(id, local)); }
-    if dispatch { m.leaf((), |vm, ()| boundary(vm, Edge::Close)); }
     outcome
 }
 
@@ -149,35 +145,6 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
     vm.list_value(&[head, error])
 }
 
-/// The boundary a dispatched turn makes at both ends, shared with L1b's
-/// waits (DESIGN §2.3.1). It runs no Lisp and writes nothing logged. In
-/// order, once their slices land: L1's settle (read-only), P2's commit and
-/// freeze, O7's version and pin publication, then `Vm::segment_boundary`,
-/// last (owner-log's: L1b-0a calls it here, with its own row). Each point
-/// is empty until its slice fills it.
-///
-/// Contract for those slices: it runs inside a leaf (`Mx::leaf`), so it may
-/// not collect, wait or call Lisp. A point that must do any of those makes
-/// its call site a request first.
-///
-/// EDGE says which end: a turn's `Open` begins its segment, its `Close`
-/// commits it; a wait makes both, `Close` then `Open`.
-pub(crate) fn boundary(vm: &mut Vm, edge: Edge) {
-    // P2's commit and freeze: an owner's turn begins and commits
-    // (`owner_heaps.rs`).
-    #[cfg(feature = "owner-heaps")]
-    vm.owner_boundary(edge);
-    #[cfg(not(feature = "owner-heaps"))]
-    let _ = (vm, edge);
-}
-
-/// Which end of a turn a `boundary` makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Edge {
-    Open,
-    Close,
-}
-
 /// `romacs--command-loop-prologue ENTRY`: keyboard.c `command_loop_1`'s
 /// start as one turn (`command-prologue`, owner KIND `command`), run when a
 /// shell enters or re-enters its loop. ENTRY `(error DATA)` reports DATA
@@ -192,7 +159,7 @@ pub(crate) fn command_loop_prologue(call: ReadCall<'_, '_, '_, '_>) -> bool {
         let label = symbol(vm, Name::CommandPrologue);
         vm.root_frame(&[label, Value::NIL, Value::NIL, arg(vm, place, 0)])
     });
-    let outcome = turn(m, gc, &spec, true, None, |m, gc| recover(m, gc, &spec));
+    let outcome = turn(m, gc, &spec, None, |m, gc| recover(m, gc, &spec));
     m.leaf((spec, out, outcome), |vm, (spec, out, outcome)| {
         vm.drop_frame(spec);
         landed(vm, out, outcome.map(|()| Value::NIL))
@@ -243,19 +210,18 @@ mod tests {
         assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(true));
     }
 
-    /// A turn that does not dispatch still ends its step's typing (a
-    /// label-only command once L1b-0's depth rule lands).
+    /// A turn ends its step's typing.
     #[test]
-    fn a_label_only_turn_ends_its_steps_typing() {
-        fn label_only<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, id: StepId) -> bool {
+    fn a_turn_ends_its_steps_typing() {
+        fn labelled<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, id: StepId) -> bool {
             let spec = m.leaf((), |vm, ()| { let label = symbol(vm, Name::Command); vm.root_frame(&[label, Value::NIL, Value::NIL]) });
-            let outcome = turn(m, gc, &spec, false, Some(id), |_, _| Ok(()));
+            let outcome = turn(m, gc, &spec, Some(id), |_, _| Ok(()));
             m.leaf(spec, Vm::drop_frame);
             outcome.is_ok()
         }
         let mut vm = Vm::new();
         let id = vm.typing_begin();
-        assert!(crate::threaded::toplevel(&mut vm, id, |mut m, gc, id| label_only(&mut m, gc, id)));
+        assert!(crate::threaded::toplevel(&mut vm, id, |mut m, gc, id| labelled(&mut m, gc, id)));
         assert_eq!(vm.typing_steps(), 0, "the step's typing ended in its turn");
     }
 

@@ -12,7 +12,7 @@ use romacs_display_protocol::motion_spec::{
     AngularFrequency, DampingRatio, DecelerationSpec, MotionDuration, MotionSpec, SpringSpec,
     TweenSpec, UnitBezier,
 };
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 
 use crate::diff::{Diff, Op, Rev};
 use crate::motion::{Animate, Repeat};

@@ -95,6 +95,40 @@ pub(super) struct Walk {
     starts: Vec<(usize, usize)>,
     /// The merged faces the conversion realized, by `face' value.
     merged: Vec<(u64, FaceHandle)>,
+    /// The `face' values it realized, lists and symbols: the lists are what
+    /// the window reads of them (Gnus changes one in place).
+    faces: Vec<u64>,
+}
+
+/// Which marks of a walk a question's text is the elements of: their
+/// range, and the display byte the text starts at.
+#[derive(Clone, Copy)]
+pub(super) struct Published {
+    first: usize,
+    last: usize,
+    from: usize,
+}
+
+/// The marks of the elements a window last published, at display offsets
+/// from its text's start: where point shows on them.
+#[derive(Clone, romacs_snapshot::Snapshot)]
+pub(super) struct Elements {
+    marks: Vec<Mark>,
+}
+impl Elements {
+    /// The display byte an element at POINT itself shows at, as
+    /// `shown_from' places point; None where only a later one shows it.
+    pub(super) fn at_point(&self, point: i64) -> Option<usize> {
+        point_mark(&self.marks, point).filter(|mark| mark.charpos == point).map(|mark| mark.display)
+    }
+}
+
+/// The element of MARKS the cursor is on with point at POINT: a string
+/// there asking for it, else the first at or after POINT that shows the
+/// buffer's text.
+fn point_mark(marks: &[Mark], point: i64) -> Option<&Mark> {
+    marks.iter().find(|m| m.charpos == point && m.flags & CURSOR != 0)
+        .or_else(|| marks.iter().find(|m| m.charpos >= point && m.flags & REPLACES != 0))
 }
 
 /// What one question asks of a window's text: the buffer bytes SHOWN,
@@ -180,6 +214,7 @@ impl Walk {
         self.rows.extend(more.rows.iter().map(|&(d, b)| (d + shift, b)));
         self.starts.extend(more.starts.iter().map(|&(d, b)| (d + shift, b)));
         self.merged.extend(more.merged);
+        self.faces.extend(more.faces);
         (self.to, self.open) = (more.to, more.open);
     }
 
@@ -194,6 +229,11 @@ impl Walk {
         let first = self.marks.partition_point(|m| m.display < from);
         let last = if zv { self.marks.len() } else { self.marks[first..].iter().position(|m| m.charpos >= to).map_or(self.marks.len(), |at| first + at) };
         (first, last, from, self.marks.get(last).map_or(self.text.utf8.len(), |m| m.display))
+    }
+
+    /// The elements PUBLISHED of this walk, kept past it.
+    pub(super) fn elements_of(&self, published: Published) -> Elements {
+        Elements { marks: self.marks[published.first..published.last].iter().map(|m| Mark { display: m.display - published.from, ..*m }).collect() }
     }
 
     /// How many elements of the question's text are newlines.
@@ -273,7 +313,10 @@ impl Vm {
         let region_face = self.intern("region");
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
         if let Some(range) = region { sources.add_region(range.clone(), region_face); }
-        self.rows_in(buffer, table, shown, elements, region, sources).map(Some)
+        let walk = self.rows_in(buffer, table, shown, elements, region, sources)?;
+        // Only the lists are kept (`note_read'): a named face is free.
+        for &face in &walk.faces { self.note_read(Value(face)); }
+        Ok(Some(walk))
     }
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,
@@ -294,6 +337,7 @@ impl Vm {
             None => rows.characters(shown, region.is_none() && styles.is_empty(), &mut sources)?,
             Some((elements, images)) => rows.elements(shown, &elements, &images, &mut sources)?,
         };
+        walk.faces = sources.merged.keys().copied().chain(sources.layered.keys().flatten().copied()).collect();
         walk.merged = sources.merged.into_iter().collect();
         Ok(walk)
     }
@@ -324,13 +368,11 @@ impl Vm {
             // Point outside the published bytes is not shown: no glyph is at it.
             let point_byte = question.point_byte.checked_sub(base).filter(|&p| p <= len).unwrap_or(len);
             return Ok(ShownText { text, start_byte, point_byte, faces, base, at_zv: question.at_zv, table: table.clone(), merged: walk.merged.iter().copied().collect(),
-                segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers });
+                segments: None, stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers, marks: None });
         }
         let marks = &walk.marks[first..last];
-        let found = |test: &dyn Fn(&Mark) -> bool| marks.iter().find(|m| test(m)).map(|m| m.display - from);
-        let start_byte = found(&|m| m.charpos >= question.start).unwrap_or(len);
-        let point_byte = found(&|m| m.charpos == question.point && m.flags & CURSOR != 0)
-            .or_else(|| found(&|m| m.charpos >= question.point && m.flags & REPLACES != 0)).unwrap_or(len);
+        let start_byte = marks.iter().find(|m| m.charpos >= question.start).map_or(len, |m| m.display - from);
+        let point_byte = point_mark(marks, question.point).map_or(len, |m| m.display - from);
         let mut segments = segments_in(&walk.segments, from, end);
         // Past the last element: the end of the text published.
         segments.push(mini_window::Segment { display: len, buffer: question.shown.end, len: 1, string: false });
@@ -348,7 +390,7 @@ impl Vm {
             self.relative_stretches(relative, published, &mut stretches)?;
         }
         Ok(ShownText { text, start_byte, point_byte, faces, base: 0, at_zv: question.at_zv, table, merged: walk.merged.iter().copied().collect(),
-            segments: Some(segments), stretches, images, wrap_flips, line_numbers })
+            segments: Some(segments), stretches, images, wrap_flips, line_numbers, marks: walk.key.is_some().then_some(Published { first, last, from }) })
     }
 }
 
@@ -470,7 +512,7 @@ impl Rows<'_> {
         }
         let open = utf8.ends_with('\n');
         Ok(Walk { key: None, table: self.table.clone(), elements: false, from: shown.start, to: shown.end, open, text: TextSlice { utf8, face_runs, raw, extends },
-            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows, starts: vec![], merged: vec![] })
+            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows, starts: vec![], merged: vec![], faces: vec![] })
     }
 
     /// ELEMENTS, the display elements of the buffer's bytes SHOWN with the
@@ -480,7 +522,7 @@ impl Rows<'_> {
     fn elements(&mut self, shown: std::ops::Range<usize>, elements: &[crate::prim::Shown], images: &[InlineImage], sources: &mut ElementFaces) -> Result<Walk> {
         let mut walk = Walk { key: None, table: self.table.clone(), elements: true, from: shown.start, to: shown.end, open: false,
             text: TextSlice { utf8: String::new(), face_runs: vec![], raw: vec![], extends: vec![] },
-            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![] };
+            segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![], faces: vec![] };
         // The display bytes rows of a new buffer line start at, and the
         // buffer bytes their first elements show, past any text hidden.
         let mut pending = Some(0);
@@ -600,22 +642,311 @@ mod tests {
         forms
     }
 
-    fn snapshot(runs: bool) -> romacs_layout_input::WindowSnapshot {
+    /// The window's publication with runs delivered or not, and how many
+    /// characters they were.
+    fn snapshot(runs: bool) -> (romacs_layout_input::WindowSnapshot, usize) {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 280, 20, 10).unwrap();
         for form in forms() { vm.eval_source(&form).unwrap(); }
         crate::prim::NO_RUNS.set(!runs);
+        let taken = crate::prim::RUN_CHARS.get();
         let snapshot = vm.frame_snapshot(800, 280);
         crate::prim::NO_RUNS.set(false);
-        snapshot.unwrap().windows[0].snapshot.clone()
+        (snapshot.unwrap().windows[0].snapshot.clone(), crate::prim::RUN_CHARS.get() - taken)
     }
 
     /// Plain characters taken as runs show as the same characters taken one
     /// element each: text, faces, line ends, start, point, stretches and wraps.
     #[test]
     fn plain_runs_publish_what_one_element_each_does() {
-        let (runs, elements) = (snapshot(true), snapshot(false));
+        let ((runs, taken), (elements, none)) = (snapshot(true), snapshot(false));
+        assert!(taken > runs.text.utf8.len() / 2 && none == 0, "runs were {taken} of {} bytes, and {none} with them off", runs.text.utf8.len());
         assert!(!runs.text.utf8.contains("**") && runs.text.utf8.contains("DISPLAYED"), "the elements were shown: {:?}", runs.text.utf8);
         assert_eq!(runs, elements);
+    }
+}
+
+#[cfg(test)]
+mod truncated_tail_tests {
+    use crate::prim::{NO_TAILS, TAILS_PASSED};
+    use crate::Vm;
+
+    fn eval(vm: &mut Vm, form: &str) -> String {
+        vm.eval_source(form).unwrap_or_else(|err| panic!("{form}: {err}"))
+            .display().unwrap()
+    }
+
+    fn define(vm: &mut Vm, library: &str, name: &str) {
+        let head = format!("(defun {name} ");
+        let (_, definition) = library.split_once(&head).unwrap();
+        let (definition, _) = definition.split_once("\n(").unwrap();
+        eval(vm, &format!("{head}{definition}"));
+    }
+
+    fn fixture(size: usize, setup: &str) -> Vm {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 280, 20, 10).unwrap();
+        let window = include_str!("../../../lisp/window.el");
+        for name in ["count-screen-lines", "truncated-partial-width-window-p",
+                     "window-normalize-window", "window-full-width-p"] {
+            define(&mut vm, window, name);
+        }
+        define(&mut vm, include_str!("../../../lisp/vm/window-scroll.el"), "romacs--screen-position");
+        eval(&mut vm, &format!(r#"(progn
+          (setq truncate-lines t noninteractive t)
+          (insert "above\n")
+          (setq start (point))
+          (insert (make-string {size} ?x))
+          (setq nl (point) mid (+ start 500))
+          (insert "\nbelow\nthird\nfourth\n")
+          {setup}
+          (goto-char (point-min)))"#));
+        vm
+    }
+
+    fn compare_answer(vm: &mut Vm, form: &str, case: &str) -> (String, usize) {
+        let probe = format!("(condition-case e {form} (error (cons 'signal e)))");
+        let mut answers = [String::new(), String::new()];
+        for (walk, answer) in [true, false].into_iter().zip(&mut answers) {
+            NO_TAILS.set(walk);
+            TAILS_PASSED.set(0);
+            *answer = eval(vm, &probe);
+            NO_TAILS.set(false);
+            if walk { assert_eq!(TAILS_PASSED.get(), 0, "{case}: {form}"); }
+        }
+        let [walked, skipped] = answers;
+        assert_eq!(skipped, walked, "{case}: {form}");
+        (skipped, TAILS_PASSED.get())
+    }
+
+    fn compare(vm: &mut Vm, form: &str, case: &str) -> usize {
+        let (answer, count) = compare_answer(vm, form, case);
+        if case != "(set-buffer-multibyte nil)" {
+            assert!(!answer.starts_with("(signal "), "{case}: {form}: {answer}");
+        }
+        count
+    }
+
+    const CROSS: &str = "(save-excursion (goto-char start) (list (vertical-motion 1) (point)))";
+
+    fn check(size: usize, setup: &str, skips: bool) {
+        let mut vm = fixture(size, setup);
+        let count = compare(&mut vm, CROSS, setup);
+        assert_eq!(count > 0, skips, "{setup}: TAILS_PASSED={count}");
+        for column in [0, 7, 45] {
+            for rows in [-1, 0, 1, 2, 5] {
+                compare(&mut vm, &format!("(save-excursion (goto-char (+ start {column}))
+                  (list (vertical-motion {rows}) (point)))"), setup);
+            }
+        }
+        for form in [
+            "(window-text-pixel-size nil (point-min) (point-max))",
+            "(count-screen-lines (point-min) (point-max) t)",
+            "(romacs--screen-position (selected-window) (point-min) (point-max))",
+        ] {
+            let refusal = if form.starts_with("(window-text-pixel-size") {
+                if setup.contains("'composition") {
+                    Some("VM2 window-text-pixel-size of composed text (the `composition' property) is unsupported")
+                } else if setup.contains("setq selective-display") {
+                    Some("VM2 window-text-pixel-size with `selective-display' is unsupported")
+                } else { None }
+            } else { None };
+            if let Some(message) = refusal {
+                let (answer, count) = compare_answer(&mut vm, form, setup);
+                assert_eq!(answer, format!("(signal error \"{message}\")"));
+                assert_eq!(count, 0, "{setup}: {form}");
+            } else {
+                compare(&mut vm, form, setup);
+            }
+        }
+    }
+
+    macro_rules! tail_cases {
+        ($($name:ident: $size:expr, $setup:expr, $skips:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                check($size, $setup, $skips);
+            }
+        )*};
+    }
+
+    tail_cases! {
+        truncated_tail_plain_1_kib: 1024, "", true;
+        truncated_tail_plain_100_kib: 100 * 1024, "", true;
+        truncated_tail_text_face: 1024, "(put-text-property mid nl 'face 'bold)", true;
+        truncated_tail_overlay_face: 1024, "(overlay-put (make-overlay mid nl) 'face 'bold)", true;
+        truncated_tail_under_minimum: 200, "", false;
+        truncated_tail_invisible_newline: 1024, "(put-text-property nl (1+ nl) 'invisible t)", false;
+        truncated_tail_invisible_text: 1024, "(put-text-property mid nl 'invisible t)", false;
+        truncated_tail_invisible_ellipsis: 1024, "(setq buffer-invisibility-spec '((fold . t))) (put-text-property mid nl 'invisible 'fold)", false;
+        truncated_tail_display_newline: 1024, r#"(put-text-property nl (1+ nl) 'display "X\nY")"#, false;
+        truncated_tail_display_text: 1024, r#"(put-text-property mid (+ mid 2) 'display "X\nY")"#, false;
+        truncated_tail_overlay_ends_at_newline: 1024, r#"(overlay-put (make-overlay mid nl) 'after-string "X\nY")"#, false;
+        truncated_tail_overlay_starts_at_newline: 1024, r#"(overlay-put (make-overlay nl (1+ nl)) 'before-string "X\nY")"#, false;
+        // The 80-column frame uses one column for the truncation glyph.
+        truncated_tail_overlay_ends_at_edge: 1024, r#"(overlay-put (make-overlay start (+ start 80)) 'after-string "X\nY")"#, false;
+        truncated_tail_composition: 1024, r#"(put-text-property mid (+ mid 2) 'composition '(2 . "xy"))"#, false;
+        truncated_tail_category_display: 1024, r#"(put 'tail-category 'display "X\nY") (put-text-property mid nl 'category 'tail-category)"#, false;
+        truncated_tail_category_invisible: 1024, "(put 'tail-category 'invisible t) (put-text-property mid nl 'category 'tail-category)", false;
+        truncated_tail_alias: 1024, r#"(setq char-property-alias-alist '((display tail-alias))) (put-text-property mid nl 'tail-alias "X\nY")"#, false;
+        truncated_tail_default_property: 1024, "(setq default-text-properties '(display tail-default))", false;
+        truncated_tail_display_table: 1024, "(put 'display-table 'char-table-extra-slots 18) (setq standard-display-table (make-char-table 'display-table)) (aset standard-display-table ?x [?x])", false;
+        truncated_tail_unibyte: 1024, "(set-buffer-multibyte nil)", false;
+        truncated_tail_selective_display: 1024, "(setq selective-display t) (subst-char-in-region mid (+ mid 1) ?x ?\\r)", false;
+    }
+
+    struct FixedCells;
+
+    impl crate::LayoutHost for FixedCells {
+        fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
+            let glyphs: Vec<_> = input.text.utf8.chars().map(|c| (if c == '\n' { 0 } else { 10 }, 20)).collect();
+            Ok(romacs_layout_input::Measured {
+                ascents: vec![15; glyphs.len()],
+                fallback: vec![false; glyphs.len()],
+                glyphs,
+                face_heights: vec![20; input.faces.len()],
+                face_ascents: vec![15; input.faces.len()],
+            })
+        }
+
+        fn lay_out(&mut self, _: &romacs_layout_input::FrameSnapshot) -> Result<Vec<crate::WindowEnd>, String> {
+            Err("test only measures display motion".into())
+        }
+    }
+
+    #[test]
+    fn truncated_tail_saved_positions() {
+        let mut vm = fixture(1024, "(setq noninteractive nil)");
+        for form in [
+            "(save-excursion (goto-char start) (list (vertical-motion '(150 . 0)) (point)))",
+            "(save-excursion (goto-char mid) (list (vertical-motion '(150 . 0)) (point)))",
+            "(save-excursion (goto-char mid) (list (vertical-motion '(150 . 1)) (point)))",
+            "(save-excursion (goto-char start) (list (vertical-motion '(150 . 1)) (point)))",
+            "(window-text-pixel-size nil start mid 1500)",
+            "(save-excursion (goto-char mid) (list (vertical-motion 0) (point)))",
+        ] {
+            compare(&mut vm, CROSS, "cross before querying saved positions");
+            compare(&mut vm, form, "saved positions");
+        }
+    }
+
+    /// Its passes use the window's limit, then a wider X-LIMIT, and come
+    /// back to FROM - 1, on the truncated row.
+    #[test]
+    fn truncated_tail_pixel_size_revisits_with_a_wider_limit() {
+        let mut vm = fixture(1024, "");
+        for k in 70..90 {
+            compare(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ nl 3) 1500)"), "wider limit");
+            compare(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ start 400) 1500)"), "wider limit, inside");
+        }
+        vm.set_layout_host(Some(Box::new(FixedCells)));
+        vm.display_apply_layout(&[]).unwrap();
+        for k in 70..90 {
+            compare_answer(&mut vm, &format!("(window-text-pixel-size nil (+ start {k}) (+ nl 3) 1500)"), "wider limit, hosted");
+        }
+    }
+
+    fn hosted_tail_fixture() -> Vm {
+        let mut vm = fixture(100 * 1024, "(setq noninteractive nil mid (+ start 50000))");
+        vm.set_layout_host(Some(Box::new(FixedCells)));
+        vm.display_apply_layout(&[]).unwrap();
+        vm
+    }
+
+    #[test]
+    fn truncated_tail_hosted_restored_iterator() {
+        let mut vm = hosted_tail_fixture();
+        NO_TAILS.set(true);
+        TAILS_PASSED.set(0);
+        let walked = vm.probe_restored_truncation_iterator();
+        NO_TAILS.set(false);
+        assert_eq!(TAILS_PASSED.get(), 0);
+        let skipped = vm.probe_restored_truncation_iterator();
+        assert!(TAILS_PASSED.get() > 0, "restored iterator did not cross a hosted skip");
+        assert_eq!(skipped, walked);
+    }
+
+    #[test]
+    fn truncated_tail_hosted_posn_in_hidden_tail() {
+        let mut vm = hosted_tail_fixture();
+        let form = "(save-excursion (goto-char mid) (posn-at-point))";
+        assert!(compare(&mut vm, form, "hosted position in hidden tail") > 0, "posn-at-point did not skip");
+    }
+
+    #[test]
+    fn truncated_tail_hosted_goal_columns() {
+        let mut vm = hosted_tail_fixture();
+        for (form, must_skip) in [
+            (CROSS, true),
+            ("(save-excursion (goto-char start) (list (vertical-motion '(150 . 0)) (point)))", false),
+            ("(save-excursion (goto-char start) (list (vertical-motion '(150 . 1)) (point)))", true),
+            ("(save-excursion (goto-char mid) (list (vertical-motion '(150 . 0)) (point)))", true),
+            ("(save-excursion (goto-char mid) (list (vertical-motion '(150 . 1)) (point)))", true),
+            ("(window-text-pixel-size nil start mid 1500)", false),
+        ] {
+            let count = compare(&mut vm, form, "hosted saved iterator");
+            if must_skip { assert!(count > 0, "hosted test did not skip: {form}"); }
+        }
+    }
+
+    #[test]
+    fn truncated_tail_window_and_text_boundaries() {
+        for setup in [
+            "(narrow-to-region 1 mid)",
+            "(narrow-to-region 1 nl)",
+            "(delete-region nl (point-max))",
+            "(delete-region nl (point-max)) (goto-char (1- nl)) (delete-region (point) (1+ (point))) (insert ?λ)",
+            "(delete-region nl (point-max)) (narrow-to-region (+ start 12) mid)",
+            "(delete-region nl (point-max)) (narrow-to-region (+ start 12) (point-max))",
+            "(setq truncate-lines nil) (set-window-hscroll nil 10)",
+            "(let ((w (selected-window))) (set-window-new-pixel w 400) (split-window-internal w 400 t 0.5)) (setq truncate-lines nil truncate-partial-width-windows t)",
+            r#"(setq line-prefix ">> " wrap-prefix "-- ")"#,
+            "(goto-char (+ start 79)) (delete-region (point) (1+ (point))) (insert ?λ)",
+            "(goto-char (1- nl)) (delete-region (point) (1+ (point))) (insert ?λ)",
+            "(goto-char mid) (delete-region mid (1+ mid)) (insert #x3fff80)",
+        ] {
+            let mut vm = fixture(1024, setup);
+            for form in [CROSS, "(window-text-pixel-size nil (point-min) (point-max))",
+                         "(count-screen-lines (point-min) (point-max) t)"] {
+                compare(&mut vm, form, setup);
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_tail_last_line_has_no_successor() {
+        use crate::{coordinates::ByteOffset, text::Text};
+        let text = Text::new(b"above\nlast").unwrap();
+        assert_eq!(text.byte_of_line(1).unwrap(), ByteOffset(6));
+        assert!(text.byte_of_line(2).is_err());
+    }
+
+    #[test]
+    fn truncated_tail_face_overlay_cost() {
+        let mut vm = fixture(100 * 1024, "(dotimes (i 10000)
+          (let ((at (+ mid (* 10 i)))) (overlay-put (make-overlay at (1+ at)) 'face 'bold)))");
+        let mut costs = Vec::new();
+        for walk in [true, false] {
+            NO_TAILS.set(walk);
+            TAILS_PASSED.set(0);
+            let before = crate::host::instruction_count();
+            let answer = eval(&mut vm, CROSS);
+            let retired = before.zip(crate::host::instruction_count()).map(|(a, b)| b - a);
+            NO_TAILS.set(false);
+            assert_eq!(TAILS_PASSED.get(), usize::from(!walk));
+            costs.push((answer, retired));
+        }
+        eprintln!("10,000 face overlays, walk/skip: {costs:?}");
+        assert_eq!(costs[0].0, costs[1].0);
+        if let (Some(walked), Some(skipped)) = (costs[0].1, costs[1].1) {
+            assert!(skipped <= walked, "skip retired {skipped} instructions, walk {walked}");
+        }
+    }
+
+    #[test]
+    fn truncated_tail_skips_two_lines_in_one_walk() {
+        let mut vm = fixture(2 << 20, r#"(goto-char (1+ nl)) (insert (make-string (ash 2 20) ?y) "\n")"#);
+        let count = compare(&mut vm, "(save-excursion (goto-char start) (list (vertical-motion 2) (point)))", "two long lines");
+        assert_eq!(count, 2);
     }
 }

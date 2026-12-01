@@ -33,20 +33,6 @@ A caller may also give `romacs-layer-show' (at WINDOW POS): after POS on
 its row in WINDOW; or (window-bottom WINDOW): at the bottom left of its text."
   :type '(choice (const bottom) (const center) (const point)))
 
-(defcustom romacs-layer-animation t
-  "How the display animates layers.
-t: a layer fades in with a short slide from the edge it is anchored
-at, fades out, tweens its height when it grows or shrinks, and its
-selection highlight (the `romacs-layer-selection' frame parameter)
-glides between rows.  `reduced': the fades only.  nil: no animation.
-Animation is the display's alone: Lisp sees each layer's final
-geometry at once, and a key ends any animation in flight.  A display
-on a software renderer (headless test displays) draws none unless the
-environment variable ROMACS_LAYER_ANIMATION is 1."
-  :type '(choice (const :tag "Fades, slides and tweens" t)
-                 (const :tag "Fades only" reduced)
-                 (const :tag "None" nil)))
-
 (defcustom romacs-layer-max-lines 12
   "Most lines a layer shows; its buffer scrolls past them."
   :type 'natnum)
@@ -301,9 +287,6 @@ text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
        (pcase-let ((`(,left ,top ,width ,height) (apply #'romacs-layer--clamp (append placed (list border)))))
          (set-frame-size frame width height t)
          (set-frame-position frame left top))
-       ;; The edge it slides in from and grows away from.
-       (set-frame-parameter frame 'romacs-layer-edge
-                            (if (memq (or position romacs-layer-position) '(bottom float)) 'bottom 'top))
        ;; A layer shown anew starts at its text's top; one re-placed while
        ;; shown keeps its viewport (a scrolled popup refitting).
        (let ((anew (not (frame-visible-p frame))))
@@ -338,7 +321,7 @@ columns and lines."
 ;; shows is ours (ledger/divergences VM2-ECHO-LAYER).
 
 (defcustom romacs-layer-toast-timeout 2.5
-  "Seconds a message toast shows before it fades, unless the next command
+  "Seconds a message toast shows before it hides, unless the next command
 clears the echo area first."
   :type 'number)
 
@@ -637,7 +620,6 @@ downward, newest on top; a toast that would pass its bottom waits hidden."
                        (< top (+ hy (frame-pixel-height host))) (< hy (+ top height (* 2 border))))
               (setq top (+ hy (frame-pixel-height host) gap)))))
         (set-frame-position frame (- right width (* 2 border) margin) top)
-        (set-frame-parameter frame 'romacs-layer-edge 'top)
         (if (> (+ top height (* 2 border)) bottom)
             (when (frame-visible-p frame) (make-frame-invisible frame))
           ;; A new toast shows above every other layer, the panel too.
@@ -652,7 +634,7 @@ downward, newest on top; a toast that would pass its bottom waits hidden."
   (romacs-layer--toast-stack))
 
 (defun romacs-layer-toast-clear ()
-  "Hide every toast, which fades, as the echo area clears.  Nothing to do
+  "Hide every toast as the echo area clears.  Nothing to do
 when none shows: the echo area clears as every command starts."
   (when romacs-layer--toasts
     (let ((toasts (seq-remove (lambda (toast) (memq (car toast) romacs-layer--toast-lasting))

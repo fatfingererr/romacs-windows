@@ -1,7 +1,6 @@
 use super::*;
 use romacs_display_protocol::frame_glyphs::{
-    BufferTransitionTarget, ContentTransitionHint, CursorStyle, DisplaySlotId,
-    FrameGlyphBuffer, PresentedWindowRegions, WindowCursor,
+    CursorStyle, DisplaySlotId, FrameGlyphBuffer, WindowCursor,
 };
 use crate::host_types::GuiFrameGeometryHints;
 use crate::render_thread::cursor::CursorTarget;
@@ -589,35 +588,6 @@ fn frame_render_state_applies_visual_cursor_animation_rects() {
     assert_eq!(cursor.y, 12.0);
     assert_eq!(cursor.width, 13.0);
     assert_eq!(cursor.height, 14.0);
-}
-
-#[test]
-fn frame_render_state_drains_transition_hints_once_and_shares_the_frame() {
-    let mut frame = make_frame(0x42, 0);
-    let region = PresentedWindowRegions {
-        text_body: romacs_display_protocol::types::Rect::new(0.0, 0.0, 80.0, 80.0),
-        ..PresentedWindowRegions::default()
-    }
-    .buffer_viewport()
-    .unwrap();
-    frame.add_transition_hint(ContentTransitionHint::BufferReplaced {
-        target: BufferTransitionTarget::Window {
-            window_id: romacs_display_protocol::types::DisplayWindowId::new(7),
-            region,
-        },
-        intent: romacs_display_protocol::ContentTransitionIntent::Replace,
-    });
-
-    let mut stored = std::sync::Arc::new(frame);
-    let (first, hints) = GuiFrameRenderState::take_frame_for_render(&mut stored);
-    assert_eq!(hints.len(), 1);
-    assert!(first.transition_hints.is_empty() && stored.transition_hints.is_empty(), "the hints are drained");
-    assert!(std::sync::Arc::ptr_eq(&first, &stored), "the frame drawn is the frame held, not a copy");
-    drop(first);
-
-    let (second, hints) = GuiFrameRenderState::take_frame_for_render(&mut stored);
-    assert!(hints.is_empty());
-    assert!(std::sync::Arc::ptr_eq(&second, &stored));
 }
 
 #[test]
@@ -1472,23 +1442,6 @@ fn a_new_window_has_never_had_its_titlebar_clicked() {
     // starting a drag. "Never clicked" is a distinct state, so it gets one.
     let chrome = crate::render_thread::state::WindowChrome::default();
     assert!(chrome.last_titlebar_click.is_none());
-}
-
-#[test]
-fn a_new_window_counts_its_creation_as_activity_so_it_does_not_dim_at_once() {
-    // IdleDimState deliberately has no Default: there is no honest zero value
-    // for "when was this window last active", and treating None as "idle
-    // forever" would dim a freshly-opened window immediately.
-    let created = romacs_display_protocol::frame_time::observe_platform_now();
-    let idle = crate::render_thread::state::IdleDimState::new(created);
-    assert_eq!(idle.last_activity_time, created);
-    assert_eq!(idle.current_alpha, 0.0);
-    assert!(!idle.active);
-    // No time has passed as of creation, so nothing is idle yet.
-    assert_eq!(
-        created.saturating_since(idle.last_activity_time),
-        std::time::Duration::ZERO
-    );
 }
 
 #[test]

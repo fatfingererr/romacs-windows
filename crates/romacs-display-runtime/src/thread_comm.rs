@@ -322,6 +322,15 @@ pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
     )
 }
 
+/// Whether EVENT is a pointer's button or wheel, whose click count reads
+/// when the platform delivered it, however late it is read.
+fn is_pointer_action(event: &InputEvent) -> bool {
+    matches!(
+        event,
+        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Button { .. } | PointerAction::Scroll { .. }, .. })
+    )
+}
+
 /// Lifecycle commands for the render thread.
 #[derive(Debug)]
 pub(crate) enum LifecycleCommand {
@@ -466,11 +475,14 @@ pub(crate) struct PaintScene {
     pub root: romacs_display_protocol::FrameGlyphBuffer,
     pub children: Vec<romacs_display_protocol::FrameGlyphBuffer>,
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+    /// The scene is the first to show a native key's effect: it draws as
+    /// soon as it arrives (`FrameCoordinator::scene_slot_open`).
+    pub input: bool,
 }
 
 impl From<romacs_display_protocol::FrameGlyphBuffer> for PaintScene {
     fn from(root: romacs_display_protocol::FrameGlyphBuffer) -> Self {
-        Self { root, children: Vec::new(), text_animations: Vec::new() }
+        Self { root, children: Vec::new(), text_animations: Vec::new(), input: false }
     }
 }
 
@@ -682,7 +694,10 @@ impl RenderComms {
         if let InputEvent::WindowResize { width, height, emacs_frame_id, .. } = event {
             self.tell(Fact::WindowSize { frame: emacs_frame_id, width, height });
         }
-        self.queue_input(event, None);
+        let delivery = is_pointer_action(&event).then(|| {
+            romacs_display_protocol::input_progress::InputDelivery::with_ingress(Some(romacs_display_protocol::frame_time::observe_platform_now()))
+        });
+        self.queue_input(event, delivery);
     }
 
     /// Native key repeats use evaluator consumption, not bridge dequeueing,

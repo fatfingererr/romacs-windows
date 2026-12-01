@@ -12,7 +12,7 @@ struct CursorSyncOutcome {
 
 impl RenderApp {
     pub(super) fn ingest_paint(&mut self, scene: crate::thread_comm::PaintScene) {
-        let crate::thread_comm::PaintScene { root: mut frame, children, text_animations } = scene;
+        let crate::thread_comm::PaintScene { root: mut frame, children, text_animations, input } = scene;
         if self.frame_windows.primary_window().and_then(|window| window.lifecycle.native())
             .is_some_and(|native| !native.composites_alpha())
         {
@@ -58,7 +58,9 @@ impl RenderApp {
             self.update_primary_child(child);
         }
         self.scene_children = shown;
-        self.scene = super::state::SceneDraw::Arrived;
+        // A key's effect stays in every newer scene until one draws.
+        let carried = matches!(self.scene, super::state::SceneDraw::Arrived { input: true });
+        self.scene = super::state::SceneDraw::Arrived { input: input || carried };
     }
 
     fn ingest_primary_paint(
@@ -261,7 +263,7 @@ impl RenderApp {
         render.compositor.current_frame.as_ref().is_some_and(|frame| frame.cursor_blinked_off)
     }
 
-    /// Advance child-frame animation and resync the primary frame's cursor
+    /// Tick the child frames' liveness counter and resync the primary frame's cursor
     /// and IME anchor, once per loop wake. Frames arrive through
     /// [`Self::ingest_paint`].
     pub(super) fn refresh_frame_state(&mut self) {

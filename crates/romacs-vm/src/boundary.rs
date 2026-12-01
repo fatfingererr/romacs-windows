@@ -55,9 +55,9 @@ pub(crate) struct Boundaries {
 }
 
 impl Vm {
-    /// The one boundary routine, for every KIND: P2's commit and freeze
-    /// point and O7's version and pin publication (both empty on beta), then
-    /// `segment_boundary`, last. It runs no Lisp.
+    /// The one boundary routine, for every KIND: O7's version and pin
+    /// publication (empty on beta), then `segment_boundary`, last. It runs
+    /// no Lisp.
     pub(crate) fn boundary(&mut self, kind: Kind) {
         let b = &mut self.mutator.boundaries;
         // `Kind::ALL`'s order is the enum's, past `None`.

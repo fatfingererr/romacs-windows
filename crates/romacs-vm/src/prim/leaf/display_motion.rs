@@ -115,6 +115,12 @@ pub(super) trait Elements {
     /// The index of the buffer line element INDEX shows, among the
     /// accessible text's (display_count_lines_logically).
     fn line_at(&mut self, index: usize) -> R<i64>;
+    /// Once every element generated was delivered (DELIVERED of them), go
+    /// straight to the newline that ends the line where nothing before it
+    /// can hide it, replace it or make another: the rest of a truncated
+    /// line, which shows nothing. Whether that was decided, either way;
+    /// false while elements already generated are still to deliver.
+    fn skip_hidden_tail(&mut self, _delivered: usize) -> R<bool> { Ok(true) }
 }
 
 /// The iterator state SAVE_IT copies.
@@ -668,7 +674,10 @@ pub(super) fn move_to<E: Elements>(src: &mut E, cx: &Ctx, it: &mut It, to: i64, 
 /// reseat_at_next_visible_line_start through forward_to_next_line_start:
 /// past the next newline the iterator delivers.
 fn next_line_start<E: Elements>(src: &mut E, it: &mut It) -> R<()> {
-    while let Some(e) = load(src, it)? {
+    let mut decided = false;
+    loop {
+        if !decided && !it.loaded && it.prefix.is_none() { decided = src.skip_hidden_tail(it.index)?; }
+        let Some(e) = load(src, it)? else { break };
         advance(src, it);
         if e.end_of_line() { break; }
     }

@@ -28,6 +28,9 @@ impl Leaf<'_> {
     /// With PROCESSES, a process's descriptor ready ends the wait too (an
     /// owner's loop: `romacs--isolate-serve`).
     pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>, processes: bool) -> Out {
+        // A C-g the last round's timers held under `inhibit-quit' quits
+        // now, as at the top of a process wait's round (`process_select').
+        self.vm.quit_fault()?;
         let extra = if processes { self.vm.process_fds() } else { Vec::new() };
         Ok(if self.vm.isolate_wait(timeout, &extra).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
     }

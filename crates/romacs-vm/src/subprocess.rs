@@ -24,6 +24,9 @@ pub(crate) enum Slot {
     Status,
     Decode,
     Encode,
+    /// GNU proc_decode_coding_system: what output is decoded with, set where
+    /// setup_process_coding_systems runs and by each read; nil until then.
+    Decoder,
     Stderrproc,
     TtyName,
     Thread,

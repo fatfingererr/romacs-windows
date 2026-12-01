@@ -37,6 +37,9 @@ pub struct HostFrame<'a> {
     /// The pending command step's window in this frame (`Vm::typing_picture`),
     /// for the host to say what it painted of it.
     pub typing: Option<crate::TypingPicture>,
+    /// The frame is the first to show a native key's effect
+    /// (`Vm::typing_awaits_frame`): the host submits it as such.
+    pub input: bool,
     /// The host's receipt for the scene it submitted, left None when it
     /// submitted none: either settles the pending step (typing.rs).
     pub submission: &'a mut Option<romacs_display_protocol::submission::SubmissionReceipt>,
@@ -567,8 +570,9 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
     let minibuffer = vm.window(vm.mini_window())?.id;
     let text_animations = vm.text_animations()?;
     let typing = vm.typing_picture(&frame);
+    let input = vm.typing_awaits_frame();
     let mut submission = None;
-    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, submission: &mut submission };
+    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
     let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
     match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
     hand_typing(vm);
@@ -650,6 +654,24 @@ fn ended_from(vm: &mut Vm, event: HostEvent, frame: Option<u64>) -> bool {
     true
 }
 
+/// EVENT as a key read now, and a pointer's age: from its native arrival
+/// to now, for its click count. A native key is its command step's from
+/// here (typing.rs).
+fn from_native(vm: &mut Vm, event: HostEvent) -> (HostEvent, std::time::Duration) {
+    match event {
+        HostEvent::NativeKey(key @ CommandEvent::Pointer(_), ingress) => {
+            let age = romacs_display_protocol::frame_time::observe_platform_now().saturating_since(ingress);
+            (HostEvent::Key(key), age)
+        }
+        HostEvent::NativeKey(key, ingress) => {
+            vm.typing_read(ingress);
+            hand_typing(vm);
+            (HostEvent::Key(key), std::time::Duration::ZERO)
+        }
+        event => (event, std::time::Duration::ZERO),
+    }
+}
+
 /// The wait's end, whatever ended it: the host back in `host_input`, then
 /// the event as the read's value in OUT.
 fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
@@ -669,11 +691,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
         vm.set_rooted(out.0, out.1, switch);
         return Ok(());
     }
-    // A native key is its command step's from here (typing.rs).
-    let event = match event {
-        HostEvent::NativeKey(key, ingress) => { vm.typing_read(ingress); hand_typing(vm); HostEvent::Key(key) }
-        event => event,
-    };
+    let (event, age) = from_native(vm, event);
     // kbd_buffer_store_event: input inside `while-no-input' sets
     // `quit-flag' to `throw-on-input', for the next safepoint to throw.
     if let HostEvent::Key(_) = event {
@@ -682,6 +700,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
     let value = match event {
         HostEvent::Key(CommandEvent::Character(c)) => Value::integer(c)?,
         HostEvent::Key(CommandEvent::Named(name)) => vm.intern(&name),
+        HostEvent::Key(CommandEvent::Pointer(event)) => event.value(vm, age)?,
         HostEvent::Timeout => Value::NIL,
         HostEvent::NativeKey(..) => unreachable!("a native key is a key above"),
         // make_lispy_focus_in / make_lispy_focus_out: (focus-in FRAME),
