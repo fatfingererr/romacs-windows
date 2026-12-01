@@ -60,7 +60,7 @@ innermost-loop checks, which need recursive minibuffers)."
 (unless (fboundp 'abort-minibuffers)
   (defun abort-minibuffers ()
     "Abort the current minibuffer (minibuf.c:472, single level only)."
-    (interactive)
+    (interactive "")
     (if (= romacs--minibuf-level 0) (error "Not in a minibuffer"))
     (minibuffer-quit-recursive-edit)))
 (unless (lookup-key minibuffer-local-map "\C-g")
