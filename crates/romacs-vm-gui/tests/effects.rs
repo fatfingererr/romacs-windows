@@ -51,15 +51,6 @@ fn options_reach_the_display_however_they_are_set() {
     // A binding over the variable unwinds to the value the renderer shows.
     printed(&mut vm, "(let ((romacs-cursor-motion-style 'exponential)) t)");
     assert_eq!(last(&sent).cursor_motion.style, romacs_display_protocol::CursorAnimStyle::Neovide);
-
-    // A decorative effect's plist option goes the same way.
-    printed(&mut vm, "(setq romacs-effect-cursor-glow '(:enabled t))");
-    assert!(last(&sent).effects.cursor_glow.enabled);
-    let radius = last(&sent).effects.cursor_glow.radius;
-    printed(&mut vm, "(let ((romacs-effect-cursor-glow '(:enabled nil :radius 61))) (setq romacs-test-glow (plist-get (romacs-effect-get 'cursor-glow) :enabled)))");
-    assert_eq!(printed(&mut vm, "romacs-test-glow"), "nil");
-    let glow = last(&sent).effects.cursor_glow;
-    assert!(glow.enabled && glow.radius == radius, "let's exit restores the whole effect: {glow:?}");
 }
 
 #[test]
@@ -76,7 +67,6 @@ fn every_option_starts_at_the_renderers_default() {
                         (equal value (symbol-value option)))
                 (push (list option (symbol-value option) value) differ)))))))");
     assert_eq!(differing, "nil");
-    assert_eq!(printed(&mut vm, "(and (boundp 'romacs-effect-cursor-glow) (plist-member romacs-effect-cursor-glow :enabled) t)"), "t");
 }
 
 /// `romacs-cursor-shape-mode': the bar in every buffer by default; with

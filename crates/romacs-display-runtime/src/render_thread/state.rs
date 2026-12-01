@@ -13,7 +13,7 @@ pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
 pub(super) use romacs_display_protocol::PointerAppearancePhase;
 use romacs_display_protocol::{
-    EffectsConfig, FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
+    FrameGlyphBuffer, FrameRect, ImageCacheUsage, ImageId, ImageLoadToken,
     InteractionId, PointerAppearanceId, PointerAppearanceSelection, PresentationId,
     PresentedResizeAxis, VisualConfig,
 };
@@ -264,38 +264,6 @@ pub(super) struct FpsCounter {
     /// Wall-clock start of this frame's CPU render span. Not frame time:
     /// this measures work, and a frame-domain clock would read zero.
     pub(super) cpu_span_start: Instant,
-}
-
-/// Typing-speed overlay state for one native GUI frame window.
-#[derive(Default)]
-pub(super) struct TypingSpeedState {
-    /// Key press timestamps for WPM calculation.
-    pub(super) key_press_times: Vec<EventTime>,
-    /// Smoothed WPM value for display.
-    pub(super) displayed_wpm: f32,
-}
-
-/// Idle dim overlay state for one native GUI frame window.
-pub(super) struct IdleDimState {
-    pub(super) last_activity_time: EventTime,
-    pub(super) current_alpha: f32,
-    pub(super) active: bool,
-}
-
-impl IdleDimState {
-    /// Idle state for a window that has just been created.
-    ///
-    /// There is no `Default`: "no activity recorded" has no honest zero value.
-    /// Seeding with `None` and treating it as "idle forever" would dim a
-    /// freshly-opened window immediately, so creation counts as activity and
-    /// the caller must say when it happened.
-    pub(super) fn new(at: EventTime) -> Self {
-        Self {
-            last_activity_time: at,
-            current_alpha: 0.0,
-            active: false,
-        }
-    }
 }
 
 impl Default for FpsCounter {
@@ -887,7 +855,6 @@ pub(super) struct RenderApp {
     pub(super) cursor_defaults: CursorState,
 
     pub(super) requested_visual_config: VisualConfig,
-    pub(super) effects: EffectsConfig,
 
     pub(super) transition_policy: TransitionPolicy,
 
@@ -998,9 +965,7 @@ impl RenderApp {
             .apply_top_level_pane_motion(next_policy.pane_motion());
         self.frame_windows
             .apply_top_level_child_frame_motion(next_policy.child_frame_motion());
-        self.effects = effective.effects.clone();
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.effects = self.effects.clone();
             renderer.cursor_look = effective.cursor_look.clone();
         }
         // Motion turned off ends what runs, not only what starts, however
@@ -1094,7 +1059,6 @@ impl RenderApp {
                 romacs_display_protocol::frame_time::observe_platform_now(),
             ),
             requested_visual_config,
-            effects: EffectsConfig::default(),
             transition_policy: TransitionPolicy::default(),
             frame_windows,
             scene_children: Vec::new(),

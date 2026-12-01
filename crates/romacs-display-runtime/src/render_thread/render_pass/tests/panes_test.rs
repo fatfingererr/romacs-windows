@@ -101,7 +101,7 @@ fn draw(renderer: &mut WgpuRenderer, render: &mut GuiFrameRenderState, root: &Fr
     let view = target.create_view(&Default::default());
     let atlas = render.compositor.glyph_atlas.as_mut().unwrap();
     atlas.set_current_frame_fonts(root.font_bindings());
-    renderer.render_frame_glyphs(&view, root, atlas, mapping(root), false, None, None, None, None);
+    renderer.render_frame_glyphs(&view, root, atlas, mapping(root), false, None, None, None);
     if panes {
         render_pane_layers(renderer, render, &view, root, (W, H)).unwrap();
     }
@@ -165,7 +165,7 @@ fn a_pane_draws_its_slots_picture_in_its_rect_and_the_root_keeps_its_own_fonts()
     // bound and the atlas whole.
     let target = target(&renderer);
     let view = target.create_view(&Default::default());
-    renderer.render_frame_glyphs(&view, &root, render.compositor.glyph_atlas.as_mut().unwrap(), mapping(&root), false, None, None, None, None);
+    renderer.render_frame_glyphs(&view, &root, render.compositor.glyph_atlas.as_mut().unwrap(), mapping(&root), false, None, None, None);
     assert_eq!(pixels(&renderer, &target), before);
 }
 

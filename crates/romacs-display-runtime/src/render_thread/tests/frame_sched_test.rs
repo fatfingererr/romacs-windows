@@ -313,7 +313,6 @@ fn occluded_window_retains_demand_and_does_not_present() {
         WindowPresentationState {
             visible: true,
             occluded: true,
-            focused: false,
         },
     );
     assert_eq!(
@@ -352,14 +351,12 @@ fn exposure_issues_exactly_one_recovery_request() {
         WindowPresentationState {
             visible: true,
             occluded: true,
-            focused: false,
         },
     );
     c.submit_demand(win(1), composite_cursor(), now);
     let exposed = WindowPresentationState {
         visible: true,
         occluded: false,
-        focused: true,
     };
     assert_eq!(
         c.update_window_state(win(1), exposed),
@@ -429,7 +426,7 @@ fn changing_max_rate_reanchors_without_waiting_for_the_old_period() {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::MaxRate(NonZeroU16::new(rate).unwrap()),
-        reason: DemandReason::CursorColorCycle,
+        reason: DemandReason::AnimatedBorder,
     };
 
     assert_eq!(
@@ -466,7 +463,7 @@ fn max_rate_preserves_its_phase_after_a_year_of_missed_frames() {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::MaxRate(rate),
-        reason: DemandReason::CursorColorCycle,
+        reason: DemandReason::AnimatedBorder,
     };
 
     c.submit_demand(win(1), demand, now);
@@ -501,7 +498,7 @@ fn late_reconciliation_consumes_the_expired_schedule_exactly_once() {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::MaxRate(std::num::NonZeroU16::new(1).unwrap()),
-        reason: DemandReason::CursorColorCycle,
+        reason: DemandReason::AnimatedBorder,
     };
 
     assert_eq!(
@@ -520,7 +517,7 @@ fn late_reconciliation_consumes_the_expired_schedule_exactly_once() {
         PacingAction::RequestRedraw
     );
     let plan = c.begin_frame(win(1), tick_at(late));
-    assert!(plan.reasons.contains(DemandReason::CursorColorCycle));
+    assert!(plan.reasons.contains(DemandReason::AnimatedBorder));
     assert_eq!(
         c.submit_demand(win(1), demand, late.plus(Duration::from_nanos(1))),
         PacingAction::WakeAt(now.plus(Duration::from_secs(2))),
@@ -739,12 +736,10 @@ fn on_demand_folds_into_next_frame_without_driving_one() {
 }
 
 #[test]
-fn set_occluded_preserves_focus_and_issues_single_recovery() {
+fn set_occluded_issues_single_recovery() {
     let mut c = FrameCoordinator::new();
     let now = t0();
-    // Focus is set first, then occlusion toggles; occlusion must not clobber
-    // the recorded focus, and exposure with demand issues one recovery.
-    c.set_focused(win(1), false);
+    // Exposure with demand issues one recovery.
     c.submit_demand(win(1), composite_cursor(), now);
     assert_eq!(c.set_occluded(win(1), true), PacingAction::Sleep);
     assert!(!c.is_eligible(win(1)));
@@ -777,31 +772,6 @@ fn set_visible_gates_presentation_like_occlusion() {
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
     assert!(!plan.should_present);
     assert_eq!(c.set_visible(win(1), true), PacingAction::RequestRedraw);
-}
-
-#[test]
-fn focus_change_does_not_gate_presentation() {
-    let mut c = FrameCoordinator::new();
-    let now = t0();
-    c.submit_demand(win(1), composite_cursor(), now);
-    // Losing focus keeps the window eligible; no spurious recovery on regain.
-    assert_eq!(c.set_focused(win(1), false), PacingAction::Sleep);
-    assert!(c.is_eligible(win(1)));
-    assert_eq!(c.set_focused(win(1), true), PacingAction::Sleep);
-    let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
-    assert!(plan.should_present);
-}
-
-#[test]
-fn is_focused_reflects_set_focused_and_defaults_true() {
-    let mut c = FrameCoordinator::new();
-    // Unknown window defaults to focused (ambient effects not suppressed
-    // before the first focus report).
-    assert!(c.is_focused(win(1)));
-    c.set_focused(win(1), false);
-    assert!(!c.is_focused(win(1)));
-    c.set_focused(win(1), true);
-    assert!(c.is_focused(win(1)));
 }
 
 #[test]
@@ -901,7 +871,6 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
         vec![
             "editor_commit",
             "cursor_animation",
-            "cursor_color_cycle",
             "finite_effect",
             "transition",
             "pane_motion",
@@ -914,15 +883,10 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "platform_redraw",
             "debug_capture",
             "redisplay",
-            "cursor_effect",
-            "window_effect",
-            "text_effect",
-            "scroll_effect",
-            "decorative_effect",
-            "transient_effect",
+            "animated_border",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 21);
+    assert_eq!(DemandReason::COUNT, 15);
 }
 
 #[test]
@@ -958,8 +922,8 @@ fn plan_attributes_the_frame_to_its_driving_reasons() {
 
 #[test]
 fn an_ambient_24_hz_demand_attributes_every_frame_it_drives() {
-    // The shape of the idle cursor-color-cycle load: one standing MaxRate
-    // demand paces a frame per period, and each of those frames names it.
+    // One standing MaxRate demand paces a frame per period, and each of
+    // those frames names it.
     let mut c = FrameCoordinator::new();
     let now = t0();
     let cycle = FrameDemand {
@@ -967,14 +931,14 @@ fn an_ambient_24_hz_demand_attributes_every_frame_it_drives() {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::MaxRate(std::num::NonZeroU16::new(24).unwrap()),
-        reason: DemandReason::CursorColorCycle,
+        reason: DemandReason::AnimatedBorder,
     };
     let mut attributed = 0;
     for i in 0..10 {
         let at = now.plus(ms(42 * i));
         c.submit_demand(win(1), cycle, at);
         let plan = c.begin_frame(win(1), tick_at(at));
-        if plan.reasons.contains(DemandReason::CursorColorCycle) {
+        if plan.reasons.contains(DemandReason::AnimatedBorder) {
             attributed += 1;
         }
     }
@@ -1056,7 +1020,7 @@ fn servicing_never_leaves_an_elapsed_wake_deadline() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::MaxRate(std::num::NonZeroU16::new(60).unwrap()),
-            reason: DemandReason::CursorColorCycle,
+            reason: DemandReason::AnimatedBorder,
         },
         now,
     );

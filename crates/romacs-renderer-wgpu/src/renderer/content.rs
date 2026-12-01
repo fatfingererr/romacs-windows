@@ -507,7 +507,7 @@ impl WgpuRenderer {
                             *thumb_size,
                         )
                     };
-                    let radius = tw.min(th) * self.effects.scroll_bar.thumb_radius;
+                    let radius = tw.min(th) * super::layer_chrome::SCROLL_BAR_THUMB_RADIUS;
                     scroll_bar_thumbs.push((tx, ty, tw, th, radius, *thumb_color));
                 }
                 _ => {}
@@ -529,7 +529,6 @@ impl WgpuRenderer {
         let mut behind_text_cursor_vertices: Vec<RectVertex> = Vec::new();
         let mut cursor_glow_vertices = Vec::new();
         for cursor in &frame.window_cursors {
-            let cursor_effects = frame.effective_window_cursor_effects(cursor.window_id, &self.effects).clone();
             let (x, y, width, height) = frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
@@ -543,7 +542,6 @@ impl WgpuRenderer {
                 cursor.style,
                 &cursor.color,
                 cursor.cursor_fg,
-                &cursor_effects,
                 cursor_visible,
                 &animated_cursor_with_offset,
                 cursor.active,

@@ -302,12 +302,10 @@ fn snapshot(fractional: bool) {
             intent: ContentTransitionIntent::Replace,
         });
     detect_frame_transitions(
-        &mut renderer,
+        &renderer,
         &mut render.compositor.transitions,
-        &Default::default(),
         &root.take_transition_hints(),
         Default::default(),
-        &mut render.compositor.dirty,
     );
     assert!(render.compositor.transitions.has_active());
     render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));

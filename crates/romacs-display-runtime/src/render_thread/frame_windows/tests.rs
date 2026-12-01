@@ -1475,23 +1475,6 @@ fn a_new_window_has_never_had_its_titlebar_clicked() {
 }
 
 #[test]
-fn a_new_window_counts_its_creation_as_activity_so_it_does_not_dim_at_once() {
-    // IdleDimState deliberately has no Default: there is no honest zero value
-    // for "when was this window last active", and treating None as "idle
-    // forever" would dim a freshly-opened window immediately.
-    let created = romacs_display_protocol::frame_time::observe_platform_now();
-    let idle = crate::render_thread::state::IdleDimState::new(created);
-    assert_eq!(idle.last_activity_time, created);
-    assert_eq!(idle.current_alpha, 0.0);
-    assert!(!idle.active);
-    // No time has passed as of creation, so nothing is idle yet.
-    assert_eq!(
-        created.saturating_since(idle.last_activity_time),
-        std::time::Duration::ZERO
-    );
-}
-
-#[test]
 fn a_hit_test_goes_through_the_projection_rather_than_the_raw_surface_point() {
     use romacs_display_protocol::{
         DisplayWindowId, FrameRect, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,

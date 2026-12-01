@@ -145,10 +145,6 @@ pub(crate) enum Cadence {
 pub(crate) enum DemandReason {
     EditorCommit,
     CursorAnimation,
-    /// Infinite ambient compositor-only demand: the cursor color cycle
-    /// (Stage 3 tracer bullet). Distinct from CursorAnimation so its MaxRate
-    /// phase anchor cannot collide with a cursor animation's.
-    CursorColorCycle,
     FiniteEffect,
     Transition,
     /// Panes travelling between two layouts. Distinct from `Transition`, which
@@ -182,15 +178,8 @@ pub(crate) enum DemandReason {
     /// dirty while an animation it draws goes on. The scenes alone are
     /// `frame_stats::SCENE_COMMITS`.
     Redisplay,
-    /// Render-effect families (Stage 6). Each names the group animating so
-    /// diagnostics can answer "why is this window still rendering?" without
-    /// per-effect logging.
-    CursorEffect,
-    WindowEffect,
-    TextEffect,
-    ScrollEffect,
-    DecorativeEffect,
-    TransientEffect,
+    /// A box border drawn in an animated style.
+    AnimatedBorder,
 }
 
 impl DemandReason {
@@ -417,12 +406,11 @@ pub(crate) enum SubmissionResult {
     Timeout,
 }
 
-/// Visibility/focus state relevant to presentation.
+/// Visibility state relevant to presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WindowPresentationState {
     pub visible: bool,
     pub occluded: bool,
-    pub focused: bool,
 }
 
 impl Default for WindowPresentationState {
@@ -430,7 +418,6 @@ impl Default for WindowPresentationState {
         Self {
             visible: true,
             occluded: false,
-            focused: true,
         }
     }
 }
@@ -909,10 +896,10 @@ impl FrameCoordinator {
         }
     }
 
-    /// Update visibility/focus/occlusion wholesale. Regaining eligibility with
+    /// Update visibility/occlusion wholesale. Regaining eligibility with
     /// retained demand issues exactly one recovery request.
     // Full-replace form kept for initialization/tests; the runtime drives
-    // per-field transitions through set_occluded/set_focused/set_visible.
+    // per-field transitions through set_occluded/set_visible.
     #[cfg(test)]
     pub(crate) fn update_window_state(
         &mut self,
@@ -938,27 +925,11 @@ impl FrameCoordinator {
         self.mutate_presentation(id, |p| p.visible = visible)
     }
 
-    /// Update focus. Focus does not gate presentation, but it is scheduling
-    /// input for ambient-effect policy (plan: visibility and power policy).
-    pub(crate) fn set_focused(&mut self, id: NativeWindowId, focused: bool) -> PacingAction {
-        self.mutate_presentation(id, |p| p.focused = focused)
-    }
-
     /// Whether a window is eligible to present (visible and not occluded).
     pub(crate) fn is_eligible(&self, id: NativeWindowId) -> bool {
         self.windows
             .get(&id)
             .map(|ws| ws.eligible())
-            .unwrap_or(true)
-    }
-
-    /// Whether a window is focused. Unknown windows default to focused (a
-    /// window that has never reported focus should not have ambient effects
-    /// suppressed).
-    pub(crate) fn is_focused(&self, id: NativeWindowId) -> bool {
-        self.windows
-            .get(&id)
-            .map(|ws| ws.presentation.focused)
             .unwrap_or(true)
     }
 

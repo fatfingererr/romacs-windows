@@ -1,6 +1,6 @@
 //! Cursor visuals owned by the compositor.
 //!
-//! Motion, size transitions and the click halo are renderer-owned
+//! Motion and size transitions are renderer-owned
 //! visual state layered over the immutable editor scene; none of them changes
 //! the cursor position the evaluator committed.
 //!
@@ -35,19 +35,6 @@ impl GuiFrameRenderState {
         }
         self.compositor.dirty = true;
         true
-    }
-
-    pub(in crate::render_thread) fn trigger_click_halo(
-        &mut self,
-        x: f32,
-        y: f32,
-        now: romacs_display_protocol::frame_time::EventTime,
-        duration_ms: u32,
-    ) {
-        self.compositor
-            .renderer_effects
-            .trigger_click_halo(x, y, now.into_instant(), duration_ms);
-        self.compositor.dirty = true;
     }
 
     pub(in crate::render_thread) fn tick_cursor_size_animation(
