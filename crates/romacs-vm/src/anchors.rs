@@ -225,6 +225,22 @@ impl AnchorTree {
         self.pins.drain(first..=last);
         true
     }
+    /// The pinned positions, in the order `move_pins' visits them.
+    pub(crate) fn pin_positions(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pins.iter().map(|p| p.pos)
+    }
+    /// Whether any position is pinned.
+    pub(crate) fn has_pins(&self) -> bool {
+        !self.pins.is_empty()
+    }
+    /// Move each pin to where TO says its position went, as an edit made
+    /// outside `insert` and `delete` moves the markers (`transpose-regions`,
+    /// a multibyte conversion's character boundaries).
+    pub(crate) fn move_pins(&mut self, mut to: impl FnMut(u32) -> u32) {
+        for pin in &mut self.pins {
+            pin.pos = to(pin.pos);
+        }
+    }
     /// The pins after an insertion of LEN at POS, as `insert` moves a
     /// left-biased anchor.
     fn insert_pins(&mut self, pos: u32, len: u32, before_markers: bool) {
@@ -323,11 +339,9 @@ impl AnchorTree {
         }
         find(self, self.root, 0, (pos, bias == Bias::Right), &predicate)
     }
-    /// Whether any anchor or pin lies at a position in A..=B.
+    /// Whether any anchor lies at a position in A..=B. Pins are no
+    /// markers: they are not asked about here.
     pub fn any_between(&self, a: u32, b: u32) -> bool {
-        self.pins.iter().any(|p| (a..=b).contains(&p.pos)) || self.any_anchor_between(a, b)
-    }
-    fn any_anchor_between(&self, a: u32, b: u32) -> bool {
         fn any(t: &AnchorTree, i: u32, offset: u32, a: u32, b: u32) -> bool {
             if i == NIL {
                 return false;

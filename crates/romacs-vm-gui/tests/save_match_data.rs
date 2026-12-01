@@ -61,6 +61,11 @@ const CASES: &str = r###"
 (progn (string-match "\\(x\\)?y" "y") (save-match-data (string-match "q" "q")) (smd-state nil))
 (progn (set-match-data nil) (save-match-data (string-match "q" "q")) (list (match-data) (match-beginning 0)))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (erase-buffer) (insert "new")) (smd-state b)))
+(let ((b (generate-new-buffer "smd"))) (with-current-buffer b (set-buffer-multibyte nil) (insert "a\303\251b\303\251c") (set-match-data (list 3 6 b)) (save-match-data (set-buffer-multibyte t)) (list (car (smd-state b)) (buffer-size))))
+(let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 6 7 12)) (list (smd-state b) (buffer-string))))
+(let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 6 7 12 t)) (list (smd-state b) (buffer-string))))
+(let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12)) (list (smd-state b) (buffer-string))))
+(let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12 t)) (list (smd-state b) (buffer-string))))
 "###;
 
 /// The probe: PRELUDE, then each case's value, or the error it signals, on

@@ -153,9 +153,9 @@ impl Vm {
             return Ok(());
         };
         for byte in at {
-            // A conversion can leave a pin inside a character: it stands
-            // at that character's start.
-            let char_at = (0..=*byte as usize).rev().find_map(|b| t.char_of_byte(ByteOffset(b)).ok());
+            // A pin left inside a character stands at its end, as GNU's
+            // markers do after a conversion (advance_to_char_boundary).
+            let char_at = (*byte as usize..=t.len_bytes()).find_map(|b| t.char_of_byte(ByteOffset(b)).ok());
             *byte = u32::try_from(char_at.ok_or("match position")?.0 + 1).map_err(|_| "buffer too large")?;
         }
         Ok(())

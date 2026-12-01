@@ -210,5 +210,8 @@ fn pins_are_taken_by_id() {
     let mut out = Vec::new();
     assert!(t.take_pins(2, &mut out));
     assert_eq!(out, [2, 3]);
-    assert!(t.any_between(4, 4) && !t.any_between(2, 3));
+    assert!(!t.any_between(4, 4), "pins are no markers");
+    t.move_pins(|p| p + 1);
+    assert!(t.take_pins(3, &mut out));
+    assert_eq!(out, [2, 3, 5]);
 }
