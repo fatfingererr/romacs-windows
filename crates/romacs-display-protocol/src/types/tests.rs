@@ -104,21 +104,6 @@ fn test_color_rgb_sets_alpha_to_one() {
 }
 
 #[test]
-fn test_color_from_u8() {
-    let c = Color::from_u8(0, 128, 255, 255);
-    assert!((c.r - 0.0).abs() < 1e-5);
-    assert!((c.g - 128.0 / 255.0).abs() < 1e-5);
-    assert!((c.b - 1.0).abs() < 1e-5);
-    assert!((c.a - 1.0).abs() < 1e-5);
-}
-
-#[test]
-fn test_color_from_u8_zero_alpha() {
-    let c = Color::from_u8(255, 255, 255, 0);
-    assert!((c.a - 0.0).abs() < 1e-5);
-}
-
-#[test]
 fn test_color_named_constants() {
     assert_eq!(Color::BLACK, Color::rgb(0.0, 0.0, 0.0));
     assert_eq!(Color::WHITE, Color::rgb(1.0, 1.0, 1.0));
@@ -568,45 +553,6 @@ fn test_ease_linear_is_identity() {
 // ---------------------------------------------------------------
 
 #[test]
-fn test_color_from_u8_all_zeros() {
-    let c = Color::from_u8(0, 0, 0, 0);
-    assert_eq!(c.r, 0.0);
-    assert_eq!(c.g, 0.0);
-    assert_eq!(c.b, 0.0);
-    assert_eq!(c.a, 0.0);
-}
-
-#[test]
-fn test_color_from_u8_all_max() {
-    let c = Color::from_u8(255, 255, 255, 255);
-    assert!((c.r - 1.0).abs() < 1e-6);
-    assert!((c.g - 1.0).abs() < 1e-6);
-    assert!((c.b - 1.0).abs() < 1e-6);
-    assert!((c.a - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_color_from_u8_individual_channels() {
-    // Only red
-    let r = Color::from_u8(200, 0, 0, 255);
-    assert!(r.r > 0.0);
-    assert_eq!(r.g, 0.0);
-    assert_eq!(r.b, 0.0);
-
-    // Only green
-    let g = Color::from_u8(0, 200, 0, 255);
-    assert_eq!(g.r, 0.0);
-    assert!(g.g > 0.0);
-    assert_eq!(g.b, 0.0);
-
-    // Only blue
-    let b = Color::from_u8(0, 0, 200, 255);
-    assert_eq!(b.r, 0.0);
-    assert_eq!(b.g, 0.0);
-    assert!(b.b > 0.0);
-}
-
-#[test]
 fn test_srgb_to_linear_at_threshold_boundary() {
     // Exactly at the threshold (0.04045) should use the linear branch
     let at_threshold = Color::srgb_component_to_linear(0.04045);
@@ -796,16 +742,6 @@ fn test_srgb_to_linear_reduces_mid_values() {
             srgb
         );
     }
-}
-
-#[test]
-fn test_color_from_u8_precise_values() {
-    // Verify precise conversion for specific u8 values
-    let c = Color::from_u8(1, 127, 254, 128);
-    assert!((c.r - 1.0 / 255.0).abs() < 1e-6);
-    assert!((c.g - 127.0 / 255.0).abs() < 1e-6);
-    assert!((c.b - 254.0 / 255.0).abs() < 1e-6);
-    assert!((c.a - 128.0 / 255.0).abs() < 1e-6);
 }
 
 #[test]

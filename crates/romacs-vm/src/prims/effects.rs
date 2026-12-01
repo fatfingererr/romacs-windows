@@ -6,20 +6,15 @@ use super::*;
 // effect or property, or a value of the wrong kind, is an error and
 // changes nothing.
 defsubr! { name = "romacs--effect-set", gnu = "romacs:display", effect = Global,
-fn effect_set(cx, effect: Value; rest properties) { cx.effect_set(effect, properties, false) }}
-
-// Set EFFECT to its defaults with PROPERTIES over them, as one change: the
-// whole state of an effect configured one plist at a time.
-defsubr! { name = "romacs--effect-replace", gnu = "romacs:display", effect = Global,
-fn effect_replace(cx, effect: Value; rest properties) { cx.effect_set(effect, properties, true) }}
+fn effect_set(cx, effect: Value; rest properties) { cx.effect_set(effect, properties) }}
 
 // EFFECT's requested properties as a plist.
 defsubr! { name = "romacs-effect-get", gnu = "romacs:display", effect = Reads,
 fn effect_get(cx, effect: Value) { cx.effect_get(effect) }}
 
-// The effects there are; with SCOPE `shader' only the decorative ones.
+// The effects there are.
 defsubr! { name = "romacs-effect-names", gnu = "romacs:display", effect = Reads,
-fn effect_names(cx; optional scope: Value) { cx.effect_names(scope) }}
+fn effect_names(cx) { cx.effect_names() }}
 
 // EFFECT's properties, each (KEYWORD KIND . NAMES).
 defsubr! { name = "romacs-effect-schema", gnu = "romacs:display", effect = Reads,

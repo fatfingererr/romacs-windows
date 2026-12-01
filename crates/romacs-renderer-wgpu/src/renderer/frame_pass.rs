@@ -46,19 +46,12 @@ pub(super) struct FrameParams<'a> {
     /// drawn, and while a pane is in motion those name different pixels. A
     /// draw phase has no way to tell them apart, so it is given the answer.
     pub(super) hovered_scroll_bar: Option<ScrollBarIdentity>,
-    // RGB-pair gradient endpoints; a dedicated type alias would add little here.
-    #[allow(clippy::type_complexity)]
-    pub(super) background_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
-    /// Logical frame size from `prepare_frame_uniforms`.
+    /// Logical frame width from `prepare_frame_uniforms`.
     pub(super) logical_w: f32,
-    pub(super) logical_h: f32,
     /// Native pixels per logical pixel for device-defined decoration widths.
     pub(super) device_scale: DeviceScale,
     pub(super) glyph_cull_bounds: Option<Rect>,
     pub(super) face_debug_call_id: u64,
-    /// Whether line/scroll-spacing animations are active this frame
-    /// (glyph Y positions then go through `line_y_offset`).
-    pub(super) has_line_anims: bool,
 }
 
 /// The active render pass plus the per-frame params, handed to each draw

@@ -7,10 +7,9 @@ use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, Visual
 
 impl Leaf<'_> {
     /// `romacs--effect-set': EFFECT's PROPERTIES, keyword and value pairs,
-    /// over its current ones, or with RESET over its defaults
-    /// (`romacs--effect-replace'). The whole change validates before any of
-    /// it applies.
-    pub(crate) fn effect_set(&mut self, effect: Value, properties: &[Value], reset: bool) -> Out {
+    /// over its current ones. The whole change validates before any of it
+    /// applies.
+    pub(crate) fn effect_set(&mut self, effect: Value, properties: &[Value]) -> Out {
         let effect = self.symbol_name(effect)?;
         if properties.len() % 2 != 0 {
             return Err(Fault::Error(format!("romacs--effect-set: `{effect}' needs a value for each property")));
@@ -19,11 +18,8 @@ impl Leaf<'_> {
             .chunks(2)
             .map(|pair| Ok((self.symbol_name(pair[0])?.trim_start_matches(':').to_owned(), self.effect_value(pair[1])?)))
             .collect::<std::result::Result<Vec<_>, Fault>>()?;
-        let operations: Vec<EffectOperation> = reset.then(|| EffectOperation::reset(effect.as_str())).into_iter()
-            .chain([EffectOperation::set(effect.as_str(), properties)])
-            .collect();
         let next = self.vm.visual
-            .apply_effects(&operations)
+            .apply_effects(&[EffectOperation::set(effect.as_str(), properties)])
             .map_err(|error| Fault::Error(error.to_string()))?;
         self.vm.set_visual_config(next);
         Ok(Value::NIL)
@@ -41,14 +37,9 @@ impl Leaf<'_> {
         Ok(self.list(&items))
     }
 
-    /// `romacs-effect-names': every effect, or with SCOPE `shader' the
-    /// decorative ones.
-    pub(crate) fn effect_names(&mut self, scope: Value) -> Out {
-        let names = match self.symbol_name(scope)?.as_str() {
-            "nil" => self.vm.visual.effect_names(),
-            "shader" => self.vm.visual.effects.effect_names(),
-            other => return Err(Fault::Error(format!("romacs-effect-names: SCOPE is nil or shader, not `{other}'"))),
-        };
+    /// `romacs-effect-names': every effect.
+    pub(crate) fn effect_names(&mut self) -> Out {
+        let names = self.vm.visual.effect_names();
         let names: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
         Ok(self.list(&names))
     }
@@ -66,9 +57,6 @@ impl Leaf<'_> {
                 PropertyKind::Integer => ("integer", &[]),
                 PropertyKind::Number => ("number", &[]),
                 PropertyKind::UnitInterval => ("unit-interval", &[]),
-                PropertyKind::Percentage => ("percentage", &[]),
-                PropertyKind::Color => ("color", &[]),
-                PropertyKind::ColorList => ("color-list", &[]),
                 PropertyKind::Seconds => ("seconds", &[]),
                 PropertyKind::Symbol(names) => ("symbol", names),
             };
@@ -85,11 +73,6 @@ impl Leaf<'_> {
         }
         if let Ok(n) = value.as_integer() { return Ok(EffectValue::Integer(n)); }
         if let Ok(n) = self.float_value(value) { return Ok(EffectValue::Number(n)); }
-        if let Ok(text) = self.string_text(value) { return Ok(EffectValue::String(text)); }
-        if let Some((_, _)) = self.pair(value) {
-            let items = self.vm.list_values(value).map_err(Fault::Error)?;
-            return items.into_iter().map(|item| self.effect_value(item)).collect::<std::result::Result<_, _>>().map(EffectValue::List);
-        }
         Ok(EffectValue::Symbol(self.symbol_name(value)?))
     }
 
@@ -99,11 +82,6 @@ impl Leaf<'_> {
             EffectValue::Integer(n) => Value::integer(*n).map_err(Fault::Error)?,
             EffectValue::Number(n) => self.float(*n),
             EffectValue::Symbol(name) => self.intern(name),
-            EffectValue::String(text) => self.string(text),
-            EffectValue::List(items) => {
-                let items = items.iter().map(|item| self.lisp_effect_value(item)).collect::<std::result::Result<Vec<_>, _>>()?;
-                self.list(&items)
-            }
         })
     }
 }

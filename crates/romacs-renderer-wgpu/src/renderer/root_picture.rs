@@ -86,7 +86,6 @@ impl PaintTarget<'_> {
             self.animated_cursor,
             None,
             None,
-            None,
         );
     }
 }
@@ -109,9 +108,6 @@ struct Shown {
     indexed: Indexed,
     scale_bits: u32,
     subpixel: bool,
-    /// The renderer's effect settings it was drawn under: a pass reads some
-    /// even with every effect off (a scroll bar's track opacity).
-    effects: crate::effect_config::EffectsConfig,
     pictured: bool,
     /// Per cursor slot: the glyph that places a cursor there and the box of
     /// the glyphs in it (`slot_facts`), found once per shown frame.
@@ -178,7 +174,7 @@ impl RootPicture {
         let shown = self
             .shown
             .take()
-            .filter(|s| s.scale_bits == scale_bits && s.subpixel == subpixel && s.effects == renderer.effects);
+            .filter(|s| s.scale_bits == scale_bits && s.subpixel == subpixel);
         let repeats = shown
             .as_ref()
             .is_some_and(|s| damage::repeats(&s.indexed.frame, frame));
@@ -197,14 +193,13 @@ impl RootPicture {
                 damage::plan(&s.indexed, frame, &runs, inks, renderer.scale_factor())
             }
         };
-        let keep = |frame: &FrameGlyphBuffer, runs: Vec<Run>, pictured, effects| Shown {
+        let keep = |frame: &FrameGlyphBuffer, runs: Vec<Run>, pictured| Shown {
             indexed: Indexed {
                 frame: frame.glyph_pass_copy(),
                 runs,
             },
             scale_bits,
             subpixel,
-            effects,
             pictured,
             slots: HashMap::new(),
         };
@@ -213,7 +208,7 @@ impl RootPicture {
             // next frame may not repeat it (scrolling, a change of theme).
             (Plan::Whole, _) => {
                 target.paint_direct(renderer, atlas, frame);
-                self.shown = Some(keep(frame, runs, false, renderer.effects.clone()));
+                self.shown = Some(keep(frame, runs, false));
                 return Painted::Direct;
             }
             // Repeating, wholly or in part, a frame the picture does not
@@ -223,7 +218,7 @@ impl RootPicture {
                 (self.repaint(renderer, atlas, shown, mapping), Painted::Whole)
             }
             (Plan::Regions { .. }, Some(shown)) if !shown.pictured => (
-                self.repaint(renderer, atlas, keep(frame, runs, true, renderer.effects.clone()), mapping),
+                self.repaint(renderer, atlas, keep(frame, runs, true), mapping),
                 Painted::Whole,
             ),
             (Plan::Clean { rows }, Some(mut shown)) => {
@@ -239,7 +234,7 @@ impl RootPicture {
                 },
                 Some(_),
             ) => {
-                let mut shown = keep(frame, runs, true, renderer.effects.clone());
+                let mut shown = keep(frame, runs, true);
                 if !self.carry(renderer, &moves) {
                     // No texture to move through: picture the frame whole.
                     let shown = self.repaint(renderer, atlas, shown, mapping);
@@ -337,7 +332,7 @@ impl RootPicture {
         let picture = self.texture.view().clone();
         for scissor in scissors {
             with_glyphs(&mut shown.indexed.frame, Vec::new(), false, |sub| {
-                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, None, None, true, Some(scissor));
+                renderer.render_frame_glyphs_impl(&picture, sub, atlas, mapping, false, None, None, None, true, Some(scissor));
             });
         }
     }
@@ -368,7 +363,6 @@ impl RootPicture {
                         None,
                         None,
                         None,
-                        None,
                         true,
                         Some(scissor),
                     );
@@ -392,7 +386,7 @@ impl RootPicture {
         let cursors = std::mem::take(&mut shown.indexed.frame.window_cursors);
         let frame = &shown.indexed.frame;
         ((), self.reach, self.rows) = reach::seen(|| {
-            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None, None, None);
+            renderer.render_frame_glyphs(&picture, frame, atlas, mapping, false, None, None, None);
         });
         shown.indexed.frame.window_cursors = cursors;
         shown.pictured = true;
@@ -465,7 +459,6 @@ impl RootPicture {
                             animated_cursor,
                             None,
                             None,
-                            None,
                             true,
                             Some(scissor),
                         );
@@ -500,7 +493,7 @@ fn with_glyphs(
     cursors: bool,
     draw: impl FnOnce(&FrameGlyphBuffer),
 ) {
-    let all = std::mem::replace(&mut frame.glyphs, glyphs);
+    let all = std::mem::replace(&mut frame.glyphs, glyphs.into());
     let kept = if cursors {
         Vec::new()
     } else {

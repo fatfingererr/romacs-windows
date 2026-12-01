@@ -20,7 +20,6 @@ pub use child_frames::{ChildPreparationError, PreparedChildFrame};
 mod composition_ring;
 pub use composition_ring::CompositionRing;
 mod content;
-mod cursor_effects;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
@@ -32,12 +31,10 @@ mod paint;
 mod panes;
 mod target;
 pub use target::{NativeContentPlacement, RenderTarget};
-mod effect_common;
-mod effects_state;
+mod frame_effects;
 mod frame_pass;
 mod full_frame_texture;
 pub use full_frame_texture::FullFrameTexture;
-mod fx_state;
 mod glyphs;
 mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
@@ -46,12 +43,10 @@ mod layer_backgrounds;
 mod layout_pass;
 pub use layout_pass::{PaneBlit, PaneSource};
 mod layer_chrome;
-mod layer_effects;
 mod layer_media;
 mod layer_text;
 mod media;
 mod models;
-mod pattern_effects;
 mod pointer_override;
 mod resources;
 mod root_picture;
@@ -64,10 +59,8 @@ pub use snapshot_pool::{SnapshotLease, SnapshotSize, texture_bytes};
 mod stats;
 mod transitions;
 mod ui_overlays;
-mod window_effects;
 
-pub use fx_state::RendererFrameEffects;
-pub(crate) use fx_state::*;
+pub use frame_effects::RendererFrameEffects;
 pub(crate) use resources::*;
 pub use stats::*;
 
@@ -136,19 +129,15 @@ pub struct WgpuRenderer {
     /// re-resolve on the next redisplay walk; imperative handles cannot).
     pub(super) surface_recreatable: std::collections::HashMap<u32, bool>,
 
-    // All visual effect configurations
-    pub effects: crate::effect_config::EffectsConfig,
     /// How cursors are drawn (`romacs-cursor-look-*').
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
     /// The frame's focus light for its cursor: 1 focused, 0 not, between
     /// while it fades; the compositor sets it before each frame.
     pub cursor_light: f32,
-    /// Grouped per-effect animation state (transferred by frame-effects swaps)
-    pub(super) fx: EffectsState,
-    /// Free-running animation clocks (transferred with preserve-if-unset semantics)
-    pub(super) clocks: EffectClocks,
-    /// Ambient clocks shared by every frame context (not transferred)
-    pub(super) ambient: AmbientClocks,
+    /// What the frame being drawn left animating (`with_frame_effects`).
+    pub(super) frame_effects: RendererFrameEffects,
+    /// The renderer's epoch, which the shaders' time counts from.
+    pub(super) render_start_time: romacs_display_protocol::frame_time::EventTime,
     pub glyph_stats: GlyphRenderStats,
     /// Absolute time this frame's animation samples target (the frame tick's
     /// target presentation time). Set by the runtime before each render so
@@ -159,17 +148,6 @@ pub struct WgpuRenderer {
     /// Set once per frame from the scheduler's tick, so two effects drawn in
     /// the same frame cannot disagree about what time it is.
     pub(super) frame_sample: romacs_display_protocol::frame_time::FrameSample,
-    /// Monotonic frame counter, advanced with [`Self::set_frame_sample`].
-    ///
-    /// Effects that need pseudo-random per-entity values used to reach for
-    /// `Instant::now().elapsed().subsec_nanos()`, entropy disguised as a clock
-    /// read. The frame's time sample cannot replace that — it is constant
-    /// across a frame, so it would collapse a scatter to a single value. This
-    /// counter is the entropy input instead: mixed with an entity index by
-    /// `effect_common::effect_entity_seed`, it gives every entity in a frame a
-    /// different seed and the same entity a different seed each frame, and
-    /// unlike the clock it replays identically.
-    pub(super) frame_seq: u64,
 }
 
 impl WgpuRenderer {
@@ -981,14 +959,12 @@ impl WgpuRenderer {
             width,
             height,
             scale_factor,
-            effects: crate::effect_config::EffectsConfig::default(),
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
             cursor_light: 1.0,
-            fx: EffectsState::default(),
-            clocks: EffectClocks::default(),
-            ambient: AmbientClocks::default(),
+            frame_effects: RendererFrameEffects::default(),
+            // Adapter read: the render epoch, minted once at construction.
+            render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),
             glyph_stats: GlyphRenderStats::new(),
-            frame_seq: 0,
             frame_sample: romacs_display_protocol::frame_time::FrameSample::new(
                 romacs_display_protocol::frame_time::observe_platform_now(),
                 std::time::Duration::from_millis(16),
@@ -1092,9 +1068,6 @@ impl WgpuRenderer {
 
     pub fn set_frame_sample(&mut self, sample: romacs_display_protocol::frame_time::FrameSample) {
         self.frame_sample = sample;
-        // A new sample is a new frame, and `frame_seq` is what effect seeds
-        // vary on from frame to frame (see the field's doc comment).
-        self.frame_seq = self.frame_seq.wrapping_add(1);
     }
 
     /// Render a scene to the configured surface.
@@ -1804,7 +1777,7 @@ impl WgpuRenderer {
     fn frame_parameters(&self) -> draw::DrawParameters {
         let time = self
             .frame_sample
-            .since_at_presentation(self.ambient.render_start_time)
+            .since_at_presentation(self.render_start_time)
             .as_secs_f32();
         self.parameters(
             [

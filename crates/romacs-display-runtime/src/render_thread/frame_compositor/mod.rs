@@ -25,7 +25,6 @@ pub(in crate::render_thread) mod layout_continuity;
 pub(in crate::render_thread) mod layout_driver;
 mod media;
 pub(in crate::render_thread) mod motion;
-mod overlays;
 
 /// Glyph composition and rendering state for a frame window.
 pub(crate) struct FrameCompositor {

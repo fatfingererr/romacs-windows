@@ -14,8 +14,6 @@ use romacs_display_protocol::face::BoxVerticalEdges;
 mod fade_edges_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
-#[path = "offscreen_frame/indent_guides_test.rs"]
-mod indent_guides_test;
 #[path = "offscreen_frame/menu_test.rs"]
 mod menu_test;
 #[path = "offscreen_frame/opacity_test.rs"]
@@ -171,7 +169,6 @@ fn gnu_box_line_width_is_one_device_pixel_at_two_x_scale() {
         &mut h.atlas,
         mapping_for_scale(&frame, W, H, scale),
         false,
-        None,
         None,
         None,
         None,
@@ -508,7 +505,6 @@ fn renders_background_and_cursor(h: &mut Harness) {
         None,
         None,
         None,
-        None,
     );
     let buf = read_back(h);
     // A corner pixel is background (dark blue-ish), definitely not the red cursor.
@@ -611,7 +607,6 @@ fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
         None,
         None,
         None,
-        None,
     );
     let rendered = read_back(h);
     let sampled = px(&rendered, 24, 24);
@@ -707,7 +702,6 @@ fn unboxed_image_face_background_fills_the_glyph_box_extent() {
         None,
         None,
         None,
-        None,
     );
     let rendered = read_back(&h);
     let content = px(&rendered, 24, 24);
@@ -774,7 +768,6 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         None,
         None,
         None,
-        None,
     );
     let buf = read_back(&h);
 
@@ -805,7 +798,6 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
         None,
         None,
@@ -902,7 +894,6 @@ fn negative_box_line_width_paints_an_inset_border() {
         None,
         None,
         None,
-        None,
     );
     let buf = read_back(&h);
     let top = px(&buf, 40, 20);
@@ -965,7 +956,6 @@ fn negative_box_border_does_not_cover_a_one_cell_glyph() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
         None,
         None,
@@ -1078,7 +1068,6 @@ fn primary_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         None,
         None,
         None,
-        None,
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1124,7 +1113,6 @@ fn primary_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         None,
         None,
         None,
-        None,
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1167,7 +1155,6 @@ fn cursor_visible_false_suppresses_cursor() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
         None,
         None,
@@ -1273,7 +1260,6 @@ fn presented_pointer_integration_image_relief_flips_edge_polarity_without_moving
             &mut h.atlas,
             mapping_for(&frame, W, H),
             false,
-            None,
             None,
             None,
             selection,
@@ -1425,7 +1411,6 @@ fn composite_matches_full_render() {
         None,
         None,
         None,
-        None,
     );
     let full = read_tex(&h.renderer, &ta);
 
@@ -1437,7 +1422,6 @@ fn composite_matches_full_render() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
         None,
         None,
@@ -1490,14 +1474,11 @@ fn composite_matches_full_render() {
 /// blue cursor, as the compositor reuses it across cursor-only frames.
 /// Returns (the static scene alone, the red composite, the blue composite).
 fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    // The default config cycles cursor color from time; disable it so the
-    // frame's explicit cursor colors drive the pixels for this test.
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     let frame_a = frame_with_cursor(Color::rgb(1.0, 0.0, 0.0)); // red cursor
     let frame_b = frame_with_cursor(Color::rgb(0.0, 0.4, 1.0)); // blue cursor
 
     let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None, None, None);
+    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None, None, None);
     let bg = h.renderer.create_texture_bind_group(&vs);
 
     let composite = |h: &mut Harness, frame: Option<&FrameGlyphBuffer>, label: &str| {
@@ -1629,7 +1610,6 @@ fn filled_box_vertical_motion_keeps_destination_text_normal_until_arrival() {
     let Some(mut h) = try_harness() else {
         return;
     };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     let frame = filled_box_frame();
     h.atlas.set_current_frame_fonts(frame.font_bindings());
 
@@ -1642,7 +1622,6 @@ fn filled_box_vertical_motion_keeps_destination_text_normal_until_arrival() {
             mapping_for(&frame, W, H),
             visible,
             animated_cursor,
-            None,
             None,
             None,
         );
@@ -1690,7 +1669,6 @@ fn child_filled_box_motion_uses_the_same_inverse_video_contract() {
     let Some(mut h) = try_harness() else {
         return;
     };
-    h.renderer.effects.cursor_color_cycle.enabled = false;
     let frame = filled_box_frame();
     h.atlas.set_current_frame_fonts(frame.font_bindings());
     let offset_x = 4.0;
@@ -1706,7 +1684,6 @@ fn child_filled_box_motion_uses_the_same_inverse_video_contract() {
             &mut h.atlas,
             mapping_for(&frame, W, H),
             false,
-            None,
             None,
             None,
             None,
@@ -2263,7 +2240,6 @@ fn a_frame_drawn_mid_decode_shows_only_the_rows_that_have_arrived() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
         None,
         None,
         None,

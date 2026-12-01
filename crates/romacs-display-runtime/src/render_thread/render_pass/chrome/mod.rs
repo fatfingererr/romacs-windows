@@ -9,9 +9,9 @@
 //!   frame is configured that way, they occupy reserved geometry, and they do
 //!   not animate.
 //! - `transient_overlays` — the popup menu, the tooltip, the IME pre-edit box,
-//!   the visual bell, the FPS readout and the typing-speed readout. Each is
-//!   there because of something that just happened, and three of them are
-//!   still moving while they are drawn.
+//!   the visual bell and the FPS readout. Each is there because of something
+//!   that just happened, and two of them are still moving while they are
+//!   drawn.
 //!
 //! The two interleave, which is why neither half owns a run of the order: the
 //! corner mask is a band and it goes on *after* the visual bell, because it
@@ -53,8 +53,8 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
     scroll_indicators_enabled: bool,
     toolbar: &ToolbarResources,
 ) -> Result<(), super::surface::FrameRenderFailure> {
-    // Content overlays are the *editor's* picture — child frames, breadcrumbs,
-    // scroll indicators, watermarks — and belong to `scene`, which is where
+    // Content overlays are the *editor's* picture — child frames, scroll
+    // indicators — and belong to `scene`, which is where
     // they are drawn. They open this pass rather than closing `scene` because
     // both composition strategies call straight from their glyph pass into
     // this one; moving the call up to them is a change to those two files.
@@ -100,7 +100,6 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
         native.content_size().0,
         native.content_size().1,
     );
-    transient_overlays::draw_typing_speed(renderer, render, surface_view, frame);
     transient_overlays::draw_busy(
         renderer,
         render,

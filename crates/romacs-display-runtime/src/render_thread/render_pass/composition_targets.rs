@@ -45,9 +45,7 @@ fn native_content_required(
                         frame,
                         renderer.frame_sample(),
                         &render.compositor.pending,
-                        &renderer.effects,
                         plan.accept_transition_hints,
-                        plan.accept_derived_effects,
                     )
             })
 }

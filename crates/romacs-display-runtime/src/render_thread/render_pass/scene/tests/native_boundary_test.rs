@@ -12,7 +12,6 @@ pub(super) fn full_plan() -> crate::render_thread::render_quality::RenderFeature
         compose_offscreen: true,
         accept_transition_hints: true,
         accept_derived_effects: true,
-        accept_cursor_effects: true,
         apply_frame_post: false,
     }
 }
@@ -264,12 +263,10 @@ fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls
         draw_root(&mut renderer, &mut render, new.view(), &new_frame);
         renderer.set_frame_sample(FrameSample::new(origin, Duration::ZERO));
         detect_frame_transitions(
-            &mut renderer,
+            &renderer,
             &mut render.compositor.transitions,
-            &Default::default(),
             &new_frame.take_transition_hints(),
             Default::default(),
-            &mut render.compositor.dirty,
         );
         assert!(render.compositor.transitions.has_active());
         render.compositor.current_frame = Some(std::sync::Arc::new(new_frame.clone()));

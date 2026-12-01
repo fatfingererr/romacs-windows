@@ -1186,9 +1186,8 @@ impl Vm {
     }
     /// Where a compaction moves each table's entries, and the fillers
     /// in front of each (`Table::compaction_map`), in the order conses,
-    /// closures, cells, objects; what follows an object's index past the
-    /// tables moves with it (`owner-heaps`' owner buffers).
-    fn compaction_maps(&mut self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
+    /// closures, cells, objects.
+    fn compaction_maps(&self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
         let tables = [
             self.conses.compaction_map(pads),
             self.closures.compaction_map(pads),
@@ -1197,8 +1196,6 @@ impl Vm {
         ];
         let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
         let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
-        #[cfg(feature = "owner-heaps")]
-        self.owner_turns.compacted(&maps[3]);
         (fill, maps)
     }
     /// Whether this collection compacts the tables, moving their entries
@@ -1214,11 +1211,6 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
-        // An owner's entries never move (`owner_heaps.rs`).
-        #[cfg(feature = "owner-heaps")]
-        if self.has_owned_cards() {
-            return false;
-        }
         self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
     }
     /// A collection stopped: the tables hold no marks.

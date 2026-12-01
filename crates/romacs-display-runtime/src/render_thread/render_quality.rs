@@ -10,9 +10,7 @@ use romacs_display_protocol::motion_spec::MotionSpec;
 use std::num::NonZeroU16;
 use super::transitions::TransitionPolicy;
 
-use romacs_display_protocol::{
-    EffectOperation, EffectValue, FrameGlyphBuffer, VisualConfig,
-};
+use romacs_display_protocol::VisualConfig;
 
 /// Coarse cost class of the active adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,24 +102,18 @@ pub(super) struct RenderFeaturePlan {
     pub(super) compose_offscreen: bool,
     pub(super) accept_transition_hints: bool,
     pub(super) accept_derived_effects: bool,
-    pub(super) accept_cursor_effects: bool,
     pub(super) apply_frame_post: bool,
 }
 
 impl RenderFeaturePlan {
-    /// Materialize the execution view of a frame without changing the retained
-    /// committed frame. Runtime hints are one-shot inputs; a suppressed family
-    /// is consumed but cannot leak into renderer implementation code.
+    /// Filter a frame's one-shot runtime hints: a suppressed family is
+    /// consumed but cannot leak into renderer implementation code.
     pub(super) fn prepare_frame(
         self,
-        frame: &mut std::sync::Arc<FrameGlyphBuffer>,
         hints: &mut Vec<romacs_display_protocol::ContentTransitionHint>,
     ) {
         if !self.accept_transition_hints {
             hints.clear();
-        }
-        if !self.accept_cursor_effects && !frame.cursor_effects_by_window.is_empty() {
-            std::sync::Arc::make_mut(frame).cursor_effects_by_window.clear();
         }
     }
 }
@@ -272,7 +264,6 @@ impl RenderQualityPolicy {
                     || frame_has_theme_transition),
             accept_transition_hints: full,
             accept_derived_effects: full,
-            accept_cursor_effects: full,
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
     }
@@ -418,7 +409,7 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
 }
 
 /// CONFIG with nothing moving: no glide, no morph, no transition, no window
-/// or layer animation, no animated effect.  Every animation's switch is here,
+/// or layer animation.  Every animation's switch is here,
 /// so reduced motion and a software adapter cannot drift apart.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.cursor_motion.enabled = false;
@@ -427,22 +418,6 @@ fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.scroll_transition.enabled = false;
     config.window_animations.off = true;
     config.child_frame_animations.off = true;
-    let disable_effects = config
-        .effects
-        .effect_names()
-        .into_iter()
-        .filter(|name| {
-            config
-                .effects
-                .effect_values(name)
-                .is_ok_and(|properties| properties.iter().any(|(property, _)| property == "enabled"))
-        })
-        .map(|name| EffectOperation::set(name, [("enabled", EffectValue::Bool(false))]))
-        .collect::<Vec<_>>();
-    config.effects = config
-        .effects
-        .apply_effects(&disable_effects)
-        .expect("effect registry must be able to disable every enabled effect");
     config
 }
 
@@ -454,9 +429,6 @@ fn software_compat_visual_config(requested: &VisualConfig) -> VisualConfig {
     let layers = requested.child_frame_animations.off;
     let mut effective = motionless(requested.clone());
     effective.child_frame_animations.off = layers;
-    effective.effects.bg_pattern.style = 0;
-    effective.effects.mode_line_separator.style = 0;
-    effective.effects.scroll_bar.width = 0;
     effective
 }
 

@@ -32,9 +32,7 @@ pub(in crate::render_thread) struct ScrollObservation {
     /// Present only when the two presentations describe compatible pixels.
     ///
     /// A transition blits the retained image of the previous presentation into
-    /// the new one's clip, so it needs both to own the same region. Effects that
-    /// merely draw over the window — momentum glow, line spacing, velocity fade
-    /// — sample nothing and must not inherit that restriction.
+    /// the new one's clip, so it needs both to own the same region.
     pub(in crate::render_thread) transition: Option<TransitionInputs>,
 }
 

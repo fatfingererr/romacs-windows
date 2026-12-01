@@ -26,8 +26,6 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
     requested.cursor_look.morph = std::time::Duration::from_millis(90);
     requested.buffer_transition.enabled = true;
     requested.scroll_transition.enabled = true;
-    requested.effects.cursor_glow.enabled = true;
-    requested.effects.bg_pattern.style = 1;
 
     let policy = RenderQualityPolicy::negotiate(RenderBackendProfile::software(), &requested);
 
@@ -38,8 +36,7 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
         "software compatibility has a hard zero-cadence bound"
     );
     assert!(!policy.effective_visual_config().cursor_motion.enabled);
-    assert!(!policy.effective_visual_config().effects.cursor_glow.enabled);
-    assert_eq!(requested.effects.bg_pattern.style, 1);
+    assert!(requested.cursor_motion.enabled);
     assert_eq!(
         policy.frame_post_disposition(),
         FramePostDisposition::SuppressedByQualityPolicy
@@ -51,7 +48,6 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
             compose_offscreen: false,
             accept_transition_hints: false,
             accept_derived_effects: false,
-            accept_cursor_effects: false,
             apply_frame_post: false,
         }
     );
@@ -104,7 +100,6 @@ fn layers_animate_on_hardware_and_not_on_a_software_adapter() {
 #[test]
 fn reduced_motion_turns_every_animation_off() {
     let mut requested = VisualConfig::default();
-    requested.effects.cursor_glow.enabled = true;
     requested.buffer_transition.enabled = true;
     requested.motion.reduced = true;
     let effective = with_motion(requested);
@@ -112,5 +107,4 @@ fn reduced_motion_turns_every_animation_off() {
     assert!(effective.cursor_look.morph.is_zero());
     assert!(!effective.buffer_transition.enabled && !effective.scroll_transition.enabled);
     assert!(effective.window_animations.off && effective.child_frame_animations.off);
-    assert!(!effective.effects.cursor_glow.enabled);
 }

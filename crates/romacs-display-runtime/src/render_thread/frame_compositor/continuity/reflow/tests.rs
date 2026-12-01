@@ -30,7 +30,6 @@ fn window(buffer_id: u64, modiff: u64) -> WindowInfo {
         buffer_modiff: BufferModiff::new(modiff),
         bounds: romacs_display_protocol::types::Rect::new(0.0, 0.0, 800.0, 600.0),
         geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        line_number_field: None,
         mode_line_height: 20.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -38,8 +37,6 @@ fn window(buffer_id: u64, modiff: u64) -> WindowInfo {
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::from("scratch"),
-        buffer_file_name: String::new(),
-        modified: true,
     }
 }
 
