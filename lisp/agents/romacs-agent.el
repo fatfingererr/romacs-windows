@@ -733,14 +733,15 @@ policy but `allow', else one its run asks (`romacs-agent-asks')."
   "What SESSION does now, from its own facts: `waiting' while it says so
 or a live request of it is its user's to answer
 \(`romacs-agent--user-answers-p'), `working' while it starts or runs a
-turn, `failed' when idle after a turn that failed (until the next), else
-`idle'.  A chat's separator says it (`romacs-agent-log--doing')."
+turn (unless parked waiting on background workers), `failed' when idle
+after a turn that failed (until the next), else `idle'.  A chat's
+separator says it (`romacs-agent-log--doing')."
   (let ((state (romacs-agent-state session)))
     (cond ((or (eq state 'waiting-approval)
                (cl-loop for id being the hash-keys of (romacs-agent-approvals session)
                         thereis (romacs-agent--user-answers-p session id)))
            'waiting)
-          ((memq state '(starting running)) 'working)
+          ((and (memq state '(starting running)) (not (romacs-agent--background-waiting-p session))) 'working)
           ((and (eq state 'idle) (romacs-agent-failed session)) 'failed)
           (t 'idle))))
 
@@ -1152,6 +1153,9 @@ instances) is derived again when it changes.")
       conversation;
   :input (SESSION TEXT ID)   the object a persistent harness reads as the
       user's message, ID its request id;
+  :background-waiting (SESSION)   optional: whether SESSION's open turn is
+      parked waiting on background workers
+      (`romacs-agent--background-waiting-p');
   :interrupt (SESSION)   the object interrupting its turn, `signal' (the
       run ends by SIGTERM), or nil when there is no turn to interrupt;
   :respond (SESSION REQUEST-ID ALLOW MESSAGE)   the object answering an
@@ -2132,11 +2136,14 @@ what the turn it goes on from answered; any other its MESSAGES' own
   (when (plist-get request :brief)
     (setf (romacs-agent-brief session) nil))
   ;; The write can return before its echo.  A steer keeps its turn's owner.
-  (unless (romacs-agent--turn-under-way-p session)
-    (setf (romacs-agent-state session) 'running
-          (romacs-agent-answering session) answering
-          (romacs-agent-own-turn session) (plist-get request :own))
-    (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session))))
+  (cond ((not (romacs-agent--turn-under-way-p session))
+         (setf (romacs-agent-state session) 'running
+               (romacs-agent-answering session) answering
+               (romacs-agent-own-turn session) (plist-get request :own))
+         (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session))))
+        ((romacs-agent--background-waiting-p session)
+         (romacs-agent--apply-driver-state session '(:waiting-bg nil))
+         (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session)))))
   (romacs-agent--after-write "romacs-agent-input-functions"
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions
                                                                session (plist-get request :id)))))
@@ -4506,6 +4513,15 @@ under way: a new turn waits for its end."
 driver's :steerable says, else any turn may be steered."
   (funcall (or (romacs-agent--harness-get session :steerable) #'always) session))
 
+(defun romacs-agent--background-waiting-p (session)
+  "Whether SESSION's open turn is parked waiting on background workers.
+Its driver's `:background-waiting' predicate says; nil when absent."
+  (when-let* ((session)
+              (driver (or (romacs-agent-driver session)
+                          (cdr (gethash (romacs-agent-harness session) romacs-agent--driver-table))))
+              (pred (plist-get driver :background-waiting)))
+    (and (funcall pred session) t)))
+
 (defun romacs-agent--may-write-p (session item)
   "Whether ITEM may be written to SESSION's harness now: the gate is open
 for it (`romacs-agent--open-p') and it goes as a new turn or a steer
@@ -4539,9 +4555,14 @@ back, never to a harness stopped or ended."
 
 (defun romacs-agent--goes-p (session item)
   "Whether ITEM goes to SESSION's open harness now: a new turn when none
-is under way, else a steer of the turn it was sent into, still running."
+is under way, a waiting message when the open turn is parked on
+background workers (`romacs-agent--background-waiting-p'), else a steer
+of the turn it was sent into, still running."
   (or (romacs-agent--per-turn-p session)
       (not (romacs-agent--turn-under-way-p session))
+      (and (romacs-agent--background-waiting-p session)
+           (romacs-agent--steerable-p session)
+           (not (romacs-agent--cwd-gone-p session)))
       (romacs-agent--steer-p session item)))
 
 (defun romacs-agent--steer-p (session item)

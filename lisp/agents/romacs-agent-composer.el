@@ -49,6 +49,7 @@
 (declare-function romacs-agent-context-window "romacs-agent" (session))
 (declare-function romacs-agent-compacting "romacs-agent" (session))
 (declare-function romacs-agent-mode-kind-of "romacs-agent" (harness mode &optional plan))
+(declare-function romacs-agent--background-waiting-p "romacs-agent" (session))
 (declare-function romacs-agent-log--running-p "romacs-agent-log" (&optional session))
 (declare-function romacs-agent-log--submit "romacs-agent-log" (kind))
 (declare-function romacs-agent-log--separator "romacs-agent-log" (&optional force))
@@ -1075,6 +1076,13 @@ Active/settling slash command animations take precedence over saved drafts."
 
 ;;; Header, geometry, and window tracking
 
+(defun romacs-agent-composer--busy-p (chat)
+  "Whether CHAT's session is actively running a foreground turn."
+  (with-current-buffer chat
+    (and (romacs-agent-log--running-p)
+         (not (and romacs-agent-log--session
+                   (romacs-agent--background-waiting-p romacs-agent-log--session))))))
+
 (defun romacs-agent-composer-refresh-header (chat)
   "Update CHAT's floating composer header strip and rim face if it exists."
   (when-let* ((comp (and (buffer-live-p chat) (buffer-local-value 'romacs-agent-log--composer chat)))
@@ -1085,7 +1093,7 @@ Active/settling slash command animations take precedence over saved drafts."
                      (and frame (frame-text-cols frame))
                      72))
            (session (buffer-local-value 'romacs-agent-log--session chat))
-           (running (with-current-buffer chat (romacs-agent-log--running-p)))
+           (running (romacs-agent-composer--busy-p chat))
            (editing (buffer-local-value 'romacs-agent-log-queue--editing chat))
            (sending (buffer-local-value 'romacs-agent-log--sending chat))
            (fx (buffer-local-value 'romacs-agent-composer--fx chat))
@@ -1123,7 +1131,7 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
                (slash (romacs-agent-composer-slash-match comp))
                (rim (romacs-agent-composer--rim-face
                      (buffer-local-value 'romacs-agent-log--session chat)
-                     (with-current-buffer chat (romacs-agent-log--running-p))
+                     (romacs-agent-composer--busy-p chat)
                      (buffer-local-value 'romacs-agent-log-queue--editing chat)
                      slash))
                (changed (or force (not (frame-visible-p frame))
@@ -1205,7 +1213,7 @@ When INITIAL-CHAR is non-nil (a character or string), insert it at point."
       (romacs-mark-register
        comp
        :face 'romacs-agent-composer-mark
-       :active (or (with-current-buffer chat (romacs-agent-log--running-p))
+       :active (or (romacs-agent-composer--busy-p chat)
                    (buffer-local-value 'romacs-agent-log--sending chat)
                    (eq (plist-get (buffer-local-value 'romacs-agent-composer--fx chat) :phase) 'active))
        :on-tick (lambda () (when (buffer-live-p comp) (force-mode-line-update t))))

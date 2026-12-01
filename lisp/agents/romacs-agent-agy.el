@@ -469,6 +469,19 @@ toggling `--dangerously-skip-permissions' is required."
      (romacs-mcp--object "sessionId" (romacs-agent-harness-session session))
      "2.0")))
 
+(defun romacs-agent--agy-steerable-p (session)
+  "Whether SESSION's open ACP prompt accepts a steering `session/prompt'."
+  (and (plist-get (romacs-agent-driver-state session) :prompt)
+       (zerop (hash-table-count (romacs-agent-approvals session)))))
+
+(defun romacs-agent--agy-background-waiting-p (session)
+  "Whether SESSION's open ACP prompt is parked waiting on active subagents."
+  (let ((state (romacs-agent-driver-state session)))
+    (and (plist-get state :waiting-bg)
+         (plist-get state :prompt)
+         (plist-get state :subagents)
+         (zerop (hash-table-count (romacs-agent-approvals session))))))
+
 (defun romacs-agent--agy-option-id (options allow always)
   "Pick the ACP permission optionId from OPTIONS for ALLOW and ALWAYS."
   (let ((opts (if (vectorp options) (append options nil) nil)))
@@ -740,10 +753,16 @@ SUBAGENTS is the driver state's active subagent list, when available."
         (state (plist-get context :state)))
     (cond
      ((equal method "session/prompt")
-      (let ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
-            (images (append (or (gethash "images" object) nil) nil)))
+      (let* ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
+             (images (append (or (gethash "images" object) nil) nil))
+             (subagents (plist-get state :subagents))
+             (patch (append (list :prompt id :msg-open nil :waiting-bg nil :open-tools nil)
+                            (when subagents
+                              (list :subagents (mapcar (lambda (entry)
+                                                         (list (car entry) (nth 1 entry) (nth 2 entry) id))
+                                                       subagents))))))
         (list (list :type 'record-state :state (list :reply nil))
-              (list :type 'handshake :state (list :prompt id :msg-open nil))
+              (list :type 'handshake :state patch)
               (list :type 'input :text text :images images))))
      ((member method '("initialize" "session/new" "session/resume"))
       (list (list :type 'handshake :state (list :sent (if (string-prefix-p "session/" method) "session" method)))))
@@ -816,7 +835,8 @@ recorded prompt id) are ended."
                    (when effective-mode (list :permission-mode effective-mode))))
      (when (plist-get context :interrupted)
        (append (romacs-agent--agy-end-subagents state 'stopped)
-               (list (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped")))))))
+               (list (list :type 'handshake :state (list :prompt nil :waiting-bg nil :open-tools nil))
+                     (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped")))))))
 
 (defun romacs-agent--agy-answer-config (state id result err)
   "Decode ACP `session/set_config_option' RESULT or ERR for ID."
@@ -846,24 +866,27 @@ recorded prompt id) are ended."
 
 (defun romacs-agent--agy-answer-prompt (context state result err object &optional id)
   "Decode ACP `session/prompt' RESULT or ERR for request ID."
-  (let* ((stop (and (hash-table-p result) (romacs-agent--value (gethash "stopReason" result))))
-         (cancelled (equal stop "cancelled"))
-         (reply (plist-get context :reply))
-         (limit (or (and err (romacs-agent--agy-limit-error err object))
-                    (and (not cancelled) (plist-get state :limit-notice))))
-         (rate-limit (and limit (romacs-agent--agy-rate-limit-event limit (plist-get state :plan))))
-         (is-error (or (not (null err)) (not (null limit)) (member stop '("error" "refused"))))
-         (reason (or err (and cancelled "Interrupted") (plist-get limit :text) (and is-error stop)))
-         (subagent-end (if (or is-error cancelled) 'stopped 'completed)))
-    (append
-     (romacs-agent--agy-close-message state reply)
-     (romacs-agent--agy-end-subagents state subagent-end id)
-     (list (list :type 'handshake :state (list :prompt nil :limit-notice nil)))
-     (when rate-limit (list rate-limit))
-     (list (list :type 'done :text reply :error (or is-error cancelled)
-                 :interrupted cancelled :reason reason :limit (and limit t)
-                 :failure (and (romacs-agent--agy-auth-error-p object) 'authentication)
-                 :context-window (plist-get state :window))))))
+  (let ((active (plist-get state :prompt)))
+    (unless (and active id (not (equal id active)))
+      (let* ((stop (and (hash-table-p result) (romacs-agent--value (gethash "stopReason" result))))
+             (cancelled (equal stop "cancelled"))
+             (reply (plist-get context :reply))
+             (limit (or (and err (romacs-agent--agy-limit-error err object))
+                        (and (not cancelled) (plist-get state :limit-notice))))
+             (rate-limit (and limit (romacs-agent--agy-rate-limit-event limit (plist-get state :plan))))
+             (is-error (or (not (null err)) (not (null limit)) (member stop '("error" "refused"))))
+             (reason (or err (and cancelled "Interrupted") (plist-get limit :text) (and is-error stop)))
+             (subagent-end (if (or is-error cancelled) 'stopped 'completed)))
+        (append
+         (romacs-agent--agy-close-message state reply)
+         (romacs-agent--agy-end-subagents state subagent-end id)
+         (list (list :type 'handshake
+                     :state (list :prompt nil :limit-notice nil :waiting-bg nil :open-tools nil)))
+         (when rate-limit (list rate-limit))
+         (list (list :type 'done :text reply :error (or is-error cancelled)
+                     :interrupted cancelled :reason reason :limit (and limit t)
+                     :failure (and (romacs-agent--agy-auth-error-p object) 'authentication)
+                     :context-window (plist-get state :window))))))))
 
 (defun romacs-agent--agy-answer (context id object)
   "Decode JSON-RPC response OBJECT for request ID using CONTEXT."
@@ -981,19 +1004,24 @@ recorded prompt id) are ended."
          (has-input (romacs-agent--agy-tool-has-input-p update))
          (state (plist-get context :state)))
     (when (stringp id)
-      (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update (plist-get state :subagents))))
-        (append
-         (when (and (not shown) (plist-get state :limit-notice))
-           (list (list :type 'handshake :state (list :limit-notice nil))))
-         (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
-         (unless shown
-           (list (list :type 'tool :state 'started :id id :name name :input input)))
-         (romacs-agent--agy-subagent-start raw-name id input update shown failed state)
-         (when ended
-           (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
-                               :output (romacs-agent--agy-output update))
-                         (when (or has-input (not shown)) (list :input input)))))
-         (romacs-agent--agy-subagent-ended raw-name id input update shown ended failed state))))))
+      (let* ((open-tools (plist-get state :open-tools))
+             (next-open (if ended (remove id open-tools)
+                          (if (member id open-tools) open-tools (cons id open-tools))))
+             (patch (append (when (and (not shown) (plist-get state :limit-notice)) '(:limit-notice nil))
+                            (unless (equal next-open open-tools) (list :open-tools next-open))
+                            (when (plist-get state :waiting-bg) '(:waiting-bg nil)))))
+        (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update (plist-get state :subagents))))
+          (append
+           (when patch (list (list :type 'handshake :state patch)))
+           (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
+           (unless shown
+             (list (list :type 'tool :state 'started :id id :name name :input input)))
+           (romacs-agent--agy-subagent-start raw-name id input update shown failed state)
+           (when ended
+             (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
+                                 :output (romacs-agent--agy-output update))
+                           (when (or has-input (not shown)) (list :input input)))))
+           (romacs-agent--agy-subagent-ended raw-name id input update shown ended failed state)))))))
 
 (defun romacs-agent--agy-message-chunk (context state update)
   "Decode an `agent_message_chunk' UPDATE."
@@ -1005,6 +1033,7 @@ recorded prompt id) are ended."
              (reply (concat (or (plist-get context :reply) "") text))
              (notice (romacs-agent--agy-quota-notice text))
              (patch (append (unless open (list :msg-open msg-id :msg-part part))
+                            (when (plist-get state :waiting-bg) '(:waiting-bg nil))
                             (cond (notice (list :limit-notice notice))
                                   ((and (plist-get state :limit-notice) (not (string-blank-p text)))
                                    (list :limit-notice nil))))))
@@ -1012,13 +1041,20 @@ recorded prompt id) are ended."
                 (list (list :type 'record-state :state (list :reply reply :streamed msg-id))
                       (list :type 'delta :text text :message msg-id)))))))
 
-(defun romacs-agent--agy-usage-update (state update)
-  "Decode a `usage_update' UPDATE."
-  (let ((used (romacs-agent--value (gethash "used" update)))
-        (size (romacs-agent--value (gethash "size" update))))
-    (append (when (numberp used) (list (list :type 'usage :context-used used)))
-            (when (and (numberp size) (not (eql size (plist-get state :window))))
-              (list (list :type 'handshake :state (list :window size)))))))
+(defun romacs-agent--agy-usage-update (context state update)
+  "Decode a `usage_update' UPDATE with CONTEXT under driver STATE."
+  (let* ((used (romacs-agent--value (gethash "used" update)))
+         (size (romacs-agent--value (gethash "size" update)))
+         (waiting (and (plist-get state :msg-open)
+                       (null (plist-get state :open-tools))
+                       (plist-get state :subagents)
+                       (not (plist-get state :waiting-bg))))
+         (patch (append (when (and (numberp size) (not (eql size (plist-get state :window))))
+                          (list :window size))
+                        (when waiting (list :waiting-bg t)))))
+    (append (when waiting (romacs-agent--agy-close-message state (plist-get context :reply)))
+            (when (numberp used) (list (list :type 'usage :context-used used)))
+            (when patch (list (list :type 'handshake :state patch))))))
 
 (defun romacs-agent--agy-config-update (state update)
   "Decode a `config_option_update' UPDATE under driver STATE."
@@ -1037,9 +1073,12 @@ recorded prompt id) are ended."
       ("agent_message_chunk" (romacs-agent--agy-message-chunk context state update))
       ("agent_thought_chunk"
        (let ((text (romacs-agent--agy-content-text (gethash "content" update))))
-         (unless (string-empty-p text) (list (list :type 'thinking :text text)))))
+         (unless (string-empty-p text)
+           (append (when (plist-get state :waiting-bg)
+                     (list (list :type 'handshake :state (list :waiting-bg nil))))
+                   (list (list :type 'thinking :text text))))))
       ((or "tool_call" "tool_call_update") (romacs-agent--agy-tool-events context update))
-      ("usage_update" (romacs-agent--agy-usage-update state update))
+      ("usage_update" (romacs-agent--agy-usage-update context state update))
       ("current_mode_update"
        (when-let* ((mode (romacs-agent--value (gethash "currentModeId" update))))
          (list (list :type 'mode :permission-mode (romacs-agent--agy-effective-mode mode (plist-get state :bypass))))))
@@ -1127,6 +1166,8 @@ recorded prompt id) are ended."
   :argv #'romacs-agent--agy-argv
   :next #'romacs-agent--agy-next
   :input #'romacs-agent--agy-input
+  :steerable #'romacs-agent--agy-steerable-p
+  :background-waiting #'romacs-agent--agy-background-waiting-p
   :interrupt #'romacs-agent--agy-interrupt
   :respond #'romacs-agent--agy-respond
   :request-event #'romacs-agent--agy-request-event

@@ -1658,7 +1658,8 @@ working thread says it alone: busy or idle."
       ('working (cons 'working nil))
       ;; A turn that failed and is not yet seen: said so, until the next.
       ('failed (cons 'failed "failed"))
-      (_ (cons 'idle (unless (eq state 'idle) (format "%s" state)))))))
+      (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
+                       (format "%s" state)))))))
 
 (defconst romacs-agent-log--thread-cols 8
   "Characters of the working thread that starts the separator.")
@@ -1772,6 +1773,7 @@ store for a row on each tick."
          (pending (romacs-agent-log--waiting-count))
          (start (romacs-agent-turn-start session))
          (elapsed (and start (zerop pending) (memq state '(starting running))
+                       (not (romacs-agent--background-waiting-p session))
                        (round (- (float-time) start)))))
     (list (romacs-agent-log--header-inputs session) pending elapsed (eq state 'history))))
 
@@ -2696,7 +2698,8 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (dolist (window (window-list-1 nil 'nomini 'visible))
       (with-current-buffer (window-buffer window)
         (when (and (derived-mode-p 'romacs-agent-log-mode)
-                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval)))
+                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
+                   (not (romacs-agent--background-waiting-p romacs-agent-log--session)))
           (setq running t)
           (romacs-agent-log--header-show))))
     (unless (or running (not (timerp romacs-agent-log--ticker)))

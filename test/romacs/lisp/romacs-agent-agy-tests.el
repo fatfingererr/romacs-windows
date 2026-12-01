@@ -820,5 +820,189 @@ journals what its harness writes."
         (should (equal (plist-get (gethash "sa-old" (romacs-agent-subagents session)) :state) "cancelled"))
         (should-not (plist-get (romacs-agent-driver-state session) :subagents))))))
 
+(ert-deftest romacs-agent-agy-background-waiting-state-and-queued-dispatch ()
+  (require 'romacs-agent-ui)
+  (require 'romacs-agent-log)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "dddddddd-dddd-4ddd-8ddd-dddddddddddd"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (cl-letf (((symbol-function 'romacs-agent-store--file)
+                 (lambda () (expand-file-name "no-store.sqlite" dir))))
+        (let ((prompt (romacs-agent--agy-input session "launch worker" 20)))
+          (romacs-agent--line session prompt)
+          (echo)
+          (setf (romacs-agent-turn-start session) (- (float-time) 120))
+          (should (eq (romacs-agent-doing session) 'working))
+          (should (eq (romacs-agent-ui--state-key session) 'working))
+          (should (romacs-agent-log--running-p session))
+          (update "sessionUpdate" "tool_call" "toolCallId" "sa-bg" "name" "invoke_subagent"
+                  "status" "in_progress"
+                  "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "Work"))
+          (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-bg" "name" "invoke_subagent"
+                  "status" "completed"
+                  "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "Work"))
+          (update "sessionUpdate" "agent_message_chunk"
+                  "content" (romacs-mcp--object "type" "text" "text" "Subagent running."))
+          (should (plist-get (romacs-agent-driver-state session) :msg-open))
+          (setq seen nil)
+          (update "sessionUpdate" "usage_update" "used" 1500 "size" 1048576)
+          ;; Message closes, turn parks in background-waiting, UI leaves active working state.
+          (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'message-end)) seen))
+          (should-not (plist-get (romacs-agent-driver-state session) :msg-open))
+          (should (plist-get (romacs-agent-driver-state session) :waiting-bg))
+          (should (romacs-agent--background-waiting-p session))
+          (should (eq (romacs-agent-doing session) 'idle))
+          (should (eq (romacs-agent-ui--state-key session) 'waiting))
+          (cl-letf (((symbol-function 'romacs-agent-watch-unit) (lambda (_) '(:unit "job.service"))))
+            (should (eq (romacs-agent-ui--state-key session) 'watching)))
+          (should (romacs-agent-log--running-p session))
+          (with-temp-buffer
+            (romacs-agent-log-mode)
+            (setq romacs-agent-log--session session
+                  romacs-agent-log--end (point-min-marker)
+                  romacs-agent-log--input (point-min-marker)
+                  romacs-agent-log--asks nil)
+            (should (equal (romacs-agent-log--doing session) '(idle)))
+            (should-not (nth 2 (romacs-agent-log--header-snapshot session))))
+          ;; Queued :kind 'next item (e.g. romacs_task_watch notification) dispatches at once.
+          (should (romacs-agent--goes-p session (romacs-agent-item "Forge watch ended" :kind 'next)))
+          (romacs-agent-send-later session "Forge watch ended")
+          (let ((written (last-written)))
+            (should (equal (gethash "method" written) "session/prompt"))
+            (should (string-match-p "Forge watch ended"
+                                    (romacs-agent--text-of (gethash "prompt" (gethash "params" written))))))
+          (should-not (romacs-agent--background-waiting-p session))
+          ;; A second queued notification before echo does not double-fire.
+          (romacs-agent-send-later session "Second notification")
+          (should (equal (mapcar #'car (romacs-agent-queue session)) '("Second notification"))))))))
+
+(ert-deftest romacs-agent-agy-superseded-prompt-response-preserves-steer-and-subagents ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (let ((prompt1 (romacs-agent--agy-input session "start worker" 10))
+            (prompt2 (romacs-agent--agy-input session "steer with news" 11)))
+        (romacs-agent--line session prompt1)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-keep" "name" "invoke_subagent"
+                "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "Keeper" "TypeName" "self" "Prompt" "Keep"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-keep" "name" "invoke_subagent"
+                "status" "completed"
+                "args" (romacs-mcp--object "Role" "Keeper" "TypeName" "self" "Prompt" "Keep"))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Working."))
+        (update "sessionUpdate" "usage_update" "used" 900 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; Steering sends prompt2 while prompt1 is still open; subagent is re-homed to prompt2.
+        (romacs-agent--line session prompt2)
+        (echo)
+        (should (equal (plist-get (romacs-agent-driver-state session) :prompt) (gethash "id" prompt2)))
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should (equal (nth 3 (assoc "sa-keep" (plist-get (romacs-agent-driver-state session) :subagents)))
+                       (gethash "id" prompt2)))
+        ;; Superseded response for prompt1 is ignored: no done event, interrupt stays valid, subagent runs on.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt1) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (eq (romacs-agent-state session) 'running))
+        (should (equal (plist-get (romacs-agent-driver-state session) :prompt) (gethash "id" prompt2)))
+        (should (romacs-agent--agy-interrupt session))
+        (should (equal (plist-get (gethash "sa-keep" (romacs-agent-subagents session)) :state) "running"))
+        ;; Matching response for prompt2 completes the turn and its subagent cleanly.
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt2) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (eq (romacs-agent-state session) 'idle))
+        (should-not (plist-get (romacs-agent-driver-state session) :prompt))
+        (should (equal (plist-get (gethash "sa-keep" (romacs-agent-subagents session)) :state) "completed"))))))
+
+(ert-deftest romacs-agent-agy-background-waiting-clears-on-wakeup-and-skips-normal-turns ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "ffffffff-ffff-4fff-8fff-ffffffffffff"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      ;; Normal turn without subagents never sets :waiting-bg or closes message on usage_update.
+      (let ((p1 (romacs-agent--agy-input session "normal turn" 30)))
+        (romacs-agent--line session p1)
+        (echo)
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Just text"))
+        (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (should (plist-get (romacs-agent-driver-state session) :msg-open))
+        (out "jsonrpc" "2.0" "id" (gethash "id" p1) "result" (romacs-mcp--object "stopReason" "end_turn")))
+      ;; Open foreground tool blocks :waiting-bg until that tool completes.
+      (let ((p2 (romacs-agent--agy-input session "worker and tool" 31)))
+        (romacs-agent--line session p2)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-w" "name" "invoke_subagent"
+                "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "W" "TypeName" "self" "Prompt" "W"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-w" "name" "invoke_subagent"
+                "status" "completed"
+                "args" (romacs-mcp--object "Role" "W" "TypeName" "self" "Prompt" "W"))
+        (update "sessionUpdate" "tool_call" "toolCallId" "fg-1" "name" "read_file"
+                "status" "in_progress" "args" (romacs-mcp--object "Path" "/tmp/x"))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Reading"))
+        (update "sessionUpdate" "usage_update" "used" 700 "size" 1048576)
+        (should (member "fg-1" (plist-get (romacs-agent-driver-state session) :open-tools)))
+        (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "fg-1" "name" "read_file" "status" "completed")
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Waiting now."))
+        (update "sessionUpdate" "usage_update" "used" 750 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        (romacs-agent-ui--announce session)
+        (setq seen nil)
+        ;; Waking with agent_thought_chunk clears :waiting-bg and signals UI state movement.
+        (update "sessionUpdate" "agent_thought_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Worker finished"))
+        (let ((hs (cl-find-if (lambda (e) (eq (plist-get e :type) 'handshake)) seen)))
+          (should hs)
+          (should (romacs-agent-ui--state-moved-p session hs)))
+        (should-not (romacs-agent--background-waiting-p session))
+        (should (eq (romacs-agent-ui--state-key session) 'working))
+        ;; Waking with agent_message_chunk or tool_call also clears :waiting-bg.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Still waiting."))
+        (update "sessionUpdate" "usage_update" "used" 800 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Back again"))
+        (should-not (romacs-agent--background-waiting-p session))
+        (update "sessionUpdate" "usage_update" "used" 820 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; Pending approval disables both steerable and background-waiting predicates.
+        (puthash "perm-x" '("perm-x" "m" nil) (romacs-agent-approvals session))
+        (should-not (romacs-agent--agy-steerable-p session))
+        (should-not (romacs-agent--agy-background-waiting-p session))
+        (remhash "perm-x" (romacs-agent-approvals session))
+        (should (romacs-agent--agy-steerable-p session))
+        (should (romacs-agent--agy-background-waiting-p session))
+        ;; tool_call clears :waiting-bg too.
+        (update "sessionUpdate" "tool_call" "toolCallId" "fg-2" "name" "read_file"
+                "status" "in_progress" "args" (romacs-mcp--object "Path" "/tmp/y"))
+        (should-not (romacs-agent--background-waiting-p session))))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here
