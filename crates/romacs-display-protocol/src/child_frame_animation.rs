@@ -34,9 +34,9 @@
 //! that is cheaper than a registry that cannot express the slot.
 
 use crate::motion_spec::{
-    AngularFrequency, DampingRatio, MotionDuration, MotionSpec, SpringSpec, TweenSpec, UnitBezier,
+    AngularFrequency, DampingRatio, MotionDuration, MotionSpec, SpringSpec, TransitionEasing,
+    TweenSpec, UnitBezier,
 };
-use crate::scroll_animation::TransitionEasing;
 use crate::window_animation::{
     MAX_DAMPING_RATIO, MAX_SLOWDOWN, MIN_DAMPING_RATIO, MIN_SLOWDOWN, MotionKind,
 };

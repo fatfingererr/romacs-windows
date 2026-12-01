@@ -28,9 +28,7 @@ impl GuiFrameRenderState {
     }
 
     pub(in crate::render_thread) fn mark_active_visuals_dirty(&mut self) -> bool {
-        if !self.compositor.renderer_effects.needs_redraw()
-            && !self.compositor.transitions.has_active()
-        {
+        if !self.compositor.renderer_effects.needs_redraw() {
             return false;
         }
         self.compositor.dirty = true;

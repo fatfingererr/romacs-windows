@@ -3,7 +3,7 @@
 //! The compositor holds the immutable editor scene the render thread is
 //! currently presenting, plus every piece of renderer-owned visual state
 //! layered over it: retained scene textures, cursor visuals, child-frame
-//! presentations, transitions, and media surfaces.
+//! presentations, the composition ring, and media surfaces.
 //!
 //! GNU-compatible editor state stays authoritative and changes atomically;
 //! nothing here mutates window geometry or re-runs Lisp. See
@@ -96,9 +96,7 @@ pub(crate) struct FrameCompositor {
     /// happened simply never animates.
     ///
     /// This advances only when a frame is composed, so it always names the
-    /// pixels that were last on screen. `observe_theme_change` was already
-    /// sticky for exactly this reason; this makes the other four correct too,
-    /// rather than each carrying its own workaround.
+    /// pixels that were last on screen.
     pub(super) baseline: Option<MeasurementBaseline>,
     /// How a surface point maps into the presentation currently displayed.
     ///
@@ -124,7 +122,7 @@ pub(crate) struct FrameCompositor {
 
 /// What the compositor measured when the current presentation was installed.
 ///
-/// Taken by value when a frame consumes it, not borrowed. `detect_frame_transitions`
+/// Taken by value when a frame consumes it, not borrowed. `drain_continuity`
 /// runs on *every* render pass, not once per install, so an observation left in
 /// place would be seen again by the next pass over the same retained presentation.
 /// That would re-arm every effect (each trigger drops its old entry and pushes a
@@ -141,12 +139,6 @@ pub(in crate::render_thread) struct PendingContinuity {
     pub(in crate::render_thread) reflows: Vec<continuity::ReflowObservation>,
     /// Whether the frame's selection moved to another window.
     pub(in crate::render_thread) selection: Option<continuity::selection::SelectionObservation>,
-    /// Whether the frame's theme changed.
-    ///
-    /// Sticky until consumed: a theme change detected on a presentation that is
-    /// then superseded before any frame draws must not be lost, or the user
-    /// changes theme and sees no transition.
-    pub(in crate::render_thread) theme: Option<continuity::theme::ThemeChange>,
     /// Whether this frame's quality plan admits compositor-derived effects. A
     /// reduced-quality plan measures the same facts but animates none of them.
     pub(in crate::render_thread) accept_derived_effects: bool,
@@ -154,7 +146,7 @@ pub(in crate::render_thread) struct PendingContinuity {
 
 /// The last *composed* presentation, reduced to what the measurements read.
 ///
-/// A whole `FrameGlyphBuffer` would carry every glyph; these two fields are the
+/// A whole `FrameGlyphBuffer` would carry every glyph; these fields are the
 /// entirety of what diffing two presentations needs.
 pub(in crate::render_thread) struct MeasurementBaseline {
     /// Which presentation this describes, so a repeated composition of the same
@@ -162,7 +154,6 @@ pub(in crate::render_thread) struct MeasurementBaseline {
     pub(in crate::render_thread) presentation: romacs_display_protocol::PresentationId,
     pub(in crate::render_thread) window_infos:
         Vec<romacs_display_protocol::frame_glyphs::WindowInfo>,
-    pub(in crate::render_thread) background: romacs_display_protocol::types::Color,
 }
 
 /// Row imprints keyed by the window that offered them.

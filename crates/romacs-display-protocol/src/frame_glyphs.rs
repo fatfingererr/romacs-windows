@@ -13,7 +13,7 @@ use crate::types::{
     WebViewId, XwidgetId,
 };
 use crate::xwidget_extent::XwidgetPresentationGeometry;
-use crate::{ContentTransitionIntent, FrameSpace};
+use crate::FrameSpace;
 use rustc_hash::FxHashMap as HashMap;
 
 pub use crate::cursor::{CursorKind, CursorSpec, CursorStyle};
@@ -1063,41 +1063,6 @@ pub struct WindowInfo {
     pub buffer_name: String,
 }
 
-/// Buffer-owned paint participating in one replacement transition.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum BufferTransitionTarget {
-    /// Replace the content of one stable window viewport.
-    Window {
-        window_id: DisplayWindowId,
-        region: BufferViewportRegion,
-    },
-    /// Replace all non-minibuffer viewports as one synchronized operation.
-    Frame { regions: Vec<BufferViewportRegion> },
-}
-
-impl BufferTransitionTarget {
-    #[must_use]
-    pub fn regions(&self) -> &[BufferViewportRegion] {
-        match self {
-            Self::Window { region, .. } => std::slice::from_ref(region),
-            Self::Frame { regions } => regions,
-        }
-    }
-}
-
-/// Semantic transition request emitted by authoritative layout producers.
-///
-/// The enum prevents invalid combinations such as applying a viewport scroll
-/// to an aggregate frame target.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum ContentTransitionHint {
-    /// The presented buffer identity changed within stable viewport geometry.
-    BufferReplaced {
-        target: BufferTransitionTarget,
-        intent: ContentTransitionIntent,
-    },
-}
-
 /// A root-frame window drawn as a pane (ledger/divergences VM2-PANE-CHROME),
 /// over its glyphs: BOUNDS its box in logical pixels, its corners rounded
 /// to RADIUS into the frame background, an EDGE one device pixel wide
@@ -1214,9 +1179,6 @@ pub struct FrameGlyphBuffer {
     /// Rounded backgrounds behind chrome rows' text (`RoundedFill`).
     pub rounded_fills: Vec<RoundedFill>,
 
-    /// Explicit transition requests emitted by layout producers.
-    pub transition_hints: Vec<ContentTransitionHint>,
-
     /// Unified per-window cursors emitted by layout. Exactly one entry per
     /// window; the selected window's entry has `active: true`.
     pub window_cursors: Vec<WindowCursor>,
@@ -1328,7 +1290,6 @@ impl FrameGlyphBuffer {
             presented_pointer_source: _,
             presented_hit_index: _,
             scroll_input_policy: _,
-            transition_hints: _,
             status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects, panes).
@@ -1608,7 +1569,6 @@ impl FrameGlyphBuffer {
         Self {
             glyphs: Vec::with_capacity(10000),
             window_infos: Vec::with_capacity(16),
-            transition_hints: Vec::with_capacity(16),
             window_cursors: Vec::with_capacity(8),
             ..Self::unreserved()
         }
@@ -1658,7 +1618,6 @@ impl FrameGlyphBuffer {
             status_bar: None,
             status_bar_places: Vec::new(),
             rounded_fills: Vec::new(),
-            transition_hints: Vec::new(),
             window_cursors: Vec::new(),
             cursor_blinked_off: false,
             current_face_id: FaceId::new(0),
@@ -1699,7 +1658,6 @@ impl FrameGlyphBuffer {
         self.status_bar = None;
         self.status_bar_places.clear();
         self.rounded_fills.clear();
-        self.transition_hints.clear();
         self.window_cursors.clear();
         self.cursor_blinked_off = false;
         self.fringe_bitmaps.clear();
@@ -1720,11 +1678,6 @@ impl FrameGlyphBuffer {
             Px(self.char_width),
             Px(self.char_height),
         )
-    }
-
-    /// Drain producer-emitted transition hints exactly once.
-    pub fn take_transition_hints(&mut self) -> Vec<ContentTransitionHint> {
-        std::mem::take(&mut self.transition_hints)
     }
 
     /// Set frame identity for child frame support.
@@ -2267,11 +2220,6 @@ impl FrameGlyphBuffer {
             char_height,
             buffer_name,
         });
-    }
-
-    /// Add an explicit transition hint.
-    pub fn add_transition_hint(&mut self, hint: ContentTransitionHint) {
-        self.transition_hints.push(hint);
     }
 
     /// Set the authoritative physical cursor for the frame.

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kurbo::{BezPath, Size};
 use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 
 use crate::diff::{Diff, Op, Rev};
 use crate::draw::{DrawList, Source};

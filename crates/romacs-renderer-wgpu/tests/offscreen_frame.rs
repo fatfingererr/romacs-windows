@@ -10,8 +10,6 @@
 //! Skips (passes) cleanly where no GPU adapter is available.
 
 use romacs_display_protocol::face::BoxVerticalEdges;
-#[path = "offscreen_frame/fade_edges_test.rs"]
-mod fade_edges_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
 #[path = "offscreen_frame/menu_test.rs"]

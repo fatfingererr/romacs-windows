@@ -62,16 +62,6 @@ pub(super) fn install_pane_change(
     };
     install_layout(render, &before, origin);
     install_layout(render, &after, origin);
-    assert!(
-        render
-            .compositor
-            .current_frame
-            .as_ref()
-            .unwrap()
-            .transition_hints
-            .is_empty()
-    );
-    assert!(!render.compositor.transitions.has_active());
     (before, after)
 }
 
@@ -204,7 +194,7 @@ fn fractional_outgoing_panes_use_final_native_conversion_and_settle_direct() {
         );
         assert!(!render.compositor.layout.wants_frames());
         assert!(
-            native_content_target(&mut renderer, &mut render, surface, &full_plan())
+            native_content_target(&mut renderer, &mut render, surface)
                 .unwrap()
                 .is_none()
         );
@@ -235,7 +225,7 @@ fn pane_conversion_refuses_before_motion_and_recovers_under_held_pressure() {
         drop(old);
         // Seed the genuinely required native owner while the old background is applied.
         render.compositor.current_frame = Some(std::sync::Arc::new(before.clone()));
-        let native = native_content_target(&mut renderer, &mut render, surface, &full_plan())
+        let native = native_content_target(&mut renderer, &mut render, surface)
             .unwrap()
             .unwrap();
         let id = native.id();
@@ -251,7 +241,7 @@ fn pane_conversion_refuses_before_motion_and_recovers_under_held_pressure() {
                 origin.plus(Duration::from_millis(250)),
                 Duration::ZERO,
             ));
-            let native = native_content_target(&mut renderer, &mut render, surface, &full_plan())
+            let native = native_content_target(&mut renderer, &mut render, surface)
                 .unwrap()
                 .unwrap();
             let composition = render.sample_pane_layout(

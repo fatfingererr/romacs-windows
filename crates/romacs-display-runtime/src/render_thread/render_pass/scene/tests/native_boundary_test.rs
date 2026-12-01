@@ -1,16 +1,10 @@
-//! Actual production admission, transition dispatch and final native storage.
+//! Actual production admission and final native storage.
 use super::super::super::composition_targets::{native_content_target, prepare_frame_targets};
 use super::*;
-use crate::render_thread::transitions::{detect_frame_transitions, render_frame_transitions};
-use romacs_display_protocol::frame_glyphs::{
-    BufferTransitionTarget, ContentTransitionHint, PresentedWindowRegions,
-};
-use romacs_display_protocol::{ContentTransitionIntent, TransitionEffect};
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 pub(super) fn full_plan() -> crate::render_thread::render_quality::RenderFeaturePlan {
     crate::render_thread::render_quality::RenderFeaturePlan {
         compose_offscreen: true,
-        accept_transition_hints: true,
         accept_derived_effects: true,
         apply_frame_post: false,
     }
@@ -80,7 +74,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         shadow_offset: 0.0,
         shadow_opacity: 0.0,
     };
-    let retained = native_content_target(&mut renderer, &mut render, surface, &full_plan())
+    let retained = native_content_target(&mut renderer, &mut render, surface)
         .unwrap()
         .unwrap();
     draw_root(&mut renderer, &mut render, retained.view(), &root);
@@ -183,158 +177,4 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     }
     assert!(render.compositor.current_scene_generation >= generation);
     drop(pressure);
-}
-
-#[test]
-fn dispatched_scale_zoom_strips_use_final_native_conversion_with_opaque_controls() {
-    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real GPU required");
-    let size = SnapshotSize::new(W, H).unwrap();
-    for (background_alpha, whole_alpha) in [(1.0, 1.0), (0.5, 0.5)] {
-        let origin = observe_platform_now();
-        let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
-        let mut old_frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-        old_frame.background = Color::GREEN;
-        old_frame.background_alpha = background_alpha;
-        let mut new_frame = old_frame.clone();
-        new_frame.background = Color::BLUE;
-        let surface = mapping(&new_frame, W, H).surface();
-        render.set_current_frame(
-            Some(new_frame.clone()),
-            Default::default(),
-            Default::default(),
-        );
-        render.applied_frame_alpha = whole_alpha;
-        render.compositor.transitions.policy.buffer.enabled = true;
-        render.compositor.transitions.policy.buffer.duration = Duration::from_secs(1);
-        render.compositor.transitions.policy.buffer.easing = TransitionEasing::Linear;
-        render.compositor.transitions.policy.buffer.effect = TransitionEffect::ScaleZoom;
-        let old = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, old.view(), &old_frame);
-        drop(old);
-        if background_alpha == 1.0 {
-            assert!(
-                native_content_target(&mut renderer, &mut render, surface, &full_plan())
-                    .unwrap()
-                    .is_none(),
-                "enabled transition policy and an idle ring must not force a native lease"
-            );
-        }
-        let region = PresentedWindowRegions {
-            text_body: romacs_display_protocol::Rect::new(8.0, 8.0, 80.0, 48.0),
-            ..Default::default()
-        }
-        .buffer_viewport()
-        .unwrap();
-        new_frame
-            .transition_hints
-            .push(ContentTransitionHint::BufferReplaced {
-                target: BufferTransitionTarget::Frame {
-                    regions: vec![region],
-                },
-                intent: ContentTransitionIntent::Replace,
-            });
-        // This pending hint is the real path that begins a transition AFTER native
-        // preflight. Admission must neither drain it nor ignore its future pixels.
-        render.compositor.current_frame = Some(std::sync::Arc::new(new_frame.clone()));
-        let native = prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan())
-            .unwrap()
-            .native;
-        assert_eq!(
-            render
-                .compositor
-                .current_frame
-                .as_ref()
-                .unwrap()
-                .transition_hints,
-            new_frame.transition_hints
-        );
-        let out = target(&renderer);
-        let view = out.create_view(&Default::default());
-        let destination = native.as_ref().map_or(&view, |p| p.view());
-        let new = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, new.view(), &new_frame);
-        renderer.set_frame_sample(FrameSample::new(origin, Duration::ZERO));
-        detect_frame_transitions(
-            &renderer,
-            &mut render.compositor.transitions,
-            &new_frame.take_transition_hints(),
-            Default::default(),
-        );
-        assert!(render.compositor.transitions.has_active());
-        render.compositor.current_frame = Some(std::sync::Arc::new(new_frame.clone()));
-        let retained = prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan())
-            .unwrap()
-            .native;
-        assert_eq!(
-            retained.as_ref().map(|p| p.id()),
-            native.as_ref().map(|p| p.id()),
-            "active transition still requires conversion after hints drain"
-        );
-        drop(retained);
-        for millis in [250, 750] {
-            renderer.set_frame_sample(FrameSample::new(
-                origin.plus(Duration::from_millis(millis)),
-                Duration::ZERO,
-            ));
-            renderer
-                .begin_draw(RenderTarget::new(destination, surface))
-                .blit_retained(new.bind_group());
-            render_frame_transitions(
-                &mut renderer,
-                &mut render.compositor.transitions,
-                destination,
-                W,
-                H,
-                &new_frame,
-            );
-            if let Some(native) = &native {
-                let placement =
-                    NativeContentPlacement::new(RenderTarget::new(&view, surface), native).unwrap();
-                renderer.place_native_content_with_opacity(
-                    placement,
-                    new_frame.background,
-                    whole_alpha,
-                );
-            }
-            let data = pixels(&renderer, &out);
-            let strip = px(&data, 9, 24);
-            let overlap = px(&data, 48, 32);
-            let outside = px(&data, 2, 2);
-            eprintln!(
-                "native ScaleZoom {background_alpha}/{whole_alpha} {millis}: strip {strip:?} overlap {overlap:?} outside {outside:?} conversion={}",
-                native.is_some()
-            );
-            // Missing geometric weight is the current (blue) background,
-            // not a transparent strip or a third layer under both snapshots.
-            let a = background_alpha * whole_alpha;
-            let expected_alpha = (255.0_f32 * a).round() as u8;
-            assert!(strip[3].abs_diff(expected_alpha) <= 2);
-            let strip_color = if millis == 250 {
-                Color::new(0.0, 0.75, 0.25, 1.0).linear_to_srgb()
-            } else {
-                Color::BLUE
-            };
-            assert!(strip[1].abs_diff((255.0 * a * strip_color.g).round() as u8) <= 2);
-            assert!(strip[2].abs_diff((255.0 * a * strip_color.b).round() as u8) <= 2);
-            assert!(strip[..3].iter().all(|c| *c <= strip[3].saturating_add(1)));
-            let t = millis as f32 / 1000.0;
-            let straight = Color::new(0.0, 1.0 - t, t, 1.0).linear_to_srgb();
-            let a = background_alpha * whole_alpha;
-            assert!(overlap[3].abs_diff((255.0 * a).round() as u8) <= 1);
-            assert!(overlap[1].abs_diff((255.0 * a * straight.g).round() as u8) <= 2);
-            assert!(overlap[2].abs_diff((255.0 * a * straight.b).round() as u8) <= 2);
-            assert!(
-                outside[2].abs_diff((255.0 * a).round() as u8) <= 1
-                    && outside[3].abs_diff((255.0 * a).round() as u8) <= 1
-            );
-        }
-    }
 }

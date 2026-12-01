@@ -49,11 +49,6 @@ Blinking is GNU's `blink-cursor-mode'."
   :group 'romacs
   :prefix "romacs-cursor-")
 
-(defgroup romacs-transitions nil
-  "Animated transitions when a window's contents change."
-  :group 'romacs
-  :prefix "romacs-")
-
 (eval-and-compile
   ;; `romacs-effects--defslot' reads them as it expands, so they must exist
   ;; when this file is compiled.
@@ -435,88 +430,10 @@ height the morph eases."
 
 (defcustom romacs-motion-reduced nil
   "Whether to turn every animation off: the cursor's glide and morph,
-buffer and scroll transitions, window and layer animations, and animated
-effects.  Set from the desktop's own setting at startup when it asks for
-less motion."
+window and layer animations, and animated effects.  Set from the
+desktop's own setting at startup when it asks for less motion."
   :type 'boolean
   :group 'romacs)
-
-;;;; Content transitions
-
-(defcustom romacs-buffer-transition-enabled nil
-  "Whether switching the buffer shown in a window is animated.
-When nil the new buffer is drawn on the next frame."
-  :type 'boolean
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-duration 0.2
-  "Seconds a buffer switch takes."
-  :type 'number
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-effect 'slide
-  "How the outgoing buffer gives way to the incoming one.
-`crossfade' blends them; `slide' moves one across the other; the remainder are
-decorative."
-  :type '(choice (const crossfade) (const slide) (const scale-zoom)
-                 (const fade-edges) (const cascade) (const parallax)
-                 (const tilt) (const page-curl) (const card-flip)
-                 (const cylinder-roll) (const wobbly) (const wave)
-                 (const per-line-spring) (const liquid) (const motion-blur)
-                 (const chromatic-aberration) (const ghost-trails)
-                 (const color-temperature) (const crt-scanlines)
-                 (const depth-of-field) (const typewriter-reveal))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-easing 'ease-out-quad
-  "Curve shape for a buffer switch."
-  :type '(choice (const linear) (const ease-out-quad) (const ease-out-cubic)
-                 (const ease-out-expo) (const ease-in-out-cubic)
-                 (const spring) (const cubic-bezier))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-axis 'auto
-  "Which way a directional buffer transition moves.
-`auto' lets the effect choose, usually horizontally."
-  :type '(choice (const auto) (const horizontal) (const vertical))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-direction 'forward
-  "Which sense a directional buffer transition runs in.
-Used when nothing about the switch implies a direction of its own."
-  :type '(choice (const forward) (const backward))
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-enabled nil
-  "Whether scrolling a window is animated.
-When nil the viewport jumps to its new position on the next frame."
-  :type 'boolean
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-duration 0.15
-  "Seconds a scroll takes."
-  :type 'number
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-effect 'slide
-  "How the viewport moves when scrolling."
-  :type '(choice (const slide) (const crossfade) (const scale-zoom)
-                 (const fade-edges) (const cascade) (const parallax)
-                 (const tilt) (const page-curl) (const card-flip)
-                 (const cylinder-roll) (const wobbly) (const wave)
-                 (const per-line-spring) (const liquid) (const motion-blur)
-                 (const chromatic-aberration) (const ghost-trails)
-                 (const color-temperature) (const crt-scanlines)
-                 (const depth-of-field) (const typewriter-reveal))
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-easing 'ease-out-quad
-  "Curve shape for a scroll."
-  :type '(choice (const linear) (const ease-out-quad) (const ease-out-cubic)
-                 (const ease-out-expo) (const ease-in-out-cubic)
-                 (const spring) (const cubic-bezier))
-  :group 'romacs-transitions)
-
 
 ;;;; The desktop's motion
 
@@ -553,7 +470,7 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 
 (defconst romacs-effects--behavioural
   '(window-open window-close window-resize window-movement window-animations
-    cursor-motion cursor-look motion buffer-transition scroll-transition
+    cursor-motion cursor-look motion
     child-frame-open child-frame-close child-frame-movement child-frame-resize
     child-frame-animations)
   "The effects whose properties are written out above, one option each.")

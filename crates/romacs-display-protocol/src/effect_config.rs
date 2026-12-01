@@ -1,5 +1,5 @@
 //! The schema of the renderer's behavioural slots: what each property of
-//! cursor motion, cursor look, transitions and window and child-frame
+//! cursor motion, cursor look, motion and window and child-frame
 //! animation is, published to Lisp by `romacs-effect-schema`.
 
 /// What one effect property is, in enough detail to build a typed
@@ -57,9 +57,6 @@ macro_rules! symbol_property {
 }
 
 symbol_property!(crate::TransitionEasing);
-symbol_property!(crate::TransitionEffect);
-symbol_property!(crate::TransitionAxisPreference);
-symbol_property!(crate::TransitionDirection);
 symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
 symbol_property!(crate::window_animation::MotionKind);
@@ -116,8 +113,6 @@ pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
         "cursor_motion" => Some(crate::visual_config::CursorMotionConfig::PROPERTIES),
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
-        "buffer_transition" => Some(crate::visual_config::BufferTransitionConfig::PROPERTIES),
-        "scroll_transition" => Some(crate::visual_config::ScrollTransitionConfig::PROPERTIES),
         "window_animations" => Some(crate::window_animation::WindowAnimationsConfig::PROPERTIES),
         "window_open" | "window_close" | "window_resize" | "window_movement" => {
             Some(crate::window_animation::WindowAnimation::PROPERTIES)

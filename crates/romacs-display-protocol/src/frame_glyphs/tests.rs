@@ -183,7 +183,6 @@ fn clear_all_resets_glyphs_and_metadata() {
 
     assert!(buf.glyphs.is_empty());
     assert!(buf.window_infos.is_empty());
-    assert!(buf.transition_hints.is_empty());
     assert!(buf.active_cursor().is_none());
     assert!(buf.window_cursors.is_empty());
     assert!(buf.faces.is_empty());
@@ -201,27 +200,6 @@ fn clear_all_preserves_frame_dimensions() {
     assert_eq!(buf.width, 1920.0);
     assert_eq!(buf.height, 1080.0);
     assert_color_eq(&buf.background, &Color::BLUE);
-}
-
-#[test]
-fn take_transition_hints_drains_them_once() {
-    let mut buf = FrameGlyphBuffer::new();
-    let region = PresentedWindowRegions {
-        text_body: Rect::new(0.0, 0.0, 100.0, 100.0),
-        ..PresentedWindowRegions::default()
-    }
-    .buffer_viewport()
-    .unwrap();
-    buf.add_transition_hint(ContentTransitionHint::BufferReplaced {
-        target: BufferTransitionTarget::Window {
-            window_id: DisplayWindowId::new(1),
-            region,
-        },
-        intent: ContentTransitionIntent::Replace,
-    });
-    let transition_hints = buf.take_transition_hints();
-    assert_eq!(transition_hints.len(), 1);
-    assert!(buf.transition_hints.is_empty());
 }
 
 #[test]

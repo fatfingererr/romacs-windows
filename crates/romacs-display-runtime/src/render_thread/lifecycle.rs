@@ -612,12 +612,6 @@ impl RenderApp {
                     DemandReason::CursorAnimation,
                     dynamic_animation_rate,
                 ),
-                (
-                    dynamic_effects_allowed
-                        && window_state.render.compositor.transitions.has_active(),
-                    DemandReason::Transition,
-                    dynamic_animation_rate,
-                ),
                 // A morph is the one animation whose state lives entirely in
                 // the compositor rather than in a renderer effect list, so it
                 // is invisible to every demand above. Without a standing demand

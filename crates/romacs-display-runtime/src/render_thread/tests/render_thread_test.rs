@@ -627,7 +627,7 @@ fn reduced_motion_ends_the_layer_animations_already_running() {
     let origin = romacs_display_protocol::frame_time::observe_platform_now();
     let spec = MotionSpec::Tween(TweenSpec {
         duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::scroll_animation::TransitionEasing::EaseOutQuad,
+        easing: romacs_display_protocol::motion_spec::TransitionEasing::EaseOutQuad,
         bezier: None,
     });
     fn manager(app: &mut RenderApp) -> &mut super::child_frames::ChildFrameManager {
@@ -677,7 +677,7 @@ fn reduced_motion_settles_a_pane_resize_already_running() {
     };
     let tween = MotionSpec::Tween(TweenSpec {
         duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::scroll_animation::TransitionEasing::Linear,
+        easing: romacs_display_protocol::motion_spec::TransitionEasing::Linear,
         bezier: None,
     });
     let specs = super::render_quality::WindowAnimationSpecs { resize: tween, movement: tween, open: tween, close: tween };
