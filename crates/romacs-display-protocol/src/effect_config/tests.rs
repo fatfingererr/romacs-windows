@@ -1,6 +1,4 @@
-use crate::{
-    CursorAnimStyle, EffectOperation, EffectValue, TransitionEasing, TransitionEffect, VisualConfig,
-};
+use crate::{CursorAnimStyle, EffectOperation, EffectValue, TransitionEasing, VisualConfig};
 use std::time::Duration;
 
 #[test]
@@ -57,11 +55,8 @@ fn one_registry_configures_motion_and_window_transitions() {
                 ],
             ),
             EffectOperation::set(
-                "scroll-transition",
-                [
-                    ("effect", EffectValue::Symbol("page-curl".to_owned())),
-                    ("easing", EffectValue::Symbol("spring".to_owned())),
-                ],
+                "window-open",
+                [("easing", EffectValue::Symbol("spring".to_owned()))],
             ),
         ])
         .unwrap();
@@ -75,57 +70,11 @@ fn one_registry_configures_motion_and_window_transitions() {
         configured.cursor_motion.duration,
         Duration::from_millis(200)
     );
-    assert_eq!(
-        configured.scroll_transition.effect,
-        TransitionEffect::PageCurl
-    );
-    assert_eq!(
-        configured.scroll_transition.easing,
-        TransitionEasing::Spring
-    );
+    assert_eq!(configured.window_open.easing, TransitionEasing::Spring);
     assert!(
         configured
             .effect_names()
             .contains(&"cursor-motion".to_owned())
-    );
-}
-
-#[test]
-fn buffer_transition_is_the_canonical_transition_configuration() {
-    let defaults = VisualConfig::default();
-    assert!(
-        defaults
-            .effect_names()
-            .contains(&"buffer-transition".to_owned())
-    );
-
-    let configured = defaults
-        .apply_effects(&[EffectOperation::set(
-            "buffer-transition",
-            [
-                ("effect", EffectValue::Symbol("slide".to_owned())),
-                ("axis", EffectValue::Symbol("vertical".to_owned())),
-                ("direction", EffectValue::Symbol("backward".to_owned())),
-            ],
-        )])
-        .expect("the semantic buffer-transition name is configurable");
-
-    assert_eq!(configured.buffer_transition.effect, TransitionEffect::Slide);
-    assert_eq!(
-        configured.buffer_transition.axis,
-        crate::TransitionAxisPreference::Vertical
-    );
-    assert_eq!(
-        configured.buffer_transition.direction,
-        crate::TransitionDirection::Backward
-    );
-}
-
-#[test]
-fn buffer_transition_defaults_to_slide() {
-    assert_eq!(
-        VisualConfig::default().buffer_transition.effect,
-        TransitionEffect::Slide
     );
 }
 
@@ -290,14 +239,6 @@ fn every_effect_publishes_a_schema_for_every_property_it_accepts() {
         (
             "cursor-motion",
             crate::visual_config::CursorMotionConfig::PROPERTIES,
-        ),
-        (
-            "buffer-transition",
-            crate::visual_config::BufferTransitionConfig::PROPERTIES,
-        ),
-        (
-            "scroll-transition",
-            crate::visual_config::ScrollTransitionConfig::PROPERTIES,
         ),
     ] {
         let mut published: Vec<String> = schema

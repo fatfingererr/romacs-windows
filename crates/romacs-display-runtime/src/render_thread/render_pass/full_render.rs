@@ -3,15 +3,13 @@
 //! onto the target view.
 //!
 //! Owns: the choice of *what happens to the composed picture* once it exists —
-//! a whole-frame blit, a per-pane placement driven by the motion, the
-//! transition draw layered over it — and the transition detection both
-//! strategies run.
+//! a whole-frame blit or a per-pane placement driven by the motion — and the
+//! drain of install-time observations both strategies run.
 //!
 //! Must not: decide which strategy applies, lease the slot, acquire or present
 //! a surface. The draw order does all of that: a ring slot was already
 //! requested and either granted or refused, and `None` means the frame is
-//! degrading to the direct strategy — one frame without transitions or pane
-//! motion, which is a real GPU-pressure outcome and not an error path.
+//! degrading to the direct strategy — one frame without pane motion, which is a real GPU-pressure outcome and not an error path.
 //!
 //! The two strategies differ in more than their target. The ring strategy
 //! draws content *without* overlays, because the chrome has to land on the
@@ -21,7 +19,6 @@
 
 use super::FrameDrawInputs;
 use crate::render_thread::frame_windows::{GuiFrameNativeWindowState, GuiFrameRenderState};
-use crate::render_thread::transitions::{detect_frame_transitions, render_frame_transitions};
 use romacs_renderer_wgpu::{PaneBlit, SnapshotLease, WgpuRenderer};
 
 /// Compose the frame into `composition`, then place it on `composition_view`:
@@ -36,7 +33,6 @@ pub(super) fn through_composition_ring(
     composition: &SnapshotLease,
     composition_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    hints: &[romacs_display_protocol::ContentTransitionHint],
     inputs: &FrameDrawInputs<'_>,
     accept_derived_effects: bool,
     pane_blits: &[PaneBlit],
@@ -58,7 +54,7 @@ pub(super) fn through_composition_ring(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    detect_transitions(acquired, renderer, render, hints, accept_derived_effects);
+    drain_continuity(acquired, render, accept_derived_effects);
     if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }
@@ -89,17 +85,6 @@ pub(super) fn through_composition_ring(
             ),
             pane_blits,
         );
-    }
-    render_frame_transitions(
-        renderer,
-        &mut render.compositor.transitions,
-        composition_view,
-        native.content_size().0,
-        native.content_size().1,
-        frame,
-    );
-    if render.compositor.transitions.has_active() {
-        render.mark_dirty();
     }
     super::chrome::render_frame_window_overlays_with_toolbar_resources(
         renderer,
@@ -148,8 +133,7 @@ pub(super) fn place_pane_composition(
 /// Draw the frame — content and overlays together — straight onto
 /// `composition_view`.
 ///
-/// This is the strategy for a frame with nothing to place and nothing to
-/// transition, and also the degraded strategy when the composition ring
+/// This is the strategy for a frame with nothing to place, and also the degraded strategy when the composition ring
 /// refused a slot.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn onto_target(
@@ -159,7 +143,6 @@ pub(super) fn onto_target(
     render: &mut GuiFrameRenderState,
     composition_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    hints: &[romacs_display_protocol::ContentTransitionHint],
     inputs: &FrameDrawInputs<'_>,
     accept_derived_effects: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
@@ -179,37 +162,21 @@ pub(super) fn onto_target(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    detect_transitions(acquired, renderer, render, hints, accept_derived_effects);
+    drain_continuity(acquired, render, accept_derived_effects);
     render.mark_active_visuals_dirty();
     Ok(())
 }
 
-/// Measure this frame against the last presented one and start whatever motion
-/// that implies.
+/// Drain the observations measured at install.
 ///
 /// Called from both strategies at the same point: after the content is drawn
-/// and before anything is placed. The observations are drained here, not
-/// earlier, because the surface-acquisition paths in the draw order can return
-/// before this point — and an observation dropped on one of those would lose
-/// the scroll measured at install, with no later chance to plan it.
-/// Drain the observations measured at install and plan what they imply.
-///
-/// Takes the acquisition proof because the drain is one-shot: running it above
-/// a surface-loss return would consume the scroll, reflow or text replacement
-/// measured at install for a frame that is then abandoned, and no later frame
-/// would get another chance to animate it.
-fn detect_transitions(
+/// and before anything is placed. Takes the acquisition proof because the
+/// drain is one-shot: running it above a surface-loss return would consume
+/// what was measured at install for a frame that is then abandoned.
+fn drain_continuity(
     acquired: &super::surface::SurfaceAcquired,
-    renderer: &mut WgpuRenderer,
     render: &mut GuiFrameRenderState,
-    hints: &[romacs_display_protocol::ContentTransitionHint],
     accept_derived_effects: bool,
 ) {
-    let pending_continuity = render.take_pending_continuity(acquired, accept_derived_effects);
-    detect_frame_transitions(
-        renderer,
-        &mut render.compositor.transitions,
-        hints,
-        pending_continuity,
-    );
+    render.take_pending_continuity(acquired, accept_derived_effects);
 }

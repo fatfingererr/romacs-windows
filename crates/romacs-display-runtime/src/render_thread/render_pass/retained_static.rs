@@ -58,7 +58,6 @@ pub(super) fn is_eligible(
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
         && pane_placements.is_empty()
         && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())
-        && !render.compositor.transitions.has_active()
         && !window_has_active_overlays(render)
         && pointer_appearance_allowed(&render.pointer_appearance)
         && !render.has_pointer_paint_damage()

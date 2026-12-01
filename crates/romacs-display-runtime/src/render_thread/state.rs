@@ -25,7 +25,6 @@ use super::frame_windows::{
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
 pub(super) use super::toolbar::ToolbarResources;
-use super::transitions::TransitionPolicy;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -857,8 +856,6 @@ pub(super) struct RenderApp {
 
     pub(super) requested_visual_config: VisualConfig,
 
-    pub(super) transition_policy: TransitionPolicy,
-
     pub(super) frame_windows: GuiFrameWindowManager,
     /// The child frames the last paint scene showed (core-free hosts).
     pub(super) scene_children: Vec<u64>,
@@ -959,9 +956,6 @@ impl RenderApp {
         }
         let effective = next_policy.effective_visual_config();
         self.cursor_defaults.apply_visual_config(effective);
-        self.transition_policy = next_policy.transition_policy();
-        self.frame_windows
-            .apply_top_level_transition_policy(self.transition_policy);
         self.frame_windows
             .apply_top_level_pane_motion(next_policy.pane_motion());
         self.frame_windows
@@ -1060,7 +1054,6 @@ impl RenderApp {
                 romacs_display_protocol::frame_time::observe_platform_now(),
             ),
             requested_visual_config,
-            transition_policy: TransitionPolicy::default(),
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),

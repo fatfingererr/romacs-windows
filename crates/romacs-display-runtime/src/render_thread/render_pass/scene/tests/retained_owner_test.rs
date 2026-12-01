@@ -5,11 +5,6 @@ use super::pane_size_boundary::{install_pane_change, pane_frame};
 use super::*;
 use crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid;
 use crate::render_thread::frame_compositor::layout_driver::{LayoutDriver, OutgoingPicture};
-use crate::render_thread::transitions::{detect_frame_transitions, render_frame_transitions};
-use romacs_display_protocol::frame_glyphs::{
-    BufferTransitionTarget, ContentTransitionHint, PresentedWindowRegions,
-};
-use romacs_display_protocol::{ContentTransitionIntent, TransitionEffect};
 use romacs_renderer_wgpu::SnapshotLease;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 
@@ -78,7 +73,6 @@ fn refused(
     let pending = (
         render.compositor.pending.scrolls.len(),
         render.compositor.pending.reflows.len(),
-        render.compositor.pending.theme.is_some(),
     );
     for _ in 0..2 {
         assert!(
@@ -99,7 +93,6 @@ fn refused(
             (
                 render.compositor.pending.scrolls.len(),
                 render.compositor.pending.reflows.len(),
-                render.compositor.pending.theme.is_some()
             ),
             pending
         );
@@ -265,113 +258,6 @@ fn stale_static_extent_and_census_retire_under_held_pressure() {
     static_scene(true)
 }
 
-fn snapshot(fractional: bool) {
-    let (mut renderer, mut render, mut root) = setup();
-    if fractional {
-        root.background_alpha = 0.5;
-        render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));
-    }
-    let origin = observe_platform_now();
-    renderer.set_frame_sample(FrameSample::new(origin, Duration::ZERO));
-    render.compositor.transitions.policy.buffer.enabled = true;
-    render.compositor.transitions.policy.buffer.duration = Duration::from_secs(1);
-    render.compositor.transitions.policy.buffer.effect = TransitionEffect::Crossfade;
-    let size = SnapshotSize::new(W, H).unwrap();
-    for _ in 0..2 {
-        let pic = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, pic.view(), &root);
-    }
-    root.transition_hints
-        .push(ContentTransitionHint::BufferReplaced {
-            target: BufferTransitionTarget::Frame {
-                regions: vec![
-                    PresentedWindowRegions {
-                        text_body: romacs_display_protocol::Rect::new(
-                            0.0, 0.0, W as f32, H as f32,
-                        ),
-                        ..Default::default()
-                    }
-                    .buffer_viewport()
-                    .unwrap(),
-                ],
-            },
-            intent: ContentTransitionIntent::Replace,
-        });
-    detect_frame_transitions(
-        &renderer,
-        &mut render.compositor.transitions,
-        &root.take_transition_hints(),
-        Default::default(),
-    );
-    assert!(render.compositor.transitions.has_active());
-    render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));
-    // Age both ring slots away from the transition's unique old picture.
-    for _ in 0..if fractional { 0 } else { 3 } {
-        let pic = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, pic.view(), &root);
-    }
-    let native = targets::native_content_target(
-        &mut renderer,
-        &mut render,
-        mapping(&root, W, H).surface(),
-        &full_plan(),
-    )
-    .unwrap()
-    .unwrap();
-    render_frame_transitions(
-        &mut renderer,
-        &mut render.compositor.transitions,
-        native.view(),
-        W,
-        H,
-        &root,
-    );
-    drop(native);
-    child(&mut render, 0.5);
-    let pressure = hold(&mut renderer, u64::from(W * H * 2));
-    refused(&mut renderer, &mut render, &root, &full_plan());
-    renderer.set_frame_sample(FrameSample::new(
-        origin.plus(Duration::from_secs(2)),
-        Duration::ZERO,
-    ));
-    if fractional {
-        // Old is still aliased by the ring, so expiry cannot free its bytes.
-        // A genuinely fractional native owner stays required and refuses.
-        let id = render.native_content_src.as_ref().unwrap().id();
-        refused(&mut renderer, &mut render, &root, &full_plan());
-        assert!(!render.compositor.transitions.has_active());
-        assert_eq!(render.native_content_src.as_ref().unwrap().id(), id);
-    } else {
-        let result = admitted(&mut renderer, &mut render, &root, &full_plan());
-        assert!(!render.compositor.transitions.has_active());
-        assert!(result.native.is_none());
-        present(&mut renderer, &mut render, &root, result);
-    }
-    drop(pressure);
-}
-#[test]
-fn expired_snapshot_old_and_native_retire_under_held_pressure() {
-    if !budget_one("expired_snapshot_old_and_native_retire_under_held_pressure") {
-        return;
-    }
-    snapshot(false)
-}
-#[test]
-fn expired_snapshot_keeps_fractional_native_under_true_pressure() {
-    if !budget_one("expired_snapshot_keeps_fractional_native_under_true_pressure") {
-        return;
-    }
-    snapshot(true)
-}
-
 #[test]
 fn terminal_unique_pane_retires_without_surrendering_fractional_native() {
     if !budget_one("terminal_unique_pane_retires_without_surrendering_fractional_native") {
@@ -399,7 +285,6 @@ fn terminal_unique_pane_retires_without_surrendering_fractional_native() {
         &mut renderer,
         &mut render,
         mapping(&after, W, H).surface(),
-        &full_plan(),
     )
     .unwrap()
     .unwrap();

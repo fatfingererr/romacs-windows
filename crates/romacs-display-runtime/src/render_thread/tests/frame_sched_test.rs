@@ -286,7 +286,7 @@ fn late_tick_consumes_backlog_as_one_plan() {
                 damage: Damage::FullLayer,
             },
             cadence: Cadence::At(now.plus(ms(200))),
-            reason: DemandReason::Transition,
+            reason: DemandReason::FiniteEffect,
         },
         now,
     );
@@ -872,7 +872,6 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "editor_commit",
             "cursor_animation",
             "finite_effect",
-            "transition",
             "pane_motion",
             "child_frame_motion",
             "video",
@@ -886,7 +885,7 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "animated_border",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 15);
+    assert_eq!(DemandReason::COUNT, 14);
 }
 
 #[test]

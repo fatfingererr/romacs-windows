@@ -1,6 +1,6 @@
 //! Complete user-facing visual configuration snapshot.
 //!
-//! Cursor behavior, transitions and window animations share one control
+//! Cursor behavior, window and child-frame animations share one control
 //! plane even though the renderer stores and executes them in different
 //! subsystems.  Keeping that distinction behind `VisualConfig` gives Elisp a
 //! single named, typed, atomic interface without flattening the runtime model.
@@ -14,10 +14,7 @@ use crate::window_animation::{
     WindowAnimation, WindowAnimationsConfig, default_window_close, default_window_movement,
     default_window_open, default_window_resize,
 };
-use crate::{
-    CursorAnimStyle, TransitionAxisPreference, TransitionDirection,
-    TransitionEasing, TransitionEffect,
-};
+use crate::CursorAnimStyle;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -73,68 +70,11 @@ impl Default for CursorLookConfig {
 }
 
 /// Motion as a whole: REDUCED turns every animation off, the cursor's,
-/// transitions', windows' and layers', for the user or the desktop that
+/// windows' and layers', for the user or the desktop that
 /// asks for less motion.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionConfig {
     pub reduced: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct BufferTransitionConfig {
-    pub enabled: bool,
-    pub duration: Duration,
-    pub effect: TransitionEffect,
-    pub easing: TransitionEasing,
-    /// Preferred orientation for effects that support either axis.
-    pub axis: TransitionAxisPreference,
-    /// Semantic movement direction for effects that move content. Forward
-    /// moves old content left/up and introduces new content from the
-    /// right/bottom.
-    pub direction: TransitionDirection,
-}
-
-impl Default for BufferTransitionConfig {
-    fn default() -> Self {
-        Self {
-            // Off by default: switching buffers repaints instantly, matching
-            // stock Emacs, the same choice ScrollTransitionConfig makes below.
-            // Opt in at runtime with
-            //   (setq romacs-buffer-transition-enabled t)
-            // or via the `romacs-effects' profile. The effect/duration/easing
-            // below are the values used once it is enabled.
-            enabled: false,
-            duration: Duration::from_millis(200),
-            effect: TransitionEffect::Slide,
-            easing: TransitionEasing::EaseOutQuad,
-            axis: TransitionAxisPreference::Auto,
-            direction: TransitionDirection::Forward,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ScrollTransitionConfig {
-    pub enabled: bool,
-    pub duration: Duration,
-    pub effect: TransitionEffect,
-    pub easing: TransitionEasing,
-}
-
-impl Default for ScrollTransitionConfig {
-    fn default() -> Self {
-        Self {
-            // Off by default: C-v/M-v (and other scrolls) update instantly,
-            // matching stock Emacs. Opt in at runtime with
-            //   (setq romacs-scroll-transition-enabled t)
-            // or via the `romacs-effects' profile. The effect/duration/easing
-            // below are the values used once it is enabled.
-            enabled: false,
-            duration: Duration::from_millis(150),
-            effect: TransitionEffect::Slide,
-            easing: TransitionEasing::EaseOutQuad,
-        }
-    }
 }
 
 /// Desired visual configuration owned by the evaluator and published as one
@@ -146,8 +86,6 @@ pub struct VisualConfig {
     pub cursor_look: CursorLookConfig,
     #[serde(default)]
     pub motion: MotionConfig,
-    pub buffer_transition: BufferTransitionConfig,
-    pub scroll_transition: ScrollTransitionConfig,
     /// Global controls over every window-animation slot below.
     #[serde(default)]
     pub window_animations: WindowAnimationsConfig,
@@ -195,8 +133,6 @@ impl Default for VisualConfig {
             cursor_motion: CursorMotionConfig::default(),
             cursor_look: CursorLookConfig::default(),
             motion: MotionConfig::default(),
-            buffer_transition: BufferTransitionConfig::default(),
-            scroll_transition: ScrollTransitionConfig::default(),
             window_animations: WindowAnimationsConfig::default(),
             window_open: default_window_open(),
             window_close: default_window_close(),
@@ -232,17 +168,3 @@ crate::effect_schema!(CursorLookConfig {
     morph: Duration,
 });
 crate::effect_schema!(MotionConfig { reduced: bool });
-crate::effect_schema!(BufferTransitionConfig {
-    enabled: bool,
-    duration: Duration,
-    effect: TransitionEffect,
-    easing: TransitionEasing,
-    axis: TransitionAxisPreference,
-    direction: TransitionDirection,
-});
-crate::effect_schema!(ScrollTransitionConfig {
-    enabled: bool,
-    duration: Duration,
-    effect: TransitionEffect,
-    easing: TransitionEasing,
-});

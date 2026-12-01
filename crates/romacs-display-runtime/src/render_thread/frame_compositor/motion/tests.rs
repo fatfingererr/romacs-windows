@@ -2,7 +2,7 @@ use super::*;
 use romacs_display_protocol::motion_spec::{
     AngularFrequency, DampingRatio, DecelerationSpec, MotionDuration, SpringSpec, TweenSpec,
 };
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 use std::time::Duration;
 
 /// A fixed origin, so every sample below is a function of the offset alone.
