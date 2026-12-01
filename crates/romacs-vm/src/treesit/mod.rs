@@ -118,6 +118,10 @@ impl romacs_snapshot::Schema for Registry {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// A copy has no parsers, as a clone has none: they are this process's.
+    fn copy(&self, _: &mut romacs_snapshot::Copier) -> Self {
+        Self::default()
+    }
 }
 
 /// The most first parses running at once, whatever a session visits.

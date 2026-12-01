@@ -49,6 +49,10 @@ impl<T: romacs_snapshot::Schema> romacs_snapshot::Schema for Shared<T> {
             (**self).settle(s);
         }
     }
+    /// Copied once, and shared by every member of the copy's family.
+    fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
+        Self(c.rc(Rc::as_ptr(&self.0).cast::<u8>() as usize, |c| Rc::new(UnsafeCell::new((**self).copy(c)))))
+    }
 }
 
 impl<T> Shared<T> {

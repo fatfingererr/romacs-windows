@@ -470,6 +470,11 @@ impl DisplayState {
     pub(crate) fn laid_empty(&self) -> bool {
         self.laid.is_empty() && self.walks.is_empty()
     }
+    /// Forget every window's layout record: a copy's (`Vm::rest_copy`).
+    pub(crate) fn forget_laid(&mut self) {
+        self.laid.clear();
+        self.walks.clear();
+    }
     /// A layout record of no window: what an image must refuse.
     #[cfg(test)]
     pub(crate) fn record_laid_for_test(&mut self) {

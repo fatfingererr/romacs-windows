@@ -171,6 +171,25 @@ impl Object {
         }
     }
 }
+/// What a copy (`Schema::copy`) makes of an at-rest variant, whose payload
+/// is this process's: a sqlite object closed, as its clone is; a
+/// tree-sitter query uncompiled, compiled again at its first use; any other
+/// tree-sitter object, and a frozen backing, a free entry, which Lisp reads
+/// only as an invalid object.
+impl romacs_snapshot::Disarm for Object {
+    fn disarmed(&self, _: &mut romacs_snapshot::Copier) -> Self {
+        match self {
+            Object::Sqlite(handle) => Object::Sqlite(Box::new((**handle).clone())),
+            Object::Treesit(object) => match &**object {
+                crate::treesit::Object::Query(query) => Object::Treesit(Box::new(crate::treesit::Object::Query(crate::treesit::Query {
+                    language: query.language, source: query.source, compiled: None,
+                }))),
+                _ => Object::Free,
+            },
+            _ => Object::Free,
+        }
+    }
+}
 /// String slots contain valid UTF-8; RawString slots contain all other bytes.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: string accessors

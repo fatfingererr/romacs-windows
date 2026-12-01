@@ -28,6 +28,7 @@
 pub mod arena;
 pub mod image;
 pub mod store;
+pub mod save;
 pub mod safe;
 
 use crate::data::Object;

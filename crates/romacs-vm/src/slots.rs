@@ -8,8 +8,11 @@
 //! the card of the slot it reaches, one byte for `CARD` slots, and takes a
 //! new slot through `push`, which marks its card: a write that marks no
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
-//! values are, not which, and marks nothing. Mutable slot access also sets
-//! the symbol's written-since-restore bit, which outlives collections.
+//! values are, not which, and marks nothing. Mutable slot access also
+//! stamps the symbol with the table's write generation, which outlives
+//! collections: 0 for a symbol not written since the world's restore, and
+//! past a live image's generation for one written since that image
+//! (`Slots::advance`).
 use crate::heap_part::{Image, SlotImage};
 use crate::stamps::Stamps;
 use crate::Value;
@@ -38,7 +41,9 @@ pub(crate) struct Slot {
     pub(crate) localness: crate::Localness,
     /// Object-owned declaration flag for uninterned symbols.
     pub(crate) declared_special: bool,
-    pub(crate) written_since_restore: bool,
+    /// The write generation of the last write (`Slots::generation`), 0 when
+    /// none since the world's restore.
+    written: u32,
     /// The slot's per-mutator cell (`value_cells.rs`), 0 for none.
     #[cfg(feature = "owner-heaps")]
     cell: u32,
@@ -52,7 +57,7 @@ impl Slot {
             plist: Value::NIL,
             localness: crate::Localness::Never,
             declared_special: false,
-            written_since_restore: false,
+            written: 0,
             #[cfg(feature = "owner-heaps")]
             cell: 0,
         }
@@ -62,6 +67,17 @@ impl Slot {
     #[inline(always)]
     pub(crate) fn cell(&self) -> u32 {
         self.cell
+    }
+    /// Whether the symbol was written since the world was restored: its
+    /// definitions are not the world's (`romacs--written-p').
+    #[inline(always)]
+    pub(crate) fn written_since_restore(&self) -> bool {
+        self.written != 0
+    }
+    /// Whether the symbol was written since the write generation GENERATION
+    /// ended: since a live image of it (`Slots::advance`).
+    pub(crate) fn written_after(&self, generation: u32) -> bool {
+        self.written > generation
     }
 }
 
@@ -169,9 +185,12 @@ impl crate::Vm {
     }
 }
 
-#[derive(Default, romacs_snapshot::Snapshot)]
+#[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
+    /// The write generation a write stamps its slot with (`write_handout`):
+    /// 1 at first, one more at each live image's pass (`advance`).
+    generation: u32,
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
@@ -180,6 +199,12 @@ pub(crate) struct Slots {
     flags: u8,
     /// L1's stamp of each slot while `L1` is set (`stamps.rs`).
     stamps: Stamps,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self { list: Vec::new(), generation: 1, cards: Vec::new(), flags: 0, stamps: Stamps::default() }
+    }
 }
 
 impl std::ops::Deref for Slots {
@@ -254,7 +279,7 @@ impl Slots {
         let slot = &mut self.list[i];
         // In bounds: the cards cover every slot (`push`).
         self.cards[i / CARD] = 1;
-        slot.written_since_restore = true;
+        slot.written = self.generation;
         slot
     }
     /// Slot I, free, is taken for a new symbol (the obarray's free slots):
@@ -300,13 +325,20 @@ impl Slots {
         self.cards.iter().enumerate().filter(|&(_, &card)| card != 0).map(move |(i, _)| i * CARD..((i + 1) * CARD).min(len))
     }
     pub(crate) fn mark_written_since_restore(&mut self, i: usize) {
-        self.list[i].written_since_restore = true;
+        self.list[i].written = self.generation;
     }
     /// Start the image's write history with every slot clear.
     pub(crate) fn clear_written_since_restore(&mut self) {
         for slot in &mut self.list {
-            slot.written_since_restore = false;
+            slot.written = 0;
         }
+    }
+    /// A live image's pass begins (`world::save`): the generation it holds
+    /// the writes of, after which every write is stamped past it.
+    pub(crate) fn advance(&mut self) -> u32 {
+        let generation = self.generation;
+        self.generation = generation.checked_add(1).expect("write generations exhausted");
+        generation
     }
     /// A collection ended: every slot's values are old.
     pub(crate) fn settle(&mut self) {

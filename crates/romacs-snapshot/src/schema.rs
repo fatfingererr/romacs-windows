@@ -21,6 +21,7 @@
 //! (`world_quiescent`).
 mod impls;
 
+use crate::copy::{Copier, Partial};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
@@ -45,6 +46,22 @@ pub trait Schema: 'static {
     /// image holds them at rest, and whatever they hold, an empty table's
     /// static for one, is the builder's. Only a `#[snapshot(root)]` has them.
     fn renew(&mut self) {}
+    /// A copy of this value that shares no allocation with it, made in the
+    /// copying thread's allocator (`crate::copy`). At-rest fields are their
+    /// defaults in it, at-rest variants disarmed (`Disarm`), and no hash
+    /// table in it is empty, so it is settled.
+    fn copy(&self, c: &mut Copier) -> Self
+    where
+        Self: Sized;
+    /// One step of a copy that P records: the copy once done, or None once
+    /// C's time is spent, to be called again with the same P. A value that
+    /// is copied whole takes one step.
+    fn copy_step(&self, _: &mut Partial, c: &mut Copier) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        Some(self.copy(c))
+    }
 }
 
 /// A pass that makes an image's values hold nothing of the executable,

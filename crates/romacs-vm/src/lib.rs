@@ -96,8 +96,13 @@ type NameSet<K> = std::collections::HashSet<K, NameState>;
 /// shared one this process leaked to the heap. A map in a world image
 /// (`world::arena`) then hashes alike in every process that maps it, where
 /// foldhash's own `RandomState` reads a seed each process draws anew.
+/// Its own seed is kept beside the shared one, so a copy (`Schema::copy`)
+/// hashes as its source does.
 #[derive(Clone)]
-pub(crate) struct NameState(foldhash::fast::SeedableRandomState);
+pub(crate) struct NameState {
+    seed: u64,
+    shared: &'static foldhash::SharedSeed,
+}
 // SAFETY: its own seed is a number, and its shared seed the one `default`
 // leaked to the heap, never foldhash's global one in a writable static.
 unsafe impl romacs_snapshot::SnapshotSafe for NameState {}
@@ -108,6 +113,12 @@ impl romacs_snapshot::Schema for NameState {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// The shared seed leaked again, once for every state that shares it:
+    /// a copy holds no reference into its source's heap.
+    fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
+        let address = std::ptr::from_ref(self.shared) as usize;
+        Self { seed: self.seed, shared: c.leaked(address, |_| Box::leak(Box::new(self.shared.clone()))) }
+    }
 }
 
 impl Default for NameState {
@@ -116,14 +127,14 @@ impl Default for NameState {
         static SHARED: std::sync::OnceLock<&'static foldhash::SharedSeed> = std::sync::OnceLock::new();
         let random = || std::collections::hash_map::RandomState::new().hash_one(0u8);
         let shared = *SHARED.get_or_init(|| Box::leak(Box::new(foldhash::SharedSeed::from_u64(random()))));
-        NameState(foldhash::fast::SeedableRandomState::with_seed(random(), shared))
+        NameState { seed: random(), shared }
     }
 }
 
 impl std::hash::BuildHasher for NameState {
     type Hasher = foldhash::fast::FoldHasher<'static>;
     fn build_hasher(&self) -> Self::Hasher {
-        self.0.build_hasher()
+        foldhash::fast::SeedableRandomState::with_seed(self.seed, self.shared).build_hasher()
     }
 }
 use std::sync::Arc;
@@ -1675,6 +1686,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     keeper: Option<keeper::Link>,
+    /// This process's live images (`world::save`): the pass under way and
+    /// its writer, which an image never holds.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    live_image: world::save::Saver,
     /// GNU inotify.c inotifyfd: the file notification instance, made by
     /// the first watch and closed with the last (`prim/leaf/inotify.rs`).
     #[snapshot(at_rest)]
@@ -2033,6 +2049,7 @@ impl Vm {
             attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
+            live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
             multibyte_slot: 0,

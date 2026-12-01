@@ -356,6 +356,7 @@ impl Stores<'_> {
 }
 
 #[derive(romacs_snapshot::Snapshot)]
+#[snapshot(copied = Table::copied)]
 pub(crate) struct Table<T> {
     entries: Storage<T>,
     colors: Storage<u8>,
@@ -401,6 +402,25 @@ pub(crate) struct Table<T> {
     /// Free entries `alloc' has handed out again, for tests.
     #[cfg(test)]
     pub(crate) reused: usize,
+}
+
+impl<T> Table<T> {
+    /// A copy (`Schema::copy`) as an image holds a table: dense, as a
+    /// compaction leaves it, with no image of its own yet. A free entry
+    /// keeps its index and becomes an entry in use that no Value names:
+    /// its tombstone, as the sweep left it, owns nothing, and a restore
+    /// makes it permanent with the rest (`Table::make_permanent`).
+    fn copied(mut self) -> Self {
+        let len = self.entries.len();
+        self.colors = Storage::from(vec![OLD | IN_USE; len]);
+        self.cards = Storage::from(vec![0; len.div_ceil(CARD)]);
+        self.open = Vec::new();
+        (self.cursor, self.free, self.quarantined, self.reserved, self.high) = (len, 0, 0, false, len);
+        (self.marking, self.sticky, self.image_reached) = (false, 0, false);
+        self.barrier = Barrier::default();
+        self.image = ImageSet::default();
+        self
+    }
 }
 
 impl<T> Default for Table<T> {

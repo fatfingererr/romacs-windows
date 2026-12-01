@@ -98,7 +98,7 @@ pub(super) struct Place {
 /// nothing is mapped.
 pub(super) fn place(at: usize, len: usize) -> Place {
     let arena = |(base, reserve): (usize, usize)| at < base + reserve && base < at + len;
-    let live = [&FIRST_ARENA, &IMAGE_ARENA].iter().any(|slot| slot.get().is_some_and(arena));
+    let live = [&FIRST_ARENA, &IMAGE_ARENA, &super::save::SAVE_ARENA].iter().any(|slot| slot.get().is_some_and(arena));
     Place { span: (at, len), over: within_reservation(at, len) && !live }
 }
 
@@ -186,6 +186,13 @@ pub(super) fn map(place: &Place, at: usize, len: usize, of: &Of<'_>) -> Result<M
             Err(Refused { errno: errno.raw_os_error(), over_reservation: over })
         }
     }
+}
+
+/// Give up the range at AT, LEN bytes, which this module mapped and kept,
+/// and nothing refers to any longer: back to the reservation where it lies
+/// within it, else unmapped.
+pub(super) fn give_up(at: usize, len: usize) {
+    unmap_or_reserve(at, len, within_reservation(at, len));
 }
 
 /// Give up the range at AT, LEN bytes, which this module mapped and

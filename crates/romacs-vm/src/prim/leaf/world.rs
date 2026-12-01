@@ -33,3 +33,68 @@ impl Leaf<'_> {
         if value == Value::UNBOUND { Err(Fault::VoidVariable(symbol)) } else { Ok(value) }
     }
 }
+
+/// A plist of ROWS, each key the keyword of its name.
+fn plist(cx: &mut Leaf<'_>, rows: &[(&str, Value)]) -> Value {
+    rows.iter().rev().fold(Value::NIL, |tail, &(key, value)| {
+        let key = cx.intern(&format!(":{key}"));
+        let tail = cx.cons(value, tail);
+        cx.cons(key, tail)
+    })
+}
+
+/// N as a fixnum, saturated.
+fn count(n: u64) -> Value {
+    Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).expect("a fixnum")
+}
+
+impl Leaf<'_> {
+    /// Ask for live images in DIR of the world WORLD (`world::save`).
+    pub(crate) fn live_image_start(&mut self, dir: std::path::PathBuf, world: [u8; 32]) {
+        self.vm.live_image_ask(dir, world);
+    }
+
+    /// The live images' state, as `romacs--live-image-state' says it.
+    pub(crate) fn live_image_state(&mut self) -> crate::prim::Out {
+        let (asked, running, abandoned, why, last) = self.vm.live_image_state();
+        let (why, last) = (why.map(str::to_owned), last.cloned());
+        let why = why.map_or(Value::NIL, |why| self.string(&why));
+        let last = match last {
+            None => Value::NIL,
+            Some(written) => self.written_plist(&written),
+        };
+        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
+        Ok(plist(self, &[("asked", flag(asked)), ("running", flag(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
+    }
+
+    /// WRITTEN as a plist: its file, generation, key, length and pass.
+    fn written_plist(&mut self, written: &crate::world::save::Written) -> Value {
+        let mut steps = written.pass.steps.clone();
+        steps.sort_unstable();
+        let at = |q: f64| steps.get(((steps.len() as f64 - 1.0) * q).round() as usize).copied().map_or(Value::NIL, |us| count(u64::from(us)));
+        let total: u64 = steps.iter().map(|&us| u64::from(us)).sum();
+        let file = self.string(&written.path.to_string_lossy());
+        let key: String = written.key.iter().map(|b| format!("{b:02x}")).collect();
+        let key = self.string(&key);
+        let pass = plist(self, &[("steps", count(steps.len() as u64)), ("copy-us", count(total)), ("p50-us", at(0.5)), ("p99-us", at(0.99)),
+            ("max-us", at(1.0)), ("elapsed-ms", count(written.pass.elapsed.as_millis() as u64)),
+            ("arena-used", count(written.pass.arena.0 as u64)), ("arena-held", count(written.pass.arena.1)),
+            ("shared", count(written.pass.shared as u64)), ("write-ms", count(written.pass.written.as_millis() as u64))]);
+        plist(self, &[("file", file), ("generation", count(u64::from(written.generation))), ("key", key),
+            ("bytes", count(written.bytes as u64)), ("pass", pass)])
+    }
+
+    /// The symbols written since the write generation GENERATION ended
+    /// (`Slots::advance`), but those EXCLUDE lists.
+    pub(crate) fn live_image_written(&mut self, generation: u32, exclude: Value) -> crate::prim::Out {
+        let mut excluded = std::collections::HashSet::new();
+        let mut tail = exclude;
+        while let Some((symbol, rest)) = self.pair(tail) {
+            if let Some(slot) = self.symbol_index(symbol) { excluded.insert(slot); }
+            tail = rest;
+        }
+        let written: Vec<usize> = self.vm.slots.iter().enumerate()
+            .filter(|&(slot, cell)| cell.written_after(generation) && !excluded.contains(&slot)).map(|(slot, _)| slot).collect();
+        Ok(written.into_iter().rev().fold(Value::NIL, |tail, slot| self.cons(Value::reference(slot + 1, 7), tail)))
+    }
+}

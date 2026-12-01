@@ -4,6 +4,7 @@
 //! bignums and shared pointers they are estimates from their lengths and
 //! capacities, without node overhead or padding.
 use super::{EMPTY_HASH_TABLE, Schema, Settle, TAKEN, Walk};
+use crate::copy::{Copier, Partial, Pointee};
 use std::any::Any;
 use std::mem::{size_of, size_of_val};
 
@@ -18,15 +19,37 @@ macro_rules! leaves {
                     Some(self)
                 }
                 fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    self.clone()
+                }
             }
         )*
     };
 }
 leaves!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, bool, char, (),
         std::time::Duration, std::time::SystemTime, std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroUsize,
-        std::hash::RandomState, std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU8, std::sync::atomic::AtomicU32,
-        std::sync::atomic::AtomicU64, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicI64,
-        rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+
+/// Atomics: leaves, copied by their value now.
+macro_rules! atomics {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl Schema for $t {
+                const LEAF: bool = true;
+                fn walk(&self, _: &mut Walk<'_>) {}
+                fn any(&self) -> Option<&dyn Any> {
+                    Some(self)
+                }
+                fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    <$t>::new(self.load(std::sync::atomic::Ordering::Relaxed))
+                }
+            }
+        )*
+    };
+}
+atomics!(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU8, std::sync::atomic::AtomicU32,
+         std::sync::atomic::AtomicU64, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicI64);
 
 /// Unsized text, met through a pointer that owns it.
 macro_rules! unsized_text {
@@ -57,11 +80,32 @@ macro_rules! owned_text {
                     Some(self)
                 }
                 fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    self.clone()
+                }
             }
         )*
     };
 }
-owned_text!(String, std::path::PathBuf, std::ffi::OsString, ropey::Rope);
+owned_text!(String, std::path::PathBuf, std::ffi::OsString);
+
+/// A rope's clone shares its nodes: a copy is built again from its text.
+impl Schema for ropey::Rope {
+    fn walk(&self, w: &mut Walk<'_>) {
+        w.own(self.capacity());
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        let mut built = ropey::RopeBuilder::new();
+        for chunk in self.chunks() {
+            built.append(chunk);
+        }
+        built.finish()
+    }
+}
 
 impl Schema for num_bigint::BigUint {
     fn walk(&self, w: &mut Walk<'_>) {
@@ -71,6 +115,10 @@ impl Schema for num_bigint::BigUint {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    // Its digits are a vector of its own.
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
 }
 
 impl Schema for num_bigint::BigInt {
@@ -81,6 +129,10 @@ impl Schema for num_bigint::BigInt {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    // Its digits are a vector of its own.
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
 }
 
 impl<T: Schema> Schema for [T] {
@@ -109,11 +161,14 @@ impl<T: Schema, const N: usize> Schema for [T; N] {
             item.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        std::array::from_fn(|i| self[i].copy(c))
+    }
 }
 
 /// Sequences: an allocation of their capacity, and their elements.
 macro_rules! sequences {
-    ($($t:ident)::+; $($rest:tt)*) => {
+    ($($t:ident)::+ $push:ident; $($rest:tt)*) => {
         impl<T: Schema> Schema for $($t)::+<T> {
             fn walk(&self, w: &mut Walk<'_>) {
                 w.own(self.capacity() * size_of::<T>());
@@ -127,16 +182,33 @@ macro_rules! sequences {
                     item.settle(s);
                 }
             }
+            fn copy(&self, c: &mut Copier) -> Self {
+                self.iter().map(|item| item.copy(c)).collect()
+            }
+            // Element by element: a step ends where the clock says.
+            fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+                let at = &mut p.at;
+                let made = p.made.get_or_insert_with(|| Box::new($($t)::+::<T>::with_capacity(self.len())))
+                    .downcast_mut::<$($t)::+<T>>().expect("one type made");
+                while let Some(item) = self.get(*at) {
+                    made.$push(item.copy(c));
+                    *at += 1;
+                    if c.tick() && *at < self.len() {
+                        return None;
+                    }
+                }
+                Some(p.take_made())
+            }
         }
         sequences!($($rest)*);
     };
     () => {};
 }
-sequences!(Vec; std::collections::VecDeque;);
+sequences!(Vec push; std::collections::VecDeque push_back;);
 
 /// A heap's elements are not reached mutably: making the heap again would
 /// run their comparison, which may change them, so they are checked.
-impl<T: Schema> Schema for std::collections::BinaryHeap<T> {
+impl<T: Schema + Ord> Schema for std::collections::BinaryHeap<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.capacity() * size_of::<T>());
         w.elements(self.iter());
@@ -148,6 +220,10 @@ impl<T: Schema> Schema for std::collections::BinaryHeap<T> {
         for item in self.iter() {
             s.unreachable(item);
         }
+    }
+    // Its elements' order is a heap's still: copies compare as they do.
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|item| item.copy(c)).collect::<Vec<T>>().into()
     }
 }
 
@@ -163,6 +239,15 @@ impl<T: Schema> Schema for Option<T> {
     fn settle(&mut self, s: &mut Settle) {
         if let Some(value) = self {
             value.settle(s);
+        }
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.as_ref().map(|value| value.copy(c))
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        match self {
+            Some(value) => value.copy_step(p, c).map(Some),
+            None => Some(None),
         }
     }
 }
@@ -183,6 +268,12 @@ impl<T: Schema, E: Schema> Schema for Result<T, E> {
             Err(error) => error.settle(s),
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        match self {
+            Ok(value) => Ok(value.copy(c)),
+            Err(error) => Err(error.copy(c)),
+        }
+    }
 }
 
 impl<T: Schema> Schema for std::cell::OnceCell<T> {
@@ -198,6 +289,9 @@ impl<T: Schema> Schema for std::cell::OnceCell<T> {
         if let Some(value) = self.get_mut() {
             value.settle(s);
         }
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.get().map_or_else(Self::new, |value| Self::from(value.copy(c)))
     }
 }
 
@@ -215,6 +309,9 @@ impl<T: Schema> Schema for std::sync::OnceLock<T> {
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.get().map_or_else(Self::new, |value| Self::from(value.copy(c)))
+    }
 }
 
 impl<T: Schema> Schema for std::ops::Range<T> {
@@ -228,6 +325,9 @@ impl<T: Schema> Schema for std::ops::Range<T> {
     fn settle(&mut self, s: &mut Settle) {
         self.start.settle(s);
         self.end.settle(s);
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.start.copy(c)..self.end.copy(c)
     }
 }
 
@@ -244,6 +344,9 @@ impl<T: Schema> Schema for std::ops::RangeInclusive<T> {
         s.unreachable(self.start());
         s.unreachable(self.end());
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.start().copy(c)..=self.end().copy(c)
+    }
 }
 
 /// An empty standard hash table points its control bytes at a static of
@@ -254,6 +357,27 @@ fn hash_table<E>(w: &mut Walk<'_>, capacity: usize) {
     } else {
         w.own(capacity * (size_of::<E>() + 1));
     }
+}
+
+/// Room for LEN entries in a hash table's copy, and at least one: an empty
+/// table would point at the executable's static (`Settle`).
+fn table_room(len: usize) -> usize {
+    len.max(1)
+}
+
+/// The elements of a map or set ITEMS copied by COPY into MADE from P's
+/// element on, a step at a time (`Schema::copy_step`): whether all are. A
+/// map unchanged since the last step iterates in the same order, and the
+/// elements copied before are skipped.
+fn copy_items<I>(items: impl Iterator<Item = I>, p: &mut Partial, c: &mut Copier, mut copy: impl FnMut(I, &mut Copier)) -> bool {
+    for item in items.skip(p.at) {
+        copy(item, c);
+        p.at += 1;
+        if c.tick() {
+            return false;
+        }
+    }
+    true
 }
 
 impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHasher> Schema for std::collections::HashMap<K, V, S> {
@@ -278,6 +402,26 @@ impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHa
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let mut copy = Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c));
+        for (key, value) in self {
+            copy.insert(key.copy(c), value.copy(c));
+        }
+        copy
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        if p.made.is_none() {
+            let hasher = self.hasher().copy(c);
+            p.made(|| Self::with_capacity_and_hasher(table_room(self.len()), hasher));
+        }
+        let mut made = p.made.take().expect("a map made");
+        let copy = made.downcast_mut::<Self>().expect("one type made");
+        let done = copy_items(self.iter(), p, c, |(key, value), c| {
+            copy.insert(key.copy(c), value.copy(c));
+        });
+        p.made = Some(made);
+        done.then(|| p.take_made())
+    }
 }
 
 impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schema for std::collections::HashSet<K, S> {
@@ -298,10 +442,30 @@ impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schem
             s.unreachable(key);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let mut copy = Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c));
+        for key in self {
+            copy.insert(key.copy(c));
+        }
+        copy
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        if p.made.is_none() {
+            let hasher = self.hasher().copy(c);
+            p.made(|| Self::with_capacity_and_hasher(table_room(self.len()), hasher));
+        }
+        let mut made = p.made.take().expect("a set made");
+        let copy = made.downcast_mut::<Self>().expect("one type made");
+        let done = copy_items(self.iter(), p, c, |key, c| {
+            copy.insert(key.copy(c));
+        });
+        p.made = Some(made);
+        done.then(|| p.take_made())
+    }
 }
 
 /// A B-tree's nodes, counted by the entries they hold.
-impl<K: Schema, V: Schema> Schema for std::collections::BTreeMap<K, V> {
+impl<K: Schema + Ord, V: Schema> Schema for std::collections::BTreeMap<K, V> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.len() * size_of::<(K, V)>());
         w.elements(self.keys());
@@ -318,9 +482,12 @@ impl<K: Schema, V: Schema> Schema for std::collections::BTreeMap<K, V> {
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|(key, value)| (key.copy(c), value.copy(c))).collect()
+    }
 }
 
-impl<K: Schema> Schema for std::collections::BTreeSet<K> {
+impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.len() * size_of::<K>());
         w.elements(self.iter());
@@ -333,9 +500,12 @@ impl<K: Schema> Schema for std::collections::BTreeSet<K> {
             s.unreachable(key);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|key| key.copy(c)).collect()
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for Box<T> {
+impl<T: Schema + Pointee + ?Sized> Schema for Box<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(size_of_val(&**self));
         w.value(&**self);
@@ -346,13 +516,17 @@ impl<T: Schema + ?Sized> Schema for Box<T> {
     fn settle(&mut self, s: &mut Settle) {
         (**self).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        (**self).copy_box(c)
+    }
 }
 
 /// Shared pointers: the allocation and its value, the first time the walk
-/// meets them; its two counts beside the value.
+/// meets them; its two counts beside the value. A copy is made once, the
+/// first time a copy meets it (`Copier::rc`).
 macro_rules! shared {
-    ($($t:ident)::+; $($rest:tt)*) => {
-        impl<T: Schema + ?Sized> Schema for $($t)::+<T> {
+    ($($t:ident)::+, $copy:ident; $($rest:tt)*) => {
+        impl<T: Schema + Pointee + ?Sized> Schema for $($t)::+<T> {
             fn walk(&self, w: &mut Walk<'_>) {
                 if w.first_share($($t)::+::as_ptr(self).cast::<u8>() as usize) {
                     w.own(size_of_val(&**self) + 2 * size_of::<usize>());
@@ -369,28 +543,43 @@ macro_rules! shared {
                     None => s.shared(address, &**self),
                 }
             }
+            fn copy(&self, c: &mut Copier) -> Self {
+                (**self).$copy($($t)::+::as_ptr(self).cast::<u8>() as usize, c)
+            }
         }
         shared!($($rest)*);
     };
     () => {};
 }
-shared!(std::rc::Rc; std::sync::Arc;);
+shared!(std::rc::Rc, copy_rc; std::sync::Arc, copy_arc;);
 
-/// A weak pointer's value is its strong pointers' to walk.
+/// A weak pointer's value is its strong pointers' to walk. Its copy points
+/// to its value's copy, made now when no copy met it yet, or dangles when
+/// the value is gone (`Copier::rc_weak`).
 macro_rules! weak {
-    ($($t:ident)::+; $($rest:tt)*) => {
-        impl<T: Schema + ?Sized> Schema for $($t)::+<T> {
+    ($($t:ident)::+, $copy:ident, $weak:ident; $($rest:tt)*) => {
+        impl<T: Schema> Schema for $($t)::+<T> {
             fn walk(&self, _: &mut Walk<'_>) {}
             fn any(&self) -> Option<&dyn Any> {
                 Some(self)
             }
             fn settle(&mut self, _: &mut Settle) {}
+            fn copy(&self, c: &mut Copier) -> Self {
+                // Its value is read through a strong pointer only when no copy
+                // met it yet: the count it takes is given back at once.
+                let address = self.as_ptr().cast::<u8>() as usize;
+                let copied = c.$weak(address, self.strong_count() > 0, |c| {
+                    let live = self.upgrade().expect("a live value");
+                    (*live).$copy(address, c)
+                });
+                copied.unwrap_or_default()
+            }
         }
         weak!($($rest)*);
     };
     () => {};
 }
-weak!(std::rc::Weak; std::sync::Weak;);
+weak!(std::rc::Weak, copy_rc, rc_weak; std::sync::Weak, copy_arc, arc_weak;);
 
 impl<T: Schema + Copy> Schema for std::cell::Cell<T> {
     fn walk(&self, w: &mut Walk<'_>) {
@@ -400,9 +589,16 @@ impl<T: Schema + Copy> Schema for std::cell::Cell<T> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, c: &mut Copier) -> Self {
+        Self::new(self.get().copy(c))
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::cell::RefCell<T> {
+/// A cell or lock a copy finds taken: nothing at rest holds one, so a copy
+/// of it is no copy of a VM at rest.
+const TAKEN_IN_COPY: &str = "a copy met a cell or lock taken";
+
+impl<T: Schema> Schema for std::cell::RefCell<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         // Mutably, so that a borrow of any kind held now is seen: a restored
         // process would find its count still held.
@@ -417,9 +613,12 @@ impl<T: Schema + ?Sized> Schema for std::cell::RefCell<T> {
     fn settle(&mut self, s: &mut Settle) {
         self.get_mut().settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        Self::new(self.try_borrow().expect(TAKEN_IN_COPY).copy(c))
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::sync::Mutex<T> {
+impl<T: Schema> Schema for std::sync::Mutex<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         match self.try_lock() {
             Ok(value) => w.value(&*value),
@@ -434,9 +633,17 @@ impl<T: Schema + ?Sized> Schema for std::sync::Mutex<T> {
         // A poisoned lock's value is as settled as any other.
         self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let value = match self.try_lock() {
+            Ok(value) => value,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => panic!("{TAKEN_IN_COPY}"),
+        };
+        Self::new(value.copy(c))
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::sync::RwLock<T> {
+impl<T: Schema> Schema for std::sync::RwLock<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         // For writing, so that a reader holding it now is seen.
         match self.try_write() {
@@ -452,6 +659,14 @@ impl<T: Schema + ?Sized> Schema for std::sync::RwLock<T> {
         // A poisoned lock's value is as settled as any other.
         self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let value = match self.try_read() {
+            Ok(value) => value,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => panic!("{TAKEN_IN_COPY}"),
+        };
+        Self::new(value.copy(c))
+    }
 }
 
 impl<T: ?Sized + 'static> Schema for std::marker::PhantomData<T> {
@@ -461,6 +676,9 @@ impl<T: ?Sized + 'static> Schema for std::marker::PhantomData<T> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self
+    }
 }
 
 impl<H: 'static> Schema for std::hash::BuildHasherDefault<H> {
@@ -470,4 +688,7 @@ impl<H: 'static> Schema for std::hash::BuildHasherDefault<H> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self::default()
+    }
 }

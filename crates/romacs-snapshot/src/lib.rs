@@ -43,7 +43,9 @@
 /// global allocator's heap and no resource of the process.
 pub unsafe trait SnapshotSafe {}
 
+pub mod copy;
 mod schema;
+pub use copy::{Copier, Disarm, Partial, Pointee};
 pub use schema::{EMPTY_HASH_TABLE, Notes, Schema, Settle, TAKEN, Walk};
 pub use romacs_snapshot_derive::Snapshot;
 
@@ -134,6 +136,10 @@ macro_rules! tuples {
                 fn settle(&mut self, s: &mut Settle) {
                     let ($($v,)+) = self;
                     $($v.settle(s);)+
+                }
+                fn copy(&self, c: &mut Copier) -> Self {
+                    let ($($v,)+) = self;
+                    ($($v.copy(c),)+)
                 }
             }
         )*
