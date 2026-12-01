@@ -1580,6 +1580,10 @@ pub struct Vm {
     /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
+    /// A parse that frame defers runs on a thread, whose landing wakes the
+    /// next (`land_treesit').
+    // GC_CLASS(Free)
+    treesit_running: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -2009,6 +2013,7 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
+            treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],

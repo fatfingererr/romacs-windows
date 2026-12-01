@@ -814,7 +814,9 @@ compatible with old code; callers should always specify it."
     (c-basic-common-init mode c-default-style)
     (when mode
       ;; Only initialize font locking if we aren't called from an old package.
-      (c-font-lock-init))
+      (c-font-lock-init)
+      ;; Romacs: a typed key's frame does not wait for its fontification.
+      (setq-local romacs-fontify-after-frame t))
 
     ;; Starting a mode is a sort of "change".  So call the change functions...
     (save-restriction

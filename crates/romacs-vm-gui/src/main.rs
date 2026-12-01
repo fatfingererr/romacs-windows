@@ -2033,7 +2033,9 @@ fn evaluate(
                 cycle_ended(result?, &mut live_presentation, &mut vm, &host, &mut paint_timings);
             }
             settle_typing(vm.take_typing_outcomes(), &mut host.borrow_mut().trace);
-            if vm.deferred_parse_done() { live_presentation.changed(); }
+            // A frame left work for the next: built at once when nothing in
+            // flight will wake the loop (a kept frame that matched the last).
+            if vm.deferred_parse_done() && live_presentation.owe() { continue; }
             if queue(&host).is_empty() && sender.input().is_empty() {
                 // read_char: with no key to read, idle and run ripe timers;
                 // after any ran, check again before blocking, redisplaying

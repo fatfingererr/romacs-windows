@@ -57,6 +57,16 @@ impl Presentation {
     /// A frame is due, drawn now or once the one in flight is.
     pub fn pending(&self) -> bool { self.dirty }
 
+    /// A frame left work for the next (`Vm::deferred_parse_done`): ask for
+    /// it, and whether it can be built at once, none being in flight, as
+    /// when the frame that left it matched the one on screen. The loop then
+    /// builds it rather than wait for input that may never come; a paint in
+    /// flight wakes the loop when it retires.
+    pub fn owe(&mut self) -> bool {
+        self.changed();
+        self.ready()
+    }
+
     pub fn after_batch<T>(&self, submit: impl FnOnce() -> T) -> Option<T> {
         self.ready().then(submit)
     }
@@ -182,6 +192,21 @@ mod tests {
         crate::eval_last_sexp::install(&mut vm).unwrap();
         vm.eval_source("(erase-buffer)").unwrap();
         vm
+    }
+
+    /// A frame that left work for the next and matched the one on screen
+    /// has nothing in flight to wake the loop: the owed frame is built at
+    /// once. One that was submitted is owed once its paint retires.
+    #[test]
+    fn an_owed_frame_is_built_at_once_unless_a_paint_is_in_flight() {
+        let mut live = Presentation::new();
+        live.changed();
+        live.unchanged();
+        assert!(live.owe(), "an unchanged kept frame owes the next at once");
+        let mut live = Presentation::new();
+        live.changed();
+        live.submitted(1, Instant::now());
+        assert!(!live.owe() && live.pending(), "a submitted one owes it once its paint retires");
     }
 
     struct PromptKeys(std::collections::VecDeque<i64>);
