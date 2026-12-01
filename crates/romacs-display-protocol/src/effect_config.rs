@@ -11,8 +11,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertyKind {
     Boolean,
-    /// A whole number. Fractions are refused by the registry, not rounded.
-    Integer,
     Number,
     /// A number the registry refuses outside `0.0..=1.0`.
     UnitInterval,
@@ -37,9 +35,6 @@ impl EffectProperty for bool {
 impl EffectProperty for f32 {
     const KIND: PropertyKind = PropertyKind::Number;
 }
-impl EffectProperty for u32 {
-    const KIND: PropertyKind = PropertyKind::Integer;
-}
 impl EffectProperty for std::time::Duration {
     const KIND: PropertyKind = PropertyKind::Seconds;
 }
@@ -56,7 +51,6 @@ macro_rules! symbol_property {
     };
 }
 
-symbol_property!(crate::TransitionEasing);
 symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
 

@@ -70,27 +70,13 @@ pub struct MotionConfig {
 
 /// Desired visual configuration owned by the evaluator and published as one
 /// snapshot to the render thread.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualConfig {
     pub cursor_motion: CursorMotionConfig,
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
     #[serde(default)]
     pub motion: MotionConfig,
-}
-
-/// Written out rather than derived, because the child-frame slots do not
-/// share a default. A `#[derive(Default)]` would give them all the same value
-/// and silently ignore the `#[serde(default = ...)]` attributes above, which
-/// only apply to deserialization.
-impl Default for VisualConfig {
-    fn default() -> Self {
-        Self {
-            cursor_motion: CursorMotionConfig::default(),
-            cursor_look: CursorLookConfig::default(),
-            motion: MotionConfig::default(),
-        }
-    }
 }
 
 // The behavioural slots publish their schema too. Hand-written rather than
