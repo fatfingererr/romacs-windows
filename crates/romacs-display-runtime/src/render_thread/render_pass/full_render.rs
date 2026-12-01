@@ -180,7 +180,7 @@ pub(super) fn onto_target(
         frame.presentation_id,
     );
     detect_transitions(acquired, renderer, render, hints, accept_derived_effects);
-    render.mark_active_visuals_dirty();
+    render.compositor.mark_active_visuals_dirty();
     Ok(())
 }
 

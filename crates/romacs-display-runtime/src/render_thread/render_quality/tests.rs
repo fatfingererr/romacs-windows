@@ -22,8 +22,6 @@ fn backend_profile_projects_wgpu_device_cost_class_once() {
 #[test]
 fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
     let mut requested = VisualConfig::default();
-    requested.cursor_motion.enabled = true;
-    requested.cursor_look.morph = std::time::Duration::from_millis(90);
     requested.buffer_transition.enabled = true;
     requested.scroll_transition.enabled = true;
 
@@ -35,8 +33,8 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
         None,
         "software compatibility has a hard zero-cadence bound"
     );
-    assert!(!policy.effective_visual_config().cursor_motion.enabled);
-    assert!(requested.cursor_motion.enabled);
+    assert!(!policy.effective_visual_config().buffer_transition.enabled);
+    assert!(requested.buffer_transition.enabled);
     assert_eq!(
         policy.frame_post_disposition(),
         FramePostDisposition::SuppressedByQualityPolicy
@@ -103,8 +101,6 @@ fn reduced_motion_turns_every_animation_off() {
     requested.buffer_transition.enabled = true;
     requested.motion.reduced = true;
     let effective = with_motion(requested);
-    assert!(!effective.cursor_motion.enabled);
-    assert!(effective.cursor_look.morph.is_zero());
     assert!(!effective.buffer_transition.enabled && !effective.scroll_transition.enabled);
     assert!(effective.window_animations.off && effective.child_frame_animations.off);
 }

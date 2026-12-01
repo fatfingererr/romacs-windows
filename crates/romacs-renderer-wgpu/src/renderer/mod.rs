@@ -131,9 +131,9 @@ pub struct WgpuRenderer {
 
     /// How cursors are drawn (`romacs-cursor-look-*').
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
-    /// The frame's focus light for its cursor: 1 focused, 0 not, between
-    /// while it fades; the compositor sets it before each frame.
-    pub cursor_light: f32,
+    /// Whether the frame has the focus, which lights its cursor; the
+    /// compositor sets it before each frame.
+    pub cursor_focused: bool,
     /// What the frame being drawn left animating (`with_frame_effects`).
     pub(super) frame_effects: RendererFrameEffects,
     /// The renderer's epoch, which the shaders' time counts from.
@@ -960,7 +960,7 @@ impl WgpuRenderer {
             height,
             scale_factor,
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
-            cursor_light: 1.0,
+            cursor_focused: true,
             frame_effects: RendererFrameEffects::default(),
             // Adapter read: the render epoch, minted once at construction.
             render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),

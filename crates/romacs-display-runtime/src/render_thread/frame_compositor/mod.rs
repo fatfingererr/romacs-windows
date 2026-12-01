@@ -10,17 +10,15 @@
 //! `tmp/romacs-temporal-presentation-architecture.md` for the target
 //! ownership model this module is being grown into.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::child_frames::ChildFrameManager;
-use super::cursor::CursorState;
 use super::transitions::TransitionState;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtlas};
 
 mod child_frames;
 pub(in crate::render_thread) mod continuity;
-mod cursor;
 pub(in crate::render_thread) mod layout_continuity;
 pub(in crate::render_thread) mod layout_driver;
 mod media;
@@ -48,12 +46,6 @@ pub(crate) struct FrameCompositor {
     pub glyph_atlas: Option<WgpuGlyphAtlas>,
     /// Content of the scene changed: the next frame must repaint layers.
     pub dirty: bool,
-    /// Only the cursor layer changed (a motion step). The composite fast
-    /// path reproduces such a frame from the retained scene, so this asks for
-    /// a cursor-only frame rather than a repaint. Kept separate from `dirty`
-    /// because anything that sets `dirty` outranks it in the demand model.
-    pub(super) cursor_dirty: bool,
-    pub(super) visual_cursors: HashMap<i64, CursorState>,
     pub renderer_effects: RendererFrameEffects,
     pub transitions: TransitionState,
     /// Retained cursorless static scene for the compositor-only fast path
@@ -178,6 +170,16 @@ pub(in crate::render_thread) type ScrollAnchorsByWindow = std::collections::Hash
 >;
 
 impl FrameCompositor {
+    /// Mark the scene dirty while a renderer effect or a transition still
+    /// draws; whether one does.
+    pub(in crate::render_thread) fn mark_active_visuals_dirty(&mut self) -> bool {
+        if !self.renderer_effects.needs_redraw() && !self.transitions.has_active() {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Halt or resume the motion of the text animations, the panes' too,
     /// as the window loses or regains focus.
     pub(in crate::render_thread) fn focus_animations(&mut self, focused: bool) {
@@ -207,8 +209,6 @@ impl FrameCompositor {
             pending_child_frame_removals_to_present: Vec::new(),
             glyph_atlas,
             dirty: false,
-            cursor_dirty: false,
-            visual_cursors: HashMap::new(),
             renderer_effects: RendererFrameEffects::default(),
             transitions: TransitionState::default(),
             retained_static: None,

@@ -53,7 +53,6 @@ use super::frame_windows::{
     FrameLifecycle, GuiFrameNativeWindowState, GuiFrameRenderState, GuiFrameWindowState,
 };
 use super::state::{ChildFrameStyle, ToolbarResources};
-use romacs_display_protocol::types::DisplayFrameId;
 use romacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
 
 /// A frame drawn and ready to present.
@@ -252,16 +251,10 @@ fn render_frame_window_contents_reserved(
     RenderApp::begin_fps_cpu_span(&mut render.overlays.fps);
     RenderApp::update_fps_counter(&mut render.overlays.fps, renderer.frame_sample());
 
-    // A blinked-off cursor keeps its target (the IME's anchor) but paints
-    // nothing, effects included.
-    let animated_cursor = render.cursor.animated_cursor().filter(|_| !RenderApp::cursor_blinked_off(render));
-    let root_animated_cursor = animated_cursor.filter(|cursor| {
-        cursor.frame_id == DisplayFrameId::new(render.emacs_frame_id)
-    });
-    // The slide animation is composed at draw time: emit_cursor_visual reads
-    // the interpolated rect from animated_cursor for the active window's
-    // cursor. The frame's stored cursor geometry is no longer mutated here,
-    // so the materialized frame stays a pure function of the layout snapshot.
+    // INTERIM: the cursor is drawn where its frame puts it; the renderer's
+    // animated-cursor parameter goes once the effect gallery is gone.
+    let animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor> = None;
+    let root_animated_cursor = animated_cursor;
 
     // Targets were admitted without draining the retained frame or continuity.
     // Validate geometry before acquisition; obscured content is not drawable.

@@ -4,7 +4,7 @@ use super::RenderApp;
 use super::frame_windows::{
     ActivePresentationTransition, GuiFrameRenderState,
 };
-use crate::render_thread::cursor::{CursorConfigSnapshot, CursorTarget};
+use crate::render_thread::cursor::CursorTarget;
 
 struct CursorSyncOutcome {
     target: CursorTarget,
@@ -70,7 +70,6 @@ impl RenderApp {
         reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) {
         let frame_id = frame.frame_placement.frame();
-        let cursor_config = self.cursor_defaults.config_snapshot();
         if let Some(primary_frame) = self
             .frame_windows
             .primary_window_mut()
@@ -79,7 +78,6 @@ impl RenderApp {
             let presentation = Self::ingest_top_level_render_frame(
                 primary_frame,
                 frame,
-                cursor_config,
                 scroll_anchors,
                 reflow_imprints,
             );
@@ -168,7 +166,6 @@ impl RenderApp {
     fn ingest_top_level_render_frame(
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        cursor_config: CursorConfigSnapshot,
         scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
         reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
@@ -194,19 +191,12 @@ impl RenderApp {
             scroll_anchors,
             reflow_imprints,
         );
-        Self::sync_render_cursor(render, cursor_config);
-        render.sync_visual_cursors_from_current_frame(
-            |cursor| cursor.apply_config(cursor_config),
-            romacs_display_protocol::frame_time::observe_platform_now(),
-        );
+        Self::sync_render_cursor(render);
         render.mark_dirty();
         presentation
     }
 
-    fn sync_render_cursor(
-        render: &mut GuiFrameRenderState,
-        cursor_config: CursorConfigSnapshot,
-    ) -> Option<CursorSyncOutcome> {
+    fn sync_render_cursor(render: &mut GuiFrameRenderState) -> Option<CursorSyncOutcome> {
         let mut active_cursor = render.compositor.current_frame.as_ref().and_then(|frame| {
             crate::render_thread::frame_windows::GuiFrameWindowManager::cursor_target_for_frame(
                 render.emacs_frame_id,
@@ -229,7 +219,6 @@ impl RenderApp {
                     active_cursor = Some(CursorTarget::new(
                         cursor.window_id.get(),
                         (x, y, width, height),
-                        cursor.style,
                         entry.frame_id,
                     ));
                     break;
@@ -237,13 +226,8 @@ impl RenderApp {
             }
         }
 
-        render.cursor.apply_config(cursor_config);
         if let Some(new_target) = active_cursor {
-            let (_, target_moved) = render.cursor.set_target(
-                new_target.clone(),
-                romacs_display_protocol::frame_time::observe_platform_now(),
-            );
-            if target_moved {
+            if render.cursor.set_target(new_target.clone()) {
                 render.mark_dirty();
             }
             Some(CursorSyncOutcome { target: new_target })
@@ -268,17 +252,12 @@ impl RenderApp {
     /// [`Self::ingest_paint`].
     pub(super) fn refresh_frame_state(&mut self) {
         self.frame_windows.tick_top_level_child_frames();
-        let cursor_config = self.cursor_defaults.config_snapshot();
         if let Some(primary_frame) = self
             .frame_windows
             .primary_window_mut()
             .map(|ws| &mut ws.render)
         {
-            let cursor_sync = Self::sync_render_cursor(primary_frame, cursor_config);
-            primary_frame.sync_visual_cursors_from_current_frame(
-                |cursor| cursor.apply_config(cursor_config),
-                romacs_display_protocol::frame_time::observe_platform_now(),
-            );
+            let cursor_sync = Self::sync_render_cursor(primary_frame);
             let blinked_off = Self::cursor_blinked_off(primary_frame);
             if let Some(cursor_sync) = cursor_sync {
                 self.update_ime_cursor_area_if_needed(&cursor_sync.target);

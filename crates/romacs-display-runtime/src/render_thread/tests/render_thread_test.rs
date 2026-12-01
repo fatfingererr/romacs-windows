@@ -150,6 +150,52 @@ fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
     frame
 }
 
+/// A frame whose one cursor, a box, stands in WINDOW at X, Y.
+fn frame_with_cursor_at(window: i64, x: f32, y: f32) -> FrameGlyphBuffer {
+    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
+    frame.set_phys_cursor(PhysCursor {
+        window_id: DisplayWindowId::new(window),
+        charpos: 0,
+        row: 0,
+        col: 0,
+        slot_id: DisplaySlotId::ZERO,
+        x,
+        y,
+        width: 8.0,
+        height: 16.0,
+        ascent: 12.0,
+        style: CursorStyle::FilledBox,
+        color: Color::WHITE,
+        cursor_fg: Color::BLACK,
+    });
+    frame
+}
+
+/// A cursor that moves, one cell after a typed letter, a line down, a jump
+/// or into another window, is where it lands in the first frame after the
+/// move, and the move owes no frame after that one: nothing eases it there.
+#[test]
+fn a_cursor_move_is_drawn_where_it_lands_and_owes_no_second_frame() {
+    let mut app = make_test_app();
+    app.install_backend_profile(RenderBackendProfile::hardware());
+    for (window, x, y) in [(7, 0.0, 0.0), (7, 8.0, 0.0), (7, 8.0, 16.0), (7, 400.0, 320.0), (9, 16.0, 48.0)] {
+        let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+        render.set_current_frame(Some(frame_with_cursor_at(window, x, y)), Default::default(), Default::default());
+        app.refresh_frame_state();
+        let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+        let target = render.cursor.target_cloned().expect("a cursor");
+        assert_eq!((target.window_id, target.x, target.y), (window, x, y));
+        assert!(render.has_presentable_dirty_content(), "the move is drawn");
+        render.begin_presentable_render();
+        for wake in 0..8 {
+            app.refresh_frame_state();
+            let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+            assert!(!render.has_presentable_dirty_content(), "wake {wake} after a move to {x},{y} owes a frame");
+            assert!(!render.compositor.mark_active_visuals_dirty(), "nothing animates after a move to {x},{y}");
+        }
+    }
+}
+
 #[test]
 fn s1b_empty_ime_clear_preserves_clean_and_dirty_state() {
     let mut app = make_test_app();
@@ -786,7 +832,7 @@ fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
 #[test]
 fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     let mut app = make_test_app();
-    app.requested_visual_config.cursor_motion.enabled = true;
+    app.requested_visual_config.buffer_transition.enabled = true;
     let requested = app.requested_visual_config.clone();
 
     app.install_backend_profile(RenderBackendProfile::hardware());
@@ -796,11 +842,11 @@ fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     );
 
     app.install_backend_profile(RenderBackendProfile::software());
-    assert!(app.requested_visual_config.cursor_motion.enabled);
+    assert!(app.requested_visual_config.buffer_transition.enabled);
     assert!(
         !app.render_policy
             .effective_visual_config()
-            .cursor_motion
+            .buffer_transition
             .enabled
     );
 
