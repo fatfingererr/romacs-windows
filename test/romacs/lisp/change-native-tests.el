@@ -72,4 +72,39 @@
                        (before 4 5) (after 4 4 1))))
       (should (equal buffer-undo-list '(("y" . -4) (3 . 5)))))))
 
+;; A watcher of `inhibit-modification-hooks' hears its binding around
+;; every hook that runs, and an escape from a hook unbinds it.  GNU also
+;; binds it in a protocol phase that runs no Lisp, which only a watcher
+;; can hear; Romacs binds only around the Lisp it calls.
+(ert-deftest change-native-watched-inhibition-binds-around-each-hook ()
+  (with-temp-buffer
+    (insert "abc")
+    (let* ((log nil)
+           (watch (lambda (_symbol value operation _where)
+                    (push (list operation value) log))))
+      (add-hook 'after-change-functions
+                (lambda (b e l)
+                  (push (list 'after b e l inhibit-modification-hooks) log)
+                  (when (= l 1) (throw 'change-native-out 'out)))
+                nil t)
+      (add-variable-watcher 'inhibit-modification-hooks watch)
+      (unwind-protect
+          (progn
+            (goto-char 2)
+            (insert "x")
+            (should (eq (catch 'change-native-out (delete-region 1 2)) 'out))
+            (should (null inhibit-modification-hooks))
+            ;; Each hook call comes between the binding's `let' and its
+            ;; end (GNU reports a forwarded variable's unbinding as `set').
+            (let ((log (nreverse log)) (calls 0))
+              (while log
+                (when (eq (car (car log)) 'after)
+                  (setq calls (1+ calls))
+                  (should (equal (car (cdr log)) '(set nil))))
+                (when (eq (car (car (cdr log))) 'after)
+                  (should (equal (car log) '(let t))))
+                (setq log (cdr log)))
+              (should (= calls 2))))
+        (remove-variable-watcher 'inhibit-modification-hooks watch)))))
+
 ;;; change-native-tests.el ends here

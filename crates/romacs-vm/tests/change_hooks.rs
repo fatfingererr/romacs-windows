@@ -57,10 +57,10 @@ fn calls(vm: &mut Vm, form: &str, count: usize) -> usize {
 }
 
 /// Every keystroke that inserts runs the before- and after-change hooks.
-/// With one function on each hook an insertion enters 5 calls: the
-/// primitive, the two hooks, and the native activations that bind
-/// `inhibit-modification-hooks' around each (prims/change.rs). Its Lisp
-/// wrapper entered 25.
+/// With one function on each hook an insertion enters 4 calls: the
+/// primitive, the two hooks, and the native activation that binds
+/// `inhibit-modification-hooks' around the before hook (prims/change.rs);
+/// the after hook runs in the primitive's own. Its Lisp wrapper entered 25.
 #[test]
 fn an_insertion_with_change_hooks_enters_few_calls() {
     let mut vm = Vm::new();
@@ -70,5 +70,5 @@ fn an_insertion_with_change_hooks_enters_few_calls() {
       (set (make-local-variable 'before-change-functions) (list 'change-calls-before))
       (set (make-local-variable 'after-change-functions) (list 'change-calls-after))
       (insert \"warm\"))").unwrap();
-    assert_eq!(calls(&mut vm, "(insert \"a\")", 100), 500);
+    assert_eq!(calls(&mut vm, "(insert \"a\")", 100), 400);
 }
