@@ -490,9 +490,7 @@ Romacs walks the string as one event (ledger/divergences/VM2-KEYSEQ-TEXT1.md)."
         '(0 . 0) nil '(0 . 0) '(1 . 1)))
 
 (ert-deftest command-loop-tests-mouse-fallbacks ()
-  "GNU drops the unbound down event before reading the next key.
-Beta's romacs--read-key-sequence returns the down event."
-  :expected-result (if (fboundp 'romacs--take-user-signal) :failed :passed)
+  "GNU drops the unbound down event before reading the next key."
   (command-loop-tests--with-input nil
     (local-set-key [mode-line mouse-1] #'ignore)
     (local-set-key [mouse-9] #'ignore)
