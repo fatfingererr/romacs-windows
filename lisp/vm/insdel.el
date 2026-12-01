@@ -7,10 +7,13 @@
 ;;; Commentary:
 
 ;; Evaluated once per VM by prims/insdel.rs, the first time a text change
-;; has Lisp to run.  The changes themselves are native (insdel.c); these
-;; run the hooks GNU runs around one, called only when one can run, with
-;; the change's region in BUFFER; and cmds.c's self-insertion, which calls
-;; Lisp per character.
+;; needs it.  The changes themselves are native (insdel.c), and so are the
+;; protocols around insertion and deletion (prims/change.rs), which call
+;; here only for the file lock, a watched `inhibit-modification-hooks'
+;; binding and the deferred-change queue.  `romacs--before-change' and
+;; `romacs--after-change' run the hooks GNU runs around the changes not yet
+;; on the native protocol, called only when one can run, with the change's
+;; region in BUFFER; and cmds.c's self-insertion calls Lisp per character.
 
 ;;; Code:
 
@@ -60,6 +63,29 @@ unibyte buffer holds no markers: there POSITIONS stay as they are."
               markers (cdr markers)))
       moved)))
 
+(defun romacs--change-lock ()
+  "Lock the current buffer's visited file before a change, as
+prepare_to_modify_buffer_1 does on its first change.  An indirect
+buffer's edit locks its base's file (insdel.c:2160).  So does any edit
+of a modified buffer whose base has a local `warm-restart-lock-pending'
+\(lisp/session/warm-restart.el), until a lock-file returns: a refusal
+refuses this edit and the next one asks again."
+  (let ((base (or (buffer-base-buffer) (current-buffer))))
+    (if (and (or (not (buffer-modified-p)) (local-variable-p 'warm-restart-lock-pending base))
+             (fboundp 'lock-file)
+             (buffer-local-value 'buffer-file-truename base)
+             (buffer-local-value 'buffer-file-name base))
+        (progn
+          (lock-file (buffer-local-value 'buffer-file-truename base))
+          (if (local-variable-p 'warm-restart-lock-pending base)
+              (with-current-buffer base (kill-local-variable 'warm-restart-lock-pending)))))))
+
+(defun romacs--bound-change (function &rest args)
+  "Apply FUNCTION, a native change entry, to ARGS with
+`inhibit-modification-hooks' bound to t by a `let' its watchers hear."
+  (let ((inhibit-modification-hooks t))
+    (apply function args)))
+
 (defun romacs--before-change (buffer beg end modification-hooks
                                      &optional undoable preserve)
   "Run what GNU runs before changing BEG..END of BUFFER.
@@ -96,19 +122,7 @@ moved it, as GNU's preserve_ptr, and the overlays' hooks found, as
                                 (funcall (car functions) beg end)
                                 (setq functions (cdr functions))))
                             (setq tail (cdr tail)))))))))
-      ;; An indirect buffer's edit locks its base's file (insdel.c:2160).
-      ;; So does any edit of a modified buffer whose base has a local
-      ;; `warm-restart-lock-pending' (lisp/session/warm-restart.el), until a lock-file
-      ;; returns: a refusal refuses this edit and the next one asks again.
-      (let ((base (or (buffer-base-buffer) (current-buffer))))
-        (if (and (or (not (buffer-modified-p)) (local-variable-p 'warm-restart-lock-pending base))
-                 (fboundp 'lock-file)
-                 (buffer-local-value 'buffer-file-truename base)
-                 (buffer-local-value 'buffer-file-name base))
-            (progn
-              (lock-file (buffer-local-value 'buffer-file-truename base))
-              (if (local-variable-p 'warm-restart-lock-pending base)
-                  (with-current-buffer base (kill-local-variable 'warm-restart-lock-pending))))))
+      (romacs--change-lock)
       (if (and mark-active (boundp 'saved-region-selection)
                (not saved-region-selection) region-extract-function
                (marker-buffer (mark-marker))
