@@ -23,7 +23,6 @@ mod content;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
-mod deform;
 mod draw;
 mod dynamic_buffer;
 mod frame_submission;
@@ -57,7 +56,6 @@ mod snapshot_pool;
 pub(crate) use snapshot_pool::{SnapshotPool, SnapshotResources};
 pub use snapshot_pool::{SnapshotLease, SnapshotSize, texture_bytes};
 mod stats;
-mod transitions;
 mod ui_overlays;
 
 pub use frame_effects::RendererFrameEffects;
@@ -653,29 +651,6 @@ impl WgpuRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             "fs_copy",
         );
-        // Crossfades are a weighted sum of two complete premultiplied pictures,
-        // not source-over layers (which would change their background opacity).
-        let additive_component = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let transition_background_add_pipeline = make_rect_pipeline(
-            "Transition Background Complement",
-            wgpu::BlendState {
-                color: additive_component,
-                alpha: additive_component,
-            },
-            None,
-        );
-        let crossfade_add_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState {
-                color: additive_component,
-                alpha: additive_component,
-            }),
-            "fs_copy",
-        );
-
         // A pane patch replaces a fraction of the already placed destination
         // with the same fraction of its old picture. The destination weight
         // comes from the pane's fade, never from the old texture's pixel alpha.
@@ -721,36 +696,6 @@ impl WgpuRenderer {
             },
             bias: wgpu::DepthBiasState::default(),
         };
-
-        // Transition coverage: every rasterized picture fragment marks its
-        // pixel, then the frame background fills only unmarked pixels.
-        let transition_mark_face = wgpu::StencilFaceState {
-            compare: wgpu::CompareFunction::Always,
-            fail_op: wgpu::StencilOperation::Keep,
-            depth_fail_op: wgpu::StencilOperation::Keep,
-            pass_op: wgpu::StencilOperation::Replace,
-        };
-        let transition_composition_marked_pipeline = make_image_pipeline_with(
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            "fs_copy",
-            Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Stencil8,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState {
-                    front: transition_mark_face,
-                    back: transition_mark_face,
-                    read_mask: 0xFF,
-                    write_mask: 0xFF,
-                },
-                bias: wgpu::DepthBiasState::default(),
-            }),
-        );
-        let transition_uncovered_background_pipeline = make_rect_pipeline(
-            "Transition Uncovered Background",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            Some(stencil_read_state.clone()),
-        );
 
         let stencil_background_rect_pipeline = make_rect_pipeline(
             "Stencil background_rect",
@@ -910,9 +855,6 @@ impl WgpuRenderer {
             pipelines: Pipelines {
                 rect: rect_pipeline,
                 background_rect: background_rect_pipeline,
-                transition_background_add: transition_background_add_pipeline,
-                transition_composition_marked: transition_composition_marked_pipeline,
-                transition_uncovered_background: transition_uncovered_background_pipeline,
                 background_rounded_rect: background_rounded_rect_pipeline,
                 rounded_rect: rounded_rect_pipeline,
                 rounded_fill: rounded_fill_pipeline,
@@ -925,7 +867,6 @@ impl WgpuRenderer {
                 surface_copy: surface_copy_pipeline,
                 native_copy: native_copy_pipeline,
                 composition: composition_pipeline,
-                crossfade_add: crossfade_add_pipeline,
                 picture_interpolate: picture_interpolate_pipeline,
                 opaque_image: opaque_image_pipeline,
                 stencil_background_rect: stencil_background_rect_pipeline,
@@ -1728,10 +1669,6 @@ impl WgpuRenderer {
     // =========== Image Loading Methods ===========
 
     // =========== Video Loading Methods ===========
-
-    // ========================================================================
-    // Offscreen texture management (for transitions)
-    // ========================================================================
 
     /// Get the surface format
     pub fn surface_format(&self) -> wgpu::TextureFormat {

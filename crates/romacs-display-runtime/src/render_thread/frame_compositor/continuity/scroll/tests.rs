@@ -4,6 +4,24 @@ use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::presentation_origin::BufferModiff;
 use romacs_display_protocol::types::DisplayWindowId;
 
+impl ScrollDisplacement {
+    /// The pixel distance, when it is a fact rather than a guess.
+    const fn exact_pixels(self) -> Option<f32> {
+        match self {
+            Self::Exact { pixels, .. } => Some(pixels),
+            Self::Ambiguous { .. } | Self::NoOverlap { .. } => None,
+        }
+    }
+
+    const fn direction(self) -> ScrollDirection {
+        match self {
+            Self::Exact { direction, .. }
+            | Self::Ambiguous { direction, .. }
+            | Self::NoOverlap { direction } => direction,
+        }
+    }
+}
+
 /// A text row showing `[start, end)` at `pixel_y`.
 fn text_row(start: usize, end: usize, pixel_y: f32) -> GlyphRow {
     let mut row = GlyphRow::new(GlyphRowRole::Text);

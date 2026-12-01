@@ -23,7 +23,6 @@ fn native_content_required(
     renderer: &WgpuRenderer,
     render: &GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> bool {
     surface.content_insets() != Default::default()
         || render.applied_frame_alpha != 1.0
@@ -41,12 +40,6 @@ fn native_content_required(
                         render.compositor.transitions.compositions.as_ref()
                             .map(|ring| ring.current()),
                     )
-                    || render.compositor.transitions.needs_native_conversion(
-                        frame,
-                        renderer.frame_sample(),
-                        &render.compositor.pending,
-                        plan.accept_transition_hints,
-                    )
             })
 }
 
@@ -56,9 +49,8 @@ pub(super) fn native_content_target(
     renderer: &mut WgpuRenderer,
     render: &mut GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    if !native_content_required(renderer, render, surface, plan) {
+    if !native_content_required(renderer, render, surface) {
         render.native_content_src = None;
         return Ok(None);
     }
@@ -218,7 +210,6 @@ pub(super) fn prepare_frame_targets_for_scene(
     let grid = crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid::new(
         surface.device_scale().get() as f64,
     );
-    render.compositor.transitions.reclaim_finished(sample);
     render
         .compositor
         .layout
@@ -245,8 +236,8 @@ pub(super) fn prepare_frame_targets_for_scene(
     // not in a successful draw which that stale census could prevent.
     report_unpooled_gpu_textures(renderer, render);
     // Reclaim only ownership proven obsolete, before mandatory child admission.
-    // No surface, hints, motion sample or interactive projection is consumed.
-    if !native_content_required(renderer, render, surface, plan)
+    // No surface, motion sample or interactive projection is consumed.
+    if !native_content_required(renderer, render, surface)
         || render
             .native_content_src
             .as_ref()
@@ -255,7 +246,7 @@ pub(super) fn prepare_frame_targets_for_scene(
         render.native_content_src = None;
     }
     let picture = prepare_child_targets(renderer, render, size)?;
-    let native = native_content_target(renderer, render, surface, plan)?;
+    let native = native_content_target(renderer, render, surface)?;
     Ok(FrameTargets {
         picture,
         native,

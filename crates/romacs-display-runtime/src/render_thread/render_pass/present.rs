@@ -112,11 +112,6 @@ impl RenderApp {
                     scale_factor: window_state.scale_factor(),
                 });
         }
-        window_state
-            .render
-            .compositor
-            .transitions
-            .apply_policy(self.transition_policy);
         // The drawn set describes this window's composite only.
         let _ = renderer.take_drawn_surfaces();
 

@@ -6,7 +6,7 @@
 //! fence = showing set non-empty ∧ every member presented `rev` ∧ ¬interacting
 //!
 //! A member whose last presentation blended an older picture in (a
-//! transition, pane morph or crossfade) presented no one rev: it is in the
+//! pane morph or crossfade) presented no one rev: it is in the
 //! set but holds the fence down until it presents a settled frame.
 //!
 //! After every change to an input the caller runs [`Readiness::evaluate`],

@@ -32,7 +32,6 @@ use romacs_display_protocol::{
     PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
     RetainedImageSet, SurfaceState,
 };
-use romacs_display_protocol::ContentTransitionHint;
 use romacs_renderer_wgpu::WgpuGlyphAtlas;
 
 
@@ -614,28 +613,9 @@ impl GuiFrameRenderState {
         self.compositor.current_frame.as_deref().cloned()
     }
 
-    /// Whether the retained frame carries a theme-transition effect hint —
-    /// `None` when there is no retained frame at all, so a caller can use `?`.
-    ///
-    /// The offscreen-compositing decision needs this single bit, and cloning a
-    /// whole `FrameGlyphBuffer` (glyph vector, window info, cursors, hints,
-    /// per-window effects map) to read it cost a full copy on every present,
-    /// including cursor-only ones that never look at the glyphs.
-    ///
-    /// Must be consulted BEFORE [`Self::take_current_frame_for_render`], which
-    /// drains the hints out of the retained frame.
-    /// Whether this frame must render through the transition offscreen because
-    /// a theme change is waiting to be drawn.
-    ///
-    /// Read before the pending observations are drained. If it were read after,
-    /// it would always say no, `compose_offscreen` would be false, and
-    /// the crossfade would render down a branch that cannot show it — silently.
-    /// The `Option` distinguishes "no frame yet" from "no theme change".
-    pub(super) fn pending_theme_change(&self) -> Option<bool> {
-        self.compositor
-            .current_frame
-            .as_ref()
-            .map(|_| self.compositor.pending.theme.is_some())
+    /// Whether a presentation has been installed to draw from.
+    pub(super) fn has_current_frame(&self) -> bool {
+        self.compositor.current_frame.is_some()
     }
 
     /// Where a frame-local surface point lands in the presentation being shown.
@@ -1068,11 +1048,9 @@ impl GuiFrameRenderState {
             return;
         }
         let window_infos = frame.window_infos.clone();
-        let background = frame.background;
         self.compositor.baseline = Some(super::frame_compositor::MeasurementBaseline {
             presentation,
             window_infos,
-            background,
         });
         self.compositor.scroll_anchors =
             std::mem::take(&mut self.compositor.incoming_scroll_anchors);
@@ -1167,10 +1145,8 @@ impl GuiFrameRenderState {
         // about the same moment, so they must not each mint a slightly later
         // time and disagree about when the presentation arrived.
         let installed_at = romacs_display_protocol::frame_time::observe_platform_now();
-        // Selection and theme are observed unconditionally: neither is layout
-        // motion, and a theme changed mid-drag must still cross-fade.
+        // Selection is observed unconditionally: it is not layout motion.
         self.observe_selection_change(frame.as_ref());
-        self.observe_theme_change(frame.as_ref());
         // Viewport, reflow and pane motion are all measured against the
         // presentation being replaced, while both sets of anchors are still in
         // hand — but only when this presentation is something to travel to.
@@ -1228,35 +1204,20 @@ impl GuiFrameRenderState {
         transition
     }
 
-    /// Take the retained presentation to draw from.
+    /// The retained presentation to draw from, shared: a draw that does not
+    /// change the frame copies nothing.
     ///
-    /// Takes the acquisition proof because this drains the frame's one-shot
-    /// transition hints: doing it above a surface-loss return would consume
-    /// them for a frame that is then abandoned, and they would never be drawn.
+    /// Takes the acquisition proof so the frame is not taken, and painted,
+    /// for a surface that is then lost.
     pub(super) fn take_current_frame_for_render(
         &mut self,
         _acquired: &super::render_pass::surface::SurfaceAcquired,
-    ) -> Option<(Arc<FrameGlyphBuffer>, Vec<ContentTransitionHint>)> {
-        let current_frame = self.compositor.current_frame.as_mut()?;
-        let (mut frame, hints) = Self::take_frame_for_render(current_frame);
+    ) -> Option<Arc<FrameGlyphBuffer>> {
+        let mut frame = Arc::clone(self.compositor.current_frame.as_ref()?);
         if self.compositor.text_animations.is_running() {
             self.compositor.text_animations.paint(Arc::make_mut(&mut frame));
         }
-        Some((frame, hints))
-    }
-
-    /// The frame CURRENT_FRAME holds to draw, shared, and the one-shot
-    /// transition hints it carried, drained: a draw that does not change
-    /// the frame copies nothing.
-    pub(super) fn take_frame_for_render(
-        current_frame: &mut Arc<FrameGlyphBuffer>,
-    ) -> (Arc<FrameGlyphBuffer>, Vec<ContentTransitionHint>) {
-        let hints = if current_frame.transition_hints.is_empty() {
-            Vec::new()
-        } else {
-            Arc::make_mut(current_frame).take_transition_hints()
-        };
-        (Arc::clone(current_frame), hints)
+        Some(frame)
     }
 }
 
@@ -2373,19 +2334,6 @@ impl GuiFrameWindowManager {
         });
     }
 
-    pub(super) fn apply_top_level_transition_policy(
-        &mut self,
-        policy: super::transitions::TransitionPolicy,
-    ) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state
-                .render
-                .compositor
-                .transitions
-                .apply_policy(policy);
-        });
-    }
-
     /// Publish how panes should travel under the current quality policy.
     ///
     /// Only affects morphs measured after this point: one already in flight
@@ -2466,8 +2414,7 @@ impl GuiFrameWindowManager {
             // Retained cursorless scene: texture + view + bind group.
             render.compositor.retained_static = None;
             render.compositor.root_picture = None;
-            // Composition ring plus every running transition's leased
-            // source picture.
+            // Composition ring.
             clear_frame_transition_textures(&mut render.compositor.transitions);
             render.compositor.layout.discard_outgoing_picture();
             // Full-frame post shader composition target.

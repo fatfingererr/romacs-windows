@@ -6,10 +6,8 @@
 //! and scheduling call sites from inventing their own `DeviceType::Cpu`
 //! behavior.
 
-use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TransitionEasing, TweenSpec};
 use std::num::NonZeroU16;
-use super::transitions::TransitionPolicy;
 
 use romacs_display_protocol::VisualConfig;
 
@@ -95,28 +93,14 @@ impl FramePostDisposition {
 pub(super) struct RenderFeaturePlan {
     /// Compose this frame into the ring rather than straight onto the surface.
     ///
-    /// Not only for transitions. Any effect that shows the frame as it was
+    /// Any effect that shows the frame as it was
     /// *before* a change needs the previous composition to exist already when
     /// the change lands — and a picture that was never composed offscreen was
     /// never kept. Deciding this from the arrival of the change is too late by
     /// exactly one frame: that is the frame whose picture is wanted.
     pub(super) compose_offscreen: bool,
-    pub(super) accept_transition_hints: bool,
     pub(super) accept_derived_effects: bool,
     pub(super) apply_frame_post: bool,
-}
-
-impl RenderFeaturePlan {
-    /// Filter a frame's one-shot runtime hints: a suppressed family is
-    /// consumed but cannot leak into renderer implementation code.
-    pub(super) fn prepare_frame(
-        self,
-        hints: &mut Vec<romacs_display_protocol::ContentTransitionHint>,
-    ) {
-        if !self.accept_transition_hints {
-            hints.clear();
-        }
-    }
 }
 
 /// One negotiated policy is the source of truth for configuration, frame
@@ -236,22 +220,10 @@ impl RenderQualityPolicy {
         })
     }
 
-    pub(super) fn transition_policy(&self) -> TransitionPolicy {
-        TransitionPolicy::from(&self.effective_visual_config)
-    }
-
-    pub(super) fn plan_frame(
-        &self,
-        frame_has_theme_transition: bool,
-        frame_post_installed: bool,
-    ) -> RenderFeaturePlan {
+    pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
         let full = self.mode == QualityMode::Full;
         RenderFeaturePlan {
-            compose_offscreen: full
-                && (self.transition_policy().needs_offscreen()
-                    || self.pane_motion().needs_previous_picture()
-                    || frame_has_theme_transition),
-            accept_transition_hints: full,
+            compose_offscreen: full && self.pane_motion().needs_previous_picture(),
             accept_derived_effects: full,
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
@@ -344,15 +316,12 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
     if config.motion.reduced { motionless(config) } else { config }
 }
 
-/// CONFIG with nothing moving: no glide, no morph, no transition, no window
-/// animation.  Every animation's switch is here, so reduced motion and a
-/// software adapter cannot drift apart; a layer's glow rise asks
-/// `layer_glow_rise`.
+/// CONFIG with nothing moving: no glide, no morph, no window animation.
+/// Every animation's switch is here, so reduced motion and a software
+/// adapter cannot drift apart; a layer's glow rise asks `layer_glow_rise`.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.cursor_motion.enabled = false;
     config.cursor_look.morph = std::time::Duration::ZERO;
-    config.buffer_transition.enabled = false;
-    config.scroll_transition.enabled = false;
     config.window_animations.off = true;
     config
 }
