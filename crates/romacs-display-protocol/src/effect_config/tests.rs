@@ -1,4 +1,4 @@
-use crate::{CursorAnimStyle, EffectOperation, EffectValue, TransitionEasing, VisualConfig};
+use crate::{CursorAnimStyle, EffectOperation, EffectValue, VisualConfig};
 use std::time::Duration;
 
 #[test]
@@ -42,7 +42,7 @@ fn operations_are_atomic() {
 }
 
 #[test]
-fn one_registry_configures_motion_and_window_transitions() {
+fn one_registry_configures_cursor_motion() {
     let configured = VisualConfig::default()
         .apply_effects(&[
             EffectOperation::set(
@@ -53,10 +53,6 @@ fn one_registry_configures_motion_and_window_transitions() {
                     ("style", EffectValue::Symbol("ease-in-out-cubic".to_owned())),
                     ("duration", EffectValue::Number(0.2)),
                 ],
-            ),
-            EffectOperation::set(
-                "window-open",
-                [("easing", EffectValue::Symbol("spring".to_owned()))],
             ),
         ])
         .unwrap();
@@ -70,7 +66,6 @@ fn one_registry_configures_motion_and_window_transitions() {
         configured.cursor_motion.duration,
         Duration::from_millis(200)
     );
-    assert_eq!(configured.window_open.easing, TransitionEasing::Spring);
     assert!(
         configured
             .effect_names()
@@ -115,145 +110,8 @@ fn every_effect_in_the_registry_can_report_its_values() {
         assert!(
             config.effect_values(&name).is_ok(),
             "effect `{name}` has a property the registry cannot represent; \
-             give it scalar fields and convert internally, as `pane-motion` does"
+             give it scalar fields and convert internally, as `child-frame-open` does"
         );
-    }
-}
-
-#[test]
-fn every_window_animation_slot_reaches_the_registry_as_scalars() {
-    use crate::motion_spec::MotionSpec;
-
-    let config = VisualConfig::default();
-    for slot in [
-        "window-open",
-        "window-close",
-        "window-resize",
-        "window-movement",
-    ] {
-        // Sorted, not in declaration order: the registry walks a serde JSON
-        // map, which orders its keys. Which properties exist is the contract;
-        // the order they arrive in is not.
-        let mut values: Vec<String> = config
-            .effect_values(slot)
-            .unwrap_or_else(|_| panic!("{slot} is a registry effect"))
-            .into_iter()
-            .map(|(property, _)| property)
-            .collect();
-        values.sort();
-        assert_eq!(
-            values,
-            vec![
-                "bezier-x1",
-                "bezier-x2",
-                "bezier-y1",
-                "bezier-y2",
-                "damping-ratio",
-                "duration",
-                "easing",
-                "enabled",
-                "kind",
-                "stiffness"
-            ],
-            "{slot} carries every scalar whichever kind it is"
-        );
-    }
-
-    let mut globals: Vec<String> = config
-        .effect_values("window-animations")
-        .expect("window-animations is a registry effect")
-        .into_iter()
-        .map(|(property, _)| property)
-        .collect();
-    globals.sort();
-    assert_eq!(globals, vec!["off", "slowdown"]);
-
-    // Every slot carries all six properties whichever `kind` it is, and that is
-    // the registry's requirement rather than a modelling choice: a property key
-    // is validated against the value already stored, so a shape holding only
-    // the active variant's fields would make switching kind unreachable.
-    let sprung = config
-        .apply_effects(&[EffectOperation::set(
-            "window-open",
-            [
-                ("kind", EffectValue::Symbol("spring".into())),
-                ("stiffness", EffectValue::Number(1000.0)),
-            ],
-        )])
-        .expect("an easing slot accepts spring properties");
-    assert!(matches!(
-        sprung.window_open.motion(sprung.window_animations),
-        MotionSpec::Spring(_)
-    ));
-    // And the registry still answers about it. This is the case that would
-    // break if a slot stored a `MotionSpec` directly: every variant but
-    // `Instant` serializes to an object, which the registry cannot represent,
-    // so `romacs-effect-get` would fail for the slot — and
-    // `romacs-effects-apply`, which walks every effect, with it.
-    assert!(sprung.effect_values("window-open").is_ok());
-}
-
-#[test]
-fn the_master_switch_and_a_zero_duration_both_resolve_to_instant() {
-    use crate::motion_spec::MotionSpec;
-
-    let off = VisualConfig::default()
-        .apply_effects(&[EffectOperation::set(
-            "window-animations",
-            [("off", EffectValue::Bool(true))],
-        )])
-        .expect("window-animations accepts its own properties");
-    assert_eq!(
-        off.window_resize.motion(off.window_animations),
-        MotionSpec::Instant
-    );
-
-    let instant = VisualConfig::default()
-        .apply_effects(&[EffectOperation::set(
-            "window-open",
-            [("duration", EffectValue::Number(0.0))],
-        )])
-        .expect("window-open accepts a zero duration");
-    assert_eq!(
-        instant.window_open.motion(instant.window_animations),
-        MotionSpec::Instant
-    );
-}
-
-#[test]
-fn every_effect_publishes_a_schema_for_every_property_it_accepts() {
-    // The schema is stated beside the struct, so it can fall out of step with
-    // what the registry actually accepts, which is what this checks: for a
-    // sample of effects, the published property names are exactly the ones
-    // `effect_values` reports.
-    let config = VisualConfig::default();
-    for (effect, schema) in [
-        (
-            "window-resize",
-            crate::window_animation::WindowAnimation::PROPERTIES,
-        ),
-        (
-            "window-animations",
-            crate::window_animation::WindowAnimationsConfig::PROPERTIES,
-        ),
-        (
-            "cursor-motion",
-            crate::visual_config::CursorMotionConfig::PROPERTIES,
-        ),
-    ] {
-        let mut published: Vec<String> = schema
-            .iter()
-            .map(|property| property.property.replace('_', "-"))
-            .collect();
-        published.sort();
-        let mut accepted: Vec<String> = config
-            .effect_values(effect)
-            .unwrap_or_else(|_| panic!("{effect} is a registry effect"))
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        accepted.sort();
-        assert_eq!(published, accepted, "schema drifted for {effect}");
     }
 }
 
@@ -299,8 +157,7 @@ fn every_symbol_property_offers_names_the_registry_accepts() {
     // validates against serde's names. Those come from different attributes —
     // `strum(serialize_all)` and `serde(rename_all)` — so an enum can publish
     // `Easing` while the registry only accepts `easing`, and the user picks a
-    // value from a menu that is then refused. `MotionKind` shipped exactly that
-    // for one commit.
+    // value from a menu that is then refused.
     //
     // Checked by round-tripping every published name through `apply_effects`,
     // which is the path a customization `:set` will take.

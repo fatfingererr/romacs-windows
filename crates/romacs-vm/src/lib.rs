@@ -50,6 +50,8 @@ pub use gc_mark::{forbid_threads as forbid_gc_threads, set_workers as set_gc_wor
 pub use quit::QuitSignal;
 #[cfg(feature = "test-hooks")]
 pub use hash::declaration_stores;
+#[cfg(feature = "test-hooks")]
+pub use treesit::query_memo::SharedGraphsCheck;
 mod bidi;
 mod layout_host;
 mod display_host;

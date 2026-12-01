@@ -26,185 +26,11 @@
   :group 'frames
   :prefix "romacs-")
 
-(defgroup romacs-window-animation nil
-  "How a window layout change is animated.
-
-A `split-window' or `delete-window' does not appear all at once: the panes
-travel to their new rectangles, the picture that was on screen holds the ground
-it has not yet given up, and a window that is appearing fades in.  Four slots
-shape that, named as niri names them — one for a window appearing, one for a
-window leaving, one for a pane whose size changes, one for a pane that only
-moves.
-
-Geometry uses ONE curve for the whole frame, whichever slot supplies it.  Emacs
-windows abut, so two panes animating on separate clocks would disagree about
-where their shared edge is, and a one-pixel gap on a moving seam is far more
-visible than the motion itself."
-  :group 'romacs
-  :prefix "romacs-window-")
-
 (defgroup romacs-cursor nil
   "The cursor's motion and look.
 Blinking is GNU's `blink-cursor-mode'."
   :group 'romacs
   :prefix "romacs-cursor-")
-
-(eval-and-compile
-  ;; `romacs-effects--defslot' reads them as it expands, so they must exist
-  ;; when this file is compiled.
-  (defconst romacs-effects--slot-options
-    '((:property enabled :key :enabled :default t :type boolean
-       :doc "Whether %1$s is animated.
-When nil, %2$s happens immediately.
-
-%4$s")
-      (:property kind :key :kind :default 'spring
-       :type (choice (const :tag "Fixed-duration curve" easing)
-                     (const :tag "Second-order spring" spring))
-       :doc "Which family of curve animates %1$s.
-
-`easing' is a fixed-duration curve: it takes `romacs-%3$s-duration' seconds and
-follows `romacs-%3$s-easing'.  `spring' is a second-order spring with no
-duration at all — it is described by its stiffness and damping ratio, and
-settles when it arrives.")
-      (:property duration :key :duration :default 0.15 :type number
-       :doc "Seconds %1$s takes, when `romacs-%3$s-kind' is `easing'.
-Zero disables this slot, exactly as setting `romacs-%3$s-enabled' to nil does.
-Ignored for a spring, which has no duration.")
-      (:property easing :key :easing :default 'ease-out-quad
-       :type (choice (const linear)
-                     (const ease-out-quad)
-                     (const ease-out-cubic)
-                     (const ease-out-expo)
-                     (const ease-in-out-cubic)
-                     (const :tag "Spring-shaped curve" spring)
-                     (const :tag "Custom cubic Bezier" cubic-bezier))
-       :doc "Curve shape for %1$s, when `romacs-%3$s-kind' is `easing'.
-
-`cubic-bezier' takes its control points from the four `romacs-%3$s-bezier-*'
-options, which lets a curve be transcribed directly from a niri configuration.
-Note that `spring' here is a fixed curve *shaped* like a spring, and is not the
-same thing as setting `romacs-%3$s-kind' to `spring'.")
-      (:property bezier-x1 :default 0.0 :type number :doc "first control point's time")
-      (:property bezier-y1 :default 0.0 :type number :doc "first control point's value")
-      (:property bezier-x2 :default 1.0 :type number :doc "second control point's time")
-      (:property bezier-y2 :default 1.0 :type number :doc "second control point's value")
-      (:property damping-ratio :key :damping-ratio :default 1.0 :type number
-       :doc "How %1$s settles, when `romacs-%3$s-kind' is `spring'.
-
-1.0 is critically damped: the fastest approach that never overshoots.  Below
-1.0 the motion bounces past its destination before returning, and above 1.0 it
-creeps in more slowly than it needs to.  Clamped to 0.1-10.0.")
-      (:property stiffness :key :stiffness :default 800 :type integer
-       :doc "How hard the spring pulls %1$s toward its destination.
-
-Higher is faster.  With the default damping ratio, 800 settles in about a third
-of a second.  This is the same number a niri configuration gives as
-`stiffness', and it means the same thing."))
-    "The options of a window-animation slot, in order, each a plist:
-:property names the option `romacs-SLOT-PROPERTY'; :key is the keyword of
-`romacs-effects--defslot''s DEFAULTS that overrides :default (none for the
-Bezier points); :type is its Custom type; :doc its docstring, a `format'
-string of the slot's summary (%1$s), occasion (%2$s), name (%3$s) and its
-`enabled' paragraph (%4$s), or for a Bezier point what the point is.")
-
-  (defconst romacs-effects--bezier-doc
-    "The %s of the Bezier curve for %s.
-Used only when `romacs-%s-easing' is `cubic-bezier'.  These are the same four
-numbers a niri configuration writes as `cubic-bezier(x1, y1, x2, y2)'.
-
-Time is clamped to 0.0-1.0 so the curve stays solvable; value is deliberately
-not, because overshooting past 1.0 is the point of a curve like
-`cubic-bezier(0.34, 1.56, 0.64, 1.0)'."
-    "The docstring of a Bezier point's option: what the point is, the slot's
-summary and its name.")
-
-  (defun romacs-effects--slot-doc (option words)
-    "OPTION's docstring (`romacs-effects--slot-options') for a slot of WORDS,
-\(SUMMARY OCCASION NAME ENABLED-PARAGRAPH)."
-    (if (plist-get option :key)
-        (apply #'format (plist-get option :doc) words)
-      (format romacs-effects--bezier-doc (plist-get option :doc) (nth 0 words) (nth 2 words))))
-
-  (defun romacs-effects--slot-option (option words defaults)
-    "The `defcustom' OPTION of `romacs-effects--slot-options' makes for a slot
-of WORDS (`romacs-effects--slot-doc'), with DEFAULTS."
-    (let ((key (plist-get option :key)))
-      `(defcustom ,(intern (format "romacs-%s-%s" (nth 2 words) (plist-get option :property)))
-         ,(if (and key (plist-member defaults key)) (plist-get defaults key) (plist-get option :default))
-         ,(romacs-effects--slot-doc option words)
-         :type ',(plist-get option :type)
-         :group 'romacs-window-animation))))
-
-(defmacro romacs-effects--defslot (slot summary occasion &rest defaults)
-  "Define the options of window-animation SLOT, one for each of
-`romacs-effects--slot-options'.
-
-SUMMARY names what the slot animates and OCCASION when it happens; both are
-woven into each option's docstring.  DEFAULTS is a plist of the properties
-whose default differs from the shared one.
-
-A macro rather than forty written-out options because the slots really are
-parallel — they take the same properties, meaning the same things — and
-forty hand-copied docstrings would drift apart at the first edit."
-  (let ((words (list summary occasion (symbol-name slot)
-                     "Turning every window-animation slot off also stops the compositor from keeping
-the previous frame in a texture, which it must do to animate from it — see
-`romacs-window-animations-off' for the cheaper way to say that.")))
-    `(progn ,@(mapcar (lambda (option) (romacs-effects--slot-option option words defaults))
-                      romacs-effects--slot-options))))
-
-(romacs-effects--defslot window-open
-  "a window appearing"
-  "a new window is simply there on the next frame"
-  :kind 'easing :duration 0.15 :easing 'ease-out-expo)
-
-(romacs-effects--defslot window-close
-  "a window going away"
-  "a deleted window vanishes on the next frame"
-  ;; Off by default.  A departing pane's ground is being taken by the neighbour
-  ;; growing across it, and the old picture is drawn over the new one, so fading
-  ;; it shows the deleted window and its replacement half-visible at once.
-  ;; Uncovering it as the neighbour arrives reads better, and is what happens
-  ;; when this is nil.
-  :enabled nil :kind 'easing :duration 0.15 :easing 'ease-out-quad)
-
-(romacs-effects--defslot window-resize
-  "a window whose size changes"
-  "a resized window snaps to its new size")
-
-(romacs-effects--defslot window-movement
-  "a window that moves without changing size"
-  "a moved window snaps to its new position")
-
-
-
-;;;; Global controls
-
-(defcustom romacs-window-animations-off nil
-  "Whether to disable every window-animation slot at once.
-
-This is the master switch, and it is cheaper than turning the four slots off
-individually.  Animating a layout change requires the frame as it was *before*
-the change, so while any slot is on, every frame is composed through an
-offscreen ring — two full-frame textures and one extra blit per frame, whether
-or not anything is moving.  Setting this reclaims that; clearing an individual
-slot's `enabled' does not, because the others still need the previous picture."
-  :type 'boolean
-  :group 'romacs-window-animation)
-
-(defcustom romacs-window-animations-slowdown 1.0
-  "Multiplier on the length of every window animation.
-
-1.0 is normal speed; 20.0 makes a third-of-a-second motion take about seven
-seconds.  Clamped to 0.05-20.0.
-
-This exists mainly so an animation can be watched.  A screenshot cannot sample
-a 337ms motion, and two of the four slots are springs with no duration to
-lengthen by hand, so before this the only way to see one was to rebuild with a
-probe."
-  :type 'number
-  :group 'romacs-window-animation)
 
 ;;;; Cursor
 
@@ -312,10 +138,9 @@ height the morph eases."
   :group 'romacs-cursor)
 
 (defcustom romacs-motion-reduced nil
-  "Whether to turn every animation off: the cursor's glide and morph,
-window animations, a layer's glow rising as it appears, and animated
-effects.  Set from the desktop's own setting at startup when it asks for
-less motion."
+  "Whether to turn every animation off: the cursor's glide and morph, and
+animated effects.  Set from the desktop's own setting at startup when it
+asks for less motion."
   :type 'boolean
   :group 'romacs)
 
@@ -353,8 +178,7 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 ;;;; Reaching the renderer
 
 (defconst romacs-effects--behavioural
-  '(window-open window-close window-resize window-movement window-animations
-    cursor-motion cursor-look motion)
+  '(cursor-motion cursor-look motion)
   "The effects whose properties are written out above, one option each.")
 
 (defun romacs-effects--watch (symbol value operation where)

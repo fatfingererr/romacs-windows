@@ -17,8 +17,6 @@ use super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVer
 mod box_tessellation;
 mod child_frames;
 pub use child_frames::{ChildPreparationError, PreparedChildFrame};
-mod composition_ring;
-pub use composition_ring::CompositionRing;
 mod content;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
@@ -39,8 +37,6 @@ mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
 pub use gpu_budget::{BudgetExceeded, GpuBudgetOwner, UnpooledTexture};
 mod layer_backgrounds;
-mod layout_pass;
-pub use layout_pass::{PaneBlit, PaneSource};
 mod layer_chrome;
 mod layer_media;
 mod layer_text;
@@ -651,21 +647,6 @@ impl WgpuRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             "fs_copy",
         );
-        // A pane patch replaces a fraction of the already placed destination
-        // with the same fraction of its old picture. The destination weight
-        // comes from the pane's fade, never from the old texture's pixel alpha.
-        let interpolate_component = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let picture_interpolate_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState {
-                color: interpolate_component,
-                alpha: interpolate_component,
-            }),
-            "fs_copy",
-        );
 
 
         // Opaque image pipeline — for XRGB/BGRX DMA-BUF textures where alpha=0x00.
@@ -867,7 +848,6 @@ impl WgpuRenderer {
                 surface_copy: surface_copy_pipeline,
                 native_copy: native_copy_pipeline,
                 composition: composition_pipeline,
-                picture_interpolate: picture_interpolate_pipeline,
                 opaque_image: opaque_image_pipeline,
                 stencil_background_rect: stencil_background_rect_pipeline,
                 stencil_background_rounded_rect: stencil_background_rounded_rect_pipeline,

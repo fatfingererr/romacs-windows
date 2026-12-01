@@ -1,12 +1,11 @@
 //! Guards the rule that a hit test cannot be built from raw coordinates.
 //!
 //! `PresentedHitQuery` takes a `PresentationFramePoint`, which only a
-//! projection or a `PresentMapping` produces, so a query cannot silently name
-//! the wrong pixel while panes are in motion. That guarantee only holds while
-//! this crate publishes no *other* way to ask about a point. It did: for a
-//! while `PresentedPointerMap::hit_test(x, y)` sat beside the query, answering
-//! the same question from two `f32`s with no witness at all, and a call site
-//! reaching for it would have compiled and been wrong only during a morph.
+//! projection or a `PresentMapping` produces, so a query always names its
+//! presentation. That guarantee only holds while this crate publishes no
+//! *other* way to ask about a point. It did: for a while
+//! `PresentedPointerMap::hit_test(x, y)` sat beside the query, answering the
+//! same question from two `f32`s with no witness at all.
 //!
 //! A validating constructor can be bypassed and a missing one cannot, so the
 //! rule is enforced on the shape of the public surface rather than inside it:
@@ -115,10 +114,9 @@ fn raw_coordinate_queries() -> Vec<String> {
 #[test]
 fn no_published_method_resolves_a_point_from_coordinates_that_never_met_a_projection() {
     // If this fails, the crate offers a second way to ask where a pointer is —
-    // one that takes the pointer's position at face value. Every such answer
-    // agrees with the pixels only while the panes are settled, and disagrees
-    // for the whole length of a `split-window` morph, which is exactly the bug
-    // `PresentedHitQuery`'s missing raw constructor exists to make impossible.
+    // one that takes the pointer's position at face value and names no
+    // presentation, which `PresentedHitQuery`'s missing raw constructor exists
+    // to make impossible.
     let mut unexplained: Vec<String> = raw_coordinate_queries();
     unexplained.retain(|found| !allowlist().iter().any(|(allowed, _)| allowed == found));
 
