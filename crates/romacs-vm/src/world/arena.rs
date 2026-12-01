@@ -664,10 +664,10 @@ fn owner(at: *mut u8) -> Option<Published> {
     if let Some(image) = IMAGE_ARENA.published() && image.holds(at) {
         return Some(image);
     }
-    if let Some(saved) = save::SAVE_ARENA.published() && saved.holds(at) {
-        return Some(saved);
+    if let Some(first) = FIRST_ARENA.published() && first.holds(at) {
+        return Some(first);
     }
-    FIRST_ARENA.published().filter(|first| first.holds(at))
+    save::SAVE_ARENA.published().filter(|saved| saved.holds(at))
 }
 
 fn state() -> u8 {

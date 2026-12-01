@@ -106,16 +106,21 @@ variables `romacs-live-image-process-local' names: always before the first."
 seconds until one may be due, or nil.  Only a session restored from a
 world makes one, idle for `romacs-live-image-idle-delay' seconds, with no
 pass under way, something written since the last image, and the last pass
-not abandoned too lately (`romacs--live-image-backoff')."
-  (let ((idle (current-idle-time))
-        (state (romacs--live-image-state)))
-    (when (and (numberp romacs-live-image-idle-delay) (eq isolate-boot 'world) isolate-world idle
-               (not (input-pending-p)) (not (plist-get state :running)))
-      (let ((left (max (- romacs-live-image-idle-delay (float-time idle)) (romacs--live-image-backoff state))))
-        (cond ((> left 0) left)
-              ((romacs--live-image-changed-p)
-               (romacs--live-image-ask state)
-               t))))))
+not abandoned too lately (`romacs--live-image-backoff').  Until the delay
+has passed it reads nothing else: it runs after every command."
+  (let ((idle (and (numberp romacs-live-image-idle-delay) (eq isolate-boot 'world) isolate-world
+                   (current-idle-time))))
+    (when idle
+      (let ((left (- romacs-live-image-idle-delay (float-time idle))))
+        (if (> left 0)
+            left
+          (let ((state (romacs--live-image-state)))
+            (unless (or (plist-get state :running) (input-pending-p))
+              (setq left (romacs--live-image-backoff state))
+              (cond ((> left 0) left)
+                    ((romacs--live-image-changed-p)
+                     (romacs--live-image-ask state)
+                     t)))))))))
 
 (defun romacs--live-image-plan ()
   "What a spawn now may start from: (IMAGE . DELTA), IMAGE the session's
