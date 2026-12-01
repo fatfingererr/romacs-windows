@@ -1271,8 +1271,7 @@ fn paint(
     let status_bar = shown.snapshot.status_bar.as_ref().map(|bar| romacs_layout::status_bar_extents(&frame, bar)).unwrap_or_default();
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
-    let (picture, input) = (vm.typing_picture(snapshot), vm.typing_awaits_frame());
-    vm.typing_submitted(&submit_scene_receipt(sender, (picture.as_ref(), input), &ends, (frame, children), &shown.animations, presentation)?);
+    vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
     images.borrow_mut().retire_surfaces(sender)?;
     let submit_ns = submit_start.elapsed().as_nanos();
     let activation_start = Instant::now();

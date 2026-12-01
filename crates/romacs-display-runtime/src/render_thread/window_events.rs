@@ -193,6 +193,25 @@ impl RenderApp {
         }
     }
 
+    /// PLAN, a tick of window EMACS_FID that nothing we scheduled explains,
+    /// replaced by what it draws; whether it draws. This is the one place
+    /// that knows why the tick came: from the window system (expose, resize,
+    /// first map) or from a recovery path that requests a redraw on the
+    /// window directly. Both need the surface repainted, so the frame is
+    /// granted under a reason of its own rather than rendered unattributed,
+    /// unless a scene drawn ahead of this tick already did its work.
+    fn grant_unexplained_tick(&mut self, emacs_fid: u64, plan: &mut super::frame_sched::FramePlan) -> bool {
+        let dirty = self.frame_windows.get(emacs_fid).is_some_and(|window_state| {
+            window_state.has_presentable_dirty_content() || window_state.has_presentable_cursor_change()
+        });
+        let id = super::frame_sched::NativeWindowId(emacs_fid);
+        *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
+        if !plan.should_present {
+            super::frame_stats::count_plan(plan);
+        }
+        plan.should_present
+    }
+
     /// Draw WINDOW_ID's next frame: what the platform's redraw asks for, and
     /// what a scene that just arrived does without waiting for it
     /// (`draw_fresh_scene').
@@ -230,24 +249,8 @@ impl RenderApp {
                 super::frame_stats::count_plan(&plan);
                 return;
             }
-            if !plan.should_present {
-                // Nothing we scheduled explains this tick, and this is
-                // the one place that knows why: the event came from the
-                // window system (expose, resize, first map) or from a
-                // recovery path that requests a redraw on the window
-                // directly. Both need the surface repainted, so the
-                // frame is granted under a reason of its own rather
-                // than rendered unattributed, unless a scene drawn
-                // ahead of this tick already did its work.
-                let dirty = self.frame_windows.get(emacs_fid).is_some_and(|window_state| {
-                    window_state.has_presentable_dirty_content()
-                        || window_state.has_presentable_cursor_change()
-                });
-                plan = self.frame_coordinator.platform_redraw_plan(sched_id, tick, dirty);
-                if !plan.should_present {
-                    super::frame_stats::count_plan(&plan);
-                    return;
-                }
+            if !plan.should_present && !self.grant_unexplained_tick(emacs_fid, &mut plan) {
+                return;
             }
             super::frame_stats::count_plan(&plan);
             if plan.reasons.is_empty() {
