@@ -8,8 +8,8 @@
 ;; what the session loaded and set up, its children have too.
 ;;
 ;; The policy is here: a pass is asked for once the session has been idle
-;; for `romacs-live-image-idle-delay' seconds and ran a command since its
-;; last image (`romacs--live-image-idle').  The GUI's wait starts it at the
+;; for `romacs-live-image-idle-delay' seconds and loaded a feature its
+;; last image lacks (`romacs--live-image-idle').  The GUI's wait starts it at the
 ;; next quiet moment and steps it; input, process output or a timer due
 ;; abandons it, and the session asks again.  A worker starts from the image
 ;; unless what it requires names a feature the image lacks
@@ -24,7 +24,7 @@
 
 (defvar romacs-live-image-idle-delay 5
   "Seconds of idleness after which the session copies itself into a live
-image, when it ran a command since its last one; nil never does.  A copy
+image, when it loaded a feature since its last one; nil never does.  A copy
 reads the whole heap, in steps short enough that a key is read at once,
 and writes it to `romacs-live-image-directory' from another thread.")
 
@@ -55,14 +55,15 @@ the pass asked for last, as no pass is asked for while one runs."
       (setq romacs--live-image-features (cons (plist-get last :generation) romacs--live-image-asked-features)))
     last))
 
-(defun romacs--live-image-due-p (idle)
-  "Whether a pass may be asked for, the session idle for IDLE seconds: none
-asked for or under way, no input waiting, and a command ran since the last
-image (the first is always due)."
+(defun romacs--live-image-due-p ()
+  "Whether a pass may be asked for: none asked for or under way, no input
+waiting, and `features' not what the last image holds (the first is always
+due).  A child is warm by what its image loaded: what was set since, it
+gets as arguments."
   (let ((state (romacs--live-image-state)))
     (and (not (plist-get state :asked)) (not (plist-get state :running)) (not (input-pending-p))
-         (let ((last (romacs--live-image-last)))
-           (or (null last) (< (plist-get last :at) (- (float-time) idle)))))))
+         (let ((held (and (romacs--live-image-last) romacs--live-image-features)))
+           (not (and held (eq (car features) (car (cdr held))) (= (length features) (length (cdr held)))))))))
 
 (defun romacs--live-image-idle ()
   "The GUI's idle check: t once it asked for a pass of the live image, the
@@ -75,7 +76,7 @@ nothing else: it runs after every command."
     (when idle
       (let ((left (- romacs-live-image-idle-delay (float-time idle))))
         (cond ((> left 0) left)
-              ((romacs--live-image-due-p (float-time idle))
+              ((romacs--live-image-due-p)
                (setq romacs--live-image-asked-features (copy-sequence features))
                (romacs--live-image-start (romacs--live-image-directory) (cdr isolate-world))
                t))))))
