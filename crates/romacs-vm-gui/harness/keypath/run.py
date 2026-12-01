@@ -265,7 +265,7 @@ def phase_report(result, name):
     details.extend(f"{count} × {cause}" for cause, count in counts["reasons"].items()
                    if cause != counts["reason"])
     summary = latency_summary([key for key in keys if not key.get("reason")])
-    if name == "sentence":
+    if name == "sentence" and keys:
         details.append(placement(keys))
     if name == "held" and keys:
         held = keys[0]["held"]

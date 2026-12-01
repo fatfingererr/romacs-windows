@@ -99,14 +99,16 @@ def shows_letter(frame: Frame, mask: bytes, final: bytes, cell: Box) -> int | No
     return len(hidden) - len(known)
 
 
-def settled_window(after: list[Frame], masks: list, settle_by: int | None) -> int:
+def settled_window(after: list[Frame], masks: list, settle_by: int | None, prior: bytes) -> int:
     """How many frames after the key decide its settled mask.
 
     The frames before SETTLE_BY (the next key) when the cell settled among
-    them, so a later key's recolouring cannot move this key's endpoint;
-    otherwise every frame."""
+    them on ink other than PRIOR, the cell's before the key, so a later
+    key's recolouring cannot move this key's endpoint; otherwise every
+    frame."""
     own = sum(f.ns < settle_by for f in after) if settle_by is not None else 0
-    if own >= 2 and masks[own-1] is not None and masks[own-2] == masks[own-1] and any(masks[own-1]):
+    if (own >= 2 and masks[own-1] is not None and masks[own-2] == masks[own-1]
+            and any(masks[own-1]) and masks[own-1] != prior):
         return own
     return len(after)
 
@@ -131,12 +133,12 @@ def key_record(frames: list[Frame], t0: int, cell: Box, *, blank=False, settle_b
     masks = [ink(value) if value is not None else None for value in cells]
     changed = next((f.ns for f, value in zip(after, cells) if value is not None and value != baseline), None)
     stamps = [f.ns for f in after]
-    window = settled_window(after, masks, None if blank else settle_by)
-    after, masks = after[:window], masks[:window]
-    final = masks[-1]
     # An electric pair's closer can stand in the cell before the key; the
     # key moves it on, and its own settled ink is what the cell must show.
     prior = ink(baseline)
+    window = settled_window(after, masks, None if blank else settle_by, prior)
+    after, masks = after[:window], masks[:window]
+    final = masks[-1]
     record |= dict(tC_ns=changed, settled_mask_sha256=sha256(final).hexdigest(),
                    settled_ink_pixels=sum(final), settled_before_next_key=window < len(cells),
                    over_ink=any(prior))
