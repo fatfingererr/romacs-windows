@@ -701,6 +701,12 @@ impl Leaf<'_> {
         let (old, visible) = { let c = core.borrow(); (c.tree.as_ref().map(native::Tree::duplicate), c.visible) };
         let ahead = core.borrow_mut().ahead.take();
         let mut new = self.ts_reparse_tree(parser, buffer, visible, old.as_ref(), ahead)?;
+        // A large edit's reparse (a yank) tells nothing of what a typed
+        // key's will take (`Vm::treesit_parse_now').
+        let limit = self.vm.treesit_show_limit();
+        if self.ts_buffer_text(self.ts_base(buffer)).is_some_and(|text| text.treesit.edited.get() > limit) {
+            new.forget_reparse_checks();
+        }
         let changed = old.as_ref().map(|old| {
             let included = self.ts_parser(parser).map(|p| p.native.borrow().included_ranges())?;
             Ok(new.compare(old, included))

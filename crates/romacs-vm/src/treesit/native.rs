@@ -140,6 +140,9 @@ pub(crate) struct Tree {
     revision: Revision,
     comparison: Option<Arc<Comparison>>,
     parsed_from_scratch: bool,
+    /// The progress checks of the reparse that made it, one each hundred
+    /// parser operations; zero for a first parse (`Vm::treesit_parse_now`).
+    reparse_checks: u32,
     generation: Option<Arc<Generation>>,
 }
 
@@ -183,7 +186,7 @@ pub(crate) struct Loose {
 
 impl Loose {
     pub(crate) fn tree(self) -> Tree {
-        Tree::new(self.tree, self.parsed_from_scratch)
+        Tree::new(self.tree, self.parsed_from_scratch, 0)
     }
 }
 
@@ -192,12 +195,23 @@ fn point(p: TSPoint) -> tree_sitter::Point {
 }
 
 impl Tree {
-    fn new(tree: tree_sitter::Tree, parsed_from_scratch: bool) -> Self {
-        Self { tree, revision: Revision::new(), comparison: None, parsed_from_scratch, generation: None }
+    fn new(tree: tree_sitter::Tree, parsed_from_scratch: bool, reparse_checks: u32) -> Self {
+        Self { tree, revision: Revision::new(), comparison: None, parsed_from_scratch, reparse_checks, generation: None }
     }
 
     pub(crate) fn parsed_from_scratch(&self) -> bool {
         self.parsed_from_scratch
+    }
+
+    /// The progress checks the reparse that made this tree took.
+    pub(crate) fn reparse_checks(&self) -> u32 {
+        self.reparse_checks
+    }
+
+    /// Forget what the reparse that made this tree took: it was a large
+    /// edit's, no measure of a small one's.
+    pub(crate) fn forget_reparse_checks(&mut self) {
+        self.reparse_checks = 0;
     }
 
     pub(crate) fn revision(&self) -> Revision {
@@ -245,7 +259,7 @@ impl Tree {
     /// tree's revision and comparison. Its nodes are a generation of its own.
     pub(crate) fn duplicate(&self) -> Tree {
         Tree { tree: self.tree.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
-               parsed_from_scratch: self.parsed_from_scratch, generation: None }
+               parsed_from_scratch: self.parsed_from_scratch, reparse_checks: self.reparse_checks, generation: None }
     }
     /// ts_tree_get_changed_ranges from OLD to this tree, as byte ranges.
     pub(crate) fn changed_since(&self, old: &Tree) -> Vec<(u32, u32)> {
@@ -375,21 +389,41 @@ impl Parser {
     /// starts afresh rather than resuming this one.
     pub(crate) fn parse_until(&mut self, old: Option<&Tree>, source: &dyn Source, stop: &crate::quit::NativeStop)
                               -> Result<Option<Tree>, crate::quit::Stopped> {
+        let mut calls = 0u32;
+        self.parse_checked(old, source, stop.armed(), || {
+            calls = calls.wrapping_add(1);
+            calls.is_multiple_of(64) && stop.due()
+        })
+    }
+    /// `parse`, given up past BUDGET of the parser's progress checks, one
+    /// each hundred parser operations, which it spends: Err then, the
+    /// parser reset.
+    pub(crate) fn parse_within(&mut self, old: Option<&Tree>, source: &dyn Source, budget: &mut u32)
+                               -> Result<Option<Tree>, crate::quit::Stopped> {
+        self.parse_checked(old, source, true, || match budget.checked_sub(1) {
+            Some(left) => { *budget = left; false }
+            None => true,
+        })
+    }
+    /// The parse, counting its progress checks and asking STOP at each
+    /// when ARMED.
+    fn parse_checked(&mut self, old: Option<&Tree>, source: &dyn Source, armed: bool, mut stop: impl FnMut() -> bool)
+                     -> Result<Option<Tree>, crate::quit::Stopped> {
         PARSES.with(|n| n.set(n.get() + 1));
         PARSES_IN_PROCESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (mut stopped, mut calls) = (false, 0u32);
+        let (mut stopped, mut checks) = (false, 0u32);
         let mut progress = |_: &tree_sitter::ParseState| {
-            calls = calls.wrapping_add(1);
-            stopped = calls.is_multiple_of(64) && stop.due();
+            checks = checks.saturating_add(1);
+            stopped = armed && stop();
             if stopped { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
         };
-        let options = stop.armed().then(|| tree_sitter::ParseOptions::new().progress_callback(&mut progress));
-        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), options);
+        let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
+        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), Some(options));
         if stopped {
             self.0.reset();
             return Err(crate::quit::Stopped);
         }
-        Ok(tree.map(|tree| Tree::new(tree, old.is_none())))
+        Ok(tree.map(|tree| Tree::new(tree, old.is_none(), if old.is_some() { checks } else { 0 })))
     }
 }
 
