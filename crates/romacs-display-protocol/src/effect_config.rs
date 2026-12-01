@@ -1,5 +1,5 @@
 //! The schema of the renderer's behavioural slots: what each property of
-//! cursor motion, cursor look, transitions and window and child-frame
+//! cursor motion, cursor look, transitions and window
 //! animation is, published to Lisp by `romacs-effect-schema`.
 
 /// What one effect property is, in enough detail to build a typed
@@ -121,13 +121,6 @@ pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
         "window_animations" => Some(crate::window_animation::WindowAnimationsConfig::PROPERTIES),
         "window_open" | "window_close" | "window_resize" | "window_movement" => {
             Some(crate::window_animation::WindowAnimation::PROPERTIES)
-        }
-        "child_frame_animations" => {
-            Some(crate::child_frame_animation::ChildFrameAnimationsConfig::PROPERTIES)
-        }
-        "child_frame_open" | "child_frame_close" | "child_frame_movement"
-        | "child_frame_resize" | "child_frame_selection" => {
-            Some(crate::child_frame_animation::ChildFrameAnimation::PROPERTIES)
         }
         _ => None,
     }

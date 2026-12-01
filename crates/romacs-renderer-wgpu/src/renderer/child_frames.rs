@@ -198,10 +198,10 @@ impl WgpuRenderer {
     /// Uses LoadOp::Load to composite on top of whatever was rendered before.
     ///
     /// `alpha` scales the frame's whole picture — background, border, shadow
-    /// and glyphs alike — toward transparent. The composition path passes the
-    /// interpolated value of a lifecycle animation combined with legacy
-    /// frame opacity. Non-opaque pictures are isolated before composition,
-    /// so overlapping background fills never multiply opacity twice.
+    /// and glyphs alike — toward transparent: the frame's own opacity.
+    /// Non-opaque pictures are isolated before composition, so overlapping
+    /// background fills never multiply opacity twice. `glow` is the fraction
+    /// of its settled opacity a layer's glow shows, rising as it appears.
     #[allow(clippy::too_many_arguments)]
     pub fn render_child_frame(
         &mut self,
@@ -222,8 +222,7 @@ impl WgpuRenderer {
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
-        scale: f32,
-        pivot: [f32; 2],
+        glow: f32,
     ) -> Result<(), super::BudgetExceeded> {
         let size = super::SnapshotSize::new(surface_width, surface_height)
             .expect("child target dimensions are nonzero");
@@ -256,8 +255,7 @@ impl WgpuRenderer {
             shadow_offset,
             shadow_opacity,
             pointer_selection,
-            scale,
-            pivot,
+            glow,
         );
         Ok(())
     }
@@ -281,8 +279,7 @@ impl WgpuRenderer {
         shadow_offset: f32,
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
-        scale: f32,
-        pivot: [f32; 2],
+        glow: f32,
     ) {
         let PreparedChildFrame {
             child,
@@ -315,8 +312,7 @@ impl WgpuRenderer {
                 shadow_opacity,
                 pointer_selection,
                 1.0,
-                scale,
-                pivot,
+                glow,
             );
             self.draw_child_crossfade_quad(
                 view,
@@ -350,8 +346,7 @@ impl WgpuRenderer {
             shadow_opacity,
             pointer_selection,
             alpha,
-            scale,
-            pivot,
+            glow,
         );
     }
 
@@ -402,32 +397,16 @@ impl WgpuRenderer {
         shadow_opacity: f32,
         pointer_selection: Option<PointerAppearanceSelection>,
         alpha: f32,
-        scale: f32,
-        pivot: [f32; 2],
+        glow_level: f32,
     ) {
-        // An identity scale normalizes to (1.0, origin) so the draw-parameters
-        // cache key -- and therefore the immutable uniform snapshot -- is
-        // byte-identical to the pre-scale pipeline for every settled frame.
-        let (scale, pivot) = if !scale.is_finite() || (scale - 1.0).abs() < f32::EPSILON {
-            (1.0, [0.0_f32; 2])
-        } else {
-            (scale, pivot)
-        };
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
-        // Same cache key as `parameters()` when alpha is 1.0 and the scale is
-        // the identity, so a settled child frame reuses the identical
-        // immutable snapshot.
-        let draw = self.parameters_for([logical_w, logical_h], 0.0, alpha, scale, pivot);
+        let draw = self.parameters_with_alpha([logical_w, logical_h], 0.0, alpha);
 
         let bw = child.border_width;
-        // The CPU-built chrome geometry scales by the same factor the vertex
-        // shader applies to glyph positions: the frame grows out of its
-        // top-left anchor, so the chrome's width and height shrink toward it
-        // and its radii and border widths thin proportionally.
-        let frame_w = child.width * scale;
-        let frame_h = child.height * scale;
-        let corner_radius = corner_radius.max(child.layer.radius) * scale;
+        let frame_w = child.width;
+        let frame_h = child.height;
+        let corner_radius = corner_radius.max(child.layer.radius);
         let bg_alpha = child.background_alpha * alpha;
         let Some(scissor) = child_scissor(
             clip_in_root,
@@ -454,14 +433,14 @@ impl WgpuRenderer {
             let mut light: Vec<RoundedRectVertex> = Vec::new();
             if let Some([reach, drop, opacity]) = child.layer.shadow {
                 let shade = Color::new(0.0, 0.0, 0.0, opacity * alpha);
-                self.add_rounded_rect_styled(&mut light, (offset_x, offset_y + drop * scale, frame_w, frame_h),
-                                             corner_radius, &shade, 11, reach * scale);
+                self.add_rounded_rect_styled(&mut light, (offset_x, offset_y + drop, frame_w, frame_h),
+                                             corner_radius, &shade, 11, reach);
             }
             if let Some(glow) = child.layer.glow {
                 let [reach, opacity] = child.layer.glow_light;
-                let glow = Color::new(glow.r, glow.g, glow.b, opacity * alpha);
+                let glow = Color::new(glow.r, glow.g, glow.b, opacity * alpha * glow_level.clamp(0.0, 1.0));
                 self.add_rounded_rect_styled(&mut light, (offset_x, offset_y, frame_w, frame_h),
-                                             corner_radius, &glow, 12, reach * scale);
+                                             corner_radius, &glow, 12, reach);
             }
             if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &light) {
                 let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -637,7 +616,7 @@ impl WgpuRenderer {
                 } else {
                     Color::new(0.5, 0.5, 0.5, 0.3).srgb_to_linear()
                 };
-                let effective_bw = (if bw > 0.0 && child.layer.outline.is_none() { bw } else { 1.0 }) * scale;
+                let effective_bw = if bw > 0.0 && child.layer.outline.is_none() { bw } else { 1.0 };
                 self.add_rounded_rect(
                     &mut border_verts,
                     offset_x,
@@ -757,11 +736,11 @@ impl WgpuRenderer {
             pointer_selection,
             Some(scissor),
             alpha,
-            scale,
-            pivot,
+            1.0,
+            [0.0; 2],
         );
 
-        let outer_bw = (child.outer_border_width * scale)
+        let outer_bw = child.outer_border_width
             .max(0.0)
             .min(frame_w.max(0.0) / 2.0)
             .min(frame_h.max(0.0) / 2.0);

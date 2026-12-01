@@ -976,471 +976,109 @@ fn hit_test_respects_updated_z_order() {
 }
 
 // ===================================================================
-// Lifecycle animation state
+// A layer's glow rise: the one motion a child frame keeps
 // ===================================================================
 
 use romacs_display_protocol::motion_spec::{MotionDuration, TweenSpec};
 use romacs_display_protocol::scroll_animation::TransitionEasing;
-use romacs_display_protocol::frame_glyphs::FrameGlyph;
 
-fn tween_100ms() -> MotionSpec {
+fn tween_80ms() -> MotionSpec {
     MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(std::time::Duration::from_millis(100))
-            .expect("positive duration"),
-        easing: TransitionEasing::EaseOutQuad,
+        duration: MotionDuration::new(std::time::Duration::from_millis(80)).expect("positive duration"),
+        easing: TransitionEasing::EaseOutCubic,
         bezier: None,
     })
 }
 
-fn instant() -> MotionSpec {
-    MotionSpec::Instant
-}
-
 fn sample_at(origin: EventTime, millis: u64) -> FrameSample {
-    FrameSample::new(
-        origin.plus(std::time::Duration::from_millis(millis)),
-        std::time::Duration::ZERO,
-    )
-}
-
-/// A child frame whose *parent* is another child frame, so subtree removal
-/// and z-order tests exercise ancestry rather than the fixture's root.
-fn make_nested_buf(
-    frame_id: u64,
-    parent_id: u64,
-    parent_x: f32,
-    parent_y: f32,
-    width: f32,
-    height: f32,
-    z_order: i32,
-) -> FrameGlyphBuffer {
-    let mut buf = make_child_buf(frame_id, parent_x, parent_y, width, height, z_order);
-    buf.set_frame_identity(
-        romacs_display_protocol::DisplayFrameId::new(frame_id),
-        romacs_display_protocol::DisplayFrameId::new(parent_id),
-        parent_x,
-        parent_y,
-        z_order,
-        false,
-        0.0,
-        romacs_display_protocol::Color::BLACK,
-        false,
-        1.0,
-    );
-    buf
+    FrameSample::new(origin.plus(std::time::Duration::from_millis(millis)), std::time::Duration::ZERO)
 }
 
 fn origin_now() -> EventTime {
-    // The same observation the production lifecycle paths use
-    // (`observe_platform_now`); the motion tests share the idiom.
+    // The same observation the production lifecycle path uses
+    // (`observe_platform_now`).
     romacs_display_protocol::frame_time::observe_platform_now()
 }
 
+/// A child frame that glows: a Romacs layer.
+fn make_layer_buf(frame_id: u64, width: f32, height: f32) -> FrameGlyphBuffer {
+    let mut buf = make_child_buf(frame_id, 0.0, 0.0, width, height, 0);
+    buf.layer.glow = Some(romacs_display_protocol::Color::from_pixel(0xd48a20));
+    buf
+}
+
+/// A layer's glow rises from nothing to its settled opacity by sampling,
+/// within 80ms; nothing else of the layer moves.
 #[test]
-fn open_animation_advances_by_sampling_not_stepping() {
+fn a_layer_glow_rises_by_sampling_and_settles_by_80ms() {
     let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
+    mgr.update_frame(make_layer_buf(1, 100.0, 100.0));
     let origin = origin_now();
-    mgr.begin_open_animation(1, tween_100ms(), origin, 8.0, 1.0);
-
-    // Sampling, not stepping: the same instant gives the same answer.
-    let early = mgr
-        .frames
-        .get(&1)
-        .unwrap()
-        .animation
-        .as_ref()
-        .unwrap()
-        .motion
-        .sample(sample_at(origin, 0));
-    assert_eq!(early.progress, 0.0);
-    let mid = mgr
-        .frames
-        .get(&1)
-        .unwrap()
-        .animation
-        .as_ref()
-        .unwrap()
-        .motion
-        .sample(sample_at(origin, 50));
-    assert!(
-        (mid.progress - 0.75).abs() < 1e-3,
-        "ease-out-quad at half time"
-    );
-    assert!(mid.content_mix.get() > 0.0 && mid.content_mix.get() <= 1.0);
-    let late = mgr
-        .frames
-        .get(&1)
-        .unwrap()
-        .animation
-        .as_ref()
-        .unwrap()
-        .motion
-        .sample(sample_at(origin, 101));
-    assert!(late.finished);
-}
-
-#[test]
-fn open_animation_survives_a_content_refresh() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    mgr.begin_open_animation(1, tween_100ms(), origin_now(), 8.0, 1.0);
-
-    // A completion popup redraws per keystroke; the fade must continue, not
-    // restart.
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 120.0, 100.0, 0));
-    assert!(mgr.frames.get(&1).unwrap().animation.is_some());
-}
-
-#[test]
-fn an_instant_open_spec_builds_no_animation_state() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    mgr.begin_open_animation(1, instant(), origin_now(), 8.0, 1.0);
-    assert!(mgr.frames.get(&1).unwrap().animation.is_none());
-}
-
-#[test]
-fn retire_moves_the_subtree_to_dying_and_out_of_interaction() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    mgr.update_frame(make_nested_buf(2, 1, 0.0, 100.0, 100.0, 100.0, 0)); // child of 1
-
-    let origin = origin_now();
-    assert!(mgr.retire_frame(1, tween_100ms(), origin, 6.0, 1.0));
-
-    // Gone from every interaction path...
-    assert!(!mgr.frames.contains_key(&1));
-    assert!(!mgr.frames.contains_key(&2));
-    assert_eq!(mgr.hit_test(50.0, 50.0), None);
-    // ...but retained for the fade, with a bound close animation.
-    assert_eq!(mgr.dying.len(), 2);
-    assert!(mgr.has_dying());
-    assert!(mgr.dying_entry(1).is_some());
-    assert!(mgr.dying_entry(2).is_some());
-
-    // The close path fades: content_mix rises while visible opacity falls.
-    let early = mgr
-        .dying_entry(1)
-        .unwrap()
-        .animation
-        .motion
-        .sample(sample_at(origin, 0));
-    assert_eq!(early.content_mix.get(), 0.0, "not yet faded");
-    let late = mgr
-        .dying_entry(1)
-        .unwrap()
-        .animation
-        .motion
-        .sample(sample_at(origin, 101));
-    assert!(late.finished, "past the tween's duration");
-}
-
-#[test]
-fn an_instant_close_drops_outright_with_no_dying_entry() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    assert!(mgr.retire_frame(1, instant(), origin, 6.0, 1.0));
-    assert!(mgr.dying.is_empty());
-    assert!(mgr.frames.is_empty());
-}
-
-#[test]
-fn reinstalling_a_dying_frame_id_resurrects_it_alone() {
-    // Emacs re-showing the same popup mid-fade-out must cancel the fade and
-    // bring the frame back, while unrelated dying frames keep dying.
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    mgr.update_frame(make_child_buf(2, 0.0, 100.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    mgr.retire_frame(1, tween_100ms(), origin, 0.0, 1.0);
-    mgr.retire_frame(2, tween_100ms(), origin, 0.0, 1.0);
-    assert_eq!(mgr.dying.len(), 2);
-
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    assert!(mgr.frames.contains_key(&1));
-    assert!(
-        mgr.dying_entry(1).is_none(),
-        "the resurrected id stops dying"
-    );
-    assert!(
-        mgr.dying_entry(2).is_some(),
-        "unrelated dying frames continue"
-    );
-}
-
-#[test]
-fn prune_dying_drops_only_finished_entries() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
-    mgr.update_frame(make_child_buf(2, 0.0, 100.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    mgr.retire_frame(1, tween_100ms(), origin, 0.0, 1.0);
-    mgr.retire_frame(2, tween_100ms(), origin, 0.0, 1.0);
-    assert_eq!(mgr.dying.len(), 2);
-
-    mgr.prune_dying(sample_at(origin, 10));
-    assert_eq!(mgr.dying.len(), 2, "mid-fade entries are retained");
-
-    mgr.prune_dying(sample_at(origin, 200));
-    assert!(mgr.dying.is_empty(), "finished entries are dropped");
-}
-
-#[test]
-fn merged_render_order_interleaves_living_and_dying_by_z() {
-    let mut mgr = make_manager();
-    // z 5 (living), z 3 (will die), z 1 (living), z 1 (will die)
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 5));
-    mgr.update_frame(make_child_buf(2, 0.0, 0.0, 100.0, 100.0, 3));
-    mgr.update_frame(make_child_buf(3, 0.0, 0.0, 100.0, 100.0, 1));
-    mgr.update_frame(make_child_buf(4, 0.0, 0.0, 100.0, 100.0, 1));
-    let origin = origin_now();
-    mgr.retire_frame(2, tween_100ms(), origin, 0.0, 1.0);
-    mgr.retire_frame(4, tween_100ms(), origin, 0.0, 1.0);
-
-    let order: Vec<u64> = mgr
-        .merged_render_order()
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(
-        order,
-        vec![4, 3, 2, 1],
-        "z ascending, with the z-3 corpse between the z-1 and z-5 living frames"
-    );
-}
-
-#[test]
-fn merged_render_order_puts_a_corpse_beneath_a_living_frame_at_equal_z() {
-    // The dismissal case: the dying popup is being replaced by the popup
-    // that took its place at the same z. The old picture must recede
-    // *beneath* the new one.
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 7));
-    mgr.update_frame(make_child_buf(2, 0.0, 0.0, 100.0, 100.0, 7));
-    let origin = origin_now();
-    mgr.retire_frame(1, tween_100ms(), origin, 0.0, 1.0);
-
-    let order = mgr.merged_render_order();
-    assert_eq!(order, vec![(1, true), (2, false)]);
-}
-
-#[test]
-fn merged_render_order_is_empty_with_no_frames() {
-    let mgr = make_manager();
-    assert!(mgr.merged_render_order().is_empty());
-}
-
-#[test]
-fn merged_render_order_keeps_living_frames_when_only_they_exist() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 2));
-    mgr.update_frame(make_child_buf(2, 0.0, 0.0, 100.0, 100.0, 1));
-    let order: Vec<u64> = mgr
-        .merged_render_order()
-        .iter()
-        .map(|(id, dying)| {
-            assert!(!dying);
-            *id
-        })
-        .collect();
-    assert_eq!(order, vec![2, 1]);
-}
-
-#[test]
-fn drift_glides_from_its_departure_toward_the_placement() {
-    let mut mgr = make_manager();
-    // The popup is placed at (240, 180); the re-anchor moved it there from
-    // (40, 0).
-    mgr.update_frame(make_child_buf(1, 240.0, 180.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    assert!(mgr.begin_drift(1, 40.0, 0.0, tween_100ms(), origin));
-
-    // Sampled, not stepped: the same instant gives the same position.
-    let entry = mgr.frames.get(&1).unwrap();
-    let drift = entry.drift.as_ref().unwrap();
-    let early = drift.motion.sample(sample_at(origin, 0));
-    assert_eq!(early.progress, 0.0, "not yet departed");
-    let mid = drift.motion.sample(sample_at(origin, 50));
-    assert!(
-        (mid.progress - 0.75).abs() < 1e-3,
-        "ease-out-quad at half time"
-    );
-    // The interpolation itself is the scene pass's job; the drift owns the
-    // departure and the curve.
-    let late = drift.motion.sample(sample_at(origin, 101));
-    assert!(late.finished);
-}
-
-#[test]
-fn drift_retargets_from_the_last_drawn_position() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 240.0, 180.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    mgr.begin_drift(1, 40.0, 0.0, tween_100ms(), origin);
-
-    // The scene pass painted the popup at (140, 90), moving at 1.0/s.
-    mgr.record_drift_drawn(1, 140.0, 90.0, 1.0);
-
-    // A second re-anchor arrives mid-drift: the fresh drift departs from
-    // where the popup was seen, not from the old anchor.
-    mgr.retarget_drift(1, tween_100ms(), origin_now());
-    let drift = mgr.frames.get(&1).unwrap().drift.as_ref().unwrap();
-    assert!(
-        (drift.from_x - 140.0).abs() < 1e-4 && (drift.from_y - 90.0).abs() < 1e-4,
-        "the retargeted drift must depart from the last drawn position"
-    );
-    // The last-drawn state resets: the new curve has not been painted yet.
-    assert!(drift.last_drawn.is_none());
-}
-
-#[test]
-fn drift_retarget_without_a_drawn_position_fails_cleanly() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 240.0, 180.0, 100.0, 100.0, 0));
-    // No drift began (the movement slot was off at its anchor): a retarget
-    // has nothing to carry on from and must refuse.
-    assert!(!mgr.retarget_drift(1, tween_100ms(), origin_now()));
-    assert!(mgr.frames.get(&1).unwrap().drift.is_none());
-}
-
-#[test]
-fn finished_drifts_clear_so_the_retained_path_returns() {
-    let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 240.0, 180.0, 100.0, 100.0, 0));
-    let origin = origin_now();
-    mgr.begin_drift(1, 40.0, 0.0, tween_100ms(), origin);
-    assert!(mgr.has_animation_activity());
-
-    // Mid-drift the drift pins full renders.
-    assert!(!mgr.clear_finished_drifts(sample_at(origin, 10)));
-    assert!(mgr.has_animation_activity());
-
-    // Past the tween the drift clears, releasing the retained path.
-    assert!(mgr.clear_finished_drifts(sample_at(origin, 200)));
+    mgr.begin_glow_rise(1, tween_80ms(), origin);
+    let entry = &mgr.frames[&1];
+    assert_eq!(entry.glow(sample_at(origin, 0)), 0.0);
+    let mid = entry.glow(sample_at(origin, 40));
+    assert!(mid > 0.0 && mid < 1.0 && mid == entry.glow(sample_at(origin, 40)));
+    assert_eq!(entry.glow(sample_at(origin, 80)), 1.0);
+    assert!(mgr.has_active_animation(sample_at(origin, 40)));
+    assert!(!mgr.has_active_animation(sample_at(origin, 80)));
+    assert!(mgr.settle_finished_glows(sample_at(origin, 80)));
     assert!(!mgr.has_animation_activity());
-    assert!(mgr.frames.get(&1).unwrap().drift.is_none());
 }
 
-// ===================================================================
-// Layer motion: rect tween, selection glide, keys ending animation
-// ===================================================================
-
+/// A child frame that does not glow (a posframe, a Corfu popup) never
+/// moves: nothing is started for it.
 #[test]
-fn a_reshape_draws_the_rect_from_its_departure_to_the_placed_rect() {
+fn a_child_frame_without_a_glow_is_instant() {
     let mut mgr = make_manager();
-    let mut buf = make_child_buf(1, 0.0, 300.0, 800.0, 100.0, 0);
-    buf.layer.radius = 8.0;
-    buf.layer.selection = Some(romacs_display_protocol::SelectionBand {
-        x: 0.0, y: 20.0, width: 800.0, height: 20.0, radius: 4.0,
-        color: romacs_display_protocol::Color::WHITE, base: romacs_display_protocol::Color::BLACK,
-    });
-    mgr.update_frame(buf);
+    mgr.update_frame(make_child_buf(1, 0.0, 0.0, 100.0, 100.0, 0));
     let origin = origin_now();
-    mgr.begin_reshape(1, [0.0, 100.0, 800.0, 300.0], tween_100ms(), origin);
-    let entry = mgr.frames.get(&1).unwrap();
-    assert_eq!(entry.drawn_rect(sample_at(origin, 0)), [0.0, 100.0, 800.0, 300.0]);
-    let mid = entry.drawn_rect(sample_at(origin, 50));
-    assert!(mid[1] > 100.0 && mid[1] < 300.0 && mid[3] > 100.0 && mid[3] < 300.0, "{mid:?}");
-    assert_eq!(entry.drawn_rect(sample_at(origin, 200)), [0.0, 300.0, 800.0, 100.0]);
-    // The box carries the frame's background, border and look (not its
-    // selection, which the content draws), sized each pass.
-    mgr.advance(sample_at(origin, 50));
-    let frame_box = &mgr.frames.get(&1).unwrap().reshape.as_ref().unwrap().frame_box;
-    assert!(frame_box.glyphs.is_empty());
-    assert_eq!((frame_box.layer.radius, frame_box.layer.selection), (8.0, None));
-    assert_eq!((frame_box.width, frame_box.height), (mid[2], mid[3]));
-    assert!(mgr.reclaim_finished_composition(sample_at(origin, 200)));
-    assert!(mgr.frames.get(&1).unwrap().reshape.is_none());
-}
-
-/// A theme switch mid-tween: the same payload in new colours keeps the
-/// tween and glide where they were, on the same clock, and draws them in
-/// the new colours from the next pass.
-#[test]
-fn a_recoloured_payload_keeps_its_tween_and_glide_and_shows_the_new_look() {
-    use romacs_display_protocol::Color;
-    let payload = |background: Color, glow: Color, band: Color| {
-        let mut buf = make_child_buf(1, 0.0, 300.0, 800.0, 100.0, 0);
-        buf.background = background;
-        buf.layer.radius = 8.0;
-        buf.layer.glow = Some(glow);
-        buf.layer.selection = Some(romacs_display_protocol::SelectionBand {
-            x: 0.0, y: 20.0, width: 800.0, height: 20.0, radius: 4.0, color: band, base: background,
-        });
-        buf
-    };
-    let (dark, light) = (Color::from_pixel(0x11100d), Color::from_pixel(0xebebeb));
-    let (amber, blue) = (Color::from_pixel(0xd48a20), Color::from_pixel(0x3548cf));
-    let mut mgr = make_manager();
-    mgr.update_frame(payload(dark, amber, Color::WHITE));
-    let origin = origin_now();
-    mgr.begin_reshape(1, [0.0, 100.0, 800.0, 300.0], tween_100ms(), origin);
-    mgr.begin_glide(1, 60.0, tween_100ms(), origin);
-    let mid = mgr.frames[&1].drawn_rect(sample_at(origin, 50));
-    let band = mgr.frames[&1].drawn_selection_y(sample_at(origin, 50));
-    mgr.update_frame(payload(light, blue, Color::BLACK));
-    mgr.restyle_motion(1);
-    let entry = &mgr.frames[&1];
-    assert_eq!(entry.drawn_rect(sample_at(origin, 50)), mid, "the same interpolated rect");
-    assert_eq!(entry.drawn_selection_y(sample_at(origin, 50)), band, "the same band row");
-    assert!(entry.drawn_rect(sample_at(origin, 99)) != entry.drawn_rect(sample_at(origin, 100)), "still moving before its end");
-    assert_eq!(entry.drawn_rect(sample_at(origin, 100)), [0.0, 300.0, 800.0, 100.0], "the same end time");
-    mgr.advance(sample_at(origin, 50));
-    let entry = &mgr.frames[&1];
-    let frame_box = &entry.reshape.as_ref().unwrap().frame_box;
-    assert_eq!((frame_box.background, frame_box.layer.glow), (light, Some(blue)), "the box in the new look");
-    assert_eq!((frame_box.width, frame_box.height), (mid[2], mid[3]));
-    let glide = &entry.glide.as_ref().unwrap().frame;
-    assert_eq!((glide.background, glide.layer.selection.unwrap().color), (light, Color::BLACK), "the glide in the new look");
-    assert!(mgr.reclaim_finished_composition(sample_at(origin, 200)));
+    mgr.begin_glow_rise(1, tween_80ms(), origin);
+    assert!(mgr.frames[&1].glow_rise.is_none());
+    assert!(!mgr.has_animation_activity());
 }
 
 #[test]
-fn a_glide_moves_the_band_over_the_rows_and_hides_the_new_row_s_highlight() {
+fn an_instant_spec_raises_the_glow_at_once() {
     let mut mgr = make_manager();
-    let mut buf = make_child_buf(1, 0.0, 0.0, 800.0, 200.0, 0);
-    let (band, base) = (romacs_display_protocol::Color::WHITE, romacs_display_protocol::Color::BLACK);
-    buf.layer.selection = Some(romacs_display_protocol::SelectionBand {
-        x: 0.0, y: 60.0, width: 800.0, height: 20.0, radius: 4.0, color: band, base,
-    });
-    let glyphs = buf.glyphs.len();
-    mgr.update_frame(buf);
+    mgr.update_frame(make_layer_buf(1, 100.0, 100.0));
     let origin = origin_now();
-    mgr.begin_glide(1, 20.0, tween_100ms(), origin);
-    let glide = mgr.frames.get(&1).unwrap().glide.as_ref().unwrap();
-    // The payload's glyphs, then its base over the row it settles on; its
-    // band moves, and its text draws over the band, not on its own face's
-    // background.
-    assert_eq!(glide.frame.glyphs.len(), glyphs + 1);
-    assert!(glide.frame.text_over_backgrounds && !mgr.frames[&1].frame.text_over_backgrounds);
-    assert!(matches!(glide.frame.glyphs[glyphs], FrameGlyph::Background { bounds, color }
-        if bounds.y == 60.0 && color == base));
-    let band_y = |mgr: &ChildFrameManager| {
-        let moving = mgr.frames[&1].glide.as_ref().unwrap().frame.layer.selection.unwrap();
-        assert_eq!(moving.color, band);
-        moving.y
-    };
-    mgr.advance(sample_at(origin, 0));
-    assert_eq!(band_y(&mgr), 20.0);
-    mgr.advance(sample_at(origin, 50));
-    assert!((20.0..60.0).contains(&band_y(&mgr)) && band_y(&mgr) > 20.0);
-    assert_eq!(mgr.frames[&1].drawn_selection_y(sample_at(origin, 200)), Some(60.0));
+    mgr.begin_glow_rise(1, MotionSpec::Instant, origin);
+    assert_eq!(mgr.frames[&1].glow(sample_at(origin, 0)), 1.0);
+    assert!(!mgr.has_animation_activity());
+}
+
+/// A completion layer redraws per keystroke; its rise goes on, not again.
+#[test]
+fn a_glow_rise_survives_a_content_refresh() {
+    let mut mgr = make_manager();
+    mgr.update_frame(make_layer_buf(1, 100.0, 100.0));
+    let origin = origin_now();
+    mgr.begin_glow_rise(1, tween_80ms(), origin);
+    mgr.update_frame(make_layer_buf(1, 120.0, 100.0));
+    assert_eq!(mgr.frames[&1].glow(sample_at(origin, 80)), 1.0);
+    assert!(mgr.frames[&1].glow_rise.is_some());
+}
+
+/// A removed child frame is gone at once, with nothing kept to fade.
+#[test]
+fn a_removed_layer_is_gone_at_once() {
+    let mut mgr = make_manager();
+    mgr.update_frame(make_layer_buf(1, 100.0, 100.0));
+    mgr.begin_glow_rise(1, tween_80ms(), origin_now());
+    assert!(mgr.remove_frame(1));
+    assert!(mgr.frames.is_empty() && mgr.sorted_for_rendering().is_empty());
+    assert!(!mgr.has_animation_activity());
 }
 
 #[test]
-fn a_key_ends_every_animation_where_lisp_put_the_layer() {
+fn a_key_ends_every_glow_rise() {
     let mut mgr = make_manager();
-    mgr.update_frame(make_child_buf(1, 0.0, 300.0, 800.0, 100.0, 0));
-    mgr.update_frame(make_child_buf(2, 0.0, 0.0, 100.0, 100.0, 1));
+    mgr.update_frame(make_layer_buf(1, 100.0, 100.0));
     let origin = origin_now();
-    mgr.begin_open_animation(1, tween_100ms(), origin, 8.0, 1.0);
-    mgr.begin_reshape(1, [0.0, 100.0, 800.0, 300.0], tween_100ms(), origin);
-    mgr.retire_frame(2, tween_100ms(), origin, 0.0, 1.0);
-    assert!(mgr.has_active_animation(sample_at(origin, 10)));
+    mgr.begin_glow_rise(1, tween_80ms(), origin);
     assert!(mgr.finish_animations());
+    assert_eq!(mgr.frames[&1].glow(sample_at(origin, 0)), 1.0);
     assert!(!mgr.has_animation_activity());
-    assert_eq!(mgr.frames[&1].drawn_rect(sample_at(origin, 10)), [0.0, 300.0, 800.0, 100.0]);
     assert!(!mgr.finish_animations(), "nothing was left to end");
 }

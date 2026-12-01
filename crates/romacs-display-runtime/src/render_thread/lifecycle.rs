@@ -631,12 +631,11 @@ impl RenderApp {
                     DemandReason::PaneMotion,
                     dynamic_animation_rate,
                 ),
-                // Child-frame lifecycle animation is the same shape: its state
-                // lives in the child-frame manager, invisible to every demand
+                // A layer's rising glow is the same shape: its state lives
+                // in the child-frame manager, invisible to every demand
                 // above. Unlike the ambient families it is not gated on
-                // dynamic quality -- a fade is a finite burst the user asked
-                // for, not standing ambient demand, and it draws the popup's
-                // own pixels onto the retained root scene. Sampled at the
+                // dynamic quality -- it is a finite burst as a layer
+                // appears, not standing ambient demand. Sampled at the
                 // observed now rather than a presentation tick: a demand check
                 // only answers "is it still running", and sampling is
                 // monotonic in `now`, so an early sample can at worst retract

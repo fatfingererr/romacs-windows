@@ -557,7 +557,7 @@ impl WgpuRenderer {
         let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
-        let opaque_text = frame.background_alpha == 1.0 && !frame.text_over_backgrounds;
+        let opaque_text = frame.background_alpha == 1.0;
         let enable_subpixel = glyph_atlas.subpixel_enabled() && opaque_text;
 
         let mut text_face_cache: Option<(FaceId, MaterializedFaceData)> = None;

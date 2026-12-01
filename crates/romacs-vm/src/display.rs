@@ -1255,10 +1255,6 @@ impl Vm {
             };
             // All FRAME's reads come before its windows' redisplay, which runs
             // Lisp that may collect and move it.
-            let edge = match self.frame_parameter_of(frame, "romacs-layer-edge")? {
-                Some(v) if v == self.intern("top") => romacs_layout_input::LayerEdge::Top,
-                _ => romacs_layout_input::LayerEdge::Bottom,
-            };
             let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
                 .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
             let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
@@ -1267,10 +1263,6 @@ impl Vm {
                 Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
                 _ => None,
             };
-            // A layer whose `romacs-layer-motion' is `fade' (a chip, hints)
-            // only fades: the slide and tweens are off for it.
-            let fade = self.intern("fade");
-            let fades = self.frame_parameter_of(frame, "romacs-layer-motion")? == Some(fade);
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
@@ -1286,28 +1278,11 @@ impl Vm {
                     if face.background == default.background { face.background = background; }
                 }
             }
-            let animation = match self.layer_animation() {
-                romacs_layout_input::LayerAnimation::Full if fades => romacs_layout_input::LayerAnimation::Reduced,
-                animation => animation,
-            };
             children.push(romacs_layout_input::ChildFrameSnapshot { id, x, y, width, height, border, border_color,
                                                                      background, background_alpha, windows,
-                                                                     animation, edge, selection,
-                                                                     radius, glow, shadow, outline });
+                                                                     selection, radius, glow, shadow, outline });
         }
         Ok(children)
-    }
-    /// `romacs-layer-animation': nil (or void, where romacs-layer.el is not
-    /// loaded) none, `reduced' fades only, anything else all.
-    fn layer_animation(&mut self) -> romacs_layout_input::LayerAnimation {
-        use romacs_layout_input::LayerAnimation;
-        let slot = self.slot("romacs-layer-animation");
-        match self.variable_value(slot) {
-            Ok(v) if v == Value::NIL || v == Value::UNBOUND => LayerAnimation::Off,
-            Ok(v) if v == self.intern("reduced") => LayerAnimation::Reduced,
-            Ok(_) => LayerAnimation::Full,
-            Err(_) => LayerAnimation::Off,
-        }
     }
     /// The exact list returned by the family setter, held in a lazy traced slot.
     pub fn font_alternative_family_root(&self) -> crate::handle::Local<'_> {

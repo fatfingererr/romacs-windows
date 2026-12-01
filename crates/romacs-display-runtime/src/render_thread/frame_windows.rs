@@ -2401,17 +2401,14 @@ impl GuiFrameWindowManager {
         });
     }
 
-    /// Publish how child frames should live and die under the current policy.
-    ///
-    /// Like the pane-motion publication above, this only affects lifecycle
-    /// events measured after this point: a fade already in flight finishes on
-    /// the spec it started with.
-    pub(super) fn apply_top_level_child_frame_motion(
+    /// Publish how a layer's glow rises under the current policy, for the
+    /// layers that appear from now on.
+    pub(super) fn apply_top_level_layer_glow_rise(
         &mut self,
-        specs: crate::render_thread::render_quality::ChildFrameMotionSpecs,
+        spec: romacs_display_protocol::motion_spec::MotionSpec,
     ) {
         self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.compositor.child_frame_motion = specs;
+            window_state.render.compositor.layer_glow_rise = spec;
         });
     }
 
@@ -2431,8 +2428,8 @@ impl GuiFrameWindowManager {
         });
     }
 
-    /// End every child-frame animation of every top-level window, so its
-    /// layers show where Lisp put them; repaint the windows where one ran.
+    /// End every layer's glow rise in every top-level window; repaint the
+    /// windows where one ran.
     pub(super) fn finish_top_level_child_frame_animations(&mut self) {
         self.for_each_top_level_window_mut(|window_state| {
             if window_state.render.compositor.child_frames.finish_animations() {
