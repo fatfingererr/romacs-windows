@@ -1,11 +1,8 @@
 //! Guards the rule that a transported position names its presentation.
 //!
 //! Coordinates leaving the render thread are only meaningful next to the
-//! presentation they were resolved against. A pointer position on the root
-//! surface and a position in the presentation being drawn are the same pixel
-//! while the panes are settled and different pixels for the whole length of a
-//! `split-window` morph, so an `(x, y)` with nothing beside it cannot be
-//! interpreted correctly by whoever receives it.
+//! presentation they were resolved against, so an `(x, y)` with nothing
+//! beside it cannot be interpreted correctly by whoever receives it.
 //!
 //! `InputEvent::PresentedPointer` gets this right: it carries `presentation`
 //! alongside the pair. `InputEvent::FileDrop` did not — it carried the

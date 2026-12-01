@@ -6,7 +6,6 @@
 //! and scheduling call sites from inventing their own `DeviceType::Cpu`
 //! behavior.
 
-use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TransitionEasing, TweenSpec};
 use std::num::NonZeroU16;
 
 use romacs_display_protocol::VisualConfig;
@@ -91,15 +90,6 @@ impl FramePostDisposition {
 /// Immutable decisions needed to execute one committed frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RenderFeaturePlan {
-    /// Compose this frame into the ring rather than straight onto the surface.
-    ///
-    /// Any effect that shows the frame as it was
-    /// *before* a change needs the previous composition to exist already when
-    /// the change lands — and a picture that was never composed offscreen was
-    /// never kept. Deciding this from the arrival of the change is too late by
-    /// exactly one frame: that is the frame whose picture is wanted.
-    pub(super) compose_offscreen: bool,
-    pub(super) accept_derived_effects: bool,
     pub(super) apply_frame_post: bool,
 }
 
@@ -186,128 +176,11 @@ impl RenderQualityPolicy {
         &self.effective_visual_config
     }
 
-    /// How panes travel under this policy, one spec per role.
-    pub(super) fn pane_motion(&self) -> WindowAnimationSpecs {
-        // A reduced-quality plan declines every compositor-derived effect; a
-        // pane morph is one, and one of the most expensive.
-        if self.mode != QualityMode::Full {
-            return WindowAnimationSpecs::INSTANT;
-        }
-        let config = &self.effective_visual_config;
-        let globals = config.window_animations;
-        WindowAnimationSpecs {
-            resize: config.window_resize.motion(globals),
-            movement: config.window_movement.motion(globals),
-            open: config.window_open.motion(globals),
-            close: config.window_close.motion(globals),
-        }
-    }
-
-    /// How a layer's glow rises as it appears: over [`LAYER_GLOW_RISE`],
-    /// its content already whole, or at once under reduced motion.
-    ///
-    /// A software adapter raises none: every display harness, screenshot
-    /// oracle and GUI test runs on one (headless compositors), and their
-    /// pictures must not depend on when a frame was sampled.
-    /// `ROMACS_LAYER_ANIMATION` opts a test in (`layer_animation_forced`).
-    pub(super) fn layer_glow_rise(&self) -> MotionSpec {
-        let forced = layer_animation_forced();
-        if self.effective_visual_config.motion.reduced || (self.mode != QualityMode::Full && forced.is_none()) {
-            return MotionSpec::Instant;
-        }
-        MotionDuration::new(LAYER_GLOW_RISE.mul_f32(forced.unwrap_or(1.0))).map_or(MotionSpec::Instant, |duration| {
-            MotionSpec::Tween(TweenSpec { duration, easing: TransitionEasing::EaseOutCubic, bezier: None })
-        })
-    }
-
     pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
-        let full = self.mode == QualityMode::Full;
         RenderFeaturePlan {
-            compose_offscreen: full && self.pane_motion().needs_previous_picture(),
-            accept_derived_effects: full,
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
     }
-}
-
-/// The four motion specs a morph may need, resolved from config for one frame.
-///
-/// They travel together because a morph classifies every pane at once and needs
-/// all four answers from the same configuration snapshot; splitting them into
-/// four arguments only creates the chance to pass one from a stale policy.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct WindowAnimationSpecs {
-    /// Geometry, when any surviving pane's size changes.
-    pub(super) resize: MotionSpec,
-    /// Geometry, when surviving panes only move.
-    pub(super) movement: MotionSpec,
-    /// Opacity of a pane that is appearing.
-    pub(super) open: MotionSpec,
-    /// Opacity of a pane that is going away.
-    pub(super) close: MotionSpec,
-}
-
-impl WindowAnimationSpecs {
-    /// Every role instant: no morph is built and nothing is composed offscreen.
-    pub(super) const INSTANT: Self = Self {
-        resize: MotionSpec::Instant,
-        movement: MotionSpec::Instant,
-        open: MotionSpec::Instant,
-        close: MotionSpec::Instant,
-    };
-
-    /// Whether any enabled role needs the frame as it was *before* the change.
-    ///
-    /// This is what decides `compose_offscreen`, and it costs a full-frame
-    /// texture and a blit on *every* frame while it is true -- so it must ask
-    /// about the roles that actually read the previous picture, not merely
-    /// whether some animation is on.
-    ///
-    /// Geometry does: a shrinking pane's vacated strip and its reflow crossfade
-    /// are both drawn from the old picture. Closing does: a departing pane is
-    /// absent from the destination entirely, so the old picture is the only
-    /// place its pixels exist. Opening does not -- an entering pane fades in
-    /// from the destination, which is already in hand.
-    pub(super) const fn needs_previous_picture(self) -> bool {
-        !self.resize.is_instant() || !self.movement.is_instant() || !self.close.is_instant()
-    }
-
-    /// The geometry spec for a morph whose changes ask for `role`.
-    pub(super) const fn geometry(self, role: GeometryRole) -> MotionSpec {
-        match role {
-            GeometryRole::Resize => self.resize,
-            GeometryRole::Movement => self.movement,
-        }
-    }
-}
-
-/// Which geometry slot a morph's changes ask for.
-///
-/// One answer for the whole morph, and that is the point. `placed_bounds` reads
-/// a single progress and adjacent panes tile edge to edge: two panes on two
-/// clocks disagree about where their shared edge is, and a one-pixel gap on a
-/// moving seam is far more visible than the motion itself. niri can give every
-/// window its own curve because its windows have gaps between them.
-///
-/// Resize wins a mixed morph. In an edge-to-edge tiling a pure move is the rare
-/// case -- moving one pane's edge resizes its neighbour -- so the mixed morph is
-/// the common one, and resize is the change the reflow crossfade and the
-/// vacated strip are built for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum GeometryRole {
-    Resize,
-    Movement,
-}
-
-/// How long a layer's glow takes to rise to its settled opacity.
-const LAYER_GLOW_RISE: std::time::Duration = std::time::Duration::from_millis(80);
-
-/// What `ROMACS_LAYER_ANIMATION` asks of a layer's glow rise: a number of
-/// at least 1 forces it on a software adapter, which otherwise draws none,
-/// at that many times its length (the opt-in the animation tests use; a
-/// slowed run lets screenshots catch its middle).
-fn layer_animation_forced() -> Option<f32> {
-    std::env::var("ROMACS_LAYER_ANIMATION").ok()?.parse().ok().filter(|slowdown: &f32| *slowdown >= 1.0)
 }
 
 /// CONFIG as the renderer runs it: under reduced motion
@@ -316,20 +189,19 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
     if config.motion.reduced { motionless(config) } else { config }
 }
 
-/// CONFIG with nothing moving: no glide, no morph, no window animation.
+/// CONFIG with nothing moving: no glide, no morph.
 /// Every animation's switch is here, so reduced motion and a software
-/// adapter cannot drift apart; a layer's glow rise asks `layer_glow_rise`.
+/// adapter cannot drift apart.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.cursor_motion.enabled = false;
     config.cursor_look.morph = std::time::Duration::ZERO;
-    config.window_animations.off = true;
     config
 }
 
 fn software_compat_visual_config(requested: &VisualConfig) -> VisualConfig {
-    // A software adapter redraws the whole surface for every frame of a morph.
-    // Disabling it there is the honest setting, and it also costs nothing: the
-    // compositor builds no motion at all for a disabled spec.
+    // A software adapter redraws the whole surface for every frame of a
+    // motion.  Disabling it there is the honest setting, and it also costs
+    // nothing: the compositor builds no motion at all for a disabled spec.
     motionless(requested.clone())
 }
 

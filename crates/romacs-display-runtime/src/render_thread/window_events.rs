@@ -461,11 +461,6 @@ impl RenderApp {
                 // only place winit distinguishes left from right, and they
                 // must be recorded before anything consumes the aggregate.
                 self.track_modifier_key(physical_key, state == ElementState::Pressed);
-                // Input never waits for a layer: a key settles every
-                // layer's rising glow.
-                if state == ElementState::Pressed {
-                    self.frame_windows.finish_top_level_child_frame_animations();
-                }
                 if state == ElementState::Pressed
                     && !self.key_repeats.admit(window_id, physical_key, repeat)
                 {

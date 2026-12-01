@@ -1,10 +1,8 @@
 //! Real pooled/unpooled ownership through the production mandatory boundary.
 use super::super::super::{composition_targets as targets, retained_static};
 use super::native_boundary::full_plan;
-use super::pane_size_boundary::{install_pane_change, pane_frame};
+use super::pane_size_boundary::pane_frame;
 use super::*;
-use crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid;
-use crate::render_thread::frame_compositor::layout_driver::{LayoutDriver, OutgoingPicture};
 use romacs_renderer_wgpu::SnapshotLease;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 
@@ -20,11 +18,7 @@ fn setup() -> (WgpuRenderer, GuiFrameRenderState, FrameGlyphBuffer) {
     let mut render =
         GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
     let root = pane_frame();
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     (renderer, render, root)
 }
 fn child(render: &mut GuiFrameRenderState, alpha: f32) {
@@ -69,11 +63,6 @@ fn refused(
     plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) {
     let current = render.compositor.current_frame.clone();
-    let interaction = format!("{:?}", render.compositor.interaction);
-    let pending = (
-        render.compositor.pending.scrolls.len(),
-        render.compositor.pending.reflows.len(),
-    );
     for _ in 0..2 {
         assert!(
             matches!(
@@ -88,14 +77,6 @@ fn refused(
             "live needed ownership must refuse typed"
         );
         assert_eq!(render.compositor.current_frame, current);
-        assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
-        assert_eq!(
-            (
-                render.compositor.pending.scrolls.len(),
-                render.compositor.pending.reflows.len(),
-            ),
-            pending
-        );
     }
 }
 fn admitted(
@@ -105,7 +86,6 @@ fn admitted(
     plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> targets::FrameTargets {
     let current = render.compositor.current_frame.clone();
-    let interaction = format!("{:?}", render.compositor.interaction);
     let result =
         targets::prepare_frame_targets(renderer, render, mapping(root, W, H).surface(), plan)
             .expect(
@@ -113,7 +93,6 @@ fn admitted(
             );
     assert!(result.picture.is_some());
     assert_eq!(render.compositor.current_frame, current);
-    assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
     result
 }
 fn present(
@@ -256,98 +235,4 @@ fn stale_static_extent_and_census_retire_under_held_pressure() {
         return;
     }
     static_scene(true)
-}
-
-#[test]
-fn terminal_unique_pane_retires_without_surrendering_fractional_native() {
-    if !budget_one("terminal_unique_pane_retires_without_surrendering_fractional_native") {
-        return;
-    }
-    let (mut renderer, mut render, _) = setup();
-    let origin = observe_platform_now();
-    let (before, mut after) = install_pane_change(&mut render, origin, 1);
-    after.background_alpha = 0.5;
-    render.compositor.current_frame = Some(std::sync::Arc::new(after.clone()));
-    render.set_current_frame(
-        Some(after.clone()),
-        Default::default(),
-        Default::default(),
-    );
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = render
-        .compositor
-        .transitions
-        .advance_compositions(&mut renderer, size)
-        .unwrap();
-    draw_root(&mut renderer, &mut render, old.view(), &before);
-    drop(old);
-    let native = targets::native_content_target(
-        &mut renderer,
-        &mut render,
-        mapping(&after, W, H).surface(),
-    )
-    .unwrap()
-    .unwrap();
-    let native_id = native.id();
-    for millis in [100, 200, 300] {
-        renderer.set_frame_sample(FrameSample::new(
-            origin.plus(Duration::from_millis(millis)),
-            Duration::ZERO,
-        ));
-        let composition = render.sample_pane_layout(
-            &super::super::super::surface::SurfaceAcquired::for_test(),
-            renderer.frame_sample(),
-            PixelGrid::new(1.0),
-        );
-        let new = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, new.view(), &after);
-        super::super::super::full_render::place_pane_composition(
-            &mut renderer,
-            &mut render,
-            &new,
-            native.view(),
-            (W as f32, H as f32),
-            &composition.blits,
-        );
-        drop(new);
-    }
-    let old_id = match &render.compositor.layout {
-        LayoutDriver::Animating {
-            outgoing: OutgoingPicture::Pinned(Some(old)),
-            ..
-        } => old.id(),
-        _ => panic!("real production pin required"),
-    };
-    let ring = render.compositor.transitions.compositions.as_ref().unwrap();
-    assert_ne!(old_id, ring.current().id());
-    assert_ne!(old_id, ring.previous().unwrap().id());
-    drop(native);
-    child(&mut render, 0.5);
-    let pressure = hold(&mut renderer, u64::from(W * H * 2));
-    refused(&mut renderer, &mut render, &after, &full_plan());
-    renderer.set_frame_sample(FrameSample::new(
-        origin.plus(Duration::from_secs(2)),
-        Duration::ZERO,
-    ));
-    let result = admitted(&mut renderer, &mut render, &after, &full_plan());
-    assert_eq!(result.native.as_ref().unwrap().id(), native_id);
-    assert!(matches!(
-        &render.compositor.layout,
-        LayoutDriver::Animating {
-            outgoing: OutgoingPicture::Pinned(None),
-            ..
-        }
-    ));
-    let settled = render.sample_pane_layout(
-        &super::super::super::surface::SurfaceAcquired::for_test(),
-        renderer.frame_sample(),
-        PixelGrid::new(1.0),
-    );
-    assert!(settled.projection.is_some());
-    present(&mut renderer, &mut render, &after, result);
-    drop(pressure);
 }

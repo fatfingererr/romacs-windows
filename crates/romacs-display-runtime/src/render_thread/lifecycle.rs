@@ -612,43 +612,6 @@ impl RenderApp {
                     DemandReason::CursorAnimation,
                     dynamic_animation_rate,
                 ),
-                // A morph is the one animation whose state lives entirely in
-                // the compositor rather than in a renderer effect list, so it
-                // is invisible to every demand above. Without a standing demand
-                // of its own the panes advance only on frames some *other*
-                // activity happened to schedule — a cursor blink, an incoming
-                // commit — so a `split-window` on an idle frame simply arrives,
-                // with a burst of motion in the middle if the cursor happened
-                // to blink during it.
-                (
-                    dynamic_effects_allowed && window_state.render.compositor.layout.wants_frames(),
-                    DemandReason::PaneMotion,
-                    dynamic_animation_rate,
-                ),
-                // A layer's rising glow is the same shape: its state lives
-                // in the child-frame manager, invisible to every demand
-                // above. Unlike the ambient families it is not gated on
-                // dynamic quality -- it is a finite burst as a layer
-                // appears, not standing ambient demand. Sampled at the
-                // observed now rather than a presentation tick: a demand check
-                // only answers "is it still running", and sampling is
-                // monotonic in `now`, so an early sample can at worst retract
-                // one poll early -- never report a dead animation alive or
-                // extend one that finished.
-                (
-                    window_state
-                        .render
-                        .compositor
-                        .child_frames
-                        .has_active_animation(
-                            romacs_display_protocol::frame_time::FrameSample::new(
-                                now,
-                                std::time::Duration::ZERO,
-                            ),
-                        ),
-                    DemandReason::ChildFrameMotion,
-                    max_rate,
-                ),
             ];
             let mut action = PacingAction::Sleep;
             for (active, reason, rate) in effect_demands {

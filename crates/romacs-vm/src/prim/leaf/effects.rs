@@ -54,7 +54,6 @@ impl Leaf<'_> {
             let property = property.refined();
             let (kind, names): (&str, &[&str]) = match property.kind {
                 PropertyKind::Boolean => ("boolean", &[]),
-                PropertyKind::Integer => ("integer", &[]),
                 PropertyKind::Number => ("number", &[]),
                 PropertyKind::UnitInterval => ("unit-interval", &[]),
                 PropertyKind::Seconds => ("seconds", &[]),
