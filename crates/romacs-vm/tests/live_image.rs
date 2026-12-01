@@ -155,6 +155,12 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Abandoned);
     assert_eq!(counts(&vm), ran, "the VM is as it was after an abandoned pass");
     assert!(arena::save_census().is_none(), "the abandoned pass's arena is gone");
+    // Input abandons a pass at once, its arena given back by a thread of
+    // its own, which the next pass's arena waits for.
+    ask(&mut vm, &dir);
+    assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Copying);
+    vm.live_image_abandon("input arrived");
+    assert!(!vm.live_image_wanted() && arena::save_census().is_none(), "an abandoned pass ends at once");
     // The next image holds the new value; the previous image is gone.
     ask(&mut vm, &dir);
     let (_, next) = pass(&mut vm, Duration::from_millis(1));

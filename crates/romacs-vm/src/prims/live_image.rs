@@ -32,9 +32,12 @@ fn live_image_start(cx, dir: Value, world_key: Value) {
 // The live images' state: a plist of :asked and :running (t or nil),
 // :abandoned (how many passes ended without an image), :why (why the last
 // did, or nil) and :last, the last image written: a plist of its :file,
-// :generation, :key, :bytes and :pass, the pass's :steps, :copy-us,
-// :p50-us, :p99-us, :max-us, :elapsed-ms, :arena-used, :arena-held,
-// :shared and :write-ms.
+// :at, :generation, :key, :bytes and :pass, the pass's :steps, :slowest
+// (the slowest steps' CPU microseconds and where each began and ended),
+// :copy-us, :p50-us, :p99-us, :max-us, their CPU time's :cpu-p50-us,
+// :cpu-p99-us and :cpu-max-us, :elapsed-ms, :arena-used, :arena-held,
+// :shared, :tombstones and :tombstone-bytes (the free table entries the
+// image keeps) and :write-ms.
 defsubr! { name = "romacs--live-image-state", gnu = "romacs:live-image", effect = Reads,
 fn live_image_state(cx) {
     cx.live_image_state()

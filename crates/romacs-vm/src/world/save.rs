@@ -55,10 +55,14 @@ pub struct Report {
     /// time less what the scheduler gave other threads meanwhile.
     pub cpu: Vec<u32>,
     pub elapsed: Duration,
-    /// The arena's span used, and the bytes its memory file held.
+    /// The arena's span used, and the bytes its memory file held, as the
+    /// writer found them.
     pub arena: (usize, u64),
     /// Shared allocations copied once.
     pub shared: usize,
+    /// The free entries of the VM's tables, which the copy keeps as entries
+    /// no value names (`Table::copied`), and the bytes they take.
+    pub tombstones: (usize, usize),
     /// How long the writer took, once written.
     pub written: Duration,
     /// The slowest steps by their CPU time: each one's microseconds, where
@@ -121,11 +125,32 @@ struct Pass {
     partial: ManuallyDrop<Partial>,
     guard: Guard,
     generation: u32,
-    marks: Marks,
     started: Instant,
-    steps: Vec<u32>,
+    tombstones: (usize, usize),
+    timings: Timings,
+}
+
+/// A pass's steps so far, as its report gives them (`Report`).
+#[derive(Default)]
+struct Timings {
+    wall: Vec<u32>,
     cpu: Vec<u32>,
     slowest: Vec<(u32, Vec<usize>, Vec<usize>)>,
+}
+
+impl Timings {
+    /// A step from FROM (wall and CPU time) to now, which began at BEGAN
+    /// and ended at ENDED (`Partial::path`).
+    fn note(&mut self, from: (Instant, Duration), began: Vec<usize>, ended: Vec<usize>) {
+        self.wall.push(micros(from.0.elapsed()));
+        let took = micros(thread_cpu().saturating_sub(from.1));
+        self.cpu.push(took);
+        if self.slowest.len() < SLOWEST || self.slowest.last().is_some_and(|&(least, ..)| took > least) {
+            self.slowest.push((took, began, ended));
+            self.slowest.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            self.slowest.truncate(SLOWEST);
+        }
+    }
 }
 
 /// What changes whenever anything runs in the VM: the calls entered (any
@@ -151,10 +176,9 @@ impl Guard {
 pub(crate) struct Saver {
     asked: Option<Asked>,
     pass: Option<Pass>,
-    writer: Option<std::thread::JoinHandle<Result<Written, String>>>,
-    /// The marks of the image being written, then of the last written.
-    writing: Option<Marks>,
+    writer: Option<std::thread::JoinHandle<Result<(Written, Marks), String>>>,
     last: Option<Written>,
+    /// The marks of the last image written.
     last_marks: Option<Marks>,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
@@ -167,16 +191,24 @@ impl Saver {
         self.asked.is_some() && self.pass.is_none() && self.writer.is_none()
     }
 
-    /// Begin a pass at GENERATION, the VM being GUARD now; abandoned at
-    /// once when no save arena could be opened.
-    fn begin(&mut self, generation: u32, guard: Guard, marks: Marks) {
+    /// Begin a pass at GENERATION, the VM being GUARD now, its copier with
+    /// room for SHARED shared allocations; abandoned at once when no save
+    /// arena could be opened. Its first step is its beginning, from BEGAN
+    /// (wall and CPU time) on.
+    fn begin(&mut self, generation: u32, guard: Guard, shared: usize, tombstones: (usize, usize), began: (Instant, Duration)) {
         if let Err(why) = arena::open_save() {
             self.abandon(&why);
             return;
         }
-        let pass = Pass { copier: ManuallyDrop::new(Copier::new()), partial: ManuallyDrop::new(Partial::default()), guard,
-                          generation, marks, started: Instant::now(), steps: Vec::new(), cpu: Vec::new(), slowest: Vec::new() };
-        self.pass = Some(pass);
+        let copier = {
+            let _routing = arena::Routing::begin();
+            Copier::with_room(shared)
+        };
+        let pass = Pass { copier: ManuallyDrop::new(copier), partial: ManuallyDrop::new(Partial::default()), guard,
+                          generation, started: began.0, tombstones, timings: Timings::default() };
+        // Its first step is its beginning.
+        let pass = self.pass.insert(pass);
+        pass.timings.note(began, Vec::new(), vec![0]);
     }
 
     /// Abandon the pass for WHY, or refuse one: its copy is given up with
@@ -195,9 +227,9 @@ impl Saver {
     fn poll_writer(&mut self) {
         if self.writer.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
             match self.writer.take().map(std::thread::JoinHandle::join) {
-                Some(Ok(Ok(written))) => {
+                Some(Ok(Ok((written, marks)))) => {
                     self.last = Some(written);
-                    self.last_marks = self.writing.take();
+                    self.last_marks = Some(marks);
                 }
                 Some(Ok(Err(why))) => self.why = Some(why),
                 Some(Err(_)) => self.why = Some("the live image's writer panicked".into()),
@@ -225,18 +257,14 @@ impl Saver {
             let (copier, partial) = (&mut *pass.copier, &mut *pass.partial);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.copy_step(partial, copier)))
         };
-        pass.steps.push(u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX));
-        let took = u32::try_from(thread_cpu().saturating_sub(cpu).as_micros()).unwrap_or(u32::MAX);
-        pass.cpu.push(took);
-        if pass.slowest.len() < SLOWEST || pass.slowest.last().is_some_and(|&(least, ..)| took > least) {
-            pass.slowest.push((took, path, pass.partial.path()));
-            pass.slowest.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-            pass.slowest.truncate(SLOWEST);
-        }
         match copied {
-            Ok(None) => Stepped::Copying,
+            Ok(None) => {
+                let ended = pass.partial.path();
+                pass.timings.note((start, cpu), path, ended);
+                Stepped::Copying
+            }
             Ok(Some(copy)) => {
-                self.finish(copy);
+                self.finish(copy, (start, cpu), path);
                 Stepped::Copied
             }
             Err(panic) => {
@@ -248,24 +276,20 @@ impl Saver {
         }
     }
 
-    /// The pass's COPY is done: its bookkeeping freed into the arena, and
-    /// the copy handed to a writer.
-    fn finish(&mut self, copy: Vm) {
+    /// The pass's COPY is done, in the step from STEP (wall and CPU time)
+    /// on, which began at PATH: handed to a writer with the pass's
+    /// bookkeeping, which the writer frees.
+    fn finish(&mut self, copy: Vm, step: (Instant, Duration), path: Vec<usize>) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
-        let Pass { copier, partial, generation, marks, started, steps, cpu, slowest, .. } = pass;
-        self.writing = Some(marks);
-        let (copy, shared) = {
+        let Pass { copier, partial, generation, started, tombstones, mut timings, .. } = pass;
+        let shared = copier.shared_count();
+        let copy = {
             let _routing = arena::Routing::begin();
-            // The pass's bookkeeping is the arena's: freed into it, with the
-            // copies only weak pointers met (`Copier::rc_weak`).
-            drop(ManuallyDrop::into_inner(partial));
-            let copier = ManuallyDrop::into_inner(copier);
-            let shared = copier.shared_count();
-            drop(copier);
-            (Copy(Box::new(copy)), shared)
+            Copy { vm: Box::new(copy), copier: ManuallyDrop::into_inner(copier), partial: ManuallyDrop::into_inner(partial) }
         };
-        let arena_size = arena::save_census().map_or((0, 0), |(census, held)| (census.used, held));
-        let report = Report { steps, cpu, elapsed: started.elapsed(), arena: arena_size, shared, written: Duration::ZERO, slowest };
+        timings.note(step, path, Vec::new());
+        let Timings { wall, cpu, slowest } = timings;
+        let report = Report { steps: wall, cpu, elapsed: started.elapsed(), arena: (0, 0), shared, tombstones, written: Duration::ZERO, slowest };
         let previous = self.last.as_ref().map(|written| written.path.clone());
         let spawned = std::thread::Builder::new().name("romacs-live-image".into())
             .spawn(move || write(copy, &asked, generation, previous, report));
@@ -280,6 +304,11 @@ impl Saver {
     }
 }
 
+/// TIME in whole microseconds, saturated.
+fn micros(time: Duration) -> u32 {
+    u32::try_from(time.as_micros()).unwrap_or(u32::MAX)
+}
+
 /// This thread's CPU time so far.
 fn thread_cpu() -> Duration {
     // HOST(rustix::time, pure): this thread's CPU clock, for a pass's report
@@ -287,15 +316,21 @@ fn thread_cpu() -> Duration {
     Duration::new(u64::try_from(now.tv_sec).unwrap_or(0), u32::try_from(now.tv_nsec).unwrap_or(0))
 }
 
-/// A completed copy, which its writer thread owns.
-struct Copy(Box<Vm>);
+/// A completed copy, which its writer thread owns, with the pass's
+/// bookkeeping, which points into it.
+struct Copy {
+    vm: Box<Vm>,
+    copier: Copier,
+    partial: Partial,
+}
 
 // UNSAFE(a VM is !Send for its Rc's; the copy is moved to the one thread that uses it)
-// SAFETY: every allocation the copy holds was made by the pass for it, in
-// the save arena (`arena::Routing`), and nothing outside the copy refers to
-// any: no `Rc`, `Arc` or cell of it is shared with the live VM or any other
-// value (`romacs_snapshot::copy`). It is moved whole to its writer, which
-// alone uses it from then on.
+// SAFETY: every allocation the copy and the pass's bookkeeping hold was
+// made by the pass, in the save arena (`arena::Routing`), and nothing
+// outside them refers to any: no `Rc`, `Arc` or cell of the copy is shared
+// with the live VM or any other value (`romacs_snapshot::copy`), and the
+// copier's pointers are to the copy's. They are moved whole to the writer,
+// which alone uses them from then on.
 unsafe impl Send for Copy {}
 
 /// The key of the live image of WORLD at GENERATION, for this build.
@@ -319,25 +354,34 @@ fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
 /// image PREVIOUS: settled in the arena, written to a temporary file that
 /// is synced and renamed into place. The arena is dropped either way.
-fn write(copy: Copy, asked: &Asked, generation: u32, previous: Option<PathBuf>, mut report: Report) -> Result<Written, String> {
+fn write(copy: Copy, asked: &Asked, generation: u32, previous: Option<PathBuf>, mut report: Report) -> Result<(Written, Marks), String> {
     let start = Instant::now();
+    report.arena = arena::save_census().map_or((0, 0), |(census, held)| (census.used, held));
     let key = live_key(&asked.world, generation);
     let written = write_copy(copy, &asked.dir, generation, key);
     arena::close_save();
-    let (path, bytes) = written?;
+    let (path, bytes, marks) = written?;
     if let Some(previous) = previous.filter(|previous| *previous != path) {
         let _ = crate::host::remove_file(previous);
     }
     report.written = start.elapsed();
     // HOST(std::time::SystemTime::now, pure): when the image was written, for its report
-    Ok(Written { path, at: std::time::SystemTime::now(), generation, key, bytes, pass: report })
+    Ok((Written { path, at: std::time::SystemTime::now(), generation, key, bytes, pass: report }, marks))
 }
 
-/// COPY written as the image KEY to DIR, at GENERATION: its path and length.
-fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<(PathBuf, usize), String> {
+/// COPY written as the image KEY to DIR, at GENERATION: its path, its
+/// length, and what it holds of each symbol (`Marks`).
+fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<(PathBuf, usize, Marks), String> {
+    let Copy { vm, copier, partial } = copy;
+    // The pass's bookkeeping is the arena's: freed into it, with the copies
+    // only weak pointers met (`Copier::rc_weak`).
+    drop(partial);
+    drop(copier);
+    // The copy's symbols are the session's as they were when its pass began.
+    let marks = Marks::of(&vm.slots);
     let fields = {
         let routing = arena::Routing::begin().ok_or("the save arena is gone")?;
-        let prepared = super::image::prepare_live(*copy.0, key);
+        let prepared = super::image::prepare_live(*vm, key);
         // A refusal is said outside the arena, which goes before it is read.
         drop(routing);
         prepared.map_err(|why| why.as_str().to_owned())?
@@ -355,7 +399,7 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
     file.sync_all().map_err(|e| format!("live image: {e}"))?;
     crate::host::rename(&temporary, &path).map_err(|e| format!("live image: {e}"))?;
     let _ = crate::host::sync_dir(dir);
-    Ok((path, bytes))
+    Ok((path, bytes, marks))
 }
 
 impl Vm {
@@ -373,9 +417,15 @@ impl Vm {
         let mut saver = std::mem::take(&mut self.live_image);
         saver.poll_writer();
         if saver.wants_start() {
+            let began = (Instant::now(), thread_cpu());
             match self.copy_at_rest() {
                 // The image holds what was written before this generation.
-                Ok(()) => saver.begin(self.slots.advance(), Guard::of(self), Marks::of(&self.slots)),
+                Ok(()) => {
+                    // The last pass's count and an eighth, or before the first
+                    // twice the functions: each is shared, about half of them.
+                    let shared = saver.last.as_ref().map_or(2 * self.functions.len(), |last| last.pass.shared + last.pass.shared / 8);
+                    saver.begin(self.slots.advance(), Guard::of(self), shared, self.tombstones(), began);
+                }
                 Err(why) => saver.abandon(&why),
             }
         }
@@ -384,11 +434,30 @@ impl Vm {
         stepped
     }
 
+    /// Abandon the live image's pass under way, or the one asked for, for
+    /// WHY: the command loop's, as input arrives or a pass held timers and
+    /// process output too long (romacs-vm-gui's `live_image`).
+    pub fn live_image_abandon(&mut self, why: &str) {
+        if self.live_image_wanted() {
+            self.live_image.abandon(why);
+        }
+    }
+
     /// Whether a live image's pass runs or is asked for: the command loop's
     /// idle steps it before it blocks.
     #[must_use]
     pub fn live_image_wanted(&self) -> bool {
         self.live_image.asked.is_some() || self.live_image.pass.is_some()
+    }
+
+    /// The free entries of the VM's tables, and the bytes they take: what a
+    /// copy keeps of them as tombstones (`Table::copied`).
+    fn tombstones(&self) -> (usize, usize) {
+        fn of<T>(table: &crate::table::Table<T>) -> (usize, usize) {
+            (table.unused(), table.unused() * size_of::<T>())
+        }
+        [of(&self.closures), of(&self.cells), of(&self.conses), of(&self.objects)]
+            .into_iter().fold((0, 0), |(entries, bytes), (more, more_bytes)| (entries + more, bytes + more_bytes))
     }
 
     /// Why this VM cannot be copied now: execution state that only the
@@ -408,7 +477,8 @@ impl Vm {
             ("deferred_writes", self.mutator.deferred_writes.is_empty()),
             // A frozen region's values point into a mapping of this process.
             ("regions", self.regions_empty()),
-            ("image", self.image.is_none() && self.functions.iter().all(|f| f.mapped_code.is_none())),
+            // A mapped body reads the code image, which is never dropped.
+            ("image", self.image.is_none()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no live image: {field} is not at rest"));

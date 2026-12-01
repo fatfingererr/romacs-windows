@@ -33,6 +33,27 @@ pub struct Copier {
     deadline: Option<std::time::Instant>,
 }
 
+/// What a copy cannot get past: a value of another type where it put one,
+/// a cycle of shared pointers, a cell another borrow holds. A panic, which
+/// the pass that copies catches, and abandons (romacs-vm's `world::save`).
+#[cold]
+pub(crate) fn broken(what: &str) -> ! {
+    panic!("copy: {what}")
+}
+
+/// The T BOXED holds, as the copy put it there.
+pub fn unbox<T: 'static>(boxed: Box<dyn Any>) -> T {
+    match boxed.downcast::<T>() {
+        Ok(value) => *value,
+        Err(_) => broken("a value of another type"),
+    }
+}
+
+/// The T ENTRY holds, as the copy put it there.
+fn entry<T: 'static>(entry: &dyn Any) -> &T {
+    entry.downcast_ref::<T>().unwrap_or_else(|| broken("one type at one address"))
+}
+
 /// Elements copied between two looks at the clock.
 const TICKS: u32 = 8;
 
@@ -41,6 +62,13 @@ impl Copier {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A copier with room for SHARED shared allocations, so the copy does
+    /// not stop to grow its table of them.
+    #[must_use]
+    pub fn with_room(shared: usize) -> Self {
+        Self { shared: FxHashMap::with_capacity_and_hasher(shared, rustc_hash::FxBuildHasher), ..Self::default() }
     }
 
     /// The step under way ends at DEADLINE: never, with none.
@@ -83,10 +111,10 @@ impl Copier {
 
     /// The copy of the `Rc` at ADDRESS, once one is made.
     pub fn rc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::rc::Rc<T>> {
-        let weak = self.shared.get(&address)?.downcast_ref::<std::rc::Weak<T>>().expect("one type at one address");
+        let weak = entry::<std::rc::Weak<T>>(self.shared.get(&address)?.as_ref());
         // Only a value being made has no strong copy yet: a cycle of
         // strong pointers, which no copy can make.
-        Some(weak.upgrade().expect("a cycle of shared pointers"))
+        Some(weak.upgrade().unwrap_or_else(|| broken("a cycle of shared pointers")))
     }
 
     /// COPY as the copy of the `Rc` at ADDRESS: or the one a weak pointer
@@ -110,8 +138,8 @@ impl Copier {
 
     /// As `rc_made`, for an `Arc`.
     pub fn arc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::sync::Arc<T>> {
-        let weak = self.shared.get(&address)?.downcast_ref::<std::sync::Weak<T>>().expect("one type at one address");
-        Some(weak.upgrade().expect("a cycle of shared pointers"))
+        let weak = entry::<std::sync::Weak<T>>(self.shared.get(&address)?.as_ref());
+        Some(weak.upgrade().unwrap_or_else(|| broken("a cycle of shared pointers")))
     }
 
     /// As `rc_keep`, for an `Arc`.
@@ -127,7 +155,7 @@ impl Copier {
     /// values of the source share by reference: a value the copy leaks too.
     pub fn leaked<T: 'static>(&mut self, address: usize, make: impl FnOnce(&mut Self) -> &'static T) -> &'static T {
         if let Some(copy) = self.shared.get(&address) {
-            return copy.downcast_ref::<&'static T>().expect("one type at one address");
+            return entry::<&'static T>(copy.as_ref());
         }
         let copy = make(self);
         self.shared.insert(address, Box::new(copy));
@@ -139,7 +167,7 @@ impl Copier {
     pub fn rc_weak<T: ?Sized + 'static>(&mut self, address: usize, live: bool,
                                         make: impl FnOnce(&mut Self) -> std::rc::Rc<T>) -> Option<std::rc::Weak<T>> {
         if let Some(weak) = self.shared.get(&address) {
-            return Some(weak.downcast_ref::<std::rc::Weak<T>>().expect("one type at one address").clone());
+            return Some(entry::<std::rc::Weak<T>>(weak.as_ref()).clone());
         }
         if !live {
             return None;
@@ -154,7 +182,7 @@ impl Copier {
     pub fn arc_weak<T: ?Sized + 'static>(&mut self, address: usize, live: bool,
                                          make: impl FnOnce(&mut Self) -> std::sync::Arc<T>) -> Option<std::sync::Weak<T>> {
         if let Some(weak) = self.shared.get(&address) {
-            return Some(weak.downcast_ref::<std::sync::Weak<T>>().expect("one type at one address").clone());
+            return Some(entry::<std::sync::Weak<T>>(weak.as_ref()).clone());
         }
         if !live {
             return None;
@@ -227,21 +255,11 @@ impl Partial {
     pub fn take_fields(&mut self) -> std::vec::IntoIter<Box<dyn Any>> {
         std::mem::take(&mut self.fields).into_iter()
     }
-
-    /// The value made so far, of type T, made by NEW the first time.
-    pub fn made<T: 'static>(&mut self, new: impl FnOnce() -> T) -> &mut T {
-        self.made.get_or_insert_with(|| Box::new(new())).downcast_mut::<T>().expect("one type made")
-    }
-
-    /// The value made, done.
-    pub fn take_made<T: 'static>(&mut self) -> T {
-        *self.made.take().expect("a value made").downcast::<T>().expect("one type made")
-    }
 }
 
 /// The next field from FIELDS, the copy of a field of type T.
 pub fn next_field<T: 'static>(fields: &mut std::vec::IntoIter<Box<dyn Any>>) -> T {
-    *fields.next().expect("every field copied").downcast::<T>().expect("a field's own type")
+    unbox(fields.next().unwrap_or_else(|| broken("a field not copied")))
 }
 
 /// What a type whose at-rest variants (`#[snapshot(at_rest)]`) hold
@@ -267,8 +285,8 @@ pub trait Pointee {
     fn copy_rc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::rc::Rc<Self>>;
     /// As `copy_arc`, in steps.
     fn copy_arc_step(&self, address: usize, p: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>>;
-    /// Whether the pointee is `large` (`Schema::large`).
-    fn large_pointee(&self) -> bool;
+    /// Weigh the pointee (`Schema::weigh`).
+    fn weigh_pointee(&self, budget: &mut usize);
 }
 
 impl<T: crate::Schema> Pointee for T {
@@ -307,8 +325,8 @@ impl<T: crate::Schema> Pointee for T {
         let copy = self.copy_step(p, c)?;
         Some(c.arc_keep(address, std::sync::Arc::new(copy)))
     }
-    fn large_pointee(&self) -> bool {
-        self.large()
+    fn weigh_pointee(&self, budget: &mut usize) {
+        self.weigh(budget);
     }
 }
 
@@ -326,8 +344,8 @@ impl<T: crate::Schema> Pointee for [T] {
     fn copy_arc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>> {
         Some(self.copy_arc(address, c))
     }
-    fn large_pointee(&self) -> bool {
-        self.len() > crate::schema::LARGE
+    fn weigh_pointee(&self, budget: &mut usize) {
+        crate::schema::weigh_elements(self.len(), self.iter(), budget);
     }
     fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self> {
         c.rc(address, |c| self.iter().map(|item| item.copy(c)).collect())
@@ -354,8 +372,9 @@ macro_rules! text_pointee {
                 fn copy_arc_step(&self, address: usize, _: &mut Partial, c: &mut Copier) -> Option<std::sync::Arc<Self>> {
                     Some(self.copy_arc(address, c))
                 }
-                fn large_pointee(&self) -> bool {
-                    false
+                // A chunk of 64 bytes an element, as a rope's.
+                fn weigh_pointee(&self, budget: &mut usize) {
+                    *budget = budget.saturating_sub(size_of_val(self) / 64);
                 }
                 fn copy_rc(&self, address: usize, c: &mut Copier) -> std::rc::Rc<Self> {
                     c.rc(address, |_| std::rc::Rc::from(self))

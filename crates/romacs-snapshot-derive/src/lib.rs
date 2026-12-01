@@ -171,9 +171,9 @@ fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
     });
     let assembled = walked.iter().map(|Field { member, ty, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::copy::next_field::<#ty>(&mut copied), });
     let stepped = fix(quote! { Self { #(#assembled)* #(#defaults)* } });
-    let large = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* if ::romacs_snapshot::Schema::large(&self.#member) { return true; } });
+    let weigh = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* if *budget == 0 { return; } ::romacs_snapshot::Schema::weigh(&self.#member, budget); });
     quote! {
-        fn large(&self) -> bool { #(#large)* false }
+        fn weigh(&self, budget: &mut usize) { #(#weigh)* let _ = budget; }
         fn copy(&self, c: &mut ::romacs_snapshot::Copier) -> Self { let _ = &c; #whole }
         fn copy_step(&self, p: &mut ::romacs_snapshot::Partial, c: &mut ::romacs_snapshot::Copier) -> ::std::option::Option<Self> {
             let mut k = 0usize;
@@ -279,7 +279,7 @@ fn enum_copy_steps(data: &syn::DataEnum) -> syn::Result<Tokens> {
             }
         });
     }
-    let large = data.variants.iter().map(|variant| {
+    let weigh = data.variants.iter().map(|variant| {
         let ident = &variant.ident;
         let cfgs = cfgs(&variant.attrs);
         let bindings: Vec<_> = (0..variant.fields.len()).map(|at| format_ident!("f{}", at)).collect();
@@ -296,17 +296,17 @@ fn enum_copy_steps(data: &syn::DataEnum) -> syn::Result<Tokens> {
                 Fields::Unnamed(_) => quote! { Self::#ident(..) },
                 Fields::Unit => quote! { Self::#ident },
             };
-            quote! { #(#cfgs)* #pattern => false, }
+            quote! { #(#cfgs)* #pattern => {} }
         } else {
-            quote! { #(#cfgs)* #pattern => false #(|| ::romacs_snapshot::Schema::large(#bindings))*, }
+            quote! { #(#cfgs)* #pattern => { #(::romacs_snapshot::Schema::weigh(#bindings, budget);)* } }
         }
     });
     Ok(quote! {
         fn copy_step(&self, p: &mut ::romacs_snapshot::Partial, c: &mut ::romacs_snapshot::Copier) -> ::std::option::Option<Self> {
             match self { #(#arms)* }
         }
-        fn large(&self) -> bool {
-            match self { #(#large)* }
+        fn weigh(&self, budget: &mut usize) {
+            match self { #(#weigh)* }
         }
     })
 }

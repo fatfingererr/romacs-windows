@@ -11,10 +11,15 @@
 ;; for `romacs-live-image-idle-delay' seconds and wrote something since its
 ;; last image, but the variables every process has its own of
 ;; (`romacs-live-image-process-local').  The GUI's idle pass asks
-;; (`romacs--live-image-idle'), and its wait steps the pass while nothing
-;; else is due; anything that runs meanwhile ends the pass, and the next
-;; quiet moment asks again.  A worker that adopts an image drops what the
-;; session's process held (`romacs--live-image-adopted').
+;; (`romacs--live-image-idle'), and its wait steps the pass: input ends
+;; it, and the next quiet moment asks again; process output and timers
+;; wait for it, for at most two seconds (crates/romacs-vm-gui/src/live_image.rs).
+;; A worker that adopts an image drops what the session's process held
+;; (`romacs--live-image-adopted').
+;;
+;; A worker of the image has no compiled tree-sitter query: the copy keeps
+;; a query's source and drops what it compiled to, so a tree-sitter mode's
+;; first use there compiles its queries again.
 
 ;;; Code:
 
@@ -45,26 +50,37 @@ keeps its own.")
 (defvar romacs--live-image-asked nil
   "The last pass asked for: (TIME ABANDONED STREAK), when it was asked,
 how many passes had been abandoned then, and how many in a row were
-abandoned before it (`romacs--live-image-backoff').")
+abandoned before it (`romacs--live-image-streak').")
+
+(defun romacs--live-image-streak (state)
+  "How many passes in a row were abandoned with no key typed since each
+was asked for, the live images being STATE: for holding process output
+and timers too long, a VM not at rest, or input that does not end
+idleness (the pointer's).  A key ends the streak: the idle delay after it
+already spaces the passes keys abandon."
+  (let ((asked romacs--live-image-asked)
+        (idle (current-idle-time)))
+    (if (and asked idle (> (plist-get state :abandoned) (nth 1 asked))
+             (>= (float-time idle) (- (float-time) (car asked))))
+        (1+ (nth 2 asked))
+      0)))
 
 (defun romacs--live-image-backoff (state)
   "Seconds until a pass may be asked for, the live images being STATE, 0
-when it may now: after an abandoned pass, the next waits twice as long as
-the one before it, from `romacs-live-image-idle-delay' up to five minutes,
-so a session never quiet long enough for a pass does not copy itself over
-and over."
-  (let* ((abandoned (plist-get state :abandoned))
-         (asked romacs--live-image-asked)
-         (streak (if (and asked (> abandoned (nth 1 asked))) (1+ (nth 2 asked)) 0)))
+when it may now: after a streak of abandoned passes
+\(`romacs--live-image-streak'), the next waits twice as long as the one
+before it, from `romacs-live-image-idle-delay' up to five minutes, so a
+session never quiet long enough for a pass does not copy itself over and
+over."
+  (let ((streak (romacs--live-image-streak state)))
     (if (zerop streak) 0
-      (max 0 (- (min 300 (* romacs-live-image-idle-delay (expt 2 streak))) (- (float-time) (car asked)))))))
+      (max 0 (- (min 300 (* romacs-live-image-idle-delay (expt 2 streak)))
+                (- (float-time) (car romacs--live-image-asked)))))))
 
 (defun romacs--live-image-ask (state)
   "Ask for a pass of the live image, the live images being STATE."
-  (let* ((abandoned (plist-get state :abandoned))
-         (asked romacs--live-image-asked)
-         (streak (if (and asked (> abandoned (nth 1 asked))) (1+ (nth 2 asked)) 0)))
-    (setq romacs--live-image-asked (list (float-time) abandoned streak))
+  (let ((streak (romacs--live-image-streak state)))
+    (setq romacs--live-image-asked (list (float-time) (plist-get state :abandoned) streak))
     (romacs--live-image-start (romacs--live-image-directory) (cdr isolate-world))))
 
 (defun romacs--live-image-directory ()

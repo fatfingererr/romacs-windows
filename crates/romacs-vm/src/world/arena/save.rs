@@ -2,7 +2,8 @@
 //! be written as a session image. It is reserved as a builder's arena is,
 //! in BUILD, a shared mapping of a memory file, so its image is copied from
 //! the file by the kernel (`write_save`); and opened for one copy, then
-//! unmapped whole once the copy is written or abandoned.
+//! unmapped whole once the copy is written or abandoned, by a thread of its
+//! own: giving back a few hundred megabytes takes tens of milliseconds.
 //!
 //! Only a thread that asks allocates there (`Routing`): the VM's thread
 //! while a copy steps, the writer's while it settles the copy. Every other
@@ -13,10 +14,17 @@
 //! so unmapping it frees the copy whole.
 use super::*;
 
+/// The save arena's lock: its own, so a copy's steps, which allocate there
+/// alone, never wait on a thread that took the allocator's and was
+/// preempted (`Locked`).
+pub(super) static SAVE_LOCK: AtomicBool = AtomicBool::new(false);
 /// The save arena, while one is open.
-pub(super) static SAVE_ARENA: Slot = Slot::new();
+pub(super) static SAVE_ARENA: Slot = Slot::locked_by(&SAVE_LOCK);
 /// Its memory file, while it is open.
 static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
+/// The thread giving back the last arena closed, until it is joined: the
+/// next one is opened once its range is given back.
+static CLOSING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 thread_local! {
     // CELL(Plain)
@@ -70,6 +78,9 @@ impl Drop for Routing {
 /// BUILD, as large as an arena reserves. Why not, when one is open, the
 /// heap is no arena, or no range could be had.
 pub fn open_save() -> Result<(), String> {
+    if let Some(closing) = CLOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let _ = closing.join();
+    }
     if state() != ARENA {
         return Err("the heap is no arena".into());
     }
@@ -79,7 +90,7 @@ pub fn open_save() -> Result<(), String> {
     let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
-    let mut locked = Locked::take();
+    let mut locked = Locked::on(&SAVE_LOCK);
     if SAVE_ARENA.get().is_some() {
         return Err("a save arena is open".into());
     }
@@ -108,17 +119,28 @@ pub fn open_save() -> Result<(), String> {
     Err("save arena: no range in the window".into())
 }
 
-/// Close the save arena: unmapped whole, its memory file closed. What it
-/// holds is given up with it: no thread routes to it, and nothing outside
-/// the copy it holds refers into it.
+/// Close the save arena: no thread routes to it from now on, and a thread
+/// of its own unmaps it whole and closes its memory file. What it holds is
+/// given up with it: nothing outside the copy it holds refers into it.
 pub fn close_save() {
-    let locked = Locked::take();
-    if let Some((base, reserve)) = SAVE_ARENA.get() {
+    let locked = Locked::on(&SAVE_LOCK);
+    let closed = SAVE_ARENA.get();
+    if closed.is_some() {
         SAVE_ARENA.unpublish();
-        map::give_up(base, reserve);
     }
     drop(locked);
-    SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some((base, reserve)) = closed else { return };
+    // HOST(acquisition): a thread of the VM's own, which gives back the save arena's memory
+    let closing = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
+        map::give_up(base, reserve);
+        drop(backing);
+    });
+    match closing {
+        Ok(closing) => *CLOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(closing),
+        // The memory file went with the closure; the mapping holds its pages.
+        Err(_) => map::give_up(base, reserve),
+    }
 }
 
 /// Whether AT lies in the open save arena.
@@ -149,7 +171,7 @@ pub fn save_census() -> Option<(Census, u64)> {
 pub unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -> std::io::Result<usize> {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return Err(std::io::Error::other("no save arena is open")) };
-    let mut locked = Locked::take();
+    let mut locked = Locked::on(&SAVE_LOCK);
     let Some(mut heap) = locked.heap(&SAVE_ARENA) else { return Err(std::io::Error::other("no save arena is open")) };
     super::write::scrub(&mut heap);
     fields.len = heap.top - heap.base;

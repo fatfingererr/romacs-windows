@@ -129,3 +129,29 @@ fn a_copy_in_steps_is_the_whole_copy() {
     assert!(steps > 10, "the map's 1000 entries take a step per 64: {steps}");
     check_copy(&source, &copy);
 }
+
+/// A value is large by what it holds at any depth, not by its length: an
+/// element holding a short list of long ones is copied in steps, and one
+/// holding a short list of short ones whole.
+#[test]
+fn a_value_large_inside_is_copied_in_steps() {
+    let lists = |n| -> Vec<Vec<Shape>> { (0..16).map(|_| (0..n).map(|_| Shape::Dot).collect()).collect() };
+    let (nested, small) = (vec![lists(100)], vec![lists(4)]);
+    assert!(nested[0].large(), "16 lists of 100 hold 1,600");
+    assert!(!small[0].large(), "16 lists of 4 hold 64");
+    let steps = |source: &Vec<Vec<Vec<Shape>>>| {
+        let mut copier = Copier::new();
+        copier.until(Some(std::time::Instant::now()));
+        let (mut partial, mut steps) = (Partial::default(), 0);
+        let copy = loop {
+            steps += 1;
+            if let Some(copy) = source.copy_step(&mut partial, &mut copier) {
+                break copy;
+            }
+        };
+        assert_eq!(copy[0].iter().map(Vec::len).collect::<Vec<_>>(), source[0].iter().map(Vec::len).collect::<Vec<_>>());
+        steps
+    };
+    assert!(steps(&nested) > 1, "the clock is read inside the large element");
+    assert_eq!(steps(&small), 1, "a small element is copied whole");
+}

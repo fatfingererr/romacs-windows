@@ -62,8 +62,8 @@ impl<T: romacs_snapshot::Schema> romacs_snapshot::Schema for Shared<T> {
         let copy = (**self).copy_step(p, c)?;
         Some(Self(c.rc_keep(address, Rc::new(UnsafeCell::new(copy)))))
     }
-    fn large(&self) -> bool {
-        (**self).large()
+    fn weigh(&self, budget: &mut usize) {
+        (**self).weigh(budget);
     }
 }
 

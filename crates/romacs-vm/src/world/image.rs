@@ -162,9 +162,14 @@ impl Vm {
     /// A live process becomes one that ended (its descriptors were never
     /// the copy's), and a time zone rule goes. The terminals' bindings, the
     /// embedder's handles and the windows' layouts the copy made fresh
-    /// (`#[snapshot(fresh)]`).
+    /// (`#[snapshot(fresh)]`). Its tables are coloured here, off the
+    /// session's thread (`Table::color_copied`).
     pub(crate) fn rest_copy(&mut self) {
         self.local_zone = LocalZone::Process;
+        self.closures.color_copied();
+        self.cells.color_copied();
+        self.conses.color_copied();
+        self.objects.color_copied();
         for object in self.objects.collector_entries_mut() {
             if let crate::data::Object::Process(process) = object {
                 process.alive = false;

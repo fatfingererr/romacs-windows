@@ -62,17 +62,43 @@ pub trait Schema: 'static {
     {
         Some(self.copy(c))
     }
-    /// Whether this value holds a container of more than `LARGE` elements,
-    /// whose copy should be made in steps: a sequence's element is copied
-    /// whole unless it is. Containers answer by their length, without
-    /// looking at their elements.
-    fn large(&self) -> bool {
-        false
+    /// Count what this value holds against BUDGET, stopping once it is
+    /// spent: a container its length and then its elements, a scalar
+    /// nothing (`large`).
+    fn weigh(&self, budget: &mut usize) {
+        let _ = budget;
+    }
+    /// Whether this value holds `LARGE` elements or more, in containers at
+    /// any depth, so its copy should be made in steps: a sequence's element
+    /// is copied whole unless it is. Weighing stops at `LARGE` (`weigh`),
+    /// so asking costs at most what copying a small value does.
+    fn large(&self) -> bool
+    where
+        Self: Sized,
+    {
+        let mut budget = LARGE;
+        self.weigh(&mut budget);
+        budget == 0
     }
 }
 
-/// The elements past which a container's copy is made in steps.
+/// The elements from which a value's copy is made in steps.
 pub const LARGE: usize = 256;
+
+/// Weigh against BUDGET a container of LEN elements, ITEMS: its length,
+/// then each element until it is spent, unless they are scalars.
+pub(crate) fn weigh_elements<'a, T: Schema + 'a>(len: usize, items: impl IntoIterator<Item = &'a T>, budget: &mut usize) {
+    *budget = budget.saturating_sub(len);
+    if T::LEAF {
+        return;
+    }
+    for item in items {
+        if *budget == 0 {
+            return;
+        }
+        item.weigh(budget);
+    }
+}
 
 /// Scalars a step copies between two looks at the clock.
 const SCALARS: usize = 4096;
@@ -83,7 +109,7 @@ const SCALARS: usize = 4096;
 /// every element is in it.
 pub(crate) fn copy_elements<'a, T: Schema + 'a, S: 'static>(len: usize, at: impl Fn(usize) -> &'a T, p: &mut Partial, c: &mut Copier,
                                                           new: impl FnOnce() -> S, mut push: impl FnMut(&mut S, T)) -> Option<S> {
-    let mut made = p.made.take().map_or_else(new, |made| *made.downcast::<S>().expect("one type made"));
+    let mut made = p.made.take().map_or_else(new, crate::copy::unbox::<S>);
     while p.at < len {
         if T::LEAF {
             let end = (p.at + SCALARS).min(len);

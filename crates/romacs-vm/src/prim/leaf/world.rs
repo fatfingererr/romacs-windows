@@ -45,7 +45,7 @@ fn plist(cx: &mut Leaf<'_>, rows: &[(&str, Value)]) -> Value {
 
 /// N as a fixnum, saturated.
 fn count(n: u64) -> Value {
-    Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).expect("a fixnum")
+    Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).unwrap_or(Value::NIL)
 }
 
 impl Leaf<'_> {
@@ -94,7 +94,8 @@ impl Leaf<'_> {
         let pass = plist(self, &[("steps", count(steps.len() as u64)), ("slowest", slowest), ("copy-us", count(total)), ("p50-us", p50), ("p99-us", p99),
             ("max-us", max), ("cpu-p50-us", cpu50), ("cpu-p99-us", cpu99), ("cpu-max-us", cpumax), ("elapsed-ms", count(written.pass.elapsed.as_millis() as u64)),
             ("arena-used", count(written.pass.arena.0 as u64)), ("arena-held", count(written.pass.arena.1)),
-            ("shared", count(written.pass.shared as u64)), ("write-ms", count(written.pass.written.as_millis() as u64))]);
+            ("shared", count(written.pass.shared as u64)), ("tombstones", count(written.pass.tombstones.0 as u64)),
+            ("tombstone-bytes", count(written.pass.tombstones.1 as u64)), ("write-ms", count(written.pass.written.as_millis() as u64))]);
         let at = written.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
         let at = self.float(at);
         plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("key", key),

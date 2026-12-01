@@ -83,6 +83,10 @@ macro_rules! owned_text {
                 fn copy(&self, _: &mut Copier) -> Self {
                     self.clone()
                 }
+                // A chunk of 64 bytes an element, as a rope's.
+                fn weigh(&self, budget: &mut usize) {
+                    *budget = budget.saturating_sub(size_of_val(&**self) / 64);
+                }
             }
         )*
     };
@@ -105,12 +109,13 @@ impl Schema for ropey::Rope {
         }
         built.finish()
     }
-    fn large(&self) -> bool {
-        self.len_bytes() > 64 * super::LARGE
+    // A chunk of 64 bytes an element.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.len_bytes() / 64);
     }
     // Chunk by chunk, from the byte P is at.
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, |made| *made.downcast().expect("a rope built"));
+        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, crate::copy::unbox::<ropey::RopeBuilder>);
         if p.at < self.len_bytes() {
             let (chunks, start, _, _) = self.chunks_at_byte(p.at);
             // The chunk P is in starts at START: what of it was built is skipped.
@@ -186,6 +191,17 @@ impl<T: Schema, const N: usize> Schema for [T; N] {
     fn copy(&self, c: &mut Copier) -> Self {
         std::array::from_fn(|i| self[i].copy(c))
     }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(N, self.iter(), budget);
+    }
+    // Element by element, as a sequence's.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let made = super::copy_elements(N, |at| &self[at], p, c, || Vec::with_capacity(N), Vec::push)?;
+        match made.try_into() {
+            Ok(array) => Some(array),
+            Err(_) => unreachable!("every element copied"),
+        }
+    }
 }
 
 /// Sequences: an allocation of their capacity, and their elements.
@@ -207,8 +223,8 @@ macro_rules! sequences {
             fn copy(&self, c: &mut Copier) -> Self {
                 self.iter().map(|item| item.copy(c)).collect()
             }
-            fn large(&self) -> bool {
-                self.len() > super::LARGE
+            fn weigh(&self, budget: &mut usize) {
+                super::weigh_elements(self.len(), self.iter(), budget);
             }
             // Element by element, each resuming in itself: a step ends
             // where the clock says.
@@ -266,8 +282,10 @@ impl<T: Schema> Schema for Option<T> {
             None => Some(None),
         }
     }
-    fn large(&self) -> bool {
-        self.as_ref().is_some_and(Schema::large)
+    fn weigh(&self, budget: &mut usize) {
+        if let Some(value) = self {
+            value.weigh(budget);
+        }
     }
 }
 
@@ -428,21 +446,19 @@ impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHa
         }
         copy
     }
-    fn large(&self) -> bool {
-        self.len() > super::LARGE
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.keys(), budget);
+        super::weigh_elements(0, self.values(), budget);
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        if p.made.is_none() {
-            let hasher = self.hasher().copy(c);
-            p.made(|| Self::with_capacity_and_hasher(table_room(self.len()), hasher));
-        }
-        let mut made = p.made.take().expect("a map made");
-        let copy = made.downcast_mut::<Self>().expect("one type made");
+        let mut made = match p.made.take() {
+            Some(made) => crate::copy::unbox::<Self>(made),
+            None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
+        };
         let done = copy_items(self.iter(), p, c, |(key, value), c| {
-            copy.insert(key.copy(c), value.copy(c));
+            made.insert(key.copy(c), value.copy(c));
         });
-        p.made = Some(made);
-        done.then(|| p.take_made())
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }
 }
 
@@ -471,21 +487,18 @@ impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schem
         }
         copy
     }
-    fn large(&self) -> bool {
-        self.len() > super::LARGE
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.iter(), budget);
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        if p.made.is_none() {
-            let hasher = self.hasher().copy(c);
-            p.made(|| Self::with_capacity_and_hasher(table_room(self.len()), hasher));
-        }
-        let mut made = p.made.take().expect("a set made");
-        let copy = made.downcast_mut::<Self>().expect("one type made");
+        let mut made = match p.made.take() {
+            Some(made) => crate::copy::unbox::<Self>(made),
+            None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
+        };
         let done = copy_items(self.iter(), p, c, |key, c| {
-            copy.insert(key.copy(c));
+            made.insert(key.copy(c));
         });
-        p.made = Some(made);
-        done.then(|| p.take_made())
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }
 }
 
@@ -510,11 +523,12 @@ impl<K: Schema + Ord, V: Schema> Schema for std::collections::BTreeMap<K, V> {
     fn copy(&self, c: &mut Copier) -> Self {
         self.iter().map(|(key, value)| (key.copy(c), value.copy(c))).collect()
     }
-    fn large(&self) -> bool {
-        self.len() > super::LARGE
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.keys(), budget);
+        super::weigh_elements(0, self.values(), budget);
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        let mut made = p.made.take().map_or_else(Self::new, |made| *made.downcast::<Self>().expect("a map made"));
+        let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
         let done = copy_items(self.iter(), p, c, |(key, value), c| {
             made.insert(key.copy(c), value.copy(c));
         });
@@ -538,11 +552,11 @@ impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
     fn copy(&self, c: &mut Copier) -> Self {
         self.iter().map(|key| key.copy(c)).collect()
     }
-    fn large(&self) -> bool {
-        self.len() > super::LARGE
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.iter(), budget);
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        let mut made = p.made.take().map_or_else(Self::new, |made| *made.downcast::<Self>().expect("a set made"));
+        let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
         let done = copy_items(self.iter(), p, c, |key, c| {
             made.insert(key.copy(c));
         });
@@ -567,8 +581,10 @@ impl<T: Schema + Pointee + ?Sized> Schema for Box<T> {
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         (**self).copy_box_step(p, c)
     }
-    fn large(&self) -> bool {
-        (**self).large_pointee()
+    // Its allocation is an element.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(1);
+        (**self).weigh_pointee(budget);
     }
 }
 
@@ -600,8 +616,10 @@ macro_rules! shared {
             fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
                 (**self).$step($($t)::+::as_ptr(self).cast::<u8>() as usize, p, c)
             }
-            fn large(&self) -> bool {
-                (**self).large_pointee()
+            // Its allocation is an element.
+            fn weigh(&self, budget: &mut usize) {
+                *budget = budget.saturating_sub(1);
+                (**self).weigh_pointee(budget);
             }
         }
         shared!($($rest)*);
@@ -626,7 +644,7 @@ macro_rules! weak {
                 // met it yet: the count it takes is given back at once.
                 let address = self.as_ptr().cast::<u8>() as usize;
                 let copied = c.$weak(address, self.strong_count() > 0, |c| {
-                    let live = self.upgrade().expect("a live value");
+                    let live = self.upgrade().unwrap_or_else(|| crate::copy::broken("a weak pointer's value gone"));
                     (*live).$copy(address, c)
                 });
                 copied.unwrap_or_default()
@@ -671,13 +689,15 @@ impl<T: Schema> Schema for std::cell::RefCell<T> {
         self.get_mut().settle(s);
     }
     fn copy(&self, c: &mut Copier) -> Self {
-        Self::new(self.try_borrow().expect(TAKEN_IN_COPY).copy(c))
+        Self::new(self.try_borrow().unwrap_or_else(|_| crate::copy::broken(TAKEN_IN_COPY)).copy(c))
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
-        self.try_borrow().expect(TAKEN_IN_COPY).copy_step(p, c).map(Self::new)
+        self.try_borrow().unwrap_or_else(|_| crate::copy::broken(TAKEN_IN_COPY)).copy_step(p, c).map(Self::new)
     }
-    fn large(&self) -> bool {
-        self.try_borrow().is_ok_and(|value| value.large())
+    fn weigh(&self, budget: &mut usize) {
+        if let Ok(value) = self.try_borrow() {
+            value.weigh(budget);
+        }
     }
 }
 
@@ -702,8 +722,10 @@ impl<T: Schema> Schema for std::sync::Mutex<T> {
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         self.held().copy_step(p, c).map(Self::new)
     }
-    fn large(&self) -> bool {
-        self.try_lock().is_ok_and(|value| value.large())
+    fn weigh(&self, budget: &mut usize) {
+        if let Ok(value) = self.try_lock() {
+            value.weigh(budget);
+        }
     }
 }
 

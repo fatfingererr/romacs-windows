@@ -337,7 +337,9 @@ impl Slots {
     /// the writes of, after which every write is stamped past it.
     pub(crate) fn advance(&mut self) -> u32 {
         let generation = self.generation;
-        self.generation = generation.checked_add(1).expect("write generations exhausted");
+        // Four billion passes, more than any session makes; past them the
+        // generation would stay, and a write after it read as before it.
+        self.generation = generation.saturating_add(1);
         generation
     }
     /// A collection ended: every slot's values are old.

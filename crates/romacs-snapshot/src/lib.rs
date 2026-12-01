@@ -142,9 +142,9 @@ macro_rules! tuples {
                     let ($($v,)+) = self;
                     ($($v.copy(c),)+)
                 }
-                fn large(&self) -> bool {
+                fn weigh(&self, budget: &mut usize) {
                     let ($($v,)+) = self;
-                    false $(|| $v.large())+
+                    $($v.weigh(budget);)+
                 }
             }
         )*

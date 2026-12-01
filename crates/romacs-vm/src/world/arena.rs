@@ -173,11 +173,18 @@ static HEAP_FILE: std::sync::OnceLock<Result<(), file_heap::Refused>> = std::syn
 struct Slot {
     base: AtomicUsize,
     reserve: AtomicUsize,
+    /// The lock its arena's state is under (`Locked`).
+    lock: &'static AtomicBool,
 }
 
 impl Slot {
     const fn new() -> Self {
-        Slot { base: AtomicUsize::new(0), reserve: AtomicUsize::new(0) }
+        Self::locked_by(&LOCK)
+    }
+
+    /// A slot whose arena is under LOCK, not the allocator's.
+    const fn locked_by(lock: &'static AtomicBool) -> Self {
+        Slot { base: AtomicUsize::new(0), reserve: AtomicUsize::new(0), lock }
     }
 
     /// (base, reserve), once published.
@@ -209,7 +216,7 @@ impl Slot {
     /// The published arena, as a `Published` a lock may view.
     #[inline]
     fn published(&self) -> Option<Published> {
-        self.get().map(|(base, reserve)| Published { base, reserve })
+        self.get().map(|(base, reserve)| Published { base, reserve, lock: self.lock })
     }
 }
 
@@ -219,6 +226,7 @@ impl Slot {
 struct Published {
     base: usize,
     reserve: usize,
+    lock: &'static AtomicBool,
 }
 
 impl Published {
@@ -262,19 +270,32 @@ pub enum Restore {
 
 pub struct Arena;
 
-/// The allocator's lock, held while this lives. One spin lock serializes
-/// the allocator; whoever holds it may view an arena's state (`heap`).
-struct Locked(());
+/// An allocator's lock, held while this lives. One spin lock serializes
+/// the allocator's arenas, and the save arena has one of its own (`save`):
+/// whoever holds an arena's may view its state (`heap`).
+struct Locked(&'static AtomicBool);
 
 impl Locked {
+    /// The allocator's lock.
     #[inline]
     fn take() -> Self {
+        Self::on(&LOCK)
+    }
+
+    /// The lock ARENA's state is under.
+    #[inline]
+    fn of(arena: Published) -> Self {
+        Self::on(arena.lock)
+    }
+
+    #[inline]
+    fn on(lock: &'static AtomicBool) -> Self {
         let mut spins = 0u32;
-        while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while lock.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spins += 1;
             if spins < 64 { std::hint::spin_loop() } else { std::thread::yield_now() }
         }
-        Locked(())
+        Locked(lock)
     }
 
     /// The arena SLOT holds, once published (`view`).
@@ -303,7 +324,7 @@ impl Locked {
 impl Drop for Locked {
     #[inline]
     fn drop(&mut self) {
-        LOCK.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -312,7 +333,7 @@ impl Drop for Locked {
 /// alone, so a lock another thread held at the fork would stay held there.
 /// FORK allocates nothing.
 pub fn across_fork<T>(fork: impl FnOnce() -> T) -> T {
-    let locked = Locked::take();
+    let locked = (Locked::take(), Locked::on(&save::SAVE_LOCK));
     let forked = fork();
     drop(locked);
     forked
@@ -1078,13 +1099,9 @@ fn census_of(arenas: &[&Slot]) -> Option<Census> {
         return None;
     }
     let mut c = Census { classes: vec![(0, 0); CLASSES], ..Census::default() };
-    let mut locked = Locked::take();
-    for arena in arenas {
-        if let Some(heap) = locked.heap(arena) {
-            count(&heap, &mut c);
-        }
+    for arena in arenas.iter().filter_map(|slot| slot.published()) {
+        count(&Locked::of(arena).view(arena), &mut c);
     }
-    drop(locked);
     for (class, row) in c.classes.iter_mut().enumerate() {
         row.0 = class_size(class);
     }
@@ -1171,7 +1188,7 @@ fn allocate(layout: Layout) -> (usize, usize) {
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "every allocation runs it, as `allocate`")]
 fn allocate_in(arena: Published, layout: Layout) -> (usize, usize) {
-    let mut locked = Locked::take();
+    let mut locked = Locked::of(arena);
     let mut heap = locked.view(arena);
     let zero = heap.zero;
     let at = match class_of(layout.size(), layout.align()) {
@@ -1204,7 +1221,7 @@ fn release_within(arena: Published, at: usize, len: usize) {
     let page = rustix::param::page_size().max(PAGE);
     let (start, end) = (at.next_multiple_of(page), (at + len) / page * page);
     if end > start {
-        let mut locked = Locked::take();
+        let mut locked = Locked::of(arena);
         release(&locked.view(arena), start, end - start);
     }
 }
@@ -1213,7 +1230,7 @@ fn release_within(arena: Published, at: usize, len: usize) {
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "every allocation runs it: plain #[inline] cost 0.95% more instructions:u on a boot from source, 17.65 G against 17.49 G")]
 fn free(arena: Published, at: usize, layout: Layout) {
-    let mut locked = Locked::take();
+    let mut locked = Locked::of(arena);
     let mut heap = locked.view(arena);
     match class_of(layout.size(), layout.align()) {
         Some(class) => give_small(&mut heap, at, class),
@@ -1224,7 +1241,7 @@ fn free(arena: Published, at: usize, layout: Layout) {
 /// Resize the page run at AT, of OLD pages, in ARENA to NEW pages where it
 /// lies: shrunk in place, or grown at the top. Whether it was.
 fn resize_run(arena: Published, at: usize, old: usize, new: usize) -> bool {
-    let mut locked = Locked::take();
+    let mut locked = Locked::of(arena);
     let mut heap = locked.view(arena);
     if new <= old {
         if new < old {
