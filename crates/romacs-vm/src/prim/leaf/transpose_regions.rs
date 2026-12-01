@@ -58,16 +58,7 @@ impl Leaf<'_> {
         } else {
             self.vm.record_change_span(index, s1, e2 - s1).map_err(Fault::Error)?;
         }
-        // set_text_properties_1 clears the regions as given (from the
-        // first's start to the second's end when the lengths differ) before
-        // the graft: set_properties records each removed property of each run.
-        let [a1, b1, a2, b2] = args;
-        if e1 - s1 == e2 - s2 {
-            self.record_properties_cleared(index, a1, b1)?;
-            self.record_properties_cleared(index, a2, b2)?;
-        } else {
-            self.record_properties_cleared(index, a1.min(b2), a1.max(b2))?;
-        }
+        self.record_regions_cleared(index, args, span)?;
         let places = self.transpose_places(index, span)?;
         let pinned = self.transpose_pinned(index, span).map_err(Fault::Error)?;
         let moved = |at: i64| if leave_markers { at } else { transposed(at, span) };
@@ -108,6 +99,18 @@ impl Leaf<'_> {
         self.transpose_pins(index, pinned, moved).map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())
+    }
+
+    /// set_text_properties_1 clears the regions ARGS as given (from the
+    /// first's start to the second's end when SPAN's lengths differ) before
+    /// the graft: set_properties records each removed property of each run.
+    fn record_regions_cleared(&mut self, index: usize, [a1, b1, a2, b2]: [i64; 4], [s1, e1, s2, e2]: [i64; 4]) -> std::result::Result<(), Fault> {
+        if e1 - s1 == e2 - s2 {
+            self.record_properties_cleared(index, a1, b1)?;
+            self.record_properties_cleared(index, a2, b2)
+        } else {
+            self.record_properties_cleared(index, a1.min(b2), a1.max(b2))
+        }
     }
 
     /// set_properties' undo records for clearing FROM..TO's properties:
