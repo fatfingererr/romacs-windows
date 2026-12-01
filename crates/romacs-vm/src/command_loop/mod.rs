@@ -460,9 +460,14 @@ fn restore<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, mark: usize, outcome: Done<()>
 }
 /// The Lisp half of the command loop (`prims/keyboard.rs`), evaluated now
 /// unless it is: the reader calls its host and batch waits, its echo and
-/// its macro recording.
+/// its macro recording. The keymaps it reads (`special-event-map`, C
+/// variables in GNU) are installed first, on the first read and not with
+/// the prelude, which GNU's subr.el follows (keymap.rs `ensure_keymaps`).
 fn ensure_lisp_half<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize) -> Done<()> {
-    let installed = m.leaf((), |vm, ()| crate::prim::prims::keyboard::is_installed(&mut crate::prim::Leaf::new(vm)).unwrap_or(false));
+    let installed = m.leaf((), |vm, ()| {
+        vm.ensure_keymaps();
+        crate::prim::prims::keyboard::is_installed(&mut crate::prim::Leaf::new(vm)).unwrap_or(false)
+    });
     if installed { return Ok(()); }
     call(m, gc, at, (), |vm, ()| {
         let form = crate::prim::prims::keyboard::lisp_half_form(vm).map_err(|fault| signal(vm, fault))?;
