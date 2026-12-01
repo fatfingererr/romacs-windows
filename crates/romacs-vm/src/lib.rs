@@ -98,10 +98,12 @@ type NameSet<K> = std::collections::HashSet<K, NameState>;
 /// shared one this process leaked to the heap. A map in a world image
 /// (`world::arena`) then hashes alike in every process that maps it, where
 /// foldhash's own `RandomState` reads a seed each process draws anew.
-/// Its own seed is kept beside the shared one, so a copy (`Schema::copy`)
-/// hashes as its source does.
+/// Its own seed and the shared one are kept beside the state made of them,
+/// so a copy (`Schema::copy`) hashes as its source does; the state, made
+/// once, is what every hash starts from.
 #[derive(Clone)]
 pub(crate) struct NameState {
+    state: foldhash::fast::SeedableRandomState,
     seed: u64,
     shared: &'static foldhash::SharedSeed,
 }
@@ -119,7 +121,8 @@ impl romacs_snapshot::Schema for NameState {
     /// a copy holds no reference into its source's heap.
     fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
         let address = std::ptr::from_ref(self.shared) as usize;
-        Self { seed: self.seed, shared: c.leaked(address, |_| Box::leak(Box::new(self.shared.clone()))) }
+        let shared = c.leaked(address, |_| Box::leak(Box::new(self.shared.clone())));
+        Self { state: foldhash::fast::SeedableRandomState::with_seed(self.seed, shared), seed: self.seed, shared }
     }
 }
 
@@ -129,14 +132,15 @@ impl Default for NameState {
         static SHARED: std::sync::OnceLock<&'static foldhash::SharedSeed> = std::sync::OnceLock::new();
         let random = || std::collections::hash_map::RandomState::new().hash_one(0u8);
         let shared = *SHARED.get_or_init(|| Box::leak(Box::new(foldhash::SharedSeed::from_u64(random()))));
-        NameState { seed: random(), shared }
+        let seed = random();
+        NameState { state: foldhash::fast::SeedableRandomState::with_seed(seed, shared), seed, shared }
     }
 }
 
 impl std::hash::BuildHasher for NameState {
     type Hasher = foldhash::fast::FoldHasher<'static>;
     fn build_hasher(&self) -> Self::Hasher {
-        foldhash::fast::SeedableRandomState::with_seed(self.seed, self.shared).build_hasher()
+        self.state.build_hasher()
     }
 }
 use std::sync::Arc;
