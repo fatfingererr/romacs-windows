@@ -271,24 +271,40 @@ Lock as a session faces it."
   (romacs-markdown-mode-tests--with-jit text
     (romacs-markdown-mode-tests--faces)))
 
+(defun romacs-markdown-mode-tests--forced ()
+  "The timers set to force another redisplay."
+  (seq-filter (lambda (timer) (eq (timer--function timer) #'jit-lock-force-redisplay)) timer-list))
+
 (defun romacs-markdown-mode-tests--edit (needle edit)
   "After NEEDLE in the document, EDIT (a function of no arguments); then
-face the text as redisplay does.  Return (CALLS FACES FRESH-FACES)."
+face the text as redisplay does.  Return (CALLS FACES FRESH-FACES FORCED):
+FORCED counts the further redisplays it asked for."
   (romacs-markdown-mode-tests--with-jit romacs-markdown-mode-tests--document
+    (mapc #'cancel-timer (romacs-markdown-mode-tests--forced))
     (search-forward needle)
     (funcall edit)
-    (let ((calls (romacs-markdown-mode-tests--redisplay)))
+    (let ((calls (romacs-markdown-mode-tests--redisplay))
+          (forced (length (romacs-markdown-mode-tests--forced))))
+      (mapc #'cancel-timer (romacs-markdown-mode-tests--forced))
       (list calls (romacs-markdown-mode-tests--faces)
-            (romacs-markdown-mode-tests--fresh-faces (buffer-string))))))
+            (romacs-markdown-mode-tests--fresh-faces (buffer-string)) forced))))
 
 (ert-deftest romacs-markdown-mode-a-letter-faces-its-block-once ()
-  "A letter typed in a block faces that block in one region call, and
-leaves the faces a fresh fontify of the text gives."
-  (dolist (needle '("second" "First" "Title" "Last" "item one" "Next"))
-    (pcase-let ((`(,calls ,faces ,fresh)
+  "A letter typed in a block faces that block in one region call, asks for
+no further redisplay, and leaves the faces a fresh fontify gives."
+  (dolist (needle '("second" "third" "First" "Title" "Last" "item one" "Next"))
+    (pcase-let ((`(,calls ,faces ,fresh ,forced)
                  (romacs-markdown-mode-tests--edit needle (lambda () (insert "a")))))
-      (should (equal (list needle calls) (list needle 1)))
+      (should (equal (list needle calls forced) (list needle 1 0)))
       (should (equal faces fresh)))))
+
+(ert-deftest romacs-markdown-mode-refacing-earlier-lines-forces-redisplay ()
+  "An edit that changes the faces of its block's lines above the text asked
+for has redisplay draw them again."
+  (pcase-let ((`(,_ ,faces ,fresh ,forced)
+               (romacs-markdown-mode-tests--edit "third line." (lambda () (insert "\n===")))))
+    (should (> forced 0))
+    (should (equal faces fresh))))
 
 (ert-deftest romacs-markdown-mode-reshaping-edits-face-as-fresh ()
   "Edits that reshape blocks around them leave a fresh fontify's faces."
@@ -299,7 +315,7 @@ leaves the faces a fresh fontify of the text gives."
                   ("item two" . ,(lambda () (insert "\n- item three")))
                   ("paragraph." . ,(lambda () (insert "\n\n[ref]: https://example.org")))
                   ("Title" . ,(lambda () (delete-region (line-beginning-position) (point))))))
-    (pcase-let ((`(,_ ,faces ,fresh) (romacs-markdown-mode-tests--edit (car case) (cdr case))))
+    (pcase-let ((`(,_ ,faces ,fresh . ,_) (romacs-markdown-mode-tests--edit (car case) (cdr case))))
       (should (equal (list (car case) faces) (list (car case) fresh))))))
 
 (provide 'romacs-markdown-mode-tests)
