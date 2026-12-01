@@ -9,7 +9,11 @@
 #include <unistd.h>
 #include <xkbcommon/xkbcommon.h>
 
-static uint32_t shift_mask(struct zwp_virtual_keyboard_v1 *keyboard) {
+struct modifier_masks {
+    uint32_t shift, control;
+};
+
+static struct modifier_masks modifier_masks(struct zwp_virtual_keyboard_v1 *keyboard) {
     struct xkb_context *context=xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (!context) die("create xkb context");
     struct xkb_rule_names names={.layout="us"};
@@ -24,10 +28,11 @@ static uint32_t shift_mask(struct zwp_virtual_keyboard_v1 *keyboard) {
     close(fd);
     free(text);
     xkb_mod_index_t shift = xkb_keymap_mod_get_index(map, XKB_MOD_NAME_SHIFT);
-    if (shift >= 32) die("missing XKB Shift modifier");
+    xkb_mod_index_t control = xkb_keymap_mod_get_index(map, XKB_MOD_NAME_CTRL);
+    if (shift >= 32 || control >= 32) die("missing XKB Shift or Control modifier");
     xkb_keymap_unref(map);
     xkb_context_unref(context);
-    return UINT32_C(1) << shift;
+    return (struct modifier_masks){UINT32_C(1) << shift, UINT32_C(1) << control};
 }
 struct repeat_settings {
     int32_t rate, delay;
@@ -75,7 +80,7 @@ int main(void) {
     if (!w.keyboards || !w.seat) die("requires a Wayland seat and virtual keyboard");
     struct zwp_virtual_keyboard_v1 *keyboard=zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(w.keyboards,w.seat);
     if (w.clock_id != CLOCK_MONOTONIC) die("requires CLOCK_MONOTONIC presentation");
-    uint32_t shift = shift_mask(keyboard);
+    struct modifier_masks masks = modifier_masks(keyboard);
     if (wl_display_roundtrip(w.display)<0) die("create virtual keyboard");
     struct repeat_settings repeat = {-1, -1};
     struct wl_keyboard *client = wl_seat_get_keyboard(w.seat);
@@ -90,23 +95,24 @@ int main(void) {
     uint64_t previous_sent = 0;
     while (fgets(line,sizeof line,stdin)) {
         uint64_t id, target, hold_ns, spacing;
-        uint32_t code, shifted;
+        uint32_t code, mods;
         if (sscanf(line, "%"SCNu64" %"SCNu64" %"SCNu32" %"SCNu32" %"SCNu64" %"SCNu64,
-                   &id, &target, &code, &shifted, &hold_ns, &spacing) != 6 || code > 767 ||
-            shifted > 1 || hold_ns > UINT64_C(10000000000) || spacing > UINT64_C(10000000000))
-            die("key command: id monotonic_ns evdev_code shift hold_ns minimum_spacing_ns");
+                   &id, &target, &code, &mods, &hold_ns, &spacing) != 6 || code > 767 ||
+            mods > 3 || hold_ns > UINT64_C(10000000000) || spacing > UINT64_C(10000000000))
+            die("key command: id monotonic_ns evdev_code modifiers(1 Shift, 2 Control) hold_ns minimum_spacing_ns");
+        uint32_t depressed = (mods & 1 ? masks.shift : 0) | (mods & 2 ? masks.control : 0);
         uint64_t earliest = previous_sent + spacing;
         dispatch_before(&w, earliest > target ? earliest : target);
-        zwp_virtual_keyboard_v1_modifiers(keyboard, shifted ? shift : 0, 0, 0, 0);
+        zwp_virtual_keyboard_v1_modifiers(keyboard, depressed, 0, 0, 0);
         uint64_t sent = now_ns();
         previous_sent = sent;
         zwp_virtual_keyboard_v1_key(keyboard, (uint32_t)(sent / 1000000),
                                    code, WL_KEYBOARD_KEY_STATE_PRESSED);
         flush_wayland(&w);
         uint64_t flushed = now_ns();
-        printf("{\"type\":\"down\",\"id\":%"PRIu64",\"code\":%u,\"shift\":%u,"
+        printf("{\"type\":\"down\",\"id\":%"PRIu64",\"code\":%u,\"mods\":%u,"
                "\"planned_ns\":%"PRIu64",\"sent_ns\":%"PRIu64",\"flushed_ns\":%"PRIu64"}\n",
-               id, code, shifted, target, sent, flushed);
+               id, code, mods, target, sent, flushed);
         fflush(stdout);
         dispatch_before(&w, sent + hold_ns);
         uint64_t released = now_ns();

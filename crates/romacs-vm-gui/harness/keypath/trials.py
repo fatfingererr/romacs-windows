@@ -4,7 +4,7 @@ import os
 import socket
 import time
 
-from lab import HEIGHT, WIDTH, marker_text, wait
+from lab import HEIGHT, SHIFT, WIDTH, marker_text, wait
 from score import Box, crop, cursor, held_summary, ink, key_record, refresh_summary
 
 SENTENCE = 'if ("cats run'
@@ -46,8 +46,12 @@ class Marker:
         return self.caret[0] + column * self.pitch
 
 
+def modifiers(char):
+    return SHIFT if char in '("' else 0
+
+
 def press(keys, char, **kwargs):
-    return keys.press(EVDEV[char], shifted=char in '("', **kwargs) | {"char": char}
+    return keys.press(EVDEV[char], mods=modifiers(char), **kwargs) | {"char": char}
 
 
 def terminal_reset(root):
@@ -206,7 +210,7 @@ def tap_end(lab, marker, event, column):
 
 def tap_trial(lab, marker, app, text, target):
     start = time.monotonic_ns()
-    replies = lab.keys.presses([(EVDEV[char], char in '("') for char in text], target, cadence_ns=CADENCE_NS)
+    replies = lab.keys.presses([(EVDEV[char], modifiers(char)) for char in text], target, cadence_ns=CADENCE_NS)
     events = [reply | {"char": char} for reply, char in zip(replies, text, strict=True)]
     stop = tap_end(lab, marker, events[-1], len(text)-1)
     frames = settle(lab, marker, start - 70_000_000, stop, app)
@@ -271,12 +275,15 @@ def phase(lab, marker, app, root, spec, row, seed):
         ensure_baseline(lab, marker, time.monotonic_ns())
         target = target_time(seed, spec.refresh)
         if row == "held":
-            yield held_trial(lab, marker, app, target)
+            trial = held_trial(lab, marker, app, target)
+            yield trial
+            typed = len(trial["letters"])
         else:
             yield from tap_trial(lab, marker, app, text, target)
+            typed = len(text)
         lab.tape.discard_before(time.monotonic_ns())
-        if row != "held":
-            reset(lab, spec.terminal, len(text), root)
+        # The motion workloads that follow start from the same caret.
+        reset(lab, spec.terminal, typed, root)
 
 
 def warmup(lab, marker, process, root, spec):

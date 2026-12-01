@@ -14,11 +14,14 @@ from score import Frame
 
 WIDTH, HEIGHT = 1280, 900
 RATE, DELAY = 30, 300
+SHIFT, CONTROL = 1, 2  # the virtual keyboard's modifier bits
 HEADER = Struct("=IIIIQiiii")
 REGION = Struct("=iiii")
-# A sparse file. A timed 240 Hz session writes about 400 MB at the nominal
-# 8 MB/s; the rest holds over 12 s of full-height calibration at 138 MB/s.
-TAPE_BYTES = 2 * 1024**3
+# A sparse file. A timed 240 Hz session's letter rows write about 400 MB
+# at the nominal 8 MB/s, its motion taps about 1.3 GB at 8-10 MB/s over
+# some 150 s, and a held move down a few tens of MB; the rest holds over
+# 12 s of calibration at up to 138 MB/s.
+TAPE_BYTES = 4 * 1024**3
 PRIVATE = dict(HOME="home", XDG_CONFIG_HOME="config", XDG_CACHE_HOME="cache",
                XDG_DATA_HOME="data", XDG_STATE_HOME="state", XDG_RUNTIME_DIR="rt", TMPDIR="tmp")
 
@@ -119,17 +122,17 @@ class Keys:
     def presses(self, keys, target, hold_ns=8_000_000, cadence_ns=0):
         first = self.seq+1
         commands = []
-        for offset, (code, shifted) in enumerate(keys):
+        for offset, (code, mods) in enumerate(keys):
             self.seq += 1
             when = target + offset*cadence_ns
             spacing = cadence_ns if offset else 0
-            commands.append(f"{self.seq} {when} {code} {int(shifted)} {hold_ns} {spacing}\n")
+            commands.append(f"{self.seq} {when} {code} {mods} {hold_ns} {spacing}\n")
         self.proc.stdin.write("".join(commands).encode())
         return [self.receipt(key_id) for key_id in range(first, self.seq+1)]
 
-    def press(self, code, *, shifted=False, target=None, hold_ns=8_000_000):
+    def press(self, code, *, mods=0, target=None, hold_ns=8_000_000):
         when = time.monotonic_ns() if target is None else target
-        return self.presses([(code, shifted)], when, hold_ns)[0]
+        return self.presses([(code, mods)], when, hold_ns)[0]
 
 
 def tape_records(view, offset):
