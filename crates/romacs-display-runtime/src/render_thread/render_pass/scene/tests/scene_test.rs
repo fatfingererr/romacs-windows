@@ -66,7 +66,6 @@ fn window(
         buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
         bounds,
         geometry: Default::default(),
-        line_number_field: None,
         mode_line_height: 0.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -74,8 +73,6 @@ fn window(
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: "scratch".into(),
-        buffer_file_name: String::new(),
-        modified: false,
     }
 }
 fn install_layout(

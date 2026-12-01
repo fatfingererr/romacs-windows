@@ -667,7 +667,6 @@ fn reduced_motion_settles_a_pane_resize_already_running() {
         buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
         bounds,
         geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        line_number_field: None,
         mode_line_height: 20.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -675,8 +674,6 @@ fn reduced_motion_settles_a_pane_resize_already_running() {
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::from("scratch"),
-        buffer_file_name: String::new(),
-        modified: false,
     };
     let tween = MotionSpec::Tween(TweenSpec {
         duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),

@@ -309,8 +309,6 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
         false,
         16.0,
         String::new(),
-        String::new(),
-        false,
     );
     window
         .render

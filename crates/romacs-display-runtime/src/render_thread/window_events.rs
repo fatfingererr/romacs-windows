@@ -670,8 +670,6 @@ impl RenderApp {
                     state.alt_key(),
                     state.meta_key()
                 );
-                if self.modifiers != old_modifiers {
-                }
             }
 
             WindowEvent::Ime(ime_event) => match ime_event {

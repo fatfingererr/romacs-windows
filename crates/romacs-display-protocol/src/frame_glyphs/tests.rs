@@ -67,48 +67,6 @@ fn frame_default_resolved_font_is_one_coherent_binding_lookup() {
     );
 }
 
-fn make_window_info(window_id: i64, buffer_id: u64, window_start: i64, bounds: Rect) -> WindowInfo {
-    let mode_line_height = 20.0;
-    WindowInfo {
-        window_id: DisplayWindowId::new(window_id),
-        buffer_id,
-        buffer_name: String::new(),
-        window_start,
-        window_end: window_start + 200,
-        buffer_size: 10_000,
-        buffer_modiff: crate::presentation_origin::BufferModiff::default(),
-        bounds,
-        geometry: PresentedWindowGeometry::Complete {
-            cell_origin: PresentedCellOrigin::default(),
-            regions: PresentedWindowRegions {
-                outer: bounds,
-                text_body: Rect::new(
-                    bounds.x,
-                    bounds.y,
-                    bounds.width,
-                    bounds.height - mode_line_height,
-                ),
-                mode_line: Some(Rect::new(
-                    bounds.x,
-                    bounds.y + bounds.height - mode_line_height,
-                    bounds.width,
-                    mode_line_height,
-                )),
-                ..PresentedWindowRegions::default()
-            },
-        },
-        line_number_field: None,
-        mode_line_height,
-        header_line_height: 0.0,
-        tab_line_height: 0.0,
-        selected: false,
-        is_minibuffer: false,
-        char_height: 16.0,
-        buffer_file_name: String::new(),
-        modified: false,
-    }
-}
-
 // =======================================================================
 // new() - initial state
 // =======================================================================
@@ -196,8 +154,6 @@ fn clear_all_resets_glyphs_and_metadata() {
         false,
         16.0,
         String::new(),
-        "test.rs".to_string(),
-        false,
     );
     buf.set_phys_cursor(PhysCursor {
         window_id: DisplayWindowId::new(1),
@@ -943,8 +899,6 @@ fn add_window_info_appends_metadata() {
         false,
         16.0,
         String::new(),
-        "main.rs".to_string(),
-        true,
     );
 
     assert_eq!(buf.window_infos.len(), 1);
@@ -959,8 +913,6 @@ fn add_window_info_appends_metadata() {
     assert!(info.selected);
     assert!(!info.is_minibuffer);
     assert_eq!(info.char_height, 16.0);
-    assert_eq!(info.buffer_file_name, "main.rs");
-    assert!(info.modified);
 }
 
 #[test]
@@ -986,8 +938,6 @@ fn add_window_info_multiple_windows() {
         false,
         16.0,
         String::new(),
-        "left.rs".to_string(),
-        false,
     );
     buf.add_window_info(
         DisplayWindowId::new(2),
@@ -1007,8 +957,6 @@ fn add_window_info_multiple_windows() {
         false,
         16.0,
         String::new(),
-        "right.rs".to_string(),
-        true,
     );
 
     assert_eq!(buf.window_infos.len(), 2);
@@ -1039,14 +987,11 @@ fn add_window_info_minibuffer() {
         true,
         16.0,
         String::new(),
-        String::new(),
-        false,
     );
 
     let info = &buf.window_infos[0];
     assert!(info.is_minibuffer);
     assert!(!info.selected);
-    assert_eq!(info.buffer_file_name, "");
 }
 
 #[test]
@@ -1814,8 +1759,6 @@ fn full_frame_simulation() {
         false,
         16.0,
         String::new(),
-        "left.rs".to_string(),
-        false,
     );
     buf.add_window_info(
         DisplayWindowId::new(2),
@@ -1835,8 +1778,6 @@ fn full_frame_simulation() {
         false,
         16.0,
         String::new(),
-        "right.rs".to_string(),
-        true,
     );
 
     assert_eq!(
@@ -1889,98 +1830,3 @@ fn stipple_builtin_named_bitmaps_match_x11() {
     assert_eq!(StipplePattern::builtin("not-a-bitmap"), None);
 }
 
-/// The renderer reads `line_number_field` off a `WindowInfo` that reached it
-/// through serialization, so a field that does not survive the wire leaves the
-/// pulse with nothing to pair with `text_body.x`.
-#[test]
-fn a_measured_line_number_field_survives_a_window_info_serde_round_trip() {
-    let mut info = make_window_info(7, 3, 1, Rect::new(0.0, 0.0, 400.0, 200.0));
-    info.line_number_field = LineNumberFieldWidth::measured(27.5);
-
-    let json = serde_json::to_string(&info).expect("serialize window info");
-    let wire: serde_json::Value = serde_json::from_str(&json).expect("parse window info JSON");
-    assert_eq!(wire["line_number_field"], serde_json::json!(27.5));
-    let decoded: WindowInfo = serde_json::from_str(&json).expect("deserialize window info");
-
-    assert_eq!(decoded.line_number_field, info.line_number_field);
-    assert_eq!(
-        decoded.line_number_field.map(LineNumberFieldWidth::px),
-        Some(27.5)
-    );
-}
-
-/// A window that laid no line-number glyphs must be unable to express a
-/// paintable band: were it `Some(0.0)`, every consumer would have to remember
-/// to test for zero, and the one that forgets paints over buffer text.
-#[test]
-fn an_unmeasured_line_number_field_cannot_become_a_paintable_band() {
-    assert_eq!(LineNumberFieldWidth::measured(0.0), None);
-    assert_eq!(LineNumberFieldWidth::measured(-4.0), None);
-    assert_eq!(LineNumberFieldWidth::measured(f32::NAN), None);
-    assert_eq!(LineNumberFieldWidth::measured(f32::INFINITY), None);
-    assert_eq!(
-        LineNumberFieldWidth::measured(12.0).map(LineNumberFieldWidth::px),
-        Some(12.0)
-    );
-}
-
-#[test]
-fn line_number_field_deserialization_rejects_nonpositive_and_nonfinite_widths() {
-    use serde::Deserialize;
-    use serde::de::value::{Error, F32Deserializer};
-
-    // JSON cannot represent NaN or infinity; exercise Serde's f32 path too.
-    struct WidthDeserializer(f32);
-    impl<'de> serde::Deserializer<'de> for WidthDeserializer {
-        type Error = Error;
-
-        fn deserialize_any<V: serde::de::Visitor<'de>>(
-            self,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_f32(self.0)
-        }
-
-        fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
-            self,
-            _name: &'static str,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_newtype_struct(F32Deserializer::<Error>::new(self.0))
-        }
-
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes
-            byte_buf option unit unit_struct seq tuple tuple_struct map struct enum
-            identifier ignored_any
-        }
-    }
-
-    for width in [f32::from_bits(1), 12.0, f32::MAX] {
-        assert_eq!(
-            LineNumberFieldWidth::deserialize(WidthDeserializer(width))
-                .unwrap()
-                .px(),
-            width
-        );
-    }
-
-    for width in [0.0, -0.0, -4.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(
-            LineNumberFieldWidth::deserialize(WidthDeserializer(width)).is_err(),
-            "accepted invalid width {width:?}"
-        );
-    }
-}
-
-#[test]
-fn window_info_deserialization_rejects_invalid_line_number_fields() {
-    let info = make_window_info(7, 3, 1, Rect::new(0.0, 0.0, 400.0, 200.0));
-    let mut json = serde_json::to_value(&info).expect("serialize window info");
-    for width in [0.0, -4.0] {
-        json["line_number_field"] = serde_json::json!(width);
-        assert!(serde_json::from_value::<WindowInfo>(json.clone()).is_err());
-    }
-    json["line_number_field"] = serde_json::Value::Null;
-    assert!(serde_json::from_value::<WindowInfo>(json).is_ok());
-}

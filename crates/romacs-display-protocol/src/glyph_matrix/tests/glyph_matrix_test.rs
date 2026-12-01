@@ -76,7 +76,6 @@ fn install_complete_window_geometry(
                 ..crate::PresentedWindowRegions::default()
             },
         },
-        line_number_field: None,
         mode_line_height: 0.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -84,8 +83,6 @@ fn install_complete_window_geometry(
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::new(),
-        buffer_file_name: String::new(),
-        modified: false,
     });
 }
 

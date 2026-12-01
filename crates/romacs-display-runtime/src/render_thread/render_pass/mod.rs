@@ -37,11 +37,6 @@
 //! `surface::acquire_current_texture` can construct and which each of the three
 //! phases requires. Moving one of them above acquisition does not compile.
 
-// Several render entry points carry the recurring `bg_gradient` RGB-pair tuple
-// parameter, which mirrors the renderer-wgpu API surface; a local type alias
-// would not be reused, so the type-complexity lint is allowed module-wide.
-#![allow(clippy::type_complexity)]
-
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
 mod full_render;

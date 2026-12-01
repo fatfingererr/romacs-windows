@@ -920,41 +920,6 @@ pub struct PresentedWindowRegions {
     pub bottom_divider: Option<Rect>,
 }
 
-/// Pixel width of the line-number field one window reserved at the left of its
-/// text area — GNU's `it->lnum_pixel_width`.
-///
-/// GNU measures it by producing the number's glyphs with the window-resolved
-/// line-number face (`xdisp.c` `maybe_produce_line_number`), so it is not
-/// derivable from the frame's default cell width and cannot be recomputed by a
-/// consumer.
-///
-/// It is a width and not a rect because the origin is already published:
-/// the field starts at `PresentedWindowRegions::text_body.x`. A second copy of
-/// that origin could disagree with the first.
-/// Deserialization enforces the same finite, positive width as measurement.
-#[repr(transparent)]
-#[nutype::nutype(
-    const_fn,
-    validate(finite, greater = 0.0),
-    derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)
-)]
-pub struct LineNumberFieldWidth(f32);
-
-impl LineNumberFieldWidth {
-    /// `None` when the window reserved no line-number field, so a consumer
-    /// cannot paint a zero-width band or read a NaN out of an unmeasured
-    /// window.
-    #[must_use]
-    pub fn measured(px: f32) -> Option<Self> {
-        Self::try_new(px).ok()
-    }
-
-    #[must_use]
-    pub const fn px(self) -> f32 {
-        self.into_inner()
-    }
-}
-
 /// Canonical frame-space clip for paint owned by a buffer viewport.
 ///
 /// Construction stays private so transition producers cannot accidentally
@@ -1082,9 +1047,6 @@ pub struct WindowInfo {
     pub bounds: Rect,
     /// Atomically installed geometry from the same presentation.
     pub geometry: PresentedWindowGeometry,
-    /// Line-number field this window's accepted body walk reserved, `None` when
-    /// it reserved none. Its origin is `geometry`'s `regions.text_body.x`.
-    pub line_number_field: Option<LineNumberFieldWidth>,
     /// Height of the mode-line in pixels (0 if no mode-line)
     pub mode_line_height: f32,
     /// Height of the header-line in pixels (0 if no header-line)
@@ -1099,10 +1061,6 @@ pub struct WindowInfo {
     pub char_height: f32,
     /// Buffer name, e.g. "*scratch*" (empty string if unavailable)
     pub buffer_name: String,
-    /// Buffer file name (empty string if no file)
-    pub buffer_file_name: String,
-    /// Whether the buffer has unsaved modifications
-    pub modified: bool,
 }
 
 /// Buffer-owned paint participating in one replacement transition.
@@ -2288,8 +2246,6 @@ impl FrameGlyphBuffer {
         is_minibuffer: bool,
         char_height: f32,
         buffer_name: String,
-        buffer_file_name: String,
-        modified: bool,
     ) {
         self.window_infos.push(WindowInfo {
             window_id,
@@ -2303,9 +2259,6 @@ impl FrameGlyphBuffer {
                 cell_origin: PresentedCellOrigin::default(),
                 outer: Rect::new(x, y, width, height),
             },
-            // This constructor assembles a window by hand and measures no rows,
-            // so it has no line-number field to report.
-            line_number_field: None,
             mode_line_height,
             header_line_height,
             tab_line_height,
@@ -2313,8 +2266,6 @@ impl FrameGlyphBuffer {
             is_minibuffer,
             char_height,
             buffer_name,
-            buffer_file_name,
-            modified,
         });
     }
 
