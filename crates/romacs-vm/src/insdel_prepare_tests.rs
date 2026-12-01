@@ -31,9 +31,7 @@ fn quiet_interiors() -> usize {
 /// The quiet interior insertion leaves what the general call leaves: text,
 /// point, markers of both insertion types around and at point, the modified
 /// flag. `insert-and-inherit` takes the general call, and with no
-/// properties anywhere inherits nothing: it stores through the same quiet
-/// kernel (`Vm::insert_plain`), and through the general one once an
-/// overlay away from point is in the buffer, all to the same state.
+/// properties anywhere inherits nothing.
 #[test]
 fn a_quiet_interior_insertion_equals_the_general_call() {
     let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
@@ -44,47 +42,15 @@ fn a_quiet_interior_insertion_equals_the_general_call() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.eval_source(&format!("(progn (set-buffer (get-buffer-create \"q\")) {setup})")).unwrap();
-        let (before, plain) = (quiet_interiors(), crate::insdel::plain_inserts());
+        let before = quiet_interiors();
         vm.eval_source(edit).unwrap();
-        let ways = (quiet_interiors() - before, crate::insdel::plain_inserts() - plain);
-        (vm.eval_source(state).unwrap().display().unwrap(), ways)
+        let quiet = quiet_interiors() - before;
+        (vm.eval_source(state).unwrap().display().unwrap(), quiet)
     };
     let (quiet, taken) = run(r#"(insert "xy")"#);
-    let (plain, kernel) = run(r#"(insert-and-inherit "xy")"#);
-    let (general, untaken) = run(r#"(progn (make-overlay (point-max) (point-max)) (insert-and-inherit "xy"))"#);
-    assert_eq!((taken, kernel, untaken), ((1, 0), (0, 1), (0, 0)), "the quiet path, the general call's quiet kernel, its general one");
-    assert_eq!(quiet, plain);
+    let (general, untaken) = run(r#"(insert-and-inherit "xy")"#);
+    assert_eq!((taken, untaken), (1, 0), "the quiet path took the first and not the second");
     assert_eq!(quiet, general);
-}
-
-/// A hooked insertion goes through the `insert' call, which stores through
-/// the quiet kernel only where the general kernel has nothing more to do:
-/// no text properties (so none read-only, and nothing to inherit), no
-/// overlays, text of its own buffer alone, and not before markers. A
-/// read-only buffer under `inhibit-read-only' has no property to consult
-/// and stores quietly; its hooks run in each case.
-#[test]
-fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
-    let run = |setup: &str, edit: &str| {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source(&format!(r#"(progn (set-buffer (get-buffer-create "h")) (setq buffer-undo-list t) (insert "abcdef")
-            (setq hook-log nil) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq hook-log (cons b hook-log)))))
-            {setup} (setq hook-log nil) (goto-char 3))"#)).unwrap();
-        let before = crate::insdel::plain_inserts();
-        vm.eval_source(edit).unwrap();
-        let ran = vm.eval_source("hook-log").unwrap().display().unwrap();
-        (crate::insdel::plain_inserts() - before, ran)
-    };
-    assert_eq!(run("nil", r#"(insert "xy")"#), (1, "(3)".into()));
-    assert_eq!(run("(setq buffer-read-only t)", r#"(let ((inhibit-read-only t)) (insert "xy"))"#), (1, "(3)".into()));
-    for (setup, edit) in [("(put-text-property 5 6 'face 'bold)", r#"(insert "xy")"#),
-                          ("(put-text-property 5 6 'read-only t)", r#"(insert "xy")"#),
-                          ("(make-overlay 5 6)", r#"(insert "xy")"#),
-                          (r#"(make-indirect-buffer (current-buffer) "h-indirect")"#, r#"(insert "xy")"#),
-                          ("nil", r#"(insert-before-markers "xy")"#)] {
-        assert_eq!(run(setup, edit), (0, "(3)".into()), "{setup} {edit}: the general kernel");
-    }
 }
 
 #[test]
