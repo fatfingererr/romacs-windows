@@ -753,6 +753,38 @@ SUBAGENTS is the driver state's active subagent list, when available."
     (when updates
       (list (list :type 'handshake :state updates)))))
 
+(defun romacs-agent--agy-decode-input-prompt (object id params state context)
+  "Decode `session/prompt' OBJECT with ID and PARAMS under STATE and CONTEXT."
+  (let* ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
+         (images (append (or (gethash "images" object) nil) nil))
+         (subagents (plist-get state :subagents))
+         (old-id (plist-get state :prompt))
+         (superseded (plist-get state :superseded-prompts))
+         (next-superseded (if (and old-id (not (equal old-id id)))
+                              (seq-take (cons old-id (remove old-id superseded)) 16)
+                            superseded))
+         (seen (plist-get state :seen-subagents))
+         (next-seen (if (or subagents old-id)
+                        seen
+                      (romacs-agent--agy-keep-seen
+                       seen (plist-get context :existing-subagent-ids))))
+         (patch (append (list :prompt id :msg-open nil :waiting-bg nil :open-tools nil)
+                        (unless (equal next-superseded superseded)
+                          (list :superseded-prompts next-superseded))
+                        (unless (equal next-seen seen)
+                          (list :seen-subagents next-seen))
+                        (when (and (plist-get context :snapshot-seen)
+                                   (null subagents) (null old-id)
+                                   (not (plist-get state :seen-seeded)))
+                          (list :seen-seeded t))
+                        (when subagents
+                          (list :subagents (mapcar (lambda (entry)
+                                                     (list (car entry) (nth 1 entry) (nth 2 entry) id))
+                                                   subagents))))))
+    (list (list :type 'record-state :state (list :reply nil))
+          (list :type 'handshake :state patch)
+          (list :type 'input :text text :images images))))
+
 (defun romacs-agent--agy-decode-input (object context)
   "Decode JSON-RPC OBJECT written to `agy acp' using CONTEXT."
   (let ((method (gethash "method" object))
@@ -761,31 +793,7 @@ SUBAGENTS is the driver state's active subagent list, when available."
         (state (plist-get context :state)))
     (cond
      ((equal method "session/prompt")
-      (let* ((text (romacs-agent--text-of (and (hash-table-p params) (gethash "prompt" params))))
-             (images (append (or (gethash "images" object) nil) nil))
-             (subagents (plist-get state :subagents))
-             (old-id (plist-get state :prompt))
-             (superseded (plist-get state :superseded-prompts))
-             (next-superseded (if (and old-id (not (equal old-id id)))
-                                  (seq-take (cons old-id (remove old-id superseded)) 16)
-                                superseded))
-             (seen (plist-get state :seen-subagents))
-             (next-seen (if subagents
-                            seen
-                          (romacs-agent--agy-keep-seen
-                           seen (plist-get context :existing-subagent-ids))))
-             (patch (append (list :prompt id :msg-open nil :waiting-bg nil :open-tools nil)
-                            (unless (equal next-superseded superseded)
-                              (list :superseded-prompts next-superseded))
-                            (unless (equal next-seen seen)
-                              (list :seen-subagents next-seen))
-                            (when subagents
-                              (list :subagents (mapcar (lambda (entry)
-                                                         (list (car entry) (nth 1 entry) (nth 2 entry) id))
-                                                       subagents))))))
-        (list (list :type 'record-state :state (list :reply nil))
-              (list :type 'handshake :state patch)
-              (list :type 'input :text text :images images))))
+      (romacs-agent--agy-decode-input-prompt object id params state context))
      ((member method '("initialize" "session/new" "session/resume"))
       (list (list :type 'handshake :state (list :sent (if (string-prefix-p "session/" method) "session" method)))))
      ((equal method "session/set_config_option")
@@ -865,6 +873,10 @@ recorded prompt id) are ended.  EXISTING-IDS are recorded into
                  :state (append (list :session sid :bypass bypass)
                                 (when plan (list :plan plan))
                                 (unless (equal next-seen seen) (list :seen-subagents next-seen))
+                                (when (and (plist-get context :snapshot-seen)
+                                           (null (plist-get state :subagents))
+                                           (not (plist-get state :seen-seeded)))
+                                  (list :seen-seeded t))
                                 (when needed (list :owed (append (plist-get state :owed) needed)))))
            (append (list :type 'session :harness-session sid :model current-model)
                    (when effective-mode (list :permission-mode effective-mode))))
@@ -1484,6 +1496,29 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
               (when-let* ((scan (romacs-agent--agy-settled-subagents session state)))
                 (list :brain-scan scan))))))
 
+(defun romacs-agent--agy-answer-context (session state id line)
+  "Read decode context for Antigravity JSON-RPC response LINE with ID."
+  (let* ((rpc-method (romacs-agent-driver-rpc-method id))
+         (result (romacs-agent--value (gethash "result" line)))
+         (sid (or (and (hash-table-p result) (romacs-agent--value (gethash "sessionId" result)))
+                  (romacs-agent-harness-session session)))
+         (live (romacs-agent--live-p session))
+         (session-resp (and live (null (plist-get state :subagents))
+                            (hash-table-p result)
+                            (member rpc-method '("session/new" "session/resume"))))
+         (prompt-resp (and live (plist-get state :subagents)
+                           (equal rpc-method "session/prompt"))))
+    (append (list :state state
+                  :harness-session (romacs-agent-harness-session session)
+                  :options (romacs-agent-options session)
+                  :bypass (romacs-agent--agy-bypass-p session)
+                  :reply (romacs-agent-reply session)
+                  :interrupted (romacs-agent-interrupted session))
+            (when session-resp (list :snapshot-seen t))
+            (when (or session-resp prompt-resp)
+              (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session sid)))
+                (list :existing-subagent-ids ids))))))
+
 (defun romacs-agent--agy-decode-context (session direction line)
   "Read the values needed to decode Antigravity LINE in DIRECTION."
   (let ((state (romacs-agent-driver-state session))
@@ -1491,34 +1526,20 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
         (id (gethash "id" line)))
     (cond
      ((eq direction 'in)
-      (append (list :state state
-                    :request (unless method
-                               (gethash (romacs-agent-driver-approval-id (plist-get state :run) id)
-                                        (romacs-agent-approvals session))))
-              (when (and (romacs-agent--live-p session)
-                         (equal method "session/prompt")
-                         (null (plist-get state :subagents)))
-                (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session)))
-                  (list :existing-subagent-ids ids)))))
-     ((and method id) (list :state state))
-     ((not method)
-      (let* ((rpc-method (romacs-agent-driver-rpc-method id))
-             (result (romacs-agent--value (gethash "result" line)))
-             (sid (or (and (hash-table-p result) (romacs-agent--value (gethash "sessionId" result)))
-                      (romacs-agent-harness-session session))))
+      (let ((fresh-prompt (and (romacs-agent--live-p session)
+                               (equal method "session/prompt")
+                               (null (plist-get state :prompt))
+                               (null (plist-get state :subagents)))))
         (append (list :state state
-                      :harness-session (romacs-agent-harness-session session)
-                      :options (romacs-agent-options session)
-                      :bypass (romacs-agent--agy-bypass-p session)
-                      :reply (romacs-agent-reply session)
-                      :interrupted (romacs-agent-interrupted session))
-                (when (and (romacs-agent--live-p session)
-                           (or (and (plist-get state :subagents) (equal rpc-method "session/prompt"))
-                               (and (null (plist-get state :subagents))
-                                    (hash-table-p result)
-                                    (member rpc-method '("session/new" "session/resume")))))
-                  (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session sid)))
+                      :request (unless method
+                                 (gethash (romacs-agent-driver-approval-id (plist-get state :run) id)
+                                          (romacs-agent-approvals session))))
+                (when fresh-prompt (list :snapshot-seen t))
+                (when fresh-prompt
+                  (when-let* ((ids (romacs-agent--agy-existing-subagent-ids session)))
                     (list :existing-subagent-ids ids))))))
+     ((and method id) (list :state state))
+     ((not method) (romacs-agent--agy-answer-context session state id line))
      ((equal method "session/update")
       (let ((params (gethash "params" line)))
         (romacs-agent--agy-update-context
@@ -1563,6 +1584,25 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
   :decode #'romacs-agent--agy-decode
   :decode-context #'romacs-agent--agy-decode-context
   :native-id-p #'romacs-agent--uuid-p)
+
+(defun romacs-agent--agy-caught-up (session)
+  "Snapshot existing AGY subagent ids once replay catches up with none active."
+  (when (and (eq (romacs-agent-harness session) 'agy)
+             (romacs-agent--live-p session)
+             (romacs-agent-harness-session session))
+    (let ((state (romacs-agent-driver-state session)))
+      (when (and (null (plist-get state :subagents))
+                 (or (null (plist-get state :prompt))
+                     (not (plist-get state :seen-seeded))))
+        (let* ((seen (plist-get state :seen-subagents))
+               (next-seen (romacs-agent--agy-keep-seen
+                           seen (romacs-agent--agy-existing-subagent-ids session)))
+               (next (plist-put (copy-sequence state) :seen-seeded t)))
+          (unless (equal next-seen seen)
+            (setq next (plist-put next :seen-subagents next-seen)))
+          (setf (romacs-agent-driver-state session) next))))))
+
+(add-hook 'romacs-agent-caught-up-functions #'romacs-agent--agy-caught-up)
 
 (provide 'romacs-agent-agy)
 ;;; romacs-agent-agy.el ends here

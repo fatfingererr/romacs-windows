@@ -1279,9 +1279,12 @@ journals what its harness writes."
                                                    (romacs-mcp--object "seq" 1 "in" prompt-in)))
                 (romacs-agent--record idle-replay (romacs-agent-agy-tests--json
                                                    (romacs-mcp--object "seq" 2 "out" resume-out)))
+                (romacs-agent--agy-caught-up idle-replay)
+                (romacs-agent--agy-caught-up idle-uncaught)
                 (should (equal (mapcar #'car (plist-get (romacs-agent-driver-state replay-copy) :subagents)) '("sa-r")))
                 (should (equal (mapcar #'car (plist-get (romacs-agent-driver-state uncaught) :subagents)) '("sa-r")))
-                (should-not (plist-get (romacs-agent-driver-state idle-replay) :seen-subagents))))))
+                (should-not (plist-get (romacs-agent-driver-state idle-replay) :seen-subagents))
+                (should-not (plist-get (romacs-agent-driver-state idle-uncaught) :seen-subagents))))))
       (delete-directory agy-home t))))
 
 (ert-deftest romacs-agent-agy-detached-reply-closes-on-usage-update ()
@@ -1578,6 +1581,79 @@ journals what its harness writes."
     (should (stringp (cadr got)))
     (should-not (string-empty-p (cadr got)))
     (should-not (cl-set-difference (buffer-list) before))))
+
+(ert-deftest romacs-agent-agy-steer-before-tool-call-does-not-mark-child-seen ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-steer-race-" t))
+        (root-sid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+    (unwind-protect
+        (romacs-agent-agy-tests--with (:config-dir agy-home)
+          (let ((romacs-agent-ui--children-timer 'coalesced)
+                (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+            (echo)
+            (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                 "result" (romacs-agent-agy-tests--session-result root-sid))
+            (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+            (let ((p1 (romacs-agent--agy-input session "initial turn" 93)))
+              (romacs-agent--line session p1)
+              (echo))
+            ;; Child record hits disk BEFORE invoke_subagent tool_call decodes; user steers meanwhile.
+            (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-new" "Worker")
+            (let ((p2 (romacs-agent--agy-input session "steer note" 94)))
+              (romacs-agent--line session p2)
+              (echo))
+            (should-not (member "child-new" (plist-get (romacs-agent-driver-state session) :seen-subagents)))
+            (update "sessionUpdate" "tool_call" "toolCallId" "sa-new" "name" "invoke_subagent"
+                    "status" "in_progress"
+                    "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "New"))
+            (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-new" "name" "invoke_subagent"
+                    "status" "completed"
+                    "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "New"))
+            (romacs-agent-agy-tests--write-msg
+             agy-home "antigravity-cli" root-sid "reply-new" "child-new" root-sid "2026-12-01T09:35:00Z")
+            (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
+            (should (equal (plist-get (gethash "sa-new" (romacs-agent-subagents session)) :state) "completed"))
+            (should-not (plist-get (romacs-agent-driver-state session) :subagents))))
+      (delete-directory agy-home t))))
+
+(ert-deftest romacs-agent-agy-caught-up-snapshots-after-full-replay-not-kept-mid-turn ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-caught-up-" t))
+        (root-sid "dddddddd-dddd-4ddd-8ddd-dddddddddddd"))
+    (unwind-protect
+        (progn
+          (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-old" "Worker")
+          (romacs-agent-agy-tests--write-msg
+           agy-home "antigravity-cli" root-sid "old-reply" "child-old" root-sid "2026-12-01T09:00:00Z")
+          ;; Part A: full replay mid-turn without kept image seeds :seen-subagents on catch-up.
+          (romacs-agent-agy-tests--with
+              (:config-dir agy-home :harness-session root-sid :state 'running :caught-up nil
+               :driver-state (list :initialized t :session root-sid :prompt "session/prompt:1"))
+            (let ((romacs-agent-ui--children-timer 'coalesced))
+              (setf (romacs-agent-caught-up session) t)
+              (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
+              (should (member "child-old" (plist-get (romacs-agent-driver-state session) :seen-subagents)))
+              (should (plist-get (romacs-agent-driver-state session) :seen-seeded))
+              (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-new" "name" "invoke_subagent"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Role" "Worker" "TypeName" "self" "Prompt" "New"))
+              (update "sessionUpdate" "usage_update" "used" 600 "size" 1048576)
+              (should (equal (plist-get (gethash "sa-new" (romacs-agent-subagents session)) :state) "running"))
+              (should (equal (mapcar #'car (plist-get (romacs-agent-driver-state session) :subagents)) '("sa-new")))
+              ;; Part B: kept-image mid-turn catch-up must not mark untracked child-inflight seen.
+              (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-inflight" "Worker")
+              (let ((kept (romacs-agent--make
+                           :id "kept" :harness 'agy :provider "agy" :config-dir agy-home
+                           :harness-session root-sid :state 'running :caught-up t
+                           :driver-state (list :initialized t :session root-sid
+                                               :prompt "session/prompt:2"
+                                               :seen-seeded t
+                                               :seen-subagents '("child-old")))))
+                (puthash "kept" kept romacs-agent--sessions)
+                (romacs-agent--run-hook 'romacs-agent-caught-up-functions kept)
+                (should (equal (plist-get (romacs-agent-driver-state kept) :seen-subagents) '("child-old")))))))
+      (delete-directory agy-home t))))
 
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here
