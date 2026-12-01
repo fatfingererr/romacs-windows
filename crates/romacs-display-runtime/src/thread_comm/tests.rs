@@ -428,8 +428,7 @@ fn a_file_drop_reports_the_dropped_paths_and_nothing_that_stands_in_for_a_posn()
     // the presentation the way `PresentedPointer` resolves a click. If this
     // variant regained a bare coordinate pair, the day drops are wired to a
     // window position the nearest thing to hand would be the pointer's raw
-    // surface coordinates, which name a different pixel for the length of a
-    // pane morph.
+    // surface coordinates, which name no presentation.
     let event = InputEvent::FileDrop {
         paths: vec![
             "/home/user/file.txt".to_string(),

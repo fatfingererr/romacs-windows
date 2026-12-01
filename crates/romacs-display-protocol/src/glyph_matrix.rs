@@ -1732,14 +1732,6 @@ pub struct FrameDisplayState {
     pub scroll_input_policy: crate::ScrollInputPolicy,
     /// Evaluator interaction snapshot paired with these exact pixels.
     pub presentation_id: PresentationId,
-    /// Why this presentation was produced.
-    ///
-    /// The compositor reads this to decide whether layout motion applies: a
-    /// presentation committed while an interactive resize is running installs
-    /// instantly, because during a drag GNU's Lisp owns the divider position
-    /// and the compositor must not animate toward a position window.el may
-    /// still clamp or round.
-    pub origin: crate::presentation_origin::PresentationOrigin,
     /// Canonical parent-relative placement paired with this presentation.
     #[serde(default)]
     pub frame_placement: crate::presented_frame::PresentedFramePlacement,
@@ -2283,7 +2275,6 @@ impl FrameDisplayState {
         Self {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
             presentation_id: PresentationId::default(),
-            origin: crate::presentation_origin::PresentationOrigin::Ordinary,
             frame_placement: crate::presented_frame::PresentedFramePlacement::default(),
             presented_pointer_source: crate::PresentedPointerSourceMap::empty(),
             presented_hit_index: crate::PresentedHitIndex::default(),
@@ -2543,7 +2534,6 @@ impl FrameDisplayState {
         buf.presentation_id = self.presentation_id;
         buf.scroll_input_policy = self.scroll_input_policy;
         buf.frame_placement = self.frame_placement;
-        buf.origin = self.origin;
         buf.char_width = self.char_width;
         buf.char_height = self.char_height;
         buf.font_pixel_size = self.font_pixel_size;

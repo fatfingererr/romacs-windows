@@ -10,11 +10,7 @@ fn render_with_frame() -> GuiFrameRenderState {
         42,
         false,
     );
-    render.set_current_frame(
-        Some(romacs_display_protocol::frame_glyphs::FrameGlyphBuffer::with_size(800.0, 600.0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(romacs_display_protocol::frame_glyphs::FrameGlyphBuffer::with_size(800.0, 600.0)));
     render
 }
 

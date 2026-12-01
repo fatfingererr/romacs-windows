@@ -43,7 +43,7 @@ impl RenderApp {
         if let Some(window) = self.frame_windows.primary_window_mut() {
             window.render.compositor.text_animations.replace(text_animations);
         }
-        self.ingest_primary_paint(frame, Default::default(), Default::default());
+        self.ingest_primary_paint(frame);
         // The scene's children replace the last scene's: one gone is removed.
         let shown: Vec<u64> = children.iter().map(|c| c.frame_placement.frame().get()).collect();
         for gone in std::mem::take(&mut self.scene_children) {
@@ -63,24 +63,14 @@ impl RenderApp {
         self.scene = super::state::SceneDraw::Arrived { input: input || carried };
     }
 
-    fn ingest_primary_paint(
-        &mut self,
-        frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
-    ) {
+    fn ingest_primary_paint(&mut self, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
         let frame_id = frame.frame_placement.frame();
         if let Some(primary_frame) = self
             .frame_windows
             .primary_window_mut()
             .map(|ws| &mut ws.render)
         {
-            let presentation = Self::ingest_top_level_render_frame(
-                primary_frame,
-                frame,
-                scroll_anchors,
-                reflow_imprints,
-            );
+            let presentation = Self::ingest_top_level_render_frame(primary_frame, frame);
             if let Some(transition) = presentation {
                 self.comms.send_input(
                     crate::thread_comm::InputEvent::PresentationActivated {
@@ -166,8 +156,6 @@ impl RenderApp {
     fn ingest_top_level_render_frame(
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
         use romacs_display_protocol::frame_chrome::FrameChromeKind;
         if frame.frame_chrome.band(FrameChromeKind::MenuBar).is_none() {
@@ -186,11 +174,7 @@ impl RenderApp {
         if frame.frame_chrome.band(FrameChromeKind::TabBar).is_none() {
             render.chrome.interaction.clear_tab_bar();
         }
-        let presentation = render.set_current_frame(
-            Some(frame),
-            scroll_anchors,
-            reflow_imprints,
-        );
+        let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render);
         render.mark_dirty();
         presentation

@@ -34,8 +34,7 @@ tall toasts: every one shown ends above the status bar
 (`romacs-chrome-bottom') and the bar's pixel probe still finds its
 background (on a short --mode one toast waits hidden); then a narrow
 window, and a bottom side window whose buffer sets its own line
-(keymap-popup's), which the bar leaves out: it shows the selected window's alone.  With --slowdown N the window animations run N times
-longer and a screenshot is taken a third into the second split.
+(keymap-popup's), which the bar leaves out: it shows the selected window's alone.
 
 With --gpu-frames N (at least 200) the three panes then show N edits,
 one every 50 ms, each a new presentation (the cursor does not blink),
@@ -59,7 +58,7 @@ others' and from the one before any theme (romacs-chrome.el
 `romacs-chrome-derived-faces').
 
 usage: chrome_live.py --binary BIN --output DIR [--classic] [--scale 1.5]
-       [--slowdown 8] [--mode 1600x1000] [--gpu-frames 200] [--light]
+       [--mode 1600x1000] [--gpu-frames 200] [--light]
        [--themes catppuccin-latte,tokyonight-night | --scenes]
 """
 import argparse
@@ -251,7 +250,6 @@ def main():
     ap.add_argument('--output', required=True, type=Path)
     ap.add_argument('--classic', action='store_true')
     ap.add_argument('--scale', type=float, default=1.0)
-    ap.add_argument('--slowdown', type=float, default=1.0)
     ap.add_argument('--mode', default='1600x1000')
     ap.add_argument('--timeout', type=float, default=120)
     ap.add_argument('--gpu-frames', type=int, default=0)
@@ -274,7 +272,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     binary = args.binary.resolve()
     report = {'binary': str(binary), 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-              'classic': args.classic, 'scale': args.scale, 'slowdown': args.slowdown, 'checks': {}}
+              'classic': args.classic, 'scale': args.scale, 'checks': {}}
     checks = report['checks']
     init = INIT
     if args.light:
@@ -285,8 +283,6 @@ def main():
         init += '(romacs-classic-chrome 1)\n'
     if args.top:
         init += "(setopt romacs-status-bar-position 'top)\n"
-    if args.slowdown != 1:
-        init += f'(setopt romacs-window-animations-slowdown {args.slowdown})\n'
     for i, theme in enumerate(themes):
         init += THEME.replace('{at}', str(13 + 3 * i)).replace('{theme}', theme)
     at = str(13 + 3 * len(themes))
@@ -340,9 +336,6 @@ def main():
         for step in ['1', '2', '3'] + themes:
             note = notes / f'{step}.json'
             wait(note.exists, args.timeout, f'record {step}', proc)
-            if step == '3' and args.slowdown != 1:
-                time.sleep(.2 * args.slowdown / 3)
-                shot(f'panes-{step}-mid')
             time.sleep(1.2)
             png = shot(f'panes-{step}')
             state = json.loads(note.read_text())

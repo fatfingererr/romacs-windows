@@ -1,149 +1,24 @@
-//! The two strategies that actually run the glyph pipeline for a frame: draw
-//! it into a composition-ring slot and place that slot, or draw it straight
-//! onto the target view.
+//! The strategy that runs the glyph pipeline for a frame: draw it straight
+//! onto the target view, content and overlays together.
 //!
-//! Owns: the choice of *what happens to the composed picture* once it exists —
-//! a whole-frame blit or a per-pane placement driven by the motion — and the
-//! drain of install-time observations both strategies run.
+//! Owns: that draw.
 //!
-//! Must not: decide which strategy applies, lease the slot, acquire or present
-//! a surface. The draw order does all of that: a ring slot was already
-//! requested and either granted or refused, and `None` means the frame is
-//! degrading to the direct strategy — one frame without pane motion, which is a real GPU-pressure outcome and not an error path.
-//!
-//! The two strategies differ in more than their target. The ring strategy
-//! draws content *without* overlays, because the chrome has to land on the
-//! placed result rather than inside the picture being placed; the direct
-//! strategy draws content and overlays in one go. That asymmetry is the whole
-//! reason `include_overlays` exists.
+//! Must not: decide which strategy applies, acquire or present a surface.
 
 use super::FrameDrawInputs;
 use crate::render_thread::frame_windows::{GuiFrameNativeWindowState, GuiFrameRenderState};
-use romacs_renderer_wgpu::{PaneBlit, SnapshotLease, WgpuRenderer};
-
-/// Compose the frame into `composition`, then place it on `composition_view`:
-/// whole, or one pane at a time when a motion says the panes are not where the
-/// presentation puts them. Chrome is drawn last, onto the placed result.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn through_composition_ring(
-    acquired: &super::surface::SurfaceAcquired,
-    renderer: &mut WgpuRenderer,
-    native: &GuiFrameNativeWindowState,
-    render: &mut GuiFrameRenderState,
-    composition: &SnapshotLease,
-    composition_view: &wgpu::TextureView,
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    inputs: &FrameDrawInputs<'_>,
-    accept_derived_effects: bool,
-    pane_blits: &[PaneBlit],
-) -> Result<(), super::surface::FrameRenderFailure> {
-    super::render_frame_window_contents(
-        renderer,
-        native,
-        render,
-        composition.view(),
-        frame,
-        inputs,
-        true,
-        false,
-    )?;
-
-    let _non_root = romacs_renderer_wgpu::diagnostics::Span::new(
-        romacs_display_protocol::present_trace::Stage::NonRootStart,
-        romacs_display_protocol::present_trace::Stage::NonRootEnd,
-        render.emacs_frame_id,
-        frame.presentation_id,
-    );
-    drain_continuity(acquired, render, accept_derived_effects);
-    if render.compositor.renderer_effects.needs_redraw() {
-        render.mark_dirty();
-    }
-
-    if pane_blits.is_empty() {
-        renderer
-            .begin_draw(romacs_renderer_wgpu::renderer::RenderTarget::new(
-                composition_view,
-                inputs.present_mapping.surface(),
-            ))
-            .blit_retained(composition.bind_group());
-    } else {
-        // Same picture, placed rather than copied whole: each pane
-        // reads the region of the composed frame it owns and draws
-        // it where the motion currently puts it.
-        // The picture this motion fades from, pinned by the morph on its first
-        // frame. Read straight from the ring instead, it would be the previous
-        // frame *of the motion* — the destination fading into the destination,
-        // which renders as a completely static frame.
-        place_pane_composition(
-            renderer,
-            render,
-            composition,
-            composition_view,
-            (
-                native.content_size().0 as f32 / native.scale_factor as f32,
-                native.content_size().1 as f32 / native.scale_factor as f32,
-            ),
-            pane_blits,
-        );
-    }
-    super::chrome::render_frame_window_overlays_with_toolbar_resources(
-        renderer,
-        native,
-        render,
-        composition_view,
-        frame,
-        true,
-        inputs.child_frame_style,
-        inputs.scroll_indicators_enabled,
-        inputs.toolbar,
-    )?;
-    Ok(())
-}
-
-/// Place and pin a pane picture using the content-local geometry supplied by
-/// the native window. Admission and motion sampling remain the caller's work.
-pub(super) fn place_pane_composition(
-    renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
-    composition: &SnapshotLease,
-    destination: &wgpu::TextureView,
-    logical_size: (f32, f32),
-    pane_blits: &[PaneBlit],
-) {
-    let candidate = render
-        .compositor
-        .transitions
-        .previous_composition()
-        .cloned();
-    let previous = render
-        .compositor
-        .layout
-        .pin_outgoing(candidate)
-        .map(|lease| lease.bind_group().clone());
-    renderer.render_pane_layout(
-        composition.bind_group(),
-        previous.as_ref(),
-        destination,
-        logical_size,
-        pane_blits,
-    );
-}
+use romacs_renderer_wgpu::WgpuRenderer;
 
 /// Draw the frame — content and overlays together — straight onto
 /// `composition_view`.
-///
-/// This is the strategy for a frame with nothing to place, and also the degraded strategy when the composition ring
-/// refused a slot.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn onto_target(
-    acquired: &super::surface::SurfaceAcquired,
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
     composition_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     inputs: &FrameDrawInputs<'_>,
-    accept_derived_effects: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     super::render_frame_window_contents(
         renderer,
@@ -153,7 +28,6 @@ pub(super) fn onto_target(
         frame,
         inputs,
         true,
-        true,
     )?;
     let _non_root = romacs_renderer_wgpu::diagnostics::Span::new(
         romacs_display_protocol::present_trace::Stage::NonRootStart,
@@ -161,21 +35,6 @@ pub(super) fn onto_target(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    drain_continuity(acquired, render, accept_derived_effects);
     render.compositor.mark_active_visuals_dirty();
     Ok(())
-}
-
-/// Drain the observations measured at install.
-///
-/// Called from both strategies at the same point: after the content is drawn
-/// and before anything is placed. Takes the acquisition proof because the
-/// drain is one-shot: running it above a surface-loss return would consume
-/// what was measured at install for a frame that is then abandoned.
-fn drain_continuity(
-    acquired: &super::surface::SurfaceAcquired,
-    render: &mut GuiFrameRenderState,
-    accept_derived_effects: bool,
-) {
-    render.take_pending_continuity(acquired, accept_derived_effects);
 }

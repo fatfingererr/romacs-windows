@@ -125,10 +125,6 @@ pub(super) fn render_frame_content_overlays(
     scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     let pointer_appearance = render.pointer_appearance;
-    // One sample draws every rising glow on this surface: sampled, not
-    // stepped, so a frame redrawn at the same instant is identical.
-    let sample = renderer.frame_sample();
-    let mut glow_rising = false;
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         let order = render.compositor.child_frames.sorted_for_rendering().to_vec();
         for child_id in order {
@@ -152,8 +148,6 @@ pub(super) fn render_frame_content_overlays(
                 continue;
             };
             let child_frame = &child_entry.frame;
-            let glow = child_entry.glow(sample);
-            glow_rising |= glow < 1.0;
             let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
                 .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
             let prepared = romacs_renderer_wgpu::renderer::PreparedChildFrame::new(
@@ -178,7 +172,6 @@ pub(super) fn render_frame_content_overlays(
                 width = child_frame.width,
                 height = child_frame.height,
                 alpha,
-                glow,
                 glyphs = child_frame.glyphs.len(),
                 "child_frame_lifecycle: render_child_frame_start"
             );
@@ -196,7 +189,6 @@ pub(super) fn render_frame_content_overlays(
                 child_frame_style.shadow_offset,
                 child_frame_style.shadow_opacity,
                 pointer_selection,
-                glow,
             );
             tracing::debug!(
                 parent_frame_id = render.emacs_frame_id,
@@ -211,9 +203,7 @@ pub(super) fn render_frame_content_overlays(
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     result?;
-    // The pass reports a glow still rising the only way it may: by marking
-    // the frame dirty, so the scheduler asks for another one.
-    if glow_rising || render.compositor.renderer_effects.needs_redraw() {
+    if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }
 

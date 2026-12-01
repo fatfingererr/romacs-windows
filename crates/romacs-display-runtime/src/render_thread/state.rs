@@ -952,20 +952,8 @@ impl RenderApp {
             self.frame_windows.discard_top_level_renderer_effects();
         }
         let effective = next_policy.effective_visual_config();
-        self.frame_windows
-            .apply_top_level_pane_motion(next_policy.pane_motion());
-        self.frame_windows
-            .apply_top_level_layer_glow_rise(next_policy.layer_glow_rise());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.cursor_look = effective.cursor_look.clone();
-        }
-        // Motion turned off ends what runs, not only what starts, however
-        // it was turned off: reduced motion, the user, or the adapter.
-        if next_policy.layer_glow_rise().is_instant() {
-            self.frame_windows.finish_top_level_child_frame_animations();
-        }
-        if effective.window_animations.off {
-            self.frame_windows.settle_top_level_pane_layouts();
         }
         self.render_policy = next_policy;
     }

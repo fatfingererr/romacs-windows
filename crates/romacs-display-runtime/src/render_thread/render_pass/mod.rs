@@ -1,14 +1,14 @@
 //! The draw order for one frame.
 //!
-//! Owns: the *sequence*, and only the sequence — acquire the surface, sample
-//! the pane motion, pick a composition strategy, draw through it, and return a
+//! Owns: the *sequence*, and only the sequence — acquire the surface, pick a
+//! composition strategy, draw through it, and return a
 //! [`RenderedFrameSurface`] for `present` to hand to the platform. Each phase
 //! lives in a submodule with its own charter:
 //!
 //! - `surface` — getting the swapchain texture, and naming how that fails.
 //! - `composition_targets` — the offscreen textures a frame composes through.
-//! - `retained_static`, `full_render` — the three composition strategies: the
-//!   compositor-only fast path, and the two that run the glyph pipeline.
+//! - `retained_static`, `full_render` — the two composition strategies: the
+//!   compositor-only fast path, and the one that runs the glyph pipeline.
 //! - `scene` — the editor's own picture: glyphs, child frames, content overlays.
 //! - `panes` — owners' pane pictures over the root's glyphs.
 //! - `chrome` — the window-level overlays drawn over it.
@@ -18,24 +18,12 @@
 //! Must not: know how any single phase draws. When a body here grows past
 //! "call the phase, check the outcome", it belongs in a phase.
 //!
-//! Three orderings are load-bearing, and each is commented where it happens
-//! because the `?` between them is what makes it matter:
-//!
-//! 1. The frame itself is materialized *after* the surface is acquired.
-//!    Acquisition has several early returns, so taking the frame first is work
-//!    thrown away outright on any lost, outdated or occluded surface.
-//! 2. The pane-layout sample runs *after* acquisition too, for a stronger
-//!    reason: it advances the motion and produces the projection hit testing
-//!    will answer from. Sampling above the early returns would leave a
-//!    projection describing a frame nobody composed.
-//! 3. The continuity drain runs *after* the surface-loss paths — it is in
-//!    `full_render::drain_continuity`, below every `?` here. An observation
-//!    dropped on one of those returns would be lost with no later chance to
-//!    read it.
-//!
-//! All three are enforced by [`surface::SurfaceAcquired`], which only
-//! `surface::acquire_current_texture` can construct and which each of the three
-//! phases requires. Moving one of them above acquisition does not compile.
+//! One ordering is load-bearing: the frame itself is materialized *after*
+//! the surface is acquired. Acquisition has several early returns, so taking
+//! the frame first is work thrown away outright on any lost, outdated or
+//! occluded surface. [`surface::SurfaceAcquired`], which only
+//! `surface::acquire_current_texture` can construct, enforces it: moving the
+//! take above acquisition does not compile.
 
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
@@ -55,32 +43,18 @@ use super::state::{ChildFrameStyle, ToolbarResources};
 use romacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
 
 /// A frame drawn and ready to present.
-///
-/// `projection` rides here rather than being stored when it is computed. It
-/// describes where the panes were placed *in this frame*, and it is the answer
-/// hit testing must give — so it becomes visible only once the pixels it
-/// describes have actually been presented. Publishing it at sample time
-/// instead would leave it describing a frame that a later `?` abandoned, and a
-/// pointer event arriving before the next successful render would resolve
-/// against pixels nobody saw.
 struct RenderedFrameSurface {
     output: wgpu::SurfaceTexture,
     frame: std::sync::Arc<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-    projection: Option<romacs_display_protocol::InteractionProjection>,
     /// What the composed picture holds of the native models (design §6.2).
     models: super::models::ModelPicture,
-    /// Whether the composition also shows an older picture than its fresh
-    /// glyph passes, which `models` cannot describe (SOL-REVIEW-2 MUST 2): a
-    /// pane morph placing composition-ring pictures.
-    blends_older: bool,
 }
 
 /// The inputs one frame's content draw needs that are fixed for the whole
 /// frame, whichever composition strategy runs.
 ///
-/// The two flags that genuinely differ per call, `cursor_visible` and
-/// `include_overlays`, stay explicit arguments: they are the choice, not the
-/// context.
+/// The flag that genuinely differs per call, `cursor_visible`, stays an
+/// explicit argument: it is the choice, not the context.
 struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
     child_frame_style: &'a ChildFrameStyle,
@@ -99,7 +73,6 @@ fn render_frame_window_contents(
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     inputs: &FrameDrawInputs<'_>,
     cursor_visible: bool,
-    include_overlays: bool,
 ) -> Result<(), FrameRenderFailure> {
     scene::render_frame_root_glyphs(
         renderer,
@@ -118,11 +91,6 @@ fn render_frame_window_contents(
         frame.presentation_id,
     );
     let still_active = render.compositor.renderer_effects.needs_redraw() || panes_animating;
-
-    if !include_overlays {
-        render.set_dirty(still_active);
-        return Ok(());
-    }
 
     chrome::render_frame_window_overlays_with_toolbar_resources(
         renderer,
@@ -240,7 +208,7 @@ fn render_frame_window_contents_reserved(
     RenderApp::begin_fps_cpu_span(&mut render.overlays.fps);
     RenderApp::update_fps_counter(&mut render.overlays.fps, renderer.frame_sample());
 
-    // Targets were admitted without draining the retained frame or continuity.
+    // Targets were admitted without draining the retained frame.
     // Validate geometry before acquisition; obscured content is not drawable.
     let native_mapping = render
         .present_mapping()
@@ -272,60 +240,6 @@ fn render_frame_window_contents_reserved(
             surface::acquire_current_texture(surface, device_lost, render.emacs_frame_id)
         })?
     };
-
-    // Placed here, after the surface is in hand: `sample_pane_layout`
-    // advances the motion and republishes the projection, and every path
-    // above returns without drawing. Sampling before them would leave the
-    // projection describing a frame that was never composed, so a pointer
-    // event arriving before the next successful render would resolve
-    // against pixels nobody saw — the one thing the projection exists to
-    // prevent.
-    //
-    // It still runs before anything reads a pane's position, so the
-    // transform hit testing uses and the geometry this pass draws come
-    // from one sample of one motion rather than from two evaluations that
-    // could land on different sides of a frame boundary.
-    let composition = render.sample_pane_layout(
-        &acquired,
-        renderer.frame_sample(),
-        crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid::new(
-            native.scale_factor,
-        ),
-    );
-    let pane_projection = composition.projection.clone();
-    let pane_blits = composition.blits;
-    if !pane_blits.is_empty() {
-        render.mark_dirty();
-    }
-    // Re-resolve what the pointer is over, but only while panes are moving.
-    //
-    // Hover is otherwise resolved when a pointer event arrives, which is
-    // correct at that instant and goes stale immediately afterwards if the
-    // pointer holds still while a pane slides under it: no event fires, so the
-    // shader keeps the `u`/`v` of a pane position that has since moved on. The
-    // projection this frame just sampled is the answer, so ask it here.
-    //
-    // Costs nothing when nothing is moving, which is almost always: an empty
-    // placement list skips it, and so does a frame with no shader surface to
-    // route to — the search reads every glyph in the frame.
-    if !pane_blits.is_empty()
-        && renderer.has_shader_surfaces()
-        && let Some((x, y)) =
-            render.root_frame_point_from_surface(render.mouse_pos.0, render.mouse_pos.1)
-        && let Some((glyphs, point)) = render.glyph_hit_target(render.emacs_frame_id, x, y)
-        && let Some((surface_id, u, v)) =
-            super::pointer_events::surface_glyph_hit_test(glyphs, point)
-    {
-        renderer.surface_mouse_hover(surface_id, u, v);
-    }
-
-    // A morph draws the composed frame once and then places it a pane at a
-    // time, which needs the frame in a texture rather than straight on the
-    // surface. The plan is what usually decides this, and it says yes for
-    // whole frames before a morph begins so the picture the morph fades *from*
-    // has been kept; the blits are a floor for the case where one is already
-    // running.
-    let need_offscreen = feature_plan.compose_offscreen || !pane_blits.is_empty();
 
     let mut frame = render
         .take_current_frame_for_render(&acquired)
@@ -404,13 +318,11 @@ fn render_frame_window_contents_reserved(
     // owns its own eligibility rule and its own draw. What the draw order
     // keeps is the decision to take it and the tail every strategy shares.
     // Read once, so the composite and the frame-post step provably see one
-    // value. The scroll-bar highlight takes the *projected* answer rather than
-    // this raw position — the two differ whenever a pane is in motion, which is
-    // the bug that put the highlight on the wrong thumb.
+    // value.
     let mouse_pos = render
         .root_frame_point_from_surface(render.mouse_pos.0, render.mouse_pos.1)
         .unwrap_or((-1.0, -1.0));
-    if retained_static::is_eligible(compositor_only_hint, &pane_blits, render) {
+    if retained_static::is_eligible(compositor_only_hint, render) {
         let hovered_scroll_bar = render.hovered_scroll_bar(&frame);
         let draw_result = retained_static::draw(
             renderer,
@@ -457,56 +369,17 @@ fn render_frame_window_contents_reserved(
         }
         renderer.set_scale_factor(old_scale_factor);
         renderer.resize(old_width, old_height);
-        // Forwarded, not discarded. Eligibility requires only that this frame
-        // *places* nothing — and `sample_pane_layout` has one path that places
-        // nothing while still producing a projection: a retarget that leaves
-        // the panes already where the new layout wants them ends the motion and
-        // publishes the settled transform. Hardcoding `None` here dropped it,
-        // so hit testing went on using the morph's last mid-motion transform
-        // for every frame afterwards, until some later morph happened to
-        // publish again.
-        // Eligibility excludes every composition that shows an older
-        // picture (pane placement, child crossfades): the
-        // raster's own provenance is the whole picture.
-        return Ok(RenderedFrameSurface {
-            output,
-            frame,
-            projection: pane_projection,
-            models,
-            blends_older: false,
-        });
+        return Ok(RenderedFrameSurface { output, frame, models });
     }
 
-    // Rotated here rather than at the top of the frame: every path above
-    // returns without composing anything, and advancing for a frame that
-    // is never drawn would retire the picture a pane motion still needs.
-    let composition = need_offscreen
-        .then(|| composition_targets::advance_frame_composition(renderer, render, surface_size))
-        .flatten();
-    let draw_result = match composition.as_ref() {
-        Some(composition) => full_render::through_composition_ring(
-            &acquired,
-            renderer,
-            native,
-            render,
-            composition,
-            &composition_view,
-            &frame,
-            &inputs,
-            feature_plan.accept_derived_effects,
-            &pane_blits,
-        ),
-        None => full_render::onto_target(
-            &acquired,
-            renderer,
-            native,
-            render,
-            &composition_view,
-            &frame,
-            &inputs,
-            feature_plan.accept_derived_effects,
-        ),
-    };
+    let draw_result = full_render::onto_target(
+        renderer,
+        native,
+        render,
+        &composition_view,
+        &frame,
+        &inputs,
+    );
     if let Err(error) = draw_result {
         // Submit what was drawn into `output` before it is dropped.
         renderer.flush_frame_submission();
@@ -520,9 +393,6 @@ fn render_frame_window_contents_reserved(
     // models its glyph passes (root and child frames) composited now, so a
     // fully clipped glyph pictures nothing.
     let models = super::models::picture_of(renderer.take_drawn_surfaces(), models);
-    // A pane morph places composition-ring pictures, which may hold a model
-    // at an older snapshot than the fresh passes composited.
-    let blends_older = !pane_blits.is_empty();
 
     let _non_root = romacs_renderer_wgpu::diagnostics::Span::new(
         romacs_display_protocol::present_trace::Stage::NonRootStart,
@@ -549,13 +419,7 @@ fn render_frame_window_contents_reserved(
     }
     renderer.set_scale_factor(old_scale_factor);
     renderer.resize(old_width, old_height);
-    Ok(RenderedFrameSurface {
-        output,
-        frame,
-        projection: pane_projection,
-        models,
-        blends_older,
-    })
+    Ok(RenderedFrameSurface { output, frame, models })
 }
 
 #[cfg(test)]
