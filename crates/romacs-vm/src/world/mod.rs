@@ -154,7 +154,9 @@ impl Vm {
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
         self.mutator_rest.regexp_cache = Default::default();
-        // Compiled queries are the runtime's memory, made again at first use.
+        // Compiled queries are plain Rust data (`query::Program`), but the
+        // memo is keyed by each grammar's `TSLanguage` address, which moves
+        // with each process; each is compiled again at first use.
         self.treesit_queries = crate::treesit::query_memo::Memo::default();
         self.flat_tables.forget();
         self.mode_line_forms.clear();
