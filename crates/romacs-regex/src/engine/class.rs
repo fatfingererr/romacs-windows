@@ -262,6 +262,17 @@ pub(crate) fn posix_class_bits_read_syntax(bits: u32) -> bool {
     bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD | CHARSET_CLASS_BIT_PUNCT) != 0
 }
 
+/// Whether a character in one of the classes BITS can be a newline:
+/// every class but those that hold only graphic, blank or non-ASCII
+/// characters, which never do, may.
+pub(crate) fn posix_class_bits_may_match_newline(bits: u32) -> bool {
+    const NEVER: u32 = CHARSET_CLASS_BIT_ALNUM | CHARSET_CLASS_BIT_ALPHA | CHARSET_CLASS_BIT_BLANK
+        | CHARSET_CLASS_BIT_DIGIT | CHARSET_CLASS_BIT_GRAPH | CHARSET_CLASS_BIT_LOWER
+        | CHARSET_CLASS_BIT_PRINT | CHARSET_CLASS_BIT_UPPER | CHARSET_CLASS_BIT_XDIGIT
+        | CHARSET_CLASS_BIT_NONASCII | CHARSET_CLASS_BIT_MULTIBYTE;
+    bits & !NEVER != 0
+}
+
 /// GNU `re_wctype`: the class bit of an ISO C class NAME, for a host that
 /// tests characters against classes outside a pattern (`skip-chars-forward`).
 pub fn char_class_bit(name: &str) -> Option<u32> {

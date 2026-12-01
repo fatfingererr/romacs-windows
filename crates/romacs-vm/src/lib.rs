@@ -236,6 +236,7 @@ mod productivity;
 mod protocol;
 mod reader;
 mod regexp;
+mod line_events;
 mod syntax_index;
 mod markdown;
 mod syntax_scan;

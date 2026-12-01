@@ -3927,9 +3927,7 @@ list can be applied to the current buffer."
                   (let ((list-i (cdr ulist)))
                     (while (markerp (car-safe (car list-i)))
                       (push (pop list-i) selective-list)))))
-            (let ((delta (undo-delta undo-elt)))
-              (when (/= 0 (cdr delta))
-                (push delta undo-deltas)))))))
+            (setq undo-deltas (undo--add-deltas undo-elt undo-deltas))))))
       (pop ulist))
     (nreverse selective-list)))
 
@@ -4057,6 +4055,18 @@ with < or <= based on USE-<."
             ;; position.  This edge case is described in the overview
             ;; comments.
             (max (car d) (- pos (cdr d)))))))
+
+(defun undo--add-deltas (undo-elt deltas)
+  "Add to DELTAS, a list of undo-deltas, those of UNDO-ELT not undone.
+A `combine-change-calls' group where it was recorded adds each of its own
+changes, the latest first, as they would have been recorded one by one."
+  (pcase undo-elt
+    ((and `(apply ,_ (,beg . ,end) undo--wrap-and-run-primitive-undo ,orig-beg ,orig-end ,list)
+          (guard (and (eql beg orig-beg) (eql end orig-end))))
+     (dolist (elt list deltas)
+       (setq deltas (undo--add-deltas elt deltas))))
+    (_ (let ((delta (undo-delta undo-elt)))
+         (if (= 0 (cdr delta)) deltas (cons delta deltas))))))
 
 ;; Return the first affected buffer position and the delta for an undo element
 ;; delta is defined as the change in subsequent buffer positions if we *did*

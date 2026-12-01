@@ -30,6 +30,7 @@
 //! | `matcher::fail` | the failure stack | `PUSH_FAILURE_POINT`, `POP_FAILURE_POINT`, `CHECK_INFINITE_LOOP` |
 //! | `matcher::step` | per-character tests | `PREFETCH`, `AT_WORD_BOUNDARY`, `execute_charset` |
 //! | `matcher::route` | backtracker, Pike VM or linear | none |
+//! | `line_local` | whether a pattern matches within a line | none |
 //! | `linear` | the linear-time Pike VM | none |
 //! | `dfa` | the existence DFA | none |
 //!
@@ -41,6 +42,7 @@ pub(crate) mod compile;
 pub(crate) mod dfa;
 pub(crate) mod fastmap;
 pub(crate) mod fusion;
+pub(crate) mod line_local;
 pub(crate) mod linear;
 pub(crate) mod matcher;
 pub(crate) mod opcode;

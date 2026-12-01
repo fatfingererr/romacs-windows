@@ -1313,29 +1313,46 @@ a previously found match."
     (goto-char rstart))
   (save-excursion
     (or (bolp) (forward-line 1))
-    (let ((start (point))
-	  (case-fold-search
+    (let ((case-fold-search
 	   (if (and case-fold-search search-upper-case)
 	       (isearch-no-upper-case-p regexp t)
 	     case-fold-search)))
-      (while (< (point) rend)
-	;; Start is first char not preserved by previous match.
-	(if (not (re-search-forward regexp rend 'move))
-	    (delete-region start rend)
-	  (let ((end (save-excursion (goto-char (match-beginning 0))
-				     (forward-line 0)
-				     (point))))
-	    ;; Now end is first char preserved by the new match.
-	    (if (< start end)
-		(delete-region start end))))
-
-	(setq start (save-excursion (forward-line 1) (point)))
-	;; If the match was empty, avoid matching again at same place.
-	(and (< (point) rend)
-	     (= (match-beginning 0) (match-end 0))
-	     (forward-char 1)))))
+      (replace--keep-lines-run regexp (point) rend)))
   (set-marker rend nil)
   nil)
+
+(defun replace--keep-lines-loop (regexp start rend)
+  "Run `keep-lines'' loop for REGEXP from point to REND.
+START is the first character no earlier match preserved."
+  (while (< (point) rend)
+    ;; Start is first char not preserved by previous match.
+    (if (not (re-search-forward regexp rend 'move))
+	(delete-region start rend)
+      (let ((end (save-excursion (goto-char (match-beginning 0))
+				 (forward-line 0)
+				 (point))))
+	;; Now end is first char preserved by the new match.
+	(if (< start end)
+	    (delete-region start end))))
+    (setq start (replace--keep-lines-step rend))))
+
+(defun replace--keep-lines-step (rend)
+  "Return the first character a `keep-lines' match did not preserve.
+Point, where its deletion left it, moves past an empty match before REND."
+  (prog1 (save-excursion (forward-line 1) (point))
+    ;; If the match was empty, avoid matching again at same place.
+    (and (< (point) rend)
+	 (= (match-beginning 0) (match-end 0))
+	 (forward-char 1))))
+
+(defun replace--keep-lines-run (regexp start rend)
+  "Delete the lines from START to REND without a match for REGEXP.
+Apply the native plan where there is one, else run the Lisp loop, and
+the Lisp loop from where the plan stops."
+  (let ((plan (replace--line-plan regexp 'keep start start rend)))
+    (unless (and plan (replace--apply-line-plan plan))
+      (replace--keep-lines-loop
+       regexp (if plan (replace--keep-lines-step rend) start) rend))))
 
 (defun flush-lines (regexp &optional rstart rend interactive)
   "Delete lines containing matches for REGEXP.
@@ -1386,13 +1403,7 @@ the kill ring, use the \\[kill-matching-lines] command instead."
 	     (isearch-no-upper-case-p regexp t)
 	   case-fold-search)))
     (save-excursion
-      (while (and (< (point) rend)
-		  (re-search-forward regexp rend t))
-	(delete-region (save-excursion (goto-char (match-beginning 0))
-				       (forward-line 0)
-				       (point))
-		       (progn (forward-line 1) (point)))
-        (setq count (1+ count))))
+      (setq count (replace--flush-lines-run regexp rend)))
     (set-marker rend nil)
     (when interactive (message (ngettext "Deleted %d matching line"
 					 "Deleted %d matching lines"
@@ -1526,6 +1537,109 @@ interactively, also print the number."
 					 count)
 			       count))
     count))
+
+(defun replace--flush-lines-loop (regexp rend count)
+  "Run `flush-lines'' loop for REGEXP from point to REND.
+COUNT lines are deleted already; return the count."
+  (while (and (< (point) rend)
+	      (re-search-forward regexp rend t))
+    (delete-region (save-excursion (goto-char (match-beginning 0))
+				   (forward-line 0)
+				   (point))
+		   (progn (forward-line 1) (point)))
+    (setq count (1+ count)))
+  count)
+
+(defun replace--flush-lines-run (regexp rend)
+  "Delete the lines from point to REND with a match for REGEXP; count them.
+Apply the native plan where there is one, else run the Lisp loop, and
+the Lisp loop from where the plan stops."
+  (let ((plan (replace--line-plan regexp 'flush (point) nil rend)))
+    (or (and plan (replace--apply-line-plan plan))
+        (replace--flush-lines-loop regexp rend (if plan 1 0)))))
+
+(defun replace--line-plan (regexp kind point start end)
+  "The native KIND plan of REGEXP from POINT to END, or nil.
+KIND is `keep' or `flush'; START is keep's first unkept position.  The
+plan folds case only with the standard case table."
+  (and (or (not case-fold-search)
+           (eq (current-case-table) (standard-case-table)))
+       (romacs--line-events regexp kind point start
+                            (if (markerp end) (marker-position end) end))))
+
+(defun replace--set-line-match (match)
+  "Set the match data to MATCH, positions in the current buffer, if any."
+  (when match
+    (set-match-data (append match (list (current-buffer))))))
+
+(defun replace--apply-line-plan (plan)
+  "Apply PLAN, a native line plan: its first deletion as its own change.
+PLAN is `romacs--line-events'' [SPANS COUNT FIRST FINAL LATE]; SPANS
+holds each deletion's start, end and point.
+Refuse the whole command where any deletion is read-only at the start;
+delete the first span plainly, then the rest under one change notice,
+holding quit throughout.  Return the command's count, or nil when a hook
+changed what PLAN was made for: the first deletion alone is made, and
+point is where the Lisp loop goes on from."
+  (let ((spans (aref plan 0)))
+    (if (zerop (length spans))
+        (progn (replace--set-line-match (aref plan 3))
+               (aref plan 1))
+      (replace--set-line-match (aref plan 2))
+      (romacs--line-events-check spans 0 t)
+      (let* ((inhibit-quit t)
+             (length (- (aref spans 1) (aref spans 0)))
+             (state (list (+ (buffer-modified-tick) 1 (logb length))
+                          (point-min) (- (point-max) length)
+                          (- (aref spans 2) length))))
+        (goto-char (aref spans 2))
+        (delete-region (aref spans 0) (aref spans 1))
+        (when (and (buffer-modified-p)
+                   (equal state (list (buffer-chars-modified-tick)
+                                      (point-min) (point-max) (point))))
+          (if (= (length spans) 3)
+              (progn (when (aref plan 4) (replace--set-line-match (aref plan 3)))
+                     (aref plan 1))
+            (replace--apply-line-rest plan)))))))
+
+(defun replace--apply-line-rest (plan)
+  "Delete PLAN's spans after the first one under one change notice.
+Return the whole command's count, or nil having deleted nothing when the
+spans are protected or hooked, or a hook changed the text, the narrowing
+or the modified flag in the covering notice."
+  (let* ((spans (aref plan 0))
+         (cover (romacs--line-events-check spans 1 nil)))
+    (when (consp cover)
+      (let ((state (list (buffer-chars-modified-tick) (point-min) (point-max)))
+            outcome)
+        (condition-case err
+            (combine-change-calls (car cover) (cdr cover)
+              (if (not (and (buffer-modified-p)
+                            (equal state (list (buffer-chars-modified-tick)
+                                               (point-min) (point-max)))
+                            (equal cover (romacs--line-events-check spans 1 nil))))
+                  (setq outcome 'changed)
+                (setq outcome 'applied)
+                (replace--delete-line-spans spans)
+                (replace--set-line-match (aref plan 3))))
+          ;; A hook that moved the cover fails `combine-change-calls''
+          ;; own check after a body that deleted nothing.
+          (error (unless (and (eq outcome 'changed)
+                              (equal (cdr err) '("Modifications outside the announced region")))
+                   (signal (car err) (cdr err)))))
+        (when (eq outcome 'applied)
+          (when (aref plan 4) (replace--set-line-match (aref plan 3)))
+          (aref plan 1))))))
+
+(defun replace--delete-line-spans (spans)
+  "Delete SPANS' spans after the first one, in order, read-only or not.
+Point is at each one's third position as it is deleted."
+  (let ((inhibit-read-only t)
+        (i 3))
+    (while (< i (length spans))
+      (goto-char (aref spans (+ i 2)))
+      (delete-region (aref spans i) (aref spans (1+ i)))
+      (setq i (+ i 3)))))
 
 (defun how-many (regexp &optional rstart rend interactive)
   "Print and return number of matches for REGEXP following point.
