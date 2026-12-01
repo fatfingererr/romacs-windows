@@ -1294,10 +1294,12 @@ Defining it again replaces it."
                      collect file)))
 
 (defun romacs-agent--driver-features (&optional harnesses)
-  "Return feature symbols for registered HARNESSES (all when nil)."
+  "Return feature symbols for registered HARNESSES (all when nil)
+that `require' can locate on `load-path'."
   (seq-uniq (cl-loop for file in (romacs-agent--driver-files harnesses)
                      for feat = (intern (file-name-base file))
-                     when (featurep feat) collect feat)))
+                     when (and (featurep feat) (locate-library (symbol-name feat)))
+                     collect feat)))
 
 (defun romacs-agent--driver-sources (&optional harnesses)
   "Capture the driver files and search path a reader of HARNESSES needs."

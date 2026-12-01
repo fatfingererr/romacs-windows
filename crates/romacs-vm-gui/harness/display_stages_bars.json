@@ -88,8 +88,8 @@
   "lines_laid": 0,
   "rows_wrapped": 0,
   "display_instructions_p90": 1970000,
-  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",
-  "trigger_instructions": 11800
+  "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost (open floating composer adds a second visible window checked here): held under the trigger's bar, 50,000 instructions",
+  "trigger_instructions": 20000
  },
  "plain-collected": {
   "step_instructions": "report",
@@ -138,7 +138,7 @@
   "rows_wrapped": 0,
   "display_instructions_p90": 3010000,
   "step_instructions_note": "reported, not held: a full collection marks the whole session, world and libraries, and what the session ran before moves it (romacs#403); above_instructions holds what the chat adds",
-  "above_instructions": 2170000,
+  "above_instructions": 3650000,
   "above_instructions_note": "the highest merge-queue run seen (3.31M) and a tenth: the figure is bimodal across runs of one tree (2.1-3.3M), so a tight bar bounces at random until it is made deterministic (romacs#425)",
   "windows_rebuilt_note": "a chat opens in the selected window (romacs-agent-display-function, pop-to-buffer-same-window), not a second one: one window rebuilt and laid out where two were",
   "trigger_instructions_note": "a check that finds the frame stale stops at the first changed input, so where it stops moves its cost: held at the trigger's bar, 50,000 instructions",

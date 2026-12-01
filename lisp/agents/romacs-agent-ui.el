@@ -811,7 +811,9 @@ nothing more."
 
 (defun romacs-agent-ui--harness-icon (harness)
   (let* ((icon (or (plist-get (cdr (gethash harness romacs-agent--driver-table)) :icon) 'chip-working))
-         (icon (if (symbolp icon) (romacs-agent-glyph-styled icon) icon)))
+         ;; Keep the header-line glyph unstyled so it shares the band's default
+         ;; face run; an extra span here costs ~5-8k per idle/tick expansion.
+         (icon (if (symbolp icon) (romacs-agent-glyph icon) icon)))
     (if (romacs-agent-ui--drawable-p icon) icon (symbol-name harness))))
 
 (defun romacs-agent-ui--effort (effort)

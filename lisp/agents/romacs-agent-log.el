@@ -55,6 +55,7 @@
 (defvar romacs-agent-ui--session)
 (defvar romacs-agent-ui-changed-hook)
 (defvar romacs-agent-log-tables--target)
+(declare-function romacs-layer--root-frame "romacs-layer" ())
 (declare-function romacs-agent-log-attach-place "romacs-agent-log-attach" ())
 (declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-rounds-you "romacs-agent-log-rounds" (text))
@@ -270,6 +271,8 @@ a message ends with no trail of blank lines.")
   "This chat buffer's reasoning display mode: `summary', `full' or `hide'.")
 (defvar-local romacs-agent-log--thinking-overrides nil
   "Non-nil when any reasoning block in this chat was toggled inline.")
+(defvar-local romacs-agent-log--thinking-applied nil
+  "Non-nil once reasoning invisibility rules were added to this buffer.")
 
 (defvar-local romacs-agent-log--stream nil
   "The `romacs-agent-log-stream' at the transcript's end, or nil.")
@@ -755,12 +758,20 @@ or nil when TEXT fits within MAX-LINES lines and MAX-WIDTH columns."
 
 (defun romacs-agent-log--apply-thinking-display ()
   "Apply `romacs-agent-log--thinking-display' to `buffer-invisibility-spec'."
+  (setq romacs-agent-log--thinking-applied t)
   (remove-from-invisibility-spec '(romacs-agent-log-thinking-body . t))
   (remove-from-invisibility-spec 'romacs-agent-log-thinking-all)
-  (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
+  (remove-from-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
+  (when romacs-agent-log--thinking-overrides
+    (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t)))
   (pcase (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
     ('summary (add-to-invisibility-spec '(romacs-agent-log-thinking-body . t)))
     ('hide (add-to-invisibility-spec 'romacs-agent-log-thinking-all))))
+
+(defun romacs-agent-log--ensure-thinking-display ()
+  "Install reasoning invisibility rules once a chat carries or toggles reasoning."
+  (unless romacs-agent-log--thinking-applied
+    (romacs-agent-log--apply-thinking-display)))
 
 (defun romacs-agent-log--stream-open (stream)
   "Give STREAM its line at the end, a blank line apart from thinking or
@@ -770,11 +781,14 @@ work that the agent's words follow."
              (not (romacs-agent-log--blank-p)))
     (romacs-agent-log--put "\n"))
   ;; Its text goes before its line's newline: the separator is never on it.
-  (let ((start (copy-marker romacs-agent-log--end))
-        (nl (if (eq (romacs-agent-log-stream-kind stream) 'thinking)
-                (propertize "\n" 'romacs-agent-log-thinking t
-                            'invisible romacs-agent-log--thinking-preview-invis)
-              "\n")))
+  (let* ((thinking (eq (romacs-agent-log-stream-kind stream) 'thinking))
+         (start (copy-marker romacs-agent-log--end))
+         (nl (if thinking
+                 (progn
+                   (romacs-agent-log--ensure-thinking-display)
+                   (propertize "\n" 'romacs-agent-log-thinking t
+                               'invisible romacs-agent-log--thinking-preview-invis))
+               "\n")))
     (romacs-agent-log--put nl)
     (setf (romacs-agent-log-stream-start stream) start
           (romacs-agent-log-stream-at stream) (copy-marker start t)))
@@ -841,6 +855,7 @@ parent call."
 
 (defun romacs-agent-log--put-subagent-thinking (block rendered)
   "Insert subagent thinking batch RENDERED under BLOCK, folding the whole run."
+  (romacs-agent-log--ensure-thinking-display)
   (let* ((under (romacs-agent-log-call-under block))
          (before (marker-position under))
          (len (length rendered))
@@ -2072,15 +2087,28 @@ The default takes the selected window, never another or a new one."
 (defun romacs-agent-display (buffer &optional action)
   "Show agent BUFFER: as `pop-to-buffer' does with ACTION when given, else
 by `romacs-agent-display-function'."
+  (when (and (not action) (frame-parent (selected-frame)))
+    (let ((win (and (boundp 'romacs-agent-composer--window)
+                    (window-live-p romacs-agent-composer--window)
+                    romacs-agent-composer--window)))
+      (select-frame-set-input-focus (romacs-layer--root-frame))
+      (when win (select-window win))))
   (if action (pop-to-buffer buffer action) (funcall romacs-agent-display-function buffer)))
 
 (defun romacs-agent-log-show (session &optional action source)
   "Show SESSION's chat (`romacs-agent-display' with ACTION); SOURCE's
 session, this editor's by default."
-  (let ((buffer (romacs-agent-log-chat session nil source)))
+  (let* ((buffer (romacs-agent-log-chat session nil source))
+         (was-comp (and (not action)
+                        (frame-parent (selected-frame))
+                        (eq (window-buffer (selected-window))
+                            (buffer-local-value 'romacs-agent-log--composer buffer))
+                        (romacs-agent-composer-visible-p buffer))))
     (romacs-agent-display buffer action)
     (romacs-agent-log--show-end (selected-window))
     (romacs-agent-log-source-seen romacs-agent-log--source session)
+    (when (and was-comp (get-buffer-window buffer t))
+      (romacs-agent-composer-open buffer (get-buffer-window buffer t)))
     buffer))
 
 
@@ -2196,14 +2224,19 @@ recalled prompt: what was pending on its draft lands nowhere.")
 (cl-defun romacs-agent-log--edit-draft (fn &key show replaced)
   "Run FN in this chat's composer draft buffer.
 When REPLACED is non-nil, run `romacs-agent-log-draft-replaced-hook' once
-in the draft buffer.  SHOW controls the floating composer when active:
-`open' opens and focuses it, `ensure' opens it if not already visible,
-`hide' hides it (without stealing focus if the user switched away)."
+in this chat (and any buffer-local hooks in a separate draft buffer).
+SHOW controls the floating composer when active: `open' opens and focuses
+it, `ensure' opens it if not already visible, `hide' hides it (without
+stealing focus if the user switched away)."
   (let* ((chat (current-buffer))
          (draft-buf (romacs-agent-log--draft-buffer))
          (result (with-current-buffer draft-buf
                    (prog1 (funcall fn)
-                     (when replaced (run-hooks 'romacs-agent-log-draft-replaced-hook))))))
+                     (when (and replaced (not (eq draft-buf chat))
+                                (local-variable-p 'romacs-agent-log-draft-replaced-hook))
+                       (dolist (hook (copy-sequence romacs-agent-log-draft-replaced-hook))
+                         (unless (eq hook t) (funcall hook))))))))
+    (when replaced (run-hooks 'romacs-agent-log-draft-replaced-hook))
     (when romacs-agent-log--floating
       (pcase show
         ('open (romacs-agent-composer-open chat (get-buffer-window chat t)))
@@ -2517,6 +2550,9 @@ REASON when given."
                (tail-end (and tail-beg (next-single-property-change tail-beg 'romacs-agent-log-thinking-tail nil end))))
     (unless tail-beg (user-error "This reasoning block is already shown in full"))
     (let ((collapsed (invisible-p tail-beg)))
+      (romacs-agent-log--ensure-thinking-display)
+      (unless collapsed
+        (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t)))
       (romacs-agent-log--writing
         (put-text-property tail-beg tail-end 'invisible
                            (if collapsed romacs-agent-log--thinking-preview-invis
@@ -2533,6 +2569,7 @@ REASON when given."
           (let ((end (next-single-property-change pos 'romacs-agent-log-thinking-tail nil limit)))
             (put-text-property pos end 'invisible romacs-agent-log--thinking-tail-invis)
             (setq pos end)))))
+    (remove-from-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
     (setq romacs-agent-log--thinking-overrides nil)))
 
 (defun romacs-agent-log-toggle-thinking (&optional mode)
@@ -2826,8 +2863,8 @@ On the transcript's text:
   (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
-  (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
-  (romacs-agent-log--apply-thinking-display)
+  (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display
+              romacs-agent-log--thinking-applied nil)
   (setq-local scroll-conservatively 101)
   (setq-local header-line-format "")
   (setq-local desktop-save-buffer #'romacs-agent-log--desktop-save)
