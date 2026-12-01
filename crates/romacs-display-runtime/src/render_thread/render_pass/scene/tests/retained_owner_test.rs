@@ -18,11 +18,7 @@ fn setup() -> (WgpuRenderer, GuiFrameRenderState, FrameGlyphBuffer) {
     let mut render =
         GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
     let root = pane_frame();
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     (renderer, render, root)
 }
 fn child(render: &mut GuiFrameRenderState, alpha: f32) {
@@ -67,10 +63,6 @@ fn refused(
     plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) {
     let current = render.compositor.current_frame.clone();
-    let pending = (
-        render.compositor.pending.scrolls.len(),
-        render.compositor.pending.reflows.len(),
-    );
     for _ in 0..2 {
         assert!(
             matches!(
@@ -85,13 +77,6 @@ fn refused(
             "live needed ownership must refuse typed"
         );
         assert_eq!(render.compositor.current_frame, current);
-        assert_eq!(
-            (
-                render.compositor.pending.scrolls.len(),
-                render.compositor.pending.reflows.len(),
-            ),
-            pending
-        );
     }
 }
 fn admitted(

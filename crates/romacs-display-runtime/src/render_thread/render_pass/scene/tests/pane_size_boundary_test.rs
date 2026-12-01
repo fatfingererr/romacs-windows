@@ -33,11 +33,7 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
     let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
     let mut root = pane_frame();
     root.background_alpha = 0.5;
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     let old_surface = mapping(&root, 128, H).surface();
     let old = prepare_frame_targets(&mut renderer, &mut render, old_surface, &full_plan())
         .unwrap()

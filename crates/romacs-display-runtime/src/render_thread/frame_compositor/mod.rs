@@ -18,9 +18,7 @@ use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtlas};
 
 mod child_frames;
-pub(in crate::render_thread) mod continuity;
 mod cursor;
-pub(in crate::render_thread) mod layout_continuity;
 mod media;
 pub(in crate::render_thread) mod motion;
 
@@ -61,91 +59,9 @@ pub(crate) struct FrameCompositor {
     /// rows each frame changes (`romacs_renderer_wgpu::RootPicture`; the
     /// pass decides when a frame is drawn through it, `render_pass::scene`).
     pub(in crate::render_thread) root_picture: Option<romacs_renderer_wgpu::RootPicture>,
-    /// Anchors and imprints of the presentation most recently *installed*,
-    /// waiting to become the baseline if and when it is composed. Separate from
-    /// the baseline pair below for the same reason `baseline` is separate from
-    /// `current_frame`: an install that no frame draws must not displace what
-    /// the next measurement compares against.
-    pub(super) incoming_scroll_anchors: ScrollAnchorsByWindow,
-    pub(super) incoming_reflow_imprints: ReflowImprintsByWindow,
-    /// Scroll anchors of the presentation currently displayed.
-    ///
-    /// Retained instead of its glyph rows: a materialized frame carries no
-    /// rows, and this is the whole of what measuring a scroll against the next
-    /// presentation needs.
-    pub(super) scroll_anchors: ScrollAnchorsByWindow,
-    /// Row imprints of the presentation currently displayed, for measuring a
-    /// reflow against the next one.
-    pub(super) reflow_imprints: ReflowImprintsByWindow,
-    /// Facts measured at the most recent install, consumed exactly once.
-    pub(super) pending: PendingContinuity,
-    /// What the continuity measurements compare the next presentation against.
-    ///
-    /// Deliberately NOT `current_frame`. Presentations are installed one at a
-    /// time but composed in batches: the render loop ingests every pending paint
-    /// command before it draws, so when two commits arrive between ticks the first is installed, measured,
-    /// and retired without a frame ever being drawn from it. Measuring against
-    /// `current_frame` would then compare the second commit against the first,
-    /// and the motion the user actually sees — from the last frame on screen to
-    /// the next one — would be measured against a presentation nobody saw. Worse,
-    /// the first commit's own observations are cleared by the second's
-    /// measurement pass, so a scroll, a text replacement or a reflow that
-    /// happened simply never animates.
-    ///
-    /// This advances only when a frame is composed, so it always names the
-    /// pixels that were last on screen.
-    pub(super) baseline: Option<MeasurementBaseline>,
     /// How child frames live and die, from the current quality policy.
     pub(super) child_frame_motion: crate::render_thread::render_quality::ChildFrameMotionSpecs,
 }
-
-/// What the compositor measured when the current presentation was installed.
-///
-/// Taken by value when a frame consumes it, not borrowed. `drain_continuity`
-/// runs on *every* render pass, not once per install, so an observation left in
-/// place would be seen again by the next pass over the same retained presentation.
-/// That would re-arm every effect (each trigger drops its old entry and pushes a
-/// fresh start time), and each re-arm reports `needs_redraw`, which marks the frame
-/// dirty and schedules another pass — a loop that sustains itself with no editor
-/// activity at all. Draining at the point of consumption is what makes this path
-/// safe to derive effects from.
-#[derive(Default)]
-pub(in crate::render_thread) struct PendingContinuity {
-    pub(in crate::render_thread) scrolls: Vec<continuity::ScrollObservation>,
-    /// Windows showing text they were not showing before.
-    pub(in crate::render_thread) shown_text_replaced: Vec<continuity::ShownTextReplaced>,
-    /// Windows whose rows were displaced by an edit.
-    pub(in crate::render_thread) reflows: Vec<continuity::ReflowObservation>,
-    /// Whether the frame's selection moved to another window.
-    pub(in crate::render_thread) selection: Option<continuity::selection::SelectionObservation>,
-    /// Whether this frame's quality plan admits compositor-derived effects. A
-    /// reduced-quality plan measures the same facts but animates none of them.
-    pub(in crate::render_thread) accept_derived_effects: bool,
-}
-
-/// The last *composed* presentation, reduced to what the measurements read.
-///
-/// A whole `FrameGlyphBuffer` would carry every glyph; these fields are the
-/// entirety of what diffing two presentations needs.
-pub(in crate::render_thread) struct MeasurementBaseline {
-    /// Which presentation this describes, so a repeated composition of the same
-    /// one does not re-promote and lose the anchors it is supposed to hold.
-    pub(in crate::render_thread) presentation: romacs_display_protocol::PresentationId,
-    pub(in crate::render_thread) window_infos:
-        Vec<romacs_display_protocol::frame_glyphs::WindowInfo>,
-}
-
-/// Row imprints keyed by the window that offered them.
-pub(in crate::render_thread) type ReflowImprintsByWindow = std::collections::HashMap<
-    romacs_display_protocol::types::DisplayWindowId,
-    Vec<continuity::reflow::RowImprint>,
->;
-
-/// Scroll anchors keyed by the window that offered them.
-pub(in crate::render_thread) type ScrollAnchorsByWindow = std::collections::HashMap<
-    romacs_display_protocol::types::DisplayWindowId,
-    Vec<continuity::scroll::RowAnchor>,
->;
 
 impl FrameCompositor {
     /// Halt or resume the motion of the text animations, the panes' too,
@@ -182,14 +98,8 @@ impl FrameCompositor {
             renderer_effects: RendererFrameEffects::default(),
             retained_static: None,
             root_picture: None,
-            incoming_scroll_anchors: ScrollAnchorsByWindow::default(),
-            incoming_reflow_imprints: ReflowImprintsByWindow::default(),
-            scroll_anchors: ScrollAnchorsByWindow::default(),
-            reflow_imprints: ReflowImprintsByWindow::default(),
-            baseline: None,
             child_frame_motion:
                 crate::render_thread::render_quality::ChildFrameMotionSpecs::INSTANT,
-            pending: PendingContinuity::default(),
         }
     }
 }

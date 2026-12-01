@@ -77,11 +77,7 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
         1.0,
     );
     root.background_alpha = 0.0;
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     let mut child = picture(43, 42, 64.0);
     child.frame_alpha = [1.0, 0.5];
     assert!(render.compositor.child_frames.update_frame(child.clone()));
@@ -281,7 +277,7 @@ fn expired_child_lifecycle_needs_no_scratch_under_unchanged_pressure() {
             false,
             1.0,
         );
-        render.set_current_frame(Some(root), Default::default(), Default::default());
+        render.set_current_frame(Some(root));
         assert!(
             render
                 .compositor
@@ -478,11 +474,7 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
         1.0,
     );
     root.background = Color::BLUE;
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     let mut child = picture(43, 42, 40.0);
     child.background_alpha = 0.5;
     assert!(render.compositor.child_frames.update_frame(child));

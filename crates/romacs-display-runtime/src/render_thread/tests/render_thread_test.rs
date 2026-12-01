@@ -201,7 +201,7 @@ fn s1b_hidden_cursor_repeated_poll_has_no_dirty_content_with_default_effects() {
     let frame = FrameGlyphBuffer::with_size(800.0, 600.0);
     assert!(frame.active_cursor().is_none());
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
+    render.set_current_frame(Some(frame));
     render.set_dirty(false);
     let before = super::frame_stats::snapshot();
     for iteration in 0..2400 {
@@ -226,7 +226,7 @@ fn s1b_visible_cursor_poll_preserves_preedit() {
     let mut app = make_test_app();
     let frame = frame_with_cursor(CursorStyle::FilledBox);
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
+    render.set_current_frame(Some(frame));
     app.refresh_frame_state();
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
     render.set_ime_preedit("composition".into(), Some((0, 3)));
@@ -564,11 +564,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
     }
     app.frame_windows.adopt_primary_frame_id(0x1000);
     if let Some(ws) = app.frame_windows.primary_window_mut() {
-        ws.render.set_current_frame(
-            Some(FrameGlyphBuffer::with_size(800.0, 600.0)),
-            Default::default(),
-            Default::default(),
-        );
+        ws.render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 600.0)));
     };
 
     let (x, y, frame_id) = app.pointer_target_at(12.0, 34.0);

@@ -451,8 +451,7 @@ pub struct DecelerationSpec {
 pub enum MotionSpec {
     /// No motion: the destination is displayed on the next frame.
     ///
-    /// This is what a disabled or reduced-motion policy resolves to, and what
-    /// the minibuffer and interactive resize always use.
+    /// This is what a disabled or reduced-motion policy resolves to.
     #[default]
     Instant,
     Tween(TweenSpec),

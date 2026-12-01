@@ -4,7 +4,6 @@ use super::*;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 pub(super) fn full_plan() -> crate::render_thread::render_quality::RenderFeaturePlan {
     crate::render_thread::render_quality::RenderFeaturePlan {
-        accept_derived_effects: true,
         apply_frame_post: false,
     }
 }
@@ -35,11 +34,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     );
     root.background = Color::BLACK;
     root.background_alpha = 1.0;
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     let child = picture(43, 42, 64.0);
     assert!(render.compositor.child_frames.update_frame(child.clone()));
     let mut sibling = picture(44, 42, 16.0);

@@ -1,7 +1,7 @@
 //! The strategy that runs the glyph pipeline for a frame: draw it straight
 //! onto the target view, content and overlays together.
 //!
-//! Owns: that draw, and the drain of install-time observations after it.
+//! Owns: that draw.
 //!
 //! Must not: decide which strategy applies, acquire or present a surface.
 
@@ -13,14 +13,12 @@ use romacs_renderer_wgpu::WgpuRenderer;
 /// `composition_view`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn onto_target(
-    acquired: &super::surface::SurfaceAcquired,
     renderer: &mut WgpuRenderer,
     native: &GuiFrameNativeWindowState,
     render: &mut GuiFrameRenderState,
     composition_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     inputs: &FrameDrawInputs<'_>,
-    accept_derived_effects: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     super::render_frame_window_contents(
         renderer,
@@ -37,20 +35,6 @@ pub(super) fn onto_target(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    drain_continuity(acquired, render, accept_derived_effects);
     render.mark_active_visuals_dirty();
     Ok(())
-}
-
-/// Drain the observations measured at install.
-///
-/// Called after the content is drawn. Takes the acquisition proof because the
-/// drain is one-shot: running it above a surface-loss return would consume
-/// what was measured at install for a frame that is then abandoned.
-fn drain_continuity(
-    acquired: &super::surface::SurfaceAcquired,
-    render: &mut GuiFrameRenderState,
-    accept_derived_effects: bool,
-) {
-    render.take_pending_continuity(acquired, accept_derived_effects);
 }

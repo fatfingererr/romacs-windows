@@ -986,37 +986,6 @@ impl GuiFrameRenderState {
     pub(super) fn begin_presentable_render(&mut self) {
         self.compositor.dirty = false;
         self.compositor.cursor_dirty = false;
-        // The measurement baseline advances here and nowhere else, because this
-        // is the first point at which the retained presentation is committed to
-        // reaching the screen. Advancing it at install instead would let a
-        // presentation that was superseded before any frame drew it become the
-        // thing the next commit is measured against — see the note on
-        // `FrameCompositor::baseline`.
-        let Some(frame) = self.compositor.current_frame.as_ref() else {
-            return;
-        };
-        let presentation = frame.presentation_id;
-        if self
-            .compositor
-            .baseline
-            .as_ref()
-            .is_some_and(|baseline| baseline.presentation == presentation)
-        {
-            // Already the baseline. Composing the same presentation again — a
-            // cursor blink, a pointer repaint — must not re-promote, or the
-            // staged anchors (now empty, or belonging to a later install) would
-            // replace the ones this presentation was measured with.
-            return;
-        }
-        let window_infos = frame.window_infos.clone();
-        self.compositor.baseline = Some(super::frame_compositor::MeasurementBaseline {
-            presentation,
-            window_infos,
-        });
-        self.compositor.scroll_anchors =
-            std::mem::take(&mut self.compositor.incoming_scroll_anchors);
-        self.compositor.reflow_imprints =
-            std::mem::take(&mut self.compositor.incoming_reflow_imprints);
     }
 
     pub(super) fn set_dirty(&mut self, dirty: bool) {
@@ -1099,24 +1068,7 @@ impl GuiFrameRenderState {
     pub(super) fn set_current_frame(
         &mut self,
         frame: Option<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
-        scroll_anchors: super::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: super::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
-        // Selection is observed unconditionally: it is not layout motion.
-        self.observe_selection_change(frame.as_ref());
-        // Viewport and reflow are measured against the
-        // presentation being replaced, while both sets of anchors are still in
-        // hand — but only when this presentation is something to travel to.
-        super::frame_compositor::layout_continuity::LayoutContinuity::of(
-            frame.as_ref(),
-            &scroll_anchors,
-            &reflow_imprints,
-        )
-        .apply(self);
-        // Staged, not installed: these describe the incoming presentation, and
-        // they become the baseline only if a frame is actually drawn from it.
-        self.compositor.incoming_reflow_imprints = reflow_imprints;
-        self.compositor.incoming_scroll_anchors = scroll_anchors;
         let before = self.active_pointer_damage();
         let previous_presentation = self
             .compositor

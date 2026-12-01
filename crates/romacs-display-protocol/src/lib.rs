@@ -36,7 +36,6 @@ pub mod pane_picture;
 pub mod pane_sink;
 pub mod present_mapping;
 pub mod present_trace;
-pub mod presentation_origin;
 pub(crate) mod presented_frame;
 pub mod presented_pointer;
 pub mod scene;

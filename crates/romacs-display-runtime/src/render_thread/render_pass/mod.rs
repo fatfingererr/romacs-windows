@@ -18,20 +18,12 @@
 //! Must not: know how any single phase draws. When a body here grows past
 //! "call the phase, check the outcome", it belongs in a phase.
 //!
-//! Two orderings are load-bearing, and each is commented where it happens
-//! because the `?` between them is what makes it matter:
-//!
-//! 1. The frame itself is materialized *after* the surface is acquired.
-//!    Acquisition has several early returns, so taking the frame first is work
-//!    thrown away outright on any lost, outdated or occluded surface.
-//! 2. The continuity drain runs *after* the surface-loss paths — it is in
-//!    `full_render::drain_continuity`, below every `?` here. An observation
-//!    dropped on one of those returns would be lost with no later chance to
-//!    read it.
-//!
-//! Both are enforced by [`surface::SurfaceAcquired`], which only
-//! `surface::acquire_current_texture` can construct and which both phases
-//! require. Moving one of them above acquisition does not compile.
+//! One ordering is load-bearing: the frame itself is materialized *after*
+//! the surface is acquired. Acquisition has several early returns, so taking
+//! the frame first is work thrown away outright on any lost, outdated or
+//! occluded surface. [`surface::SurfaceAcquired`], which only
+//! `surface::acquire_current_texture` can construct, enforces it: moving the
+//! take above acquisition does not compile.
 
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
@@ -236,7 +228,7 @@ fn render_frame_window_contents_reserved(
     // cursor. The frame's stored cursor geometry is no longer mutated here,
     // so the materialized frame stays a pure function of the layout snapshot.
 
-    // Targets were admitted without draining the retained frame or continuity.
+    // Targets were admitted without draining the retained frame.
     // Validate geometry before acquisition; obscured content is not drawable.
     let native_mapping = render
         .present_mapping()
@@ -403,14 +395,12 @@ fn render_frame_window_contents_reserved(
     }
 
     let draw_result = full_render::onto_target(
-        &acquired,
         renderer,
         native,
         render,
         &composition_view,
         &frame,
         &inputs,
-        feature_plan.accept_derived_effects,
     );
     if let Err(error) = draw_result {
         // Submit what was drawn into `output` before it is dropped.

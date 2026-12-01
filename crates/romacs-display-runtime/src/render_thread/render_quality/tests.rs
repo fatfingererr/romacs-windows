@@ -43,7 +43,6 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
     assert_eq!(
         policy.plan_frame(true),
         RenderFeaturePlan {
-            accept_derived_effects: false,
             apply_frame_post: false,
         }
     );

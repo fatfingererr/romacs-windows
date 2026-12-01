@@ -920,70 +920,6 @@ pub struct PresentedWindowRegions {
     pub bottom_divider: Option<Rect>,
 }
 
-/// Canonical frame-space clip for paint owned by a buffer viewport.
-///
-/// Construction stays private so transition producers cannot accidentally
-/// substitute a window's outer bounds and animate window chrome.
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BufferViewportRegion(Rect);
-
-impl BufferViewportRegion {
-    #[must_use]
-    pub const fn bounds(self) -> Rect {
-        self.0
-    }
-}
-
-impl PresentedWindowRegions {
-    /// Resolve the contiguous body band owned by the displayed buffer.
-    ///
-    /// Margins and fringes participate because their paint follows buffer
-    /// rows. Scroll bars, lines, and dividers remain stable window chrome.
-    #[must_use]
-    pub fn buffer_viewport(self) -> Option<BufferViewportRegion> {
-        let body = self.text_body;
-        if !rect_is_positive_and_finite(body) {
-            return None;
-        }
-
-        let mut left = body.x;
-        let mut right = body.right();
-        for band in [
-            self.left_margin,
-            self.right_margin,
-            self.left_fringe,
-            self.right_fringe,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !rect_is_positive_and_finite(band) || band.y != body.y || band.height != body.height
-            {
-                return None;
-            }
-            left = left.min(band.x);
-            right = right.max(band.right());
-        }
-
-        Some(BufferViewportRegion(Rect::new(
-            left,
-            body.y,
-            right - left,
-            body.height,
-        )))
-    }
-}
-
-fn rect_is_positive_and_finite(rect: Rect) -> bool {
-    rect.x.is_finite()
-        && rect.y.is_finite()
-        && rect.width.is_finite()
-        && rect.height.is_finite()
-        && rect.width > 0.0
-        && rect.height > 0.0
-}
-
 /// Atomic geometry state for one window in a presentation.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 // This is a by-value protocol snapshot. Boxing `Complete` would add allocation
@@ -1000,16 +936,6 @@ pub enum PresentedWindowGeometry {
     },
 }
 
-impl PresentedWindowGeometry {
-    #[must_use]
-    pub fn buffer_viewport(self) -> Option<BufferViewportRegion> {
-        match self {
-            Self::Complete { regions, .. } => regions.buffer_viewport(),
-            Self::Skipped { .. } => None,
-        }
-    }
-}
-
 impl Default for PresentedWindowGeometry {
     fn default() -> Self {
         Self::Skipped {
@@ -1019,7 +945,7 @@ impl Default for PresentedWindowGeometry {
     }
 }
 
-/// Per-window metadata for animation transition detection
+/// Per-window metadata of a presentation.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowInfo {
     /// Window pointer as i64 (unique window identifier)
@@ -1032,17 +958,6 @@ pub struct WindowInfo {
     pub window_end: i64,
     /// Total buffer size in characters (BUF_Z)
     pub buffer_size: i64,
-    /// The displayed buffer's modification tick, GNU's `MODIFF`.
-    ///
-    /// Presentation continuity uses this to decide whether scroll displacement
-    /// between two presentations can be measured exactly. Two presentations of
-    /// the same buffer at the same tick show the same text, so a row whose
-    /// character range appears in both is genuinely the same row and the pixel
-    /// difference is the scroll distance. If the tick moved, an equal-length
-    /// edit could leave every character range plausible while the text beneath
-    /// changed, which makes a row match wrong rather than merely ambiguous.
-    /// `buffer_size` is not a substitute for the same reason.
-    pub buffer_modiff: crate::presentation_origin::BufferModiff,
     /// Frame-absolute window bounds (includes mode-line)
     pub bounds: Rect,
     /// Atomically installed geometry from the same presentation.
@@ -1097,13 +1012,6 @@ pub struct FrameGlyphBuffer {
     pub presentation_id: crate::frame_chrome::PresentationId,
     /// Canonical frame ancestry/placement for this presentation.
     pub frame_placement: crate::presented_frame::PresentedFramePlacement,
-    /// Why this presentation was produced.
-    ///
-    /// Carried here and not only on the `FrameDisplayState` it was
-    /// materialized from, because the compositor holds a `FrameGlyphBuffer`:
-    /// provenance that stops at materialization never reaches the only code
-    /// that reads it.
-    pub origin: crate::presentation_origin::PresentationOrigin,
     /// Frame dimensions
     pub width: f32,
     pub height: f32,
@@ -1159,7 +1067,7 @@ pub struct FrameGlyphBuffer {
     /// Presentation-qualified semantic regions and exact text positions.
     presented_hit_index: crate::presented_pointer::PresentedHitIndex,
 
-    /// Per-window metadata for animation detection
+    /// Per-window metadata
     pub window_infos: Vec<WindowInfo>,
 
     /// The windows drawn as panes over the glyphs, none in GNU's look.
@@ -1278,13 +1186,12 @@ impl FrameGlyphBuffer {
             char_fonts: _,
             shaped_clusters: _,
             // The cursors, drawn apart, and what names one presentation of
-            // the frame: where it is placed, why it was made, which layout
+            // the frame: where it is placed, which layout
             // made it, what input it answers, how to hit-test and scroll it.
             window_cursors: _,
             cursor_blinked_off: _,
             presentation_id: _,
             frame_placement: _,
-            origin: _,
             layout_identity: _,
             presented_pointer: _,
             presented_pointer_source: _,
@@ -1589,7 +1496,6 @@ impl FrameGlyphBuffer {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
             presentation_id: crate::frame_chrome::PresentationId::default(),
             frame_placement: crate::presented_frame::PresentedFramePlacement::default(),
-            origin: crate::presentation_origin::PresentationOrigin::Ordinary,
             width: 0.0,
             height: 0.0,
             char_width: 8.0,
@@ -2179,7 +2085,7 @@ impl FrameGlyphBuffer {
         self.window_cursors.iter_mut().find(|c| c.active)
     }
 
-    /// Add per-window metadata for animation detection
+    /// Add per-window metadata
     pub fn add_window_info(
         &mut self,
         window_id: DisplayWindowId,
@@ -2187,7 +2093,6 @@ impl FrameGlyphBuffer {
         window_start: i64,
         window_end: i64,
         buffer_size: i64,
-        buffer_modiff: crate::presentation_origin::BufferModiff,
         x: f32,
         y: f32,
         width: f32,
@@ -2206,7 +2111,6 @@ impl FrameGlyphBuffer {
             window_start,
             window_end,
             buffer_size,
-            buffer_modiff,
             bounds: Rect::new(x, y, width, height),
             geometry: PresentedWindowGeometry::Skipped {
                 cell_origin: PresentedCellOrigin::default(),

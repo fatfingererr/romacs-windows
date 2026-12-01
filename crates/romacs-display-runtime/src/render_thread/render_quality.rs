@@ -91,7 +91,6 @@ impl FramePostDisposition {
 /// Immutable decisions needed to execute one committed frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RenderFeaturePlan {
-    pub(super) accept_derived_effects: bool,
     pub(super) apply_frame_post: bool,
 }
 
@@ -208,9 +207,7 @@ impl RenderQualityPolicy {
     }
 
     pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
-        let full = self.mode == QualityMode::Full;
         RenderFeaturePlan {
-            accept_derived_effects: full,
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
     }
