@@ -553,7 +553,10 @@ read nested in another's restores the outer one's.")
   "keyboard.c read_char for a special EVENT such as (focus-in FRAME): run
 its `special-event-map' binding at once, outside any key sequence, with
 EVENT as its keys.  Value: whether EVENT ran a command.  A VM without
-GNU's preloaded Lisp has the bindings but not frame.el's handlers."
+GNU's preloaded Lisp has the bindings but not frame.el's handlers.  A
+keymap primitive comes first: a VM's first one binds `special-event-map'
+(keymap.rs `ensure_keymaps'), and a VM that reads no key has run none."
+  (current-global-map)
   (let ((command (lookup-key special-event-map (vector (if (consp event) (car event) event)))))
     (when (commandp command)
       (setq last-input-event event)

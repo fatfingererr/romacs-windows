@@ -68,12 +68,13 @@ innermost-loop checks, which need recursive minibuffers)."
 
 (defun romacs--minibuf-bind-keys ()
   "Bind C-g, C-j and RET in the top-level `minibuffer-local-map' where
-nothing binds them, once per VM, on its first minibuffer read.  Not at
-prelude time: a keymap primitive's first use installs VM2's own
-`global-map' and `esc-map', and subr.el's `defvar's of GNU's would then
-change nothing."
+nothing binds them, once per VM, on its first minibuffer read, unless
+GNU's minibuffer.el loaded, whose bindings a user may since have
+removed.  Not at prelude time: a keymap primitive's first use installs
+VM2's own `global-map' and `esc-map', and subr.el's `defvar's of GNU's
+would then change nothing."
   (let ((map (default-toplevel-value 'minibuffer-local-map)))
-    (when (and (not romacs--minibuf-keys-bound) (keymapp map))
+    (when (and (not romacs--minibuf-keys-bound) (not (featurep 'minibuffer)) (keymapp map))
       (setq romacs--minibuf-keys-bound t)
       (unless (lookup-key map "\C-g") (define-key map "\C-g" 'abort-minibuffers))
       (unless (lookup-key map "\n") (define-key map "\n" 'exit-minibuffer))

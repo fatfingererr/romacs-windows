@@ -329,3 +329,16 @@ fn gnu_c_commands_have_gnu_interactive_forms() {
     expressions.push(motion);
     assert_matches("", &expressions);
 }
+
+/// GNU's minibuffer.el binds C-g, C-j and RET; a key a user unbinds stays
+/// unbound across minibuffer reads, which bind their stand-ins only where
+/// minibuffer.el never loaded.
+#[test]
+fn a_minibuffer_read_keeps_a_key_the_user_unbound() {
+    let mut vm = gnu_lisp(&[]);
+    let form = "(progn (define-key minibuffer-local-map \"\\C-j\" nil)
+                  (condition-case nil (read-string \"x\") (error nil))
+                  (list (lookup-key minibuffer-local-map \"\\C-j\") (lookup-key minibuffer-local-map \"\\r\")))";
+    let got = vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    assert_eq!(got, "(nil exit-minibuffer)");
+}

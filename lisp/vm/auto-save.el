@@ -5,8 +5,9 @@
 
 ;;; Commentary:
 
-;; The Lisp half of the `do-auto-save' subr (prims/autosave.rs), which
-;; evaluates this form once per VM on first use. It transcribes
+;; The Lisp half of the `do-auto-save' subr (prims/autosave.rs), evaluated
+;; once per VM with its prelude (prims/mod.rs `PRELUDES'), or by the subr
+;; on first use in a VM without one. It transcribes
 ;; fileio.c:6315-6516 over the native `romacs--auto-save-1' (auto_save_1,
 ;; which sets `auto_saving'), `romacs--auto-save-done' (its unwind),
 ;; `romacs--auto-saved-tick' (BUF_AUTOSAVE_MODIFF = BUF_MODIFF),

@@ -245,6 +245,15 @@ mod tests {
         (vm, Default::default(), crate::presentation::Presentation::new())
     }
 
+    /// The workspace takes subr.el's `undefined' over keyboard.el's
+    /// stand-in: while a macro is defined, an undefined key signals.
+    #[test]
+    fn the_workspace_takes_gnu_undefined() {
+        let (mut vm, _, _) = workspace();
+        let got = vm.eval_source("(let ((defining-kbd-macro t)) (condition-case nil (progn (undefined) 'messaged) (error 'signalled)))").unwrap();
+        assert_eq!(got.display().unwrap(), "signalled");
+    }
+
     /// A key hint's face reaches the echo area and what shows its messages.
     #[test]
     fn a_message_keeps_its_faces_to_the_echo_area() {
