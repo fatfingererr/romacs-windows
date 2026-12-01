@@ -687,5 +687,138 @@ journals what its harness writes."
           (should (= asked 1)))
       (delete-directory root t))))
 
+(ert-deftest romacs-agent-agy-subagent-lifecycle-tracks-live-workers ()
+  (require 'romacs-agent-ui)
+  (require 'romacs-agent-log-activity)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
+      (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+      ;; Turn 1: launch two subagents; tool_call_update completes with no rawOutput while subagents run.
+      (let ((prompt (romacs-agent--agy-input session "launch two" 10)))
+        (romacs-agent--line session prompt)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-1" "name" "invoke_subagent" "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "Forge Auditor" "TypeName" "research" "Prompt" "Audit forge"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-1" "name" "invoke_subagent" "status" "completed"
+                "args" (romacs-mcp--object "Role" "Forge Auditor" "TypeName" "research" "Prompt" "Audit forge"))
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-2" "name" "default_api:invoke_subagent" "status" "in_progress"
+                "args" (romacs-mcp--object "TypeName" "self" "Model" "pro" "Workspace" "share"
+                                           "Prompt" "Fix impact precision\nMore detail"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-2" "name" "default_api:invoke_subagent"
+                "status" "completed"
+                "args" (romacs-mcp--object "TypeName" "self" "Model" "pro" "Workspace" "share"
+                                           "Prompt" "Fix impact precision\nMore detail"))
+        ;; Both subagents stay running after invoke_subagent returns and show in the live activity view.
+        (should (= (hash-table-count (romacs-agent-subagents session)) 2))
+        (let ((r1 (gethash "sa-1" (romacs-agent-subagents session)))
+              (r2 (gethash "sa-2" (romacs-agent-subagents session))))
+          (should (equal (plist-get r1 :state) "running"))
+          (should (eq (plist-get r1 :subagent) t))
+          (should (equal (plist-get r1 :title) "Forge Auditor"))
+          (should (equal (plist-get r2 :state) "running"))
+          (should (equal (plist-get r2 :title) "Fix impact precision")))
+        (let ((lines (romacs-agent-log-activity-lines (hash-table-values (romacs-agent-subagents session)) 80)))
+          (should (string-match-p "Subagents (2)" lines))
+          (should (string-match-p "Forge Auditor" lines))
+          (should (string-match-p "Fix impact precision" lines)))
+        ;; Ending the prompt cleanly completes all subagents launched in that prompt.
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (equal (plist-get (gethash "sa-1" (romacs-agent-subagents session)) :state) "completed"))
+        (should (equal (plist-get (gethash "sa-2" (romacs-agent-subagents session)) :state) "completed"))
+        (should-not (plist-get (romacs-agent-driver-state session) :subagents))
+        (should (string-empty-p
+                 (romacs-agent-log-activity-lines (hash-table-values (romacs-agent-subagents session)) 80))))
+      ;; Turn 2: failed launch ends immediately; cancelled turn stops running subagent.
+      (let ((prompt (romacs-agent--agy-input session "try again" 11)))
+        (romacs-agent--line session prompt)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-fail" "name" "invoke_subagent" "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "Broken Worker" "TypeName" "self" "Prompt" "x"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-fail" "name" "invoke_subagent" "status" "failed"
+                "rawOutput" "unknown type")
+        (should (equal (plist-get (gethash "sa-fail" (romacs-agent-subagents session)) :state) "failed"))
+        ;; Direct completed without prior tool_call starts and stays running until cancelled.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-cut" "name" "invoke_subagent" "status" "completed"
+                "args" (romacs-mcp--object "Role" "Cut Worker" "TypeName" "self" "Prompt" "x"))
+        (should (equal (plist-get (gethash "sa-cut" (romacs-agent-subagents session)) :state) "running"))
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "cancelled"))
+        (should (equal (plist-get (gethash "sa-cut" (romacs-agent-subagents session)) :state) "cancelled"))
+        (should-not (plist-get (romacs-agent-driver-state session) :subagents))))))
+
+(ert-deftest romacs-agent-agy-subagent-messaging-and-management ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (let ((prompt (romacs-agent--agy-input session "orchestrate" 12)))
+        (romacs-agent--line session prompt)
+        (echo)
+        ;; Launch two subagents with conversationId returned on tool_call_update.
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-a" "name" "invoke_subagent" "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "Alpha" "TypeName" "self" "Model" "pro" "Prompt" "Do A"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-a" "name" "invoke_subagent" "status" "completed"
+                "args" (romacs-mcp--object "Role" "Alpha" "TypeName" "self" "Model" "pro" "Prompt" "Do A")
+                "rawOutput" (romacs-mcp--object "conversationId" "conv-alpha"))
+        (update "sessionUpdate" "tool_call" "toolCallId" "sa-b" "name" "invoke_subagent" "status" "in_progress"
+                "args" (romacs-mcp--object "Role" "Beta" "TypeName" "research" "Prompt" "Do B"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-b" "name" "invoke_subagent" "status" "completed"
+                "args" (romacs-mcp--object "Role" "Beta" "TypeName" "research" "Prompt" "Do B")
+                "rawOutput" "{\"conversationId\":\"conv-beta\"}")
+        ;; send_message resolves recipient title and updates worker activity.
+        (update "sessionUpdate" "tool_call" "toolCallId" "msg-1" "name" "send_message" "status" "in_progress"
+                "args" (romacs-mcp--object "Recipient" "conv-alpha" "Message" "Focus on tests"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "msg-1" "name" "send_message" "status" "completed"
+                "args" (romacs-mcp--object "Recipient" "conv-alpha" "Message" "Focus on tests"))
+        (let ((msg-ev (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool)
+                                                   (equal (plist-get e :id) "msg-1")
+                                                   (eq (plist-get e :state) 'started)))
+                                  seen)))
+          (should (equal (plist-get msg-ev :name) "Message subagent"))
+          (should (equal (gethash "recipient_title" (plist-get msg-ev :input)) "Alpha")))
+        (should (equal (plist-get (gethash "sa-a" (romacs-agent-subagents session)) :activity) "Message sent"))
+        ;; manage_subagents kill stops only conv-alpha; kill_all stops conv-beta.
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "kill-1" "name" "manage_subagents" "status" "completed"
+                "args" (romacs-mcp--object "Action" "kill" "ConversationIds" ["conv-alpha"]))
+        (should (equal (plist-get (gethash "sa-a" (romacs-agent-subagents session)) :state) "cancelled"))
+        (should (equal (plist-get (gethash "sa-b" (romacs-agent-subagents session)) :state) "running"))
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "kill-2" "name" "manage_subagents" "status" "completed"
+                "args" (romacs-mcp--object "Action" "kill_all"))
+        (should (equal (plist-get (gethash "sa-b" (romacs-agent-subagents session)) :state) "cancelled"))
+        (should-not (plist-get (romacs-agent-driver-state session) :subagents))
+        ;; define_subagent normalizes cleanly.
+        (pcase-let ((`(,name ,input)
+                     (romacs-agent--agy-tool
+                      (romacs-mcp--object "name" "define_subagent"
+                                          "args" (romacs-mcp--object "Name" "reviewer" "Description" "Reviews PRs")))))
+          (should (equal name "Define subagent"))
+          (should (equal (gethash "name" input) "reviewer"))
+          (should (equal (gethash "description" input) "Reviews PRs")))))))
+
+(ert-deftest romacs-agent-agy-interrupted-resume-ends-subagents ()
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with (:harness-session "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+                                 :interrupted t :input-seq 3
+                                 :driver-state '(:subagents (("sa-old" nil "Stale Worker" "session/prompt:1"))))
+    (let ((romacs-agent-ui--children-timer 'coalesced))
+      (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+      (romacs-agent-ui-track-workers
+       session '(:type task :id "sa-old" :task "sa-old" :state started :subagent t :background t :title "Stale Worker"))
+      (let ((resume (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+        (echo)
+        (out "jsonrpc" "2.0" "id" (gethash "id" resume)
+             "result" (romacs-agent-agy-tests--session-result "cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+        (should (equal (plist-get (gethash "sa-old" (romacs-agent-subagents session)) :state) "cancelled"))
+        (should-not (plist-get (romacs-agent-driver-state session) :subagents))))))
+
 (provide 'romacs-agent-agy-tests)
 ;;; romacs-agent-agy-tests.el ends here

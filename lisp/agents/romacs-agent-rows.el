@@ -232,7 +232,9 @@ known."
 (defun romacs-agent-rows--message-body (input _output)
   "A message this chat sent another thread, quoted and dim
 \(`romacs-agent-ui-sent'): not words for the user."
-  (romacs-agent-rows-quoted (or (romacs-agent-rows--field input "message") (romacs-agent-rows--field input "text"))
+  (romacs-agent-rows-quoted (or (romacs-agent-rows--field input "message")
+                                (romacs-agent-rows--field input "text")
+                                (romacs-agent-rows--field input "prompt"))
                             'romacs-agent-ui-sent))
 
 (romacs-agent-rows-define
@@ -309,17 +311,95 @@ and its usage after it).  RET still shows all of it."
     (string-trim report)))
 
 
+(defun romacs-agent-rows--agent-ended (input output)
+  "Row text for an Agent or Task call with INPUT that ended with OUTPUT."
+  (let* ((base (romacs-agent-rows--delegated (or (romacs-agent-rows--field input "description") "task")
+                                             (romacs-agent-rows--field input "subagent_type")))
+         (report (romacs-agent-rows-report (or output "")))
+         (record (romacs-agent-rows--json report))
+         (line (and (not record) (romacs-agent-rows--line report))))
+    (cond ((and record (or (romacs-agent-rows--field record "state") (romacs-agent-rows--field record "status")))
+           (concat base (romacs-agent-rows--started record)))
+          ((and record (or (romacs-agent-rows--field record "conversationId")
+                           (romacs-agent-rows--field record "conversation_id")))
+           (concat base (romacs-agent-rows--dim " · started")))
+          ((and (stringp line) (not (string-empty-p line)))
+           (concat base (romacs-agent-rows--dim " · ")
+                   (truncate-string-to-width line 60 nil nil "…")))
+          (t base))))
+
 (dolist (name '("Agent" "Task"))
   (romacs-agent-rows-define
    name
    :row (lambda (input) (romacs-agent-rows--delegated (or (romacs-agent-rows--field input "description") "task")
                                                        (romacs-agent-rows--field input "subagent_type")))
    ;; Its report's first line: the whole report is RET away.
-   :ended (lambda (input output)
-            (concat (romacs-agent-rows--delegated (or (romacs-agent-rows--field input "description") "task")
-                                                  (romacs-agent-rows--field input "subagent_type"))
-                    (romacs-agent-rows--dim " · ")
-                    (truncate-string-to-width (romacs-agent-rows--line (romacs-agent-rows-report (or output ""))) 60 nil nil "…")))))
+   :ended #'romacs-agent-rows--agent-ended))
+
+(defun romacs-agent-rows--subagent-target (input)
+  "Recipient label for a harness subagent message INPUT."
+  (or (romacs-agent-rows--field input "recipient_title")
+      (when-let* ((id (or (romacs-agent-rows--field input "recipient")
+                          (when-let* ((recs (romacs-agent-rows--get input "receivers"))
+                                      ((vectorp recs)) ((> (length recs) 0))
+                                      ((stringp (aref recs 0))))
+                            (aref recs 0))))
+                  ((not (string-empty-p id))))
+        (if (string-match-p "\\`[0-9a-fA-F]\\{8\\}-[0-9a-fA-F]\\{4\\}-" id)
+            (substring id 0 8)
+          (truncate-string-to-width (romacs-agent-rows--line id) 36 nil nil "…")))
+      "subagent"))
+
+(romacs-agent-rows-define
+ "Message subagent"
+ :row (lambda (input)
+        (concat (romacs-agent-glyph-styled 'message) " → "
+                (propertize (romacs-agent-rows--subagent-target input) 'face 'romacs-agent-message)))
+ :ended (lambda (input output)
+          (let ((outcome (romacs-agent-rows-outcome output)))
+            (concat (romacs-agent-glyph-styled 'message) " → "
+                    (propertize (romacs-agent-rows--subagent-target input) 'face 'romacs-agent-message)
+                    (if (string-empty-p outcome) (romacs-agent-rows--dim " · sent") outcome))))
+ :body #'romacs-agent-rows--message-body)
+
+(defun romacs-agent-rows--manage-subagents (input past)
+  "Row text for a `Manage subagents' call with INPUT; PAST uses past tense."
+  (let* ((action (or (romacs-agent-rows--field input "action") "list"))
+         (ids (romacs-agent-rows--get input "conversation_ids"))
+         (count (and (vectorp ids) (length ids)))
+         (verb (pcase action
+                 ("kill_all" (if past "stopped all subagents" "stop all subagents"))
+                 ("kill" (format "%s %s" (if past "stopped" "stop")
+                                 (if (and count (> count 1))
+                                     (romacs-agent-rows--plural count "subagent")
+                                   "subagent")))
+                 ("list" "list subagents")
+                 (_ (format "%s subagents" action)))))
+    (concat (romacs-agent-glyph-styled 'tasks) " " verb)))
+
+(romacs-agent-rows-define
+ "Manage subagents"
+ :row (lambda (input) (romacs-agent-rows--manage-subagents input nil))
+ :ended (lambda (input output)
+          (concat (romacs-agent-rows--manage-subagents input t)
+                  (romacs-agent-rows-outcome output))))
+
+(romacs-agent-rows-define
+ "Define subagent"
+ :row (lambda (input)
+        (let ((name (or (romacs-agent-rows--field input "name") "subagent"))
+              (desc (romacs-agent-rows--field input "description")))
+          (concat (romacs-agent-glyph-styled 'delegate) " define "
+                  (propertize name 'face 'romacs-agent-delegate)
+                  (if (and desc (not (string-empty-p (string-trim desc))))
+                      (romacs-agent-rows--dim
+                       (concat " · " (truncate-string-to-width (romacs-agent-rows--line desc) 48 nil nil "…")))
+                    ""))))
+ :ended (lambda (input output)
+          (let ((name (or (romacs-agent-rows--field input "name") "subagent")))
+            (concat (romacs-agent-glyph-styled 'delegate) " defined "
+                    (propertize name 'face 'romacs-agent-delegate)
+                    (romacs-agent-rows-outcome output)))))
 
 ;;; Tasks: one line each
 

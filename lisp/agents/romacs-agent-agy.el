@@ -540,8 +540,94 @@ toggling `--dangerously-skip-permissions' is required."
       (puthash "limit" (1+ (- end start)) input))
     input))
 
-(defun romacs-agent--agy-tool (update)
-  "Return (NAME INPUT) for ACP tool_call/tool_call_update UPDATE."
+(defun romacs-agent--agy-first-line (text)
+  "First non-blank trimmed line of TEXT, or nil."
+  (when (and (stringp text) (string-match "\\`[ \t\n\r]*\\([^\n\r]+\\)" text))
+    (let ((line (string-trim (match-string 1 text))))
+      (unless (string-empty-p line) line))))
+
+(defun romacs-agent--agy-non-blank (value)
+  "Trimmed VALUE when it is a non-blank string, else nil."
+  (when (stringp value)
+    (let ((trimmed (string-trim value)))
+      (unless (string-empty-p trimmed) trimmed))))
+
+(defun romacs-agent--agy-subagent-title (args)
+  "Display title for an `invoke_subagent' call from ARGS."
+  (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Role" args)))
+      (when-let* ((line (romacs-agent--agy-first-line (romacs-agent--value (gethash "Prompt" args)))))
+        (truncate-string-to-width line 60 nil nil "…"))
+      (romacs-agent--agy-non-blank (romacs-agent--value (gethash "TypeName" args)))
+      "subagent"))
+
+(defun romacs-agent--agy-subagent-type (args)
+  "Subtitle string (type, model, workspace) for `invoke_subagent' ARGS, or nil."
+  (let* ((type-name (romacs-agent--agy-non-blank (romacs-agent--value (gethash "TypeName" args))))
+         (model (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Model" args))))
+         (workspace (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Workspace" args))))
+         (parts (delq nil (list type-name
+                                (and model (not (equal model "inherit")) model)
+                                (and workspace (not (equal workspace "inherit")) workspace)))))
+    (when parts (string-join parts " · "))))
+
+(defun romacs-agent--agy-tool-subagent-input (args)
+  "Convert `invoke_subagent' ARGS into an Agent row's input object."
+  (let ((input (romacs-mcp--object "description" (romacs-agent--agy-subagent-title args)))
+        (sub-type (romacs-agent--agy-subagent-type args))
+        (prompt (romacs-agent--value (gethash "Prompt" args)))
+        (model (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Model" args))))
+        (workspace (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Workspace" args)))))
+    (when sub-type (puthash "subagent_type" sub-type input))
+    (when (and (stringp prompt) (not (string-empty-p prompt))) (puthash "prompt" prompt input))
+    (when (and model (not (equal model "inherit"))) (puthash "model" model input))
+    (when (and workspace (not (equal workspace "inherit"))) (puthash "workspace" workspace input))
+    input))
+
+(defun romacs-agent--agy-subagent-entry (subagents id)
+  "Find SUBAGENTS entry (TOOL-ID CONV-ID TITLE PROMPT-ID) matching ID."
+  (when (stringp id)
+    (cl-find-if (lambda (entry) (or (equal (car entry) id) (equal (nth 1 entry) id)))
+                subagents)))
+
+(defun romacs-agent--agy-subagent-conv-id (update)
+  "Extract subagent `conversationId' from ACP UPDATE output, or nil."
+  (let* ((raw (romacs-agent--value (gethash "rawOutput" update)))
+         (obj (cond ((hash-table-p raw) raw)
+                    ((and (stringp raw) (string-match-p "\\`[ \t\n]*{" raw))
+                     (ignore-errors (json-parse-string raw :object-type 'hash-table :null-object nil :false-object nil)))
+                    ((when-let* ((text (romacs-agent--agy-content-text (gethash "content" update)))
+                                 ((string-match-p "\\`[ \t\n]*{" text)))
+                       (ignore-errors (json-parse-string text :object-type 'hash-table :null-object nil :false-object nil)))))))
+    (when (hash-table-p obj)
+      (romacs-agent--agy-non-blank (or (romacs-agent--value (gethash "conversationId" obj))
+                                       (romacs-agent--value (gethash "conversation_id" obj)))))))
+
+(defun romacs-agent--agy-tool-message-input (args subagents)
+  "Convert `send_message' ARGS into a `Message subagent' input object."
+  (let* ((recipient (romacs-agent--value (gethash "Recipient" args)))
+         (entry (romacs-agent--agy-subagent-entry subagents recipient))
+         (input (romacs-mcp--object "recipient" (or recipient "")
+                                    "message" (or (romacs-agent--value (gethash "Message" args)) ""))))
+    (when (nth 2 entry) (puthash "recipient_title" (nth 2 entry) input))
+    input))
+
+(defun romacs-agent--agy-tool-manage-input (args)
+  "Convert `manage_subagents' ARGS into a `Manage subagents' input object."
+  (let ((input (romacs-mcp--object "action" (or (romacs-agent--value (gethash "Action" args)) "list")))
+        (ids (romacs-agent--value (gethash "ConversationIds" args))))
+    (when (vectorp ids) (puthash "conversation_ids" ids input))
+    input))
+
+(defun romacs-agent--agy-tool-define-input (args)
+  "Convert `define_subagent' ARGS into a `Define subagent' input object."
+  (let ((input (romacs-mcp--object "name" (or (romacs-agent--value (gethash "Name" args)) "subagent")))
+        (desc (romacs-agent--value (gethash "Description" args))))
+    (when (stringp desc) (puthash "description" desc input))
+    input))
+
+(defun romacs-agent--agy-tool (update &optional subagents)
+  "Return (NAME INPUT) for ACP tool_call/tool_call_update UPDATE.
+SUBAGENTS is the driver state's active subagent list, when available."
   (let* ((name (romacs-agent--agy-tool-name (or (romacs-agent--value (gethash "name" update))
                                                 (romacs-agent--value (gethash "title" update)))))
          (args (or (and (hash-table-p (gethash "args" update)) (gethash "args" update))
@@ -569,6 +655,10 @@ toggling `--dangerously-skip-permissions' is required."
       ("search_web" (list "WebSearch" (romacs-mcp--object "query" (or (romacs-agent--value (gethash "query" args)) ""))))
       ("read_url" (list "WebFetch" (romacs-mcp--object "url" (or (romacs-agent--value (gethash "Url" args))
                                                                  (romacs-agent--value (gethash "url" args)) ""))))
+      ("invoke_subagent" (list "Agent" (romacs-agent--agy-tool-subagent-input args)))
+      ("send_message" (list "Message subagent" (romacs-agent--agy-tool-message-input args subagents)))
+      ("manage_subagents" (list "Manage subagents" (romacs-agent--agy-tool-manage-input args)))
+      ("define_subagent" (list "Define subagent" (romacs-agent--agy-tool-define-input args)))
       (_ (list name args)))))
 
 (defun romacs-agent--agy-content-text (content)
@@ -679,6 +769,23 @@ with OPTIONS."
       (push (list :config "mode" want-mode) configs))
     (nreverse configs)))
 
+(defun romacs-agent--agy-end-subagents (state end-state &optional prompt-id)
+  "Task and state events ending active subagents in STATE with END-STATE.
+When PROMPT-ID is non-nil, only entries launched in PROMPT-ID (or with no
+recorded prompt id) are ended."
+  (when-let* ((subagents (plist-get state :subagents)))
+    (let ((ending nil)
+          (remaining nil))
+      (dolist (entry subagents)
+        (if (or (null prompt-id) (null (nth 3 entry)) (equal (nth 3 entry) prompt-id))
+            (push entry ending)
+          (push entry remaining)))
+      (when ending
+        (cons (list :type 'handshake :state (list :subagents (nreverse remaining)))
+              (mapcar (lambda (entry)
+                        (list :type 'task :id (car entry) :state end-state :subagent t))
+                      (nreverse ending)))))))
+
 (defun romacs-agent--agy-answer-session (context state result)
   "Decode ACP `session/new' or `session/resume' RESULT."
   (let* ((sid (or (and (hash-table-p result) (romacs-agent--value (gethash "sessionId" result)))
@@ -708,7 +815,8 @@ with OPTIONS."
            (append (list :type 'session :harness-session sid :model current-model)
                    (when effective-mode (list :permission-mode effective-mode))))
      (when (plist-get context :interrupted)
-       (list (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped"))))))
+       (append (romacs-agent--agy-end-subagents state 'stopped)
+               (list (list :type 'done :error t :interrupted t :reason "Cut short when Antigravity stopped")))))))
 
 (defun romacs-agent--agy-answer-config (state id result err)
   "Decode ACP `session/set_config_option' RESULT or ERR for ID."
@@ -736,8 +844,8 @@ with OPTIONS."
      (when mode (list (list :type 'mode :permission-mode mode)))
      (list (list :type 'selection-ack :request-id id :ok (null err))))))
 
-(defun romacs-agent--agy-answer-prompt (context state result err object)
-  "Decode ACP `session/prompt' RESULT or ERR."
+(defun romacs-agent--agy-answer-prompt (context state result err object &optional id)
+  "Decode ACP `session/prompt' RESULT or ERR for request ID."
   (let* ((stop (and (hash-table-p result) (romacs-agent--value (gethash "stopReason" result))))
          (cancelled (equal stop "cancelled"))
          (reply (plist-get context :reply))
@@ -745,9 +853,11 @@ with OPTIONS."
                     (and (not cancelled) (plist-get state :limit-notice))))
          (rate-limit (and limit (romacs-agent--agy-rate-limit-event limit (plist-get state :plan))))
          (is-error (or (not (null err)) (not (null limit)) (member stop '("error" "refused"))))
-         (reason (or err (and cancelled "Interrupted") (plist-get limit :text) (and is-error stop))))
+         (reason (or err (and cancelled "Interrupted") (plist-get limit :text) (and is-error stop)))
+         (subagent-end (if (or is-error cancelled) 'stopped 'completed)))
     (append
      (romacs-agent--agy-close-message state reply)
+     (romacs-agent--agy-end-subagents state subagent-end id)
      (list (list :type 'handshake :state (list :prompt nil :limit-notice nil)))
      (when rate-limit (list rate-limit))
      (list (list :type 'done :text reply :error (or is-error cancelled)
@@ -767,7 +877,7 @@ with OPTIONS."
       ("initialize" (list (list :type 'handshake :state (list :initialized t))))
       ((or "session/new" "session/resume") (romacs-agent--agy-answer-session context state result))
       ("session/set_config_option" (romacs-agent--agy-answer-config state id result err))
-      ("session/prompt" (romacs-agent--agy-answer-prompt context state result err object))
+      ("session/prompt" (romacs-agent--agy-answer-prompt context state result err object id))
       (_ (and err (list (list :type 'error :text err)))))))
 
 (defun romacs-agent--agy-request-event (id request)
@@ -804,9 +914,66 @@ with OPTIONS."
   (or (hash-table-p (gethash "args" update))
       (not (null (romacs-agent--value (gethash "rawInput" update))))))
 
+(defun romacs-agent--agy-subagent-start (raw-name id input update shown failed state)
+  "Task and state events starting a subagent for RAW-NAME call ID."
+  (when (and (equal raw-name "invoke_subagent") (not shown) (not failed))
+    (let* ((title (or (and (hash-table-p input) (gethash "description" input)) "subagent"))
+           (conv-id (romacs-agent--agy-subagent-conv-id update))
+           (entry (list id conv-id title (plist-get state :prompt)))
+           (next (append (cl-remove id (plist-get state :subagents) :key #'car :test #'equal)
+                         (list entry))))
+      (list (list :type 'handshake :state (list :subagents next))
+            (list :type 'task :id id :task id :state 'started :subagent t :background t :title title)))))
+
+(defun romacs-agent--agy-subagent-kill (subagents ids)
+  "Task and state events stopping entries in SUBAGENTS matched by IDS vector."
+  (when (and subagents (vectorp ids))
+    (let ((targets (append ids nil))
+          (stopped nil)
+          (remaining nil))
+      (dolist (entry subagents)
+        (if (or (member (car entry) targets) (and (nth 1 entry) (member (nth 1 entry) targets)))
+            (push entry stopped)
+          (push entry remaining)))
+      (when stopped
+        (cons (list :type 'handshake :state (list :subagents (nreverse remaining)))
+              (mapcar (lambda (entry) (list :type 'task :id (car entry) :state 'stopped :subagent t))
+                      (nreverse stopped)))))))
+
+(defun romacs-agent--agy-subagent-ended (raw-name id input update shown ended failed state)
+  "Task and state events after RAW-NAME call ID ends with ENDED and FAILED."
+  (let ((subagents (plist-get state :subagents)))
+    (when ended
+      (pcase raw-name
+        ("invoke_subagent"
+         (when-let* ((shown) (existing (assoc id subagents)))
+           (cond
+            (failed
+             (list (list :type 'handshake :state (list :subagents (cl-remove id subagents :key #'car :test #'equal)))
+                   (list :type 'task :id id :state 'failed :subagent t)))
+            ((when-let* ((conv-id (romacs-agent--agy-subagent-conv-id update))
+                         ((not (equal conv-id (nth 1 existing)))))
+               (let ((next (mapcar (lambda (e)
+                                     (if (equal (car e) id)
+                                         (list id conv-id (nth 2 e) (nth 3 e))
+                                       e))
+                                   subagents)))
+                 (list (list :type 'handshake :state (list :subagents next)))))))))
+        ("send_message"
+         (when-let* (((not failed))
+                     (entry (romacs-agent--agy-subagent-entry subagents (and (hash-table-p input) (gethash "recipient" input)))))
+           (list (list :type 'task :id (car entry) :state 'progress :subagent t :activity "Message sent"))))
+        ("manage_subagents"
+         (when (and (not failed) (hash-table-p input))
+           (pcase (gethash "action" input)
+             ("kill_all" (romacs-agent--agy-end-subagents state 'stopped))
+             ("kill" (romacs-agent--agy-subagent-kill subagents (gethash "conversation_ids" input))))))))))
+
 (defun romacs-agent--agy-tool-events (context update)
   "Decode ACP `tool_call' or `tool_call_update' UPDATE with CONTEXT."
   (let* ((id (gethash "toolCallId" update))
+         (raw-name (romacs-agent--agy-tool-name (or (romacs-agent--value (gethash "name" update))
+                                                    (romacs-agent--value (gethash "title" update)))))
          (status (romacs-agent--value (gethash "status" update)))
          (shown (plist-get context :shown))
          (ended (member status '("completed" "failed" "cancelled" "error")))
@@ -814,17 +981,19 @@ with OPTIONS."
          (has-input (romacs-agent--agy-tool-has-input-p update))
          (state (plist-get context :state)))
     (when (stringp id)
-      (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update)))
+      (pcase-let ((`(,name ,input) (romacs-agent--agy-tool update (plist-get state :subagents))))
         (append
          (when (and (not shown) (plist-get state :limit-notice))
            (list (list :type 'handshake :state (list :limit-notice nil))))
          (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
          (unless shown
            (list (list :type 'tool :state 'started :id id :name name :input input)))
+         (romacs-agent--agy-subagent-start raw-name id input update shown failed state)
          (when ended
            (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
                                :output (romacs-agent--agy-output update))
-                         (when (or has-input (not shown)) (list :input input))))))))))
+                         (when (or has-input (not shown)) (list :input input)))))
+         (romacs-agent--agy-subagent-ended raw-name id input update shown ended failed state))))))
 
 (defun romacs-agent--agy-message-chunk (context state update)
   "Decode an `agent_message_chunk' UPDATE."
