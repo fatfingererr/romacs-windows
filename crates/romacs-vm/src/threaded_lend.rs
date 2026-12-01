@@ -22,13 +22,6 @@ struct EngineKey;
 // SAFETY: the one key; it reaches only this module's collecting operations.
 unsafe impl Key for EngineKey {}
 
-/// A test's permission, minted as the top level mints one: a test's own
-/// engine runs keep no Value in a Rust local across their calls.
-#[cfg(test)]
-pub(super) fn test_gc<'b>() -> Gc<'static, 'b> {
-    Gc::top(&EngineKey)
-}
-
 // SAFETY: a primitive is an index into the static primitive table.
 unsafe impl Plain for Primitive {}
 
