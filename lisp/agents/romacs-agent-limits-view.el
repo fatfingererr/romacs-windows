@@ -352,9 +352,6 @@ sessions, live or busy."
 (add-hook 'romacs-agent-event-functions #'romacs-agent-limits--event)
 (add-hook 'romacs-agent-glyph-alist-changed-hook #'romacs-agent-limits--changed)
 
-(defconst romacs-agent-limits--banner-faces '(romacs-working-running romacs-working-waiting romacs-agent-done)
-  "The banner's colours, as the board's.")
-
 (defun romacs-agent-limits--live-p (_rows)
   "Whether the banner's thread moves: while the accounts are asked."
   romacs-agent-limits--asking)
@@ -422,8 +419,7 @@ asked again."
               romacs-list-rule-face 'romacs-agent-rule
               romacs-list-empty-function #'romacs-agent-limits--empty
               romacs-list-hint-function #'romacs-agent-limits--keys-text
-              romacs-list-banner 'thread
-              romacs-list-banner-faces romacs-agent-limits--banner-faces
+              romacs-list-banner t
               romacs-list-live-function #'romacs-agent-limits--live-p))
 
 ;;;###autoload

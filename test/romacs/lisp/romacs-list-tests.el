@@ -4,7 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-list)
-(require 'romacs-banner)
+(require 'romacs-working)
 
 (declare-function romacs--run-window-change-functions "window-change")
 
@@ -47,8 +47,7 @@ level, that colour's alone."
               romacs-list-group-kind 'colour
               romacs-list-empty-function (lambda () "No fruit.")
               romacs-list-hint-function (lambda (width) (substring "n next  p previous  q quit" 0 (min width 26)))
-              romacs-list-banner 'wave
-              romacs-list-banner-faces '(success warning)
+              romacs-list-banner t
               romacs-list-live-function (lambda (rows) (cl-some (lambda (row) (eq (plist-get row :ripe) 'now)) rows))
               romacs-list-fresh-function
               (lambda (row) (plist-put (copy-sequence row) :ripe (nth 2 (assq (plist-get row :id) romacs-list-tests--fruit))))))
@@ -56,12 +55,12 @@ level, that colour's alone."
 (defmacro romacs-list-tests--with (fruit &rest body)
   "BODY in a drawn test list of FRUIT."
   (declare (indent 1))
-  `(let ((romacs-list-tests--fruit ,fruit) (romacs-list-tests--drawn 0) (romacs-list-banners nil))
+  `(let ((romacs-list-tests--fruit ,fruit) (romacs-list-tests--drawn 0))
      (with-temp-buffer
        (romacs-list-tests-mode)
        (unwind-protect
            (progn (funcall romacs-list-redraw-function) ,@body)
-         (romacs-banner-stop (romacs-list--banner-id))))))
+         (romacs-working-stop (romacs-list--banner-id))))))
 
 (defun romacs-list-tests--lines ()
   (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n"))
@@ -71,13 +70,13 @@ level, that colour's alone."
 (ert-deftest romacs-list-draws-a-banner-groups-with-rules-between-and-hints ()
   (romacs-list-tests--with '((apple red nil) (cherry red t) (lime green nil))
     (let ((lines (romacs-list-tests--lines)))
-      (should (equal (car lines) (substring-no-properties (romacs-banner-still 'wave 20 1 '(success warning) romacs-list--epoch))))
+      (should (equal (car lines) (substring-no-properties (romacs-working-still 20 'idle))))
       (should (equal (cdr lines)
                      '("# red" "  apple         raw " "  cherry        ripe"
                        "────────────────────" "# green" "  lime          raw "
                        "n next  p previous  "))))
     (should (equal-including-properties (buffer-substring (point-min) (save-excursion (goto-char (point-min)) (line-end-position)))
-                                        (romacs-banner-still 'wave 20 1 '(success warning) romacs-list--epoch)))
+                                        (romacs-working-still 20 'idle)))
     (should (equal (romacs-list-shown-rows) (romacs-list-tests--rows)))
     ;; Shown anew: point on the first row.
     (should (eq (romacs-list-tests--at) 'red))))
@@ -89,8 +88,8 @@ level, that colour's alone."
   (let ((romacs-list-tests--fruit '((apple red nil))))
     (with-temp-buffer
       (romacs-list-tests-mode)
-      (let ((romacs-list-banners '((romacs-list-tests-mode))))
-        (funcall romacs-list-redraw-function))
+      (setq-local romacs-list-banner nil)
+      (funcall romacs-list-redraw-function)
       (should (equal (car (romacs-list-tests--lines)) "# red")))))
 
 (ert-deftest romacs-list-moves-by-row-past-rules-and-keeps-its-row ()
@@ -160,25 +159,15 @@ level, that colour's alone."
       (romacs-list--tick (current-buffer))
       (should-not romacs-list--ticker))))
 
-(ert-deftest romacs-list-banner-moves-only-while-live-and-is-chosen-once ()
+(ert-deftest romacs-list-banner-is-the-working-thread-moving-only-while-live ()
   (romacs-list-tests--with '((apple red nil))
     (should-not (romacs-animate--get (romacs-list--banner-id)))
     (setq romacs-list-tests--fruit '((apple red now)))
     (funcall romacs-list-redraw-function)
-    (should (equal (plist-get (romacs-banner--element (romacs-list--banner-id)) :kind)
-                   (list 'banner 'wave romacs-list--epoch '(success warning))))
+    (should (eq (car (plist-get (romacs-working--element (romacs-list--banner-id)) :kind)) 'working))
     (setq romacs-list-tests--fruit '((apple red nil)))
     (funcall romacs-list-redraw-function)
-    (should-not (romacs-animate--get (romacs-list--banner-id))))
-  ;; Per mode, and at random: chosen as the list is drawn first, kept after.
-  (let ((romacs-list-tests--fruit '((apple red nil))) (romacs-list-banners '((romacs-list-tests-mode . random))))
-    (with-temp-buffer
-      (romacs-list-tests-mode)
-      (funcall romacs-list-redraw-function)
-      (let ((pattern (romacs-list--banner-pattern)))
-        (should (memq pattern romacs-list--patterns))
-        (dotimes (_ 5) (funcall romacs-list-redraw-function))
-        (should (eq (romacs-list--banner-pattern) pattern))))))
+    (should-not (romacs-animate--get (romacs-list--banner-id)))))
 
 (ert-deftest romacs-list-window-hooks-draw-only-lists ()
   (save-window-excursion
@@ -203,9 +192,10 @@ level, that colour's alone."
           (should (= romacs-list-tests--drawn 3)))))))
 
 (ert-deftest romacs-list-enters-on-its-heading-with-no-banner ()
-  (let ((romacs-list-tests--fruit '((apple red nil) (lime green nil))) (romacs-list-banners '((romacs-list-tests-mode))))
+  (let ((romacs-list-tests--fruit '((apple red nil) (lime green nil))))
     (with-temp-buffer
       (romacs-list-tests-mode)
+      (setq-local romacs-list-banner nil)
       (funcall romacs-list-redraw-function)
       (romacs-list-enter 'green)
       (should (eq (romacs-list-tests--at) 'green)))))
@@ -227,7 +217,7 @@ level, that colour's alone."
         (set-window-buffer (selected-window) (current-buffer))
         (funcall romacs-list-redraw-function)
         (should (eq (plist-get (save-excursion (goto-char (window-point)) (romacs-list-row)) :id) 'red))
-        (romacs-banner-stop (romacs-list--banner-id))))))
+        (romacs-working-stop (romacs-list--banner-id))))))
 
 (ert-deftest romacs-list-a-window-switching-lists-draws-the-one-it-shows-once ()
   (save-window-excursion
