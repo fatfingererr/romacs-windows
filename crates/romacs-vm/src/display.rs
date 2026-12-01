@@ -3104,6 +3104,23 @@ impl Vm {
         let slot = self.slot("romacs-treesit-show-before-parse");
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
+    /// Whether BUFFER's small edit is still due its parse this frame
+    /// (`Registry::small_edit_due`) once the parse before the frame
+    /// (`treesit_parse_now`) had its try. LIMIT holds
+    /// `romacs-treesit-show-before-parse' for the frame, read only for a
+    /// text edited since a frame last fontified it.
+    fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.edited.get() == 0) {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        let shared = self.treesit_shared(buffer)?;
+        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.treesit.small_edit_due(limit, shared)) {
+            return Ok(false);
+        }
+        let budget = self.treesit_parse_budget();
+        Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
+    }
     /// `romacs-treesit-parse-budget': the parser's progress checks (a
     /// hundred parser operations each) a frame may spend parsing a small
     /// edit before it shows it; none when it is not a positive number, the
@@ -3132,15 +3149,14 @@ impl Vm {
     /// no key waits for it.
     pub fn defer_parse(&mut self) -> Result<()> {
         use crate::treesit::ahead::State;
-        let limit = self.treesit_show_limit();
-        let budget = self.treesit_parse_budget();
-        let (mut running, mut kept) = (false, Vec::new());
+        let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
         for window in self.displayed_windows() {
             let buffer = self.window(window)?.buffer;
-            let shared = self.treesit_shared(buffer)?;
-            let due = self.treesit_text_of(buffer)?
-                .is_some_and(|text| text.treesit.small_edit_due(limit, shared))
-                && !(budget > 0 && self.treesit_parse_now(buffer, budget)?);
+            // A text with no parser has nothing to parse or to show first.
+            if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.is_empty()) {
+                continue;
+            }
+            let due = self.treesit_small_edit_left(buffer, &mut limit)?;
             let treeless = !self.treesit_has_tree(buffer)?;
             match self.treesit_run_ahead(buffer, due)? {
                 State::Running => {
