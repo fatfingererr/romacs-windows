@@ -31,8 +31,10 @@
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-attach)
 
+(defvar romacs-agent-log--floating)
 (defvar romacs-agent-log--session)
 (defvar romacs-agent-log--sending)
+(defvar romacs-agent-log--end)
 (defvar romacs-agent-log--input)
 (defvar romacs-agent-log--composer)
 (defvar romacs-agent-log-queue--editing)
@@ -41,9 +43,13 @@
 (declare-function romacs-agent-state "romacs-agent" (session))
 (declare-function romacs-agent-harness "romacs-agent" (session))
 (declare-function romacs-agent-options "romacs-agent" (session))
+(declare-function romacs-agent-context-used "romacs-agent" (session))
+(declare-function romacs-agent-context-window "romacs-agent" (session))
+(declare-function romacs-agent-compacting "romacs-agent" (session))
 (declare-function romacs-agent-mode-kind-of "romacs-agent" (harness mode &optional plan))
 (declare-function romacs-agent-log--running-p "romacs-agent-log" (&optional session))
 (declare-function romacs-agent-log--submit "romacs-agent-log" (kind))
+(declare-function romacs-agent-log--separator "romacs-agent-log" (&optional force))
 (declare-function romacs-agent-log-interrupt "romacs-agent-log" ())
 (declare-function romacs-agent-log-interrupt-and-send "romacs-agent-log" ())
 (declare-function romacs-agent-log-history-previous "romacs-agent-log" ())
@@ -92,6 +98,18 @@ opens a floating glass child frame anchored at the chat window's bottom."
   "Animated Romacs R logo mark in the floating composer header."
   :group 'romacs-agent)
 
+(defface romacs-agent-composer-pill-mark '((t :inherit romacs-mark))
+  "Animated Romacs R logo mark in the floating action/draft pill."
+  :group 'romacs-agent)
+
+(defface romacs-agent-composer-slash-compact '((t :inherit (romacs-agent-mode-plan bold)))
+  "Highlight and animation face for the /compact slash command."
+  :group 'romacs-agent)
+
+(defface romacs-agent-composer-slash-clear '((t :inherit (romacs-working-waiting bold)))
+  "Highlight and animation face for the /clear slash command."
+  :group 'romacs-agent)
+
 (defun romacs-agent-composer--derive-faces (&rest _)
   "Derive `romacs-agent-composer-glass' so the card looks lifted on every theme.
 Dark themes lift toward foreground; light themes lift toward white so the
@@ -105,6 +123,87 @@ floating glass card never reads as sunken."
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-agent-composer--derive-faces)
 (romacs-agent-composer--derive-faces)
+
+;;; Slash command UI registry
+
+(defvar romacs-agent-composer-slash-commands nil
+  "UI metadata for slash commands recognized by the floating composer.
+Alist of NAME (string without leading `/') to a plist:
+  :verb            action word shown in the RET key hint
+  :summary         short description shown in the composer header
+  :face            face for the /NAME token, header badge, and wave
+  :rim             face for the floating card rim and outer glow
+  :queueable       non-nil when the C-c C-q queue hint applies
+  :status          label while the command runs in-flight
+  :deferred-status label when queued to run after the current turn
+  :done            label on completion settle
+  :fail            label on failure settle
+  :frames          vector of constant-width animation frames")
+
+(defun romacs-agent-composer-define-slash (name &rest spec)
+  "Register UI recognition and animation SPEC for slash command /NAME."
+  (setf (alist-get name romacs-agent-composer-slash-commands nil nil #'equal) spec))
+
+(romacs-agent-composer-define-slash
+ "compact"
+ :verb "compact"
+ :summary "compress context"
+ :face 'romacs-agent-composer-slash-compact
+ :rim 'romacs-agent-mode-plan
+ :queueable t
+ :status "compacting context"
+ :done "context compacted"
+ :fail "compaction failed"
+ :frames ["⟨· · ·⟩" " ⟨· ·⟩ " "  ⟨·⟩  " "  ⟨•⟩  " " ⟨· ·⟩ " "⟨· · ·⟩"])
+
+(romacs-agent-composer-define-slash
+ "clear"
+ :verb "clear"
+ :summary "new conversation"
+ :face 'romacs-agent-composer-slash-clear
+ :rim 'romacs-working-waiting
+ :queueable nil
+ :status "clearing conversation"
+ :deferred-status "clears after this turn"
+ :done "fresh conversation"
+ :fail "clear failed"
+ :frames ["━━╌╌╌╌" "╌━━╌╌╌" "╌╌━━╌╌" "╌╌╌━━╌" "╌╌╌╌━━" "╌╌╌━━╌" "╌╌━━╌╌" "╌━━╌╌╌"])
+
+(defun romacs-agent-composer-slash-spec (name)
+  "UI plist registered for slash command NAME, or nil."
+  (and (stringp name)
+       (alist-get name romacs-agent-composer-slash-commands nil nil #'equal)))
+
+(defun romacs-agent-composer-slash-match (text-or-buffer)
+  "Match a registered slash command at the start of TEXT-OR-BUFFER.
+Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
+\(buffer positions for a buffer, 0-based indices for a string), or nil."
+  (cond
+   ((bufferp text-or-buffer)
+    (when (buffer-live-p text-or-buffer)
+      (with-current-buffer text-or-buffer
+        (save-excursion
+          (save-restriction
+            (widen)
+            (goto-char (point-min))
+            (skip-chars-forward " \t\n\r")
+            (when (eq (char-after) ?/)
+              (let ((beg (point)))
+                (forward-char 1)
+                (let ((name-beg (point)))
+                  (skip-chars-forward "[:alnum:]-")
+                  (let ((end (point)))
+                    (when (and (> end name-beg)
+                               (or (eobp) (memq (char-after) '(?\s ?\t ?\n ?\r))))
+                      (let* ((name (buffer-substring-no-properties name-beg end))
+                             (spec (romacs-agent-composer-slash-spec name)))
+                        (when spec (cons name (cons beg (cons end spec)))))))))))))))
+   ((stringp text-or-buffer)
+    (when (string-match "\\`[ \t\n\r]*\\(/\\([[:alnum:]-]+\\)\\)\\(?:[ \t\n\r]\\|\\'\\)" text-or-buffer)
+      (let* ((name (match-string 2 text-or-buffer))
+             (spec (romacs-agent-composer-slash-spec name)))
+        (when spec
+          (cons name (cons (match-beginning 1) (cons (match-end 1) spec)))))))))
 
 ;;; Pure formatting and geometry
 
@@ -136,22 +235,45 @@ floating glass card never reads as sunken."
   (when-let* ((kind (romacs-agent-composer--mode-kind session)))
     (propertize (symbol-name kind) 'face (romacs-agent-composer--mode-face kind))))
 
-(defun romacs-agent-composer--rim-face (session running editing)
-  "Glass rim & glow face reflecting SESSION, RUNNING, and EDITING."
+(defun romacs-agent-composer--slash-badge (slash)
+  "Formatted header badge for matched SLASH command, or nil."
+  (when slash
+    (let* ((name (car slash))
+           (spec (cdddr slash))
+           (face (or (plist-get spec :face) 'romacs-popup-title))
+           (summary (plist-get spec :summary)))
+      (concat (propertize (concat "/" name) 'face face)
+              (when summary
+                (propertize (concat " · " summary) 'face 'romacs-agent-composer-hint))))))
+
+(defun romacs-agent-composer--rim-face (session running editing &optional slash)
+  "Glass rim & glow face reflecting SESSION, RUNNING, EDITING, and SLASH."
   (cond (editing 'romacs-agent-glyph-mutate)
+        ((and slash (plist-get (cdddr slash) :rim)))
         (running 'romacs-working-running)
         ((when-let* ((kind (romacs-agent-composer--mode-kind session)))
            (romacs-agent-composer--mode-face kind)))
         (t 'romacs-layer-glow)))
 
-(defun romacs-agent-composer--status-label (running editing sending)
-  "Left-hand status label for RUNNING, EDITING, SENDING, or nil when idle."
+(defun romacs-agent-composer--fx-status-text (fx)
+  "Short in-flight status phrase for slash FX plist, or nil."
+  (when (and fx (eq (plist-get fx :phase) 'active))
+    (when-let* ((spec (romacs-agent-composer-slash-spec (plist-get fx :name))))
+      (concat (or (and (plist-get fx :deferred) (plist-get spec :deferred-status))
+                  (plist-get spec :status))
+              "…"))))
+
+(defun romacs-agent-composer--status-label (running editing sending &optional fx)
+  "Left-hand status label for RUNNING, EDITING, SENDING, FX, or nil when idle."
   (cond (sending
          (propertize (concat (romacs-agent-glyph 'watching) " sending…")
                      'face 'romacs-agent-composer-hint))
         (editing
          (propertize (concat (romacs-agent-glyph 'queue-held) " editing queued")
                      'face 'romacs-agent-glyph-mutate))
+        ((when-let* ((fx-text (romacs-agent-composer--fx-status-text fx))
+                     (spec (romacs-agent-composer-slash-spec (plist-get fx :name))))
+           (propertize fx-text 'face (or (plist-get spec :face) 'romacs-agent-composer-hint))))
         (running
          (propertize (concat (romacs-agent-glyph 'steer) " steer")
                      'face 'romacs-agent-glyph-agent))))
@@ -174,29 +296,38 @@ floating glass card never reads as sunken."
         (setq i next)))
     s))
 
-(defun romacs-agent-composer--hints (width editing)
+(defun romacs-agent-composer--hints (width editing &optional slash)
   "Key hint string fitting WIDTH columns for the composer header."
-  (let* ((full (if editing
-                   "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] save  \\[newline] line  \\[romacs-agent-composer-dismiss] hide"
-                 "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] send  \\[romacs-agent-composer-queue] queue  \\[romacs-agent-composer-dismiss] hide"))
-         (short "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] send  \\[romacs-agent-composer-dismiss] hide")
+  (let* ((spec (and (not editing) slash (cdddr slash)))
+         (verb (or (plist-get spec :verb) "send"))
+         (queueable (if spec (plist-get spec :queueable) t))
+         (full (cond
+                (editing
+                 "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] save  \\[newline] line  \\[romacs-agent-composer-dismiss] hide")
+                (queueable
+                 (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-queue] queue  \\[romacs-agent-composer-dismiss] hide" verb))
+                (t
+                 (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-dismiss] hide" verb))))
+         (short (format "\\<romacs-agent-composer-mode-map>\\[romacs-agent-composer-send] %s  \\[romacs-agent-composer-dismiss] hide" verb))
          (text (romacs-agent-composer--format-key-hint full)))
     (if (<= (string-width text) width)
         text
       (let ((compact (romacs-agent-composer--format-key-hint short)))
         (if (<= (string-width compact) width) compact "")))))
 
-(defun romacs-agent-composer--header (session width running editing sending)
+(defun romacs-agent-composer--header (session width running editing sending &optional slash fx)
   "Build the 1-line Romacs HUD header for SESSION at WIDTH columns."
   (let* ((inner (max 1 (- width 3)))
          (mark (romacs-mark-string 'romacs-agent-composer-mark))
+         (slash-badge (and (not editing) (romacs-agent-composer--slash-badge slash)))
          (badge (romacs-agent-composer--mode-badge session))
-         (status (romacs-agent-composer--status-label running editing sending))
-         (meta (string-join (delq nil (list status badge))
+         (status (unless slash-badge
+                   (romacs-agent-composer--status-label running editing sending fx)))
+         (meta (string-join (delq nil (list slash-badge status badge))
                             (propertize " · " 'face 'romacs-agent-composer-hint)))
          (left (if (string-empty-p meta) mark (concat mark "  " meta)))
          (room (max 0 (- inner (string-width left) 2)))
-         (right (romacs-agent-composer--hints room editing))
+         (right (romacs-agent-composer--hints room editing slash))
          (gap (max 1 (- inner (string-width left) (string-width right)))))
     (concat " " (romacs-truncate (concat left (make-string gap ?\s) right) inner) " ")))
 
@@ -250,20 +381,89 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
          (body-lines (max min-lines (min max-lines wrapped))))
     (cons cols (1+ body-lines))))
 
-(defun romacs-agent-composer--draft-pill (text-or-count)
-  "Return the saved-draft pill text for TEXT-OR-COUNT (string or char count)."
+(defun romacs-agent-composer--draft-pill (text-or-count &optional slash)
+  "Return the saved-draft pill text for TEXT-OR-COUNT and optional SLASH."
   (let ((count (if (integerp text-or-count)
                    text-or-count
                  (length (string-trim (or text-or-count ""))))))
     (when (> count 0)
-      (concat
-       " "
-       (romacs-mark-string 'romacs-mark)
-       " "
-       (propertize (format "draft (%d chars)" count)
-                   'face 'romacs-agent-composer-draft-pill)
-       (romacs-agent-composer--format-key-hint
-        " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume ")))))
+      (let* ((spec (and slash (cdddr slash)))
+             (lead (if slash
+                       (propertize (concat "/" (car slash))
+                                   'face (or (plist-get spec :face) 'romacs-agent-composer-draft-pill))
+                     (propertize (format "draft (%d chars)" count)
+                                 'face 'romacs-agent-composer-draft-pill))))
+        (concat
+         " "
+         (romacs-mark-string 'romacs-mark)
+         " "
+         lead
+         (romacs-agent-composer--format-key-hint
+          " · type or \\<romacs-agent-log-transcript-map>\\[romacs-agent-log-composer] to resume "))))))
+
+(defun romacs-agent-composer--context-pct (session)
+  "Integer context usage percentage for SESSION, or nil when unknown."
+  (when-let* ((session)
+              (used (romacs-agent-context-used session))
+              (window (romacs-agent-context-window session))
+              ((and (numberp used) (numberp window) (> window 0))))
+    (min 100 (max 0 (round (* 100.0 (/ (float used) window)))))))
+
+(defun romacs-agent-composer--fx-rim (fx)
+  "Glass rim & glow face for slash action FX plist."
+  (pcase (plist-get fx :phase)
+    ('done 'romacs-agent-glyph-ok)
+    ('failed 'romacs-agent-glyph-fail)
+    (_ (or (plist-get (romacs-agent-composer-slash-spec (plist-get fx :name)) :rim)
+           'romacs-layer-glow))))
+
+(defun romacs-agent-composer--fx-frame (frames start &optional now)
+  "Current animation frame from FRAMES vector given START and NOW."
+  (if (and (vectorp frames) (> (length frames) 0))
+      (let* ((elapsed (max 0.0 (- (or now (float-time)) (or start 0.0))))
+             (idx (mod (floor (/ elapsed 0.14)) (length frames))))
+        (aref frames idx))
+    ""))
+
+(defun romacs-agent-composer--fx-pill (fx &optional now)
+  "Format the 1-line floating glass action pill for slash FX at NOW."
+  (when-let* ((fx)
+              (spec (romacs-agent-composer-slash-spec (plist-get fx :name))))
+    (let ((mark (romacs-mark-string 'romacs-agent-composer-pill-mark))
+          (phase (plist-get fx :phase))
+          (face (or (plist-get spec :face) 'romacs-agent-composer-draft-pill))
+          (before (plist-get fx :before-pct))
+          (after (plist-get fx :after-pct)))
+      (pcase phase
+        ('done
+         (let ((delta (cond
+                       ((and (integerp before) (integerp after) (< after before))
+                        (propertize (format " · %d%% → %d%%" before after) 'face 'romacs-agent-glyph-ok))
+                       ((integerp after)
+                        (propertize (format " · %d%%" after) 'face 'romacs-agent-composer-hint))
+                       (t ""))))
+           (concat " " mark "  "
+                   (propertize (romacs-agent-glyph 'ok) 'face 'romacs-agent-glyph-ok)
+                   " "
+                   (propertize (or (plist-get spec :done) "done") 'face 'romacs-agent-composer-draft-pill)
+                   delta " ")))
+        ('failed
+         (concat " " mark "  "
+                 (propertize (romacs-agent-glyph 'failed) 'face 'romacs-agent-glyph-fail)
+                 " "
+                 (propertize (or (plist-get spec :fail) "failed") 'face 'romacs-agent-composer-draft-pill)
+                 " "))
+        (_
+         (let* ((frame (romacs-agent-composer--fx-frame (plist-get spec :frames) (plist-get fx :start) now))
+                (status (romacs-agent-composer--fx-status-text fx))
+                (pct (if (integerp before)
+                         (propertize (format "  %d%%" before) 'face 'romacs-agent-composer-hint)
+                       "")))
+           (concat " " mark "  "
+                   (propertize frame 'face face)
+                   "  "
+                   (propertize (or status "") 'face 'romacs-agent-composer-draft-pill)
+                   pct " ")))))))
 
 (defun romacs-agent-composer--frame-parameters (&optional rim)
   "Child-frame parameters for the focusable floating glass composer with RIM."
@@ -278,15 +478,18 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
       (cursor-type . bar)
       (romacs-layer-motion . slide))))
 
-(defun romacs-agent-composer--pill-parameters ()
-  "Child-frame parameters for the collapsed 1-line floating draft pill."
-  `(,@(romacs-layer-glass-parameters romacs-layer-glass 'romacs-agent-composer-glass
-                                     8 romacs-agent-composer--radius)
-    ,@(when romacs-layer-glass '((romacs-layer-outline-face . romacs-layer-glow)))
-    (no-accept-focus . t)
-    (no-focus-on-map . t)
-    (cursor-type . nil)
-    (romacs-layer-motion . fade)))
+(defun romacs-agent-composer--pill-parameters (&optional rim)
+  "Child-frame parameters for the collapsed 1-line floating pill with RIM."
+  (let ((edge (or rim 'romacs-layer-glow)))
+    `(,@(romacs-layer-glass-parameters romacs-layer-glass 'romacs-agent-composer-glass
+                                       8 romacs-agent-composer--radius)
+      ,@(when romacs-layer-glass
+          `((romacs-layer-outline-face . ,edge)
+            (romacs-layer-glow-face . ,edge)))
+      (no-accept-focus . t)
+      (no-focus-on-map . t)
+      (cursor-type . nil)
+      (romacs-layer-motion . fade))))
 
 ;;; State and lifecycle
 
@@ -297,7 +500,7 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
   "The window showing `romacs-agent-composer--chat' that anchors this floater.")
 
 (defvar-local romacs-agent-composer--last-geom nil
-  "Last rendered (EDGES . SIZE) of this composer frame to skip no-op resizes.")
+  "Last rendered geometry of this composer or pill frame to skip no-op resizes.")
 
 (defvar-local romacs-agent-composer--last-rim nil
   "Last applied rim face on this composer frame to skip no-op updates.")
@@ -305,9 +508,23 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
 (defvar-local romacs-agent-composer--placeholder nil
   "Overlay displaying a dimmed placeholder when the composer buffer is empty.")
 
+(defvar-local romacs-agent-composer--slash-overlay nil
+  "Overlay highlighting a recognized leading `/command' token in the composer.")
+
+(defvar-local romacs-agent-composer--last-slash nil
+  "Last matched slash command name in this composer buffer.")
+
 (defvar-local romacs-agent-composer--pill nil
   "Companion floating draft-pill buffer owned by an agent chat buffer.")
 (put 'romacs-agent-composer--pill 'permanent-local t)
+
+(defvar-local romacs-agent-composer--fx nil
+  "Active or settling slash-command animation plist owned by a chat buffer.")
+(put 'romacs-agent-composer--fx 'permanent-local t)
+
+(defvar-local romacs-agent-composer--fx-settle-timer nil
+  "One-shot timer clearing a settled slash-command pill for this chat.")
+(put 'romacs-agent-composer--fx-settle-timer 'permanent-local t)
 
 (defvar romacs-agent-composer--open nil
   "List of companion composer buffers currently shown in floating layers.")
@@ -319,11 +536,18 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
   "List of floating chat buffers holding a saved draft while hidden, so
 their bottom pill reappears when the chat comes back into a window.")
 
+(defvar romacs-agent-composer--fx-chats nil
+  "List of chat buffers currently running or settling a slash-command effect.")
+
+(defvar romacs-agent-composer--fx-timer nil
+  "Shared 140ms timer ticking active slash-command pills.")
+
 (defun romacs-agent-composer--any-tracked-p ()
-  "Whether any floating composer, visible pill, or saved draft needs tracking."
+  "Whether any floating composer, pill, saved draft, or slash fx needs tracking."
   (or romacs-agent-composer--open
       romacs-agent-composer--pills
-      romacs-agent-composer--drafts))
+      romacs-agent-composer--drafts
+      romacs-agent-composer--fx-chats))
 
 (defun romacs-agent-composer-active-p ()
   "Whether floating glass composers are active in this display."
@@ -336,14 +560,27 @@ their bottom pill reappears when the chat comes back into a window.")
               (frame (romacs-layer--frame-of comp)))
     (frame-visible-p frame)))
 
+(defun romacs-agent-composer--fx-cancel-settle (chat)
+  "Cancel CHAT's pending slash-fx settle timer if any."
+  (when (buffer-live-p chat)
+    (with-current-buffer chat
+      (when (timerp romacs-agent-composer--fx-settle-timer)
+        (cancel-timer romacs-agent-composer--fx-settle-timer)
+        (setq romacs-agent-composer--fx-settle-timer nil)))))
+
 (defun romacs-agent-composer--chat-killed ()
-  "Kill this chat's companion composer and draft-pill buffers when it dies."
-  (setq romacs-agent-composer--drafts (delq (current-buffer) romacs-agent-composer--drafts))
+  "Kill this chat's companion composer, pill, and slash-fx state when it dies."
+  (romacs-agent-composer--fx-cancel-settle (current-buffer))
+  (setq romacs-agent-composer--fx nil
+        romacs-agent-composer--fx-chats (delq (current-buffer) romacs-agent-composer--fx-chats)
+        romacs-agent-composer--drafts (delq (current-buffer) romacs-agent-composer--drafts))
+  (romacs-agent-composer--fx-sync-timer)
   (when (buffer-live-p romacs-agent-log--composer)
     (romacs-mark-unregister romacs-agent-log--composer)
     (setq romacs-agent-composer--open (delq romacs-agent-log--composer romacs-agent-composer--open))
     (kill-buffer romacs-agent-log--composer))
   (when (buffer-live-p romacs-agent-composer--pill)
+    (romacs-mark-unregister romacs-agent-composer--pill)
     (setq romacs-agent-composer--pills (delq romacs-agent-composer--pill romacs-agent-composer--pills))
     (kill-buffer romacs-agent-composer--pill))
   (unless (romacs-agent-composer--any-tracked-p)
@@ -357,18 +594,39 @@ their bottom pill reappears when the chat comes back into a window.")
                  (when (zerop (buffer-size))
                    (propertize " Ask anything…" 'face '(shadow italic) 'cursor t)))))
 
+(defun romacs-agent-composer--sync-slash-overlay (slash)
+  "Highlight the recognized leading `/command' SLASH in the current composer."
+  (if slash
+      (let ((beg (nth 1 slash))
+            (end (nth 2 slash))
+            (face (or (plist-get (cdddr slash) :face) 'romacs-popup-title)))
+        (if (overlayp romacs-agent-composer--slash-overlay)
+            (move-overlay romacs-agent-composer--slash-overlay beg end)
+          (setq romacs-agent-composer--slash-overlay (make-overlay beg end nil t nil)))
+        (overlay-put romacs-agent-composer--slash-overlay 'face face))
+    (when (overlayp romacs-agent-composer--slash-overlay)
+      (delete-overlay romacs-agent-composer--slash-overlay)
+      (setq romacs-agent-composer--slash-overlay nil))))
+
 (defun romacs-agent-composer--on-change (beg end length)
-  "Keep composer draft plain, pulse Romacs mark, update draft-id, and refit."
+  "Keep composer draft plain, track slash recognition, pulse mark, and refit."
   (romacs-agent-composer--sync-placeholder)
   (when (buffer-live-p romacs-agent-composer--chat)
-    (let ((comp (current-buffer))
-          (chat romacs-agent-composer--chat))
+    (let* ((comp (current-buffer))
+           (chat romacs-agent-composer--chat)
+           (slash (romacs-agent-composer-slash-match comp))
+           (slash-name (car slash))
+           (slash-changed (not (equal slash-name romacs-agent-composer--last-slash))))
+      (setq romacs-agent-composer--last-slash slash-name)
+      (romacs-agent-composer--sync-slash-overlay slash)
       (romacs-agent-log--composer-plain beg end length)
       (with-current-buffer chat
         (romacs-agent-log--draft-emptied beg end length))
       (when (memq comp romacs-agent-composer--open)
-        (romacs-mark-pulse comp 0.72)
-        (romacs-agent-composer-fit comp)))))
+        (romacs-mark-pulse comp (if (and slash-changed slash-name) 1.0 0.72))
+        (romacs-agent-composer-fit comp)
+        (when slash-changed
+          (romacs-agent-composer-refresh-header chat))))))
 
 (defun romacs-agent-composer--with-chat (fn &rest args)
   "Run FN with ARGS in the owning chat buffer."
@@ -539,36 +797,52 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
         (add-hook 'kill-buffer-hook #'romacs-agent-composer--chat-killed nil t)
         buf))))
 
+(defun romacs-agent-composer--pill-write (pill label)
+  "Write LABEL into PILL buffer when its text or properties changed."
+  (with-current-buffer pill
+    (let ((text (propertize label 'mouse-face 'highlight 'keymap romacs-agent-composer--pill-map
+                            'help-echo "Click or start typing to open composer")))
+      (unless (equal-including-properties text (buffer-string))
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert text)
+          (goto-char (point-min)))))))
+
 (defun romacs-agent-composer--pill-hide (chat)
-  "Hide CHAT's collapsed draft pill if shown."
+  "Hide CHAT's collapsed draft or action pill if shown."
   (when-let* ((pill (and (buffer-live-p chat) (buffer-local-value 'romacs-agent-composer--pill chat)))
               ((buffer-live-p pill)))
+    (romacs-mark-unregister pill)
     (setq romacs-agent-composer--pills (delq pill romacs-agent-composer--pills))
     (with-current-buffer pill (setq romacs-agent-composer--last-geom nil))
     (romacs-layer-hide pill)
     (unless (romacs-agent-composer--any-tracked-p)
       (romacs-agent-composer--hooks nil))))
 
-(defun romacs-agent-composer--pill-show (chat win label)
-  "Render CHAT's bottom draft pill with LABEL over WIN when changed."
+(defun romacs-agent-composer--pill-show (chat win label &optional rim animate)
+  "Render CHAT's bottom pill with LABEL and RIM over WIN.
+When ANIMATE is non-nil, register the pill's Romacs mark for active pulsing."
   (let* ((pill (romacs-agent-composer--pill-buffer chat))
          (frame (romacs-layer--frame pill))
-         (geom (cons (window-edges win t nil t) label))
+         (cols (max 20 (+ (string-width label) 4)))
+         (edge (or rim 'romacs-layer-glow))
+         (geom (list (window-edges win t nil t) edge cols))
          (changed (or (not (frame-visible-p frame))
                       (not (equal geom (buffer-local-value 'romacs-agent-composer--last-geom pill))))))
     (with-current-buffer pill
       (setq romacs-agent-composer--window win
             romacs-agent-composer--last-geom geom))
+    (romacs-agent-composer--pill-write pill label)
     (when changed
-      (let ((cols (max 20 (+ (string-width label) 2))))
-        (with-current-buffer pill
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (insert (propertize label 'mouse-face 'highlight 'keymap romacs-agent-composer--pill-map
-                                'help-echo "Click or start typing to resume editing"))
-            (goto-char (point-min))))
-        (modify-frame-parameters frame (romacs-agent-composer--pill-parameters))
-        (romacs-layer-show pill :position `(window-bottom ,win) :columns cols :lines 1 :max-lines 1)))
+      (modify-frame-parameters frame (romacs-agent-composer--pill-parameters edge))
+      (romacs-layer-show pill :position `(window-bottom ,win) :columns cols :lines 1 :max-lines 1))
+    (if animate
+        (romacs-mark-register
+         pill
+         :face 'romacs-agent-composer-pill-mark
+         :active (eq animate 'active)
+         :on-tick (lambda () (when (buffer-live-p pill) (force-window-update pill))))
+      (romacs-mark-unregister pill))
     (cl-pushnew pill romacs-agent-composer--pills)
     (romacs-agent-composer--hooks t)))
 
@@ -588,27 +862,177 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
             (max 0 (- (point) start))))))))
 
 (defun romacs-agent-composer-sync-pill (chat &optional window)
-  "Show CHAT's bottom draft pill when hidden with text, else hide it.
-Remembers CHAT in `romacs-agent-composer--drafts' while it holds a hidden
-draft so the pill reappears whenever CHAT is shown in a window again."
+  "Show CHAT's bottom action or draft pill when composer is hidden, else hide it.
+Active/settling slash command animations take precedence over saved drafts."
   (when (buffer-live-p chat)
-    (let* ((comp (buffer-local-value 'romacs-agent-log--composer chat))
-           (count (romacs-agent-composer--trimmed-length comp))
-           (label (and (not (romacs-agent-composer-visible-p chat))
-                       (romacs-agent-composer--draft-pill count)))
-           (win (or window
-                    (and (buffer-live-p comp)
-                         (let ((w (buffer-local-value 'romacs-agent-composer--window comp)))
-                           (and (window-live-p w) (eq (window-buffer w) chat) w)))
-                    (get-buffer-window chat t))))
-      (if label
-          (progn
-            (cl-pushnew chat romacs-agent-composer--drafts)
-            (romacs-agent-composer--hooks t))
-        (setq romacs-agent-composer--drafts (delq chat romacs-agent-composer--drafts)))
-      (if (and label (window-live-p win) (eq (window-buffer win) chat))
-          (romacs-agent-composer--pill-show chat win label)
-        (romacs-agent-composer--pill-hide chat)))))
+    (if (not (buffer-local-value 'romacs-agent-log--floating chat))
+        (romacs-agent-composer--pill-hide chat)
+      (let* ((comp (buffer-local-value 'romacs-agent-log--composer chat))
+             (fx (buffer-local-value 'romacs-agent-composer--fx chat))
+             (visible (romacs-agent-composer-visible-p chat))
+             (count (romacs-agent-composer--trimmed-length comp))
+             (slash (and (> count 0) (romacs-agent-composer-slash-match comp)))
+             (draft-label (and (not visible) (> count 0)
+                               (romacs-agent-composer--draft-pill count slash)))
+             (fx-label (and (not visible) fx (romacs-agent-composer--fx-pill fx)))
+             (label (or fx-label draft-label))
+             (rim (cond (fx-label (romacs-agent-composer--fx-rim fx))
+                        (slash (plist-get (cdddr slash) :rim))))
+             (animate (and fx-label (or (plist-get fx :phase) 'active)))
+             (win (or window
+                      (and (buffer-live-p comp)
+                           (let ((w (buffer-local-value 'romacs-agent-composer--window comp)))
+                             (and (window-live-p w) (eq (window-buffer w) chat) w)))
+                      (get-buffer-window chat t))))
+        (if draft-label
+            (progn
+              (cl-pushnew chat romacs-agent-composer--drafts)
+              (romacs-agent-composer--hooks t))
+          (setq romacs-agent-composer--drafts (delq chat romacs-agent-composer--drafts)))
+        (if (and label (window-live-p win) (eq (window-buffer win) chat))
+            (romacs-agent-composer--pill-show chat win label rim animate)
+          (romacs-agent-composer--pill-hide chat))))))
+
+;;; Slash command action animations
+
+(defun romacs-agent-composer--fx-active-p ()
+  "Whether any tracked chat is running an active slash animation."
+  (cl-some (lambda (chat)
+             (and (buffer-live-p chat)
+                  (eq (plist-get (buffer-local-value 'romacs-agent-composer--fx chat) :phase) 'active)))
+           romacs-agent-composer--fx-chats))
+
+(defun romacs-agent-composer--fx-tick ()
+  "Advance the animation frame in every visible active slash action pill."
+  (if (not (and (romacs-agent-composer--fx-active-p) (romacs-mark--animate-p)))
+      (romacs-agent-composer--fx-sync-timer)
+    (let ((now (float-time)))
+      (dolist (chat (copy-sequence romacs-agent-composer--fx-chats))
+        (when (buffer-live-p chat)
+          (let ((fx (buffer-local-value 'romacs-agent-composer--fx chat))
+                (pill (buffer-local-value 'romacs-agent-composer--pill chat)))
+            (when (and fx (eq (plist-get fx :phase) 'active)
+                       (buffer-live-p pill)
+                       (memq pill romacs-agent-composer--pills)
+                       (not (romacs-agent-composer-visible-p chat)))
+              (when-let* ((label (romacs-agent-composer--fx-pill fx now)))
+                (romacs-agent-composer--pill-write pill label)))))))))
+
+(defun romacs-agent-composer--fx-sync-timer ()
+  "Run the shared 140ms slash animation timer while active, cancel otherwise."
+  (if (and (romacs-agent-composer--fx-active-p) (romacs-mark--animate-p))
+      (unless (timerp romacs-agent-composer--fx-timer)
+        (setq romacs-agent-composer--fx-timer
+              (run-with-timer 0.14 0.14 #'romacs-agent-composer--fx-tick)))
+    (when (timerp romacs-agent-composer--fx-timer)
+      (cancel-timer romacs-agent-composer--fx-timer)
+      (setq romacs-agent-composer--fx-timer nil))))
+
+(defun romacs-agent-composer--refresh-separator ()
+  "Refresh the current chat buffer's separator when initialized."
+  (when (and (fboundp 'romacs-agent-log--separator) romacs-agent-log--end)
+    (romacs-agent-log--separator)))
+
+(defun romacs-agent-composer-slash-clear (chat)
+  "Remove any active or settling slash animation on CHAT."
+  (when (buffer-live-p chat)
+    (romacs-agent-composer--fx-cancel-settle chat)
+    (with-current-buffer chat
+      (setq romacs-agent-composer--fx nil)
+      (setq romacs-agent-composer--fx-chats (delq chat romacs-agent-composer--fx-chats))
+      (romacs-agent-composer--fx-sync-timer)
+      (romacs-agent-composer-sync-pill chat)
+      (romacs-agent-composer-refresh-header chat)
+      (romacs-agent-composer--refresh-separator))))
+
+(cl-defun romacs-agent-composer-slash-start (chat name &key deferred before-pct)
+  "Start the in-flight slash animation for command NAME on CHAT."
+  (when (and (buffer-live-p chat) (romacs-agent-composer-slash-spec name))
+    (romacs-agent-composer--fx-cancel-settle chat)
+    (with-current-buffer chat
+      (let ((pct (or before-pct
+                     (and (equal name "compact")
+                          (romacs-agent-composer--context-pct romacs-agent-log--session)))))
+        (setq romacs-agent-composer--fx
+              (list :name name :phase 'active :start (float-time)
+                    :deferred (and deferred t) :before-pct pct)))
+      (cl-pushnew chat romacs-agent-composer--fx-chats)
+      (add-hook 'kill-buffer-hook #'romacs-agent-composer--chat-killed nil t)
+      (romacs-agent-composer--hooks t)
+      (romacs-agent-composer--fx-sync-timer)
+      (romacs-agent-composer-sync-pill chat)
+      (romacs-agent-composer-refresh-header chat)
+      (romacs-agent-composer--refresh-separator))))
+
+(defun romacs-agent-composer-slash-finish (chat phase &optional after-pct)
+  "Transition CHAT's active slash animation to settled PHASE (`done' or `failed')."
+  (when (buffer-live-p chat)
+    (with-current-buffer chat
+      (when-let* ((fx romacs-agent-composer--fx)
+                  ((eq (plist-get fx :phase) 'active)))
+        (romacs-agent-composer--fx-cancel-settle chat)
+        (setq romacs-agent-composer--fx
+              (plist-put (plist-put (copy-sequence fx) :phase phase) :after-pct after-pct))
+        (romacs-agent-composer--fx-sync-timer)
+        (romacs-agent-composer-sync-pill chat)
+        (when (buffer-live-p romacs-agent-composer--pill)
+          (romacs-mark-pulse romacs-agent-composer--pill 1.0))
+        (romacs-agent-composer-refresh-header chat)
+        (romacs-agent-composer--refresh-separator)
+        (let ((delay (if (eq phase 'failed) 2.5 2.2)))
+          (setq romacs-agent-composer--fx-settle-timer
+                (run-at-time delay nil #'romacs-agent-composer-slash-clear chat)))))))
+
+(defun romacs-agent-composer-slash-doing (chat)
+  "Return divider (STATE . WORDS) for CHAT's active slash effect, or nil."
+  (when (buffer-live-p chat)
+    (when-let* ((fx (buffer-local-value 'romacs-agent-composer--fx chat))
+                ((eq (plist-get fx :phase) 'active))
+                ((not (plist-get fx :deferred)))
+                (text (romacs-agent-composer--fx-status-text fx)))
+      (cons 'working text))))
+
+(defun romacs-agent-composer-observe-event (chat session event)
+  "Drive CHAT's slash-command animations from SESSION's live EVENT."
+  (when (buffer-live-p chat)
+    (let* ((type (plist-get event :type))
+           (fx (buffer-local-value 'romacs-agent-composer--fx chat))
+           (active (and fx (eq (plist-get fx :phase) 'active)))
+           (name (and active (plist-get fx :name))))
+      ;; Auto-detect compaction started by the harness or a queued /compact.
+      (when (and (not active)
+                 (or (and (eq type 'record-state) (romacs-agent-compacting session))
+                     (and (eq type 'input)
+                          (equal (car (romacs-agent-composer-slash-match (plist-get event :text))) "compact"))))
+        (romacs-agent-composer-slash-start
+         chat "compact" :before-pct (romacs-agent-composer--context-pct session))
+        (setq fx (buffer-local-value 'romacs-agent-composer--fx chat)
+              active t name "compact"))
+      (when active
+        (cond
+         ((equal name "compact")
+          (pcase type
+            ('error (romacs-agent-composer-slash-finish chat 'failed))
+            ('done (romacs-agent-composer-slash-finish
+                    chat 'done (romacs-agent-composer--context-pct session)))
+            ('compacted
+             (when (eq (romacs-agent-state session) 'idle)
+               (romacs-agent-composer-slash-finish
+                chat 'done (romacs-agent-composer--context-pct session))))
+            ('exit (romacs-agent-composer-slash-finish
+                    chat (if (eql (plist-get event :status) 0) 'done 'failed)
+                    (romacs-agent-composer--context-pct session)))))
+         ((equal name "clear")
+          (pcase type
+            ('renewed (romacs-agent-composer-slash-finish chat 'done))
+            ('done
+             (when (plist-get fx :deferred)
+               (with-current-buffer chat
+                 (setq romacs-agent-composer--fx (plist-put (copy-sequence fx) :deferred nil))
+                 (romacs-agent-composer-sync-pill chat))))
+            ('error
+             (unless (plist-get fx :deferred)
+               (romacs-agent-composer-slash-finish chat 'failed))))))))))
 
 ;;; Header, geometry, and window tracking
 
@@ -625,15 +1049,17 @@ draft so the pill reappears whenever CHAT is shown in a window again."
            (running (with-current-buffer chat (romacs-agent-log--running-p)))
            (editing (buffer-local-value 'romacs-agent-log-queue--editing chat))
            (sending (buffer-local-value 'romacs-agent-log--sending chat))
-           (rim (romacs-agent-composer--rim-face session running editing)))
+           (fx (buffer-local-value 'romacs-agent-composer--fx chat))
+           (slash (romacs-agent-composer-slash-match comp))
+           (rim (romacs-agent-composer--rim-face session running editing slash)))
       (with-current-buffer comp
         (when (and frame romacs-layer-glass (not (eq rim romacs-agent-composer--last-rim)))
           (setq romacs-agent-composer--last-rim rim)
           (modify-frame-parameters frame `((romacs-layer-outline-face . ,rim)
                                            (romacs-layer-glow-face . ,rim))))
-        (romacs-mark-set-active comp (or running sending))
+        (romacs-mark-set-active comp (or running sending (and fx (eq (plist-get fx :phase) 'active))))
         (setq-local header-line-format
-                    (romacs-agent-composer--header session cols running editing sending))))))
+                    (romacs-agent-composer--header session cols running editing sending slash fx))))))
 
 (defun romacs-agent-composer-fit (comp &optional window force)
   "Position and size COMP's glass layer at the bottom of WINDOW.
@@ -655,10 +1081,12 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
                                                       romacs-agent-composer-max-lines))
                (geom (cons edges size))
                (frame (romacs-layer--frame comp))
+               (slash (romacs-agent-composer-slash-match comp))
                (rim (romacs-agent-composer--rim-face
                      (buffer-local-value 'romacs-agent-log--session chat)
                      (with-current-buffer chat (romacs-agent-log--running-p))
-                     (buffer-local-value 'romacs-agent-log-queue--editing chat)))
+                     (buffer-local-value 'romacs-agent-log-queue--editing chat)
+                     slash))
                (changed (or force (not (frame-visible-p frame))
                             (not (equal geom (buffer-local-value 'romacs-agent-composer--last-geom comp))))))
           (with-current-buffer comp
@@ -675,7 +1103,7 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
           frame)))))
 
 (defun romacs-agent-composer--follow (&optional _frame)
-  "Keep open floating composers and draft pills aligned with their chat windows."
+  "Keep open floating composers and pills aligned with their chat windows."
   (dolist (comp (copy-sequence romacs-agent-composer--open))
     (if (not (buffer-live-p comp))
         (progn
@@ -690,7 +1118,9 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
               (t (romacs-agent-composer-fit comp win))))))
   (dolist (pill (copy-sequence romacs-agent-composer--pills))
     (if (not (buffer-live-p pill))
-        (setq romacs-agent-composer--pills (delq pill romacs-agent-composer--pills))
+        (progn
+          (romacs-mark-unregister pill)
+          (setq romacs-agent-composer--pills (delq pill romacs-agent-composer--pills)))
       (let* ((chat (buffer-local-value 'romacs-agent-composer--chat pill))
              (win (buffer-local-value 'romacs-agent-composer--window pill)))
         (if (or (not (buffer-live-p chat))
@@ -701,6 +1131,11 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
   (dolist (chat (copy-sequence romacs-agent-composer--drafts))
     (if (not (buffer-live-p chat))
         (setq romacs-agent-composer--drafts (delq chat romacs-agent-composer--drafts))
+      (when-let* ((win (get-buffer-window chat t)))
+        (romacs-agent-composer-sync-pill chat win))))
+  (dolist (chat (copy-sequence romacs-agent-composer--fx-chats))
+    (if (not (buffer-live-p chat))
+        (setq romacs-agent-composer--fx-chats (delq chat romacs-agent-composer--fx-chats))
       (when-let* ((win (get-buffer-window chat t)))
         (romacs-agent-composer-sync-pill chat win))))
   (unless (romacs-agent-composer--any-tracked-p)
@@ -732,7 +1167,8 @@ When INITIAL-CHAR is non-nil (a character or string), insert it at point."
        comp
        :face 'romacs-agent-composer-mark
        :active (or (with-current-buffer chat (romacs-agent-log--running-p))
-                   (buffer-local-value 'romacs-agent-log--sending chat))
+                   (buffer-local-value 'romacs-agent-log--sending chat)
+                   (eq (plist-get (buffer-local-value 'romacs-agent-composer--fx chat) :phase) 'active))
        :on-tick (lambda () (when (buffer-live-p comp) (force-mode-line-update t))))
       (select-frame-set-input-focus frame)
       (select-window (frame-root-window frame))

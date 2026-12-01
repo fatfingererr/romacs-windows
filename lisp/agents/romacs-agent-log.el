@@ -1651,6 +1651,8 @@ working thread says it alone: busy or idle."
       ((and 'idle (guard (eq state 'idle)) (guard (romacs-agent-plan-offer-waits session)))
        (cons 'waiting (substitute-command-keys
                        (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
+      ((guard (romacs-agent-composer-slash-doing (current-buffer)))
+       (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
       ('working (cons 'working nil))
       ;; A turn that failed and is not yet seen: said so, until the next.
@@ -1823,6 +1825,7 @@ already is not.  Each source's live events come here."
       (romacs-agent-log-draw session event)
       (romacs-agent-log--progress event)
       (when (and seq (plist-get event :last)) (setq romacs-agent-log--seq seq))
+      (romacs-agent-composer-observe-event (current-buffer) session event)
       (romacs-agent-log--separator)
       (when (eq (car romacs-agent-log--state) 'working) (romacs-agent-log--tick-start))
       (romacs-agent-log--header-show))))
@@ -2266,13 +2269,13 @@ send unanswered, `romacs-agent-remote--unconfirmed'), and how it goes."
   (romacs-agent-log--lock nil)
   (romacs-agent-log--separator t))
 
-(defun romacs-agent-log--draft-answered (chat answer)
+(defun romacs-agent-log--draft-answered (chat answer &optional slash-name)
   "CHAT's draft has ANSWER (`romacs-agent-submit'), when it is still the
 one CHAT sends: writable again, and emptied once accepted, else kept,
 the refusal or its being unconfirmed said (`romacs-agent-log--not-sent').
 It keeps its id, so a retry is the same draft, but
 for a `conflict': its id's earlier text was sent, so this text takes a
-new one."
+new one.  SLASH-NAME names a recognized slash command sent directly."
   (when (buffer-live-p chat)
     (with-current-buffer chat
       (when (and romacs-agent-log--sending (equal romacs-agent-log--sending (plist-get answer :draft-id)))
@@ -2280,6 +2283,12 @@ new one."
         (when (eq (plist-get answer :reason) 'conflict) (setq romacs-agent-log--draft-id nil))
         (if (eq (plist-get answer :status) 'accepted)
             (progn (romacs-agent-log--sent)
+                   (when-let* ((cmd (or (plist-get answer :command) slash-name))
+                               ((romacs-agent-composer-slash-spec cmd)))
+                     (let ((said (plist-get answer :message)))
+                       (romacs-agent-composer-slash-start
+                        chat cmd
+                        :deferred (and (stringp said) (string-search "turn ends" said)))))
                    ;; A slash command says what it did.
                    (when-let* ((said (plist-get answer :message))) (message "%s" said)))
           (romacs-agent-log--not-sent answer))))))
@@ -2293,17 +2302,18 @@ queued message the composer holds to edit goes back in its place instead
   (let ((text (romacs-agent-log--draft)) (chat (current-buffer)) (asked nil))
     (cond (romacs-agent-log-queue--editing (romacs-agent-log-queue-put-back))
           ((or romacs-agent-log--sending (string-empty-p text)) nil)
-          (t (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
-                   romacs-agent-log--sending romacs-agent-log--draft-id)
-             (romacs-agent-log--lock t)
-             (romacs-agent-log--separator t)
-             (unwind-protect
-                 (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
-                                               (list :draft-id romacs-agent-log--draft-id :kind kind :text text
-                                                     :attachments nil)
-                                               (lambda (answer) (romacs-agent-log--draft-answered chat answer)))
-                        (setq asked t))
-               (unless asked (romacs-agent-log--sending-ended)))))))
+          (t (let ((slash-name (and (eq kind 'send) (car (romacs-agent-composer-slash-match text)))))
+               (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
+                     romacs-agent-log--sending romacs-agent-log--draft-id)
+               (romacs-agent-log--lock t)
+               (romacs-agent-log--separator t)
+               (unwind-protect
+                   (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
+                                                 (list :draft-id romacs-agent-log--draft-id :kind kind :text text
+                                                       :attachments nil)
+                                                 (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name)))
+                          (setq asked t))
+                 (unless asked (romacs-agent-log--sending-ended))))))))
 
 (defun romacs-agent-log--running-p (&optional session)
   "Whether SESSION, the chat's by default, runs a turn."
