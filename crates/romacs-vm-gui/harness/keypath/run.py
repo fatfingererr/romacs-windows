@@ -139,6 +139,8 @@ def open_session(result, root, spec, args, binary):
         if status := readiness(spec, app_root, app):
             yield status
             return
+        if spec.app in ("gnu", "romacs", "romacs-term"):
+            result["major_mode"] = marker_text(app_root / "ready").partition(" ")[2]
         if romacs:
             result["world"] = shipped.world(app_root / "app.stderr")
             if not shipped.restored(result["world"]):
@@ -355,6 +357,7 @@ def report(data):
                          + f", heartbeat only {display(row.get('heartbeat_only', {}).get('mean_hz'))} Hz mean"
                          + (f", seat repeat {row['repeat']['rate']} Hz after {row['repeat']['delay_ms']} ms"
                             if row.get("repeat") else "")
+                         + (f", major mode {row['major_mode']}" if row.get("major_mode") else "")
                          + world_note(row))
     lines += shipped_report(data["versions"])
     lines += ["", "| App | Fixture | Workload | Status | n | Refused / attempted | First | Within two | p50 ms | p99 ms | Romacs drawn n / p50 / p99 ms | Detail |",

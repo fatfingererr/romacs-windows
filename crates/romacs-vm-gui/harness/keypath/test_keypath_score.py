@@ -152,6 +152,13 @@ class PairedCloser(unittest.TestCase):
         self.assertFalse(row["settled_before_next_key"])
         self.assertEqual(row["tL_ns"], tape[3].ns)
 
+    def test_a_previous_keys_late_closer_is_not_this_keys_letter(self):
+        tape = glyphs(BLANK, WRONG, WRONG, WRONG, LETTER, LETTER)
+        row = key_record(tape, 1, GLYPH_CELL, settle_by=tape[3].ns + 1)
+        self.assertIsNone(row["reason"])
+        self.assertFalse(row["settled_before_next_key"])
+        self.assertEqual(row["tL_ns"], tape[4].ns)
+
     def test_unchanged_ink_is_no_evidence_of_the_key(self):
         tape = glyphs(LETTER, LETTER, LETTER, LETTER)
         self.assertEqual(key_record(tape, 1, GLYPH_CELL)["reason"],

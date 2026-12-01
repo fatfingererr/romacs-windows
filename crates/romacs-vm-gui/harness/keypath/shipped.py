@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from apps import FIXTURES
 from lab import private_env
 
 # In-namespace names. Short paths keep Zed's and the agent host's Unix
@@ -14,6 +15,9 @@ ALIAS = Path("/mnt")
 INSTALL = Path("/keypath")
 EXECUTABLE = "romacs-vm-gui"
 
+EXPLICIT_ROWS = ("Explicit-mode rows ("
+                 + ", ".join(f"{name}: `{fixture.mode}`" for name, fixture in FIXTURES.items() if fixture.explicit)
+                 + ") call their mode; the others visit the file as a user does.")
 # Only what makes the comparison possible, one line each; everything else is
 # the app as it ships. The report's header prints these.
 COMMON = (
@@ -28,7 +32,8 @@ DIFFERENCES = {
         "Harness `--load` file: Iosevka 12 pt, the fixture's foreground and background, a magenta caret.",
         "Harness `--load` file: the caret neither blinks nor animates (no glide, trail, morph or colour cycle).",
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
-        "Harness `--load` file: the fixture's mode is called directly (no `auto-mode-alist`); F8 is the warm barrier.",
+        "Harness `--load` file: F8 is the warm barrier.",
+        EXPLICIT_ROWS,
         "Chat fixture: the composer, against a local fake Codex, shows no mode line.",
     ),
     "gnu": (
@@ -36,7 +41,8 @@ DIFFERENCES = {
         "Harness `--load` file: Iosevka 12 pt, the fixture's foreground and background, a magenta caret.",
         "Harness `--load` file: the caret does not blink.",
         "Harness `--load` file: no startup screen; it visits the fixture and indents the insertion line.",
-        "Harness `--load` file: the fixture's mode is called directly (no `auto-mode-alist`); F8 is the warm barrier.",
+        "Harness `--load` file: F8 is the warm barrier.",
+        EXPLICIT_ROWS,
     ),
     "zed": (
         "Settings: Iosevka 16 px, a theme of the fixture's colours with a magenta caret, the caret does not blink.",
@@ -98,16 +104,23 @@ def sandbox(bwrap, argv, env, root, install=None):
 
 def world(stderr):
     """How a Romacs session booted, from its `romacs-world:` lines: the last
-    one that names a mode, or None."""
+    one that names a mode, with `installed_refused` saying why the
+    installation's world was not used when a line says so; or None."""
     lines = stderr.read_text(errors="replace").splitlines() if stderr.is_file() else []
     reports = [json.loads(line.partition(": ")[2]) for line in lines
-               if line.startswith("romacs-world: {") and '"mode"' in line]
-    return reports[-1] if reports else None
+               if line.startswith("romacs-world: {")]
+    modes = [report for report in reports if "mode" in report]
+    if not modes:
+        return None
+    refused = [report["reason"] for report in reports
+               if "mode" not in report and "installed" in report and "reason" in report]
+    return modes[-1] | ({"installed_refused": refused[-1]} if refused else {})
 
 
 def restored(report):
-    """Whether REPORT (`world`) is a restored world."""
-    return bool(report) and report.get("mode") == "restored"
+    """Whether REPORT (`world`) restored the installation's world: a world
+    the launch built into the user's cache instead is not what ships."""
+    return bool(report) and report.get("mode") == "restored" and report.get("installed") is True
 
 
 def prepared(text):
@@ -137,8 +150,12 @@ def install(args, binary, env_for):
     stage = args.output / "install" / digest[:16]
     staged = stage / EXECUTABLE
     if not staged.is_file():
+        # Copied whole, then renamed, so an interrupted copy leaves no
+        # truncated executable to be taken for a staged one.
         stage.mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.copy2(binary, staged)
+        partial = stage / f".{EXECUTABLE}.partial"
+        shutil.copy2(binary, partial)
+        partial.replace(staged)
     work = stage / "prepare"
     if work.exists():
         shutil.rmtree(work)

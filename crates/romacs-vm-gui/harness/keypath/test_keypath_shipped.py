@@ -46,6 +46,12 @@ class WorldReceipt(unittest.TestCase):
         self.assertFalse(shipped.restored(world))
         self.assertFalse(shipped.restored(self.report("nothing")))
 
+    def test_a_world_built_into_the_users_cache_is_not_the_installed_one(self):
+        world = self.report('romacs-world: {"installed":"/keypath/romacs-vm-gui.worlds","reason":"stale"}',
+                            'romacs-world: {"mode":"restored","key":"ab"}')
+        self.assertFalse(shipped.restored(world))
+        self.assertEqual(world["installed_refused"], "stale")
+
     def test_a_build_reports_lisp_errors(self):
         with self.assertRaises(RuntimeError):
             shipped.prepared('romacs-world: {"mode":"prepared","lisp_errors":["x"]}')

@@ -749,7 +749,11 @@ Each app runs as shipped. The harness shares only what makes the
 comparison possible: Iosevka at 12 pt (16 px in Zed), the same foreground
 and background, a steady magenta caret, Romacs's caret animation off, and
 no startup screen over the fixture. Neither Emacs runs with -Q, and the
-fresh HOME holds no init file. Each app keeps its own electric pairs,
+fresh HOME holds no init file. An Emacs visits a fixture file as a user
+does, its mode picked through `auto-mode-alist` and
+`major-mode-remap-alist`, except on rows named for one mode (c-ts,
+c-classic, rust), which call that mode. The header names each Emacs
+row's major mode. Each app keeps its own electric pairs,
 indentation, line numbers, mode line, bars and caret shape. Romacs runs
 `--loadup`, as an installed session does. Before any session the harness
 stages the Romacs binary under `--output` as an installer does. It

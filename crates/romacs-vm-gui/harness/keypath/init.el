@@ -58,27 +58,36 @@ and open a blank span."
   (local-set-key [f8] #'keypath-warm)
   (recenter))
 
+(defun keypath-visit (mode explicit)
+  "Visit the fixture file: in MODE when EXPLICIT, else as a user's visit
+picks its mode, through `auto-mode-alist' and `major-mode-remap-alist'."
+  (if explicit
+      (let ((auto-mode-alist nil))
+        (find-file (getenv "KEYPATH_FILE"))
+        (funcall mode))
+    (find-file (getenv "KEYPATH_FILE"))))
+
 (defun keypath-editor ()
-  "Visit the synthetic editing buffer and move to its insertion column."
+  "Visit the synthetic editing buffer and move to its insertion column.
+The ready marker names the major mode the buffer is in."
   (when-let ((grammars (getenv "KEYPATH_GRAMMARS")))
     (add-to-list 'treesit-extra-load-path grammars))
-  (let* ((mode (intern (getenv "KEYPATH_MODE")))
-         (auto-mode-alist nil))
-    (find-file (getenv "KEYPATH_FILE"))
+  (let ((mode (intern (getenv "KEYPATH_MODE")))
+        (explicit (getenv "KEYPATH_EXPLICIT")))
     (cond
      ((and (eq mode 'markdown-mode) (not (fboundp mode)))
       (keypath-ready "n/a stock GNU supplies no Markdown mode"))
-     ((not (fboundp mode))
+     ((and explicit (not (fboundp mode)))
       (keypath-ready (format "refused unavailable mode %s" mode)))
      (t
-      (funcall mode)
+      (keypath-visit mode explicit)
       (keypath-editor-spot)
       (cond
-       ((not (or (eq major-mode mode)
-                 (and (eq mode 'markdown-mode) (eq major-mode 'romacs-markdown-mode))))
+       ((and explicit (not (eq major-mode mode)))
         (keypath-ready (format "refused %s activated %s" mode major-mode)))
-       ((and (memq mode '(c-ts-mode rust-ts-mode)) (null (treesit-parser-list)))
-        (keypath-ready (format "refused %s has no active parser" mode)))
+       ((and (string-suffix-p "-ts-mode" (symbol-name major-mode))
+             (null (treesit-parser-list)))
+        (keypath-ready (format "refused %s has no active parser" major-mode)))
        (t (keypath-ready (format "ready %s" major-mode))))))))
 
 (defun keypath-terminal ()
