@@ -23,6 +23,7 @@
 (require 'subr-x)
 (require 'romacs-chrome)
 (require 'romacs-theme)
+(require 'romacs-mark)
 (require 'romacs-layer)
 (require 'romacs-popup)
 (require 'romacs-key-hint)
@@ -36,10 +37,6 @@
 (defvar romacs-agent-log--composer)
 (defvar romacs-agent-log-queue--editing)
 (defvar romacs-agent-log-draft-replaced-hook)
-(defvar romacs-animation)
-(defvar romacs-motion-reduced)
-(declare-function romacs-icon "romacs-icons" (name &optional face))
-(declare-function romacs--display-animates "crates/romacs-vm/src/prims/animate.rs" ())
 (declare-function romacs-agent-id "romacs-agent" (session))
 (declare-function romacs-agent-state "romacs-agent" (session))
 (declare-function romacs-agent-harness "romacs-agent" (session))
@@ -73,13 +70,7 @@ opens a floating glass child frame anchored at the chat window's bottom."
   :type 'natnum
   :group 'romacs-agent)
 
-(defcustom romacs-agent-composer-animate t
-  "Whether the floating composer animates its Romacs emblem and crescent.
-Respects `romacs-animation' and `romacs-motion-reduced'."
-  :type 'boolean
-  :group 'romacs-agent)
-
-;;; Faces and Romacs emblem palette
+;;; Faces
 
 (defface romacs-agent-composer-glass '((t :inherit romacs-layer-glass))
   "Elevated glass surface of the floating agent composer."
@@ -97,56 +88,20 @@ Respects `romacs-animation' and `romacs-motion-reduced'."
   "Saved-draft indicator in the floating pill when the composer is hidden."
   :group 'romacs-agent)
 
-(defface romacs-agent-composer-mark '((t :inherit romacs-mode-line-mark :weight bold))
-  "Romacs R emblem in the floating composer and draft pill."
+(defface romacs-agent-composer-mark '((t :inherit romacs-mark))
+  "Animated Romacs R logo mark in the floating composer header."
   :group 'romacs-agent)
-
-(defface romacs-agent-composer-crescent '((t :inherit romacs-layer-glow :weight bold))
-  "Orbiting Modus-blue crescent beside the Romacs R emblem."
-  :group 'romacs-agent)
-
-(defconst romacs-agent-composer--brand-blue "#2fafff"
-  "Romacs crescent blue (assets/branding.md: Modus Vivendi's blue).")
-
-(defconst romacs-agent-composer--crescents ["◜" "◠" "◝" "◞" "◡" "◟"]
-  "Six-frame smooth orbiting crescent echoing the Romacs mark's blue arc.")
-
-(defvar romacs-agent-composer--mark-colors nil
-  "Precomputed 12-step Oklab hex vector for the breathing/flaring Romacs R.")
-
-(defvar romacs-agent-composer--crescent-colors nil
-  "Precomputed 8-step Oklab hex vector for the Modus-blue crescent arc.")
-
-(defun romacs-agent-composer--ramp (from to steps)
-  "Vector of STEPS Oklab-interpolated hex colours from FROM to TO."
-  (let ((vec (make-vector steps nil)))
-    (dotimes (i steps)
-      (let ((tval (if (> steps 1) (/ (float i) (1- steps)) 0.0)))
-        (aset vec i (romacs-color-mix from to tval))))
-    vec))
 
 (defun romacs-agent-composer--derive-faces (&rest _)
-  "Derive `romacs-agent-composer-glass' and the Romacs emblem colour ramps.
+  "Derive `romacs-agent-composer-glass' so the card looks lifted on every theme.
 Dark themes lift toward foreground; light themes lift toward white so the
 floating glass card never reads as sunken."
   (when-let* ((bg (face-background 'default nil t))
-              (hex (romacs-color-hex bg)))
-    (let* ((light (> (romacs-color-luminance hex) 0.5))
-           (surface (if light
-                        (romacs-color-mix hex "#ffffff" 0.72)
-                      (romacs-chrome-mix 0.16)))
-           (mark-base (romacs-color-legible romacs-chrome-mark-red surface 3.5))
-           (mark-peak (if light
-                          (romacs-color-mix mark-base "#ff8f70" 0.45)
-                        (romacs-color-mix mark-base "#ffd8c4" 0.55)))
-           (blue-peak (romacs-color-legible romacs-agent-composer--brand-blue surface 3.5))
-           (blue-rest (romacs-color-mix surface blue-peak (if light 0.55 0.50))))
-      (when surface
-        (face-spec-set 'romacs-agent-composer-glass `((t :background ,surface)) 'face-defface-spec)
-        (face-spec-set 'romacs-agent-composer-mark `((t :foreground ,mark-base :weight bold)) 'face-defface-spec)
-        (face-spec-set 'romacs-agent-composer-crescent `((t :foreground ,blue-peak :weight bold)) 'face-defface-spec)
-        (setq romacs-agent-composer--mark-colors (romacs-agent-composer--ramp mark-base mark-peak 12)
-              romacs-agent-composer--crescent-colors (romacs-agent-composer--ramp blue-rest blue-peak 8))))))
+              (hex (romacs-color-hex bg))
+              (surface (if (> (romacs-color-luminance hex) 0.5)
+                           (romacs-color-mix hex "#ffffff" 0.72)
+                         (romacs-chrome-mix 0.16))))
+    (face-spec-set 'romacs-agent-composer-glass `((t :background ,surface)) 'face-defface-spec)))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-agent-composer--derive-faces)
 (romacs-agent-composer--derive-faces)
@@ -189,34 +144,8 @@ floating glass card never reads as sunken."
            (romacs-agent-composer--mode-face kind)))
         (t 'romacs-layer-glow)))
 
-(defun romacs-agent-composer--mark-glyph (face)
-  "Romacs R brand glyph in FACE, falling back to bold `R' when icons lack it."
-  (or (and (fboundp 'romacs-icon) (romacs-icon 'romacs face))
-      (propertize "R" 'face face)))
-
-(defun romacs-agent-composer--emblem-colors (phase energy active)
-  "Compute (MARK-HEX . CRESCENT-HEX) for PHASE, ENERGY, and ACTIVE."
-  (let* ((breath (* 0.5 (+ 1.0 (sin (* (or phase 0.0) 0.22)))))
-         (glow (min 1.0 (max (* breath 0.55) (or energy 0.0))))
-         (c-level (cond (active (+ 0.55 (* 0.45 breath)))
-                        ((> (or energy 0.0) 0.05) (min 1.0 (+ 0.30 (* 0.70 energy))))
-                        (t (+ 0.25 (* 0.40 breath))))))
-    (cons (and (vectorp romacs-agent-composer--mark-colors)
-               (aref romacs-agent-composer--mark-colors (min 11 (floor (* glow 11.99)))))
-          (and (vectorp romacs-agent-composer--crescent-colors)
-               (aref romacs-agent-composer--crescent-colors (min 7 (floor (* c-level 7.99))))))))
-
-(defun romacs-agent-composer--emblem (&optional _phase _energy _active orbit)
-  "Romacs R + Modus-blue crescent emblem using named faces at ORBIT step.
-Fixed 3-column width so the header never jitters while breathing or typing."
-  (let ((c-glyph (aref romacs-agent-composer--crescents
-                       (mod (or orbit 0) (length romacs-agent-composer--crescents)))))
-    (concat (romacs-agent-composer--mark-glyph 'romacs-agent-composer-mark)
-            " "
-            (propertize c-glyph 'face 'romacs-agent-composer-crescent))))
-
-(defun romacs-agent-composer--status-label (running editing sending badge)
-  "Left-hand status label for RUNNING, EDITING, SENDING, or nil for BADGE."
+(defun romacs-agent-composer--status-label (running editing sending)
+  "Left-hand status label for RUNNING, EDITING, SENDING, or nil when idle."
   (cond (sending
          (propertize (concat (romacs-agent-glyph 'watching) " sending…")
                      'face 'romacs-agent-composer-hint))
@@ -225,10 +154,7 @@ Fixed 3-column width so the header never jitters while breathing or typing."
                      'face 'romacs-agent-glyph-mutate))
         (running
          (propertize (concat (romacs-agent-glyph 'steer) " steer")
-                     'face 'romacs-agent-glyph-agent))
-        (badge nil)
-        (t
-         (propertize "compose" 'face 'romacs-agent-composer-header))))
+                     'face 'romacs-agent-glyph-agent))))
 
 (defun romacs-agent-composer--format-key-hint (template)
   "Format TEMPLATE via `romacs-key-hint', using `ESC' and accent key faces."
@@ -260,17 +186,15 @@ Fixed 3-column width so the header never jitters while breathing or typing."
       (let ((compact (romacs-agent-composer--format-key-hint short)))
         (if (<= (string-width compact) width) compact "")))))
 
-(defun romacs-agent-composer--header (session width running editing sending &optional phase energy orbit)
+(defun romacs-agent-composer--header (session width running editing sending)
   "Build the 1-line Romacs HUD header for SESSION at WIDTH columns."
   (let* ((inner (max 1 (- width 3)))
-         (emblem (romacs-agent-composer--emblem phase energy (or running sending) orbit))
+         (mark (romacs-mark-string 'romacs-agent-composer-mark))
          (badge (romacs-agent-composer--mode-badge session))
-         (status (romacs-agent-composer--status-label running editing sending badge))
-         (lead (if status (concat emblem " " status) emblem))
-         (left (cond ((and badge status)
-                      (concat lead (propertize " · " 'face 'romacs-agent-composer-hint) badge))
-                     (badge (concat lead " " badge))
-                     (t lead)))
+         (status (romacs-agent-composer--status-label running editing sending))
+         (meta (string-join (delq nil (list status badge))
+                            (propertize " · " 'face 'romacs-agent-composer-hint)))
+         (left (if (string-empty-p meta) mark (concat mark "  " meta)))
          (room (max 0 (- inner (string-width left) 2)))
          (right (romacs-agent-composer--hints room editing))
          (gap (max 1 (- inner (string-width left) (string-width right)))))
@@ -334,7 +258,7 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
     (when (> count 0)
       (concat
        " "
-       (romacs-agent-composer--mark-glyph 'romacs-agent-composer-mark)
+       (romacs-mark-string 'romacs-mark)
        " "
        (propertize (format "draft (%d chars)" count)
                    'face 'romacs-agent-composer-draft-pill)
@@ -378,15 +302,6 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
 (defvar-local romacs-agent-composer--last-rim nil
   "Last applied rim face on this composer frame to skip no-op updates.")
 
-(defvar-local romacs-agent-composer--phase 0.0
-  "Continuous breathing phase of this composer's Romacs emblem.")
-
-(defvar-local romacs-agent-composer--energy 0.0
-  "Decaying keystroke energy (0..1) driving the emblem flare and crescent.")
-
-(defvar-local romacs-agent-composer--orbit 0
-  "Current crescent arc index of this composer's Romacs emblem.")
-
 (defvar-local romacs-agent-composer--placeholder nil
   "Overlay displaying a dimmed placeholder when the composer buffer is empty.")
 
@@ -403,51 +318,6 @@ string or a live buffer (counted in O(MAX-LINES) without copying all of it)."
 (defvar romacs-agent-composer--drafts nil
   "List of floating chat buffers holding a saved draft while hidden, so
 their bottom pill reappears when the chat comes back into a window.")
-
-(defvar romacs-agent-composer--anim-timer nil
-  "Shared 80ms frame clock while any floating composer is open.")
-
-(defun romacs-agent-composer--animate-p ()
-  "Whether emblem animation timer should tick in this session.
-Follows `romacs-animation', `romacs-motion-reduced', and the display's
-own animation capability (off on headless software renderers)."
-  (and romacs-agent-composer-animate
-       (not noninteractive)
-       (display-graphic-p)
-       (or (not (boundp 'romacs-animation)) (eq romacs-animation t))
-       (not (bound-and-true-p romacs-motion-reduced))
-       (or (not (fboundp 'romacs--display-animates))
-           (eq (romacs--display-animates) t))))
-
-(defun romacs-agent-composer--anim-sync ()
-  "Start the emblem animation timer while composers are open, stop otherwise."
-  (if (and romacs-agent-composer--open (romacs-agent-composer--animate-p))
-      (unless (timerp romacs-agent-composer--anim-timer)
-        (setq romacs-agent-composer--anim-timer
-              (run-with-timer 0.08 0.08 #'romacs-agent-composer--anim-tick)))
-    (when (timerp romacs-agent-composer--anim-timer)
-      (cancel-timer romacs-agent-composer--anim-timer)
-      (setq romacs-agent-composer--anim-timer nil))))
-
-(defun romacs-agent-composer--anim-tick ()
-  "Advance the Romacs emblem animation for every open floating composer."
-  (if (not (and romacs-agent-composer--open (romacs-agent-composer--animate-p)))
-      (romacs-agent-composer--anim-sync)
-    (dolist (comp (copy-sequence romacs-agent-composer--open))
-      (if (not (buffer-live-p comp))
-          (setq romacs-agent-composer--open (delq comp romacs-agent-composer--open))
-        (let ((chat (buffer-local-value 'romacs-agent-composer--chat comp)))
-          (when (buffer-live-p chat)
-            (let ((active (or (with-current-buffer chat (romacs-agent-log--running-p))
-                              (buffer-local-value 'romacs-agent-log--sending chat))))
-              (with-current-buffer comp
-                (setq romacs-agent-composer--phase (+ romacs-agent-composer--phase 1.0)
-                      romacs-agent-composer--energy (if (> romacs-agent-composer--energy 0.02)
-                                                        (* romacs-agent-composer--energy 0.85)
-                                                      0.0))
-                (when (or active (> romacs-agent-composer--energy 0.12))
-                  (setq romacs-agent-composer--orbit (1+ romacs-agent-composer--orbit))))
-              (romacs-agent-composer-refresh-header chat))))))))
 
 (defun romacs-agent-composer--any-tracked-p ()
   "Whether any floating composer, visible pill, or saved draft needs tracking."
@@ -470,14 +340,14 @@ own animation capability (off on headless software renderers)."
   "Kill this chat's companion composer and draft-pill buffers when it dies."
   (setq romacs-agent-composer--drafts (delq (current-buffer) romacs-agent-composer--drafts))
   (when (buffer-live-p romacs-agent-log--composer)
+    (romacs-mark-unregister romacs-agent-log--composer)
     (setq romacs-agent-composer--open (delq romacs-agent-log--composer romacs-agent-composer--open))
     (kill-buffer romacs-agent-log--composer))
   (when (buffer-live-p romacs-agent-composer--pill)
     (setq romacs-agent-composer--pills (delq romacs-agent-composer--pill romacs-agent-composer--pills))
     (kill-buffer romacs-agent-composer--pill))
   (unless (romacs-agent-composer--any-tracked-p)
-    (romacs-agent-composer--hooks nil))
-  (romacs-agent-composer--anim-sync))
+    (romacs-agent-composer--hooks nil)))
 (put 'romacs-agent-composer--chat-killed 'permanent-local-hook t)
 
 (defun romacs-agent-composer--sync-placeholder ()
@@ -488,7 +358,7 @@ own animation capability (off on headless software renderers)."
                    (propertize " Ask anything…" 'face '(shadow italic) 'cursor t)))))
 
 (defun romacs-agent-composer--on-change (beg end length)
-  "Keep composer draft plain, energize emblem, update draft-id, and refit."
+  "Keep composer draft plain, pulse Romacs mark, update draft-id, and refit."
   (romacs-agent-composer--sync-placeholder)
   (when (buffer-live-p romacs-agent-composer--chat)
     (let ((comp (current-buffer))
@@ -497,11 +367,8 @@ own animation capability (off on headless software renderers)."
       (with-current-buffer chat
         (romacs-agent-log--draft-emptied beg end length))
       (when (memq comp romacs-agent-composer--open)
-        (when romacs-agent-composer-animate
-          (setq romacs-agent-composer--energy 1.0
-                romacs-agent-composer--orbit (1+ romacs-agent-composer--orbit)))
-        (romacs-agent-composer-fit comp)
-        (romacs-agent-composer-refresh-header chat)))))
+        (romacs-mark-pulse comp 0.72)
+        (romacs-agent-composer-fit comp)))))
 
 (defun romacs-agent-composer--with-chat (fn &rest args)
   "Run FN with ARGS in the owning chat buffer."
@@ -764,21 +631,9 @@ draft so the pill reappears whenever CHAT is shown in a window again."
           (setq romacs-agent-composer--last-rim rim)
           (modify-frame-parameters frame `((romacs-layer-outline-face . ,rim)
                                            (romacs-layer-glow-face . ,rim))))
-        (pcase-let ((`(,m-hex . ,c-hex)
-                     (romacs-agent-composer--emblem-colors
-                      romacs-agent-composer--phase
-                      romacs-agent-composer--energy
-                      (or running sending))))
-          (when (and m-hex (not (equal m-hex (face-foreground 'romacs-agent-composer-mark nil t))))
-            (set-face-attribute 'romacs-agent-composer-mark nil :foreground m-hex))
-          (when (and c-hex (not (equal c-hex (face-foreground 'romacs-agent-composer-crescent nil t))))
-            (set-face-attribute 'romacs-agent-composer-crescent nil :foreground c-hex)))
+        (romacs-mark-set-active comp (or running sending))
         (setq-local header-line-format
-                    (romacs-agent-composer--header
-                     session cols running editing sending
-                     romacs-agent-composer--phase
-                     romacs-agent-composer--energy
-                     romacs-agent-composer--orbit))))))
+                    (romacs-agent-composer--header session cols running editing sending))))))
 
 (defun romacs-agent-composer-fit (comp &optional window force)
   "Position and size COMP's glass layer at the bottom of WINDOW.
@@ -823,7 +678,9 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
   "Keep open floating composers and draft pills aligned with their chat windows."
   (dolist (comp (copy-sequence romacs-agent-composer--open))
     (if (not (buffer-live-p comp))
-        (setq romacs-agent-composer--open (delq comp romacs-agent-composer--open))
+        (progn
+          (romacs-mark-unregister comp)
+          (setq romacs-agent-composer--open (delq comp romacs-agent-composer--open)))
       (let* ((chat (buffer-local-value 'romacs-agent-composer--chat comp))
              (win (buffer-local-value 'romacs-agent-composer--window comp)))
         (cond ((or (not (buffer-live-p chat))
@@ -847,8 +704,7 @@ Skips re-laying out the frame when geometry is unchanged unless FORCE."
       (when-let* ((win (get-buffer-window chat t)))
         (romacs-agent-composer-sync-pill chat win))))
   (unless (romacs-agent-composer--any-tracked-p)
-    (romacs-agent-composer--hooks nil))
-  (romacs-agent-composer--anim-sync))
+    (romacs-agent-composer--hooks nil)))
 
 (defun romacs-agent-composer--hooks (on)
   "Install or remove window-tracking hooks while floating composers or pills show."
@@ -872,7 +728,12 @@ When INITIAL-CHAR is non-nil (a character or string), insert it at point."
       (romacs-agent-composer--pill-hide chat)
       (cl-pushnew comp romacs-agent-composer--open)
       (romacs-agent-composer--hooks t)
-      (romacs-agent-composer--anim-sync)
+      (romacs-mark-register
+       comp
+       :face 'romacs-agent-composer-mark
+       :active (or (with-current-buffer chat (romacs-agent-log--running-p))
+                   (buffer-local-value 'romacs-agent-log--sending chat))
+       :on-tick (lambda () (when (buffer-live-p comp) (force-mode-line-update t))))
       (select-frame-set-input-focus frame)
       (select-window (frame-root-window frame))
       (when initial-char
@@ -891,7 +752,7 @@ When a non-empty draft remains and CHAT is visible, collapses into a
           (return-p (romacs-agent-composer--should-return-focus-p
                      return-focus (selected-frame) (romacs-layer--frame-of comp))))
       (setq romacs-agent-composer--open (delq comp romacs-agent-composer--open))
-      (romacs-agent-composer--anim-sync)
+      (romacs-mark-unregister comp)
       (romacs-layer-hide comp)
       (when return-p
         (let ((root (romacs-layer--root-frame)))
