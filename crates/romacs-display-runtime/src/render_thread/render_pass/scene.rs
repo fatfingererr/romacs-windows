@@ -2,9 +2,9 @@
 //! stacked over them, and the overlays that live in the editor's coordinate
 //! space rather than the window's.
 //!
-//! Owns: the root glyph pass (including the pointer selection and the idle-dim
-//! alpha handed to it), the child-frame stack in its render order, and the
-//! content overlays — breadcrumbs, scroll indicators, window watermarks.
+//! Owns: the root glyph pass (including the pointer selection handed to it),
+//! the child-frame stack in its render order, and the content overlays —
+//! scroll indicators.
 //!
 //! Must not: draw window chrome (that is `chrome`), pick a target view, or
 //! decide whether the frame happens. It draws onto the view it is handed and
@@ -23,7 +23,7 @@ use crate::render_thread::frame_windows::GuiFrameRenderState;
 #[path = "scene/tests/scene_test.rs"]
 mod tests;
 use crate::render_thread::state::ChildFrameStyle;
-use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
+use romacs_renderer_wgpu::WgpuRenderer;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_frame_root_glyphs(
@@ -34,7 +34,6 @@ pub(super) fn render_frame_root_glyphs(
     present_mapping: romacs_display_protocol::PresentMapping,
     cursor_visible: bool,
     root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
-    bg_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
     if frame.status_bar.is_some() { frame_stats::count(&frame_stats::CHROME_BAR_BANDS); }
@@ -47,14 +46,13 @@ pub(super) fn render_frame_root_glyphs(
     // child frame drawn after the root reads it too.
     renderer.cursor_light = render.cursor.light;
     let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
-        .filter(|_| pictured(renderer, render, frame, bg_gradient.is_some(), pointer_selection.is_some(), hovered_scroll_bar.is_some()));
+        .filter(|_| pictured(render, frame, pointer_selection.is_some(), hovered_scroll_bar.is_some()));
     if let Some(size) = size
         && render.compositor.root_picture.as_ref().is_none_or(|picture| !picture.fits(size))
     {
         render.compositor.root_picture = Some(romacs_renderer_wgpu::RootPicture::new(renderer, size));
     }
     renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
-        renderer.set_idle_dim_alpha(render.overlays.idle_dim.current_alpha);
         let atlas = render.compositor.glyph_atlas.as_mut().unwrap();
         match render.compositor.root_picture.as_mut().filter(|_| size.is_some()) {
             Some(picture) => {
@@ -77,7 +75,6 @@ pub(super) fn render_frame_root_glyphs(
                 cursor_visible,
                 root_animated_cursor,
                 hovered_scroll_bar,
-                bg_gradient,
                 pointer_selection,
             ),
         }
@@ -88,18 +85,15 @@ pub(super) fn render_frame_root_glyphs(
 
 /// Whether FRAME's root pass is drawn through the root picture: whether its
 /// pixels, cursors apart, are a function of its glyphs, tables and settings
-/// alone. Not under a background GRADIENT, a pointer's highlight (a POINTER selection, a
-/// HOVERED scroll bar), idle dimming, an enabled body effect or one still
-/// running, a box border that animates, or with media glyphs, whose textures
+/// alone. Not under a pointer's highlight (a POINTER selection, a HOVERED
+/// scroll bar), a box border that animates, or with media glyphs, whose textures
 /// change under the frame; nor under `ROMACS_DISABLE_RETAINED_ROOT`.  A
 /// translucent frame is pictured too: through the picture it holds the same
 /// pixels, alpha and all, as its whole pass draws (root_picture_test,
 /// translucent).
 fn pictured(
-    renderer: &WgpuRenderer,
     render: &GuiFrameRenderState,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    gradient: bool,
     pointer: bool,
     hovered: bool,
 ) -> bool {
@@ -115,12 +109,8 @@ fn pictured(
                 | FrameGlyph::ScrollBar { .. }
         )
     };
-    !gradient
-        && !pointer
+    !pointer
         && !hovered
-        && render.overlays.idle_dim.current_alpha <= 0.0
-        && super::retained_static::static_body_effects(&renderer.effects)
-        && frame.cursor_effects_by_window.values().all(super::retained_static::static_body_effects)
         && !render.compositor.renderer_effects.needs_redraw()
         && !frame.faces.values().any(|face| face.box_corner_radius > 0 && face.box_border_style.is_fancy())
         && frame.glyphs.iter().all(plain)
@@ -492,41 +482,16 @@ pub(super) fn render_frame_content_overlays(
         render.mark_dirty();
     }
 
-    renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
-        render_frame_common_overlays(
-            renderer,
+    if scroll_indicators_enabled {
+        renderer.render_scroll_indicators(
             surface_view,
-            frame,
-            render.compositor.glyph_atlas.as_mut().unwrap(),
+            &frame.window_infos,
             content_size.0,
             content_size.1,
-            scroll_indicators_enabled,
         );
-    });
+    }
     if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }
     Ok(())
-}
-
-fn render_frame_common_overlays(
-    renderer: &mut WgpuRenderer,
-    surface_view: &wgpu::TextureView,
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    glyph_atlas: &mut WgpuGlyphAtlas,
-    width: u32,
-    height: u32,
-    scroll_indicators_enabled: bool,
-) {
-    if renderer.effects.breadcrumb.enabled {
-        renderer.render_breadcrumbs(surface_view, frame, glyph_atlas);
-    }
-
-    if scroll_indicators_enabled {
-        renderer.render_scroll_indicators(surface_view, &frame.window_infos, width, height);
-    }
-
-    if renderer.effects.window_watermark.enabled {
-        renderer.render_window_watermarks(surface_view, frame, glyph_atlas);
-    }
 }

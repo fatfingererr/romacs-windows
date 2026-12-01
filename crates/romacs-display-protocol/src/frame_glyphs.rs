@@ -4,7 +4,6 @@
 //! Emacs's current_matrix and rebuilds this buffer from scratch. No
 //! incremental overlap tracking is needed.
 
-use crate::effect_config::EffectsConfig;
 use crate::face::FrameFaceMap;
 use crate::face::{
     BoxBorderStyle, BoxType, BoxVerticalEdges, Face, FaceAttributes, UnderlineStyle,
@@ -923,41 +922,6 @@ pub struct PresentedWindowRegions {
     pub bottom_divider: Option<Rect>,
 }
 
-/// Pixel width of the line-number field one window reserved at the left of its
-/// text area — GNU's `it->lnum_pixel_width`.
-///
-/// GNU measures it by producing the number's glyphs with the window-resolved
-/// line-number face (`xdisp.c` `maybe_produce_line_number`), so it is not
-/// derivable from the frame's default cell width and cannot be recomputed by a
-/// consumer.
-///
-/// It is a width and not a rect because the origin is already published:
-/// the field starts at `PresentedWindowRegions::text_body.x`. A second copy of
-/// that origin could disagree with the first.
-/// Deserialization enforces the same finite, positive width as measurement.
-#[repr(transparent)]
-#[nutype::nutype(
-    const_fn,
-    validate(finite, greater = 0.0),
-    derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)
-)]
-pub struct LineNumberFieldWidth(f32);
-
-impl LineNumberFieldWidth {
-    /// `None` when the window reserved no line-number field, so a consumer
-    /// cannot paint a zero-width band or read a NaN out of an unmeasured
-    /// window.
-    #[must_use]
-    pub fn measured(px: f32) -> Option<Self> {
-        Self::try_new(px).ok()
-    }
-
-    #[must_use]
-    pub const fn px(self) -> f32 {
-        self.into_inner()
-    }
-}
-
 /// Canonical frame-space clip for paint owned by a buffer viewport.
 ///
 /// Construction stays private so transition producers cannot accidentally
@@ -1085,9 +1049,6 @@ pub struct WindowInfo {
     pub bounds: Rect,
     /// Atomically installed geometry from the same presentation.
     pub geometry: PresentedWindowGeometry,
-    /// Line-number field this window's accepted body walk reserved, `None` when
-    /// it reserved none. Its origin is `geometry`'s `regions.text_body.x`.
-    pub line_number_field: Option<LineNumberFieldWidth>,
     /// Height of the mode-line in pixels (0 if no mode-line)
     pub mode_line_height: f32,
     /// Height of the header-line in pixels (0 if no header-line)
@@ -1102,10 +1063,6 @@ pub struct WindowInfo {
     pub char_height: f32,
     /// Buffer name, e.g. "*scratch*" (empty string if unavailable)
     pub buffer_name: String,
-    /// Buffer file name (empty string if no file)
-    pub buffer_file_name: String,
-    /// Whether the buffer has unsaved modifications
-    pub modified: bool,
 }
 
 /// Buffer-owned paint participating in one replacement transition.
@@ -1271,14 +1228,6 @@ pub struct FrameGlyphBuffer {
     /// so the IME's anchor (cursor area) and composition (preedit) stand.
     pub cursor_blinked_off: bool,
 
-    /// Per-window cursor effect profiles emitted by layout.
-    ///
-    /// Fancy Romacs cursor effects are an extension layered on top of GNU's
-    /// `cursor-type` semantics. The key is the owning window id; renderers use
-    /// this profile for that window's cursor and fall back to their global
-    /// `EffectsConfig` when the window has no profile.
-    pub cursor_effects_by_window: HashMap<DisplayWindowId, EffectsConfig>,
-
     /// Current face context (set before adding char glyphs).
     ///
     /// Only the fields still read after face-by-reference remain: the face id
@@ -1362,7 +1311,6 @@ impl FrameGlyphBuffer {
             status_bar,
             rounded_fills,
             fringe_bitmaps,
-            cursor_effects_by_window,
             font_catalog_generation,
             // The glyphs and the tables they name, compared by the caller.
             glyphs: _,
@@ -1420,7 +1368,6 @@ impl FrameGlyphBuffer {
             && *status_bar == other.status_bar
             && *rounded_fills == other.rounded_fills
             && *fringe_bitmaps == other.fringe_bitmaps
-            && *cursor_effects_by_window == other.cursor_effects_by_window
             && *font_catalog_generation == other.font_catalog_generation
     }
 
@@ -1445,7 +1392,6 @@ impl FrameGlyphBuffer {
             status_bar: self.status_bar,
             rounded_fills: self.rounded_fills.clone(),
             fringe_bitmaps: self.fringe_bitmaps.clone(),
-            cursor_effects_by_window: self.cursor_effects_by_window.clone(),
             font_catalog_generation: self.font_catalog_generation,
             glyphs: self.glyphs.clone(),
             faces: self.faces.clone(),
@@ -1718,7 +1664,6 @@ impl FrameGlyphBuffer {
             transition_hints: Vec::new(),
             window_cursors: Vec::new(),
             cursor_blinked_off: false,
-            cursor_effects_by_window: HashMap::default(),
             current_face_id: FaceId::new(0),
             current_fg: Color::WHITE,
             current_bg: None,
@@ -2289,42 +2234,6 @@ impl FrameGlyphBuffer {
         self.window_cursors.iter_mut().find(|c| c.active)
     }
 
-    /// Set the cursor effect profile for one window.
-    pub fn set_window_cursor_effects(
-        &mut self,
-        window_id: DisplayWindowId,
-        effects: EffectsConfig,
-    ) {
-        self.cursor_effects_by_window.insert(window_id, effects);
-    }
-
-    /// Return the cursor effect profile for one window, if layout supplied one.
-    pub fn window_cursor_effects(&self, window_id: DisplayWindowId) -> Option<&EffectsConfig> {
-        self.cursor_effects_by_window.get(&window_id)
-    }
-
-    /// Resolve one window cursor's effect profile using the renderer-wide
-    /// profile when layout did not supply a local override.
-    pub fn effective_window_cursor_effects<'a>(
-        &'a self,
-        window_id: DisplayWindowId,
-        fallback: &'a EffectsConfig,
-    ) -> &'a EffectsConfig {
-        self.window_cursor_effects(window_id).unwrap_or(fallback)
-    }
-
-    /// Resolve the effect profile used to render and schedule the active
-    /// physical cursor. A selected window's profile overrides the global
-    /// renderer profile; frames without one inherit the supplied fallback.
-    pub fn effective_phys_cursor_effects<'a>(
-        &'a self,
-        fallback: &'a EffectsConfig,
-    ) -> &'a EffectsConfig {
-        self.active_cursor().map_or(fallback, |cursor| {
-            self.effective_window_cursor_effects(cursor.window_id, fallback)
-        })
-    }
-
     /// Add per-window metadata for animation detection
     pub fn add_window_info(
         &mut self,
@@ -2345,8 +2254,6 @@ impl FrameGlyphBuffer {
         is_minibuffer: bool,
         char_height: f32,
         buffer_name: String,
-        buffer_file_name: String,
-        modified: bool,
     ) {
         self.window_infos.push(WindowInfo {
             window_id,
@@ -2360,9 +2267,6 @@ impl FrameGlyphBuffer {
                 cell_origin: PresentedCellOrigin::default(),
                 outer: Rect::new(x, y, width, height),
             },
-            // This constructor assembles a window by hand and measures no rows,
-            // so it has no line-number field to report.
-            line_number_field: None,
             mode_line_height,
             header_line_height,
             tab_line_height,
@@ -2370,8 +2274,6 @@ impl FrameGlyphBuffer {
             is_minibuffer,
             char_height,
             buffer_name,
-            buffer_file_name,
-            modified,
         });
     }
 

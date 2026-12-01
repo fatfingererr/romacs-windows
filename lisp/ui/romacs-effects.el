@@ -14,8 +14,7 @@
 ;; `romacs-effect-schema', which reports each property's kind, its bounds and,
 ;; for a symbol-valued property, the names it accepts.  Option
 ;; `romacs-EFFECT-PROPERTY' holds EFFECT's PROPERTY, and
-;; `romacs-effects--connect' watches each one, as `romacs-effects--define-gallery'
-;; watches each decorative effect's plist option, so any way of setting it
+;; `romacs-effects--connect' watches each one, so any way of setting it
 ;; reaches the renderer (`setq', `setopt', `let', \[customize]).  It also
 ;; warns at load time about a property with no option, so a property renamed
 ;; in Rust is a warning here rather than a value that is silently ignored.
@@ -519,70 +518,6 @@ When nil the viewport jumps to its new position on the next frame."
   :group 'romacs-transitions)
 
 
-;;;; The gallery
-
-;; The ~150 decorative effects are generated rather than written out. One
-;; option per effect, holding its properties as a plist, with a `:type' built
-;; from the Rust schema so each property still gets a real widget.
-;;
-;; Per-effect rather than per-property, unlike the behavioural options above,
-;; and that difference is deliberate. Nobody completes on
-;; `romacs-effect-argyle-pattern-diamond-size'; what you do with a gallery is
-;; browse it, turn one on, and nudge a number. Generating 800 more symbols
-;; would bury the 61 above in `M-x customize-apropos', and each would carry a
-;; docstring nobody wrote.
-
-(defun romacs-effects--property-type (entry)
-  "Build a customization type for one `romacs-effect-schema' ENTRY."
-  (pcase (cadr entry)
-    ('boolean 'boolean)
-    ('integer 'integer)
-    ('seconds '(number :tag "Seconds"))
-    ('unit-interval '(number :tag "0.0 to 1.0"))
-    ('percentage '(number :tag "0 to 100"))
-    ('color '(choice (string :tag "#RRGGBB")
-                     (repeat :tag "Channels" number)))
-    ('color-list '(repeat (repeat :tag "Channels" number)))
-    ('symbol `(choice ,@(mapcar (lambda (name) (list 'const name))
-                                (cddr entry))))
-    (_ 'sexp)))
-
-(defun romacs-effects--plist-type (schema)
-  "Build a plist customization type from SCHEMA."
-  `(plist :options
-          ,(mapcar (lambda (entry)
-                     (list (car entry) (romacs-effects--property-type entry)))
-                   schema)))
-
-(defun romacs-effects--define-gallery ()
-  "Define one option per decorative effect, from the Rust schema."
-  (dolist (effect (romacs-effect-names 'shader))
-    (let* ((schema (romacs-effect-schema effect))
-           (symbol (intern (format "romacs-effect-%s" effect))))
-      (custom-declare-variable
-       symbol
-       `',(romacs-effect-get effect)
-       (format "Properties of the `%s' renderer effect.
-
-A plist of the properties this effect accepts; see the widget for the type of
-each.  A property the plist leaves out has the renderer's default.  Decorative
-effects are configured one effect at a time rather than one property at a
-time — see the commentary in romacs-effects.el."
-               effect)
-       :type (romacs-effects--plist-type schema)
-       :group 'romacs-effects-gallery)
-      ;; Watched only once defined: the default is the renderer's own.
-      (put symbol 'romacs-effect (list effect))
-      (add-variable-watcher symbol #'romacs-effects--watch))))
-
-(defgroup romacs-effects-gallery nil
-  "Decorative renderer effects.
-
-Roughly a hundred and fifty shader effects — cursor comets, auroras, patterned
-backgrounds.  Each is one option holding that effect's properties."
-  :group 'romacs
-  :prefix "romacs-effect-")
-
 ;;;; The desktop's motion
 
 (defun romacs-motion--desktop-reduced-p ()
@@ -626,16 +561,13 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 (defun romacs-effects--watch (symbol value operation where)
   "Send VALUE, SYMBOL's new global value, to the renderer.
 A watcher (`add-variable-watcher') for OPERATION in buffer WHERE.  SYMBOL's
-`romacs-effect' property is (EFFECT PROPERTY) for an option holding one
-property, or (EFFECT) for a gallery option holding EFFECT's plist.  A value
-the renderer refuses is an error, before SYMBOL changes: the variable never
-holds a value the renderer does not show."
+`romacs-effect' property is (EFFECT PROPERTY), the property it holds.  A
+value the renderer refuses is an error, before SYMBOL changes: the variable
+never holds a value the renderer does not show."
   (when (and (memq operation '(set let unlet)) (null where))
     (pcase-let ((`(,effect ,property) (get symbol 'romacs-effect)))
       (condition-case failure
-          (if property
-              (romacs--effect-set effect property value)
-            (apply #'romacs--effect-replace effect value))
+          (romacs--effect-set effect property value)
         (error (user-error "`%s': %s" symbol (error-message-string failure)))))))
 
 (defun romacs-effects--connect ()
@@ -655,7 +587,6 @@ would leave an option that silently does nothing; this reports it instead."
           (put symbol 'romacs-effect (list effect (car entry)))
           (add-variable-watcher symbol #'romacs-effects--watch))))))
 
-(romacs-effects--define-gallery)
 (romacs-effects--connect)
 
 (provide 'romacs-effects)

@@ -298,7 +298,7 @@ def report(data):
     lines = [f"# {data['label']} key to first letter present", "",
              "Presentation timestamps are from the private headless compositor.",
              f"Output 1280×900 at scale 1, requested {data['refresh']} Hz. Font Iosevka 12 pt / 16 px.",
-             ("Romacs runs with cursor animation off (no glide, trail, morph or colour cycle), "
+             ("Romacs runs with cursor animation off (no glide, trail or morph), "
               "set in the harness init only; everything else as shipped."),
              f"Host load averages before {data['load_before']} and after {data['load_after']}.",
              f"Compositor {str(data['compositor'].get('version') or data['compositor']['path']).splitlines()[0]}.",

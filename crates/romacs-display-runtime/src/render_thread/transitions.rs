@@ -4,8 +4,7 @@ use romacs_display_protocol::frame_glyphs::{
     BufferTransitionTarget, ContentTransitionHint, FrameGlyphBuffer,
 };
 use romacs_display_protocol::{
-    DirectionlessTransitionEffect, DisplayWindowId, Rect, ResolvedTransitionEffect,
-    TransitionEasing,
+    DisplayWindowId, Rect, ResolvedTransitionEffect, TransitionEasing,
 };
 use romacs_renderer_wgpu::{
     BudgetExceeded, CompositionRing, SnapshotLease, SnapshotSize, WgpuRenderer,
@@ -19,14 +18,12 @@ pub(super) use policy::{TransitionPlan, TransitionPolicy};
 enum TransitionSource {
     Buffer,
     Scroll,
-    Theme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum TransitionKey {
     Window(DisplayWindowId),
     Frame,
-    Theme,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,15 +139,13 @@ impl TransitionState {
         self.active.retain(|_, transition| match transition.source {
             TransitionSource::Buffer => policy.buffer.enabled,
             TransitionSource::Scroll => policy.scroll.enabled,
-            TransitionSource::Theme => true,
         });
         self.policy = policy;
     }
 
-    /// A theme crossfade from `old`, as `start_theme_transition` starts one
-    /// once a previous composition exists (tests).
+    /// A frame-wide crossfade from `old` (tests).
     #[cfg(test)]
-    pub(in crate::render_thread) fn start_theme_crossfade_for_test(
+    pub(in crate::render_thread) fn start_crossfade_for_test(
         &mut self,
         old: romacs_renderer_wgpu::SnapshotLease,
         spec: romacs_display_protocol::motion_spec::MotionSpec,
@@ -164,13 +159,13 @@ impl TransitionState {
             easing: tween.easing,
             bounds: romacs_display_protocol::Rect::new(0.0, 0.0, 80.0, 40.0),
             effect: ResolvedTransitionEffect::Directionless(
-                DirectionlessTransitionEffect::Crossfade,
+                romacs_display_protocol::DirectionlessTransitionEffect::Crossfade,
             ),
         };
         self.active.insert(
-            TransitionKey::Theme,
+            TransitionKey::Frame,
             ActiveTransition {
-                source: TransitionSource::Theme,
+                source: TransitionSource::Buffer,
                 started: now,
                 plan: SynchronizedTransitionPlan::from_single(plan),
                 old,
@@ -198,9 +193,7 @@ impl TransitionState {
         frame: &FrameGlyphBuffer,
         sample: romacs_display_protocol::frame_time::FrameSample,
         pending: &crate::render_thread::frame_compositor::PendingContinuity,
-        effects: &romacs_display_protocol::EffectsConfig,
         accept_hints: bool,
-        accept_derived_effects: bool,
     ) -> bool {
         if self.active.values().any(|transition| {
             sample
@@ -222,9 +215,6 @@ impl TransitionState {
                 .scrolls
                 .iter()
                 .any(|scroll| plan_scroll(&self.policy, scroll).is_some())
-            || (accept_derived_effects
-                && pending.theme.is_some()
-                && effects.theme_transition.enabled)
     }
 
     /// Release finished pictures without consuming observations or publishing placement.
@@ -316,103 +306,6 @@ fn plan_transition_hint(
     }
 }
 
-/// Run the effects that draw *over* a scrolled window.
-///
-/// Unlike the slide, these sample no retained pixels, so they apply to any
-/// window whose viewport moved — including one whose buffer-owned region
-/// changed, where a slide has nothing safe to blit.
-///
-/// `same_buffer` gates them: replacing what a window shows is a content change,
-/// not a scroll, and dragging a momentum glow across it would describe motion
-/// that did not happen.
-fn apply_scroll_effects(
-    renderer: &mut WgpuRenderer,
-    effects: &romacs_display_protocol::EffectsConfig,
-    scroll: &crate::render_thread::frame_compositor::continuity::ScrollObservation,
-    now: romacs_display_protocol::frame_time::EventTime,
-) {
-    if !scroll.same_buffer {
-        return;
-    }
-    let window = scroll.window.get();
-    let direction = scroll.displacement.direction().sign();
-    if effects.scroll_line_spacing.enabled {
-        renderer.trigger_scroll_line_spacing(window, scroll.bounds, direction, now.into_instant());
-    }
-    if effects.scroll_momentum.enabled {
-        renderer.trigger_scroll_momentum(window, scroll.bounds, direction, now.into_instant());
-    }
-    if effects.scroll_velocity_fade.enabled {
-        renderer.trigger_scroll_velocity_fade(
-            window,
-            scroll.bounds,
-            velocity_fade_intensity(scroll),
-            now.into_instant(),
-        );
-    }
-}
-
-/// How strongly to fade a window for how fast it scrolled, in `0.0..=1.0`.
-///
-/// The producer used to pass a raw count of characters scrolled, which the
-/// renderer divided by a magic 50.0 to get an opacity. A character count is not
-/// a distance: the same scroll produced a different fade in a narrow window
-/// than a wide one, and a line of long lines faded differently from a line of
-/// short ones.
-///
-/// A measured displacement is a distance, so it can be normalized honestly —
-/// against roughly one viewport, so a full-page scroll saturates.
-///
-/// When the distance is not measurable the intensity saturates. That is
-/// deliberate policy rather than a fabricated measurement: something moved the
-/// viewport far enough that no row survived, or the layout changed underneath,
-/// and both are the fast, disruptive motion this effect exists to soften. It
-/// also keeps the effect firing where it fires today.
-fn velocity_fade_intensity(
-    scroll: &crate::render_thread::frame_compositor::continuity::ScrollObservation,
-) -> f32 {
-    let saturation = (scroll.bounds.height * VELOCITY_FADE_SATURATION_FRACTION).max(1.0);
-    scroll
-        .displacement
-        .exact_pixels()
-        .map_or(1.0, |pixels| (pixels / saturation).clamp(0.0, 1.0))
-}
-
-/// The share of a window's height a scroll must cover to fade at full strength.
-const VELOCITY_FADE_SATURATION_FRACTION: f32 = 1.0;
-
-/// Crossfade the frame because its theme changed.
-///
-/// Every condition the hint arm applied is kept: the config gate, the
-/// re-entry guard that lets a running theme transition finish rather than
-/// restarting it, and the configured duration and easing.
-fn start_theme_transition(
-    transitions: &mut TransitionState,
-    effects: &romacs_display_protocol::EffectsConfig,
-    theme: crate::render_thread::frame_compositor::continuity::theme::ThemeChange,
-    now: romacs_display_protocol::frame_time::EventTime,
-) {
-    if !effects.theme_transition.enabled {
-        return;
-    }
-    if transitions.active.contains_key(&TransitionKey::Theme) {
-        return;
-    }
-    let plan = TransitionPlan {
-        duration: effects.theme_transition.duration,
-        easing: effects.theme_transition.easing,
-        bounds: theme.bounds,
-        effect: ResolvedTransitionEffect::Directionless(DirectionlessTransitionEffect::Crossfade),
-    };
-    start_transition(
-        transitions,
-        TransitionKey::Theme,
-        TransitionSource::Theme,
-        SynchronizedTransitionPlan::from_single(plan),
-        now,
-    );
-}
-
 /// Plan a scroll transition from a measured viewport displacement.
 ///
 /// Only an exact measurement animates. An ambiguous or non-overlapping scroll
@@ -489,12 +382,10 @@ fn start_transition(
 }
 
 pub(super) fn detect_frame_transitions(
-    renderer: &mut WgpuRenderer,
+    renderer: &WgpuRenderer,
     transitions: &mut TransitionState,
-    effects: &romacs_display_protocol::EffectsConfig,
     transition_hints: &[romacs_display_protocol::ContentTransitionHint],
     pending: crate::render_thread::frame_compositor::PendingContinuity,
-    frame_dirty: &mut bool,
 ) {
     // One sample for the whole frame: a transition detected and rendered in the
     // same frame starts at progress 0 rather than at whatever the gap between
@@ -506,48 +397,12 @@ pub(super) fn detect_frame_transitions(
     }
     // Scroll transitions come from a measurement the compositor made when the
     // presentation was installed, not from anything the producer declared.
-    if pending.accept_derived_effects
-        && let Some(theme) = pending.theme
-    {
-        start_theme_transition(transitions, effects, theme, now);
-    }
-    if pending.accept_derived_effects
-        && let Some(selection) = pending.selection
-        && effects.window_switch_fade.enabled
-    {
-        renderer.start_window_fade(selection.window.get(), selection.bounds);
-        *frame_dirty = true;
-    }
-    if pending.accept_derived_effects && effects.text_fade_in.enabled {
-        for replaced in &pending.shown_text_replaced {
-            renderer.trigger_text_fade_in(
-                replaced.window.get(),
-                replaced.bounds,
-                now.into_instant(),
-            );
-        }
-    }
     for scroll in &pending.scrolls {
-        if pending.accept_derived_effects {
-            apply_scroll_effects(renderer, effects, scroll, now);
-        }
         let Some(planned) = plan_scroll(&transitions.policy, scroll) else {
             continue;
         };
         transitions.active.remove(&planned.key);
         start_transition(transitions, planned.key, planned.source, planned.plan, now);
-    }
-    if pending.accept_derived_effects && effects.line_animation.enabled {
-        for reflow in &pending.reflows {
-            renderer.start_line_animation(
-                reflow.bounds,
-                reflow.first_moved_y,
-                reflow.pixels,
-                effects.line_animation.duration_ms,
-                now,
-            );
-            *frame_dirty = true;
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! Complete user-facing visual configuration snapshot.
 //!
-//! Shader effects, cursor behavior, and window transitions share one control
+//! Cursor behavior, transitions and window animations share one control
 //! plane even though the renderer stores and executes them in different
 //! subsystems.  Keeping that distinction behind `VisualConfig` gives Elisp a
 //! single named, typed, atomic interface without flattening the runtime model.
@@ -15,7 +15,7 @@ use crate::window_animation::{
     default_window_open, default_window_resize,
 };
 use crate::{
-    CursorAnimStyle, EffectsConfig, TransitionAxisPreference, TransitionDirection,
+    CursorAnimStyle, TransitionAxisPreference, TransitionDirection,
     TransitionEasing, TransitionEffect,
 };
 use std::time::Duration;
@@ -141,10 +141,6 @@ impl Default for ScrollTransitionConfig {
 /// snapshot to the render thread.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualConfig {
-    /// The large shader-effect catalog remains a focused renderer type.  Serde
-    /// flattening exposes it beside the behavioral configs in the registry.
-    #[serde(flatten)]
-    pub effects: EffectsConfig,
     pub cursor_motion: CursorMotionConfig,
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
@@ -196,7 +192,6 @@ pub struct VisualConfig {
 impl Default for VisualConfig {
     fn default() -> Self {
         Self {
-            effects: EffectsConfig::default(),
             cursor_motion: CursorMotionConfig::default(),
             cursor_look: CursorLookConfig::default(),
             motion: MotionConfig::default(),

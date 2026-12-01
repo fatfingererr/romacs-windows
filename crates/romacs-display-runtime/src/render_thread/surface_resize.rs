@@ -53,14 +53,6 @@ impl RenderApp {
                     renderer.set_scale_factor(ws.scale_factor() as f32);
                     renderer.resize(size.width, size.height);
                 }
-                if self.effects.resize_padding.enabled
-                    && let Some(renderer) = self.renderer.as_ref()
-                {
-                    renderer.trigger_transient_resize_padding(
-                        &mut ws.render.compositor.renderer_effects,
-                        romacs_display_protocol::frame_time::observe_platform_now().into_instant(),
-                    );
-                }
                 ws.render.mark_dirty();
             }
             let scale_factor = ws.scale_factor();
