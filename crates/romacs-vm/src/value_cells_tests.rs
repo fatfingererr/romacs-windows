@@ -109,8 +109,7 @@ fn a_compaction_forwards_the_cells() {
 
 /// Sol R3B-1: a code image round trip keeps both permanent cells: the
 /// publish writes their values back to the slots, and the restore gives the
-/// slots their cells again, so `set-buffer` reaches the turn's opener and a
-/// search's match buffer stays the mutator's.
+/// slots their cells again, so a search's match buffer stays the mutator's.
 #[test]
 fn a_code_image_round_trip_keeps_the_permanent_cells() {
     let mut source = Vm::new();
@@ -126,9 +125,6 @@ fn a_code_image_round_trip_keeps_the_permanent_cells() {
     let matched = vm.slot("#:vm2-match-buffer");
     assert_eq!(vm.var(matched), Value::TRUE, "the restore seeded the cell");
     vm.eval_source_raw("(set-buffer (get-buffer-create \"r3b-ci\"))").expect("a buffer");
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Open);
-    assert!(vm.owner_open_heap().is_some(), "the turn's opener sees the current buffer");
-    crate::command_loop::boundary(&mut vm, crate::command_loop::Edge::Close);
     let world = vm.slots[matched].raw_value();
     assert_eq!(eval(&mut vm, "(progn (insert \"abc\") (goto-char 1) (re-search-forward \"b\") (match-beginning 0))"), "2");
     assert_eq!(vm.slots[matched].raw_value(), world, "the match buffer is the mutator's cell");

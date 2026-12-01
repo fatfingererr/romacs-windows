@@ -17,19 +17,17 @@ use super::{CARD, FREE, LOW_BITS, Table, word_of};
 const OPEN_FREE: usize = CARD / 2;
 
 impl<T> Table<T> {
-    /// The lowest free entry at or above `cursor` in an open card USABLE
-    /// accepts, the cursor left on it: each open card found with none (or
-    /// unusable) on the way is closed. None when there is none, and the
+    /// The lowest free entry at or above `cursor` in an open card, the
+    /// cursor left on it: each open card found with none on the way is
+    /// closed. None when there is none, and the
     /// cursor past every card until a sweep opens one.
     #[inline(never)]
-    pub(super) fn next_open_free(&mut self, usable: impl Fn(&Self, usize) -> bool) -> Option<usize> {
+    pub(super) fn next_open_free(&mut self) -> Option<usize> {
         let mut from = self.cursor;
         while let Some(card) = self.next_open(from / CARD) {
-            #[cfg(all(test, feature = "owner-heaps"))]
-            { self.heaps.searched += 1; }
             let start = from.max(card * CARD);
             let end = ((card + 1) * CARD).min(self.colors.len());
-            let found = if usable(self, card) { self.colors.as_slice().get(start..end).and_then(|colors| memchr::memchr(FREE, colors)) } else { None };
+            let found = self.colors.as_slice().get(start..end).and_then(|colors| memchr::memchr(FREE, colors));
             if let Some(k) = found {
                 self.cursor = start + k;
                 return Some(start + k);
