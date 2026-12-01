@@ -1043,7 +1043,7 @@ impl WgpuRenderer {
         }
         let cursor = frame_glyphs.active_cursor()?;
         if !matches!(cursor.style, CursorStyle::FilledBox)
-            || super::cursor_look::cursor_light(&self.cursor_look, cursor.style, true, self.cursor_frame.focused).hollow_box
+            || super::cursor_look::cursor_light(&self.cursor_look, cursor.style, true, self.cursor_focused).hollow_box
         {
             return None;
         }
@@ -1070,7 +1070,7 @@ impl WgpuRenderer {
         let paint = PresentedCursorPaint::resolve(ResolvedCursorPaint::new(*color, cursor_fg));
         // The look: an unfocused frame's box shows as its outline, a cursor
         // not lit as a ghost, a lit bar with light around it.
-        let light = super::cursor_look::cursor_light(&self.cursor_look, style, active, self.cursor_frame.focused);
+        let light = super::cursor_look::cursor_light(&self.cursor_look, style, active, self.cursor_focused);
         let style = if light.hollow_box { CursorStyle::Hollow } else { style };
         let effective_color = &Color { a: paint.body_background.a * light.body, ..paint.body_background };
         let (cx, cy, cw, ch) = rect;

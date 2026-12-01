@@ -40,8 +40,8 @@ fn after_a_window_switch_the_glow_sits_on_the_selected_cursor_only() {
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.window_cursors.push(bar(1, 10.0, false));
     frame.window_cursors.push(bar(2, 70.0, true));
-    h.renderer.cursor_frame.focused = true;
-    h.renderer.cursor_frame.streak = None;
+    h.renderer.cursor_focused = true;
+    h.renderer.cursor_streak = None;
     let drawn = draw(&mut h, &frame, "window-switch");
     let background = pxb(&drawn, 50, 4);
     assert_ne!(pxb(&drawn, 75, 28), background, "the selected bar is lit round it");
@@ -65,11 +65,11 @@ fn a_streak_runs_from_the_old_spot_into_the_cursor_until_it_has_faded() {
         to: Rect::new(40.0, 44.0, 8.0, 16.0),
         progress,
     };
-    h.renderer.cursor_frame.streak = None;
+    h.renderer.cursor_streak = None;
     let plain = draw(&mut h, &frame, "no-streak");
-    h.renderer.cursor_frame.streak = Some(streak(0.0));
+    h.renderer.cursor_streak = Some(streak(0.0));
     let streaked = draw(&mut h, &frame, "streak");
-    h.renderer.cursor_frame.streak = Some(streak(1.0));
+    h.renderer.cursor_streak = Some(streak(1.0));
     let faded = draw(&mut h, &frame, "faded");
     assert_ne!(pxb(&streaked, 44, 30), pxb(&plain, 44, 30), "the streak lies between the two spots");
     assert_eq!(pxb(&streaked, 20, 30), pxb(&plain, 20, 30), "and nowhere off its path");

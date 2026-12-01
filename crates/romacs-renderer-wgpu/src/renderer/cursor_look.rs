@@ -48,21 +48,6 @@ pub(super) fn cursor_light(look: &CursorLookConfig, style: CursorStyle, active: 
     }
 }
 
-/// What the compositor tells the renderer of the cursor before each frame:
-/// whether its frame has the focus, which lights it, and a jump's streak
-/// (`romacs-cursor-streak-*'), drawn under the text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CursorFrame {
-    pub focused: bool,
-    pub streak: Option<CursorStreak>,
-}
-
-impl Default for CursorFrame {
-    fn default() -> Self {
-        Self { focused: true, streak: None }
-    }
-}
-
 /// How strong a streak is, against its cursor, as it starts.
 const STREAK_OPACITY: f32 = 0.5;
 

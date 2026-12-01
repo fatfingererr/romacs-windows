@@ -191,7 +191,7 @@ impl WgpuRenderer {
         // The active cursor's streak, under the text as its box is.
         if cursor.active
             && cursor_visible
-            && let Some((quad, opacity)) = self.cursor_frame.streak.as_ref().and_then(super::cursor_look::streak_quad)
+            && let Some((quad, opacity)) = self.cursor_streak.as_ref().and_then(super::cursor_look::streak_quad)
         {
             let color = romacs_display_protocol::types::Color { a: cursor.color.a * opacity, ..cursor.color };
             self.add_quad(&mut layers.cursor_bg, &quad, &color);

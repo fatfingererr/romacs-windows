@@ -21,7 +21,7 @@ mod composition_ring;
 pub use composition_ring::CompositionRing;
 mod content;
 mod cursor_look;
-pub use cursor_look::{CursorFrame, CursorStreak, cursor_light_outset};
+pub use cursor_look::{CursorStreak, cursor_light_outset};
 mod cursor_presentation;
 mod draw;
 mod dynamic_buffer;
@@ -129,8 +129,12 @@ pub struct WgpuRenderer {
 
     /// How cursors are drawn (`romacs-cursor-look-*').
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
-    /// What the compositor tells of the cursor before each frame.
-    pub cursor_frame: CursorFrame,
+    /// Whether the frame has the focus, which lights its cursor; the
+    /// compositor sets it before each frame.
+    pub cursor_focused: bool,
+    /// The active cursor's streak this frame (`romacs-cursor-streak-*'),
+    /// drawn under the text; the compositor sets it before each frame.
+    pub cursor_streak: Option<CursorStreak>,
     /// What the frame being drawn left animating (`with_frame_effects`).
     pub(super) frame_effects: RendererFrameEffects,
     /// The renderer's epoch, which the shaders' time counts from.
@@ -900,7 +904,8 @@ impl WgpuRenderer {
             height,
             scale_factor,
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
-            cursor_frame: CursorFrame::default(),
+            cursor_focused: true,
+            cursor_streak: None,
             frame_effects: RendererFrameEffects::default(),
             // Adapter read: the render epoch, minted once at construction.
             render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),
