@@ -24,7 +24,6 @@ use super::frame_windows::{
 };
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
 pub(super) use super::toolbar::ToolbarResources;
-use super::transitions::TransitionPolicy;
 
 /// Decoded image facts shared from the render thread to the evaluator.
 ///
@@ -854,8 +853,6 @@ pub(super) struct RenderApp {
 
     pub(super) requested_visual_config: VisualConfig,
 
-    pub(super) transition_policy: TransitionPolicy,
-
     pub(super) frame_windows: GuiFrameWindowManager,
     /// The child frames the last paint scene showed (core-free hosts).
     pub(super) scene_children: Vec<u64>,
@@ -955,19 +952,16 @@ impl RenderApp {
             self.frame_windows.discard_top_level_renderer_effects();
         }
         let effective = next_policy.effective_visual_config();
-        self.transition_policy = next_policy.transition_policy();
-        self.frame_windows
-            .apply_top_level_transition_policy(self.transition_policy);
         self.frame_windows
             .apply_top_level_pane_motion(next_policy.pane_motion());
         self.frame_windows
-            .apply_top_level_child_frame_motion(next_policy.child_frame_motion());
+            .apply_top_level_layer_glow_rise(next_policy.layer_glow_rise());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.cursor_look = effective.cursor_look.clone();
         }
         // Motion turned off ends what runs, not only what starts, however
         // it was turned off: reduced motion, the user, or the adapter.
-        if effective.child_frame_animations.off {
+        if next_policy.layer_glow_rise().is_instant() {
             self.frame_windows.finish_top_level_child_frame_animations();
         }
         if effective.window_animations.off {
@@ -1050,7 +1044,6 @@ impl RenderApp {
             pending_file_drops: Default::default(),
             image_metadata,
             requested_visual_config,
-            transition_policy: TransitionPolicy::default(),
             frame_windows,
             scene_children: Vec::new(),
             child_frame_style: ChildFrameStyle::default(),

@@ -742,10 +742,30 @@ use the real configuration directories for their logins:
 Zed, Ghostty and Alacritty on an isolated 1280×900 Wayland output at
 scale 1. Romacs also runs the terminal fixtures in `romacs-term`. Every
 app/fixture starts with a private HOME, XDG directories, and TMPDIR, no
-session D-Bus, and a maximized window. All apps request Iosevka at 12 pt
-(16 px in Zed), the same foreground and background, and a steady magenta
-caret. Cursor geometry is calibrated from pixels. App chrome and glyph
-rasterization may still differ.
+session D-Bus, and a maximized window. Cursor geometry is calibrated from
+pixels.
+
+Each app runs as shipped. The harness shares only what makes the
+comparison possible: Iosevka at 12 pt (16 px in Zed), the same foreground
+and background, a steady magenta caret, Romacs's caret animation off, and
+no startup screen over the fixture. Neither Emacs runs with -Q, and the
+fresh HOME holds no init file. An Emacs visits a fixture file as a user
+does, its mode picked through `auto-mode-alist` and
+`major-mode-remap-alist`, except on rows named for one mode (c-ts,
+c-classic, rust), which call that mode. The header names each Emacs
+row's major mode. Each app keeps its own electric pairs,
+indentation, line numbers, mode line, bars and caret shape. Romacs runs
+`--loadup`, as an installed session does. Before any session the harness
+stages the Romacs binary under `--output` as an installer does. It
+compiles the Lisp with `--compile-lisp-tree` and builds the world with
+`--world-build` into `romacs-vm-gui.worlds` beside the binary. Each session
+restores that world, and a Romacs session that boots Lisp from source is
+refused. The sandbox has a root of the user's own with the host's
+top-level directories bound back. The world store refuses a `/` that
+shows as another user's, and bubblewrap shows the host's `/` that way.
+The report's header gives each Romacs session's world line. Its "As
+shipped, except" section lists every remaining difference, one line per
+app, from [keypath/shipped.py](keypath/shipped.py).
 
 Build the keyboard and heartbeat helpers outside the checkout. The patched
 labwc recipe uses the repo's pinned wlroots and Mesa. Point `--mesa` at the
@@ -785,8 +805,8 @@ forge run --class light --nice 19 --wait --timeout 24 -- \
 
 Use `--app` and `--fixture` repeatedly to select a smaller run. A full
 refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
-after known unsupported combinations, including the GNU Markdown
-availability check. Each session runs single, sentence, and held
+after known unsupported combinations. A Markdown row is n/a in an
+Emacs whose visit of the file gives no Markdown mode. Each session runs single, sentence, and held
 workloads. Smoke uses 20 single presses and one 10 keys/s sentence.
 Timed uses 120 single presses and 12 sentences. Calibration types and
 deletes five real keys before scoring. Both Emacsen then finish the
@@ -813,7 +833,8 @@ the app's graphics information when its logs expose it.
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present that shows that cell's settled ink mask. Ink
 is a pixel more than 48 in some channel from the background and not the
-magenta caret, so antialiased fringes stay out of the mask. A present
+background lit by the magenta caret (the caret, its edge, or Romacs's
+glow around it), so antialiased fringes stay out of the mask. A present
 shows the letter when its ink differs from the settled mask in at most
 3 pixels or a tenth of the settled ink, whichever is more. A sentence
 key's settled mask comes from the presents before the next key, when the
@@ -828,6 +849,13 @@ The sentence starts at the mode's indentation, and Markdown at column 0
 of its paragraph line in every app. Its expected cells are
 spaced from the calibrated caret by the fixed input string. A stable
 observed insertion shift is recorded with the expected and scored cells.
+An electric pair's closer can stand in a key's cell until the key moves
+it on. That key is scored by its own settled ink, and is refused only
+when the cell shows the same ink before and after. Each sentence row's
+detail counts its shifted keys and its keys over a paired closer.
+Before a timed window, prime the same `--output` with a smoke run: the
+first installation of a binary compiles its Lisp for minutes. Keep
+`--output` short, since labwc's socket path must fit 108 bytes.
 The native keyboard queues the sentence and spaces physical presses by
 100 ms. The report includes the actual spacing when the host runs late.
 Spaces retain advance and first-change evidence. Individual keys with

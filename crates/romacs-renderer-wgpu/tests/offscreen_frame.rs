@@ -12,8 +12,6 @@
 use romacs_display_protocol::face::BoxVerticalEdges;
 #[path = "offscreen_frame/cursor_test.rs"]
 mod cursor_test;
-#[path = "offscreen_frame/fade_edges_test.rs"]
-mod fade_edges_test;
 #[path = "offscreen_frame/gl33_test.rs"]
 mod gl33_test;
 #[path = "offscreen_frame/menu_test.rs"]
@@ -207,8 +205,6 @@ fn child_frame_box_line_width_is_one_device_pixel_at_two_x_scale() {
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     let buf = read_back(&h);
 
@@ -979,8 +975,6 @@ fn child_frame_negative_box_border_does_not_cover_a_one_cell_glyph() {
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     let buf = read_back(&h);
     assert!(
@@ -1082,8 +1076,6 @@ fn child_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     assert_open_ended_box(&read_back(&h));
 }
@@ -1125,8 +1117,6 @@ fn child_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
         None,
         None,
         1.0,
-        1.0,
-        [0.0; 2],
     );
     assert_open_ended_box(&read_back(&h));
 }

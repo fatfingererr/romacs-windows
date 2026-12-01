@@ -6,7 +6,6 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-animate)
-(require 'romacs-banner)
 (require 'romacs-working)
 (require 'romacs-landing)
 (require 'romacs-key-hint)
@@ -69,13 +68,6 @@ not shown."
   (romacs-animate-tests--hidden-then-shown
    (lambda (buffer) (with-current-buffer buffer (romacs-landing)))
    (lambda (_) (romacs-animate-stop 'romacs-landing))))
-
-(ert-deftest romacs-animate-holds-no-hook-for-a-hidden-banner ()
-  (romacs-animate-tests--hidden-then-shown
-   (lambda (buffer)
-     (with-current-buffer buffer (insert (make-string 10 ?\s)))
-     (romacs-banner-show 'romacs-animate-tests buffer 1 'wave 10 1 '(default) t))
-   (lambda (_) (romacs-banner-stop 'romacs-animate-tests))))
 
 (ert-deftest romacs-animate-holds-no-hook-for-a-hidden-working-chat ()
   (romacs-animate-tests--hidden-then-shown

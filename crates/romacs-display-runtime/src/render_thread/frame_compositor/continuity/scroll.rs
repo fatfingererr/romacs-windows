@@ -21,7 +21,6 @@
 use romacs_display_protocol::frame_glyphs::WindowInfo;
 #[cfg(test)]
 use romacs_display_protocol::glyph_matrix::{GlyphRow, NO_BUFFER_POSITION_CHARPOS};
-use romacs_display_protocol::transition_policy::TransitionDirection;
 
 /// Which way a viewport moved through its buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::IntoStaticStr)]
@@ -29,15 +28,6 @@ use romacs_display_protocol::transition_policy::TransitionDirection;
 pub(in crate::render_thread) enum ScrollDirection {
     TowardBufferStart,
     TowardBufferEnd,
-}
-
-impl ScrollDirection {
-    pub(in crate::render_thread) const fn transition_direction(self) -> TransitionDirection {
-        match self {
-            Self::TowardBufferStart => TransitionDirection::Backward,
-            Self::TowardBufferEnd => TransitionDirection::Forward,
-        }
-    }
 }
 
 /// Why an exact displacement could not be established.
@@ -79,24 +69,6 @@ pub(in crate::render_thread) enum ScrollDisplacement {
     },
     /// The viewport moved far enough that no row survived on screen.
     NoOverlap { direction: ScrollDirection },
-}
-
-impl ScrollDisplacement {
-    /// The pixel distance, when it is a fact rather than a guess.
-    pub(in crate::render_thread) const fn exact_pixels(self) -> Option<f32> {
-        match self {
-            Self::Exact { pixels, .. } => Some(pixels),
-            Self::Ambiguous { .. } | Self::NoOverlap { .. } => None,
-        }
-    }
-
-    pub(in crate::render_thread) const fn direction(self) -> ScrollDirection {
-        match self {
-            Self::Exact { direction, .. }
-            | Self::Ambiguous { direction, .. }
-            | Self::NoOverlap { direction } => direction,
-        }
-    }
 }
 
 /// A row's identity for matching purposes.

@@ -61,7 +61,6 @@ pub(super) fn is_eligible(
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
         && pane_placements.is_empty()
         && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())
-        && !render.compositor.transitions.has_active()
         && !window_has_active_overlays(render)
         && pointer_appearance_allowed(&render.pointer_appearance)
         && !render.has_pointer_paint_damage()
@@ -251,10 +250,9 @@ pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
         // retained scene would freeze it, so a full render is required
         // while it is shown.
         || render.overlays.fps.enabled
-        // A child frame mid-lifecycle-animation (or its retained corpse)
-        // must not be frozen into the retained texture at whatever alpha
-        // the last build saw: the fade draws through full renders until
-        // the corpse is gone and the texture rebuilds without it.
+        // A layer whose glow is rising must not be frozen into the
+        // retained texture at whatever glow the last build saw: the rise
+        // draws through full renders until it settles.
         || render.compositor.child_frames.has_animation_activity()
 }
 

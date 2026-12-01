@@ -6,9 +6,8 @@
 //! and scheduling call sites from inventing their own `DeviceType::Cpu`
 //! behavior.
 
-use romacs_display_protocol::motion_spec::MotionSpec;
+use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TransitionEasing, TweenSpec};
 use std::num::NonZeroU16;
-use super::transitions::TransitionPolicy;
 
 use romacs_display_protocol::VisualConfig;
 
@@ -94,28 +93,14 @@ impl FramePostDisposition {
 pub(super) struct RenderFeaturePlan {
     /// Compose this frame into the ring rather than straight onto the surface.
     ///
-    /// Not only for transitions. Any effect that shows the frame as it was
+    /// Any effect that shows the frame as it was
     /// *before* a change needs the previous composition to exist already when
     /// the change lands — and a picture that was never composed offscreen was
     /// never kept. Deciding this from the arrival of the change is too late by
     /// exactly one frame: that is the frame whose picture is wanted.
     pub(super) compose_offscreen: bool,
-    pub(super) accept_transition_hints: bool,
     pub(super) accept_derived_effects: bool,
     pub(super) apply_frame_post: bool,
-}
-
-impl RenderFeaturePlan {
-    /// Filter a frame's one-shot runtime hints: a suppressed family is
-    /// consumed but cannot leak into renderer implementation code.
-    pub(super) fn prepare_frame(
-        self,
-        hints: &mut Vec<romacs_display_protocol::ContentTransitionHint>,
-    ) {
-        if !self.accept_transition_hints {
-            hints.clear();
-        }
-    }
 }
 
 /// One negotiated policy is the source of truth for configuration, frame
@@ -218,51 +203,27 @@ impl RenderQualityPolicy {
         }
     }
 
-    /// How child frames travel under this policy, one spec per lifecycle role.
+    /// How a layer's glow rises as it appears: over [`LAYER_GLOW_RISE`],
+    /// its content already whole, or at once under reduced motion.
     ///
-    /// A software adapter draws none: every display harness, screenshot
+    /// A software adapter raises none: every display harness, screenshot
     /// oracle and GUI test runs on one (headless compositors), and their
-    /// pictures and parity must not depend on when a frame was sampled;
-    /// a software frame also costs several times the 4ms an animation
-    /// frame may take. `ROMACS_LAYER_ANIMATION=1` opts a test in
-    /// (`layer_animation_forced`).
-    pub(super) fn child_frame_motion(&self) -> ChildFrameMotionSpecs {
+    /// pictures must not depend on when a frame was sampled.
+    /// `ROMACS_LAYER_ANIMATION` opts a test in (`layer_animation_forced`).
+    pub(super) fn layer_glow_rise(&self) -> MotionSpec {
         let forced = layer_animation_forced();
-        if self.mode != QualityMode::Full && forced.is_none() {
-            return ChildFrameMotionSpecs::INSTANT;
+        if self.effective_visual_config.motion.reduced || (self.mode != QualityMode::Full && forced.is_none()) {
+            return MotionSpec::Instant;
         }
-        let config = &self.effective_visual_config;
-        let mut globals = config.child_frame_animations;
-        globals.slowdown *= forced.unwrap_or(1.0);
-        ChildFrameMotionSpecs {
-            open: config.child_frame_open.motion(globals),
-            open_slide: config.child_frame_open.slide_pixels,
-            open_scale_from: config.child_frame_open.scale_from,
-            close: config.child_frame_close.motion(globals),
-            close_slide: config.child_frame_close.slide_pixels,
-            close_scale_from: config.child_frame_close.scale_from,
-            movement: config.child_frame_movement.motion(globals),
-            resize: config.child_frame_resize.motion(globals),
-            selection: config.child_frame_selection.motion(globals),
-        }
+        MotionDuration::new(LAYER_GLOW_RISE.mul_f32(forced.unwrap_or(1.0))).map_or(MotionSpec::Instant, |duration| {
+            MotionSpec::Tween(TweenSpec { duration, easing: TransitionEasing::EaseOutCubic, bezier: None })
+        })
     }
 
-    pub(super) fn transition_policy(&self) -> TransitionPolicy {
-        TransitionPolicy::from(&self.effective_visual_config)
-    }
-
-    pub(super) fn plan_frame(
-        &self,
-        frame_has_theme_transition: bool,
-        frame_post_installed: bool,
-    ) -> RenderFeaturePlan {
+    pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
         let full = self.mode == QualityMode::Full;
         RenderFeaturePlan {
-            compose_offscreen: full
-                && (self.transition_policy().needs_offscreen()
-                    || self.pane_motion().needs_previous_picture()
-                    || frame_has_theme_transition),
-            accept_transition_hints: full,
+            compose_offscreen: full && self.pane_motion().needs_previous_picture(),
             accept_derived_effects: full,
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
@@ -338,66 +299,13 @@ pub(super) enum GeometryRole {
     Movement,
 }
 
-/// The lifecycle motion specs a child frame may need, resolved from config
-/// for one frame.
-///
-/// They travel together for the same reason [`WindowAnimationSpecs`] does: a
-/// frame is installed, updated and deleted through the same ingest paths, and
-/// splitting the four answers into separate lookups creates the chance to
-/// pass one from a stale policy snapshot. The slide distances travel with
-/// them because the displacement shares the slot's own curve.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ChildFrameMotionSpecs {
-    /// Opacity of a child frame that is appearing.
-    pub(super) open: MotionSpec,
-    /// Vertical displacement of an appearing frame, in logical pixels.
-    pub(super) open_slide: f32,
-    /// The scale an appearing frame grows from; 1.0 scales nothing.
-    pub(super) open_scale_from: f32,
-    /// Opacity of a child frame that is going away.
-    pub(super) close: MotionSpec,
-    /// Vertical displacement of a departing frame, in logical pixels.
-    pub(super) close_slide: f32,
-    /// The scale a departing frame shrinks toward; 1.0 scales nothing.
-    pub(super) close_scale_from: f32,
-    /// Placement drift toward a re-anchored frame.
-    pub(super) movement: MotionSpec,
-    /// The rect tween of a frame whose size changed.
-    pub(super) resize: MotionSpec,
-    /// A layer's selection band gliding between rows.
-    pub(super) selection: MotionSpec,
-}
+/// How long a layer's glow takes to rise to its settled opacity.
+const LAYER_GLOW_RISE: std::time::Duration = std::time::Duration::from_millis(80);
 
-impl ChildFrameMotionSpecs {
-    /// Every lifecycle event is instant: no animation state is built.
-    pub(super) const INSTANT: Self = Self {
-        open: MotionSpec::Instant,
-        open_slide: 0.0,
-        open_scale_from: 1.0,
-        close: MotionSpec::Instant,
-        close_slide: 0.0,
-        close_scale_from: 1.0,
-        movement: MotionSpec::Instant,
-        resize: MotionSpec::Instant,
-        selection: MotionSpec::Instant,
-    };
-
-    /// The specs a frame whose layer animation is ANIMATION gets: all of
-    /// them, the open and close fades alone without slide or scale, or none.
-    pub(super) fn for_layer(self, animation: romacs_display_protocol::LayerAnimation) -> Self {
-        use romacs_display_protocol::LayerAnimation;
-        match animation {
-            LayerAnimation::Full => self,
-            LayerAnimation::Reduced => Self { open: self.open, close: self.close, ..Self::INSTANT },
-            LayerAnimation::Off => Self::INSTANT,
-        }
-    }
-}
-
-/// What `ROMACS_LAYER_ANIMATION` asks of child-frame animation: a number
-/// of at least 1 forces it on a software adapter, which otherwise draws
-/// none, at that many times its length (the opt-in the animation tests
-/// use; a slowed run lets screenshots catch its middle).
+/// What `ROMACS_LAYER_ANIMATION` asks of a layer's glow rise: a number of
+/// at least 1 forces it on a software adapter, which otherwise draws none,
+/// at that many times its length (the opt-in the animation tests use; a
+/// slowed run lets screenshots catch its middle).
 fn layer_animation_forced() -> Option<f32> {
     std::env::var("ROMACS_LAYER_ANIMATION").ok()?.parse().ok().filter(|slowdown: &f32| *slowdown >= 1.0)
 }
@@ -408,27 +316,20 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
     if config.motion.reduced { motionless(config) } else { config }
 }
 
-/// CONFIG with nothing moving: no cursor streak, no transition, no window
-/// or layer animation.  Every animation's switch is here,
-/// so reduced motion and a software adapter cannot drift apart.
+/// CONFIG with nothing moving: no cursor streak, no window animation.
+/// Every animation's switch is here, so reduced motion and a software
+/// adapter cannot drift apart; a layer's glow rise asks `layer_glow_rise`.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
     config.cursor_streak.enabled = false;
-    config.buffer_transition.enabled = false;
-    config.scroll_transition.enabled = false;
     config.window_animations.off = true;
-    config.child_frame_animations.off = true;
     config
 }
 
 fn software_compat_visual_config(requested: &VisualConfig) -> VisualConfig {
     // A software adapter redraws the whole surface for every frame of a morph.
     // Disabling it there is the honest setting, and it also costs nothing: the
-    // compositor builds no motion at all for a disabled spec.  Layers keep
-    // their own opt-in (`ROMACS_LAYER_ANIMATION').
-    let layers = requested.child_frame_animations.off;
-    let mut effective = motionless(requested.clone());
-    effective.child_frame_animations.off = layers;
-    effective
+    // compositor builds no motion at all for a disabled spec.
+    motionless(requested.clone())
 }
 
 #[cfg(test)]

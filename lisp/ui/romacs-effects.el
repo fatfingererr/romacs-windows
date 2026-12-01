@@ -49,11 +49,6 @@ Blinking is GNU's `blink-cursor-mode'."
   :group 'romacs
   :prefix "romacs-cursor-")
 
-(defgroup romacs-transitions nil
-  "Animated transitions when a window's contents change."
-  :group 'romacs
-  :prefix "romacs-")
-
 (eval-and-compile
   ;; `romacs-effects--defslot' reads them as it expands, so they must exist
   ;; when this file is compiled.
@@ -105,29 +100,13 @@ creeps in more slowly than it needs to.  Clamped to 0.1-10.0.")
 
 Higher is faster.  With the default damping ratio, 800 settles in about a third
 of a second.  This is the same number a niri configuration gives as
-`stiffness', and it means the same thing.")
-      (:property slide-pixels :key :slide :type number :only-with :slide
-       :doc "How far %1$s displaces vertically while it animates.
-
-An arriving frame starts this many logical pixels below its placement and
-rises onto it; a departing frame falls this far while it fades.  Zero
-reduces %3$s to a pure fade.  The displacement shares the slot's own curve,
-so a spring-shaped slot overshoots through its placement and settles back.")
-      (:property scale-from :key :scale :type number :only-with :scale
-       :doc "The scale %1$s starts from, as a fraction of its settled size.
-
-1.0 scales nothing.  Below 1.0, an arriving frame grows from this fraction of
-its size and a departing frame shrinks toward it, anchored at the frame's own
-top-left so the picture grows outward from the point that anchored it.  The
-scale shares the slot's own curve, unclamped like the slide: a spring's
-overshoot past the settled size is the point."))
+`stiffness', and it means the same thing."))
     "The options of a window-animation slot, in order, each a plist:
 :property names the option `romacs-SLOT-PROPERTY'; :key is the keyword of
 `romacs-effects--defslot''s DEFAULTS that overrides :default (none for the
 Bezier points); :type is its Custom type; :doc its docstring, a `format'
 string of the slot's summary (%1$s), occasion (%2$s), name (%3$s) and its
-`enabled' paragraph (%4$s), or for a Bezier point what the point is;
-:only-with names the DEFAULTS key without which the option is left out.")
+`enabled' paragraph (%4$s), or for a Bezier point what the point is.")
 
   (defconst romacs-effects--bezier-doc
     "The %s of the Bezier curve for %s.
@@ -147,22 +126,15 @@ summary and its name.")
         (apply #'format (plist-get option :doc) words)
       (format romacs-effects--bezier-doc (plist-get option :doc) (nth 0 words) (nth 2 words))))
 
-  (defun romacs-effects--slot-option (option words group defaults)
+  (defun romacs-effects--slot-option (option words defaults)
     "The `defcustom' OPTION of `romacs-effects--slot-options' makes for a slot
-of WORDS (`romacs-effects--slot-doc') in GROUP, with DEFAULTS, or nil when
-OPTION is :only-with a key DEFAULTS leaves out."
+of WORDS (`romacs-effects--slot-doc'), with DEFAULTS."
     (let ((key (plist-get option :key)))
-      (unless (and (plist-get option :only-with) (not (plist-get defaults (plist-get option :only-with))))
-        `(defcustom ,(intern (format "romacs-%s-%s" (nth 2 words) (plist-get option :property)))
-           ,(if (and key (plist-member defaults key)) (plist-get defaults key) (plist-get option :default))
-           ,(romacs-effects--slot-doc option words)
-           :type ',(plist-get option :type)
-           :group ',group))))
-
-  (defun romacs-effects--unquote (value)
-    "VALUE, or the symbol it quotes: a quoted value in a macro's plist
-arrives as `(quote SYM)'."
-    (if (and (consp value) (eq (car value) 'quote)) (car (cdr value)) value)))
+      `(defcustom ,(intern (format "romacs-%s-%s" (nth 2 words) (plist-get option :property)))
+         ,(if (and key (plist-member defaults key)) (plist-get defaults key) (plist-get option :default))
+         ,(romacs-effects--slot-doc option words)
+         :type ',(plist-get option :type)
+         :group 'romacs-window-animation))))
 
 (defmacro romacs-effects--defslot (slot summary occasion &rest defaults)
   "Define the options of window-animation SLOT, one for each of
@@ -174,26 +146,13 @@ whose default differs from the shared one.
 
 A macro rather than forty written-out options because the slots really are
 parallel — they take the same properties, meaning the same things — and
-forty hand-copied docstrings would drift apart at the first edit.
-
-DEFAULTS also accepts keys that shape the options rather than the slot:
-`:group' overrides the customization group (default `romacs-window-animation');
-`:master' names the master off-switch option the `enabled' docstring points at
-\(default `romacs-window-animations-off'); `:enabled-doc' replaces the
-paragraph that docstring keeps about the offscreen composition ring, which
-only applies to slots whose animation reads the previous frame; `:slide'
-non-nil adds the slot's `slide-pixels' option, which the schema publishes
-for slots that displace while they fade, and `:scale' non-nil its
-`scale-from' option the same way."
-  (let* ((group (or (romacs-effects--unquote (plist-get defaults :group)) 'romacs-window-animation))
-         (master (or (romacs-effects--unquote (plist-get defaults :master)) 'romacs-window-animations-off))
-         (words (list summary occasion (symbol-name slot)
-                      (or (plist-get defaults :enabled-doc)
-                          (format "Turning every window-animation slot off also stops the compositor from keeping
+forty hand-copied docstrings would drift apart at the first edit."
+  (let ((words (list summary occasion (symbol-name slot)
+                     "Turning every window-animation slot off also stops the compositor from keeping
 the previous frame in a texture, which it must do to animate from it — see
-`%s' for the cheaper way to say that." master)))))
-    `(progn ,@(delq nil (mapcar (lambda (option) (romacs-effects--slot-option option words group defaults))
-                                romacs-effects--slot-options)))))
+`romacs-window-animations-off' for the cheaper way to say that.")))
+    `(progn ,@(mapcar (lambda (option) (romacs-effects--slot-option option words defaults))
+                      romacs-effects--slot-options))))
 
 (romacs-effects--defslot window-open
   "a window appearing"
@@ -218,67 +177,6 @@ the previous frame in a texture, which it must do to animate from it — see
   "a window that moves without changing size"
   "a moved window snaps to its new position")
 
-
-;;;; Child frames
-
-(defgroup romacs-child-frame nil
-  "How a child frame's lifecycle is animated.
-
-A child frame — a posframe, a Corfu or company popup — floats over its parent
-frame instead of tiling with other windows, so its four slots are about the
-frame's own lifecycle rather than about a layout: one for a popup appearing,
-one for one being dismissed, one for one whose anchor moved, one for one whose
-size changes.  They share the shape of the `romacs-window-animation' slots —
-one curve, spring or easing — but no geometry is shared with other panes, so
-each child frame runs its own clock freely.
-
-`open' and `close' ship on.  A popup fading in costs nothing beyond drawing
-the popup across its own animation, and a dismissed popup's ground was always
-the parent frame showing through — a deleted *window*'s fade shows the window
-that replaces it half-transparent underneath, but a popup has no successor.
-
-`movement' and `resize' ship off, deliberately.  Both animate toward where
-Emacs says the popup *will* be while it is not there yet, and a tooltip whose
-tail points at one specific character reads a few pixels behind as a
-positioning bug.  The exact default is stock behaviour; turn them on if your
-popups are the kind that follow the cursor."
-  :group 'romacs
-  :prefix "romacs-child-frame-")
-
-(romacs-effects--defslot child-frame-open
-  "a child frame appearing"
-  "a popup is simply there on the next frame"
-  :group 'romacs-child-frame
-  :master 'romacs-child-frame-animations-off
-  :enabled-doc "Nothing else needs to be composed offscreen for it."
-  :kind 'easing :duration 0.14 :easing 'ease-out-cubic :slide 8.0 :scale 1.0)
-
-(romacs-effects--defslot child-frame-close
-  "a child frame going away"
-  "a dismissed popup vanishes on the next frame"
-  :group 'romacs-child-frame
-  :master 'romacs-child-frame-animations-off
-  :enabled-doc "Nothing else needs to be composed offscreen for it."
-  :kind 'easing :duration 0.09 :easing 'ease-out-cubic :slide 0.0 :scale 1.0)
-
-(romacs-effects--defslot child-frame-movement
-  "a child frame whose anchor moved"
-  "a re-anchored popup jumps to its new position"
-  :group 'romacs-child-frame
-  :master 'romacs-child-frame-animations-off
-  :enabled-doc "Nothing else needs to be composed offscreen for it."
-  :enabled nil :slide 0.0 :scale 1.0)
-
-(romacs-effects--defslot child-frame-resize
-  "a child frame whose size changes"
-  "a resized popup snaps to its new size"
-  :group 'romacs-child-frame
-  :master 'romacs-child-frame-animations-off
-  :enabled-doc "Nothing else needs to be composed offscreen for it.
-Turning this on today does nothing: the slot is wired for a future
-content-crossfade, and until then a resize is instant, exactly as GNU Emacs
-does it."
-  :kind 'easing :duration 0.08 :easing 'ease-out-cubic :slide 0.0 :scale 1.0)
 
 
 ;;;; Global controls
@@ -307,26 +205,6 @@ lengthen by hand, so before this the only way to see one was to rebuild with a
 probe."
   :type 'number
   :group 'romacs-window-animation)
-
-(defcustom romacs-child-frame-animations-off nil
-  "Whether to disable every child-frame-animation slot at once.
-
-This is the master switch, and it is cheaper than turning the four slots off
-individually: while any slot is enabled, a popup's install and dismissal
-carry an animation state and a standing scheduler demand, and every frame of
-a fade redraws the popup.  Setting this reclaims that; clearing an
-individual slot's `enabled' does not, because the others still need it."
-  :type 'boolean
-  :group 'romacs-child-frame)
-
-(defcustom romacs-child-frame-animations-slowdown 1.0
-  "Multiplier on the length of every child-frame animation.
-
-1.0 is normal speed.  Clamped to 0.05-20.0, for the same reason
-`romacs-window-animations-slowdown' is: springs have no duration to
-lengthen by hand."
-  :type 'number
-  :group 'romacs-child-frame)
 
 ;;;; Cursor
 
@@ -382,89 +260,12 @@ See `romacs-cursor-streak-enabled'."
   :group 'romacs-cursor)
 
 (defcustom romacs-motion-reduced nil
-  "Whether to turn every animation off: the cursor's streak, buffer and
-scroll transitions, window and layer animations, and animated effects.
+  "Whether to turn every animation off: the cursor's streak, window
+animations, a layer's glow rising as it appears, and animated effects.
 Set from the desktop's own setting at startup when it asks for less
 motion."
   :type 'boolean
   :group 'romacs)
-
-;;;; Content transitions
-
-(defcustom romacs-buffer-transition-enabled nil
-  "Whether switching the buffer shown in a window is animated.
-When nil the new buffer is drawn on the next frame."
-  :type 'boolean
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-duration 0.2
-  "Seconds a buffer switch takes."
-  :type 'number
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-effect 'slide
-  "How the outgoing buffer gives way to the incoming one.
-`crossfade' blends them; `slide' moves one across the other; the remainder are
-decorative."
-  :type '(choice (const crossfade) (const slide) (const scale-zoom)
-                 (const fade-edges) (const cascade) (const parallax)
-                 (const tilt) (const page-curl) (const card-flip)
-                 (const cylinder-roll) (const wobbly) (const wave)
-                 (const per-line-spring) (const liquid) (const motion-blur)
-                 (const chromatic-aberration) (const ghost-trails)
-                 (const color-temperature) (const crt-scanlines)
-                 (const depth-of-field) (const typewriter-reveal))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-easing 'ease-out-quad
-  "Curve shape for a buffer switch."
-  :type '(choice (const linear) (const ease-out-quad) (const ease-out-cubic)
-                 (const ease-out-expo) (const ease-in-out-cubic)
-                 (const spring) (const cubic-bezier))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-axis 'auto
-  "Which way a directional buffer transition moves.
-`auto' lets the effect choose, usually horizontally."
-  :type '(choice (const auto) (const horizontal) (const vertical))
-  :group 'romacs-transitions)
-
-(defcustom romacs-buffer-transition-direction 'forward
-  "Which sense a directional buffer transition runs in.
-Used when nothing about the switch implies a direction of its own."
-  :type '(choice (const forward) (const backward))
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-enabled nil
-  "Whether scrolling a window is animated.
-When nil the viewport jumps to its new position on the next frame."
-  :type 'boolean
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-duration 0.15
-  "Seconds a scroll takes."
-  :type 'number
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-effect 'slide
-  "How the viewport moves when scrolling."
-  :type '(choice (const slide) (const crossfade) (const scale-zoom)
-                 (const fade-edges) (const cascade) (const parallax)
-                 (const tilt) (const page-curl) (const card-flip)
-                 (const cylinder-roll) (const wobbly) (const wave)
-                 (const per-line-spring) (const liquid) (const motion-blur)
-                 (const chromatic-aberration) (const ghost-trails)
-                 (const color-temperature) (const crt-scanlines)
-                 (const depth-of-field) (const typewriter-reveal))
-  :group 'romacs-transitions)
-
-(defcustom romacs-scroll-transition-easing 'ease-out-quad
-  "Curve shape for a scroll."
-  :type '(choice (const linear) (const ease-out-quad) (const ease-out-cubic)
-                 (const ease-out-expo) (const ease-in-out-cubic)
-                 (const spring) (const cubic-bezier))
-  :group 'romacs-transitions)
-
 
 ;;;; The desktop's motion
 
@@ -501,9 +302,7 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 
 (defconst romacs-effects--behavioural
   '(window-open window-close window-resize window-movement window-animations
-    cursor-look cursor-streak motion buffer-transition scroll-transition
-    child-frame-open child-frame-close child-frame-movement child-frame-resize
-    child-frame-animations)
+    cursor-look cursor-streak motion)
   "The effects whose properties are written out above, one option each.")
 
 (defun romacs-effects--watch (symbol value operation where)

@@ -707,7 +707,7 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
     // Layers are child frames, which GNU's frame.el makes. Pane chrome,
     // applied to the frame once the session is on its display
     // (romacs-gui-loadup.el), and the chrome colours layers use; the
-    // renderer's options (cursor motion, transitions, effects); a bar where
+    // renderer's options (cursor motion, window and layer animation); a bar where
     // text goes in, a block where it does not; Romacs's menus over layers
     // (one look, motion and keyboard model); its icons and its mode line,
     // off until `romacs-mode-line-mode' is enabled.

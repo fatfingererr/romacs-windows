@@ -1,8 +1,7 @@
 //! Romacs's floating menus (lisp/ui/romacs-popup.el) on the real --loadup
-//! chain with a window system: every kind takes its look and motion from
-//! one table, a key grid lays groups out in bands that fit, which-key's
-//! popup is a `panel', an eval chip a `cursor', and the host fades a
-//! `fade' layer without sliding it.
+//! chain with a window system: every kind takes its look from one table, a
+//! key grid lays groups out in bands that fit, which-key's popup is a
+//! `panel' and an eval chip a `cursor'.
 use romacs_vm_gui::{command, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, Vm};
 #[path = "support/home.rs"]
@@ -43,16 +42,15 @@ fn menus_share_one_look_and_motion() {
         vm.set_layout_host(Some(Box::new(measure::Host { engine: engine.clone() })));
         vm.set_echo_area_host(true);
         let mut report = vec![];
-        // which-key's custom popup is a `panel': glass, slide, floating a
-        // margin above the bottom.
+        // which-key's custom popup is a `panel': glass, floating a margin
+        // above the bottom.
         report.push(printed(&mut vm, "(progn (setq which-key--buffer (get-buffer-create \" *which-key*\"))
             (with-current-buffer which-key--buffer (insert \"C-x f  find-file\"))
             (romacs-popup-which-key-show '(1 . 40))
             (let ((f (romacs-layer--frame-of which-key--buffer)))
               (prog1 (list (frame-visible-p f) (romacs-popup-panel-p which-key--buffer)
                            (frame-parameter f 'romacs-popup-kind) (frame-parameter f 'romacs-layer-radius)
-                           (frame-parameter f 'child-frame-border-width) (frame-parameter f 'romacs-layer-motion)
-                           (frame-parameter f 'romacs-layer-edge)
+                           (frame-parameter f 'child-frame-border-width)
                            (= (+ (cdr (frame-position f)) (frame-pixel-height f)) (- (romacs-chrome-bottom) (romacs-layer-float-gap (frame-parent f)))))
                 (romacs-popup-which-key-hide))))"));
         report.push(printed(&mut vm, "(romacs-popup-panel-p which-key--buffer)"));
@@ -68,15 +66,12 @@ fn menus_share_one_look_and_motion() {
         // A panel showing or hiding runs `romacs-popup-panel-functions'.
         report.push(printed(&mut vm, "(let (seen) (let ((romacs-popup-panel-functions (list (lambda () (push (romacs-popup-panel-p which-key--buffer) seen)))))
             (romacs-popup-which-key-show '(1 . 40)) (romacs-popup-which-key-hide)) (nreverse seen))"));
-        // An eval chip is a `cursor' menu that fades without sliding: the
-        // host's snapshot has its animation reduced to fades.
-        vm.eval_source("(progn (setq romacs-layer-animation t) (switch-to-buffer (get-buffer-create \"menu.el\")) (emacs-lisp-mode) (insert \"(+ 1 2)\"))").unwrap();
+        // An eval chip is a `cursor' menu.
+        vm.eval_source("(progn (switch-to-buffer (get-buffer-create \"menu.el\")) (emacs-lisp-mode) (insert \"(+ 1 2)\"))").unwrap();
         keys(&mut vm, &engine, &[24, 5]);
         report.push(printed(&mut vm, "(let ((f (romacs-layer--frame-of (romacs-eval-chip--buffer))))
             (list (frame-visible-p f) (frame-parameter f 'romacs-popup-kind) (frame-parameter f 'romacs-layer-radius)
-                  (frame-parameter f 'child-frame-border-width) (frame-parameter f 'romacs-layer-motion)))"));
-        let children = vm.frame_snapshot(1280, 800).unwrap().children;
-        report.push(format!("{:?}", children.iter().map(|c| c.animation).collect::<Vec<_>>()));
+                  (frame-parameter f 'child-frame-border-width)))"));
         // With glass off a menu is GNU's square child frame.
         report.push(printed(&mut vm, "(let ((romacs-layer-glass nil) (b (get-buffer-create \" square\")))
             (with-current-buffer b (insert \"x\"))
@@ -343,12 +338,11 @@ fn menus_share_one_look_and_motion() {
     }).unwrap().join().unwrap();
     for line in &report { println!("{line}"); }
     assert_eq!(report, [
-        "(t t panel 8 10 slide bottom t)",
+        "(t t panel 8 10 t)",
         "nil",
         "(t t)",
         "(t nil)",
-        "(t cursor 6 4 fade)",
-        "[Reduced]",
+        "(t cursor 6 4)",
         "(nil 1)",
         "(t t t t t)",
         "(t t t t t)",

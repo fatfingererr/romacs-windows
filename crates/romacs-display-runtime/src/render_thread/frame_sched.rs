@@ -145,9 +145,7 @@ pub(crate) enum Cadence {
 pub(crate) enum DemandReason {
     EditorCommit,
     FiniteEffect,
-    Transition,
-    /// Panes travelling between two layouts. Distinct from `Transition`, which
-    /// is a cross-presentation content effect: a morph changes where the panes
+    /// Panes travelling between two layouts: a morph changes where the panes
     /// are drawn, so it needs frames even when the content is unchanged and
     /// nothing else on screen is moving.
     PaneMotion,

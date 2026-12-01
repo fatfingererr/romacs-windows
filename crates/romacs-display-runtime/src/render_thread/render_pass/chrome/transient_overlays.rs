@@ -149,7 +149,6 @@ pub(super) fn draw_fps(
 
     let glyph_count = frame.glyphs.len();
     let window_count = frame.window_infos.len();
-    let transition_count = render.compositor.transitions.active_count();
 
     let fps = &mut render.overlays.fps;
     // CLOCK: closes the CPU render-work span `begin_fps_cpu_span` began; the
@@ -159,8 +158,8 @@ pub(super) fn draw_fps(
     let stats_lines = vec![
         format!("{:.0} FPS | {:.1}ms", fps.display_value, fps.frame_time_ms),
         format!(
-            "{}g {}w {}t  {}x{}",
-            glyph_count, window_count, transition_count, width, height
+            "{}g {}w  {}x{}",
+            glyph_count, window_count, width, height
         ),
     ];
 

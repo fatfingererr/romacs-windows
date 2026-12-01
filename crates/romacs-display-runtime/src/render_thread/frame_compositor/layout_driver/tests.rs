@@ -9,7 +9,7 @@ use crate::render_thread::render_quality::WindowAnimationSpecs;
 use romacs_display_protocol::motion_spec::MotionSpec;
 use romacs_display_protocol::motion_spec::{MotionDuration, TweenSpec};
 use romacs_display_protocol::presentation_origin::BufferModiff;
-use romacs_display_protocol::scroll_animation::TransitionEasing;
+use romacs_display_protocol::motion_spec::TransitionEasing;
 use romacs_display_protocol::types::{DisplayWindowId, Rect};
 use std::time::Duration;
 
