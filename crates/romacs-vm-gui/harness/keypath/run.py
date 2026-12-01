@@ -35,6 +35,8 @@ def args_for(argv=None):
     parser.add_argument("--seed", type=int, default=741)
     parser.add_argument("--app", choices=apps.APPS, action="append")
     parser.add_argument("--fixture", choices=FIXTURES, action="append")
+    parser.add_argument("--workloads", choices=("all", "letters", "motion"), default="all",
+                        help="the letter rows, the motion rows, or both")
     parser.add_argument("--romacs", default=os.environ.get("ROMACS_KEYPATH_BINARY"))
     parser.add_argument("--lisp-share", metavar="BINARY_FP",
                         help="profile the sentence in separate untimed Romacs sessions")
@@ -76,8 +78,9 @@ def args_for(argv=None):
 def plan(args):
     for fixture in args.fixture or FIXTURES:
         for app in args.app or apps.APPS:
-            if (fixture == "terminal") == (app in apps.TERMINALS):
-                yield Row(app, fixture, args.refresh, args.mode == "smoke")
+            row = Row(app, fixture, args.refresh, args.mode == "smoke")
+            if (fixture == "terminal") == (app in apps.TERMINALS) and workloads(row, args.workloads):
+                yield row
 
 
 def readiness(spec, root, app):
@@ -92,12 +95,16 @@ def readiness(spec, root, app):
     return None
 
 
-def workloads(spec):
+def workloads(spec, selection="all"):
     """The workloads a session drives: letters, then cursor motion, except
-    in the composer (letters only) and on the wrapped line (motion down)."""
+    in the composer (letters only) and on the wrapped line (motion down);
+    only those SELECTION keeps ("letters", "motion" or "all")."""
     if spec.fixture == "wrap":
-        return motion.DOWN
-    return PHASES if spec.fixture == "chat" else PHASES + motion.PHASES
+        rows = motion.DOWN
+    else:
+        rows = PHASES if spec.fixture == "chat" else PHASES + motion.PHASES
+    keep = {"all": PHASES + motion.PHASES, "letters": PHASES, "motion": motion.PHASES}[selection]
+    return tuple(name for name in rows if name in keep)
 
 
 def drive(result, lab, marker, app, app_root, spec, args):
@@ -189,7 +196,7 @@ def session(result, root, spec, args, binary):
 def run_session(run, spec, args, binary):
     root = run / f"{spec.app}-{spec.fixture}"
     result = dict(app=spec.app, fixture=spec.fixture, label=args.mode.upper(), phases={}, errors={}, phase_refresh={},
-                  workloads=list(workloads(spec)))
+                  workloads=list(workloads(spec, args.workloads)))
     status = apps.row_availability(spec.app, spec.fixture)
     if not status and not binary:
         status = "refused", "app executable unavailable"

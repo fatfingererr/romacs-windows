@@ -803,7 +803,10 @@ forge run --class light --nice 19 --wait --timeout 24 -- \
     --output "$out" --refresh 120
 ```
 
-Use `--app` and `--fixture` repeatedly to select a smaller run. A full
+Use `--app` and `--fixture` repeatedly to select a smaller run, and
+`--workloads letters` or `--workloads motion` to drive only those rows;
+a session with none of the selected rows (wrap for letters, chat for
+motion) is not planned. A full
 refresh run lists 33 app/fixture entries. It can launch up to 28 sessions
 after known unsupported combinations. A Markdown row is n/a in an
 Emacs whose visit of the file gives no Markdown mode. Each session runs

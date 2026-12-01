@@ -112,6 +112,13 @@ class Keys(unittest.TestCase):
         self.assertEqual(workloads(row("text"))[:3], PHASES)
         self.assertIn("down-held", workloads(row("terminal")))
 
+    def test_a_selection_keeps_only_its_rows(self):
+        row = lambda fixture: Row("romacs", fixture, 120, True)
+        self.assertEqual(workloads(row("text"), "letters"), PHASES)
+        self.assertEqual(workloads(row("wrap"), "letters"), ())
+        self.assertEqual(workloads(row("chat"), "motion"), ())
+        self.assertEqual(workloads(row("terminal"), "motion")[0], "forward")
+
 
 if __name__ == "__main__":
     unittest.main()
