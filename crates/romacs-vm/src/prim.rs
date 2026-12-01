@@ -2168,6 +2168,7 @@ mod leaf {
     mod animate;
     mod load_progress;
     mod model;
+    mod document;
     mod effects;
     mod clipboard;
     mod keyboard;
@@ -2227,6 +2228,7 @@ mod leaf {
     mod undo;
     mod insdel;
     mod sqlite;
+    mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;

@@ -142,7 +142,6 @@ fn clear_all_resets_glyphs_and_metadata() {
         0,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         800.0,
@@ -865,7 +864,6 @@ fn add_window_info_appends_metadata() {
         1,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         10.0,
         20.0,
         780.0,
@@ -904,7 +902,6 @@ fn add_window_info_multiple_windows() {
         0,
         200,
         500,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         400.0,
@@ -923,7 +920,6 @@ fn add_window_info_multiple_windows() {
         0,
         300,
         800,
-        crate::presentation_origin::BufferModiff::default(),
         400.0,
         0.0,
         400.0,
@@ -953,7 +949,6 @@ fn add_window_info_minibuffer() {
         0,
         0,
         0,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         580.0,
         800.0,
@@ -970,33 +965,6 @@ fn add_window_info_minibuffer() {
     let info = &buf.window_infos[0];
     assert!(info.is_minibuffer);
     assert!(!info.selected);
-}
-
-#[test]
-fn presented_window_regions_expose_only_the_buffer_viewport() {
-    let regions = PresentedWindowRegions {
-        outer: Rect::new(10.0, 20.0, 240.0, 180.0),
-        text_body: Rect::new(42.0, 50.0, 160.0, 110.0),
-        left_margin: Some(Rect::new(26.0, 50.0, 8.0, 110.0)),
-        left_fringe: Some(Rect::new(34.0, 50.0, 8.0, 110.0)),
-        right_fringe: Some(Rect::new(202.0, 50.0, 8.0, 110.0)),
-        right_margin: Some(Rect::new(210.0, 50.0, 8.0, 110.0)),
-        left_scroll_bar: Some(Rect::new(10.0, 50.0, 16.0, 110.0)),
-        right_scroll_bar: Some(Rect::new(218.0, 50.0, 16.0, 110.0)),
-        tab_line: Some(Rect::new(10.0, 20.0, 240.0, 16.0)),
-        header_line: Some(Rect::new(10.0, 36.0, 240.0, 14.0)),
-        mode_line: Some(Rect::new(10.0, 160.0, 240.0, 20.0)),
-        horizontal_scroll_bar: Some(Rect::new(10.0, 180.0, 240.0, 10.0)),
-        right_divider: Some(Rect::new(234.0, 20.0, 6.0, 170.0)),
-        bottom_divider: Some(Rect::new(10.0, 190.0, 240.0, 10.0)),
-        ..PresentedWindowRegions::default()
-    };
-
-    let viewport = regions
-        .buffer_viewport()
-        .expect("complete text geometry has a buffer viewport");
-
-    assert_eq!(viewport.bounds(), Rect::new(26.0, 50.0, 192.0, 110.0));
 }
 
 // =======================================================================
@@ -1725,7 +1693,6 @@ fn full_frame_simulation() {
         0,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         960.0,
@@ -1744,7 +1711,6 @@ fn full_frame_simulation() {
         0,
         300,
         800,
-        crate::presentation_origin::BufferModiff::default(),
         961.0,
         0.0,
         959.0,

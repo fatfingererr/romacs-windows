@@ -17,13 +17,12 @@ use super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVer
 mod box_tessellation;
 mod child_frames;
 pub use child_frames::{ChildPreparationError, PreparedChildFrame};
-mod composition_ring;
-pub use composition_ring::CompositionRing;
 mod content;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
 mod draw;
+mod documents;
 mod dynamic_buffer;
 mod frame_submission;
 mod paint;
@@ -39,8 +38,6 @@ mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
 pub use gpu_budget::{BudgetExceeded, GpuBudgetOwner, UnpooledTexture};
 mod layer_backgrounds;
-mod layout_pass;
-pub use layout_pass::{PaneBlit, PaneSource};
 mod layer_chrome;
 mod layer_media;
 mod layer_text;
@@ -103,6 +100,8 @@ pub struct WgpuRenderer {
     pub(super) caches: RenderCaches,
     /// Uploaded native models and their GPU budget (model/store.rs).
     pub(super) models: models::ModelCache,
+    /// Document surfaces and their page pictures (document/mod.rs).
+    pub(super) documents: documents::DocumentCache,
     /// Scene placements drawn into surfaces (scene_placements.rs).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
@@ -651,21 +650,6 @@ impl WgpuRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             "fs_copy",
         );
-        // A pane patch replaces a fraction of the already placed destination
-        // with the same fraction of its old picture. The destination weight
-        // comes from the pane's fade, never from the old texture's pixel alpha.
-        let interpolate_component = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let picture_interpolate_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState {
-                color: interpolate_component,
-                alpha: interpolate_component,
-            }),
-            "fs_copy",
-        );
 
 
         // Opaque image pipeline — for XRGB/BGRX DMA-BUF textures where alpha=0x00.
@@ -844,8 +828,9 @@ impl WgpuRenderer {
             None
         };
 
-        let root_gpu_timer = crate::root_gpu_timing::RootGpuTimer::new(&device);
-        let stencil = StencilTargets::placeholder(&device);
+        // Adapter read: the render epoch, minted once at construction.
+        let render_start_time = romacs_display_protocol::frame_time::observe_platform_now();
+        let (root_gpu_timer, stencil) = (crate::root_gpu_timing::RootGpuTimer::new(&device), StencilTargets::placeholder(&device));
         let mut renderer = Self {
             device,
             queue,
@@ -867,7 +852,6 @@ impl WgpuRenderer {
                 surface_copy: surface_copy_pipeline,
                 native_copy: native_copy_pipeline,
                 composition: composition_pipeline,
-                picture_interpolate: picture_interpolate_pipeline,
                 opaque_image: opaque_image_pipeline,
                 stencil_background_rect: stencil_background_rect_pipeline,
                 stencil_background_rounded_rect: stencil_background_rounded_rect_pipeline,
@@ -884,14 +868,12 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches {
-                image: image_cache,
-                surface: shader_surface_cache,
-            },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
+            documents: documents::DocumentCache::default(),
             scene_placements: Default::default(),
             frame_post: None,
             media_budget: crate::media_budget::MediaBudget::new(),
@@ -903,11 +885,10 @@ impl WgpuRenderer {
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
             cursor_light: 1.0,
             frame_effects: RendererFrameEffects::default(),
-            // Adapter read: the render epoch, minted once at construction.
-            render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),
+            render_start_time,
             glyph_stats: GlyphRenderStats::new(),
             frame_sample: romacs_display_protocol::frame_time::FrameSample::new(
-                romacs_display_protocol::frame_time::observe_platform_now(),
+                render_start_time,
                 std::time::Duration::from_millis(16),
             ),
         };

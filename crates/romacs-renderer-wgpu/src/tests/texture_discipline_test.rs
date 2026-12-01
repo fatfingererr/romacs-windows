@@ -97,6 +97,15 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
              model's own ModelBudget, admitted before allocation and never \
              evicted.",
         ),
+        (
+            "src/renderer/documents.rs",
+            "Document view targets and uploaded page pictures: targets are \
+             sized to the document glyph's logical size times the device scale \
+             and clamped to MAX_MODEL_EDGE_PX per side (model_target_px), and \
+             page textures are bounded by MAX_PICTURE and the device's \
+             max_texture_dimension_2d (page_refusal) and evicted by \
+             DocumentStore to at most KEPT_PICTURES beyond shown pages.",
+        ),
     ])
 }
 

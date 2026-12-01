@@ -320,6 +320,9 @@ STRATEGY is `blocked', `file', `text', `indirect', `handler' or `dropped'."
                  ((and (not (stringp (buffer-local-value 'warm-restart-left-out base))) (warm-restart--text-at-risk-p))
                   (cons 'text (format "indirect buffer of %s, which is not carried: its text is carried apart" (buffer-name base))))
                  (t (cons 'dropped (format "indirect buffer of %s, which is not carried" (buffer-name base))))))
+     ;; A view of a file, whose text is not the file's.
+     ((and buffer-file-name (not (buffer-modified-p)) (warm-restart--handler))
+      (cons 'handler (format "%s restores its file" major-mode)))
      (buffer-file-name (cons 'file (if (buffer-modified-p) "unsaved text carried" "visits a file")))
      ((warm-restart--handler) (cons 'handler (format "%s restores it" major-mode)))
      ((setq regenerable (warm-restart--regenerable)) (cons 'dropped regenerable))

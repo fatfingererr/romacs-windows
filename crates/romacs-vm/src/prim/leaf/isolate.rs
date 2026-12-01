@@ -148,10 +148,6 @@ impl Leaf<'_> {
         })
     }
 
-    pub(crate) fn isolate_compact_next(&mut self) {
-        self.vm.isolate_compact_next();
-    }
-
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {
         self.vm.isolate_reserve(needed);
     }

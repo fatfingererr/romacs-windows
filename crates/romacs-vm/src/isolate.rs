@@ -686,14 +686,9 @@ impl Vm {
         self.isolates.parent.as_ref().expect("adopted").send(Kind::Hello, 0, &hello, true).map_err(|e| e.to_string())
     }
 
-    /// Make the next collection compact the heap's tables, and after it
-    /// reserve room in each for NEEDED more entries: a zygote's children
-    /// then push into fresh pages instead of reusing free entries spread
-    /// over shared ones, or copying a whole table to grow it.
-    pub(crate) fn isolate_compact_next(&mut self) {
-        self.allocation.compact = true;
-    }
-
+    /// Reserve room in the heap's tables for NEEDED more entries: a
+    /// zygote's children then push into it instead of copying a whole
+    /// table to grow it.
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {
         self.conses.reserve(needed);
         self.objects.reserve(needed / 4);

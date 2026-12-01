@@ -198,11 +198,19 @@ pub(crate) fn note_load(path: &Path, route: Route) {
 }
 
 /// This process's compiled loads so far (`stats`), with the store and the
-/// compile identity that keyed them: None while unknown (no store, or no
-/// load has asked the identity yet).
+/// compile identity that keyed them: None while unknown (no store, or
+/// nothing has asked the identity yet: a load, or `identity`).
 pub(crate) fn stats() -> (stats::Stats, Option<&'static Path>, Option<&'static str>) {
     let identity = configured().and_then(|c| c.identity.get()).map(String::as_str);
     (stats::snapshot(), store_dir(), identity)
+}
+
+/// The compile identity that keys this process's compiled Lisp, made now
+/// when nothing has asked it yet (`Configured::identity`): None without a
+/// store, or when it cannot be made, which the next load asks again. A
+/// zygote asks it before it forks, so its children inherit it.
+pub(crate) fn identity() -> Option<&'static str> {
+    configured()?.identity()
 }
 
 /// Whether this process may compile Lisp: it loads compiled Lisp and runs

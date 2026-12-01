@@ -3473,6 +3473,17 @@ pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
     gate(|| format!("open sqlite database {}", String::from_utf8_lossy(name)))
 }
 
+/// A foreign call of WHAT is about to run: what it does is past this
+/// boundary. In a build it is not made, as `sqlite_open` is not: the form
+/// that calls is deferred to restore.
+///
+/// # Errors
+/// Returns an error if the current host policy forbids foreign calls.
+// HOST(acquisition): the world build's guard on foreign calls; the call is classed where it runs
+pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
+    gate(|| format!("foreign {}", what()))
+}
+
 // sockaddr_un's sun_path holds the name and its NUL.
 pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
 

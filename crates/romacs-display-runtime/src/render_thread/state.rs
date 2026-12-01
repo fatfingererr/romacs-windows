@@ -879,6 +879,10 @@ pub(super) struct RenderApp {
     pub(super) frame_coordinator: super::frame_sched::FrameCoordinator,
     /// Native models (design §4.1): survives renderer loss.
     pub(super) models: romacs_renderer_wgpu::model::ModelStore,
+    /// Document views (`render_thread/documents.rs`).
+    pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
+    /// The document view a left press landed on, until its release.
+    pub(super) document_press: Option<u32>,
     /// Fractional wheel input over a model (design §5.1).
     pub(super) model_wheel: super::pointer_events::ModelWheel,
 }
@@ -956,39 +960,24 @@ impl RenderApp {
         }
         let effective = next_policy.effective_visual_config();
         self.cursor_defaults.apply_visual_config(effective);
-        self.frame_windows
-            .apply_top_level_pane_motion(next_policy.pane_motion());
-        self.frame_windows
-            .apply_top_level_layer_glow_rise(next_policy.layer_glow_rise());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.cursor_look = effective.cursor_look.clone();
-        }
-        // Motion turned off ends what runs, not only what starts, however
-        // it was turned off: reduced motion, the user, or the adapter.
-        if next_policy.layer_glow_rise().is_instant() {
-            self.frame_windows.finish_top_level_child_frame_animations();
-        }
-        if effective.window_animations.off {
-            self.frame_windows.settle_top_level_pane_layouts();
         }
         self.frame_windows
             .sync_top_level_cursor_config(&self.cursor_defaults, true);
         self.render_policy = next_policy;
     }
 
-    pub(super) fn new(
-        comms: RenderComms,
+    fn initial_frame_windows(
+        keep_alive_without_frames: bool,
         width: u32,
         height: u32,
         title: String,
-        image_metadata: SharedImageRenderState,
-        shared_monitors: SharedMonitorInfo,
-        poll_when_idle: bool,
-    ) -> Self {
+    ) -> GuiFrameWindowManager {
         let mut frame_windows = GuiFrameWindowManager::new();
         // A deferred connection is not a frame transaction. Only a consumed
         // RealizeFrame may publish its primary identity.
-        if !comms.keep_alive_without_frames {
+        if !keep_alive_without_frames {
             frame_windows.set_primary_pending(GuiFrameWindowState {
                 pending_scale_factor: None,
                 lifecycle: FrameLifecycle::Pending {
@@ -1011,6 +1000,20 @@ impl RenderApp {
                 ),
             });
         }
+        frame_windows
+    }
+
+    pub(super) fn new(
+        comms: RenderComms,
+        width: u32,
+        height: u32,
+        title: String,
+        image_metadata: SharedImageRenderState,
+        shared_monitors: SharedMonitorInfo,
+        poll_when_idle: bool,
+    ) -> Self {
+        let frame_windows =
+            Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
 
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::pending();
@@ -1072,6 +1075,8 @@ impl RenderApp {
             lifecycle_flags: RenderLifecycle::new(poll_when_idle),
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
+            documents: romacs_renderer_wgpu::document::DocumentStore::default(),
+            document_press: None,
             model_wheel: Default::default(),
         }
     }
