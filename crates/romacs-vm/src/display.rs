@@ -3215,9 +3215,15 @@ impl Vm {
         // A frame that skips `pre-redisplay-functions' fontifies no buffer
         // still to reparse, its reparse landed or not: fontifying would
         // take the reparse without `treesit--pre-redisplay', and lose the
-        // ranges it changed. The window keeps its faces for the next frame.
+        // ranges it changed. The window keeps its faces for the next frame:
+        // the one a running parse's landing wakes, which defers no more, or
+        // with none running the one owed at once (`deferred_parse_done').
         if self.treesit_deferred.is_some() && self.treesit_reparse_pending(buffer)? {
-            self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            if !self.treesit_running {
+                self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            } else if !self.treesit_plain.contains(&id) {
+                self.treesit_plain.push(id);
+            }
             return Ok(Plain::Kept);
         }
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
@@ -3355,6 +3361,7 @@ impl Vm {
             ids.push(self.window(window)?.id);
         }
         self.treesit_deferred = Some(ids);
+        self.treesit_running = running;
         let shown = self.display_state.shown.clone();
         self.display_state.hooked.get_or_insert(shown);
         Ok(())
@@ -3364,7 +3371,8 @@ impl Vm {
         self.display_state.hooked = None;
     }
     /// The frame `defer_parse' started is out: whether it left a window
-    /// unparsed, which the next frame parses unless a key comes first.
+    /// unparsed that no running parse's landing wakes, which the next frame
+    /// parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
         let Some(windows) = self.treesit_deferred.take() else { return false };
         // Windows waiting for a thread's parse are woken by its landing.
