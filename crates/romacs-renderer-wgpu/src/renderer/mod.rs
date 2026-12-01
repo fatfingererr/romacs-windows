@@ -21,7 +21,7 @@ mod composition_ring;
 pub use composition_ring::CompositionRing;
 mod content;
 mod cursor_look;
-pub use cursor_look::cursor_light_outset;
+pub use cursor_look::{CursorStreak, cursor_light_outset};
 mod cursor_presentation;
 mod deform;
 mod draw;
@@ -134,6 +134,9 @@ pub struct WgpuRenderer {
     /// Whether the frame has the focus, which lights its cursor; the
     /// compositor sets it before each frame.
     pub cursor_focused: bool,
+    /// The active cursor's streak this frame (`romacs-cursor-streak-*'),
+    /// drawn under the text; the compositor sets it before each frame.
+    pub cursor_streak: Option<CursorStreak>,
     /// What the frame being drawn left animating (`with_frame_effects`).
     pub(super) frame_effects: RendererFrameEffects,
     /// The renderer's epoch, which the shaders' time counts from.
@@ -961,6 +964,7 @@ impl WgpuRenderer {
             scale_factor,
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
             cursor_focused: true,
+            cursor_streak: None,
             frame_effects: RendererFrameEffects::default(),
             // Adapter read: the render epoch, minted once at construction.
             render_start_time: romacs_display_protocol::frame_time::observe_platform_now(),
@@ -1658,6 +1662,41 @@ impl WgpuRenderer {
         vertices.push(v(x1, y0));
         vertices.push(v(x1, y1));
         vertices.push(v(x0, y1));
+    }
+
+    /// Add an arbitrary quad (4 corners) to the vertex list (6 vertices = 2 triangles).
+    /// Corners order: [TL, TR, BR, BL].
+    fn add_quad(&self, vertices: &mut Vec<RectVertex>, corners: &[(f32, f32); 4], color: &Color) {
+        let color_arr = [color.r, color.g, color.b, color.a];
+        let [tl, tr, br, bl] = *corners;
+
+        // Triangle 1: TL, TR, BL
+        vertices.push(RectVertex {
+            position: [tl.0, tl.1],
+            color: color_arr,
+        });
+        vertices.push(RectVertex {
+            position: [tr.0, tr.1],
+            color: color_arr,
+        });
+        vertices.push(RectVertex {
+            position: [bl.0, bl.1],
+            color: color_arr,
+        });
+
+        // Triangle 2: TR, BR, BL
+        vertices.push(RectVertex {
+            position: [tr.0, tr.1],
+            color: color_arr,
+        });
+        vertices.push(RectVertex {
+            position: [br.0, br.1],
+            color: color_arr,
+        });
+        vertices.push(RectVertex {
+            position: [bl.0, bl.1],
+            color: color_arr,
+        });
     }
 
     /// Get the wgpu device.

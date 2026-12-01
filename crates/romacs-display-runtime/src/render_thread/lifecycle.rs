@@ -608,6 +608,13 @@ impl RenderApp {
                     DemandReason::Transition,
                     dynamic_animation_rate,
                 ),
+                // A jumped cursor's streak: frames until it has faded, and
+                // the one after that draws it gone.
+                (
+                    window_state.render.cursor.streak_running(),
+                    DemandReason::CursorStreak,
+                    dynamic_animation_rate,
+                ),
                 // A morph is the one animation whose state lives entirely in
                 // the compositor rather than in a renderer effect list, so it
                 // is invisible to every demand above. Without a standing demand

@@ -39,9 +39,26 @@ impl Default for CursorLookConfig {
     }
 }
 
-/// Motion as a whole: REDUCED turns every animation off, transitions',
-/// windows' and layers', for the user or the desktop that asks for less
-/// motion.
+/// The streak a cursor leaves when it jumps within its window: ENABLED, a
+/// jump of ROWS lines or more, the window showing the same text from the
+/// same start, draws a tapered streak from where the cursor was into it,
+/// fading over DURATION once the cursor shows where it landed.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CursorStreakConfig {
+    pub enabled: bool,
+    pub rows: u32,
+    pub duration: Duration,
+}
+
+impl Default for CursorStreakConfig {
+    fn default() -> Self {
+        Self { enabled: true, rows: 5, duration: Duration::from_millis(100) }
+    }
+}
+
+/// Motion as a whole: REDUCED turns every animation off, the cursor's
+/// streak, transitions', windows' and layers', for the user or the desktop
+/// that asks for less motion.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionConfig {
     pub reduced: bool,
@@ -111,6 +128,8 @@ pub struct VisualConfig {
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
     #[serde(default)]
+    pub cursor_streak: CursorStreakConfig,
+    #[serde(default)]
     pub motion: MotionConfig,
     pub buffer_transition: BufferTransitionConfig,
     pub scroll_transition: ScrollTransitionConfig,
@@ -159,6 +178,7 @@ impl Default for VisualConfig {
     fn default() -> Self {
         Self {
             cursor_look: CursorLookConfig::default(),
+            cursor_streak: CursorStreakConfig::default(),
             motion: MotionConfig::default(),
             buffer_transition: BufferTransitionConfig::default(),
             scroll_transition: ScrollTransitionConfig::default(),
@@ -186,6 +206,7 @@ crate::effect_schema!(CursorLookConfig {
     glow_opacity: f32,
     ghost_opacity: f32,
 });
+crate::effect_schema!(CursorStreakConfig { enabled: bool, rows: u32, duration: Duration });
 crate::effect_schema!(MotionConfig { reduced: bool });
 crate::effect_schema!(BufferTransitionConfig {
     enabled: bool,

@@ -188,11 +188,19 @@ impl WgpuRenderer {
             &mut layers.cursor_glow,
             &mut layers.cursors,
         );
+        // The active cursor's streak, under the text as its box is.
+        if cursor.active
+            && cursor_visible
+            && let Some((quad, opacity)) = self.cursor_streak.as_ref().and_then(super::cursor_look::streak_quad)
+        {
+            let color = romacs_display_protocol::types::Color { a: cursor.color.a * opacity, ..cursor.color };
+            self.add_quad(&mut layers.cursor_bg, &quad, &color);
+        }
     }
 
     /// Where each cursor of FRAME draws this frame, in `window_cursors`'
     /// order: the box of every vertex its layers emit (body, inverse-video
-    /// background, light), None for one that draws nothing.
+    /// background, light, streak), None for one that draws nothing.
     pub(crate) fn cursor_extents(
         &mut self,
         frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,

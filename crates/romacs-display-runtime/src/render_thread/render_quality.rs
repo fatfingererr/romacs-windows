@@ -408,10 +408,11 @@ pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
     if config.motion.reduced { motionless(config) } else { config }
 }
 
-/// CONFIG with nothing moving: no transition, no window or layer
-/// animation.  Every animation's switch is here,
+/// CONFIG with nothing moving: no cursor streak, no transition, no window
+/// or layer animation.  Every animation's switch is here,
 /// so reduced motion and a software adapter cannot drift apart.
 fn motionless(mut config: VisualConfig) -> VisualConfig {
+    config.cursor_streak.enabled = false;
     config.buffer_transition.enabled = false;
     config.scroll_transition.enabled = false;
     config.window_animations.off = true;

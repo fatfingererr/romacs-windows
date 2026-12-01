@@ -340,6 +340,9 @@ fn render_frame_window_contents_reserved(
     );
     feature_plan.prepare_frame(&mut hints);
     render.begin_presentable_render();
+    // Once per drawn frame: the frame that first shows a jumped cursor where
+    // it landed draws no streak and starts it (`CursorState::streak_for_frame`).
+    renderer.cursor_streak = render.cursor.streak_for_frame(renderer.frame_sample().frame_time());
     if extra_line_spacing != 0.0 || extra_letter_spacing != 0.0 {
         let frame = std::sync::Arc::make_mut(&mut frame);
         // Moved glyphs are no longer the layout's (see `layout_identity`).

@@ -113,6 +113,7 @@ mod tests;
 pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
     match effect.replace('-', "_").as_str() {
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
+        "cursor_streak" => Some(crate::visual_config::CursorStreakConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
         "buffer_transition" => Some(crate::visual_config::BufferTransitionConfig::PROPERTIES),
         "scroll_transition" => Some(crate::visual_config::ScrollTransitionConfig::PROPERTIES),

@@ -358,10 +358,34 @@ from 0.0 (not at all) to 1.0 (as the selected one)."
   :type 'number
   :group 'romacs-cursor)
 
+(defcustom romacs-cursor-streak-enabled t
+  "Whether a cursor that jumps within its window leaves a streak.
+The cursor is drawn where it lands at once; in the frames after, a short
+tapered streak runs from where it was into it and fades, over
+`romacs-cursor-streak-duration'.  Only a jump of
+`romacs-cursor-streak-rows' lines or more in the same window, showing
+the same text from the same start, leaves one: typing, a yank, a scroll
+or a move into another window does not."
+  :type 'boolean
+  :group 'romacs-cursor)
+
+(defcustom romacs-cursor-streak-rows 5
+  "How many lines a cursor jumps, at least, to leave a streak.
+See `romacs-cursor-streak-enabled'."
+  :type 'natnum
+  :group 'romacs-cursor)
+
+(defcustom romacs-cursor-streak-duration 0.1
+  "Seconds a cursor's streak takes to fade into it.
+See `romacs-cursor-streak-enabled'."
+  :type 'number
+  :group 'romacs-cursor)
+
 (defcustom romacs-motion-reduced nil
-  "Whether to turn every animation off: buffer and scroll transitions,
-window and layer animations, and animated effects.  Set from the
-desktop's own setting at startup when it asks for less motion."
+  "Whether to turn every animation off: the cursor's streak, buffer and
+scroll transitions, window and layer animations, and animated effects.
+Set from the desktop's own setting at startup when it asks for less
+motion."
   :type 'boolean
   :group 'romacs)
 
@@ -477,7 +501,7 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 
 (defconst romacs-effects--behavioural
   '(window-open window-close window-resize window-movement window-animations
-    cursor-look motion buffer-transition scroll-transition
+    cursor-look cursor-streak motion buffer-transition scroll-transition
     child-frame-open child-frame-close child-frame-movement child-frame-resize
     child-frame-animations)
   "The effects whose properties are written out above, one option each.")

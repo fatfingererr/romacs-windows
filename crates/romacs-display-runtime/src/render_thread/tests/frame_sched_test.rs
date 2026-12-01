@@ -883,9 +883,10 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "debug_capture",
             "redisplay",
             "animated_border",
+            "cursor_streak",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 14);
+    assert_eq!(DemandReason::COUNT, 15);
 }
 
 #[test]
