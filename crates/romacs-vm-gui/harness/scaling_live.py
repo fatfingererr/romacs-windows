@@ -274,7 +274,7 @@ def stored(store):
 
 
 def batch(binary, home, form, timeout, prefix=(), env=None, world=False, loads=(), store=None):
-    """Run FORM after loading the probes and LOADS in a batch session; its
+    """Run FORM after loading the scaling helpers and LOADS in a batch session; its
     SCALING lines. WORLD: the session must run from its batch world (STORE's,
     else HOME's), as every measured one does: one from source is another
     regime, not a measure."""
@@ -303,7 +303,7 @@ def prepare(binary, home, timeout, store=None, gui=True):
     """Make HOME, then build the worlds in STORE (else HOME's own): the GUI
     world and the batch world beside it, or with GUI nil the batch world
     alone. --world-build returns once they are built, or waits for a build
-    another run of the same STORE started. The probes."""
+    another run of the same STORE started."""
     make_home(home)
     if store:
         # Made here, private as every store is.
@@ -312,7 +312,6 @@ def prepare(binary, home, timeout, store=None, gui=True):
     built = bounded('--world-build', [str(binary), *stored(store), *build], timeout, env=private_env(home), cwd=home)
     if built.returncode != 0:
         raise Refused(f'--world-build: exit {built.returncode}: {built.stderr.strip()[-600:]}')
-    return [probe_entry(raw) for raw in batch(binary, home, '(scaling-list)', timeout, store=store)]
 
 
 def run_batch_probe(binary, home, store, probe, timeout):
@@ -357,7 +356,7 @@ class Gui:
                        env=self.env, check=True, timeout=15, stdout=subprocess.DEVNULL)
 
     def session(self, tag, form, loads=(), env=None, prefix=(), wait=None):
-        """A fresh --loadup session named TAG that loads the probes and LOADS
+        """A fresh --loadup session named TAG that loads the scaling helpers and LOADS
         and evaluates FORM of a file name, which writes that file and ends
         the session: what it wrote, as JSON, and the session's stderr.
         Refused unless it exits 0 having written the file within WAIT
@@ -483,8 +482,11 @@ def main():
     report = {'binary': str(binary), 'probes_file': str(PROBES), 'status': 'FAIL', 'rows': []}
     started = time.monotonic()
     try:
-        probes = prepare(binary, home, args.timeout, store, gui=False)
-        for h in homes[1:]:
+        discovery = args.output / 'discovery'
+        prepare(binary, discovery, args.timeout, store, gui=False)
+        probes = [probe_entry(raw) for raw in
+                  batch(binary, discovery, '(scaling-list)', args.timeout, store=store)]
+        for h in homes:
             make_home(h)
         if args.mode != 'batch':
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(homes)) as pool:

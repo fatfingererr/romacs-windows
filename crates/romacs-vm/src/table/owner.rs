@@ -185,26 +185,16 @@ impl<T> Table<T> {
     pub(crate) fn heap_of(&self, i: usize) -> u8 {
         self.heaps.card[i / CARD]
     }
-    /// A world allocation's free entry at or above `cursor`, in a world card.
+    /// A world allocation's free entry at or above `cursor`, in an open
+    /// world card (`super::open`).
     #[inline]
     pub(super) fn next_free_world(&mut self) -> Option<usize> {
         if self.heaps.world_full {
             return None;
         }
-        let mut at = self.cursor;
-        loop {
-            #[cfg(test)]
-            { self.heaps.searched += 1; }
-            let Some(found) = self.colors.as_slice().get(at..).and_then(|rest| memchr::memchr(FREE, rest)) else {
-                self.heaps.world_full = true;
-                return None;
-            };
-            at += found;
-            if self.heaps.card[at / CARD] == WORLD_HEAP {
-                return Some(at);
-            }
-            at = (at / CARD + 1) * CARD;
-        }
+        let found = self.next_open_free(|table, card| table.heaps.card[card] == WORLD_HEAP);
+        self.heaps.world_full = found.is_none();
+        found
     }
     /// Free entries were counted again (a sweep, a stopped collection): every
     /// search for one, the world's and each owner's, starts again.
@@ -279,7 +269,7 @@ impl<T: Fill> Table<T> {
     #[inline(always)]
     fn place(&mut self, i: usize, value: T, stamp: bool) -> usize {
         self.free -= 1;
-        self.cards.dirty(i / CARD);
+        self.cards.set(i / CARD, super::FRESH);
         self.colors[i] = IN_USE;
         if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;

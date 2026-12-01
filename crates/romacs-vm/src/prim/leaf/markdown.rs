@@ -418,7 +418,7 @@ impl Leaf<'_> {
     /// SOURCE, a pipe table, as a grid at most WIDTH columns wide, its
     /// kinds' faces from FACES as `markdown_fontify` takes them, and
     /// characters as wide as `string-width` counts them; nil when SOURCE
-    /// holds no table.
+    /// holds no table. Return the grid with its natural width.
     pub(crate) fn markdown_table_grid(&mut self, source: Value, width: Value, faces: Value) -> R<Value> {
         let view = self.string_view(source).map_err(|_| Fault::Wrong("stringp", source))?;
         let text: String = view.chars().filter_map(char::from_u32).collect();
@@ -447,7 +447,7 @@ impl Leaf<'_> {
                 self.vm.property_edit_now(&PropertyEdit::Put(face, value), start, end, string)?;
             }
         }
-        Ok(string)
+        Ok(self.cons(string, at(0, grid.natural_width)?))
     }
 
     /// The blocks of BEG..END of the current buffer, one Markdown document:

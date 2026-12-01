@@ -1490,14 +1490,21 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     owner_turns: owner_heaps::Turns,
-    /// The objects whose storage records its own writes (`gc::shares_storage`),
-    /// as the last minor found them all, or None where no minor since a full,
-    /// a promotion or a restore knows them: the minor that needs them then
-    /// asks every object its kind (`Vm::minor`).
+    /// The objects holding char-table nodes (`gc::shares_nodes`), as the
+    /// last collection left them all, or None where no collection since a
+    /// compaction, a promotion or a restore knows them: the minor that needs
+    /// them then asks every object its kind (`Vm::node_holders`).
     #[snapshot(at_rest)]
     // Object indices and call-cache ids, as a minor reads them (gc.rs).
     // GC_CLASS(Free)
     shared_holders: Option<Vec<u32>>,
+    /// `char_table::writes` when the last collection or promotion ended:
+    /// while it is unchanged, no char-table node was written since, and a
+    /// minor reads no holder of one (`Vm::node_holders`). 0 after a restore,
+    /// which the process's count is past once anything wrote a node.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    node_writes: u64,
     /// Romacs's own mode-line segment values (`romacs-mode-line-*`) as
     /// the expander's forms, by variable slot, while the value is the same
     /// object: dropped when that value dies, rewritten when it moves.
@@ -1985,6 +1992,7 @@ impl Vm {
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
             shared_holders: None,
+            node_writes: 0,
             caches_filled: Vec::new(),
             #[cfg(feature = "owner-heaps")]
             owner_turns: owner_heaps::Turns::default(),

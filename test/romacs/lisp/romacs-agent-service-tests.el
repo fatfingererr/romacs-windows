@@ -268,6 +268,8 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
   (romacs-agent-service-tests--with
     (mk "long" 'idle :title (make-string 5000 ?t))
     (romacs-agent-service-start socket)
+    (romacs-agent-service--watch (romacs-agent-rpc-make nil (romacs-agent-service--peer-make))
+                                (romacs-agent-rpc-object))
     (let ((row (gethash "long" (romacs-agent-service--list-rows romacs-agent-service--list))))
       (should (= (length (gethash "title" row)) 1024)))))
 
@@ -411,9 +413,240 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (should (equal (gethash "key" (gethash "c-gone" (romacs-agent-service--list-rows romacs-agent-service--list)))
                    "idle"))))
 
+(ert-deftest romacs-agent-service-unwatched-start-makes-no-rows ()
+  (romacs-agent-service-tests--with
+    (mk "quiet" 'idle)
+    (romacs-agent-service-start socket)
+    (should (= 0 (hash-table-count
+                  (romacs-agent-service--list-rows romacs-agent-service--list))))))
+
+(ert-deftest romacs-agent-service-unwatched-poll-schedules-no-pass ()
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-start socket)
+    (dotimes (_ 2)
+      (setq romacs-agent-service--whole-at (- (float-time) 61))
+      (romacs-agent-service--poll)
+      (should-not romacs-agent-service--idle-timer))))
+
+(ert-deftest romacs-agent-service-unwatched-event-schedules-no-pass ()
+  (romacs-agent-service-tests--with
+    (let ((session (mk "quiet" 'idle)))
+      (romacs-agent-service-start socket)
+      (romacs-agent-service--event session nil)
+      (should-not romacs-agent-service--dirty)
+      (should-not romacs-agent-service--refresh-timer))))
+
+(ert-deftest romacs-agent-service-open-catches-up-after-last-watch ()
+  (romacs-agent-service-tests--with
+    (let* ((parent (mk "parent" 'idle :dir root))
+           (watcher (romacs-agent-rpc-make nil (romacs-agent-service--peer-make)))
+           (reader (romacs-agent-rpc-make nil (romacs-agent-service--peer-make))))
+      (romacs-agent-service-start socket)
+      (setq romacs-agent-service--peers (list watcher))
+      (romacs-agent-service--watch watcher (romacs-agent-rpc-object))
+      (setq romacs-agent-service--peers (list reader))
+      (setf (romacs-agent-title parent) "new")
+      (romacs-agent--changed parent)
+      (mk "child" 'idle :options '(:parent "parent"))
+      (let ((row (gethash "row" (romacs-agent-service--open reader (romacs-agent-rpc-object "id" "parent")))))
+        (should (equal (gethash "title" row) "new"))
+        (should (= (gethash "children" row) 1))))))
+
+(ert-deftest romacs-agent-service-open-alone-gets-rows-until-close ()
+  (romacs-agent-service-tests--with
+    (let ((session (mk "session" 'idle :dir root)) sent)
+      (romacs-agent-service-start socket)
+      (let* ((raw (romacs-agent-service-tests--raw socket))
+             (reader (car (should (wait romacs-agent-service--peers))))
+             (params (romacs-agent-rpc-object "id" "session")))
+        (cl-letf (((symbol-function 'romacs-agent-rpc-send)
+                   (lambda (_rpc message &rest _) (push message sent))))
+          (romacs-agent-service--open reader params)
+          (setf (romacs-agent-title session) "changed")
+          (romacs-agent--changed session)
+          (should (wait (cl-find "agents/session.changed" sent
+                                 :key (lambda (message) (gethash "method" message)) :test #'equal)))
+          (romacs-agent-service--close reader params)
+          (romacs-agent--changed session)
+          (should-not romacs-agent-service--refresh-timer)
+          (romacs-agent-service--open reader params)
+          (delete-process raw)
+          (should (wait (null romacs-agent-service--peers)))
+          (romacs-agent--changed session)
+          (should-not romacs-agent-service--refresh-timer))))))
+
+(defmacro romacs-agent-service-tests--with-lock-store (&rest body)
+  "Run BODY with a private database and service socket."
+  (declare (indent 0))
+  `(let* ((root (romacs-test-socket-directory "rsv-lock"))
+          (socket (expand-file-name "s.sock" root))
+          (process-environment (cons (concat "XDG_STATE_HOME=" root) process-environment))
+          (romacs-agent--sessions (make-hash-table :test #'equal))
+          (romacs-agent-store--db nil)
+          (romacs-agent-store-patience 0))
+     (unwind-protect
+         (progn ,@body)
+       (setq romacs-agent-service--peers nil)
+       (romacs-agent-service-stop)
+       (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
+       (delete-directory root t))))
+
+(defun romacs-agent-service-tests--lock (file)
+  "Start a separate SQLite process with an exclusive lock on FILE."
+  (unless (executable-find "python3") (ert-skip "SQLite lock helper needs Python"))
+  (let* ((program (concat "import sqlite3, sys\n"
+                          "db = sqlite3.connect(sys.argv[1], timeout=0)\n"
+                          "db.execute('PRAGMA locking_mode=EXCLUSIVE')\n"
+                          "db.execute('BEGIN EXCLUSIVE')\n"
+                          "print('locked', flush=True)\n"
+                          "sys.stdin.readline()\n"
+                          "db.close()\n"
+                          "print('released', flush=True)\n"))
+         (buffer (generate-new-buffer " *rsv-lock*"))
+         (process (make-process :name "rsv-lock" :buffer buffer :noquery t
+                                :connection-type 'pipe :sentinel #'ignore
+                                :command (list "python3" "-B" "-c" program file))))
+    (while (and (process-live-p process) (with-current-buffer buffer (= (buffer-size) 0)))
+      (accept-process-output process 0.1))
+    (unless (with-current-buffer buffer (equal (buffer-string) "locked\n"))
+      (delete-process process)
+      (kill-buffer buffer)
+      (ert-fail "Could not acquire private SQLite lock"))
+    process))
+
+(defun romacs-agent-service-tests--unlock (process)
+  "Release the SQLite lock held by PROCESS."
+  (let ((buffer (process-buffer process)))
+    (process-send-string process "release\n")
+    (while (and (process-live-p process)
+                (with-current-buffer buffer (not (string-search "released" (buffer-string)))))
+      (accept-process-output process 0.1))
+    (delete-process process)
+    (kill-buffer buffer)))
+
+(defun romacs-agent-service-tests--put-lock-row ()
+  "Create a private store with one idle session."
+  (make-directory (romacs-agent--state-root) t)
+  (let ((db (romacs-agent-store--open)))
+    (should (equal (sqlite-select db "pragma journal_mode=DELETE") '(("delete"))))
+    (sqlite-execute db "insert into sessions (id,dir,harness,state) values ('kept','/kept','claude','idle')")))
+
+(defun romacs-agent-service-tests--lock-peer ()
+  "Return an RPC ready for a watch request."
+  (romacs-agent-rpc-make nil (romacs-agent-service--peer-make :hello t)))
+
+(ert-deftest romacs-agent-service-lock-first-watch ()
+  (dolist (cold '(t nil))
+    (romacs-agent-service-tests--with-lock-store
+      (romacs-agent-service-tests--put-lock-row)
+      (when cold
+        (sqlite-close (cdr romacs-agent-store--db))
+        (setq romacs-agent-store--db nil))
+      (romacs-agent-service-start socket)
+      (let* ((peer (romacs-agent-service-tests--lock-peer))
+             (locker (romacs-agent-service-tests--lock (romacs-agent-store--file))))
+        (setq romacs-agent-service--peers (list peer))
+        (unwind-protect
+            (let ((reply (romacs-agent-service--answer peer 1 "agents/sessions.watch"
+                                                       (romacs-agent-rpc-object))))
+              (should (gethash "error" reply))
+              (should-not (gethash "result" reply))
+              (should-not (romacs-agent-service--peer-watching (romacs-agent-rpc-data peer)))
+              (should (= 0 romacs-agent-service--whole-at)))
+          (romacs-agent-service-tests--unlock locker))
+        (let ((next (romacs-agent-service-tests--lock-peer)))
+          (setq romacs-agent-service--peers (list next))
+          (should (= 1 (length (gethash "rows" (romacs-agent-service--watch next (romacs-agent-rpc-object)))))))))))
+
+(ert-deftest romacs-agent-service-lock-minute-retries-at-next-poll ()
+  (romacs-agent-service-tests--with-lock-store
+    (romacs-agent-service-tests--put-lock-row)
+    (romacs-agent-service-start socket)
+    (let ((peer (romacs-agent-service-tests--lock-peer))
+          (romacs-agent-rows-since nil))
+      (setq romacs-agent-service--peers (list peer))
+      (romacs-agent-service--watch peer (romacs-agent-rpc-object))
+      (let* ((list romacs-agent-service--list)
+             (revision (romacs-agent-service--list-revision list))
+
+             (due (- (float-time) 61))
+             (locker (romacs-agent-service-tests--lock (romacs-agent-store--file))))
+        (setq romacs-agent-service--whole-at due
+              romacs-agent-service--dirty '("kept"))
+        (unwind-protect
+            (progn
+              (should-error (romacs-agent-service--refresh t))
+              (should (= revision (romacs-agent-service--list-revision list)))
+              (should (equal romacs-agent-service--dirty '("kept")))
+              (should (= due romacs-agent-service--whole-at)))
+          (romacs-agent-service-tests--unlock locker))
+        (romacs-agent-service--poll)
+        (should (timerp romacs-agent-service--idle-timer))
+        (romacs-agent-service--refresh t)
+        (should (> romacs-agent-service--whole-at due))
+        (should-not romacs-agent-service--dirty)))))
+
+(ert-deftest romacs-agent-service-lock-empty-and-absent-stores ()
+  (dolist (empty '(t nil))
+    (romacs-agent-service-tests--with-lock-store
+      (when empty
+        (make-directory (romacs-agent--state-root) t)
+        (should (romacs-agent-store--open)))
+      (let ((romacs-agent-writer-queued (not empty)))
+        (romacs-agent-service-start socket)
+        (let ((rows (romacs-agent-service--watch (romacs-agent-service-tests--lock-peer)
+                                                (romacs-agent-rpc-object))))
+          (should (equal (gethash "rows" rows) [])))))))
+
+(ert-deftest romacs-agent-service-idle-checks-membership-and-stale-summaries ()
+  (romacs-agent-service-tests--with-lock-store
+    (romacs-agent-service-tests--put-lock-row)
+    (romacs-agent-service-start socket)
+    (let ((peer (romacs-agent-service-tests--lock-peer))
+          (romacs-agent-ui--unloaded-waiting (make-hash-table :test #'equal))
+          (romacs-agent-store--settlements (make-hash-table :test #'equal))
+          (db (romacs-agent-store--open)))
+      (sqlite-execute db "insert into sessions (id,dir,harness,state,parent) values ('child','/child','claude','idle','kept')")
+      (setq romacs-agent-service--peers (list peer))
+      (romacs-agent-service--watch peer (romacs-agent-rpc-object))
+      (cl-letf (((symbol-function 'romacs-agent-store-unloaded-rows)
+                 (lambda (&rest _) (ert-fail "Idle pass must read ids only")))
+                ((symbol-function 'romacs-agent-rpc-send) #'ignore))
+        (romacs-agent-service--reconcile-ids)
+        (should-not romacs-agent-service--dirty)
+        (sqlite-execute db "delete from sessions where id = 'kept'")
+        (sqlite-execute db "insert into sessions (id,dir,harness,state) values ('new','/new','claude','idle')")
+        (romacs-agent-ui--put-unloaded-waiting "child" t)
+        (romacs-agent-service--reconcile-ids)
+        (should (equal (sort (copy-sequence romacs-agent-service--dirty) #'string<)
+                       '("child" "kept" "new")))
+        (romacs-agent-service--refresh)
+        (let ((rows (romacs-agent-service--list-rows romacs-agent-service--list)))
+          (should-not (gethash "kept" rows))
+          (should (gethash "new" rows))
+          (should (equal (gethash "key" (gethash "child" rows)) "waiting"))
+          (puthash "new" (list 4 romacs-agent--inactive-settlement nil) romacs-agent-store--settlements)
+          (romacs-agent-service--reconcile-ids)
+          (should (equal romacs-agent-service--dirty '("new")))
+          (romacs-agent-service--refresh)
+          (should (equal (gethash "key" (gethash "new" rows)) "settled"))
+          (should (= (gethash "seen_seq" (gethash "new" rows)) 4)))))))
+
+
+
+(ert-deftest romacs-agent-service-projects-list-refreshes-without-a-watcher ()
+  (romacs-agent-service-tests--with
+    (romacs-agent-service-start socket)
+    (mk "new" 'idle)
+    (should (= 1 (length (gethash "projects" (romacs-agent-service--projects-list nil nil)))))
+    (should-not romacs-agent-service--peers)))
+
 (ert-deftest romacs-agent-service-runs-its-whole-pass-when-idle ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-start socket)
+    (let ((rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make))))
+      (romacs-agent-service--watch rpc (romacs-agent-rpc-object))
+      (push rpc romacs-agent-service--peers))
     (setq romacs-agent-service--whole-at 0 romacs-agent-service--dirty nil)
     (when (timerp romacs-agent-service--refresh-timer) (cancel-timer romacs-agent-service--refresh-timer))
     (setq romacs-agent-service--refresh-timer nil)
