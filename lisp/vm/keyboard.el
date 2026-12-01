@@ -46,13 +46,17 @@ commands and autoloads)."
       (if (arrayp (indirect-function cmd))
           (execute-kbd-macro (indirect-function cmd) prefixarg)
         (call-interactively cmd record-flag keys)))))
+(defvar romacs--undefined-stand-in nil
+  "The stand-in `undefined' below, when it is the one installed: a launch
+that defines GNU's later replaces what is still this.")
 (unless (fboundp 'undefined)
   (defun undefined ()
     "Beep to tell the user this binding is undefined (subr.el:1297)."
     (interactive)
     (ding)
     (message "%s is undefined" (key-description (this-single-command-keys)))
-    (setq prefix-arg nil)))
+    (setq prefix-arg nil))
+  (setq romacs--undefined-stand-in (symbol-function 'undefined)))
 
 (defun romacs--host-input-p ()
   "Non-nil when the embedder attached a keyboard (Vm::set_host_input)."
