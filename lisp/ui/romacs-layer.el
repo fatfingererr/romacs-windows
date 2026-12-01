@@ -322,7 +322,8 @@ columns and lines."
 
 (defcustom romacs-layer-toast-timeout 2.5
   "Seconds a message toast shows before it hides, unless the next command
-clears the echo area first."
+clears the echo area first.  A command that leaves the same message
+again keeps it up this long from then."
   :type 'number)
 
 (defcustom romacs-layer-toast-max 1
@@ -634,8 +635,9 @@ downward, newest on top; a toast that would pass its bottom waits hidden."
   (romacs-layer--toast-stack))
 
 (defun romacs-layer-toast-clear ()
-  "Hide every toast as the echo area clears.  Nothing to do
-when none shows: the echo area clears as every command starts."
+  "Hide every toast but the lasting ones (`romacs-layer-notify') as the
+echo area clears.  Nothing to do when none shows: the echo area clears
+after every command that leaves no message."
   (when romacs-layer--toasts
     (let ((toasts (seq-remove (lambda (toast) (memq (car toast) romacs-layer--toast-lasting))
                               romacs-layer--toasts)))
@@ -656,9 +658,10 @@ KIND is as for `romacs-layer-toast'."
 (defun romacs-layer-toast (text &optional kind)
   "Show TEXT as a toast for `romacs-layer-toast-timeout' seconds.
 KIND `error' draws it with `romacs-layer-toast-error''s glow.  The same
-TEXT as the newest toast shows that one longer instead.  With the most
-toasts shown, the oldest's layer shows TEXT in its place."
-  (if (equal text (nth 3 (car romacs-layer--toasts)))
+TEXT as the newest toast, faces too, shows that one longer instead,
+untouched.  With the most toasts shown, the oldest's layer shows TEXT in
+its place."
+  (if (equal-including-properties text (nth 3 (car romacs-layer--toasts)))
       (timer-set-time (nth 2 (car romacs-layer--toasts))
                       (timer-relative-time nil romacs-layer-toast-timeout))
     (let ((reused nil))

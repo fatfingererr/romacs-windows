@@ -4,6 +4,9 @@
 //! Lisp command loop (lisp/vm/keyboard.el). Each change runs
 //! `romacs-echo-area-functions' with the message, or nil once cleared,
 //! where a layer shows messages (lisp/completion/romacs-complete.el).
+//! The display follows the message once the command returns, not as it
+//! starts: a command that leaves the message shown, the same text and
+//! faces again (eldoc's refresh), keeps its display.
 use romacs_vm::Vm;
 
 /// The echo area's Lisp, defined once per VM: by `install' when a session
@@ -13,13 +16,21 @@ use romacs_vm::Vm;
 /// then it runs `romacs-echo-area-functions' with the text (a failing
 /// function leaves the echo area as it is).
 /// `romacs--echo-shown' is the message it was current for, so a later one
-/// is new to the display whoever left it: `romacs--echo-sync' shows it
+/// is new to the display whoever left it (`romacs--echo-new-p'): another
+/// text or other faces, not merely another string, whose arrival makes it
+/// the one shown. `romacs--echo-sync' shows a new one
 /// (non-nil when it did), as the outer loop does after timers and the
 /// evaluator's own waits do before they redisplay, pending input or not
 /// (romacs_vm host_input.rs), as GNU's `message' redisplays the echo area
 /// at once (xdisp.c message3_nolog). Not while a minibuffer
 /// is active: its window shows the minibuffer, and the prompt's next key
 /// clears the message unseen (ledger/divergences VM2-ECHO-LAYER).
+/// `romacs--echo-settle' brings the display to the message a command left:
+/// none clears it; a new one clears what showed as the command started
+/// (`romacs--echo-start'), not what it showed itself, then shows the new
+/// one; the one shown, its display untouched, is told to the functions
+/// again, as GNU's echo area clears as the command starts and shows the
+/// message again.
 ///
 /// As GNU's echo area, a multibyte buffer, holds it: ASCII messages
 /// (`format''s and `set_echo_area_message''s) are unibyte strings; a raw
@@ -29,6 +40,7 @@ use romacs_vm::Vm;
 /// raw byte, rebuilt for that escape, loses them.
 const LISP: &str = r#"(progn
   (defvar romacs--echo-shown nil)
+  (defvar romacs--echo-start nil)
   (defun romacs--echo-display (text)
     (let ((old-buffer (current-buffer)) (old-point (point)) (inhibit-read-only t))
       (unwind-protect
@@ -36,8 +48,14 @@ const LISP: &str = r#"(progn
                  (erase-buffer) (and text (insert text)))
         (set-buffer old-buffer) (goto-char old-point)))
     (setq romacs--echo-shown (current-message))
+    (romacs--echo-tell text))
+  (defun romacs--echo-tell (text)
     (and (boundp 'romacs-echo-area-functions) romacs-echo-area-functions
          (condition-case nil (run-hook-with-args 'romacs-echo-area-functions text) (error nil))))
+  (defun romacs--echo-new-p (message)
+    (cond ((eq message romacs--echo-shown) nil)
+          ((equal-including-properties message romacs--echo-shown) (setq romacs--echo-shown message) nil)
+          (t)))
   (defun romacs--echo-printable (message)
     (let ((text (string-to-multibyte message)))
       (if (catch 'raw (mapc (lambda (c) (if (> c #x10ffff) (throw 'raw t))) text) nil)
@@ -50,9 +68,16 @@ const LISP: &str = r#"(progn
       ;; Keep the Lisp checks when native reads cannot establish currency,
       ;; including when either public function has been advised.
       (let ((message (current-message)))
-        (unless (or (eq message romacs--echo-shown) (> (minibuffer-depth) 0))
+        (unless (or (not (romacs--echo-new-p message)) (> (minibuffer-depth) 0))
           (romacs--echo-display (and message (romacs--echo-printable message)))
-          t)))))"#;
+          t))))
+  (defun romacs--echo-settle ()
+    (let ((message (current-message)))
+      (cond ((null message) (romacs--echo-display nil))
+            ((romacs--echo-new-p message)
+             (when (eq romacs--echo-shown romacs--echo-start) (romacs--echo-display nil))
+             (romacs--echo-display (romacs--echo-printable message)))
+            (t (romacs--echo-tell (romacs--echo-printable message)))))))"#;
 
 /// FORM, after LISP the first time. LISP holds strings, which keep a form
 /// from the source cache (source_cache.rs): it is read once per VM, and a
@@ -85,9 +110,10 @@ pub fn show(vm: &mut Vm, message: &str) -> Result<(), String> {
 }
 
 /// Show the message the command left (`message`, or printing to `t`), as
-/// GNU's echo area shows it once the command returns. Nothing when it left none.
+/// GNU's echo area shows it once the command returns, or clear the display
+/// when it left none (`romacs--echo-settle').
 pub fn show_current_message(vm: &mut Vm) -> Result<(), String> {
-    display(vm, "(let ((message (current-message))) (and message (romacs--echo-display (romacs--echo-printable message))))")
+    display(vm, "(romacs--echo-settle)")
 }
 
 /// The echo area after timers changed the message: shown, or cleared by
@@ -96,19 +122,21 @@ pub fn sync_current_message(vm: &mut Vm) -> Result<(), String> {
     display(vm, "(romacs--echo-sync)")
 }
 
-/// Clear a message left by the previous command.
+/// Note what the display shows as a command starts: its end replaces that
+/// (`show_current_message`), and keeps what the command itself showed.
+pub fn begin(vm: &mut Vm) -> Result<(), String> {
+    display(vm, "(setq romacs--echo-start romacs--echo-shown)")
+}
+
+/// Clear a message left by the previous command, as read_char does; the
+/// display follows once the command returns (`show_current_message`).
 pub fn clear(vm: &mut Vm) -> Result<(), String> {
     // keyboard.c read_char: the hook runs while the message still shows.
     if vm.echo_area_message_shown() {
         vm.eval_source("(and (fboundp 'romacs--safe-run-hooks) (romacs--safe-run-hooks 'echo-area-clear-hook))")?;
     }
     vm.set_echo_area_message(None);
-    hide(vm)
-}
-
-/// Take the message off the display, leaving it current.
-pub fn hide(vm: &mut Vm) -> Result<(), String> {
-    display(vm, "(romacs--echo-display nil)")
+    Ok(())
 }
 
 /// The echo area's current text.
@@ -258,6 +286,47 @@ mod tests {
         assert_eq!(text(&mut vm).unwrap(), "C-c");
         assert_eq!(printed(&mut vm, "(save-current-buffer (set-buffer (window-buffer (minibuffer-window))) (get-text-property 1 'face))"),
                    "help-key-binding");
+    }
+
+    /// After each command the display follows the message it left. One that
+    /// leaves the shown message again, a new string of the same text and
+    /// faces (eldoc's pre-command refresh), keeps the display: the echo
+    /// area's functions hear the message again, never a clearing first,
+    /// and its buffer is not rewritten. Other faces or text replace it,
+    /// after a clearing; no message clears it, on every such key as before;
+    /// C-g's "Quit" replaces it.
+    #[test]
+    fn a_message_a_command_leaves_again_keeps_its_display() {
+        let (mut vm, _, mut presentation) = workspace();
+        vm.set_echo_area_host(true);
+        let keys = [97, 97, 97, 97, 97, 97, 97, 7];
+        echo_read(&mut vm, false, keys);
+        vm.eval_source("(setq heard nil echo-resent \"sig: (A B)\"
+                              romacs-echo-area-functions (list (lambda (text) (push text heard))))
+                        (setq pre-command-hook
+                              (list (lambda () (when echo-resent (message \"%s\" (format \"%s\" echo-resent))))))
+                        (message \"%s\" echo-resent)").unwrap();
+        show_current_message(&mut vm).unwrap();
+        let printed = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
+        let tick = "(buffer-modified-tick (window-buffer (minibuffer-window)))";
+        let before = printed(&mut vm, tick);
+        let mut key = |vm: &mut Vm, code: i64, resent: &str| {
+            vm.eval_source(&format!("(setq heard nil echo-resent {resent})")).unwrap();
+            presentation.host_command(vm, Some(&CommandEvent::Character(code))).unwrap();
+            let heard = printed(vm, "(mapcar (lambda (text) (and text (list (substring-no-properties text) (get-text-property 0 'face text)))) (reverse heard))");
+            (heard, text(vm).unwrap())
+        };
+        for _ in 0..2 {
+            assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("((\"sig: (A B)\" nil))".into(), "sig: (A B)".into()), "THE_SAME_MESSAGE_KEEPS_ITS_DISPLAY");
+        }
+        assert_eq!(printed(&mut vm, tick), before, "ITS_BUFFER_IS_NOT_REWRITTEN");
+        assert_eq!(key(&mut vm, 97, "(propertize \"sig: (A B)\" 'face 'bold)"),
+                   ("(nil (\"sig: (A B)\" bold))".into(), "sig: (A B)".into()), "OTHER_FACES_REPLACE_IT");
+        assert_eq!(key(&mut vm, 97, "\"other\""), ("(nil (\"other\" nil))".into(), "other".into()), "OTHER_TEXT_REPLACES_IT");
+        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "NO_MESSAGE_CLEARS_IT");
+        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "A_KEY_WITHOUT_A_MESSAGE_AS_BEFORE");
+        assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));
+        assert_eq!(key(&mut vm, 7, "nil"), ("(nil (\"Quit\" nil))".into(), "Quit".into()), "C_G_REPLACES_IT");
     }
 
     /// A command wiping a message runs `echo-area-clear-hook' while the

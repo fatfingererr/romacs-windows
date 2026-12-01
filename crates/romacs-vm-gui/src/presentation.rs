@@ -77,8 +77,8 @@ impl Presentation {
     /// FIRST being the host key that starts it, if one does.
     pub fn host_command(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         // read_char ends the message when it reads the key, once an input
-        // method can still refer to it.
-        self.around(vm, false, first, crate::echo::hide, |vm| vm.host_command().map(Some))
+        // method can still refer to it; the display follows after the command.
+        self.around(vm, false, first, |_| Ok(()), |vm| vm.host_command().map(Some))
     }
 
     fn around(
@@ -101,12 +101,16 @@ impl Presentation {
         } else {
             "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless nil))"
         })?;
+        // What the display shows now is what the command's end replaces.
+        crate::echo::begin(vm)?;
         // GNU's command loop clears the previous message when a new command
         // starts, not on each key of a prefix sequence.
         if !in_prefix { clear(vm)?; }
         // A command's signal reached `command-error-function' in the
         // command loop, whose default left its message like any other.
         let outcome = run(vm);
+        // The display clears only now, so the message a command leaves
+        // again keeps it (a toast stays up, unbuilt).
         crate::echo::show_current_message(vm)?;
         crate::eval_last_sexp::after_command(vm)?;
         outcome

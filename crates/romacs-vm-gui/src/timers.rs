@@ -17,8 +17,9 @@ pub struct Idle {
     /// (the redisplay trigger, trigger.rs).
     pub ran: bool,
     /// The echo area holds a message the display has not shown: one the
-    /// timers left, here or in a wait elsewhere (`romacs--echo-shown',
-    /// echo.rs).
+    /// timers left, here or in a wait elsewhere (`romacs--echo-new-p',
+    /// echo.rs). The shown one sent again, the same text and faces in
+    /// another string (eldoc's idle refresh), is not one.
     pub message: bool,
     /// How long to block before the next timer is due; None when none is.
     pub delay: Option<Duration>,
@@ -37,7 +38,7 @@ macro_rules! idle_form {
                   (output (or processes isolates notified)) (check (romacs--timer-check-idle))
                   (save ", $save, ")
                   (ran (or output (car check) (eq save t)))
-                  (message (not (eq (current-message) (and (boundp 'romacs--echo-shown) romacs--echo-shown))))
+                  (message (if (fboundp 'romacs--echo-new-p) (romacs--echo-new-p (current-message)) (and (current-message) t)))
                   (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))
                   (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect)))))
              (list ran message (and delays (ceiling (* (apply #'min delays) 1e6))) (eq collect t)))")
@@ -320,6 +321,31 @@ mod tests {
     /// the host outside any request.
     /// A collection at a command's end, after `romacs--command-loop-top'
     /// cleared the running command, still names it.
+    /// A timer that sends the shown message again, a new string of the
+    /// same text and faces (eldoc's idle refresh), leaves nothing to show:
+    /// no sync and no frame for it, and the native check's fast path holds
+    /// again (`Vm::echo_current'). Other faces are a new message.
+    #[test]
+    fn a_timer_sending_the_shown_message_again_leaves_nothing_to_show() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(resent_body).unwrap().join().unwrap();
+    }
+    fn resent_body() {
+        let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot { echo_area: true, ..crate::test_world::Boot::GNU_ONLY });
+        crate::test_home::private_home(&mut vm, "timers-resent");
+        crate::startup::resume_loadup(&mut vm, crate::startup::Launch::GnuOnly, loadup).unwrap();
+        let printed = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
+        printed(&mut vm, "(setq timer-list nil timer-idle-list nil romacs-gc-idle-delay nil) (message \"%s\" \"sig: (A B)\")");
+        crate::echo::show_current_message(&mut vm).unwrap();
+        vm.timer_stop_idle();
+        printed(&mut vm, "(run-with-timer 0 nil (lambda () (message \"%s\" (format \"%s\" \"sig: (A B)\"))))");
+        let same = idle(&mut vm, false).unwrap();
+        assert!(same.ran && !same.message, "{same:?}");
+        assert_eq!(printed(&mut vm, "(eq (current-message) romacs--echo-shown)"), "t");
+        printed(&mut vm, "(run-with-timer 0 nil (lambda () (message \"%s\" (propertize \"sig: (A B)\" 'face 'bold))))");
+        let faces = idle(&mut vm, false).unwrap();
+        assert!(faces.ran && faces.message, "{faces:?}");
+    }
+
     #[test]
     fn a_collection_at_a_commands_end_names_the_command() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(command_end_body).unwrap().join().unwrap();
