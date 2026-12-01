@@ -134,6 +134,19 @@ impl Leaf<'_> {
         self.vm.string_matcher_matches(matcher, name)
     }
 
+    pub(crate) fn buffer_completion_matcher(&mut self, patterns: &[Value], fold: bool)
+        -> std::result::Result<crate::regexp::StringMatcher, Fault> {
+        let (key, translation) = self.completion_translation(fold, false, None)?;
+        self.vm.plain_string_matcher(patterns, key, translation)
+    }
+
+    pub(crate) fn buffer_completion_regexps_match(&mut self, matcher: &mut crate::regexp::StringMatcher, buffer: Value)
+        -> std::result::Result<bool, Fault> {
+        let Some(name) = self.live_buffer_name(buffer) else { return Ok(false) };
+        let bytes = crate::buffer::buffer_name_bytes(name).into_owned();
+        self.vm.string_matcher_matches_bytes(matcher, &bytes)
+    }
+
     /// dired.c file_name_completion matches `completion-regexp-list' with
     /// the standard canonical table when ignoring case, whatever the current
     /// buffer's case table.
@@ -172,8 +185,15 @@ pub(crate) struct CaseFold {
     /// entries it leaves to the standard folding.
     native: bool,
     standard: CaseTranslation,
-    ascii: [u32; 128],
+    pub(super) ascii: [u32; 128],
     other: std::collections::HashMap<u32, u32>,
+}
+
+impl CaseFold {
+    /// Whether ASCII folds as `u8::to_ascii_lowercase' has it.
+    pub(super) fn plain_ascii(&self) -> bool {
+        (0..).zip(self.ascii).all(|(c, folded): (u8, u32)| folded == u32::from(c.to_ascii_lowercase()))
+    }
 }
 
 struct OrderlessRegexps {
@@ -332,6 +352,15 @@ impl Leaf<'_> {
     pub(crate) fn fzf_decode(&mut self, corpus: &mut crate::fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
         -> std::result::Result<(), Fault> {
         let start = corpus.original.len();
+        self.fzf_extend(corpus, fold, string)?;
+        corpus.end(start);
+        Ok(())
+    }
+
+    /// `fzf_decode' of STRING as more of the candidate CORPUS is at.
+    pub(super) fn fzf_extend(&mut self, corpus: &mut crate::fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
+        -> std::result::Result<(), Fault> {
+        let start = corpus.original.len();
         let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
         if view.bytes().is_ascii() {
             corpus.original.extend(view.bytes().iter().map(|&b| b as u32));
@@ -345,7 +374,6 @@ impl Leaf<'_> {
                 corpus.folded.push(folded);
             }
         }
-        corpus.end(start);
         Ok(())
     }
     /// A completion walk's INPUT, read once for the walk: what each

@@ -444,6 +444,15 @@ fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optio
     cx.process_select(wait_proc, just_this_one != Value::NIL, seconds, read_kbd != Value::NIL, send_proc)
 }}
 
+// GNU maybe_quit, where wait_reading_process_output calls it at the top of
+// each round and as it ends (process.c:5422, 6204): a C-g a timer, filter
+// or sentinel held under `inhibit-quit' quits now. Returns nil.
+defsubr! { name = "romacs--maybe-quit", gnu = "process.c:5422", effect = Global,
+fn maybe_quit(cx) {
+    cx.maybe_quit()?;
+    Ok(Value::NIL)
+}}
+
 // How many waits on processes have found something to handle since startup (output,
 // a status change, a finished connection, room to write): a caller compares two readings to
 // tell whether any wait found anything in between.

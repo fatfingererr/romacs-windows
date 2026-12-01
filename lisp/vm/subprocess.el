@@ -1139,6 +1139,21 @@ seconds until the next timer, or nil."
 
 ;;;; Waiting
 
+(defun romacs--drain-process (proc got-some-output)
+  "Read what the process PROC, no longer running, has left, until a read
+finds nothing, as process.c wait_reading_process_output does before it
+would wait on it (process.c:5581).  Return GOT-SOME-OUTPUT, raised to the
+largest read."
+  (if (romacs--proc-get proc 'infd)
+      (let ((more t))
+        (while more
+          (let ((nread (romacs--read-process-output proc)))
+            (if (< nread 0)
+                (setq more nil)
+              (if (< got-some-output nread) (setq got-some-output nread))
+              (if (= nread 0) (setq more nil)))))))
+  got-some-output)
+
 (defun romacs--wait-reading-process-output (limit wait-proc just-wait-proc &optional read-kbd send-proc)
   "process.c wait_reading_process_output, with no redisplay and no
 WAIT_FOR_CELL.  LIMIT is a positive number of seconds, `minimum' or
@@ -1162,6 +1177,9 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
          (timers-run romacs--timers-run)
          (done nil))
     (while (not done)
+      ;; GNU's maybe_quit at the top of each round: a C-g the last round's
+      ;; filters, sentinels or timers held quits now, the reader's wait aside.
+      (or read-kbd (romacs--maybe-quit))
       (let ((timeout nil))
         (if (eq wait 'timeout)
             (let ((now (float-time)))
@@ -1183,16 +1201,8 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
         (if (and (not done) wait-proc
                  (not (eq (romacs--proc-get wait-proc 'status) 'run))
                  (not (romacs--connecting-p wait-proc)))
-            (progn
-              (if (romacs--proc-get wait-proc 'infd)
-                  (let ((more t))
-                    (while more
-                      (let ((nread (romacs--read-process-output wait-proc)))
-                        (if (< nread 0)
-                            (setq more nil)
-                          (if (< got-some-output nread) (setq got-some-output nread))
-                          (if (= nread 0) (setq more nil)))))))
-              (setq done t)))
+            (setq got-some-output (romacs--drain-process wait-proc got-some-output)
+                  done t))
         ;; With no filter or sentinel call left, the pass ends before select.
         (if (not (or done (and (romacs--process-spent-p) (setq done t))))
             (progn
@@ -1237,6 +1247,8 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
                     (if (and (> nread 0) (eq wait-proc ready))
                         (setq wait 'minimum)))))
                 (if (or (eq wait 'idle) send-proc) (setq done t)))))))
+    ;; And as it ends: a round that ended the wait ran Lisp too.
+    (or read-kbd (romacs--maybe-quit))
     (if (and wait-proc (/= (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes))
         (setq got-some-output (- (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes)))
     got-some-output))

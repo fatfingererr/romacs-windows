@@ -38,7 +38,7 @@ fn markdown_blocks(cx, beg: Value, end: Value) {
 // what they hold, cells wrap at spaces, and a table too wide for its
 // narrowest columns is drawn as panels of columns, each with its header.
 // Its kinds' faces come from FACES, as `romacs-markdown--fontify' takes
-// them. Nil when SOURCE holds no table.
+// them. Return (GRID . NATURAL-WIDTH), or nil when SOURCE holds no table.
 defsubr! { name = "romacs-markdown--table-grid", gnu = "romacs:markdown", effect = Reads,
 fn markdown_table_grid(cx, source: Value, width: Value, faces: Value) {
     cx.markdown_table_grid(source, width, faces)

@@ -218,6 +218,12 @@ refuses (a column it needs, missing) is left out."
         (sqlite-execute db "commit"))
     (error (ignore-errors (sqlite-execute db "rollback")) (signal (car err) (cdr err)))))
 
+(defconst romacs-agent-store--wal-limit (ash 64 20)
+  "The longest the store's WAL file stays once it is reset, in bytes: it
+grows past this while a reader holds its frames, and the last
+connection's close pays for its length (crates/romacs-mcp/src/host.rs
+says the same).")
+
 (defun romacs-agent-store--open-to-write (file)
   "FILE opened to write and its tables made; nil when it cannot be."
   (setq romacs-agent-store--readonly nil)
@@ -227,6 +233,7 @@ refuses (a column it needs, missing) is left out."
         (let ((db (sqlite-open file)))
           (sqlite-pragma db (format "busy_timeout = %d" romacs-agent-store-patience))
           (sqlite-pragma db "journal_mode = WAL")
+          (sqlite-pragma db (format "journal_size_limit = %d" romacs-agent-store--wal-limit))
           (unless (equal (caar (sqlite-select db "pragma user_version")) romacs-agent-store--version)
             (romacs-agent-store--reform db))
           (dolist (statement romacs-agent-store--schema) (sqlite-execute db statement))
@@ -300,13 +307,15 @@ moment later, unless AGAIN says this is that try."
     (run-with-idle-timer 1 nil #'romacs-agent-store-put session state t)))
 
 (defun romacs-agent-store--put (session state)
-  "Write SESSION's row, its state STATE when given; non-nil when written."
+  "Write SESSION's row, with its stop marker taking precedence over STATE.
+Return non-nil when written."
   (romacs-agent-store-write
    (list :id (romacs-agent-id session) :dir (romacs-agent-dir session)
          :harness (symbol-name (romacs-agent-harness session)) :provider (romacs-agent-provider session)
          :model (romacs-agent-model session) :title (romacs-agent-title session) :cwd (romacs-agent-cwd session)
          :parent (plist-get (romacs-agent-options session) :parent)
-         :state (symbol-name (or state (romacs-agent-state session) 'detached))
+         :state (symbol-name (or (romacs-agent--stopped-state (romacs-agent-dir session))
+                                 state (romacs-agent-state session) 'detached))
          :last_time (romacs-agent-last-time session) :cost (romacs-agent-cost session)
          :transcript (romacs-agent-store--transcript (romacs-agent-harness session) (romacs-agent-config-dir session)
                                                      (romacs-agent-harness-session session))
@@ -353,6 +362,15 @@ moment later, unless AGAIN says this is that try."
                                  (buffer-string))))))
     (and source (ignore-errors (car (read-from-string source))))))
 
+(defun romacs-agent-store--recorded-state (dir id state)
+  "Read the state of session ID recorded in DIR, whose kept state is STATE."
+  (or (romacs-agent--stopped-state dir)
+      (cond ((file-exists-p (expand-file-name "cancelled" dir)) 'ended)
+            ((and state (or (not (memq state '(running starting waiting-approval)))
+                            (file-exists-p (romacs-agent--host-socket id))))
+             state)
+            (t 'detached))))
+
 (defun romacs-agent-store--recorded-row (dir)
   "The row of the session recorded in DIR, from its manifest and its kept
 state (`romacs-agent--kept-text'); no journal is read.  Nil with no
@@ -373,15 +391,8 @@ manifest."
             :title (or (funcall field 'title) (gethash "title" manifest)) :cwd (gethash "cwd" manifest)
             :parent (and (hash-table-p options) (romacs-agent--value (gethash "parent" options)))
             :request (and (hash-table-p options) (romacs-agent--value (gethash "request" options)))
-            ;; A turn under way when it was kept, with no supervisor now
-            ;; to go on with it: detached.
-            :state (let ((state (funcall field 'state)))
-                     (cond ((file-exists-p (expand-file-name "cancelled" dir)) "ended")
-                           ((and state (not (memq state '(running starting waiting-approval))))
-                            (symbol-name state))
-                           ((and state (file-exists-p (romacs-agent--host-socket (gethash "id" manifest))))
-                            (symbol-name state))
-                           (t "detached")))
+            :state (symbol-name
+                    (romacs-agent-store--recorded-state dir (gethash "id" manifest) (funcall field 'state)))
             :last_time (or (funcall field 'last-time)
                            (let ((file (or transcript journal)))
                              (and (file-exists-p file)
@@ -418,15 +429,31 @@ none is taken for missing."
                   (and (file-directory-p (romacs-agent--state-root))
                        (directory-files (romacs-agent--state-root) t "\\`[0-9a-f]\\{8\\}-")))))
 
+(defun romacs-agent-store--repair-stopped (db)
+  "Refresh active rows in DB whose session has a stop marker.
+Skip rows written since the listing, which have a different rowid."
+  (pcase-dolist (`(,rowid ,id ,dir)
+                 (sqlite-select db "select rowid, id, dir from sessions
+                                   where state in ('running', 'starting', 'waiting-approval')"))
+    (when-let* ((state (romacs-agent--stopped-state dir)))
+      (sqlite-execute db "update sessions set state = ?, rowid = (select max(rowid) + 1 from sessions)
+                         where rowid = ? and id = ?"
+                      (list (symbol-name state) rowid id)))))
+
 (defun romacs-agent-store-fill ()
-  "Write the row of each recorded session that has none, from its records
-(`romacs-agent-store--recorded-row'); return how many were written."
+  "Repair stopped sessions' rows and fill missing rows from their records.
+Return how many missing rows were written."
   (let ((count 0) (db nil) (missing nil)
         (romacs-agent-store--transcripts (make-hash-table :test #'equal)))
     ;; Opened and asked what is missing until the lock lets it, as a chunk
     ;; is written (`romacs-agent-store--fill-chunk').
     (while (condition-case nil
-               (progn (setq db (romacs-agent-store--open) missing (and db (romacs-agent-store--missing))) nil)
+               (progn
+                 (setq db (romacs-agent-store--open))
+                 (when db
+                   (romacs-agent-store--repair-stopped db)
+                   (setq missing (romacs-agent-store--missing)))
+                 nil)
              (sqlite-locked-error t)))
     ;; Written only where no row is (a loaded session's own, written
     ;; meanwhile, is newer), fifty rows a short transaction that takes the
@@ -669,14 +696,25 @@ header's facts too.  Nil with no row.  Acting on it loads it
   (when-let* ((row (romacs-agent-store-row id)))
     (romacs-agent-store--row-of row)))
 
+(defvar romacs-agent-store--require-readable nil
+  "Signal on an unreadable store when listing unloaded sessions.")
+
+(defun romacs-agent-store--select (db query &optional values)
+  "Read QUERY with VALUES from DB, signaling step errors for strict reads."
+  (let ((rows (funcall (if romacs-agent-store--require-readable #'sqlite-execute #'sqlite-select)
+                       db query values)))
+    (and (consp rows) rows)))
+
 (defun romacs-agent-store-unloaded-rows (&optional parent)
   "The rows (`romacs-agent-store--row-columns') of the sessions not loaded,
 newest first; with PARENT, only its direct children's."
-  (when-let* ((db (romacs-agent-store--open)))
-    (cl-loop for row in (sqlite-select db (concat "select " romacs-agent-store--row-columns
-                                                  " from sessions" (and parent " where parent = ?")
-                                                  " order by last_time desc")
-                                       (and parent (list parent)))
+  (when-let* ((db (if romacs-agent-store--require-readable (romacs-agent-store--readable 'sessions)
+                   (romacs-agent-store--open))))
+    (cl-loop for row in (romacs-agent-store--select
+                         db (concat "select " romacs-agent-store--row-columns
+                                    " from sessions" (and parent " where parent = ?")
+                                    " order by last_time desc")
+                         (and parent (list parent)))
              unless (romacs-agent-loaded (car row))
              collect (romacs-agent-store--as-asked row))))
 
@@ -1024,8 +1062,8 @@ with REQUEST, or nil."
   "The ids of the sessions with a row, as a table: one query, however many.
 A store that cannot be read signals `romacs-agent-store-unread'."
   (let ((table (make-hash-table :test #'equal)))
-    (when-let* ((db (romacs-agent-store--readable 'listed t)))
-      (dolist (row (sqlite-select db "select id from sessions")) (puthash (car row) t table)))
+    (when-let* ((db (romacs-agent-store--readable 'listed (not romacs-agent-store--require-readable))))
+      (dolist (row (romacs-agent-store--select db "select id from sessions")) (puthash (car row) t table)))
     table))
 
 (defun romacs-agent-store-prefixed-ids (short)

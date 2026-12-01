@@ -8,9 +8,9 @@
 ;; instructions per live object; one that keeps it, forgetting what died
 ;; and following what moved, leaves the edits the same at any N.  Held by
 ;; its slope, instructions per live object, not by an exponent over a
-;; fixed cost.  What slope is left is the tables': the first allocation
-;; after a sweep looks for the lowest free entry above every live one
-;; (`Table::alloc').
+;; fixed cost.  The first allocation after a sweep looks for a free entry
+;; in the open cards alone (`table/open.rs'), not past every live one: no
+;; slope is left.
 (defvar scaling--gc-referrers nil)
 (scaling-probe gc-referrers :n 50000 :k 4 :slope 1
   :setup (progn

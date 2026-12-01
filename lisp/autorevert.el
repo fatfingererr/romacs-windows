@@ -522,7 +522,6 @@ This function calls the hook `global-auto-revert-mode-hook'.
 It displays the text that `global-auto-revert-mode-text'
 specifies in the mode line."
   :global t :group 'auto-revert :lighter global-auto-revert-mode-text
-  (auto-revert-set-timer)
   (if global-auto-revert-mode
       ;; Turn global-auto-revert-mode ON.
       (progn
@@ -547,7 +546,11 @@ specifies in the mode line."
           (setq auto-revert--global-mode nil)
           (when (and auto-revert-notify-watch-descriptor
                      (not (or auto-revert-mode auto-revert-tail-mode)))
-	    (auto-revert-notify-rm-watch)))))))
+	    (auto-revert-notify-rm-watch))))))
+  ;; Once the buffers are adopted and watched: with
+  ;; `auto-revert-avoid-polling', a timer set before would see no buffer
+  ;; to poll, and an unwatched one would never be polled.
+  (auto-revert-set-timer))
 
 (defun auto-revert--global-add-current-buffer ()
   "Set current buffer to be tracked by Global Auto-Revert if appropriate."
@@ -618,7 +621,7 @@ Called after `set-visited-file-name'."
   "Whether periodic polling is required."
   (cond (global-auto-revert-mode
          (or (not auto-revert-avoid-polling)
-             (cl-some
+             (any
               (lambda (buffer)
                 (and (not (buffer-local-value
                            'auto-revert-notify-watch-descriptor buffer))
@@ -627,7 +630,7 @@ Called after `set-visited-file-name'."
                          (buffer-local-value 'auto-revert-tail-mode buffer))))
               (buffer-list))))
         (auto-revert-avoid-polling
-         (not (cl-every
+         (not (all
                (lambda (buffer)
                  (buffer-local-value
                   'auto-revert-notify-watch-descriptor buffer))

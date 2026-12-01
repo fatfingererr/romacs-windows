@@ -50,6 +50,15 @@ class SplitTest(unittest.TestCase):
             self.assertIn(line, text)
         self.assertEqual(scaling_probes.split_text(harness)[0], harness, 'splitting the harness again is a no-op')
 
+    def test_already_split_harness_keeps_lazy_loading(self):
+        root = Path(__file__).resolve().parents[2]
+        harness = (root / scaling_probes.DIR / scaling_probes.FILE).read_text()
+        inline = harness.replace(scaling_probes.PROVIDE,
+                                 '(scaling-probe extra :n 1 :body nil)\n\n' + scaling_probes.PROVIDE)
+        migrated, probes = scaling_probes.split_text(inline)
+        self.assertEqual(list(probes), ['extra'])
+        self.assertEqual(migrated, harness, "migration must preserve the installed probe loader")
+
 
 def git(root, *args, check=True):
     return subprocess.run(['git', '-C', str(root), *args], check=check, capture_output=True, text=True)

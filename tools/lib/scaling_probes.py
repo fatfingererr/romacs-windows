@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """The scaling probes, one file per probe.
 
-crates/romacs-vm-gui/harness/scaling/probes.el keeps the harness: the
-`scaling-probe' macro, the helpers probes call, the runner, and a loop that
-loads every probes/NAME.el beside it. Each probe lives in its own file, so
-lanes adding probes no longer collide in one file.
+crates/romacs-vm-gui/harness/scaling/probes.el keeps the harness and
+each probe lives in a separate probes/NAME.el. The old harness needed a
+loader when its inline probes were extracted for the first time.
 
 `split` makes that layout from a probes.el that still holds its probes.
 `merge` brings in a branch that still adds probes to the old file; run it
@@ -30,6 +29,7 @@ LOADER = """;; Every probe lives in probes/NAME.el beside this file.
   (load file nil t))
 
 """
+LAZY_LOADER = "(defun scaling--load-probe "
 PROVIDE = "(provide 'scaling-probes)"
 
 
@@ -103,7 +103,8 @@ def split_text(text):
                         + text[top:end].rstrip('\n') + '\n')
         cut = stop
     rest = text[cut:]
-    if PROVIDE in rest and LOADER not in ''.join(harness) + rest:
+    if (probes and PROVIDE in rest and LAZY_LOADER not in text
+            and LOADER not in ''.join(harness) + rest):
         rest = rest.replace(PROVIDE, LOADER + PROVIDE)
     return ''.join(harness) + rest, probes
 

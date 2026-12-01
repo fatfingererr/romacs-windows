@@ -122,7 +122,7 @@
     ("failed" failed "  Failed    failed                                                           claude · reported  now")
     ("working" working "  Working   working                                        Read              claude · reported  20s")
     ("workers" waiting "  Waiting … workers                                                          claude · reported  now")
-    ("watching" watching "  Waiting … watching                                                         claude · reported  now")
+    ("watching" watching "  waiting:… watching                                                         claude · reported  now")
     ("idle" idle "            idle                                                             claude · reported  now")
     ("parent" idle "˅           parent                                                           claude · reported  now")
     ("child" completed "    Completed child                                                          claude · reported  now")
@@ -136,7 +136,7 @@
     ("failed" failed "  Failed    failed                                                           claude · reported  now")
     ("working" working "  Working   working                                        Read              claude · reported  20s")
     ("workers" waiting "  Waiting … workers                                                          claude · reported  now")
-    ("watching" watching "  Waiting … watching                                                         claude · reported  now")
+    ("watching" watching "  waiting:… watching                                                         claude · reported  now")
     ("idle" idle "            idle                                                             claude · reported  now")
     ("parent" idle "›           parent                                         1 completed       claude · reported  now")
     ("stored" idle "            stored                                                           claude · reported  now")
@@ -151,7 +151,7 @@
     "  Needs approval claude · reported one"
     "  Asks you claude · reported one"
     "  Waiting on its workers claude · reported one"
-    "  Waiting on job: fixture.service claude · reported one"
+    "  waiting: a job claude · reported one"
     "  Failed claude · reported one"
     "  Ended claude · reported one"
     "  Idle claude · reported one"

@@ -32,7 +32,7 @@
       (should (equal (romacs-rows-tests--walk source nil n nil) (number-sequence 0 9)))
       (should (equal (romacs-rows-tests--walk source nil n t) (number-sequence 0 9))))
     (should (equal (romacs-rows-tests--ids source (romacs-rows-ask source nil '(at 4 . 4) 3 #'ignore)) '(4 5 6)))
-    (should-error (romacs-rows-ask source '(:filter "x") 'first 3 #'ignore) :type 'romacs-rows-unsupported)))
+    (should-error (romacs-rows-ask source '(:order (("a" . asc))) 'first 3 #'ignore) :type 'romacs-rows-unsupported)))
 
 (ert-deftest romacs-rows-empty-sources ()
   (let ((page (romacs-rows-ask (romacs-rows-sequence []) nil 'first 5 #'ignore)))

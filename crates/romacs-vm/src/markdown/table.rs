@@ -8,11 +8,12 @@ use super::{Kind, Span};
 use pulldown_cmark::{Event, Parser, Tag};
 use std::ops::Range;
 
-/// A grid's text and its runs.
+/// A grid's text and runs, and its width with room for every column.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Grid {
     pub text: String,
     pub runs: Vec<Run>,
+    pub natural_width: usize,
 }
 
 /// One cell: its text (tabs as spaces) and its runs, relative to it.
@@ -38,17 +39,19 @@ pub(crate) fn grid(source: &str, width: usize, columns: &dyn Fn(char) -> usize) 
     let width = width.max(6);
     let count = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let minimum = rows.iter().flatten().flat_map(|c| c.text.chars().map(columns)).max().unwrap_or(0).max(2);
+    let natural: Vec<usize> = (0..count).map(|i| rows.iter().filter_map(|r| r.get(i))
+        .map(|cell| cell.text.chars().map(columns).sum()).max().unwrap_or(0).max(minimum)).collect();
+    let natural_width = 1 + natural.iter().map(|n| n + 3).sum::<usize>();
     let panel = ((width - 1) / (minimum + 3)).max(1);
     let mut out = Out { text: String::new(), spans: Vec::new() };
-    for (n, first) in (0..count).step_by(panel).enumerate() {
+    for (n, wants) in natural.chunks(panel).enumerate() {
         if n > 0 {
             out.text.push('\n');
         }
-        let last = (first + panel).min(count);
-        draw(&mut out, &rows, first..last, width, minimum, columns);
+        draw(&mut out, &rows, n * panel, &share(wants, width, minimum), columns);
     }
     out.spans.push(Span { start: 0, end: out.text.len(), kind: Kind::Table, depth: 0 });
-    Some(Grid { runs: runs(&out.spans), text: out.text })
+    Some(Grid { runs: runs(&out.spans), text: out.text, natural_width })
 }
 
 struct Out {
@@ -64,20 +67,19 @@ impl Out {
     }
 }
 
-/// Columns COLS of ROWS, the first the header, as one grid.
-fn draw(out: &mut Out, rows: &[Vec<Cell>], cols: Range<usize>, width: usize, minimum: usize, columns: &dyn Fn(char) -> usize) {
+/// The columns of ROWS from FIRST with WIDTHS, as one grid.
+fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], columns: &dyn Fn(char) -> usize) {
+    let cols = first..first + widths.len();
     let text_width = |s: &str| s.chars().map(columns).sum::<usize>();
     let blank = Cell { text: String::new(), runs: Vec::new() };
-    let natural: Vec<usize> = cols.clone().map(|i| rows.iter().map(|r| text_width(&cell_at(r, i, &blank).text)).max().unwrap_or(0).max(minimum)).collect();
-    let widths = share(&natural, width, minimum);
     let rule = format!("+-{}-+\n", widths.iter().map(|&w| "-".repeat(w)).collect::<Vec<_>>().join("-+-"));
     out.border(&rule);
     for (r, row) in rows.iter().enumerate() {
-        let lines: Vec<Vec<Range<usize>>> = cols.clone().zip(&widths).map(|(i, &w)| wrap(&cell_at(row, i, &blank).text, w, columns)).collect();
+        let lines: Vec<Vec<Range<usize>>> = cols.clone().zip(widths).map(|(i, &w)| wrap(&cell_at(row, i, &blank).text, w, columns)).collect();
         let height = lines.iter().map(Vec::len).max().unwrap_or(1);
         for l in 0..height {
             out.border("| ");
-            for (k, (i, &w)) in cols.clone().zip(&widths).enumerate() {
+            for (k, (i, &w)) in cols.clone().zip(widths).enumerate() {
                 if k > 0 {
                     out.border(" | ");
                 }
