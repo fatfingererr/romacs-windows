@@ -94,10 +94,16 @@ class HeldSteps(unittest.TestCase):
         tape = [frame(0, [(4, 0)]), frame(1, [(4, 2)])]
         self.assertEqual(held_steps(tape, 1, tall, 1, PITCH)[1], "caret moved by part of a row: the view scrolled")
 
-    def test_a_step_after_a_present_without_pixels_is_refused(self):
-        tape = [frame(0, [(4, 0)]), frame(1, pixels=False), frame(2, [(8, 0)])]
+    def test_every_step_of_a_move_after_a_present_without_pixels_is_refused(self):
+        tape = [frame(0, [(4, 0)]), frame(1, pixels=False), frame(2, [(12, 0)])]
         steps, _ = held_steps(tape, 1, ORIGIN, 0, PITCH)
-        self.assertEqual(steps[0]["reason"], "missing pixels before this step")
+        self.assertEqual([step["reason"] for step in steps], ["missing pixels before this step"] * 2)
+
+    def test_a_held_key_starts_from_the_caret_at_its_origin(self):
+        moved = [frame(0, [(8, 0)]), frame(1, [(12, 0)])]
+        self.assertEqual(held_steps(moved, 1, ORIGIN, 0, PITCH), ([], "caret not at its origin before the key"))
+        blind = [frame(0, pixels=False), frame(1, [(8, 0)])]
+        self.assertEqual(held_steps(blind, 1, ORIGIN, 0, PITCH), ([], "missing pixels before the key"))
 
 
 class Keys(unittest.TestCase):

@@ -9,9 +9,9 @@ from dataclasses import dataclass, replace
 import time
 
 from lab import CONTROL, HEIGHT
-from score import Box, crop, cursor, frame_slots, held_summary, ink
-from trials import (HELD_SETTLE_NS, MAX_SETTLE_NS, SETTLE_NS, around, at_origin, frame_evidence,
-                    frame_problem, near, return_caret, settle, target_time)
+from score import Box, crop, cursor, frame_slots, ink
+from trials import (around, at_origin, frame_evidence, frame_problem, held_trial, near, return_caret,
+                    settle, tap_end, target_time)
 
 EMACSEN = ("gnu", "romacs")
 # evdev codes
@@ -80,17 +80,24 @@ def row_ink(frame, destination: Box, pitch: int) -> bool:
     return bool(cells and any(ink(cells)))
 
 
+def origin_problem(frames, t0: int, origin: Box) -> str | None:
+    """Why the last present before T0 does not show the caret at ORIGIN."""
+    before = [f for f in frames if f.ns < t0]
+    if not before or before[-1].pixels is None:
+        return "missing pixels before the key"
+    if not near(cursor(before[-1]), origin):
+        return "caret not at its origin before the key"
+    return None
+
+
 def arrival(frames, t0: int, origin: Box, axis: int, pitch: int):
     """Score one motion key pressed at T0 from FRAMES: the caret must stand
     at ORIGIN before it and settle one motion away; `tL_ns` is the first
     present at or after T0 that shows it there."""
-    before = [f for f in frames if f.ns < t0]
     after = [f for f in frames if f.ns >= t0]
     record = dict(t0_ns=t0, origin=origin, destination=None, tC_ns=None, tL_ns=None)
-    if not before or before[-1].pixels is None:
-        return record | dict(reason="missing pixels before the key")
-    if not near(cursor(before[-1]), origin):
-        return record | dict(reason="caret not at its origin before the key")
+    if problem := origin_problem(frames, t0, origin):
+        return record | dict(reason=problem)
     carets = [cursor(f) for f in after]
     if len(carets) < 2 or carets[-1] is None or carets[-1] != carets[-2]:
         return record | dict(reason="caret did not settle")
@@ -113,7 +120,10 @@ def held_steps(frames, t0: int, origin: Box, axis: int, pitch: int):
     """The steps a held motion key's repeats took from ORIGIN, each with the
     first present showing it, and why the sequence is unusable, or None.
     Moves shown together count as steps at one present, as letters shown
-    together do. A row is the smallest move down seen."""
+    together do, and every step of a move after a present without pixels
+    is refused. A row is the smallest move down seen."""
+    if problem := origin_problem(frames, t0, origin):
+        return [], problem
     moves, at, gap = [], origin, False
     for frame in (f for f in frames if f.ns >= t0):
         caret = cursor(frame)
@@ -131,49 +141,20 @@ def held_steps(frames, t0: int, origin: Box, axis: int, pitch: int):
     unit = pitch if axis == 0 else min((delta for _, delta, _ in moves), default=1)
     steps = []
     for ns, delta, missed in moves:
-        for index in range(max(1, round(delta / unit))):
-            steps.append(dict(tL_ns=ns, reason="missing pixels before this step" if missed and not index else None))
+        steps.extend(dict(tL_ns=ns, reason="missing pixels before this step" if missed else None)
+                     for _ in range(max(1, round(delta / unit))))
     return steps, None
-
-
-def tap_end(lab, view, t0):
-    """When the caret has stood still away from its origin for three
-    presents, or the settle deadline."""
-    earliest, deadline = t0 + SETTLE_NS, t0 + MAX_SETTLE_NS
-    while time.monotonic_ns() < deadline:
-        frames = lab.tape.frames(view.roi, earliest)
-        recent = [cursor(f) for f in frames[-3:]]
-        if len(recent) == 3 and recent[0] and len(set(recent)) == 1 and not near(recent[0], view.caret):
-            return frames[-1].ns + 1
-        time.sleep(.006)
-    return deadline
 
 
 def tap_trial(lab, view, app, key, motion, target):
     event = lab.keys.presses([key], target)[0]
     t0 = event["sent_ns"]
-    stop = tap_end(lab, view, t0)
+    stop = tap_end(lab, view, t0, lambda caret: not near(caret, view.caret))
     frames = around(settle(lab, view, t0 - 70_000_000, stop, app), t0, stop)
     record = arrival(frames, t0, view.caret, motion.axis, view.pitch)
     cutoff = max(record["tL_ns"] or stop, record.get("second_possible_ns") or 0)
     record["reason"] = record["reason"] or frame_problem([f for f in frames if f.ns <= cutoff])
     return record | dict(injection=event, end_ns=stop, presents=frame_evidence(frames))
-
-
-def held_trial(lab, view, app, key, motion, target):
-    event = lab.keys.press(key[0], mods=key[1], target=target, hold_ns=HELD_MOTION_NS)
-    t0 = event["sent_ns"]
-    stop = event["released_ns"] + HELD_SETTLE_NS
-    frames = around(settle(lab, view, t0 - 70_000_000, stop, app), t0, stop)
-    steps, problem = held_steps(frames, t0, view.caret, motion.axis, view.pitch)
-    stamps = [step["tL_ns"] if not step["reason"] else None for step in steps]
-    joined = [stamp for stamp in stamps if stamp is not None]
-    if not problem and (len(joined) < 2 or joined != sorted(joined)):
-        problem = "held key lacks an ordered, settled repeat sequence"
-    return dict(t0_ns=t0, end_ns=stop, injection=event, steps=steps, tL_ns=stamps[0] if stamps else None,
-                held=held_summary(stamps),
-                repeat_present_delay_ms=(stamps[1]-stamps[0])/1e6 if len(stamps) >= 2 and all(stamps[:2]) else None,
-                repeat_steady=held_summary(stamps[1:]), reason=problem, presents=frame_evidence(frames))
 
 
 def phase(lab, marker, app, root, spec, row, seed):
@@ -186,6 +167,10 @@ def phase(lab, marker, app, root, spec, row, seed):
     for _ in range(1 if held else 20 if spec.smoke else 120):
         at_origin(lab, view, app)
         target = target_time(seed, spec.refresh)
-        yield (held_trial if held else tap_trial)(lab, view, app, key, motion, target)
+        if held:
+            yield held_trial(lab, view, app, target, key, HELD_MOTION_NS,
+                             lambda frames, t0: held_steps(frames, t0, view.caret, motion.axis, view.pitch), "steps")
+        else:
+            yield tap_trial(lab, view, app, key, motion, target)
         lab.tape.discard_before(time.monotonic_ns())
         return_caret(lab, view, app, root, spec, back, motion.axis)

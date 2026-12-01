@@ -195,16 +195,14 @@ def score_tap(frames, event, end, marker, column, previous=None):
                          presents=frame_evidence([f for f in scope if f.ns <= max(end-1, cutoff)]))
 
 
-def tap_end(lab, marker, event, column):
-    t0 = event["sent_ns"]
-    earliest = t0 + SETTLE_NS
-    deadline = t0 + MAX_SETTLE_NS
+def tap_end(lab, view, t0, done):
+    """When three presents agree on a caret DONE takes, at least the settle
+    time after T0, or the settle deadline."""
+    earliest, deadline = t0 + SETTLE_NS, t0 + MAX_SETTLE_NS
     while time.monotonic_ns() < deadline:
-        frames = lab.tape.frames(marker.roi, earliest)
-        if len(frames) >= 3:
-            recent = [cursor(f) for f in frames[-3:]]
-            if recent[0] and len(set(recent)) == 1 and recent[0][0] >= marker.x(column+1) - 2:
-                return frames[-1].ns + 1
+        recent = [cursor(f) for f in lab.tape.frames(view.roi, earliest)[-3:]]
+        if len(recent) == 3 and recent[0] and len(set(recent)) == 1 and done(recent[0]):
+            return lab.tape.frames(view.roi, earliest)[-1].ns + 1
         time.sleep(.006)
     return deadline
 
@@ -213,7 +211,7 @@ def tap_trial(lab, marker, app, text, target):
     start = time.monotonic_ns()
     replies = lab.keys.presses([(EVDEV[char], modifiers(char)) for char in text], target, cadence_ns=CADENCE_NS)
     events = [reply | {"char": char} for reply, char in zip(replies, text, strict=True)]
-    stop = tap_end(lab, marker, events[-1], len(text)-1)
+    stop = tap_end(lab, marker, events[-1]["sent_ns"], lambda caret: caret[0] >= marker.x(len(text)) - 2)
     frames = settle(lab, marker, start - 70_000_000, stop, app)
     ends = [e["sent_ns"] for e in events[1:]] + [stop]
     rows = []
@@ -223,38 +221,53 @@ def tap_trial(lab, marker, app, text, target):
 
 
 def held_letters(frames, t0, marker):
+    """Each letter a held key's repeats typed, scored as a tap is, from the
+    previous letter's present on; and no sequence problem."""
     final = cursor(frames[-1]) if frames else None
     count = round((final[0] - marker.caret[0])/marker.pitch) if final else 0
     letters = []
     start = t0
     for i in range(max(0, count)):
-        scope = around(frames, start, frames[-1].ns+1)
-        letter = key_record(scope, start, marker.cell(marker.x(i)))
-        if not letter["reason"]:
-            prefix = [f for f in scope if f.ns <= letter["tL_ns"]]
-            letter["reason"] = frame_problem(prefix)
+        letter = key_record(around(frames, start, frames[-1].ns+1), start, marker.cell(marker.x(i)))
         if not letter["reason"]:
             start = letter["tL_ns"]
         letters.append({key: letter.get(key) for key in ("cell", "tC_ns", "tL_ns", "tL_cursor_pixels", "reason")})
-    return letters
+    return letters, None
 
 
-def held_trial(lab, marker, app, target):
-    event = press(lab.keys, "a", target=target, hold_ns=HELD_NS)
+def continuity(frames, records, t0):
+    """Refuse each record whose present follows a gap in the commits since
+    the previous record's present (or the key): it may not be the first."""
+    start = t0
+    for record in records:
+        if record["reason"] or record["tL_ns"] is None:
+            continue
+        record["reason"] = frame_problem([f for f in around(frames, start, frames[-1].ns+1)
+                                          if f.ns <= record["tL_ns"]])
+        if not record["reason"]:
+            start = record["tL_ns"]
+
+
+def held_trial(lab, view, app, target, key, hold_ns, repeats, name):
+    """Hold KEY (code, modifiers) for HOLD_NS from TARGET and score what its
+    repeats showed: REPEATS(frames, t0) gives one record for each (`tL_ns`,
+    `reason`) and the sequence's problem or None. The letter and motion
+    held rows share this, so their checks are the same by construction."""
+    event = lab.keys.press(key[0], mods=key[1], target=target, hold_ns=hold_ns)
     t0 = event["sent_ns"]
     stop = event["released_ns"] + HELD_SETTLE_NS
-    frames = around(settle(lab, marker, t0 - 70_000_000, stop, app), t0, stop)
-    letters = held_letters(frames, t0, marker)
-    stamps = [letter["tL_ns"] if not letter["reason"] else None for letter in letters]
+    frames = around(settle(lab, view, t0 - 70_000_000, stop, app), t0, stop)
+    records, problem = repeats(frames, t0)
+    continuity(frames, records, t0)
+    stamps = [record["tL_ns"] if not record["reason"] else None for record in records]
     joined = [stamp for stamp in stamps if stamp is not None]
-    reason = None
-    if len(joined) < 2 or joined != sorted(joined):
-        reason = "held key lacks an ordered, settled repeat sequence"
-    return dict(t0_ns=t0, end_ns=stop, injection=event, letters=letters, tC_ns=letters[0]["tC_ns"] if letters else None,
-                tL_ns=stamps[0] if stamps else None, held=held_summary(stamps),
-                repeat_present_delay_ms=(stamps[1]-stamps[0])/1e6 if len(stamps) >= 2 and all(stamps[:2]) else None,
-                repeat_steady=held_summary(stamps[1:]), reason=reason,
-                presents=frame_evidence(frames))
+    if not problem and (len(joined) < 2 or joined != sorted(joined)):
+        problem = "held key lacks an ordered, settled repeat sequence"
+    return {"t0_ns": t0, "end_ns": stop, "injection": event, name: records,
+            "tC_ns": records[0].get("tC_ns") if records else None,
+            "tL_ns": stamps[0] if stamps else None, "held": held_summary(stamps),
+            "repeat_present_delay_ms": (stamps[1]-stamps[0])/1e6 if len(stamps) >= 2 and all(stamps[:2]) else None,
+            "repeat_steady": held_summary(stamps[1:]), "reason": problem, "presents": frame_evidence(frames)}
 
 
 def ensure_baseline(lab, marker, after):
@@ -276,7 +289,8 @@ def phase(lab, marker, app, root, spec, row, seed):
         ensure_baseline(lab, marker, time.monotonic_ns())
         target = target_time(seed, spec.refresh)
         if row == "held":
-            yield held_trial(lab, marker, app, target)
+            yield held_trial(lab, marker, app, target, (EVDEV["a"], 0), HELD_NS,
+                             lambda frames, t0: held_letters(frames, t0, marker), "letters")
             lab.tape.discard_before(time.monotonic_ns())
             # As many letters as the app drew, however late: the motion
             # workloads that follow start from the same caret.
