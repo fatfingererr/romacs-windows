@@ -136,7 +136,8 @@ pub fn clear(vm: &mut Vm) -> Result<(), String> {
         vm.eval_source("(and (fboundp 'romacs--safe-run-hooks) (romacs--safe-run-hooks 'echo-area-clear-hook))")?;
     }
     vm.set_echo_area_message(None);
-    Ok(())
+    // The waits of the command it starts show what it leaves through it.
+    install(vm)
 }
 
 /// The echo area's current text.
