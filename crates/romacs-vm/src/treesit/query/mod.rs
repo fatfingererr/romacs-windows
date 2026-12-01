@@ -10,6 +10,8 @@ use crate::quit::NativeStop;
 use ffi::{CCursor, CGrammar};
 use model::{ErrorKind, Predicate, Program, query_index};
 
+pub(crate) use analysis::GrammarGraphs;
+
 /// A grammar's immutable structural query and predicate operands.
 pub(crate) struct Query(Program);
 
@@ -27,16 +29,56 @@ pub(crate) type Match = execute::Match<Node>;
 pub(crate) struct InvalidQueryNode;
 
 impl Query {
-    /// Compile grammar query SOURCE and keep its error's byte offset and kind.
+    /// Compile grammar query SOURCE and keep its error's byte offset and
+    /// kind, its analysis scanning the grammar for this query alone.
+    #[cfg(test)]
     pub(crate) fn new(language: &Language, source: &[u8]) -> Result<Self, (u32, &'static str)> {
+        Self::from_source(language, source, None)
+    }
+
+    /// Compile grammar query SOURCE, as `new` does, analysed against
+    /// GRAPHS, LANGUAGE's own, which every query compiled for LANGUAGE
+    /// shares (`query_memo`).
+    pub(crate) fn new_sharing(
+        language: &Language,
+        source: &[u8],
+        graphs: &mut GrammarGraphs,
+    ) -> Result<Self, (u32, &'static str)> {
+        Self::from_source(language, source, Some(graphs))
+    }
+
+    /// Whether SOURCE compiles for LANGUAGE to the same program, or the same
+    /// error, with GRAPHS as without.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn sharing_agrees(language: &Language, source: &[u8], graphs: &mut GrammarGraphs) -> bool {
+        if !Self::readable(language) {
+            return true;
+        }
+        let grammar = CGrammar::new(language.binding());
+        // REENTRY(compile, clean): the tree-sitter compiler uses only query bytes and grammar tables
+        let shared = compile::compile(source, &grammar, Some(graphs));
+        // REENTRY(compile, clean): the tree-sitter compiler uses only query bytes and grammar tables
+        shared == compile::compile(source, &grammar, None)
+    }
+
+    /// Whether the adapter can read LANGUAGE's tables: an ABI this runtime takes.
+    fn readable(language: &Language) -> bool {
         let expected =
             crate::treesit::native::MIN_ABI_VERSION..=crate::treesit::native::ABI_VERSION;
-        if !expected.contains(&language.abi_version()) {
+        expected.contains(&language.abi_version())
+    }
+
+    fn from_source(
+        language: &Language,
+        source: &[u8],
+        graphs: Option<&mut GrammarGraphs>,
+    ) -> Result<Self, (u32, &'static str)> {
+        if !Self::readable(language) {
             return Err((0, "Unknown error"));
         }
         let grammar = CGrammar::new(language.binding());
         // REENTRY(compile, clean): the tree-sitter compiler uses only query bytes and grammar tables
-        compile::compile(source, &grammar)
+        compile::compile(source, &grammar, graphs)
             .map(Self)
             .map_err(|error| {
                 let message = match error.kind {
@@ -130,7 +172,7 @@ mod tests {
     fn matches(source: &str, query: &str) -> Vec<(u32, Vec<u32>)> {
         let (language, tree) = json_tree(source);
         let grammar = CGrammar::new(&language);
-        let query = compile::compile(query.as_bytes(), &grammar).expect("valid query");
+        let query = compile::compile(query.as_bytes(), &grammar, None).expect("valid query");
         let cursor = CCursor::for_node(&tree, Node::from(tree.root_node())).expect("root cursor");
         execute::matches(&query, cursor, (0, 0), None, std::convert::identity)
             .expect("unstopped scan")
@@ -150,7 +192,7 @@ mod tests {
         let (_, other) = json_tree("2");
         let node = Node::from(other.root_node());
         let query =
-            Query(compile::compile(b"(number) @n", &CGrammar::new(&language)).expect("query"));
+            Query(compile::compile(b"(number) @n", &CGrammar::new(&language), None).expect("query"));
         assert!(
             query
                 .try_matches_in(&tree, node, (0, 0), &NativeStop::never())
@@ -201,7 +243,7 @@ mod tests {
         let source = format!("[{}0]", "1,".repeat(4096));
         let (language, tree) = json_tree(&source);
         let root = Node::from(tree.root_node());
-        let query = compile::compile(b"(string) @s", &CGrammar::new(&language)).expect("query");
+        let query = compile::compile(b"(string) @s", &CGrammar::new(&language), None).expect("query");
         let mut polls = 0;
         let mut stop = || {
             polls += 1;

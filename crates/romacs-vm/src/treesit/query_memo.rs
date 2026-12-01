@@ -13,6 +13,11 @@
 //! worker VM compiles its own. A query keeps its text (`Compiled::text`),
 //! so `romacs--treesit-query-combine` joins its parts' texts without
 //! expanding them again, and its joined text is found here in turn.
+//!
+//! What a query's analysis reads of the grammar alone (`GrammarGraphs`)
+//! is kept here too, scanned once per grammar at the first query that
+//! needs it: a scan walks every parse state of the grammar, and each query
+//! takes from it the graphs of its own symbols.
 use super::{Compiled, native};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,13 +61,16 @@ const _: fn() = || { fn send<T: Send>() {} send::<Memo>(); };
 #[derive(Default)]
 pub(crate) struct Memo {
     entries: HashMap<Grammar, HashMap<Box<[u8]>, Entry>>,
+    /// The tables each grammar's queries share, kept for the session as
+    /// the grammar is: the outcomes' bound does not reach them.
+    graphs: HashMap<Grammar, native::GrammarGraphs>,
     len: usize,
     clock: u64,
 }
 
 impl Memo {
     pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len == 0 && self.graphs.is_empty()
     }
     /// SOURCE compiled for LANGUAGE, once per grammar and text.
     pub(crate) fn compiled(&mut self, language: &native::Language, source: &[u8]) -> Outcome {
@@ -70,7 +78,9 @@ impl Memo {
         if let Some(outcome) = self.lookup(grammar, source) {
             return outcome;
         }
-        let outcome = native::Query::new(language, source).map(|query| Arc::new(Compiled::new(query, source)));
+        let graphs = self.graphs.entry(grammar).or_default();
+        let outcome = native::Query::new_sharing(language, source, graphs)
+            .map(|query| Arc::new(Compiled::new(query, source)));
         self.insert(grammar, source, outcome.clone());
         outcome
     }
@@ -103,6 +113,63 @@ impl Memo {
             self.entries.remove(&grammar);
         }
         self.len -= 1;
+    }
+}
+
+/// What `Vm::treesit_shared_graphs_check` finds for one bundled grammar.
+#[cfg(feature = "test-hooks")]
+#[derive(Debug)]
+pub struct SharedGraphsCheck {
+    /// The grammar's name.
+    pub grammar: &'static str,
+    /// The texts the memo holds for it, each compiled with and without its
+    /// shared tables.
+    pub queries: Vec<String>,
+    /// Those whose program or error differs without them.
+    pub differing: Vec<String>,
+    /// The shared tables' size in bytes (`GrammarGraphs::bytes`).
+    pub table_bytes: usize,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Memo {
+    /// Each bundled grammar's check; the memo's other grammars go unchecked.
+    fn check_shared(&mut self) -> Vec<SharedGraphsCheck> {
+        let mut checks = Vec::new();
+        for bundled in super::bundled_grammars() {
+            let language = native::Language::from_function(bundled.language);
+            let grammar = Grammar::of(&language);
+            let (Some(sources), Some(graphs)) = (self.entries.get(&grammar), self.graphs.get_mut(&grammar)) else {
+                continue;
+            };
+            let text = |source: &[u8]| String::from_utf8_lossy(source).into_owned();
+            let differing = sources.keys().map(Box::as_ref)
+                .filter(|source| !native::Query::sharing_agrees(&language, source, graphs))
+                .map(text)
+                .collect();
+            checks.push(SharedGraphsCheck {
+                grammar: bundled.name,
+                queries: sources.keys().map(Box::as_ref).map(text).collect(),
+                differing,
+                table_bytes: graphs.bytes(),
+            });
+        }
+        checks
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl crate::Vm {
+    /// Compile each query the memo holds again, with and without its
+    /// grammar's shared tables, and compare; then empty the memo, so the
+    /// next check sees only what is compiled after this one. With each
+    /// grammar's report, whether the memo had reached its bound, when a
+    /// query compiled since the last check may have gone unchecked.
+    pub fn treesit_shared_graphs_check(&mut self) -> (Vec<SharedGraphsCheck>, bool) {
+        let full = self.treesit_queries.len >= CAPACITY;
+        let checks = self.treesit_queries.check_shared();
+        self.treesit_queries = Memo::default();
+        (checks, full)
     }
 }
 

@@ -1300,7 +1300,7 @@ impl Vm {
             let view = self.str_view(v).ok_or("string required")?.to_owned();
             if p == DecodeUtf8 {
                 if view.is_multibyte() { return Ok(v); }
-                let (bytes, _) = crate::text::octets_as_multibyte(view.bytes());
+                let (bytes, _) = crate::text::internal_as_multibyte(view.bytes());
                 return Ok(self.make_lisp_string(bytes, true));
             }
             if !view.is_multibyte() { return Ok(v); }
@@ -1354,10 +1354,13 @@ impl Vm {
         let replacement = match (&self.objects[index], text) {
             (Object::Buffer(t), false) => {
                 let mut b = Self::unibyte_storage(t)?;
+                // A position moves back one byte per raw-byte character before it.
+                let raw_bytes = t.raw_byte_offsets();
+                let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
                 for (overlay, start, end) in &mut overlays {
                     let o = self.overlay(*overlay)?;
                     for anchor in [o.start, o.end].into_iter().flatten() { b.anchors.remove(anchor); }
-                    (*start, *end) = (t.raw_compaction(*start), t.raw_compaction(*end));
+                    (*start, *end) = (compact(*start), compact(*end));
                 }
                 Some(Object::ByteBuffer(Box::new(b)))
             }
@@ -1369,17 +1372,16 @@ impl Vm {
                 let (text, grown) = Text::decode_binary(b)?;
                 let mut a: crate::annotations::AnnotatedBuffer = text.into();
                 // The markers keep their bytes, moved past the raw bytes
-                // that grew (str_as_multibyte), and must start characters.
+                // that grew (str_as_multibyte); one inside a character
+                // moves past it, as GNU's does.
                 let text = a.as_str().as_bytes();
                 let map = |i: usize| i + grown.partition_point(|&g| g < i);
-                if !b.anchors.is_empty()
-                    && (1..b.bytes.len()).any(|i| (text[map(i)] & 0xc0) == 0x80 && b.anchors.any_between(i as u32, i as u32)) {
-                    return Err("cannot decode buffer with a marker inside a character".into());
-                }
+                let mut anchors = b.anchors.clone();
+                markers_past_characters(&mut anchors, b.bytes.len(), |i| (text[map(i)] & 0xc0) == 0x80);
                 // An overlay's end inside a character moves past it.
                 let character = |i: usize| (map(i)..).find(|&at| text.get(at).is_none_or(|c| c & 0xc0 != 0x80)).unwrap_or(text.len());
                 for (_, start, end) in &mut overlays { (*start, *end) = (character(*start), character(*end)); }
-                *a.anchors = b.anchors.clone();
+                *a.anchors = anchors;
                 for &g in grown.iter().rev() {
                     assert!(a.anchors.insert(g as u32 + 1, 1, true));
                 }
@@ -1394,6 +1396,7 @@ impl Vm {
         if let Some(o) = replacement {
             *self.objects.entry_mut(index) = o;
             self.adopt_overlays(buffer, overlays)?;
+            self.setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }
@@ -1419,7 +1422,7 @@ impl Vm {
         b.anchors = (*t.anchors).clone();
         // Each raw-byte character shrinks to its byte: the markers move
         // as for the deletion of its second byte.
-        for &p in t.raw_offsets().iter().rev() {
+        for &p in t.raw_byte_offsets().iter().rev() {
             assert!(b.anchors.delete(p + 1, p + 2));
         }
         Ok(b)
@@ -2830,5 +2833,21 @@ impl Vm {
             }
         }
         Ok(())
+    }
+}
+
+/// ANCHORS, a unibyte text's LEN bytes' markers, moved past each character
+/// the text becomes multibyte (set-buffer-multibyte) that they would be
+/// inside, as GNU's are: CONTINUES says whether byte I continues one, its
+/// bytes kept (none of a character grows).
+fn markers_past_characters(anchors: &mut crate::anchors::AnchorTree, len: usize, continues: impl Fn(usize) -> bool) {
+    let mut i = 1;
+    while !anchors.is_empty() && i < len {
+        if !continues(i) { i += 1; continue; }
+        let end = (i..len).find(|&j| !continues(j)).unwrap_or(len);
+        if anchors.any_between(i as u32, end as u32 - 1) {
+            assert!(anchors.delete(i as u32, end as u32) && anchors.insert(i as u32, (end - i) as u32, true));
+        }
+        i = end;
     }
 }

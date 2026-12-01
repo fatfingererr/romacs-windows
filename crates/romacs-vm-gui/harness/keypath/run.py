@@ -14,6 +14,7 @@ import time
 
 import apps
 import lisp_share
+import shipped
 from lab import Lab, marker_text, private_env, spawn, wait
 from receipts import join, sentence_trains
 from score import held_summary, latency_summary, refresh_summary
@@ -90,16 +91,6 @@ def readiness(spec, root, app):
     return None
 
 
-def sandbox(args, argv, env, root):
-    # Short in-namespace paths also keep Zed and the agent host's Unix socket
-    # names within sockaddr_un, even if --output has a long path.
-    alias = "/mnt"
-    options = ["--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
-               "--proc", "/proc", "--bind", root, alias, "--bind", root / "tmp", "/tmp", "--chdir", alias]
-    inside = lambda value: str(value).replace(str(root), alias)
-    return [args.bwrap, *options, "--", *map(inside, argv)], {key: inside(value) for key, value in env.items()}
-
-
 def drive(result, lab, marker, app, app_root, spec, args):
     seed = Random(args.seed)
     for name in PHASES:
@@ -141,12 +132,20 @@ def open_session(result, root, spec, args, binary):
         result["repeat"] = lab.keys.repeat
         result["heartbeat_only"] = observe_refresh(lab, (0, 0, 0, 0), spec.refresh)
         argv, env = apps.prepare(app_root, spec.app, spec.fixture, binary, lab.env["WAYLAND_DISPLAY"], args)
-        launch, env = sandbox(args, argv, env, app_root)
+        romacs = spec.app.startswith("romacs")
+        launch, env = shipped.sandbox(args.bwrap, argv, env, app_root, Path(binary).parent if romacs else None)
         started = time.monotonic_ns()
         app = spawn(stack, launch, app_root, "app", env)
         if status := readiness(spec, app_root, app):
             yield status
             return
+        if spec.app in ("gnu", "romacs", "romacs-term"):
+            result["major_mode"] = marker_text(app_root / "ready").partition(" ")[2]
+        if romacs:
+            result["world"] = shipped.world(app_root / "app.stderr")
+            if not shipped.restored(result["world"]):
+                yield "refused", f"Romacs did not restore its installed world: {result['world']}"
+                return
         if spec.app == "gnu" and (app_root / "display").read_text().strip() != "window-system=pgtk":
             yield "refused", "GNU oracle did not open a native pgtk Wayland frame"
             return
@@ -224,12 +223,23 @@ def profiles(run, data, specs, args, env):
     perf = apps.lookup("perf")
     data["lisp_share"] = dict(binary=apps.version(binary, "romacs", env, args), sessions=[],
                               classifier=str(args.lisp_share_classifier) if args.lisp_share_classifier else None)
+    if binary:
+        binary = install(args, binary)
     for spec in specs:
         if spec.app != "romacs":
             continue
         print(f"UNTIMED lisp share / {spec.fixture}", flush=True)
         data["lisp_share"]["sessions"].append(profile_session(run, spec, args, binary, perf))
         write(run, data)
+
+
+def install(args, binary):
+    """BINARY staged as an installation (`shipped.install`), or the run ends."""
+    print(f"installing {binary}", flush=True)
+    try:
+        return shipped.install(args, binary, lambda env: apps.romacs_env(env, args))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"Romacs installation failed: {exc}") from exc
 
 
 def display(value, fraction=False):
@@ -257,6 +267,8 @@ def phase_report(result, name):
     details.extend(f"{count} × {cause}" for cause, count in counts["reasons"].items()
                    if cause != counts["reason"])
     summary = latency_summary([key for key in keys if not key.get("reason")])
+    if name == "sentence" and keys:
+        details.append(placement(keys))
     if name == "held" and keys:
         held = keys[0]["held"]
         details.append("p50/p95/max ms " + "/".join(display(held[k]) for k in ("p50_ms", "p95_ms", "max_ms"))
@@ -274,6 +286,33 @@ def phase_report(result, name):
             f"{counts['refused']}/{counts['attempted']}",
             display(summary["first"], True), display(summary["two"], True),
             display(summary["p50_ms"]), display(summary["p99_ms"]), drawn, " · ".join(details)]
+
+
+def placement(keys):
+    """How many KEYS were scored in a shifted cell, and how many over the
+    ink of a closer an electric pair had put there."""
+    shifted = sum(any(key.get("cell_shift_px") or ()) for key in keys)
+    paired = sum(bool(key.get("over_ink")) for key in keys)
+    return f"{shifted} shifted, {paired} over a paired closer"
+
+
+def world_note(row):
+    """What a Romacs session's world report says, for the header."""
+    world = row.get("world")
+    if not row["app"].startswith("romacs"):
+        return ""
+    if world is None:
+        return ", no world report (no session)"
+    if shipped.restored(world):
+        return ", world restored" + (" (installed)" if world.get("installed") else "")
+    return f", world NOT restored: {json.dumps(world)}"
+
+
+def shipped_report(apps_run):
+    lines = ["", "## As shipped, except", "", *(f"- {line}" for line in shipped.COMMON)]
+    for app in apps_run:
+        lines += [f"- {app}: {line}" for line in shipped.DIFFERENCES[app]]
+    return lines
 
 
 def table_row(cells):
@@ -298,6 +337,7 @@ def report(data):
     lines = [f"# {data['label']} key to first letter present", "",
              "Presentation timestamps are from the private headless compositor.",
              f"Output 1280×900 at scale 1, requested {data['refresh']} Hz. Font Iosevka 12 pt / 16 px.",
+             "Each app runs as shipped, except for the lines under \"As shipped, except\".",
              f"Host load averages before {data['load_before']} and after {data['load_after']}.",
              f"Compositor {str(data['compositor'].get('version') or data['compositor']['path']).splitlines()[0]}.",
              f"{data['planned_sessions']} planned app/fixture entries.", ""]
@@ -316,7 +356,10 @@ def report(data):
                             else " (unverified)")
                          + f", heartbeat only {display(row.get('heartbeat_only', {}).get('mean_hz'))} Hz mean"
                          + (f", seat repeat {row['repeat']['rate']} Hz after {row['repeat']['delay_ms']} ms"
-                            if row.get("repeat") else ""))
+                            if row.get("repeat") else "")
+                         + (f", major mode {row['major_mode']}" if row.get("major_mode") else "")
+                         + world_note(row))
+    lines += shipped_report(data["versions"])
     lines += ["", "| App | Fixture | Workload | Status | n | Refused / attempted | First | Within two | p50 ms | p99 ms | Romacs drawn n / p50 / p99 ms | Detail |",
               "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
     for result in data["sessions"]:
@@ -350,15 +393,18 @@ def main():
     env = private_env(run / "versions")
     versions = {app: apps.lookup(getattr(args, "romacs" if app == "romacs-term" else app))
                 for app in (args.app or apps.APPS)}
+    romacs = versions.get("romacs") or versions.get("romacs-term")
+    staged = install(args, romacs) if romacs else None
+    binaries = {app: staged if app.startswith("romacs") else path for app, path in versions.items()}
     data = dict(label=args.mode.upper(), refresh=args.refresh, seed=args.seed, load_before=os.getloadavg(),
                 versions={app: apps.version(path, app, env, args) for app, path in versions.items()},
                 compositor=apps.version(args.compositor, "compositor", env, args),
                 runtime=str(args.runtime), grammars=str(args.grammars) if args.grammars else None,
-                planned_sessions=len(specs), sessions=[])
+                installed=str(staged) if staged else None, planned_sessions=len(specs), sessions=[])
     print(f"{data['label']} {run}", flush=True)
     for spec in specs:
         print(f"{data['label']} {spec.app} / {spec.fixture}", flush=True)
-        data["sessions"].append(run_session(run, spec, args, versions[spec.app]))
+        data["sessions"].append(run_session(run, spec, args, binaries[spec.app]))
         data["load_after"] = os.getloadavg()
         write(run, data)
     if args.lisp_share:

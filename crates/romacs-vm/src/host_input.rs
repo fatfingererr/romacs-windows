@@ -37,6 +37,9 @@ pub struct HostFrame<'a> {
     /// The pending command step's window in this frame (`Vm::typing_picture`),
     /// for the host to say what it painted of it.
     pub typing: Option<crate::TypingPicture>,
+    /// The frame is the first to show a native key's effect
+    /// (`Vm::typing_awaits_frame`): the host submits it as such.
+    pub input: bool,
     /// The host's receipt for the scene it submitted, left None when it
     /// submitted none: either settles the pending step (typing.rs).
     pub submission: &'a mut Option<romacs_display_protocol::submission::SubmissionReceipt>,
@@ -567,8 +570,9 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
     let minibuffer = vm.window(vm.mini_window())?.id;
     let text_animations = vm.text_animations()?;
     let typing = vm.typing_picture(&frame);
+    let input = vm.typing_awaits_frame();
     let mut submission = None;
-    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, submission: &mut submission };
+    let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
     let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
     match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
     hand_typing(vm);

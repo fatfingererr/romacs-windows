@@ -26,8 +26,6 @@ mod keyseq;
 mod read_char;
 mod step;
 mod turn;
-#[cfg(feature = "owner-heaps")]
-pub(crate) use turn::{Edge, boundary};
 #[cfg(test)]
 mod reader_tests;
 

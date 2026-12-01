@@ -180,8 +180,7 @@ pub enum InputEvent {
     /// pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
-    /// the presentation, and the two are different pixels for the length of a
-    /// pane morph.
+    /// the presentation.
     FileDrop {
         paths: Vec<String>,
     },
@@ -475,11 +474,14 @@ pub(crate) struct PaintScene {
     pub root: romacs_display_protocol::FrameGlyphBuffer,
     pub children: Vec<romacs_display_protocol::FrameGlyphBuffer>,
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+    /// The scene is the first to show a native key's effect: it draws as
+    /// soon as it arrives (`FrameCoordinator::scene_slot_open`).
+    pub input: bool,
 }
 
 impl From<romacs_display_protocol::FrameGlyphBuffer> for PaintScene {
     fn from(root: romacs_display_protocol::FrameGlyphBuffer) -> Self {
-        Self { root, children: Vec::new(), text_animations: Vec::new() }
+        Self { root, children: Vec::new(), text_animations: Vec::new(), input: false }
     }
 }
 

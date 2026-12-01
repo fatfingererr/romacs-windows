@@ -12,7 +12,7 @@ struct CursorSyncOutcome {
 
 impl RenderApp {
     pub(super) fn ingest_paint(&mut self, scene: crate::thread_comm::PaintScene) {
-        let crate::thread_comm::PaintScene { root: mut frame, children, text_animations } = scene;
+        let crate::thread_comm::PaintScene { root: mut frame, children, text_animations, input } = scene;
         if self.frame_windows.primary_window().and_then(|window| window.lifecycle.native())
             .is_some_and(|native| !native.composites_alpha())
         {
@@ -43,7 +43,7 @@ impl RenderApp {
         if let Some(window) = self.frame_windows.primary_window_mut() {
             window.render.compositor.text_animations.replace(text_animations);
         }
-        self.ingest_primary_paint(frame, Default::default(), Default::default());
+        self.ingest_primary_paint(frame);
         // The scene's children replace the last scene's: one gone is removed.
         let shown: Vec<u64> = children.iter().map(|c| c.frame_placement.frame().get()).collect();
         for gone in std::mem::take(&mut self.scene_children) {
@@ -58,15 +58,12 @@ impl RenderApp {
             self.update_primary_child(child);
         }
         self.scene_children = shown;
-        self.scene = super::state::SceneDraw::Arrived;
+        // A key's effect stays in every newer scene until one draws.
+        let carried = matches!(self.scene, super::state::SceneDraw::Arrived { input: true });
+        self.scene = super::state::SceneDraw::Arrived { input: input || carried };
     }
 
-    fn ingest_primary_paint(
-        &mut self,
-        frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-        scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
-    ) {
+    fn ingest_primary_paint(&mut self, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
         let frame_id = frame.frame_placement.frame();
         let cursor_config = self.cursor_defaults.config_snapshot();
         if let Some(primary_frame) = self
@@ -74,13 +71,8 @@ impl RenderApp {
             .primary_window_mut()
             .map(|ws| &mut ws.render)
         {
-            let presentation = Self::ingest_top_level_render_frame(
-                primary_frame,
-                frame,
-                cursor_config,
-                scroll_anchors,
-                reflow_imprints,
-            );
+            let presentation =
+                Self::ingest_top_level_render_frame(primary_frame, frame, cursor_config);
             if let Some(transition) = presentation {
                 self.comms.send_input(
                     crate::thread_comm::InputEvent::PresentationActivated {
@@ -167,8 +159,6 @@ impl RenderApp {
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
         cursor_config: CursorConfigSnapshot,
-        scroll_anchors: crate::render_thread::frame_compositor::ScrollAnchorsByWindow,
-        reflow_imprints: crate::render_thread::frame_compositor::ReflowImprintsByWindow,
     ) -> Option<ActivePresentationTransition> {
         use romacs_display_protocol::frame_chrome::FrameChromeKind;
         if frame.frame_chrome.band(FrameChromeKind::MenuBar).is_none() {
@@ -187,11 +177,7 @@ impl RenderApp {
         if frame.frame_chrome.band(FrameChromeKind::TabBar).is_none() {
             render.chrome.interaction.clear_tab_bar();
         }
-        let presentation = render.set_current_frame(
-            Some(frame),
-            scroll_anchors,
-            reflow_imprints,
-        );
+        let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render, cursor_config);
         render.sync_visual_cursors_from_current_frame(
             |cursor| cursor.apply_config(cursor_config),
@@ -261,7 +247,7 @@ impl RenderApp {
         render.compositor.current_frame.as_ref().is_some_and(|frame| frame.cursor_blinked_off)
     }
 
-    /// Advance child-frame animation and resync the primary frame's cursor
+    /// Tick the child frames' liveness counter and resync the primary frame's cursor
     /// and IME anchor, once per loop wake. Frames arrive through
     /// [`Self::ingest_paint`].
     pub(super) fn refresh_frame_state(&mut self) {

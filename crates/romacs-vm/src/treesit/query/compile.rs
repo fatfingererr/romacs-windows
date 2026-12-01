@@ -50,7 +50,13 @@ struct Parser<'a, G> {
     step_offsets: Vec<(StepId, usize)>,
 }
 
-pub(super) fn compile(source: &[u8], grammar: &impl GrammarTables) -> Result<Program, Error> {
+/// Compile SOURCE for GRAMMAR, its analysis reading GRAPHS, the grammar's
+/// shared tables, when given (`analysis::analyze`).
+pub(super) fn compile(
+    source: &[u8],
+    grammar: &impl GrammarTables,
+    graphs: Option<&mut super::analysis::GrammarGraphs>,
+) -> Result<Program, Error> {
     if u32::try_from(source.len()).is_err() {
         return Err(Error {
             offset: 0,
@@ -69,7 +75,7 @@ pub(super) fn compile(source: &[u8], grammar: &impl GrammarTables) -> Result<Pro
         parser.top_level()?;
     }
     parser.program.index_starts();
-    super::analysis::analyze(grammar, &mut parser.program, &parser.step_offsets)?;
+    super::analysis::analyze(grammar, &mut parser.program, &parser.step_offsets, graphs)?;
     Ok(parser.program)
 }
 

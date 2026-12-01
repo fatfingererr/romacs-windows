@@ -34,8 +34,7 @@ pub use gpu_policy::{choose_adapter, new_instance, request_renderer_device};
 pub use image_cache::{FilledRows, ImageCache, ImageCacheEvent, ImageMetadata, ImageState};
 pub use image_probe::{ImageProbeSource, admit, probe_image_layout};
 pub use renderer::{
-    BudgetExceeded, CompositionRing, FullFrameTexture, GpuBudgetOwner, PaneBlit,
-    PaintTarget, Painted, PaneSource, RendererFrameEffects, RootPicture, SnapshotLease, SnapshotSize,
+    BudgetExceeded, FullFrameTexture, GpuBudgetOwner, PaintTarget, Painted, RendererFrameEffects, RootPicture, SnapshotLease, SnapshotSize,
     UnpooledTexture, WgpuRenderer, texture_bytes,
 };
 pub use shader_surface::{
@@ -75,9 +74,4 @@ pub const fn supports_graphical_face_attribute(
         | GraphicalFaceAttribute::InverseVideo
         | GraphicalFaceAttribute::Extend => true,
     }
-}
-
-/// Re-exported effect configuration module for renderer internals and callers.
-pub mod effect_config {
-    pub use romacs_display_protocol::effect_config::*;
 }

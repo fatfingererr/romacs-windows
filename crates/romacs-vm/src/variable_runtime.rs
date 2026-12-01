@@ -683,18 +683,10 @@ impl Vm {
         Ok(())
     }
     /// The binding a `let` of the default value of the variable at BASE
-    /// saves. A plain `let` binds the running mutator's cell, turned on here
-    /// unless an outer `let` did (`value_cells.rs`).
+    /// saves.
     fn default_binding(&mut self, base: usize) -> (usize, Value, Value, Let) {
         let kind = if self.localized(base) { Let::Default } else { Let::Plain };
         let saved = self.var(base);
-        #[cfg(feature = "owner-heaps")]
-        let kind = if kind == Let::Plain && let Some(cell) = self.cell_to_turn_on(base) {
-            self.turn_cell_on(base, cell);
-            Let::Cell
-        } else {
-            kind
-        };
         (base, saved, self.buffer_cell(), kind)
     }
     pub(super) fn make_local_variable(&mut self, slot: usize) -> Result<()> {

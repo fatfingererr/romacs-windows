@@ -927,8 +927,7 @@ impl Vm {
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
     /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH), (working WORK EPOCH FACE BEATS) or
-    /// (banner PATTERN EPOCH FACES).
+    /// (logo CELL-ASPECT EPOCH) or (working WORK EPOCH FACE BEATS).
     /// They travel with the frame, so each frame the display shows says
     /// which animations it has: none once the buffer is no longer shown.
     /// The block's row in WINDOW is counted here, from the window start
@@ -966,10 +965,10 @@ impl Vm {
             // Keyed by animation and window: each window showing one has its
             // own motion.
             let window = self.window(window)?.id;
-            // A working thread or a banner is placed by the host on the row
-            // its layout lays START on: START as a byte of the text it published.
+            // A working thread is placed by the host on the row its layout
+            // lays START on: START as a byte of the text it published.
             let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Banner { .. } => {
+                TextAnimationKind::Working { .. } => {
                     let byte = self.shown_text(buffer).ok().and_then(|b| {
                         let pos = (start.max(1) as usize - 1).min(b.len_chars());
                         b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
@@ -986,15 +985,14 @@ impl Vm {
         }
         Ok(animations)
     }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH),
-    /// (working WORK EPOCH FACE BEATS) or (banner PATTERN EPOCH FACES), its
-    /// faces read as this frame freezes, so a theme switch recolours it.
+    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH) or
+    /// (working WORK EPOCH FACE BEATS), its faces read as this frame
+    /// freezes, so a theme switch recolours it.
     fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
         use romacs_display_protocol::text_animation::TextAnimationKind;
         let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
         let logo = self.intern("logo");
         let working = self.intern("working");
-        let banner = self.intern("banner");
         Ok(match self.list_values(kind)?[..] {
             [head, cell_aspect, epoch] if head == logo => {
                 let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
@@ -1023,22 +1021,6 @@ impl Vm {
                 TextAnimationKind::Working { work, beats: natural(beats)?, epoch: natural(epoch)?,
                                              colour: self.display_face(&face)?.foreground,
                                              bead: self.display_face("default")?.foreground }
-            }
-            // (banner PATTERN EPOCH FACES): lisp/ui/romacs-banner.el's,
-            // its colour stops FACES' foregrounds, read as each frame
-            // freezes so a theme switch recolours it.
-            [head, pattern, epoch, faces] if head == banner => {
-                let pattern = self.symbol_name_of(pattern).as_deref().and_then(romacs_logo::banner::Pattern::named)
-                    .ok_or("banner pattern required")?;
-                let mut colours = vec![];
-                for face in self.list_values(faces)? {
-                    let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-                    colours.push(self.display_face(&face)?.foreground);
-                }
-                if !(1..=romacs_logo::banner::MAX_STOPS).contains(&colours.len()) {
-                    return Err("1 to 4 banner faces required".into());
-                }
-                TextAnimationKind::Banner { pattern, epoch: natural(epoch)?, colours }
             }
             _ => return Err("bad text animation kind".into()),
         })
@@ -1255,10 +1237,6 @@ impl Vm {
             };
             // All FRAME's reads come before its windows' redisplay, which runs
             // Lisp that may collect and move it.
-            let edge = match self.frame_parameter_of(frame, "romacs-layer-edge")? {
-                Some(v) if v == self.intern("top") => romacs_layout_input::LayerEdge::Top,
-                _ => romacs_layout_input::LayerEdge::Bottom,
-            };
             let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
                 .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
             let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
@@ -1267,10 +1245,6 @@ impl Vm {
                 Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
                 _ => None,
             };
-            // A layer whose `romacs-layer-motion' is `fade' (a chip, hints)
-            // only fades: the slide and tweens are off for it.
-            let fade = self.intern("fade");
-            let fades = self.frame_parameter_of(frame, "romacs-layer-motion")? == Some(fade);
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
@@ -1286,28 +1260,11 @@ impl Vm {
                     if face.background == default.background { face.background = background; }
                 }
             }
-            let animation = match self.layer_animation() {
-                romacs_layout_input::LayerAnimation::Full if fades => romacs_layout_input::LayerAnimation::Reduced,
-                animation => animation,
-            };
             children.push(romacs_layout_input::ChildFrameSnapshot { id, x, y, width, height, border, border_color,
                                                                      background, background_alpha, windows,
-                                                                     animation, edge, selection,
-                                                                     radius, glow, shadow, outline });
+                                                                     selection, radius, glow, shadow, outline });
         }
         Ok(children)
-    }
-    /// `romacs-layer-animation': nil (or void, where romacs-layer.el is not
-    /// loaded) none, `reduced' fades only, anything else all.
-    fn layer_animation(&mut self) -> romacs_layout_input::LayerAnimation {
-        use romacs_layout_input::LayerAnimation;
-        let slot = self.slot("romacs-layer-animation");
-        match self.variable_value(slot) {
-            Ok(v) if v == Value::NIL || v == Value::UNBOUND => LayerAnimation::Off,
-            Ok(v) if v == self.intern("reduced") => LayerAnimation::Reduced,
-            Ok(_) => LayerAnimation::Full,
-            Err(_) => LayerAnimation::Off,
-        }
     }
     /// The exact list returned by the family setter, held in a lazy traced slot.
     pub fn font_alternative_family_root(&self) -> crate::handle::Local<'_> {
@@ -3189,7 +3146,6 @@ impl Vm {
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
         let id = self.window(self.var(root))?.id;
         let buffer = self.var(buffer_slot);
-        let limit = if self.treesit_deferred.is_some() { self.treesit_show_limit() } else { 0 };
         // A first parse on its thread: the window takes stopgap faces until
         // it lands, as for a visit's early parse.
         if self.treesit_first_running(buffer)? {
@@ -3206,14 +3162,20 @@ impl Vm {
             }
             return Ok(Plain::Kept);
         }
-        let shared = self.treesit_shared(buffer)?;
-        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
-        if text.treesit.small_edit_due(limit, shared) {
-            self.treesit_deferred.as_mut().expect("a deferred frame").push(id);
+        // Its small edit shows before its parse (`defer_parse').
+        if self.treesit_deferred.as_ref().is_some_and(|kept| kept.contains(&id)) {
             return Ok(Plain::Kept);
         }
-        // This window fontifies now: the next edit counts from here.
-        text.treesit.edited.set(0);
+        // A frame that skips `pre-redisplay-functions' fontifies no buffer
+        // still to reparse, its reparse landed or not: fontifying would
+        // take the reparse without `treesit--pre-redisplay', and lose the
+        // ranges it changed. The window keeps its faces for the next frame.
+        if self.treesit_deferred.is_some() && self.treesit_reparse_pending(buffer)? {
+            self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            return Ok(Plain::Kept);
+        }
+        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
+        text.treesit.fontified();
         if self.process_jobs.wake().is_none() {
             return Ok(Plain::No);
         }
@@ -3238,17 +3200,48 @@ impl Vm {
     /// `romacs-treesit-show-before-parse': the largest edit a frame shows
     /// before parsing it, in bytes; nothing is shown so when it is not a
     /// positive number.
-    fn treesit_show_limit(&mut self) -> i64 {
+    pub(crate) fn treesit_show_limit(&mut self) -> i64 {
         let slot = self.slot("romacs-treesit-show-before-parse");
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
-    /// Build the next frame without the parse a small edit needs, if one is
-    /// due in a shown buffer: a typed character reaches the screen while the
-    /// parser is still to run, as a first parse's text does (`land_treesit').
-    /// It carries the faces it inherited; `pre-redisplay-functions', which
-    /// ask for the parse, and fontification wait for the next frame. That
-    /// frame always parses, so a run of keys cannot starve the faces, and
-    /// tells the hooks every change since the last frame that ran them.
+    /// Whether BUFFER's small edit is still due its parse this frame
+    /// (`Registry::small_edit_due`) once the parse before the frame
+    /// (`treesit_parse_now`) had its try. LIMIT holds
+    /// `romacs-treesit-show-before-parse' for the frame, read only for a
+    /// text edited since a frame last fontified it.
+    fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.edited.get() == 0) {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        let shared = self.treesit_shared(buffer)?;
+        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.treesit.small_edit_due(limit, shared)) {
+            return Ok(false);
+        }
+        let budget = self.treesit_parse_budget();
+        Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
+    }
+    /// `romacs-treesit-parse-budget': the parser's progress checks (a
+    /// hundred parser operations each) a frame may spend parsing a small
+    /// edit before it shows it; none when it is not a positive number, the
+    /// most a parse can count when it is larger.
+    fn treesit_parse_budget(&mut self) -> u32 {
+        let slot = self.slot("romacs-treesit-parse-budget");
+        let budget = self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).unwrap_or(0);
+        u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
+    }
+    /// Parse a small edit due in a shown buffer before the next frame, if
+    /// its parse fits `romacs-treesit-parse-budget' (`treesit_parse_now'):
+    /// the frame shows it with its final faces. Past the budget, build the
+    /// frame without that parse: a typed character reaches the screen while
+    /// the parser is still to run, as a first parse's text does
+    /// (`land_treesit'). It carries the faces it inherited;
+    /// `pre-redisplay-functions', which ask for the parse, and
+    /// fontification wait for a later frame: the next, unless keys come
+    /// first, whose frames are built so too until their edits pass the
+    /// limit. A frame with no edit since parses, so the faces cannot
+    /// starve, and tells the hooks every change since the last frame that
+    /// ran them.
     ///
     /// Where the session can be woken, the parse of such an edit starts on
     /// a thread here (`treesit::ahead`), and frames keep being built this
@@ -3256,13 +3249,14 @@ impl Vm {
     /// no key waits for it.
     pub fn defer_parse(&mut self) -> Result<()> {
         use crate::treesit::ahead::State;
-        let limit = self.treesit_show_limit();
-        let (mut running, mut small) = (false, false);
+        let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
         for window in self.displayed_windows() {
             let buffer = self.window(window)?.buffer;
-            let shared = self.treesit_shared(buffer)?;
-            let due = self.treesit_text_of(buffer)?
-                .is_some_and(|text| text.treesit.small_edit_due(limit, shared));
+            // A text with no parser has nothing to parse or to show first.
+            if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.is_empty()) {
+                continue;
+            }
+            let due = self.treesit_small_edit_left(buffer, &mut limit)?;
             let treeless = !self.treesit_has_tree(buffer)?;
             match self.treesit_run_ahead(buffer, due)? {
                 State::Running => {
@@ -3277,15 +3271,20 @@ impl Vm {
                 }
                 // The trees are there: this frame's parsers take them.
                 State::Landed => {}
-                State::None => small |= due,
+                State::None if due => kept.push(window),
+                State::None => {}
             }
         }
-        // The frame after one that showed an edit unparsed parses it, unless
-        // its parse is still on a thread.
-        if !running && (std::mem::take(&mut self.treesit_parse_owed) || !small) {
+        if !running && kept.is_empty() {
             return Ok(());
         }
-        self.treesit_deferred = Some(Vec::new());
+        let mut ids = Vec::with_capacity(kept.len());
+        for window in kept {
+            let buffer = self.window(window)?.buffer;
+            if let Some(text) = self.treesit_text_of(buffer)? { text.treesit.kept.set(text.treesit.edited.get()); }
+            ids.push(self.window(window)?.id);
+        }
+        self.treesit_deferred = Some(ids);
         let shown = self.display_state.shown.clone();
         self.display_state.hooked.get_or_insert(shown);
         Ok(())
@@ -3294,8 +3293,8 @@ impl Vm {
     pub(crate) fn pre_redisplay_ran(&mut self) {
         self.display_state.hooked = None;
     }
-    /// The frame `defer_parse' started is out: whether one was, and the next
-    /// must then parse and fontify what it left.
+    /// The frame `defer_parse' started is out: whether it left a window
+    /// unparsed, which the next frame parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
         let Some(windows) = self.treesit_deferred.take() else { return false };
         // Windows waiting for a thread's parse are woken by its landing.
@@ -3305,7 +3304,6 @@ impl Vm {
         for id in windows {
             self.display_state.repaint_window(id);
         }
-        self.treesit_parse_owed = true;
         true
     }
     /// Whether a parse landed with windows left plain: they are laid out
@@ -3591,7 +3589,8 @@ impl Vm {
         let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
         let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = rule.string_columns(&b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?);
+        let column = b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?.char_indices()
+            .fold(0, |column, (at, c)| column + rule.columns(b.column_code(line_start + at, c), column));
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,

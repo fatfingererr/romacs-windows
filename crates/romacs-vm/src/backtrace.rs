@@ -570,12 +570,6 @@ impl Vm {
             None => self.backtrace_live_value(slot, owner, default)?,
         };
         let frame = self.root_frame(&[current]);
-        // A cell's `let` swapped out has its cell off: swapping it back
-        // turns the cell on again (`value_cells.rs`).
-        #[cfg(feature = "owner-heaps")]
-        let restored = if kind == Let::Cell && !self.cell_is_on(slot) { self.rebind_cell(slot, base, saved) }
-            else { self.restore_binding(slot, base, saved, owner, kind) };
-        #[cfg(not(feature = "owner-heaps"))]
         let restored = self.restore_binding(slot, base, saved, owner, kind);
         let [current] = self.release_frame(frame);
         restored?;
