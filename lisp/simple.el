@@ -8796,7 +8796,13 @@ variables `truncate-lines' and `truncate-partial-width-windows'."
     (kill-local-variable 'visual-line--saved-state)))
 
 (defun turn-on-visual-line-mode ()
-  (visual-line-mode 1))
+  "Turn on `visual-line-mode', unless this buffer truncates its lines.
+A buffer whose mode or mode hook set `truncate-lines' (a table, a list,
+a completion or popup buffer) keeps truncating under
+`global-visual-line-mode'."
+  ;; Romacs: GNU turns the mode on in every buffer, wrapping tables and
+  ;; lists (ledger/divergences VM2-WRAP-DEFAULT).
+  (unless truncate-lines (visual-line-mode 1)))
 
 (define-globalized-minor-mode global-visual-line-mode
   visual-line-mode turn-on-visual-line-mode)

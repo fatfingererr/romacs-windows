@@ -76,7 +76,7 @@ STEPS = ([C('n')] * 14 + [C('f')] * 4 + [C('e'), C('n')] + [C('n')] * 24 + [C('v
 def init_source():
     return f''';; -*- lexical-binding: t -*-
 (setq inhibit-startup-screen t initial-scratch-message nil)
-(set-fontset-font t 'han {lisp_string(FAMILY)})
+{parity_live.ROMACS_DEFAULTS_OFF}(set-fontset-font t 'han {lisp_string(FAMILY)})
 (set-fontset-font t 'kana {lisp_string(FAMILY)})
 {SCENE}
 (load {lisp_string(str(parity_live.PROBE))} nil t)
