@@ -31,6 +31,7 @@ mod legacy_frame_admission_test;
 mod lifecycle;
 mod media;
 mod models;
+mod documents;
 mod page_scenes;
 mod pane_layers;
 #[cfg(test)]

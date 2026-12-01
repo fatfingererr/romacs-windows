@@ -29,6 +29,7 @@ pub(crate) mod layer;
 pub mod menu;
 pub mod meter;
 pub mod model;
+pub mod document;
 pub mod pane_revisions;
 pub mod modifier_policy;
 pub mod motion_spec;

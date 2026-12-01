@@ -152,6 +152,11 @@ pub enum InputEvent {
         id: u32,
         error: String,
     },
+    /// Something the render thread reports about document view `id`.
+    Document {
+        id: u32,
+        event: romacs_display_protocol::document::DocumentEvent,
+    },
     /// Something the renderer reports about native model `id` (design §3):
     /// load outcome, request settlement, readiness, camera and picks.
     Model {
@@ -418,6 +423,20 @@ pub(crate) enum AssetCommand {
     },
     /// Free native model `id` once no presented frame draws it.
     ModelFree { id: u32 },
+    /// Show the document in `path` in a new view `id`, `width` by `height`
+    /// logical pixels; it opens on the engine's threads.
+    DocumentCreate {
+        id: u32,
+        path: std::path::PathBuf,
+        password: Option<String>,
+        width: u32,
+        height: u32,
+    },
+    /// Lisp's request for document view `id`.
+    DocumentUpdate {
+        id: u32,
+        change: romacs_display_protocol::document::DocumentChange,
+    },
     /// Debug-only: latch the device-lost flag so the full device-loss
     /// recovery path (GPU rebuild + `Fact::DisplayReset`) runs against
     /// a healthy device. Sent by the hidden `romacs--debug-lose-device`
@@ -660,6 +679,7 @@ impl RenderComms {
             InputEvent::ImageStateChanged { .. } => "image-state-changed",
             InputEvent::SurfaceCreateFailed { .. } => "surface-create-failed",
             InputEvent::Model { .. } => "model",
+            InputEvent::Document { .. } => "document",
             InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
