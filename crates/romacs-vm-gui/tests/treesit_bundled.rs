@@ -445,13 +445,56 @@ fn jit_lock_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &s
 /// the fontification functions, and whether the frame left the edit to
 /// the next.
 fn jit_lock_key(vm: &mut Vm, key: char) -> (String, String, String, bool) {
-    vm.eval_source(&format!("(progn (setq typed-fontify-calls 0) (let ((last-command-event ?{key})) (self-insert-command 1)))")).unwrap();
+    // As the command loop leaves it after the key's command.
+    vm.eval_source(&format!("(progn (setq typed-fontify-calls 0) (let ((last-command-event ?{key})) (self-insert-command 1)) \
+        (setq real-last-command 'self-insert-command))")).unwrap();
     let unfontified = printed(vm, "(null (get-text-property (1- (point)) 'fontified))");
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
     let face = printed(vm, "(get-text-property (1- (point)) 'face)");
     let calls = printed(vm, "typed-fontify-calls");
     (face, format!("{unfontified} {calls}"), unfontified, vm.deferred_parse_done())
+}
+
+/// Whether a frame after FORM, run in the shown buffer as the command
+/// COMMAND, left its edit to the next.
+fn kept_after(vm: &mut Vm, form: &str, command: &str) -> bool {
+    vm.eval_source(&format!("(progn {form} (setq real-last-command '{command}))")).unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    let kept = vm.deferred_parse_done();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    vm.deferred_parse_done();
+    kept
+}
+
+/// A classic C buffer shows only what a typed character changed before
+/// fontifying it: a yank's text, which inherits no face, an edit in a
+/// buffer with Font Lock off, and a visited file's text are fontified in
+/// their own frame. A typed character above the window's start, which
+/// changes nothing the frame shows, still leaves the next frame owed.
+#[test]
+fn a_classic_c_buffer_keeps_only_typed_frames() {
+    let user = scratch("classic-c-typed");
+    let kept = on_big_stack(move || {
+        let mut vm = bootstrapped(&user);
+        jit_lock_buffer(&mut vm, "cc-mode", "c-mode", &format!("int f (void)\n{{\n  return 0;\n}}\n{}", "int a;\n".repeat(200)), "ret");
+        let yank = kept_after(&mut vm, "(insert \"ab\")", "yank");
+        let above = kept_after(&mut vm, "(progn (set-window-start nil (save-excursion (forward-line 50) (point))) \
+            (save-excursion (goto-char (point-min)) (let ((last-command-event ?x)) (self-insert-command 1))))", "self-insert-command");
+        let typed = kept_after(&mut vm, "(let ((last-command-event ?x)) (self-insert-command 1))", "self-insert-command");
+        let off = kept_after(&mut vm, "(progn (font-lock-mode -1) (setq-local fontification-functions nil) \
+            (let ((last-command-event ?x)) (self-insert-command 1)))", "self-insert-command");
+        vm.eval_source("(kill-buffer \"typed\")").unwrap();
+        let file = user.join("small.c");
+        std::fs::write(&file, "int\n").unwrap();
+        let visit = kept_after(&mut vm, &format!("(let ((buffer (find-file-noselect {:?}))) (set-window-buffer nil buffer) \
+            (with-current-buffer buffer (font-lock-mode 1) (jit-lock-register #'font-lock-fontify-region) \
+              (setq-local fontification-functions '(jit-lock-function))))", file.display().to_string()), "find-file");
+        (yank, above, typed, off, visit)
+    });
+    assert_eq!(kept, (false, true, true, false, false), "(yank, above the window, typed, Font Lock off, a visit)");
 }
 
 /// A classic C buffer shows a typed character before fontifying it: the

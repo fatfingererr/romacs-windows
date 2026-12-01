@@ -3269,14 +3269,21 @@ impl Vm {
     }
     /// Whether BUFFER, whose text has no parser, shows its small edit before
     /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame',
-    /// classic C's), its text edited since a frame last fontified it by
-    /// LIMIT bytes at most (`Unshown::small`).
+    /// classic C's) and has fontification functions, its text edited since
+    /// a frame last fontified it by LIMIT bytes at most (`Unshown::small`),
+    /// by typing: the last command `self-insert-command', whose character
+    /// inherits the face it is drawn with. A yank's text has none.
     fn fontify_after_frame(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
         if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
             return Ok(false);
         }
-        let slot = self.slot("romacs-fontify-after-frame");
-        if !self.value_in_buffer(slot, buffer).is_ok_and(|asks| asks != Value::NIL && asks != Value::UNBOUND) {
+        let set = |value: Result<Value>| value.is_ok_and(|value| value != Value::NIL && value != Value::UNBOUND);
+        let (asks, functions) = (self.slot("romacs-fontify-after-frame"), self.slot("fontification-functions"));
+        if !set(self.value_in_buffer(asks, buffer)) || !set(self.value_in_buffer(functions, buffer)) {
+            return Ok(false);
+        }
+        let (last, typed) = (self.slot("real-last-command"), self.intern("self-insert-command"));
+        if self.variable_value(last)? != typed {
             return Ok(false);
         }
         let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
