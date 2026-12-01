@@ -9,7 +9,8 @@
 ;; registrations are left as they were.
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
-  (require 'romacs-agent))
+  (require 'romacs-agent)
+  (require 'romacs-agent-store))
 (require 'romacs-agent-test-attached)
 
 (defmacro romacs-agent-driver-test--registry (&rest body)
@@ -398,6 +399,19 @@ line's `env' sets only its own configuration variable."
     (should (memq 'romacs-agent-claude features))
     (should (memq 'romacs-agent-codex features))
     (should (memq 'romacs-agent-agy features))))
+
+(ert-deftest romacs-agent-driver-adhoc-path-omitted-from-features-kept-in-sources ()
+  (let ((file (make-temp-file "romacs-adhoc-drv-" nil ".el")))
+    (unwind-protect
+        (romacs-agent-driver-test--registry
+          (romacs-agent-define-harness 'adhoc :file file)
+          (let ((feat (intern (file-name-base file))))
+            (should-not (memq feat (romacs-agent--driver-features)))
+            (should (member file (plist-get (romacs-agent--driver-sources) :files)))
+            (should (member file (plist-get (alist-get 'romacs-agent--fold-drivers
+                                                       (romacs-agent-store--writer-bindings))
+                                            :files)))))
+      (delete-file file))))
 
 (provide 'romacs-agent-driver-tests)
 ;;; romacs-agent-driver-tests.el ends here

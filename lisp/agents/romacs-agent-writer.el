@@ -60,7 +60,9 @@ batch process's answer."
       (and (not noninteractive) (fboundp 'isolate-spawn) (fboundp 'isolate-main-p) (isolate-main-p))
     romacs-agent-writer-queued))
 
+(defvar romacs-agent--fold-drivers)
 (declare-function romacs-agent--driver-features "romacs-agent" (&optional harnesses))
+(declare-function romacs-agent--load-driver-sources "romacs-agent" (sources))
 
 (defvar romacs-agent-writer-features
   '(romacs-agent romacs-agent-events romacs-agent-turns
@@ -391,7 +393,10 @@ for the editor's end (`romacs-agent-writer-drain')."
 (defun romacs-agent-writer--serve ()
   "In the writer: run each batch of writes as it comes, in order, and
 answer it, until asked to stop."
-  (let ((romacs-agent-writer-queued nil) (message nil))
+  (let ((romacs-agent-writer-queued nil) (load-path load-path) (message nil))
+    (when (and (boundp 'romacs-agent--fold-drivers)
+               (fboundp 'romacs-agent--load-driver-sources))
+      (romacs-agent--load-driver-sources romacs-agent--fold-drivers))
     (with-demoted-errors "romacs-agent-writer: starting: %S" (run-hooks 'romacs-agent-writer-start-functions))
     (while (not (eq (car-safe (setq message (isolate-receive))) 'romacs-agent-writer-stop))
       (pcase message

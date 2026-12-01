@@ -177,9 +177,11 @@ are): what a crash may lose of them is the writer's queue's window."
 
 (add-hook 'romacs-agent-writer-start-functions #'romacs-agent-store--writer-start)
 (defun romacs-agent-store--writer-bindings ()
-  "What the writer starts with: the editor's agents' options, and the long
-wait for the store's lock, every connection of its life."
-  (cons (cons 'romacs-agent-store-patience romacs-agent-store-patient) (romacs-agent--fold-bindings)))
+  "What the writer starts with: the editor's agents' options, registered
+driver sources, and the long wait for the store's lock, every connection
+of its life."
+  (cons (cons 'romacs-agent-store-patience romacs-agent-store-patient)
+        (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers))))
 
 (setq romacs-agent-writer-bindings-function #'romacs-agent-store--writer-bindings)
 
