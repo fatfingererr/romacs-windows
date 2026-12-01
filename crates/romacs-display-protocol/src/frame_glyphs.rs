@@ -18,6 +18,8 @@ use crate::{ContentTransitionIntent, FrameSpace};
 use rustc_hash::FxHashMap as HashMap;
 
 pub use crate::cursor::{CursorKind, CursorSpec, CursorStyle};
+mod shared;
+pub use shared::Glyphs;
 
 /// Semantic role of a glyph row emitted by layout.
 ///
@@ -1223,8 +1225,9 @@ pub struct FrameGlyphBuffer {
     /// background: a layer's gliding selection band moves under text.
     pub text_over_backgrounds: bool,
 
-    /// All glyphs to render this frame
-    pub glyphs: Vec<FrameGlyph>,
+    /// All glyphs to render this frame, shared by its copies until one
+    /// edits them (`Glyphs`).
+    pub glyphs: Glyphs,
 
     /// Authoritative frame-level chrome bands and interaction geometry.
     pub frame_chrome: crate::frame_chrome::FrameChrome,
@@ -1660,7 +1663,7 @@ impl FrameGlyphBuffer {
 
     pub fn new() -> Self {
         Self {
-            glyphs: Vec::with_capacity(10000),
+            glyphs: Glyphs::with_capacity(10000),
             window_infos: Vec::with_capacity(16),
             transition_hints: Vec::with_capacity(16),
             window_cursors: Vec::with_capacity(8),
@@ -1672,7 +1675,7 @@ impl FrameGlyphBuffer {
     /// reserved for a layout to fill.
     #[must_use]
     pub fn with_glyphs(width: f32, height: f32, glyphs: Vec<FrameGlyph>) -> Self {
-        Self { width, height, glyphs, ..Self::unreserved() }
+        Self { width, height, glyphs: glyphs.into(), ..Self::unreserved() }
     }
 
     /// An empty buffer that has allocated nothing.
@@ -1701,7 +1704,7 @@ impl FrameGlyphBuffer {
             layer: crate::child_frame_animation::Layer::default(),
             layout_identity: 0,
             text_over_backgrounds: false,
-            glyphs: Vec::new(),
+            glyphs: Glyphs::default(),
             frame_chrome: crate::frame_chrome::FrameChrome::default(),
             presented_pointer: crate::presented_pointer::PresentedPointerMap::empty(),
             presented_pointer_source: None,
@@ -2063,7 +2066,7 @@ impl FrameGlyphBuffer {
         ascent: f32,
         _overlay_hint: bool,
     ) {
-        self.glyphs.push(FrameGlyph::Char {
+        let glyph = FrameGlyph::Char {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
@@ -2079,7 +2082,8 @@ impl FrameGlyphBuffer {
             ascent,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
-        });
+        };
+        self.glyphs.push(glyph);
     }
 
     /// Get current font size
@@ -2129,7 +2133,7 @@ impl FrameGlyphBuffer {
         box_vertical_edges: BoxVerticalEdges,
         _overlay_hint: bool,
     ) {
-        self.glyphs.push(FrameGlyph::Stretch {
+        let glyph = FrameGlyph::Stretch {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
@@ -2142,12 +2146,13 @@ impl FrameGlyphBuffer {
             bg,
             face_id,
             box_vertical_edges,
-        });
+        };
+        self.glyphs.push(glyph);
     }
 
     /// Add an image glyph
     pub fn add_image(&mut self, image_id: ImageId, x: f32, y: f32, width: f32, height: f32) {
-        self.glyphs.push(FrameGlyph::Image {
+        let glyph = FrameGlyph::Image {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
@@ -2162,12 +2167,13 @@ impl FrameGlyphBuffer {
             height,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
-        });
+        };
+        self.glyphs.push(glyph);
     }
 
     /// Add a video glyph
     pub fn add_video(&mut self, video_id: VideoId, x: f32, y: f32, width: f32, height: f32) {
-        self.glyphs.push(FrameGlyph::Video {
+        let glyph = FrameGlyph::Video {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
@@ -2180,12 +2186,13 @@ impl FrameGlyphBuffer {
             opacity: 1.0,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
-        });
+        };
+        self.glyphs.push(glyph);
     }
 
     /// Add a shader-surface glyph.
     pub fn add_surface(&mut self, surface_id: SurfaceId, x: f32, y: f32, width: f32, height: f32) {
-        self.glyphs.push(FrameGlyph::Surface {
+        let glyph = FrameGlyph::Surface {
             window_id: self.current_window_id,
             row_role: self.current_row_role,
             clip_rect: self.current_clip_rect,
@@ -2197,7 +2204,8 @@ impl FrameGlyphBuffer {
             height,
             face_id: self.current_face_id,
             box_vertical_edges: BoxVerticalEdges::Both,
-        });
+        };
+        self.glyphs.push(glyph);
     }
 
     /// Register a resolved fringe bitmap for this frame, keyed by registry
