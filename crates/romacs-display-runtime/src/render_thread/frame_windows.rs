@@ -72,6 +72,12 @@ impl GuiFrameNativeWindowState {
         self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
     }
 
+    /// Whether a present replaces an image still queued for the display
+    /// (`pacing::replaces_queued`), so a frame may draw ahead of the refresh.
+    pub(super) fn replaces_queued_images(&self) -> bool {
+        crate::presentation::pacing::replaces_queued(self.surface_config.present_mode)
+    }
+
     pub(super) fn content_insets(&self) -> romacs_display_protocol::ContentInsets {
         self.content_insets
     }

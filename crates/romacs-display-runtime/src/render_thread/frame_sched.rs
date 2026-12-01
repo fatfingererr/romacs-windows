@@ -575,6 +575,16 @@ impl WindowSched {
     }
 }
 
+/// A scene that just arrived, as `FrameCoordinator::scene_slot_open` weighs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneArrival {
+    /// It carries a native key's effect (`PaintScene::input`).
+    pub input: bool,
+    /// The window's surface replaces a queued image with a newer one
+    /// (`pacing::replaces_queued`).
+    pub replaces_queued: bool,
+}
+
 /// Owner of the policy connecting visual demand to presentation, per native
 /// window. Pure: no timers, no platform calls; the runtime executes the
 /// returned [`PacingAction`]s and feeds ticks and present results back.
@@ -743,12 +753,16 @@ impl FrameCoordinator {
     }
 
     /// May a scene that just arrived draw at once, ahead of the platform's
-    /// pacing? One a period does (`scene_drawn'): the evaluator paints when
-    /// its last paint has drawn, so this is what holds a stream of scenes (a
-    /// held key, streaming output) to the display's rate.
-    pub(crate) fn scene_slot_open(&mut self, id: NativeWindowId, now: EventTime) -> bool {
+    /// pacing? A key's scene does, on a surface whose newest image replaces
+    /// a queued one: it is what the user waits for, and drawing it builds no
+    /// queue. Any other one a period does (`scene_drawn'): the evaluator
+    /// paints when its last paint has drawn, so this is what holds a stream
+    /// of scenes (streaming output, a timer's) to the display's rate. On FIFO
+    /// a key's scene takes the slot too, since a second present inside the
+    /// refresh would queue and the next acquire would wait for the refresh.
+    pub(crate) fn scene_slot_open(&mut self, id: NativeWindowId, now: EventTime, scene: SceneArrival) -> bool {
         let ws = self.window(id);
-        ws.eligible() && ws.next_scene_at.is_none_or(|at| now >= at)
+        ws.eligible() && ((scene.input && scene.replaces_queued) || ws.next_scene_at.is_none_or(|at| now >= at))
     }
 
     /// A scene reached the surface, by either path: the next waits PERIOD.

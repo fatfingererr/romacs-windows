@@ -1220,13 +1220,67 @@ fn a_scene_drawn_by_either_path_closes_the_slot_for_a_period() {
     let mut c = FrameCoordinator::new();
     let w = win(1);
     let t = t0();
-    assert!(c.scene_slot_open(w, t), "the first scene draws at once");
+    assert!(c.scene_slot_open(w, t, PACED), "the first scene draws at once");
     c.scene_drawn(w, t, ms(16));
-    assert!(!c.scene_slot_open(w, t.plus(ms(8))), "the next takes the platform's pace");
+    assert!(!c.scene_slot_open(w, t.plus(ms(8)), PACED), "the next takes the platform's pace");
     // That one draws on the callback, and spends the slot as a direct draw does.
     c.scene_drawn(w, t.plus(ms(17)), ms(16));
-    assert!(!c.scene_slot_open(w, t.plus(ms(18))), "a scene right after it waits too");
-    assert!(c.scene_slot_open(w, t.plus(ms(33))), "the period over, a scene draws at once");
+    assert!(!c.scene_slot_open(w, t.plus(ms(18)), PACED), "a scene right after it waits too");
+    assert!(c.scene_slot_open(w, t.plus(ms(33)), PACED), "the period over, a scene draws at once");
     c.set_occluded(w, true);
-    assert!(!c.scene_slot_open(w, t.plus(ms(60))), "a window not shown has no slot");
+    assert!(!c.scene_slot_open(w, t.plus(ms(60)), PACED), "a window not shown has no slot");
+}
+
+/// A key's scene on a surface whose newest image replaces a queued one.
+const KEY_ON_MAILBOX: SceneArrival = SceneArrival { input: true, replaces_queued: true };
+/// A key's scene on a FIFO surface.
+const KEY_ON_FIFO: SceneArrival = SceneArrival { input: true, replaces_queued: false };
+/// A scene no key caused (a timer, process output), on a mailbox surface.
+const PACED: SceneArrival = SceneArrival { input: false, replaces_queued: true };
+
+#[test]
+fn a_keys_scene_right_after_a_drawn_scene_draws_at_once() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    assert!(c.scene_slot_open(w, t.plus(ms(3)), KEY_ON_MAILBOX), "a key 3 ms later does not wait for the refresh");
+    assert!(!c.scene_slot_open(w, t.plus(ms(3)), PACED), "a scene no key caused still waits");
+}
+
+#[test]
+fn a_burst_of_keys_draws_each_scene_as_it_arrives() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    for n in 1..=5 {
+        let at = t.plus(Duration::from_micros(1_500 * n));
+        assert!(c.scene_slot_open(w, at, KEY_ON_MAILBOX), "key {n} draws as it arrives");
+        c.scene_drawn(w, at, ms(8));
+    }
+    // Each early draw spent the slot: what follows the burst takes the pace.
+    assert!(!c.scene_slot_open(w, t.plus(ms(9)), PACED));
+    assert!(c.scene_slot_open(w, t.plus(ms(16)), PACED));
+}
+
+#[test]
+fn a_keys_scene_on_fifo_waits_for_the_slot() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.scene_drawn(w, t, ms(8));
+    // A second present inside the refresh would queue behind the first, and
+    // the next acquire would wait for the refresh on the render thread.
+    assert!(!c.scene_slot_open(w, t.plus(ms(3)), KEY_ON_FIFO));
+    assert!(c.scene_slot_open(w, t.plus(ms(8)), KEY_ON_FIFO));
+}
+
+#[test]
+fn a_keys_scene_does_not_draw_in_a_window_not_shown() {
+    let mut c = FrameCoordinator::new();
+    let w = win(1);
+    let t = t0();
+    c.set_occluded(w, true);
+    assert!(!c.scene_slot_open(w, t, KEY_ON_MAILBOX));
 }

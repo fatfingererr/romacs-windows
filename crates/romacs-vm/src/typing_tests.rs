@@ -183,3 +183,30 @@ fn a_step_from_the_unread_queue_is_named() {
     typing.submitted(&receipt(painted(vec![8..20], Some(13))));
     assert_eq!(typing.take_settled(), vec!["unread"]);
 }
+
+/// A frame shows a key's effect while a key read since the last submitted
+/// frame has none: a prefix's echo, the candidate a step left. The frame
+/// submitted next is its first, and the one after shows no key.
+#[test]
+fn a_frame_awaits_while_a_key_read_has_shown_nothing() {
+    let mut typing = Typing::default();
+    assert!(!typing.awaits_frame(), "no key read");
+    typing.begin(Some(selected(9, Bounds::CLEAN, 1, 20)));
+    assert!(!typing.awaits_frame(), "a step with no key");
+    typing.read(observe_platform_now());
+    assert!(typing.awaits_frame(), "a prefix key, its echo not yet shown");
+    typing.submitted(&receipt(None));
+    assert!(!typing.awaits_frame(), "the echo's frame opened it");
+    typing.read(observe_platform_now());
+    let step = typing.ending(true).expect("the step read keys");
+    typing.end(step, Some(selected(9, Bounds::CLEAN, 1, 20)));
+    assert!(typing.awaits_frame(), "the command's result is not yet shown");
+    typing.submitted(&receipt(None));
+    assert!(!typing.awaits_frame(), "settled by the frame after it");
+    typing.begin(Some(selected(9, Bounds::CLEAN, 1, 20)));
+    typing.read(observe_platform_now());
+    let step = typing.ending(true).expect("the step read a key");
+    typing.end(step, Some(selected(9, Bounds::CLEAN, 1, 20)));
+    typing.unchanged();
+    assert!(!typing.awaits_frame(), "a key that changed nothing awaits no frame");
+}
