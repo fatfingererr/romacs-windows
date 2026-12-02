@@ -901,6 +901,9 @@ Finternal_default_process_sentinel."
 (defun romacs--process-error (err context)
   "read_process_output_error_handler: cmd_error_internal on ERR with
 CONTEXT through `command-error-function', then the pause."
+  (when (and (eq (car-safe err) 'no-catch)
+             (fboundp 'romacs--note-owner-callback-no-catch))
+    (romacs--note-owner-callback-no-catch))
   (let ((inhibit-quit t))
     (if command-error-function
         (funcall command-error-function err context nil)))
@@ -913,11 +916,7 @@ CONTEXT through `command-error-function', then the pause."
       (apply function args)
     (condition-case err
         (apply function args)
-      (error
-       (when (and (eq (car-safe err) 'no-catch)
-                  (fboundp 'romacs--note-owner-callback-no-catch))
-         (romacs--note-owner-callback-no-catch))
-       (romacs--process-error (if (consp err) err (cons 'error err)) context)))))
+      (error (romacs--process-error (if (consp err) err (cons 'error err)) context)))))
 
 (defun romacs--read-process-output (proc &optional from-wait)
   "read_process_output: read PROC's channel once and give the text to its
