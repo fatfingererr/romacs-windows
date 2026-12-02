@@ -607,9 +607,11 @@ mod leaf {
         pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
             if matches!(self.kind(arg), Kind::Buffer | Kind::ByteBuffer) { return Ok((arg, false)); }
             let name = self.vm.buffer_name_text(arg).ok_or_else(|| Fault::Wrong("stringp", arg))?;
-            if let Some(buffer) = self.vm.named_buffer(&name) { return Ok((buffer, false)); }
-            if !create { return Err(Fault::Error(format!("No buffer named {name}"))); }
-            let buffer = self.vm.create_named_buffer(&name, false).map_err(|error| {
+            if !create {
+                return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                    .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+            }
+            let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
                 match self.vm.mutator.propagated_escape.take() {
                     Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
                     Some(crate::threaded::Escape::Error { condition, object, .. }) => {
@@ -622,6 +624,7 @@ mod leaf {
                     }
                 }
             })?;
+            if !created { return Ok((buffer, false)); }
             self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
             Ok((buffer, true))
         }
@@ -682,8 +685,8 @@ mod leaf {
             self.vm.buffer_name_value(name)
         }
         pub fn buffer_name_exists(&self, name: &str) -> bool {
-            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.names.get(&format!("#:vm2-buffer:{name}"))
-                .is_some_and(|&slot| {
+            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+                .is_some_and(|slot| {
                     self.vm.buffer_state(self.vm.var(slot)).ok()
                         .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
                 })

@@ -196,6 +196,18 @@ known! {
     RomacsPointer = "romacs-pointer",
     RomacsPointerEvent = "romacs--pointer-event",
     RomacsPointerLast = "romacs--pointer-last",
+    // What making and killing a buffer run (prims/buffer_lifecycle.rs).
+    BufferListUpdateHook = "buffer-list-update-hook",
+    KillBufferQueryFunctions = "kill-buffer-query-functions",
+    KillBufferPossiblySave = "kill-buffer--possibly-save",
+    KillBufferHook = "kill-buffer-hook",
+    KillBuffer = "kill-buffer",
+    ReplaceBufferInWindows = "replace-buffer-in-windows",
+    OtherBuffer = "other-buffer",
+    UnlockFile = "unlock-file",
+    KillBufferProcesses = "romacs--kill-buffer-processes",
+    BufferPredicate = "buffer-predicate",
+    BufferFileTruename = "buffer-file-truename",
     // What typing and the change bracket read (insdel.rs, typing.rs).
     PostSelfInsertHook = "post-self-insert-hook",
     TranslationTableForInput = "translation-table-for-input",
