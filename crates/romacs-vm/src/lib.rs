@@ -1430,6 +1430,10 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
+    /// The original `:null` and `:false` symbols, even after `unintern`.
+    // Their initial-obarray slots are never reclaimed.
+    // GC_CLASS(Free)
+    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1989,6 +1993,7 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
+            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
@@ -2243,6 +2248,12 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.specials.insert(name.into());
         }
+        vm.json_defaults = [":null", ":false"].map(|name| {
+            let slot = vm.slot(name);
+            let symbol = Value::reference(slot + 1, 7);
+            vm.set_var(slot, symbol);
+            symbol
+        });
         vm.finish_initialization()
     }
 
