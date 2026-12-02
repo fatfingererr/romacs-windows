@@ -1079,122 +1079,8 @@ it, with quits held and `deactivate-mark' kept."
 
 ;;;; Waiting
 
-(defun romacs--drain-process (proc got-some-output)
-  "Read what the process PROC, no longer running, has left, until a read
-finds nothing, as process.c wait_reading_process_output does before it
-would wait on it (process.c:5581).  Return GOT-SOME-OUTPUT, raised to the
-largest read."
-  (if (romacs--proc-get proc 'infd)
-      (let ((more t))
-        (while more
-          (let ((nread (romacs--read-process-output proc)))
-            (if (< nread 0)
-                (setq more nil)
-              (if (< got-some-output nread) (setq got-some-output nread))
-              (if (= nread 0) (setq more nil)))))))
-  got-some-output)
-
-(defun romacs--wait-reading-process-output (limit wait-proc just-wait-proc &optional read-kbd send-proc)
-  "process.c wait_reading_process_output, with no redisplay and no
-WAIT_FOR_CELL.  LIMIT is a positive number of seconds, `minimum' or
-`forever', or `idle': one round, which reads what is ready once and
-returns, as read_char's call returns when keyboard input or a timer is
-due, so its caller checks those between reads.  JUST-WAIT-PROC is 0, 1
-\(read only WAIT-PROC) or -1 (and run no timers).  READ-KBD non-nil is
-GNU's READ_KBD -1 without a terminal: the wait ends once special
-events (file notification's among them) or requeued input wait for
-read_char, as it does on detect_input_pending, or once a timer ran, so the
-reader sees what the timer changed.  SEND-PROC, not in GNU, is the
-process the calling send writes (`romacs--sending-processes'): the wait
-is one round, which ends once it can take more or after what else was
-ready is handled, so the send writes again.  Return GNU's got_some_output."
-  (let* ((wait (cond ((memq limit '(minimum forever idle)) limit) (t 'timeout)))
-         (end-time (if (eq wait 'timeout) (+ (float-time) limit)))
-         (got-some-output -1)
-         (prev-nbytes (if wait-proc (romacs--proc-get wait-proc 'nbytes-read) 0))
-         (got-output-end-time nil)
-         (timer-delay nil)
-         (timers-run romacs--timers-run)
-         (done nil))
-    (while (not done)
-      ;; GNU's maybe_quit at the top of each round: a C-g the last round's
-      ;; filters, sentinels or timers held quits now, the reader's wait aside.
-      (or read-kbd (romacs--maybe-quit))
-      (let ((timeout nil))
-        (if (eq wait 'timeout)
-            (let ((now (float-time)))
-              (if (<= end-time now) (setq done t) (setq timeout (- end-time now))))
-          (setq timeout (if (memq wait '(minimum idle)) 0 100000)))
-        (if (and (not done) (>= just-wait-proc 0))
-            (setq timer-delay (romacs--timer-check)))
-        ;; A timer may have queued input or ended the last watch: the
-        ;; reader checks again (keyboard.el `romacs--read-batch-wait').
-        (if (and read-kbd (or unread-command-events romacs--special-events
-                              (/= timers-run romacs--timers-run)))
-            (setq done t))
-        ;; A status change never takes back output this wait delivered
-        ;; (a framed last line, read just before its end of file).
-        (if (and (not done) (romacs--proc-ticks-pending)
-                 (not (romacs--proc-input-pending)))
-            (setq got-some-output (max got-some-output (romacs--status-notify nil wait-proc))))
-        ;; Don't wait for output from a non-running process: read what it has.
-        (if (and (not done) wait-proc
-                 (not (eq (romacs--proc-get wait-proc 'status) 'run))
-                 (not (romacs--connecting-p wait-proc)))
-            (setq got-some-output (romacs--drain-process wait-proc got-some-output)
-                  done t))
-        ;; With no filter or sentinel call left, the pass ends before select.
-        (if (not (or done (and (romacs--process-spent-p) (setq done t))))
-            (progn
-              (if (and (> got-some-output 0) (> timeout 0.01))
-                  (setq timeout 0.01))
-              (if (and (>= just-wait-proc 0) timer-delay (< timer-delay timeout))
-                  (let ((timeout-abs (+ (float-time) timeout)))
-                    (if (or (null got-output-end-time) (< timeout-abs got-output-end-time))
-                        (setq got-output-end-time timeout-abs))
-                    (setq timeout timer-delay))
-                (setq got-output-end-time nil))
-              (let ((ready (if (> timeout 0)
-                               ;; A wait that can block is a lend; a zero one polls in place.
-                               (romacs--proc-wait wait-proc (/= just-wait-proc 0) timeout read-kbd send-proc)
-                             (romacs--proc-select wait-proc (/= just-wait-proc 0) timeout read-kbd send-proc))))
-                (cond
-                 ((memq ready '(terminated input writable)) (setq done t))
-                 ((null ready)
-                  (if (romacs--proc-ticks-pending)
-                      (setq got-some-output (max got-some-output (romacs--status-notify nil wait-proc))))
-                  (if (or (memq wait '(minimum idle))
-                          (and wait-proc
-                               (/= (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes)))
-                      (setq done t)
-                    (let ((cmp (if (eq wait 'timeout) end-time nil)))
-                      (if (and (> got-some-output 0) (> timeout 0))
-                          (if (null got-output-end-time)
-                              (setq done t)
-                            (if (or (null cmp) (< got-output-end-time cmp))
-                                (setq cmp got-output-end-time))))
-                      (if (and (not done) cmp (<= cmp (float-time)))
-                          (setq done t)))))
-                 ((eq ready t) nil)
-                 ((eq (car-safe ready) 'connect)
-                  (apply #'romacs--connect-finished (cdr ready)))
-                 ((eq (car-safe ready) 'tls)
-                  (apply #'romacs--tls-finished (cdr ready)))
-                 ((eq (romacs--proc-get ready 'status) 'listen)
-                  (romacs--server-accept-connection ready))
-                 (t
-                  (let ((nread (romacs--read-process-output ready t)))
-                    (if (and (or (null wait-proc) (eq wait-proc ready))
-                             (< got-some-output nread))
-                        (setq got-some-output nread))
-                    (if (and (> nread 0) (eq wait-proc ready))
-                        (setq wait 'minimum)))))
-                (if (or (eq wait 'idle) send-proc) (setq done t)))))))
-    ;; And as it ends: a round that ended the wait ran Lisp too.
-    (or read-kbd (romacs--maybe-quit))
-    (if (and wait-proc (/= (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes))
-        (setq got-some-output (- (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes)))
-    got-some-output))
+;; `romacs--drain-process', `romacs--wait-reading-process-output' and
+;; `accept-process-output' are native (prims/process_wait.rs).
 
 (defun romacs--process-idle ()
   "What keyboard.c read_char's wait_reading_process_output does for the
@@ -1208,32 +1094,6 @@ nothing to read, and no wait."
     (let ((activity (romacs--proc-activity)))
       (romacs--wait-reading-process-output 'idle nil -1)
       (/= activity (romacs--proc-activity)))))
-
-(defun accept-process-output (&optional process seconds millisec just-this-one)
-  "Allow any pending output from subprocesses to be read by Emacs.
-GNU process.c Faccept_process_output."
-  (if process
-      (or (processp process) (signal 'wrong-type-argument (list 'processp process)))
-    (setq just-this-one nil))
-  (if millisec
-      (progn
-        (or (integerp millisec) (signal 'wrong-type-argument (list 'fixnump millisec)))
-        (if (null seconds)
-            (setq seconds (/ millisec 1000.0))
-          (or (integerp seconds) (signal 'wrong-type-argument (list 'fixnump seconds)))
-          (setq seconds (+ (/ millisec 1000.0) seconds)))))
-  (let ((limit 'minimum))
-    (cond ((null seconds) (if process (setq limit 'forever)))
-          ((integerp seconds) (if (> seconds 0) (setq limit seconds)))
-          ((floatp seconds) (if (> seconds 0) (setq limit seconds)))
-          (t (signal 'wrong-type-argument (list 'numberp seconds))))
-    (if (> (romacs--wait-reading-process-output
-            limit process (cond ((null just-this-one) 0)
-                                ((integerp just-this-one) -1)
-                                (t 1)))
-           0)
-        t
-      nil)))
 
 ;;;; Synchronous processes
 

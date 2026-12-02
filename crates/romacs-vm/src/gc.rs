@@ -847,14 +847,21 @@ impl Vm {
         if self.attention & crate::ATTEND_REGION_COLLECT != 0 {
             return true;
         }
+        if self.under_threshold(1.0) { return false; }
         let (allocated, budget) = self.collection_budget();
         allocated >= budget
+    }
+    /// Whether FACTOR times the objects allocated is under
+    /// `gc-cons-threshold`'s share, by the default rule, which never budgets
+    /// less: so under the budget too, its proportional part (which reads
+    /// `gc-cons-percentage`) not computed.
+    fn under_threshold(&self, factor: f64) -> bool {
+        self.job_budget.is_none() && self.gc_floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
     }
     /// The objects allocated since the last collection, and how many make
     /// the next automatic one due (GNU's `gc_threshold').
     pub(crate) fn collection_budget(&self) -> (f64, f64) {
-        let allocated = self.heap_objects().saturating_sub(self.gc_retained) as f64
-            + (self.gc_payload_bytes / CONS_BYTES as usize) as f64;
+        let allocated = self.allocated_objects();
         // A job's growth over the heap it was forked with, not the live
         // heap's share: an ordinary job never collects.
         if let Some((base, objects)) = self.job_budget {
@@ -864,7 +871,7 @@ impl Vm {
         if let Some(floor) = self.gc_floor {
             return (allocated, self.gc_retained.saturating_mul(2).max(floor).saturating_sub(self.gc_retained) as f64);
         }
-        let threshold = self.forwarded.gc_cons_threshold().max(MIN_CONS_THRESHOLD) as f64 / CONS_BYTES as f64;
+        let threshold = self.threshold_objects();
         let percentage = match self.forwarded.gc_cons_percentage() {
             Ok(value) => match self.object_if(value) {
                 Some(data::Object::Float(f)) => Some(*f),
@@ -913,8 +920,29 @@ impl Vm {
     /// collection at a request boundary retires.
     pub(crate) fn collection_share(&self) -> f64 {
         let (allocated, budget) = self.collection_budget();
-        let code = self.request_code.since_collection as f64 / self.code_collection_threshold() as f64;
-        (allocated / budget).max(code)
+        (allocated / budget).max(self.code_share())
+    }
+    /// Whether `collection_share`, or with `OBJECTS_ONLY` the objects' share
+    /// alone, is over 1/FACTOR, the budget's proportional part computed only
+    /// past the threshold's (`under_threshold`).
+    pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
+        if !objects_only && factor * self.code_share() > 1.0 { return true; }
+        if self.under_threshold(factor) { return false; }
+        let (allocated, budget) = self.collection_budget();
+        factor * allocated / budget > 1.0
+    }
+    /// The objects allocated since the last collection, at the collector's
+    /// charge: what `collection_budget` measures against its budget.
+    fn allocated_objects(&self) -> f64 {
+        self.heap_objects().saturating_sub(self.gc_retained) as f64 + (self.gc_payload_bytes / CONS_BYTES as usize) as f64
+    }
+    /// `gc-cons-threshold` in objects: the least budget the default rule gives.
+    fn threshold_objects(&self) -> f64 {
+        self.forwarded.gc_cons_threshold().max(MIN_CONS_THRESHOLD) as f64 / CONS_BYTES as f64
+    }
+    /// The request code compiled since the last collection over its threshold.
+    fn code_share(&self) -> f64 {
+        self.request_code.since_collection as f64 / self.code_collection_threshold() as f64
     }
     /// Objects past the automatic trigger now (`CollectionRecord::late`):
     /// a minor's, `MINOR_BYTES` since the last collection, or a full's.

@@ -274,8 +274,8 @@ mod leaf {
     impl Kind {
         /// What `type-of` names a value of this kind: None for a record,
         /// whose type is its own slot, and for what is no Lisp object.
-        pub(crate) fn type_name(self) -> Option<crate::type_names::TypeName> {
-            use crate::type_names::TypeName as T;
+        pub(crate) fn type_name(self) -> Option<crate::known::Known> {
+            use crate::known::Known as T;
             Some(match self {
                 Kind::Integer | Kind::Bignum => T::Integer,
                 Kind::Symbol => T::Symbol,
@@ -607,9 +607,11 @@ mod leaf {
         pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
             if matches!(self.kind(arg), Kind::Buffer | Kind::ByteBuffer) { return Ok((arg, false)); }
             let name = self.vm.buffer_name_text(arg).ok_or_else(|| Fault::Wrong("stringp", arg))?;
-            if let Some(buffer) = self.vm.named_buffer(&name) { return Ok((buffer, false)); }
-            if !create { return Err(Fault::Error(format!("No buffer named {name}"))); }
-            let buffer = self.vm.create_named_buffer(&name, false).map_err(|error| {
+            if !create {
+                return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                    .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+            }
+            let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
                 match self.vm.mutator.propagated_escape.take() {
                     Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
                     Some(crate::threaded::Escape::Error { condition, object, .. }) => {
@@ -622,6 +624,7 @@ mod leaf {
                     }
                 }
             })?;
+            if !created { return Ok((buffer, false)); }
             self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
             Ok((buffer, true))
         }
@@ -682,8 +685,8 @@ mod leaf {
             self.vm.buffer_name_value(name)
         }
         pub fn buffer_name_exists(&self, name: &str) -> bool {
-            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.names.get(&format!("#:vm2-buffer:{name}"))
-                .is_some_and(|&slot| {
+            (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+                .is_some_and(|slot| {
                     self.vm.buffer_state(self.vm.var(slot)).ok()
                         .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
                 })
@@ -1798,10 +1801,8 @@ mod leaf {
         pub fn form_value(&mut self, form: &Form) -> std::result::Result<Value, Fault> {
             self.vm.literal(form).map_err(Fault::Error)
         }
-        /// The symbol `type-of` answers for T, interned once per VM.
-        pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
-        /// The list head H's symbol, interned once per VM.
-        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
+        /// The symbol K names, interned once per VM.
+        pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -2269,6 +2270,7 @@ mod leaf {
     pub(crate) mod inotify;
     mod process;
     mod process_output;
+    mod process_wait;
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
@@ -2340,7 +2342,7 @@ pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i
 /// refusals, `frozen/seed.rs`); a record by its kind alone.
 pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {
     let kind = Leaf::new(vm).kind(v);
-    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::type_names::TypeName::name)
+    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
 }
 
 pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {

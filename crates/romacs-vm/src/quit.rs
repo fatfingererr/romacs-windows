@@ -19,7 +19,11 @@
 //! is cleared and `quit' signalled, or, when it is `throw-on-input''s tag,
 //! thrown to. A third press while one is still pending clears
 //! `inhibit-quit' first, GNU's forced quit for a graphical frame.
-use crate::{Value, Vm, threaded::Escape};
+use crate::{Known, Value, Vm, threaded::Escape};
+
+/// `quit-flag', `inhibit-quit' and `throw-on-input', the variables the
+/// evaluator's quit polls read, resolved as the VM starts.
+pub(crate) const QUIT_NAMES: [Known; 3] = [Known::QuitFlag, Known::InhibitQuit, Known::ThrowOnInput];
 use romacs_display_protocol::frame_time::EventTime;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -300,7 +304,7 @@ impl Vm {
     /// so this is the dynamic value. Unbound reads as nil.
     #[inline(always)]
     pub(crate) fn quit_variables(&self) -> [Value; 3] {
-        self.quit_slots.map(|slot| match self.var(slot) { v if v == Value::UNBOUND => Value::NIL, v => v })
+        QUIT_NAMES.map(|k| match self.var(self.known_captured(k)) { v if v == Value::UNBOUND => Value::NIL, v => v })
     }
 
     /// The quit signal the host's input thread shares with this evaluator.
@@ -314,7 +318,7 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn quit_due(&self) -> bool {
         let (pressed, busy) = self.mutator.quit.state();
-        pressed || (busy && self.var(self.quit_slots[0]) != Value::NIL && self.var(self.quit_slots[0]) != Value::UNBOUND)
+        pressed || (busy && self.var(self.known_captured(Known::QuitFlag)) != Value::NIL && self.var(self.known_captured(Known::QuitFlag)) != Value::UNBOUND)
     }
 
     /// Whether a native loop's entry should stop before it starts, as
@@ -601,7 +605,8 @@ impl Vm {
     /// mutator that is not its process's own (`Mutator::process_signals`).
     pub(crate) fn debug_event_mask(&self) -> u8 {
         if !self.mutator.process_signals { return 0; }
-        let [variable, events @ ..] = self.debug_event_slots;
+        use crate::known::Known;
+        let [variable, events @ ..] = [Known::DebugOnEvent, Known::Sigusr2, Known::Sigusr1].map(|k| self.known_captured(k));
         let value = self.var(variable);
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
@@ -698,9 +703,16 @@ impl Vm {
     /// Any other error SOURCE's evaluation ends with.
     pub fn eval_as_wait(&mut self, source: &str) -> crate::Result<Option<crate::Local<'_>>> {
         // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM, or none for a quit, whose flag is a constant
-        let (result, quit) = self.quit_watched(|vm| vm.eval_source_raw(source));
+        let value = self.as_wait(|vm| vm.eval_source_raw(source))?;
+        Ok(value.map(|value| crate::Local::new(self, value)))
+    }
+
+    /// RUN as `eval_as_wait` runs its source: a quit that ends it is the
+    /// next read's quit character, and the value None.
+    pub(crate) fn as_wait<T>(&mut self, run: impl FnOnce(&mut Self) -> crate::Result<T>) -> crate::Result<Option<T>> {
+        let (result, quit) = self.quit_watched(run);
         match result {
-            Ok(value) => Ok(Some(crate::Local::new(self, value))),
+            Ok(value) => Ok(Some(value)),
             Err(_) if quit => {
                 // The quit ends here: nothing further unwinds from it.
                 self.mutator.quit_unwinding = false;

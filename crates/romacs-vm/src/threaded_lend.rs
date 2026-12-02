@@ -98,7 +98,6 @@ impl Engine<'_> {
         let record = Suspended {
             code: std::mem::take(&mut self.code),
             entries: std::mem::take(&mut self.entries),
-            rest: std::mem::take(&mut self.rest),
             apply_function: self.apply_function.take(),
             controls: std::mem::take(&mut self.controls),
             escape: self.escape.take(),
@@ -115,7 +114,6 @@ impl Engine<'_> {
         let record = self.vm.mutator_rest.suspended.pop().expect("this engine's suspended state");
         self.code = record.code;
         self.entries = record.entries;
-        self.rest = record.rest;
         self.apply_function = record.apply_function;
         self.controls = record.controls;
         self.escape = record.escape;

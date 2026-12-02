@@ -15,6 +15,7 @@
 //! Lisp-level operations on the VM. An escape out of a call comes back as
 //! `Err(())` with the escape waiting in `propagated_escape`, and the exit
 //! helper (`keyseq::read`) runs the read's cleanup before handing it on.
+use crate::known::Known;
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use crate::prim::{Fault, ReadCall, land};
@@ -33,6 +34,7 @@ mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
+pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
 pub(crate) use step::{command_loop_step, reset};
 pub(crate) use turn::command_loop_prologue;
@@ -143,15 +145,15 @@ fn signal(vm: &mut Vm, fault: Fault) {
     }
 }
 /// A variable or symbol's name: its text, looked up each time, or a
-/// `Name`, whose slot is captured once (`slot_of`).
+/// `Known`, whose slot is captured once (`Vm::known_slot`).
 trait Named: Copy {
     fn slot(self, vm: &mut Vm) -> usize;
 }
 impl Named for &str {
     fn slot(self, vm: &mut Vm) -> usize { vm.slot(self) }
 }
-impl Named for Name {
-    fn slot(self, vm: &mut Vm) -> usize { slot_of(vm, self) }
+impl Named for Known {
+    fn slot(self, vm: &mut Vm) -> usize { vm.known_slot(self) }
 }
 impl<T: Named> Named for &T {
     fn slot(self, vm: &mut Vm) -> usize { (*self).slot(vm) }
@@ -164,166 +166,10 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
         _ => Value::NIL,
     }
 }
-/// The names the command step, its turn and its prologue read, write or
-/// call, as `Name`s: their slots are captured once per VM, on the loop's
-/// first use (`Reads::slots`), so a key looks no name up.
-macro_rules! names {
-    ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub(crate) enum Name { $($id,)* }
-        /// How many names the loop captures.
-        pub(crate) const NAME_COUNT: usize = [$($name,)*].len();
-        /// Their text, in `Name`'s order.
-        pub(crate) const NAMES: [&str; NAME_COUNT] = [$($name,)*];
-    };
-}
-names! {
-    ThisCommand = "this-command",
-    RealThisCommand = "real-this-command",
-    ThisOriginalCommand = "this-original-command",
-    ThisCommandKeysShiftTranslated = "this-command-keys-shift-translated",
-    DeactivateMark = "deactivate-mark",
-    NumInputKeys = "num-input-keys",
-    LastCommandEvent = "last-command-event",
-    RomacsKeySequenceCommand = "romacs--key-sequence-command",
-    RomacsKeySequenceRemapped = "romacs--key-sequence-remapped",
-    CurrentPrefixArg = "current-prefix-arg",
-    LastPrefixArg = "last-prefix-arg",
-    PrefixArg = "prefix-arg",
-    LastCommand = "last-command",
-    RealLastCommand = "real-last-command",
-    LastRepeatableCommand = "last-repeatable-command",
-    DefiningKbdMacro = "defining-kbd-macro",
-    MarkActive = "mark-active",
-    // HOST(delayed-variable): read and written through variable_value and assign_variable, which check the fence
-    TransientMarkMode = "transient-mark-mode",
-    PreCommandHook = "pre-command-hook",
-    PostCommandHook = "post-command-hook",
-    RomacsReadingCommandKeys = "romacs--reading-command-keys",
-    RomacsCommandLoopLevel = "romacs--command-loop-level",
-    RomacsMinibufferLevel = "romacs--minibuf-level",
-    RomacsSafeRunHooks = "romacs--safe-run-hooks",
-    Undefined = "undefined",
-    UndoAutoAddBoundary = "undo-auto--add-boundary",
-    RomacsCommandExecute = "romacs--command-execute",
-    CommandExecute = "command-execute",
-    CallInteractively = "call-interactively",
-    RomacsDeleteSelectionBeforeCommand = "romacs-delete-selection-before-command",
-    DeleteSelection = "delete-selection",
-    Disabled = "disabled",
-    ByteObsoleteInfo = "byte-obsolete-info",
-    Autoload = "autoload",
-    DebugOnNextCall = "debug-on-next-call",
-    UndoAutoBoundaries = "undo-auto--boundaries",
-    UndoAutoEnsureBoundary = "undo-auto--ensure-boundary",
-    UndoAutoNeedsBoundaryP = "undo-auto--needs-boundary-p",
-    AddToList = "add-to-list",
-    UndoAutoThisCommandAmalgamating = "undo-auto--this-command-amalgamating",
-    UndoAutoUndoablyChangedBuffers = "undo-auto--undoably-changed-buffers",
-    BufferUndoList = "buffer-undo-list",
-    RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
-    RunHooks = "run-hooks",
-    ActivateMarkHook = "activate-mark-hook",
-    Ignore = "ignore",
-    OwnerTurnStart = "owner--turn-start",
-    RomacsTurnEnd = "romacs-turn-end",
-    Command = "command",
-    CommandPrologue = "command-prologue",
-    Identity = "identity",
-    Only = "only",
-    Normal = "normal",
-    Throw = "throw",
-    Quit = "quit",
-    Error = "error",
-    TopLevel = "top-level",
-    RomacsCmdError = "romacs--cmd-error",
-    RomacsTopLevel1 = "romacs--top-level-1",
-    Keymap = "keymap",
-    LocalMap = "local-map",
-    Remap = "remap",
-    EventKind = "event-kind",
-    MouseClick = "mouse-click",
-    SwitchFrame = "switch-frame",
-    SelectWindow = "select-window",
-    Message = "message",
-    Noninteractive = "noninteractive",
-    ExecutingKbdMacro = "executing-kbd-macro",
-    InputDecodeMap = "input-decode-map",
-    LocalFunctionKeyMap = "local-function-key-map",
-    FunctionKeyMap = "function-key-map",
-    KeyTranslationMap = "key-translation-map",
-    LastNonmenuEvent = "last-nonmenu-event",
-    QuitFlag = "quit-flag",
-    UnreadCommandEvents = "unread-command-events",
-    InhibitRecordChar = "inhibit--record-char",
-    RomacsKbdMacroEvents = "romacs--kbd-macro-events",
-    RomacsKeyReadFunctions = "romacs--key-read-functions",
-    RomacsSequenceStartFunctions = "romacs--sequence-start-functions",
-    RomacsSequenceEndFunctions = "romacs--sequence-end-functions",
-    RomacsPrefixHelpFunctions = "romacs--prefix-help-functions",
-    RomacsMenuFilter = "romacs--menu-filter",
-    RunHookWithArgs = "run-hook-with-args",
-    RunHookWithArgsUntilSuccess = "run-hook-with-args-until-success",
-    TranslateUpperCaseKeyBindings = "translate-upper-case-key-bindings",
-    HelpChar = "help-char",
-    HelpEventList = "help-event-list",
-    PrefixHelpCommand = "prefix-help-command",
-    MinorModeOverridingMapAlist = "minor-mode-overriding-map-alist",
-    MinorModeMapAlist = "minor-mode-map-alist",
-    EmulationModeMapAlists = "emulation-mode-map-alists",
-    OverridingTerminalLocalMap = "overriding-terminal-local-map",
-    OverridingLocalMap = "overriding-local-map",
-    // The idle round's (idle.rs).
-    NoRecord = "no-record",
-    InhibitQuit = "inhibit-quit",
-    AutoSaveInterval = "auto-save-interval",
-    AutoSaveTimeout = "auto-save-timeout",
-    NumNonmacroInputEvents = "num-nonmacro-input-events",
-    SpecialEventMap = "special-event-map",
-    RomacsMinibufLevel = "romacs--minibuf-level",
-    RomacsLastAutoSave = "romacs--last-auto-save",
-    RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
-    RomacsGcIdleDelay = "romacs-gc-idle-delay",
-    RomacsGcIdleFactor = "romacs-gc-idle-factor",
-    RomacsEchoShown = "romacs--echo-shown",
-    RomacsTimersRun = "romacs--timers-run",
-    RomacsTimerRun = "romacs--timer-run",
-    RomacsTimerCheck = "romacs--timer-check",
-    RomacsProcessDispatchReady = "romacs-process-dispatch-ready",
-    RomacsFileNotifyDispatch = "romacs--file-notify-dispatch",
-    RomacsFileNotifyIdle = "romacs--file-notify-idle",
-    RomacsSpecialEvents = "romacs--special-events",
-    RomacsInotifyWatchList = "romacs--inotify-watch-list",
-    RomacsProcessIdle = "romacs--process-idle",
-    RomacsIsolateIdle = "romacs--isolate-idle",
-    RomacsIsolates = "romacs--isolates",
-    RomacsIsolateWaiting = "romacs--isolate-waiting",
-    RomacsAutoSave = "romacs--auto-save",
-    RomacsCollectIdle = "romacs--collect-idle",
-    RomacsSafepoint = "romacs--safepoint",
-    InternalTimerStartIdle = "internal-timer-start-idle",
-    RomacsHostEvent = "romacs--host-event",
-    RomacsSpecialEvent = "romacs--special-event",
-    RomacsPointer = "romacs-pointer",
-    RomacsPointerEvent = "romacs--pointer-event",
-    RomacsPointerLast = "romacs--pointer-last",
-}
 
-const TURN_COMMAND_VARIABLES: [Name; 4] = [Name::DeactivateMark, Name::ThisCommandKeysShiftTranslated,
-    Name::RomacsCommandLoopLevel, Name::RomacsMinibufferLevel];
+const TURN_COMMAND_VARIABLES: [Known; 4] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel];
 
-/// NAME's symbol slot, every name's captured on first use.
-pub(crate) fn slot_of(vm: &mut Vm, name: Name) -> usize {
-    if vm.reads.slots.is_none() {
-        let slots = NAMES.map(|text| vm.slot(text));
-        vm.reads.slots = Some(slots);
-    }
-    vm.reads.slots.as_ref().map_or(0, |slots| slots[name as usize])
-}
-/// NAME's symbol, as `intern` makes it from its slot (reader/build.rs).
-pub(crate) fn symbol(vm: &mut Vm, name: Name) -> Value {
-    Value::reference(slot_of(vm, name) + 1, 7)
-}
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access
 /// resolves it, when the variable's own path reaches the same cell.
@@ -344,6 +190,14 @@ fn read_at(vm: &mut Vm, slot: usize, stream: StreamId) -> Value {
         _ => Value::NIL,
     }
 }
+/// Whether the variable at SLOT holds nil in STREAM's cell, or as a variable
+/// when it is not one: nil itself, not void.
+fn nil_at(vm: &mut Vm, slot: usize, stream: StreamId) -> bool {
+    match stream_cell(vm, slot) {
+        Some(i) => vm.streams().cell(stream, i) == Value::NIL,
+        None => vm.variable_value(slot).is_ok_and(|value| value == Value::NIL),
+    }
+}
 /// Set the variable at SLOT in STREAM's cell, or the variable when it is
 /// not one (`stream_cell`), as GNU's C assigns it, telling no watcher; a
 /// tracked cell as `read_at` reads it.
@@ -358,8 +212,8 @@ fn write_at(vm: &mut Vm, slot: usize, stream: StreamId, value: Value) -> crate::
 }
 /// The current value of the variable NAME, nil when void: a context cell
 /// read from the current stream.
-fn get(vm: &mut Vm, name: Name) -> Value {
-    let slot = slot_of(vm, name);
+fn get(vm: &mut Vm, name: Known) -> Value {
+    let slot = vm.known_slot(name);
     let stream = vm.stream();
     read_at(vm, slot, stream)
 }
@@ -367,12 +221,12 @@ fn get(vm: &mut Vm, name: Name) -> Value {
 /// command loop's own writes (DESIGN §2.3). A context cell is written in
 /// the current stream through `Streams::store`, as GNU's `kset_*` and
 /// `Vthis_command =` assign the KBOARD and the global.
-fn put(vm: &mut Vm, name: Name, value: Value) -> Done<()> {
+fn put(vm: &mut Vm, name: Known, value: Value) -> Done<()> {
     put_raw(vm, name, value).map_err(|error| escape(vm, error))
 }
 /// `put`, its failure the engine's text.
-fn put_raw(vm: &mut Vm, name: Name, value: Value) -> crate::Result<()> {
-    let slot = slot_of(vm, name);
+fn put_raw(vm: &mut Vm, name: Known, value: Value) -> crate::Result<()> {
+    let slot = vm.known_slot(name);
     let stream = vm.stream();
     write_at(vm, slot, stream, value)
 }
@@ -381,7 +235,7 @@ fn put_raw(vm: &mut Vm, name: Name, value: Value) -> crate::Result<()> {
 /// from the current stream, and restored into the stream they were read
 /// from, whatever stream the interactive spec made current
 /// (`restore_command_context`).
-const COMMAND_CONTEXT: [Name; 4] = [Name::ThisCommand, Name::ThisOriginalCommand, Name::RealThisCommand, Name::LastCommand];
+const COMMAND_CONTEXT: [Known; 4] = [Known::ThisCommand, Known::ThisOriginalCommand, Known::RealThisCommand, Known::LastCommand];
 
 impl Vm {
     /// `call-interactively`'s saved command variables and
@@ -389,8 +243,8 @@ impl Vm {
     pub(crate) fn command_context(&mut self) -> ([Value; 5], StreamId) {
         let stream = self.stream();
         let mut values = [Value::NIL; 5];
-        for (value, name) in values.iter_mut().zip(COMMAND_CONTEXT.iter().chain(&[Name::CurrentPrefixArg])) {
-            let slot = slot_of(self, *name);
+        for (value, name) in values.iter_mut().zip(COMMAND_CONTEXT.iter().chain(&[Known::CurrentPrefixArg])) {
+            let slot = self.known_slot(*name);
             *value = read_at(self, slot, stream);
         }
         (values, stream)
@@ -398,15 +252,15 @@ impl Vm {
     /// callint.c:792-795: the command variables restored into STREAM.
     pub(crate) fn restore_command_context(&mut self, stream: StreamId, values: [Value; 4]) -> crate::Result<()> {
         for (value, name) in values.into_iter().zip(COMMAND_CONTEXT) {
-            let slot = slot_of(self, name);
+            let slot = self.known_slot(name);
             write_at(self, slot, stream, value)?;
         }
         Ok(())
     }
 }
 /// Whether NAME is a function, as `fboundp` answers.
-fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
-    let symbol = symbol(vm, name);
+fn fboundp_at(vm: &mut Vm, name: Known) -> bool {
+    let symbol = vm.known_symbol(name);
     crate::prim::Leaf::new(vm).symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
 }
 /// Set the variable NAME as GNU's C assigns it. A watched variable is set
@@ -496,7 +350,7 @@ fn call_to<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, args: RootFrame, out: Option<(
     });
     outcome
 }
-/// The arguments of a call the loop makes by `Name`: at most two, rooted
+/// The arguments of a call the loop makes by `Known`: at most two, rooted
 /// with the function in one frame, with no list built for them.
 pub(super) struct Args {
     values: [Value; 2],
@@ -516,11 +370,11 @@ impl Args {
 }
 
 /// The function NAME called on the arguments ARGS gives, its value dropped.
-fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Name, a: A,
+fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Known, a: A,
     args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
     let frame = m.leaf(a, move |vm, a| {
         let Args { values: [first, second], count } = args(vm, a);
-        let call = [symbol(vm, name), first, second];
+        let call = [vm.known_symbol(name), first, second];
         vm.root_frame(&call[..=count])
     });
     call_to(m, gc, frame, None)

@@ -656,6 +656,32 @@ error event raised on a session, newest first, and `sent' each line written."
       (should-not (romacs-agent-store-queued id))
       (should-not (file-exists-p mark)))))
 
+(ert-deftest romacs-agent-a-kept-message-keeps-its-body ()
+  ;; A task's message queued behind a running turn, as romacs_task_send
+  ;; queues it: its text is its item's, its message naming none.  Kept
+  ;; across a restart, it reaches its harness with that text in its
+  ;; envelope, never an empty one.
+  (require 'romacs-agent-tools)
+  (romacs-agent-test-with-store
+    (make-directory (file-name-directory (romacs-agent-store--file)) t)
+    (should (romacs-agent-store--open))
+    (let* ((id "b2b2b2b2-0000-4000-8000-000000000000")
+           (parent (romacs-agent--make :id "b3b3b3b3-0000-4000-8000-000000000000" :harness 'claude
+                                       :state 'idle :title "lead"))
+           (session (romacs-agent-test-attach
+                     (romacs-agent--make :id id :harness 'claude :state 'running :title "kept")
+                     t))
+           (message (romacs-agent-tools--message "parent" parent))
+           (sent nil))
+      (romacs-agent-send-later session "the ruling" nil nil nil (list message))
+      (let ((again (romacs-agent--make :id id :harness 'claude :state 'idle :title "kept")))
+        (romacs-agent-test-attach again t)
+        (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
+        (should (= (length sent) 1))
+        (should (string-match-p (format "<romacs-message id=\"%s\"[^>]*>\nthe ruling\n</romacs-message>"
+                                        (plist-get message :id))
+                                (gethash "content" (gethash "message" (car sent)))))))))
+
 (ert-deftest romacs-agent-a-message-json-cannot-carry-is-kept-by-no-store ()
   ;; A raw byte (a Lisp caller's string): its row is JSON too, so it is
   ;; not kept, the call is not refused by the store, and it is let go at

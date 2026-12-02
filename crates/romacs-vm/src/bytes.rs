@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, ops::Range};
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct BufferState {
     pub(crate) name: Option<String>,
+    /// The slot registering it under NAME (`#:vm2-buffer:NAME`), while live.
+    pub(crate) name_slot: Option<usize>,
     /// Session-local identity in the host's window snapshots, assigned on use.
     #[snapshot(fresh)]
     pub(crate) display_id: u64,
@@ -32,7 +34,7 @@ pub(crate) struct BufferState {
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
     }
 }
 impl BufferState {
@@ -44,7 +46,7 @@ impl BufferState {
         if len == 0 { return; }
         self.modification.changed(len, true);
     }
-    pub(crate) fn kill(&mut self) { self.live = false; self.name = None; }
+    pub(crate) fn kill(&mut self) { self.live = false; self.name = None; self.name_slot = None; }
     pub(crate) fn storage_bytes(&self, capacity: bool) -> usize {
         self.name.as_ref().map_or(0, |n| if capacity { n.capacity() } else { n.len() })
     }

@@ -51,6 +51,14 @@ impl<'a> Reader<'a> {
     pub(crate) fn done(&self) -> bool {
         self.at == self.data.len()
     }
+    /// The bytes not read yet.
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        &self.data[self.at..]
+    }
+    /// Pass over the next N bytes, which `rest` shows.
+    pub(crate) fn skip(&mut self, n: usize) {
+        self.at = (self.at + n).min(self.data.len());
+    }
     #[inline]
     pub(crate) fn byte(&mut self) -> Result<u8> {
         let b = *self.data.get(self.at).ok_or("compiled Lisp artifact truncated")?;

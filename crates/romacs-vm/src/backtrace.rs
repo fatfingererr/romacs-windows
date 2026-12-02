@@ -21,7 +21,6 @@ pub(super) enum Arguments {
 pub(super) struct Activation {
     pub token: usize,
     pub function: Value,
-    resolved: Value,
     args: Arguments,
     pub dynamic: usize,
 }
@@ -71,7 +70,6 @@ impl Backtrace {
     pub fn enter(
         &mut self,
         function: Value,
-        resolved: Value,
         args: Arguments,
         dynamic: usize,
     ) -> usize {
@@ -86,7 +84,6 @@ impl Backtrace {
         self.frames.push(Activation {
             token,
             function,
-            resolved,
             args,
             dynamic,
         });
@@ -135,13 +132,12 @@ impl Backtrace {
         self.only.clear();
         calls
     }
-    pub fn resolve_pending(&mut self, resolved: Value) {
-        self.frames
-            .last_mut()
-            .expect("pending call activation")
-            .resolved = resolved;
-    }
     pub fn leave(&mut self, mark: usize) {
+        // Only an `apply` call copies its arguments (`copied`).
+        if self.arguments.is_empty() {
+            self.frames.truncate(mark);
+            return;
+        }
         let copied = self.frames.get(mark..).into_iter().flatten().find_map(|frame| match &frame.args {
             Arguments::Copied(range) => Some(range.start),
             Arguments::Registers { .. } => None,
@@ -162,7 +158,6 @@ impl Backtrace {
     pub fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for frame in &mut self.frames {
             visit(&mut frame.function);
-            visit(&mut frame.resolved);
         }
         for value in &mut self.arguments {
             visit(value);

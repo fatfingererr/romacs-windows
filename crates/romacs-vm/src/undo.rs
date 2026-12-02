@@ -486,7 +486,7 @@ impl Vm {
         // undo-inhibit-record-point stops both records; read it only when
         // one would be made.
         if !unmodified && !records_point { return Ok(()); }
-        let inhibit = self.change_slots().inhibit_record_point;
+        let inhibit = self.known_slot(Known::UndoInhibitRecordPoint);
         if !matches!(self.variable_value(inhibit)?, Value::NIL | Value::UNBOUND) { return Ok(()); }
         if unmodified { self.record_first_change_in(buffer)?; }
         if records_point {

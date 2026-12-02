@@ -9,7 +9,7 @@
 //! a bare `Vm::new()' stays bare. Its `romacs--before-change' and
 //! `romacs--after-change' bridge the changes not yet on the native entries.
 use super::*;
-use crate::insdel::Typing;
+use crate::known::Known;
 use super::change::{self, Entered, Resume};
 
 /// Whether the Lisp half must be installed before a change runs Lisp.
@@ -213,7 +213,7 @@ defsubr! { name = "delete-char", gnu = "cmds.c:221", effect = Global,
 fn delete_char(cx, n: Value; optional killflag: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     if count.abs() < 2 && !amalgamate(cx)? {
-        return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: delete_chars, saved: vec![n, killflag] });
+        return Ok(Step::Call { f: cx.known_symbol(Known::UndoAutoAmalgamate), args: vec![], then: delete_chars, saved: vec![n, killflag] });
     }
     delete_chars(cx, Value::NIL, &[n, killflag])
 }}
@@ -253,14 +253,14 @@ const SELF_INSERT: i64 = 8;
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
 fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
-    let event = cx.typing_symbol(Typing::LastCommandEvent);
+    let event = cx.known_symbol(Known::LastCommandEvent);
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }
     let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
-    let table = cx.typing_symbol(Typing::TranslationTableForInput);
+    let table = cx.known_symbol(Known::TranslationTableForInput);
     if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
         if !amalgamate(cx)? {
-            return Ok(Step::Call { f: cx.typing_symbol(Typing::UndoAutoAmalgamate), args: vec![], then: self_insert_char, saved: vec![c] });
+            return Ok(Step::Call { f: cx.known_symbol(Known::UndoAutoAmalgamate), args: vec![], then: self_insert_char, saved: vec![c] });
         }
         return self_insert_char(cx, Value::NIL, &[c]);
     }
@@ -273,23 +273,23 @@ fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
 /// unbound, false for the Lisp call. It decides before it writes, so a
 /// case it leaves to Lisp has changed nothing.
 fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let function = cx.typing_symbol(Typing::UndoAutoAmalgamate);
+    let function = cx.known_symbol(Known::UndoAutoAmalgamate);
     if cx.symbol_function(function)? == Value::NIL { return Ok(true); }
-    for name in [Typing::UndoAutoAmalgamate, Typing::UndoAutoLastBoundaryAmalgamatingNumber] {
+    for name in [Known::UndoAutoAmalgamate, Known::UndoAutoLastBoundaryAmalgamatingNumber] {
         if !cx.typing_function_own(name) { return Ok(false); }
     }
-    let cause_symbol = cx.typing_symbol(Typing::UndoAutoLastBoundaryCause);
+    let cause_symbol = cx.known_symbol(Known::UndoAutoLastBoundaryCause);
     let Some(cause) = cx.variable_value(cause_symbol)? else { return Ok(false) };
     let (count, buffers) = cx.pair(cause).unwrap_or((Value::NIL, Value::NIL));
     let Some(plan) = amalgamation_plan(cx, count, buffers)? else { return Ok(false) };
     // A watched variable among those written is left to the Lisp, whose
     // setqs its watchers hear in order: decided before anything is written.
-    if !cx.typing_variable_plain(Typing::UndoAutoThisCommandAmalgamating)
-        || (plan == Amalgamation::Pop && !cx.typing_variable_plain(Typing::BufferUndoList))
-        || (plan == Amalgamation::Reset && !cx.typing_variable_plain(Typing::UndoAutoLastBoundaryCause)) {
+    if !cx.typing_variable_plain(Known::UndoAutoThisCommandAmalgamating)
+        || (plan == Amalgamation::Pop && !cx.typing_variable_plain(Known::BufferUndoList))
+        || (plan == Amalgamation::Reset && !cx.typing_variable_plain(Known::UndoAutoLastBoundaryCause)) {
         return Ok(false);
     }
-    let flag = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
+    let flag = cx.known_symbol(Known::UndoAutoThisCommandAmalgamating);
     cx.variable_set(flag, Value::TRUE)?;
     match plan {
         Amalgamation::Pop => {
@@ -318,13 +318,13 @@ enum Amalgamation { Flag, Pop, Reset }
 /// and the command repeats, else reset the cause; None for the Lisp.
 fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::result::Result<Option<Amalgamation>, Fault> {
     if count == Value::NIL { return Ok(Some(Amalgamation::Flag)); }
-    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Option<Value>, Fault> {
-        let symbol = cx.typing_symbol(name);
+    let value = |cx: &mut Leaf<'_>, name: Known| -> std::result::Result<Option<Value>, Fault> {
+        let symbol = cx.known_symbol(name);
         cx.variable_value(symbol)
     };
-    let limit = value(cx, Typing::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
+    let limit = value(cx, Known::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
     let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(None) };
-    let (Some(this), Some(last)) = (value(cx, Typing::ThisCommand)?, value(cx, Typing::LastCommand)?) else {
+    let (Some(this), Some(last)) = (value(cx, Known::ThisCommand)?, value(cx, Known::LastCommand)?) else {
         return Ok(None);
     };
     if !(count < limit && this == last) { return Ok(Some(Amalgamation::Reset)); }
@@ -361,7 +361,7 @@ fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// command's undo amalgamation.
 fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     if value.integer_value() == Some(2) {
-        let amalgamating = cx.typing_symbol(Typing::UndoAutoThisCommandAmalgamating);
+        let amalgamating = cx.known_symbol(Known::UndoAutoThisCommandAmalgamating);
         cx.variable_set(amalgamating, Value::NIL)?;
     }
     Ok(Step::Done(Value::NIL))
@@ -370,17 +370,17 @@ fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
 /// Whether internal_self_insert of C once calls no Lisp but its hooks: no
 /// overwriting, no abbrev to expand and no auto-fill after C.
 fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, Fault> {
-    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Value, Fault> {
-        let symbol = cx.typing_symbol(name);
+    let value = |cx: &mut Leaf<'_>, name: Known| -> std::result::Result<Value, Fault> {
+        let symbol = cx.known_symbol(name);
         Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
     };
-    if value(cx, Typing::OverwriteMode)? != Value::NIL {
+    if value(cx, Known::OverwriteMode)? != Value::NIL {
         let (point, _, zv) = cx.point_extent()?;
         if point < zv { return Ok(false); }
     }
-    if value(cx, Typing::AbbrevMode)? != Value::NIL { return Ok(false); }
-    if value(cx, Typing::AutoFillFunction)? == Value::NIL { return Ok(true); }
-    let chars = value(cx, Typing::AutoFillChars)?;
+    if value(cx, Known::AbbrevMode)? != Value::NIL { return Ok(false); }
+    if value(cx, Known::AutoFillFunction)? == Value::NIL { return Ok(true); }
+    let chars = value(cx, Known::AutoFillChars)?;
     let Some(code) = c.integer_value() else { return Ok(false) };
     let fills = if cx.kind(chars) == Kind::CharTable {
         cx.char_table_element(chars, code as usize)? != Value::NIL
@@ -393,7 +393,7 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
 /// The end of an insertion: self-insert-command's `post-self-insert-hook'.
 fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
     if kind & SELF_INSERT != 0 {
-        let hook = cx.typing_symbol(Typing::PostSelfInsertHook);
+        let hook = cx.known_symbol(Known::PostSelfInsertHook);
         return super::hook_walk::run_hook(cx, hook);
     }
     Ok(Step::Done(Value::NIL))

@@ -116,15 +116,11 @@ impl Leaf<'_> {
         true
     }
     #[inline]
-    pub(crate) fn typing_symbol(&mut self, s: crate::insdel::Typing) -> Value {
-        self.vm.typing_symbol(s)
-    }
-    #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: crate::insdel::Typing) -> bool {
+    pub(crate) fn typing_function_own(&mut self, s: crate::known::Known) -> bool {
         self.vm.typing_function_own(s)
     }
     #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: crate::insdel::Typing) -> bool {
+    pub(crate) fn typing_variable_plain(&mut self, s: crate::known::Known) -> bool {
         self.vm.typing_variable_plain(s)
     }
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {

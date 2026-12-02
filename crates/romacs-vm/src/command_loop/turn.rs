@@ -5,7 +5,7 @@
 //! returned, then the step's typing end. On beta nothing keeps a label stack
 //! (§2.7): KIND goes to the owner hooks and no further. The Lisp entry
 //! `romacs--turn` lands with its first caller (L1b-0).
-use super::{Args, Done, M, Name, arg, call_named, call_to, escape, landed, place, put, symbol};
+use super::{Args, Done, M, Known, arg, call_named, call_to, escape, landed, place, put};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::ReadCall;
@@ -24,14 +24,14 @@ const ENTRY: usize = 3;
 /// which is not called and starts nothing; `Some(false)` for the shipped
 /// no-op (`ignore`, owner.el), which need not be called; `Some(true)` for
 /// any other definition, advice included, which is called.
-fn hook(vm: &mut Vm, name: Name) -> Option<bool> {
-    let ignore = symbol(vm, Name::Ignore);
+fn hook(vm: &mut Vm, name: Known) -> Option<bool> {
+    let ignore = vm.known_symbol(Known::Ignore);
     definition(vm, name).map(|f| f != ignore)
 }
 
 /// The owner hook NAME's definition, `None` when void.
-fn definition(vm: &mut Vm, name: Name) -> Option<Value> {
-    let hook = symbol(vm, name);
+fn definition(vm: &mut Vm, name: Known) -> Option<Value> {
+    let hook = vm.known_symbol(name);
     match crate::prim::Leaf::new(vm).symbol_function(hook) {
         Ok(Value::NIL) | Err(_) => None,
         Ok(f) => Some(f),
@@ -43,8 +43,8 @@ fn definition(vm: &mut Vm, name: Name) -> Option<Value> {
 /// reaches, or to the last name when that is an autoload (called by name,
 /// so the evaluator loads it). `None` when void or `ignore`, not called.
 fn end_callable(vm: &mut Vm) -> Option<RootFrame> {
-    let ignore = symbol(vm, Name::Ignore);
-    let mut name = symbol(vm, Name::RomacsTurnEnd);
+    let ignore = vm.known_symbol(Known::Ignore);
+    let mut name = vm.known_symbol(Known::RomacsTurnEnd);
     // A cycle of aliases ends at a name, whose call signals as GNU's does.
     for _ in 0..ALIAS_LIMIT {
         if name == ignore { return None; }
@@ -64,7 +64,7 @@ const ALIAS_LIMIT: usize = 64;
 /// The KIND the owner hooks receive for a turn labelled LABEL: the
 /// prologue's is `command` (ownership's agreed set, Sol R3-S-B).
 fn owner_kind(vm: &mut Vm, label: Value) -> Value {
-    if label == symbol(vm, Name::CommandPrologue) { symbol(vm, Name::Command) } else { label }
+    if label == vm.known_symbol(Known::CommandPrologue) { vm.known_symbol(Known::Command) } else { label }
 }
 
 /// The turn SPEC (`LABEL`, `OBJECT`, `VALUE`) around BODY, its value in
@@ -75,7 +75,7 @@ fn owner_kind(vm: &mut Vm, label: Value) -> Value {
 /// Returns how the turn ended, after its close ran on every exit.
 pub(super) fn turn<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame, step: Option<StepId>,
     body: impl FnOnce(&mut M<'_, 'b>, Gc<'_, 'b>) -> Done<()>) -> Done<()> {
-    let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Name::OwnerTurnStart), end_callable(vm)));
+    let (start_hook, end_hook) = m.leaf((), |vm, ()| (hook(vm, Known::OwnerTurnStart), end_callable(vm)));
     let started = start(m, gc.by_ref(), spec, start_hook);
     let mut outcome = match started {
         Ok(_) => body(m, gc.by_ref()),
@@ -97,7 +97,7 @@ fn start<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, hook: Option<b
         Some(false) => return Ok(true),
         Some(true) => {}
     }
-    call_named(m, gc, Name::OwnerTurnStart, spec, |vm, spec| {
+    call_named(m, gc, Known::OwnerTurnStart, spec, |vm, spec| {
         let kind = owner_kind(vm, vm.rooted(spec, LABEL));
         Args::two(kind, vm.rooted(spec, OBJECT))
     })?;
@@ -127,13 +127,13 @@ fn end<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, spec: &RootFrame, callable: &RootF
 /// its `no-catch` error.
 fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
     if let Some(value) = normal {
-        let head = symbol(vm, Name::Normal);
+        let head = vm.known_symbol(Known::Normal);
         return vm.list_value(&[head, value]);
     }
-    let quit = symbol(vm, Name::Quit);
+    let quit = vm.known_symbol(Known::Quit);
     let error = match vm.mutator.propagated_escape {
         Some(Escape::Throw(tag, value)) => {
-            let head = symbol(vm, Name::Throw);
+            let head = vm.known_symbol(Known::Throw);
             return vm.list_value(&[head, tag, value]);
         }
         Some(Escape::Signal(condition, _) | Escape::Error { condition, .. }) if condition == quit => return vm.list_value(&[quit]),
@@ -141,7 +141,7 @@ fn outcome_value(vm: &mut Vm, normal: Option<Value>) -> Value {
         Some(Escape::Error { object, .. }) => object,
         Some(Escape::Normal(_)) | None => Value::NIL,
     };
-    let head = symbol(vm, Name::Error);
+    let head = vm.known_symbol(Known::Error);
     vm.list_value(&[head, error])
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn command_loop_prologue(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let place = place(&call);
     let ReadCall { m, gc, out, .. } = call;
     let spec = m.leaf(place, |vm, place| {
-        let label = symbol(vm, Name::CommandPrologue);
+        let label = vm.known_symbol(Known::CommandPrologue);
         vm.root_frame(&[label, Value::NIL, Value::NIL, arg(vm, place, 0)])
     });
     let outcome = turn(m, gc, &spec, None, |m, gc| recover(m, gc, &spec));
@@ -173,11 +173,11 @@ fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<
         call_to(m, gc.by_ref(), report, None)?;
     }
     m.leaf((), |vm, ()| {
-        for name in [Name::PrefixArg, Name::LastPrefixArg, Name::DeactivateMark] { put(vm, name, Value::NIL)?; }
+        for name in [Known::PrefixArg, Known::LastPrefixArg, Known::DeactivateMark] { put(vm, name, Value::NIL)?; }
         vm.store_stream(super::Store::Keys(&[], 0));
         Ok(())
     })?;
-    super::step::run_hook(m, gc, Name::PostCommandHook)?;
+    super::step::run_hook(m, gc, Known::PostCommandHook)?;
     m.leaf((), |vm, ()| super::step::rotate(vm))
 }
 
@@ -185,14 +185,14 @@ fn recover<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, spec: &RootFrame) -> Done<
 /// report of `(error DATA)` (`romacs--cmd-error` on DATA), `top-level`'s
 /// form (`romacs--top-level-1`), or none.
 fn report(vm: &mut Vm, entry: Value) -> Option<RootFrame> {
-    if entry == symbol(vm, Name::TopLevel) {
-        let top = symbol(vm, Name::RomacsTopLevel1);
+    if entry == vm.known_symbol(Known::TopLevel) {
+        let top = vm.known_symbol(Known::RomacsTopLevel1);
         return Some(vm.root_frame(&[top]));
     }
-    let error = symbol(vm, Name::Error);
+    let error = vm.known_symbol(Known::Error);
     let (head, rest) = vm.cons_pair(entry).ok()?;
     let data = (head == error).then(|| vm.cons_pair(rest).ok()).flatten()?.0;
-    let report = symbol(vm, Name::RomacsCmdError);
+    let report = vm.known_symbol(Known::RomacsCmdError);
     Some(vm.root_frame(&[report, data]))
 }
 
@@ -203,18 +203,18 @@ mod tests {
     #[test]
     fn owner_hooks_are_called_unless_shipped_or_void() {
         let mut vm = Vm::new();
-        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), None);
+        assert_eq!(hook(&mut vm, Known::OwnerTurnStart), None);
         vm.eval_source("(defalias 'owner--turn-start #'ignore)").unwrap();
-        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(false));
+        assert_eq!(hook(&mut vm, Known::OwnerTurnStart), Some(false));
         vm.eval_source("(defun owner--turn-start (_kind _object) nil)").unwrap();
-        assert_eq!(hook(&mut vm, Name::OwnerTurnStart), Some(true));
+        assert_eq!(hook(&mut vm, Known::OwnerTurnStart), Some(true));
     }
 
     /// A turn ends its step's typing.
     #[test]
     fn a_turn_ends_its_steps_typing() {
         fn labelled<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, id: StepId) -> bool {
-            let spec = m.leaf((), |vm, ()| { let label = symbol(vm, Name::Command); vm.root_frame(&[label, Value::NIL, Value::NIL]) });
+            let spec = m.leaf((), |vm, ()| { let label = vm.known_symbol(Known::Command); vm.root_frame(&[label, Value::NIL, Value::NIL]) });
             let outcome = turn(m, gc, &spec, Some(id), |_, _| Ok(()));
             m.leaf(spec, Vm::drop_frame);
             outcome.is_ok()
@@ -232,7 +232,7 @@ mod tests {
         let shown = |vm: &mut Vm, v: Value| vm.display(v).unwrap();
         let normal = outcome_value(&mut vm, Some(value));
         assert_eq!(shown(&mut vm, normal), "(normal v)");
-        let (tag, quit, error) = (vm.intern("done"), symbol(&mut vm, Name::Quit), symbol(&mut vm, Name::Error));
+        let (tag, quit, error) = (vm.intern("done"), vm.known_symbol(Known::Quit), vm.known_symbol(Known::Error));
         vm.mutator.propagated_escape = Some(Escape::Throw(tag, value));
         let thrown = outcome_value(&mut vm, None);
         assert_eq!(shown(&mut vm, thrown), "(throw done v)");

@@ -16,7 +16,8 @@
 use super::*;
 use super::hook_walk;
 use super::insdel::fixnum;
-use crate::insdel::{Prepared, Typing};
+use crate::insdel::Prepared;
+use crate::known::Known;
 
 type Answer<T> = std::result::Result<T, Fault>;
 
@@ -127,10 +128,10 @@ pub(crate) fn before(cx: &mut Leaf<'_>, beg: i64, end: i64, preserve: Option<i64
 /// the quiet insertion's own.
 pub(crate) fn quiet_before(cx: &mut Leaf<'_>, prepared: &Prepared, at: i64) -> Answer<bool> {
     if !prepared.before { return Ok(true); }
-    if prepared.others || prepared.inhibited || !cx.typing_variable_plain(Typing::InhibitModificationHooks) {
+    if prepared.others || prepared.inhibited || !cx.typing_variable_plain(Known::InhibitModificationHooks) {
         return Ok(false);
     }
-    let hook = cx.typing_symbol(Typing::BeforeChangeFunctions);
+    let hook = cx.known_symbol(Known::BeforeChangeFunctions);
     let Some(twins) = hook_walk::twins_of(cx, hook, prepared.hooks)? else { return Ok(false) };
     twins.run(cx, &[fixnum(at), fixnum(at)])
 }
@@ -142,7 +143,7 @@ fn before_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>>
         let step = match saved[PHASE].integer_value() {
             Some(UNDO) => {
                 saved[PHASE] = fixnum(MODIFY);
-                Some((cx.typing_symbol(Typing::UndoAutoUndoableChange), vec![]))
+                Some((cx.known_symbol(Known::UndoAutoUndoableChange), vec![]))
             }
             Some(MODIFY) => modify(cx, saved)?,
             Some(LOCK) => match lock(cx, saved)? {
@@ -170,7 +171,7 @@ fn before_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     match saved[PHASE].integer_value() {
         // prepare_to_modify_buffer_1 stores the region C's way, unheard.
         Some(SELECTED) => {
-            let selection = cx.typing_symbol(Typing::SavedRegionSelection);
+            let selection = cx.known_symbol(Known::SavedRegionSelection);
             cx.store_variable(selection, value)?;
             saved[PHASE] = fixnum(SIGNAL);
         }
@@ -227,7 +228,7 @@ fn lock(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Lock> {
     }
     if super::insdel::half_missing(cx)? { return Ok(Lock::Install); }
     saved[PHASE] = fixnum(SELECT);
-    Ok(Lock::Call((cx.typing_symbol(Typing::ChangeLock), vec![])))
+    Ok(Lock::Call((cx.known_symbol(Known::ChangeLock), vec![])))
 }
 
 /// select-active-regions: `region-extract-function' saves the region.
@@ -237,7 +238,7 @@ fn select(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
         return Ok(None);
     }
     saved[PHASE] = fixnum(SELECTED);
-    let extract = cx.typing_symbol(Typing::RegionExtractFunction);
+    let extract = cx.known_symbol(Known::RegionExtractFunction);
     let f = cx.variable_value(extract)?.unwrap_or(Value::NIL);
     Ok(Some((f, vec![Value::NIL])))
 }
@@ -249,13 +250,13 @@ fn select(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
 /// binding.
 fn signal(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<Value>)>> {
     let (beg, end) = (saved[BEG], saved[END]);
-    let first = cx.typing_symbol(Typing::FirstChangeHook);
+    let first = cx.known_symbol(Known::FirstChangeHook);
     let first = cx.change_unmodified()? && cx.variable_value(first)?.unwrap_or(Value::NIL) != Value::NIL;
     let mut walk = [Value::NIL; hook_walk::WIDTH];
     let mut lisp = first;
     if !first {
-        let watched = !cx.typing_variable_plain(Typing::InhibitModificationHooks);
-        let hook = cx.typing_symbol(Typing::BeforeChangeFunctions);
+        let watched = !cx.typing_variable_plain(Known::InhibitModificationHooks);
+        let hook = cx.known_symbol(Known::BeforeChangeFunctions);
         if let Some(w) = hook_walk::start(cx, hook)? {
             walk = w;
             lisp = watched || hook_walk::next(cx, &mut walk, &[beg, end])?.is_some();
@@ -270,7 +271,7 @@ fn signal(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
     saved[PHASE] = fixnum(SIGNALLED);
     let mut args = vec![beg, end, saved[PRESERVE], flag(first), Value::NIL];
     args.extend_from_slice(&walk);
-    Ok(Some((cx.typing_symbol(Typing::SignalBeforeChange), args)))
+    Ok(Some((cx.known_symbol(Known::SignalBeforeChange), args)))
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +307,7 @@ fn signal_before_change(cx, beg: Value, end: Value, preserve: Value, first: Valu
     let mut args = vec![beg, end, preserve, first, bound];
     args.extend_from_slice(walk);
     if bound == Value::NIL && !bind_inhibition(cx)? {
-        return bounce(cx, Typing::SignalBeforeChange, args);
+        return bounce(cx, Known::SignalBeforeChange, args);
     }
     let mut saved = vec![Value::NIL; S_WIDTH];
     saved[S_PHASE] = fixnum(if first != Value::NIL { FIRST } else { BEFORE });
@@ -326,28 +327,28 @@ fn unbound_if_done(cx: &mut Leaf<'_>, next: Next) -> Next {
 /// `inhibit-modification-hooks' bound to t for this activation: false when
 /// a watcher hears it, for the Lisp `let' (`bounce').
 fn bind_inhibition(cx: &mut Leaf<'_>) -> Answer<bool> {
-    let inhibit = cx.typing_symbol(Typing::InhibitModificationHooks);
+    let inhibit = cx.known_symbol(Known::InhibitModificationHooks);
     cx.bind_for_step(inhibit, Value::TRUE)
 }
 
 /// Run the entry NAME again on ARGS, its BOUND argument set, inside the
 /// Lisp half's `romacs--bound-change', whose `let' the watchers hear.
-fn bounce(cx: &mut Leaf<'_>, name: Typing, mut args: Vec<Value>) -> Next {
+fn bounce(cx: &mut Leaf<'_>, name: Known, mut args: Vec<Value>) -> Next {
     if super::insdel::half_missing(cx)? {
         let mut saved = vec![fixnum(name as i64)];
         saved.extend(args);
         return super::insdel::install_half(cx, rebounce, saved);
     }
-    let bound = if matches!(name, Typing::SignalBeforeChange) { 4 } else { 6 };
+    let bound = if matches!(name, Known::SignalBeforeChange) { 4 } else { 6 };
     args[bound] = Value::TRUE;
-    let mut call = vec![cx.typing_symbol(name)];
+    let mut call = vec![cx.known_symbol(name)];
     call.extend(args);
     Ok(Step::Call { f: cx.intern("romacs--bound-change"), args: call, then: returned, saved: vec![] })
 }
 
 fn rebounce(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let before = saved[0].integer_value() == Some(Typing::SignalBeforeChange as i64);
-    bounce(cx, if before { Typing::SignalBeforeChange } else { Typing::SignalAfterChange }, saved[1..].to_vec())
+    let before = saved[0].integer_value() == Some(Known::SignalBeforeChange as i64);
+    bounce(cx, if before { Known::SignalBeforeChange } else { Known::SignalAfterChange }, saved[1..].to_vec())
 }
 
 fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
@@ -405,7 +406,7 @@ fn signal_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// `before-change-functions'.
 fn first_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<Value>)>> {
     if saved[S_WALK] == Value::NIL {
-        let hook = cx.typing_symbol(Typing::FirstChangeHook);
+        let hook = cx.known_symbol(Known::FirstChangeHook);
         let Some(w) = hook_walk::start(cx, hook)? else {
             start_before(cx, saved)?;
             return Ok(None);
@@ -422,7 +423,7 @@ fn first_change(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value,
 
 /// The walk of `before-change-functions' from its start.
 fn start_before(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<()> {
-    let hook = cx.typing_symbol(Typing::BeforeChangeFunctions);
+    let hook = cx.known_symbol(Known::BeforeChangeFunctions);
     let w = hook_walk::start(cx, hook)?.unwrap_or([Value::NIL; hook_walk::WIDTH]);
     saved[S_WALK..].copy_from_slice(&w);
     saved[S_PHASE] = fixnum(BEFORE);
@@ -527,11 +528,11 @@ fn after_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>> 
         // The deferred-change queue is the Lisp half's.
         Some(DEFER) => {
             saved[A_PHASE] = fixnum(AFTER_DONE);
-            Some((Typing::DeferAfterChange, saved[A_BEG..A_BEG + 3].to_vec()))
+            Some((Known::DeferAfterChange, saved[A_BEG..A_BEG + 3].to_vec()))
         }
         Some(DRAIN) if cx.after_changes_pending()? => {
             saved[A_PHASE] = fixnum(AFTER);
-            Some((Typing::CombineAfterChangeExecute, vec![]))
+            Some((Known::CombineAfterChangeExecute, vec![]))
         }
         Some(DRAIN | AFTER) => {
             saved[A_PHASE] = fixnum(AFTER_DONE);
@@ -541,22 +542,22 @@ fn after_run(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> Answer<Option<Step>> 
                 && bind_inhibition(cx)? {
                 return signalled_after(cx, &args, result).map(Some);
             }
-            Some((Typing::SignalAfterChange, args))
+            Some((Known::SignalAfterChange, args))
         }
         _ => None,
     };
     let Some((name, args)) = call else { return Ok(None) };
-    if !matches!(name, Typing::SignalAfterChange) && super::insdel::half_missing(cx)? {
-        saved[A_PHASE] = fixnum(if matches!(name, Typing::DeferAfterChange) { DEFER } else { DRAIN });
+    if !matches!(name, Known::SignalAfterChange) && super::insdel::half_missing(cx)? {
+        saved[A_PHASE] = fixnum(if matches!(name, Known::DeferAfterChange) { DEFER } else { DRAIN });
         return super::insdel::install_half(cx, after_called, std::mem::take(saved)).map(Some);
     }
-    Ok(Some(Step::Call { f: cx.typing_symbol(name), args, then: after_called, saved: std::mem::take(saved) }))
+    Ok(Some(Step::Call { f: cx.known_symbol(name), args, then: after_called, saved: std::mem::take(saved) }))
 }
 
 /// signal_after_change's arguments when it has Lisp to run: the hooks,
 /// the overlays' or, after an insertion, the text's insert hooks.
 fn after_signal(cx: &mut Leaf<'_>, saved: &[Value]) -> Answer<Option<Vec<Value>>> {
-    let hook = cx.typing_symbol(Typing::AfterChangeFunctions);
+    let hook = cx.known_symbol(Known::AfterChangeFunctions);
     let (behind, in_front, overlays) = (saved[A_BEG + 3], saved[A_BEG + 4], saved[A_BEG + 5]);
     let insertion = saved[A_BEG + 2] == fixnum(0);
     if cx.variable_value(hook)?.unwrap_or(Value::NIL) == Value::NIL && overlays == Value::NIL
@@ -601,7 +602,7 @@ const T_DONE: i64 = 4;
 defsubr! { name = "romacs--signal-after-change", gnu = "insdel.c:2381", effect = Global,
 fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value, in_front: Value, overlays: Value, bound: Value) -> Step {
     if bound == Value::NIL && !bind_inhibition(cx)? {
-        return bounce(cx, Typing::SignalAfterChange, vec![beg, end, length, behind, in_front, overlays, bound]);
+        return bounce(cx, Known::SignalAfterChange, vec![beg, end, length, behind, in_front, overlays, bound]);
     }
     signalled_after(cx, &[beg, end, length, behind, in_front, overlays], Value::NIL)
 }}
@@ -614,7 +615,7 @@ fn signalled_after(cx: &mut Leaf<'_>, args: &[Value], result: Value) -> Next {
     saved[T_PHASE] = fixnum(T_HOOK);
     saved[T_BEG..T_BEG + 5].copy_from_slice(&args[..5]);
     (saved[T_PAIRS], saved[T_RESULT]) = (args[5], result);
-    let hook = cx.typing_symbol(Typing::AfterChangeFunctions);
+    let hook = cx.known_symbol(Known::AfterChangeFunctions);
     if let Some(w) = hook_walk::start(cx, hook)? {
         saved[T_WALK..T_RESULT].copy_from_slice(&w);
         saved[T_RESET] = fixnum(cx.hold_reset(hook) as i64);

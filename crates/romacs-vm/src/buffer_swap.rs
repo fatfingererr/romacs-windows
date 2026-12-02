@@ -12,6 +12,7 @@ use crate::data::Object;
 /// What stays with a buffer when its text leaves.
 struct Identity {
     name: Option<String>,
+    name_slot: Option<usize>,
     display_id: u64,
     live: bool,
     inhibit_buffer_hooks: bool,
@@ -32,6 +33,7 @@ fn take_identity(object: &mut Object) -> Identity {
             state.defun_start = None;
             Identity {
                 name: state.name.take(),
+                name_slot: state.name_slot.take(),
                 display_id: state.display_id,
                 live: state.live,
                 inhibit_buffer_hooks: state.inhibit_buffer_hooks,
@@ -57,6 +59,7 @@ fn put_identity(object: &mut Object, id: Identity) {
     macro_rules! put {
         ($b:expr) => {{
             $b.state.name = id.name;
+            $b.state.name_slot = id.name_slot;
             $b.state.display_id = id.display_id;
             $b.state.live = id.live;
             $b.state.inhibit_buffer_hooks = id.inhibit_buffer_hooks;

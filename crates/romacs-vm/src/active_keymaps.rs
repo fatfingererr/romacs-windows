@@ -8,7 +8,7 @@
 //! `minor-mode-map-alist` and each mode's variable, the `keymap` and
 //! `local-map` properties, the buffer's local map and the global map.
 use crate::{coordinates::ByteOffset, data::Object, prim::Fault, Value, Vm};
-use crate::command_loop::{Name, slot_of, symbol};
+use crate::known::Known;
 use std::collections::HashSet;
 
 type Faulty<T> = std::result::Result<T, Fault>;
@@ -38,9 +38,9 @@ impl Vm {
     /// The active keymaps of BUFFER, which is current.
     fn active_maps(&mut self, olp: bool, buffer: Value, position: Value) -> Faulty<Value> {
         let global = self.var(self.names["#:vm2-global-keymap"]);
-        let terminal = self.keymap_variable(Name::OverridingTerminalLocalMap)?;
+        let terminal = self.keymap_variable(Known::OverridingTerminalLocalMap)?;
         if olp && terminal == Value::NIL {
-            let overriding = self.keymap_variable(Name::OverridingLocalMap)?;
+            let overriding = self.keymap_variable(Known::OverridingLocalMap)?;
             if overriding != Value::NIL { return Ok(self.list_value(&[overriding, global])); }
         }
         let (local_map, keymap) = self.property_keymaps(buffer, position)?;
@@ -85,8 +85,8 @@ impl Vm {
     }
 
     /// NAME's value in the current buffer, nil when it is void.
-    fn keymap_variable(&mut self, name: Name) -> Faulty<Value> {
-        let slot = slot_of(self, name);
+    fn keymap_variable(&mut self, name: Known) -> Faulty<Value> {
+        let slot = self.known_slot(name);
         self.keymap_slot_value(slot)
     }
     fn keymap_slot_value(&mut self, slot: usize) -> Faulty<Value> {
@@ -120,7 +120,7 @@ impl Vm {
     /// the clicked string's properties, then those of the clicked buffer
     /// position, then the buffer's local map.
     fn property_keymaps(&mut self, buffer: Value, position: Value) -> Faulty<(Value, Value)> {
-        let (local, keymap) = (symbol(self, Name::LocalMap), symbol(self, Name::Keymap));
+        let (local, keymap) = (self.known_symbol(Known::LocalMap), self.known_symbol(Known::Keymap));
         if pair(self, position).is_none() {
             let extent = self.keymap_extent(buffer)?;
             let at = match (position.integer_value(), self.object_if(position)) {
@@ -199,7 +199,7 @@ impl Vm {
         let map = if value == Value::NIL { None } else { self.resolve_keymap(value) };
         Ok(match map {
             Some(map) => map,
-            None if property == symbol(self, Name::LocalMap) => {
+            None if property == self.known_symbol(Known::LocalMap) => {
                 let index = buffer.index(0).map_err(Fault::Error)? - 1;
                 *self.local_keymap(index)
             }
@@ -254,10 +254,10 @@ impl Vm {
     /// overriding alist, then `minor-mode-map-alist` less the modes that
     /// alist names.
     pub(crate) fn current_minor_mode_maps(&mut self) -> Faulty<Vec<(Value, Value)>> {
-        let overriding = self.keymap_variable(Name::MinorModeOverridingMapAlist)?;
-        let minor = self.keymap_variable(Name::MinorModeMapAlist)?;
+        let overriding = self.keymap_variable(Known::MinorModeOverridingMapAlist)?;
+        let minor = self.keymap_variable(Known::MinorModeMapAlist)?;
         let mut found = Vec::new();
-        let mut alists = self.keymap_variable(Name::EmulationModeMapAlists)?;
+        let mut alists = self.keymap_variable(Known::EmulationModeMapAlists)?;
         for _ in 0..=self.list_limit() {
             let Some((alist, rest)) = pair(self, alists) else { break };
             let alist = self.keymap_symbol_value(alist)?.unwrap_or(alist);

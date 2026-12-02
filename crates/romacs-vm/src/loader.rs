@@ -41,6 +41,9 @@ pub(super) struct Loader {
     regimes: Vec<SourceRegime>,
     /// The outer file's `(defvar X)`s, saved by each load in progress.
     file_specials: Vec<NameSet<String>>,
+    /// The last compiled load's local specials memo, with the slots its
+    /// names resolve to: another load's units start a memo of their own.
+    pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
 }
 impl Loader {
     pub(super) fn take_active(&mut self) -> LoadActive {

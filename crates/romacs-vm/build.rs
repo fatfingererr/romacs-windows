@@ -836,20 +836,34 @@ fn name_build_tree(root: &Path, out: &Path) {
     }
 }
 
+/// The Romacs release, the workspace's `[workspace.package]` version, as
+/// `ROMACS_VERSION` for `romacs-version` (prims/sysname.rs): this crate
+/// keeps a version of its own.
+fn release_version(workspace: &Path) {
+    let manifest = workspace.join("Cargo.toml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let text = fs::read_to_string(&manifest)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", manifest.display()));
+    let version = text
+        .split("[workspace.package]")
+        .nth(1)
+        .and_then(|section| section.lines().find_map(|line| line.trim().strip_prefix("version = ")))
+        .unwrap_or_else(|| panic!("{} names no [workspace.package] version", manifest.display()))
+        .trim_matches('"');
+    println!("cargo:rustc-env=ROMACS_VERSION={version}");
+}
+
 fn main() {
     let root = env::current_dir().unwrap();
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    release_version(&root.join("../.."));
     name_build_tree(&root, &out);
     generate_primitives(&root, &out);
     generate_variable_sites(&root, &out);
     let mut hash = runtime_epoch_build::build_hash(&root.join("../.."));
     println!("cargo:rerun-if-changed=src");
     sources(&root, &root.join("src"), &mut hash);
-    for path in [
-        root.join("Cargo.toml"),
-        root.join("build.rs"),
-        root.join("../../Cargo.lock"),
-    ] {
+    for path in [root.join("Cargo.toml"), root.join("build.rs"), root.join("../../Cargo.lock")] {
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path).unwrap_or_else(|error| {
             panic!(
