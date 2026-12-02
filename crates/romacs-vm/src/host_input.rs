@@ -176,6 +176,17 @@ pub enum NativeWindow {
 pub(crate) const HOST_INPUT_VARIABLE: &str = "romacs--host-input";
 
 impl Vm {
+    /// Present a nested input command using the same frame and host path as
+    /// a keyboard read, with the host still attached.
+    pub(super) fn redisplay_nested_input(&mut self) -> Result<()> {
+        if !self.has_host_input() || self.redisplay_inhibited()? { return Ok(()); }
+        threaded::toplevel(self, (), |mut m, gc, ()| threaded::redisplay(&mut m, gc, (), |vm, (), (started, frame)| {
+            paint_with(vm, started, frame, |vm, frame| {
+                vm.with_host_input(|host| host.redisplay(frame)).unwrap_or_else(|| Ok(Vec::new()))
+            })
+        }))
+    }
+
     /// Attach (Some) or detach (None) the host keyboard. While attached,
     /// `read-from-minibuffer' outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {
@@ -566,6 +577,11 @@ fn land_images<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<bool> {
 /// The frame frozen at START (`threaded::redisplay`), handed to the host to
 /// paint, and the layout it reports applied.
 fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>) -> Result<()> {
+    paint_with(vm, started, frame, |vm, frame| with_waiting(vm, |wait| wait.host.redisplay(frame)))
+}
+
+fn paint_with(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>,
+              submit: impl FnOnce(&mut Vm, HostFrame<'_>) -> Result<Vec<crate::WindowEnd>>) -> Result<()> {
     let frame = frame?;
     let snapshot = crate::host::monotonic().saturating_duration_since(started);
     let selected = vm.selected_window_value()?;
@@ -576,7 +592,7 @@ fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_i
     let input = vm.typing_awaits_frame();
     let mut submission = None;
     let painted = HostFrame { frame, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
-    let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
+    let ends = submit(vm, painted)?;
     match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
     hand_typing(vm);
     vm.display_apply_layout(&ends)?;

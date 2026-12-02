@@ -25,6 +25,8 @@ pub(crate) struct RootFrame {
     len: usize,
     /// Only compared, to refuse a frame of another VM.
     vm: *const Vm,
+    #[cfg(debug_assertions)]
+    turn: usize,
 }
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
@@ -647,21 +649,27 @@ impl Vm {
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {
         let base = self.mutator.external_roots.len();
         self.mutator.external_roots.extend_from_slice(values);
-        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self) }
+        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self),
+            #[cfg(debug_assertions)]
+            turn: self.active_turn_id(),
+        }
     }
     pub(crate) fn rooted(&self, frame: &RootFrame, i: usize) -> Value {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
+        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i]
     }
     pub(crate) fn set_rooted(&mut self, frame: &RootFrame, i: usize, value: Value) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
+        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i] = value;
     }
     /// FRAME's values, forwarded.
     pub(crate) fn rooted_values(&self, frame: &RootFrame) -> &[Value] {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
+        self.check_root_turn(frame);
         &self.mutator.external_roots[frame.base..frame.base + frame.len]
     }
     /// Release FRAME, returning its forwarded values.
@@ -673,8 +681,14 @@ impl Vm {
     }
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
+        self.check_root_turn(&frame);
         assert_eq!(self.mutator.external_roots.len(), frame.base + frame.len, "root frames are released in reverse order");
         self.mutator.external_roots.truncate(frame.base);
+    }
+    #[inline(always)]
+    fn check_root_turn(&self, _frame: &RootFrame) {
+        #[cfg(debug_assertions)]
+        assert_eq!(_frame.turn, self.active_turn_id(), "a root frame of another turn");
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
@@ -689,6 +703,30 @@ impl Vm {
     pub(crate) fn may_collect(&self, own: usize) -> bool {
         self.mutator.gc_holds == 0 && self.mutator.deferred_writes.is_empty()
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own
+    }
+    /// What still holds the VM on this turn at a proposed lend, if anything.
+    pub(super) fn may_switch(&self) -> std::result::Result<(), &'static str> {
+        if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
+        if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
+        if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
+        if self.aftermath_held() || self.mutator.quit_unwinding { return Err("cleanup-or-aftermath"); }
+        if !self.reads.idle() { return Err("keyboard-read"); }
+        if self.display_state.turn_switch_blocked() { return Err("redisplay"); }
+        if !self.mutator.retrap.is_empty() || self.mutator.rooted_write || self.mutator_rest.site_leaf != (0, 0) {
+            return Err("native-write");
+        }
+        if self.tracking.is_some() || crate::world::arena::routes_save_allocations() { return Err("world-build-or-copy"); }
+        if self.mutator.backtrace.observing() || self.profiler.held != 0 || self.profiler.active || self.profiler.debug_call {
+            return Err("debugger-or-profiler");
+        }
+        if self.names.get(crate::DEFERRED_ESCAPES).is_some_and(|&slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
+            return Err("deferred-escape");
+        }
+        if crate::host::mode() != crate::host::Mode::Off || crate::flight::active() { return Err("host-recording"); }
+        if crate::gap_probe::recording() { return Err("safepoint-gap-probe"); }
+        if crate::regexp::search_armed() { return Err("regexp-search"); }
+        if self.ui_switch_blocked() { return Err("host-ui"); }
+        Ok(())
     }
     /// Set the register stack aside (`Registers::suspend`).
     pub(crate) fn suspend_stack(&mut self) {
@@ -799,7 +837,7 @@ impl Vm {
     pub(crate) fn minor_chosen(&self) -> bool {
         // Owed where it can be paid: only a collection at a request's
         // boundary retires request code and starts the count again.
-        let code = self.mutator.stack.at_rest()
+        let code = self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty()
             && self.request_code.since_collection >= self.code_collection_threshold();
         !self.full_due() && !code && (self.minor_due() || (self.gc_stress.shift && self.minor_allowed()))
     }
@@ -1372,7 +1410,7 @@ impl Vm {
         self.keymap_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
     }
     /// Whether the host has a key press queued (`HostInput::key_pending').
-    fn host_key_pending(&mut self) -> bool {
+    pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
     }
     /// Forward the caller's roots and the evaluator and buffer roots at
@@ -1390,6 +1428,14 @@ impl Vm {
         {
             rewrite(v);
         }
+        for turn in &mut self.owner_turns.parked {
+            let tops = threaded::register_tops(&turn.mutator, &turn.rest, &self.functions);
+            for (file, top) in turn.mutator.stack.files_mut().zip(tops) {
+                file[..top].iter_mut().for_each(&mut *rewrite);
+            }
+            turn.mutator.thrown_no_catch.iter_mut().for_each(&mut *rewrite);
+        }
+        self.visit_turn_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
     }
 
@@ -1456,11 +1502,10 @@ impl Vm {
         lap.lap(&mut self.gc_times, Phase::Retire);
         // The code this collection traced, for the next one's pacing.
         self.gc_code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
-            + self.mutator_rest.execution.code_len()
-            + self.mutator_rest.suspended.iter().map(threaded::Suspended::code_len).sum::<usize>();
+            + self.retained_lowered_code();
         // Only a collection with no request running retires live request
         // code; one inside an engine must not postpone the next of those.
-        if self.mutator.stack.at_rest() {
+        if self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty() {
             self.reset_code_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
@@ -1635,10 +1680,10 @@ impl Vm {
             // every body still present was marked through its function.
             visit_function_values(f, &mut rewrite);
         }
-        for program in std::iter::once(&mut self.mutator_rest.execution).chain(self.mutator_rest.spare_programs.iter_mut()) {
+        for program in self.programs_mut() {
             program.visit_values(&mut |v| rewrite(v));
         }
-        for engine in &mut self.mutator_rest.suspended {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| rewrite(v));
         }
         self.conditions.visit_values(&mut |v| rewrite(v));
@@ -1684,6 +1729,11 @@ impl Vm {
             .into_iter()
             .filter(|&object| self.survives(symbols, regions, object))
             .collect();
+        let mut parked = std::mem::take(&mut self.owner_turns.parked);
+        for turn in &mut parked {
+            turn.mutator.thrown_no_catch.retain(|&object| self.survives(symbols, regions, object));
+        }
+        self.owner_turns.parked = parked;
         // GNU `sweep_weak_table (h, true)`: drop entries the rule rejects
         // before forwarding, which asserts that every rewritten Value is live.
         for &t in weak_tables {
@@ -2026,6 +2076,15 @@ impl Vm {
         for program in &mut self.mutator_rest.spare_programs {
             program.forget_code();
         }
+        for turn in &mut self.owner_turns.parked {
+            turn.mutator.resolved_buffer = None;
+            turn.rest.regexp_cache = Default::default();
+            for program in &mut turn.rest.spare_programs { program.forget_code(); }
+        }
+        for rest in &mut self.owner_turns.spare {
+            rest.regexp_cache = Default::default();
+            for program in &mut rest.spare_programs { program.forget_code(); }
+        }
     }
     /// A mark twin's mark (phoenix M2), in a process forked for it: the
     /// collection's own mark from ROOTS and everything the VM holds, on one
@@ -2146,7 +2205,7 @@ impl Vm {
         if let Some(changed) = minor_changed {
             return changed.to_vec();
         }
-        let active = !self.mutator.stack.at_rest();
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.parked.is_empty();
         let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
             .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
             .collect();
@@ -2163,9 +2222,10 @@ impl Vm {
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
         pending.extend(self.mutator.parked_bases.iter().flatten());
-        for engine in &mut self.mutator_rest.suspended {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
+        self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend(self.doomed_finalizers.iter().copied());
         // A minor's are the names made since the last collection, of
         // obarrays of their own too: the rest are old.
@@ -2213,11 +2273,18 @@ impl Vm {
         for &id in &self.region_young { state.region_marks[id] = false; }
         state.obarray_symbols_live = KeptSymbols::all();
     }
+    fn retained_lowered_code(&self) -> usize {
+        let engines = self.mutator_rest.suspended.iter()
+            .chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended));
+        self.programs().map(threaded::Program::code_len).sum::<usize>()
+            + engines.map(threaded::Suspended::code_len).sum::<usize>()
+    }
+
     /// The lowered code a mark starts from: suspended engines', whole. A
     /// minor (CHANGED given) reads lowered code as it reads functions, that
     /// of the changed alone (`Suspended::minor_values`).
     fn lowered_roots(&self, changed: Option<&[usize]>, value: &mut impl FnMut(Value)) {
-        for engine in &self.mutator_rest.suspended {
+        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended)) {
             match changed {
                 None => engine.code_values(value),
                 Some(changed) => engine.minor_values(changed, value),

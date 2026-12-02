@@ -17,7 +17,6 @@ pub(crate) struct ParkedBindings {
     depth: usize,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the turn scheduler (erlang-elisp) is its first caller"))]
 impl Vm {
     /// Set aside the current mutator's bindings above `from_depth`: each, newest
     /// first, puts back the value it saved and saves the turn's own. The

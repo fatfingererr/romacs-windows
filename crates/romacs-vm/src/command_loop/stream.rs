@@ -49,8 +49,13 @@ impl Default for InputStream {
     }
 }
 
+impl InputStream {
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.cells.iter_mut().chain(&mut self.keys).chain(&mut self.raw_keys).for_each(visit);
+    }
+}
+
 /// A write to a stream: the one door its fields have.
-#[derive(Clone, Copy)]
 pub(crate) enum Store<'a> {
     /// Context cell I becomes the value.
     Cell(u16, Value),
@@ -64,6 +69,8 @@ pub(crate) enum Store<'a> {
     SingleStart(usize),
     /// The raw keys of the read that ended.
     RawKeys(&'a [Value]),
+    /// Exchange the entire command context at an owner turn's lend.
+    Exchange(&'a mut InputStream),
 }
 
 /// The streams (GNU's `all_kboards`), reached through `Vm::streams` and
@@ -123,12 +130,13 @@ impl Streams {
             Store::TruncateKeys(n) => stream.keys.truncate(n),
             Store::SingleStart(n) => stream.single_key_start = n,
             Store::RawKeys(keys) => stream.raw_keys = keys.to_vec(),
+            Store::Exchange(state) => std::mem::swap(stream, state),
         }
     }
     /// Every Value the streams hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for stream in &mut self.table {
-            stream.cells.iter_mut().chain(stream.keys.iter_mut()).chain(stream.raw_keys.iter_mut()).for_each(&mut *visit);
+            stream.visit_values(visit);
         }
     }
 }

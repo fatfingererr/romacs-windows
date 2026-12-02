@@ -345,6 +345,7 @@ impl Vm {
         // retired, a collection due served, then what collections left.
         // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
         self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
+        self.finish_turn_exit();
         let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
         let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));
@@ -361,6 +362,11 @@ impl Vm {
     /// For an event no key can be (a negative character, an empty name), and
     /// as `host_command`.
     pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
+        self.queue_command_keys(events)?;
+        self.run_command("romacs--run-transport-command")
+    }
+
+    pub(super) fn queue_command_keys(&mut self, events: &[CommandEvent]) -> Result<()> {
         let unread = self.slot("unread-command-events");
         let mut queue = self.variable_value(unread)?;
         if queue == Value::UNBOUND { queue = Value::NIL; }
@@ -377,8 +383,7 @@ impl Vm {
             queue = self.alloc_cons(key, queue);
         }
         // A native write, telling no watcher, as GNU's C stores unread events.
-        self.assign_variable(unread, queue)?;
-        self.run_command("romacs--run-transport-command")
+        self.assign_variable(unread, queue)
     }
     /// EVENT as one complete key sequence (`command_keys`).
     ///

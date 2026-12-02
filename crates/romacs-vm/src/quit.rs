@@ -52,17 +52,37 @@ const BUSY: u32 = 1 << 31;
 /// A call's deadline passed (`arm_deadline'): taken, like a press, at the
 /// evaluator's next safepoint while it is busy, and only for that call.
 const DEADLINE: u32 = 1 << 30;
+pub(super) const INPUT_PENDING: u32 = 1 << 29;
+pub(super) const TURN_EXIT: u32 = 1 << 28;
+pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT;
 const PRESSES: u32 = 0xffff;
 
 /// Nanoseconds of the host's monotonic clock since this process first
 /// asked: a busy span's start, kept as one atomic word.
-fn clock() -> u64 {
+pub(super) fn clock() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let now = crate::host::monotonic();
     u64::try_from(now.saturating_duration_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl QuitSignal {
+    /// A physical key was published to the live input queue.
+    pub fn note_busy_input(&self) {
+        let _ = self.word.fetch_update(Ordering::Release, Ordering::Relaxed, |word| {
+            (word & (BUSY | INPUT_PENDING) == BUSY).then_some(word | INPUT_PENDING)
+        });
+    }
+
+    pub(super) fn note_input(&self) { self.word.fetch_or(INPUT_PENDING, Ordering::Release); }
+    pub(super) fn clear_input(&self) { self.word.fetch_and(!INPUT_PENDING, Ordering::Relaxed); }
+    pub(super) fn note_turn_exit(&self) { self.word.fetch_or(TURN_EXIT, Ordering::Relaxed); }
+
+    #[inline(always)]
+    pub(super) fn poll_word(&self) -> u32 {
+        self.word.load(Ordering::Acquire)
+    }
+
+    pub(super) fn busy_since(&self) -> u64 { self.since.load(Ordering::Relaxed) }
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
@@ -86,7 +106,7 @@ impl QuitSignal {
             self.since.store(clock(), Ordering::Relaxed);
         }
         let previous = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-            Some(if busy { word | BUSY } else { word & DEADLINE })
+            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT) })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
     }
@@ -198,8 +218,14 @@ impl Vm {
     /// whose input arrives as ordinary events (keyboard.c
     /// kbd_buffer_store_event sets `quit-flag' to `throw-on-input').
     pub(crate) fn quit_poll_due(&self) -> bool {
+        self.quit_poll_with(self.mutator.quit.poll_word())
+    }
+
+    #[inline]
+    pub(super) fn quit_poll_with(&self, word: u32) -> bool {
         let [flag, _, throw_on_input] = self.quit_variables();
-        self.mutator.quit.due() || (self.mutator.quit.busy() && (flag != Value::NIL || throw_on_input != Value::NIL))
+        word & (PRESSES | DEADLINE) != 0
+            || (word & BUSY != 0 && (flag != Value::NIL || throw_on_input != Value::NIL))
     }
 
     /// The one poll of a long native loop, between steps it can stop at,

@@ -37,6 +37,18 @@ pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
 impl Vm {
+    /// Command variables whose storage does not belong to an input stream.
+    pub(crate) fn turn_command_variables(&mut self) -> [Value; 2] {
+        [get(self, Name::DeactivateMark), get(self, Name::ThisCommandKeysShiftTranslated)]
+    }
+
+    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 2]) -> crate::Result<()> {
+        for (name, value) in [Name::DeactivateMark, Name::ThisCommandKeysShiftTranslated].into_iter().zip(values) {
+            put_raw(self, name, value)?;
+        }
+        Ok(())
+    }
+
     /// The input streams.
     #[inline]
     pub(crate) fn streams(&self) -> &Streams {

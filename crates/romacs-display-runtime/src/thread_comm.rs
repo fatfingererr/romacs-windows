@@ -605,6 +605,8 @@ pub trait InputInterrupt: Send + Sync {
     /// Whether the key EVENT was taken as an interrupt instead of being
     /// queued: true only while the evaluator is busy.
     fn interrupt(&self, event: &InputEvent) -> bool;
+    /// A physical key was published to the evaluator's input queue.
+    fn key_queued(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
     /// left a wait for input.
     fn busy_for(&self) -> Option<std::time::Duration>;
@@ -733,6 +735,7 @@ impl RenderComms {
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
         self.queue_input(event, delivery);
+        if receipt.is_some() && let Some(hook) = &self.input_interrupt { hook.key_queued(); }
         receipt
     }
 

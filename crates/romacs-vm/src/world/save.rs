@@ -533,7 +533,7 @@ impl Vm {
     /// running VM holds, which a copy cannot leave behind.
     fn copy_at_rest(&self) -> Result<(), String> {
         let checks = [
-            ("stack", self.mutator.stack.is_empty() && self.mutator.stack.depth() == 0),
+            ("stack", self.mutator.stack.is_empty() && self.mutator.stack.depth() == 0 && self.owner_turns.parked.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),

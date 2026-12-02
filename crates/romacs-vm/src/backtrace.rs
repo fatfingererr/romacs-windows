@@ -63,6 +63,11 @@ pub(super) struct Backtrace {
     only: Vec<usize>,
 }
 impl Backtrace {
+    /// Continue the VM's activation sequence in the next active turn.
+    pub(super) fn hand_off_tokens(&self, next: &mut Self) {
+        next.next_token = self.next_token;
+    }
+
     pub fn enter(
         &mut self,
         function: Value,

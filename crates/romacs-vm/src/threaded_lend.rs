@@ -400,6 +400,11 @@ pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: 
     m.raw(&EngineKey).code_suspended(|vm| vm.collect_until_key(&mut [], until_key))
 }
 
+pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {
+    // REENTRY(run_nested_input, suspended): the lend stores this engine's code and live roots in the parked pair
+    m.raw(&EngineKey).code_suspended(Vm::run_nested_input)
+}
+
 /// A variable write whose watchers may run Lisp, and so collect.
 pub(super) enum Write<'f> {
     /// SLOT's variable set to register REG of the current frame.

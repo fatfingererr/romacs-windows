@@ -15,6 +15,7 @@ impl InputInterrupt for QuitHook {
     fn interrupt(&self, event: &InputEvent) -> bool {
         is_quit_char(event) && self.0.interrupt()
     }
+    fn key_queued(&self) { self.0.note_busy_input(); }
     fn busy_for(&self) -> Option<std::time::Duration> {
         self.0.busy_for()
     }
