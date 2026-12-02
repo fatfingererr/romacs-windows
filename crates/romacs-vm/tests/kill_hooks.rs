@@ -3,7 +3,8 @@
 //! previous buffer and its point, a hook may kill the previous buffer, a
 //! local hook's `t` runs the global one, an indirect buffer's veto keeps
 //! its base, the current buffer gives way, a clone's hook runs in the clone
-//! before the list's, and the hooks' order.
+//! before the list's, and the hooks' order. Then what a killed buffer
+//! keeps, an indirect buffer's kill and its base's, and new buffers' text.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -29,6 +30,17 @@ const CASES: &[&str] = &[
     r#"(t ((query "kb-ev") (kill "kb-ev") list))"#,
     r#"(let ((old (current-buffer)) (b (get-buffer-create "kb-err")) (kill-buffer-query-functions (list (lambda () (error "query"))))) (list (condition-case nil (kill-buffer b) (error 'err)) (eq old (current-buffer)) (buffer-live-p b)))"#,
     r#"(err t t)"#,
+    // What a killed buffer keeps and drops (`AnnotatedBuffer::kill`): its
+    // file name, its base; not its text, markers, locals or name. New
+    // buffers share no text, and a renamed buffer's kill frees both names.
+    r#"(let ((b (get-buffer-create "kf-file"))) (with-current-buffer b (insert "text") (setq buffer-file-name "/tmp/kf-file-none") (set (make-local-variable 'kf-local) 1) (put-text-property 1 3 'face 'bold)) (let ((m (with-current-buffer b (copy-marker 3)))) (kill-buffer b) (list (buffer-live-p b) (buffer-name b) (buffer-local-value 'buffer-file-name b) (local-variable-p 'kf-local b) (marker-buffer m) (get-buffer "kf-file") (let ((again (get-buffer-create "kf-file"))) (list (eq again b) (buffer-live-p again) (with-current-buffer again (list (buffer-string) buffer-file-name)))))))"#,
+    r#"(nil nil "/tmp/kf-file-none" nil nil nil (nil t ("" nil)))"#,
+    r#"(let* ((base (get-buffer-create "kf-base")) (ind (progn (with-current-buffer base (insert "abc")) (make-indirect-buffer base "kf-ind"))) (m (with-current-buffer base (copy-marker 2))) (mi (with-current-buffer ind (copy-marker 3)))) (kill-buffer ind) (list (buffer-live-p ind) (with-current-buffer base (buffer-string)) (marker-position m) (marker-buffer mi) (eq (buffer-base-buffer ind) base) (with-current-buffer base (insert "d") (buffer-string)) (let ((ind2 (make-indirect-buffer base "kf-ind2"))) (kill-buffer base) (list (buffer-live-p base) (buffer-live-p ind2) (get-buffer "kf-ind2") (get-buffer "kf-base")))))"#,
+    r#"(nil "abc" 2 nil t "abcd" (nil nil nil nil))"#,
+    r#"(let ((a (get-buffer-create "kf-a")) (b (get-buffer-create "kf-b"))) (with-current-buffer a (insert "one")) (list (with-current-buffer b (buffer-string)) (progn (kill-buffer a) (with-current-buffer b (insert "two") (buffer-string))) (with-current-buffer (get-buffer-create "kf-a") (buffer-string)) (with-temp-buffer (insert "x") (buffer-string)) (with-temp-buffer (buffer-string))))"#,
+    r#"("" "two" "" "x" "")"#,
+    r#"(let ((b (get-buffer-create "kf-r"))) (with-current-buffer b (rename-buffer "kf-r2")) (kill-buffer b) (list (get-buffer "kf-r") (get-buffer "kf-r2") (buffer-name (get-buffer-create "kf-r2")) (eq (get-buffer-create "kf-r") b)))"#,
+    r#"(nil nil "kf-r2" nil)"#,
 ];
 
 #[test]
