@@ -110,7 +110,7 @@ fn recording(tree: &Path) -> bool {
     if std::env::var_os("ROMACS_RECORD_LISP_COMPILE_FAILURES").as_deref() != Some("1".as_ref()) {
         return false;
     }
-    if std::env::var_os("FORGE_TRUNK_JOB").as_deref() == Some("1".as_ref()) {
+    if std::env::var_os("ROMACS_TRUNK_JOB").as_deref() == Some("1".as_ref()) {
         return true;
     }
     let git_root = std::env::var_os("ROMACS_VACUITY_GIT_ROOT");
@@ -119,7 +119,7 @@ fn recording(tree: &Path) -> bool {
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .output().unwrap();
     assert!(branch.status.success() && branch.stdout == b"beta\n",
-            "recording Lisp compile failures requires beta or FORGE_TRUNK_JOB=1");
+            "recording Lisp compile failures requires beta or ROMACS_TRUNK_JOB=1");
     true
 }
 

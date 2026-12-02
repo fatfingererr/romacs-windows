@@ -19,7 +19,6 @@ use romacs_display_protocol::{
 };
 use romacs_renderer_wgpu::{RowRange, WgpuRenderer};
 
-use super::cursor::CursorState;
 use super::frame_windows::{
     FrameLifecycle, GuiFrameRenderState, GuiFrameWindowManager, GuiFrameWindowState,
 };
@@ -852,8 +851,6 @@ pub(super) struct RenderApp {
 
     pub(super) image_metadata: SharedImageRenderState,
 
-    pub(super) cursor_defaults: CursorState,
-
     pub(super) requested_visual_config: VisualConfig,
 
     pub(super) frame_windows: GuiFrameWindowManager,
@@ -959,12 +956,9 @@ impl RenderApp {
             self.frame_windows.discard_top_level_renderer_effects();
         }
         let effective = next_policy.effective_visual_config();
-        self.cursor_defaults.apply_visual_config(effective);
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.cursor_look = effective.cursor_look.clone();
         }
-        self.frame_windows
-            .sync_top_level_cursor_config(&self.cursor_defaults, true);
         self.render_policy = next_policy;
     }
 
@@ -996,7 +990,6 @@ impl RenderApp {
                 render: GuiFrameRenderState::new_without_device(
                     0,
                     false,
-                    romacs_display_protocol::frame_time::observe_platform_now(),
                 ),
             });
         }
@@ -1053,9 +1046,6 @@ impl RenderApp {
             scene: SceneDraw::Drawn,
             pending_file_drops: Default::default(),
             image_metadata,
-            cursor_defaults: CursorState::new(
-                romacs_display_protocol::frame_time::observe_platform_now(),
-            ),
             requested_visual_config,
             frame_windows,
             scene_children: Vec::new(),

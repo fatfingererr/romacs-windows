@@ -12,7 +12,8 @@ use romacs_vm::Vm;
 /// The echo area's Lisp, defined once per VM: by `install' when a session
 /// starts, else by the first form that runs it. `romacs--echo-display'
 /// shows a text, or nothing, in the minibuffer window's buffer, never
-/// selecting that window and restoring the current buffer and its point;
+/// selecting that window and restoring the current buffer and its point,
+/// and leaves a buffer that holds that text and its faces already as it is;
 /// then it runs `romacs-echo-area-functions' with the text (a failing
 /// function leaves the echo area as it is).
 /// `romacs--echo-shown' is the message it was current for, so a later one
@@ -47,7 +48,8 @@ const LISP: &str = r#"(progn
     (let ((old-buffer (current-buffer)) (old-point (point)) (inhibit-read-only t))
       (unwind-protect
           (progn (set-buffer (window-buffer (minibuffer-window)))
-                 (erase-buffer) (and text (insert text)))
+                 (unless (equal-including-properties (or text "") (buffer-string))
+                   (erase-buffer) (and text (insert text))))
         (set-buffer old-buffer) (goto-char old-point)))
     (setq romacs--echo-shown (current-message))
     (romacs--echo-tell text))
@@ -279,6 +281,15 @@ mod tests {
         crate::startup::initialize(&mut vm).unwrap();
         crate::eval_last_sexp::install(&mut vm).unwrap();
         (vm, Default::default(), crate::presentation::Presentation::new())
+    }
+
+    /// The workspace takes subr.el's `undefined' over keyboard.el's
+    /// stand-in: while a macro is defined, an undefined key signals.
+    #[test]
+    fn the_workspace_takes_gnu_undefined() {
+        let (mut vm, _, _) = workspace();
+        let got = vm.eval_source("(let ((defining-kbd-macro t)) (condition-case nil (progn (undefined) 'messaged) (error 'signalled)))").unwrap();
+        assert_eq!(got.display().unwrap(), "signalled");
     }
 
     /// A key hint's face reaches the echo area and what shows its messages.

@@ -15,7 +15,6 @@
 //! drawn: its glyph indices name fonts the current atlas no longer has, and
 //! drawing it would resolve them against the wrong table.
 
-use romacs_display_protocol::types::DisplayFrameId;
 use crate::render_thread::frame_stats;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 
@@ -33,7 +32,6 @@ pub(super) fn render_frame_root_glyphs(
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     present_mapping: romacs_display_protocol::PresentMapping,
     cursor_visible: bool,
-    root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
     if frame.status_bar.is_some() { frame_stats::count(&frame_stats::CHROME_BAR_BANDS); }
@@ -44,7 +42,7 @@ pub(super) fn render_frame_root_glyphs(
     }
     // The cursor's light is the renderer's before any root is painted: a
     // child frame drawn after the root reads it too.
-    renderer.cursor_light = render.cursor.light;
+    renderer.cursor_focused = render.cursor.focused();
     let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
         .filter(|_| pictured(render, frame, pointer_selection.is_some(), hovered_scroll_bar.is_some()));
     if let Some(size) = size
@@ -60,7 +58,6 @@ pub(super) fn render_frame_root_glyphs(
                     view: surface_view,
                     mapping: present_mapping,
                     cursor_visible,
-                    animated_cursor: root_animated_cursor,
                 };
                 let painted = picture.paint(renderer, atlas, frame, target);
                 if painted == romacs_renderer_wgpu::Painted::Clean {
@@ -73,7 +70,6 @@ pub(super) fn render_frame_root_glyphs(
                 atlas,
                 present_mapping,
                 cursor_visible,
-                root_animated_cursor,
                 hovered_scroll_bar,
                 pointer_selection,
             ),
@@ -125,7 +121,6 @@ pub(super) fn render_frame_content_overlays(
     surface_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     cursor_visible: bool,
-    animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
@@ -188,7 +183,6 @@ pub(super) fn render_frame_content_overlays(
                 clip_in_root,
                 render.compositor.glyph_atlas.as_mut().unwrap(),
                 cursor_visible,
-                animated_cursor.filter(|ac| ac.frame_id == DisplayFrameId::new(child_id)),
                 child_frame_style.corner_radius,
                 child_frame_style.shadow_enabled,
                 child_frame_style.shadow_layers,

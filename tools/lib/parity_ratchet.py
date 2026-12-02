@@ -45,7 +45,7 @@ that load. A count is the length of its member list.
         --proof selects a separate path outside the source tree.
         Use tools/record-parity-floors
         to build the subject-bound evidence. Publishing requires beta or
-        FORGE_TRUNK_JOB=1. Floors that did not change keep their original
+        ROMACS_TRUNK_JOB=1. Floors that did not change keep their original
         provenance and file bytes. --out can write a separate proposal on any
         branch. Refuses to drop any recorded member
         unless that unit is named with --lower and a reason, which is kept in
@@ -1462,7 +1462,7 @@ def save_record_proof(path: pathlib.Path | None, proof: dict) -> None:
         else:
             write_json(path, proof)
     except OSError as error:
-        # Forge's run log is also durable. Do not obscure the recorder's verdict.
+        # The run's log is also durable. Do not obscure the recorder's verdict.
         print(f'{PREFIX} could not save the proof: {error}', file=sys.stderr)
         print(f'{PREFIX} proof {json.dumps(proof, indent=1, sort_keys=True)}', flush=True)
     else:
@@ -1474,8 +1474,8 @@ def record(args, proof: dict, frozen: pathlib.Path, gate) -> int:
     floor = ratchet_path(root).resolve()
     path = pathlib.Path(args.out).resolve() if args.out else floor
     proposal = path != floor
-    if not proposal and os.environ.get('FORGE_TRUNK_JOB') != '1' and git(root, 'rev-parse', '--abbrev-ref', 'HEAD').strip() != 'beta':
-        raise Refusal(EXIT_INVALID, 'publishing parity floors requires beta or FORGE_TRUNK_JOB=1; use --out for a proposal')
+    if not proposal and os.environ.get('ROMACS_TRUNK_JOB') != '1' and git(root, 'rev-parse', '--abbrev-ref', 'HEAD').strip() != 'beta':
+        raise Refusal(EXIT_INVALID, 'publishing parity floors requires beta or ROMACS_TRUNK_JOB=1; use --out for a proposal')
     dirty = contamination(root)
     if dirty:
         raise Refusal(EXIT_INVALID, 'refusing to record floors from a tree that is not exactly HEAD '

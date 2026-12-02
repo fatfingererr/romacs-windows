@@ -620,7 +620,8 @@ const DISPLAY_VARIABLES: [&str; 40] = [
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
     // What the iterator shows a character as (`Look`) and what text reads its
     // properties by. The prefixes rows start with are watched by frame.el
-    // (`set-buffer-redisplay'), which republishes every window.
+    // (`set-buffer-redisplay'), which republishes the windows showing a
+    // buffer whose own value changed, and every window for a default one.
     "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex",
     "unibyte-display-via-language-environment", "word-wrap-by-category", "char-property-alias-alist", "default-text-properties",
     "standard-display-table", "glyphless-char-display", "char-width-table",
@@ -2566,7 +2567,7 @@ impl Vm {
             Some(marker) => self.marker_position_value(marker)?,
             None => Value::NIL,
         };
-        let terminal = self.terminal_bindings.iter().find(|binding| binding.buffer == buffer)
+        let terminal = self.terminal_bindings.iter().find(|binding| binding.contains_buffer(buffer))
             .map(|binding| (binding.session, binding.revision));
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();

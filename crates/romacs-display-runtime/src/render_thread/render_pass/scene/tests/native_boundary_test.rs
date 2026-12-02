@@ -16,8 +16,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         return;
     }
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required");
-    let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
     root.set_frame_identity(
@@ -78,7 +77,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         retained.view(),
         &root,
         false,
-        None,
         &style,
         false,
     )
@@ -148,7 +146,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
             &view,
             &root,
             false,
-            None,
             &style,
             false,
         )

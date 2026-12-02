@@ -833,8 +833,7 @@ pub struct WindowCursor {
     pub cursor_fg: Color,
     /// Pixels above the baseline. 0.0 for decorative cursors.
     pub ascent: f32,
-    /// True for the selected window's cursor (the former phys_cursor). Effects
-    /// and the slide animation target this entry.
+    /// True for the selected window's cursor.
     pub active: bool,
 }
 
@@ -2252,15 +2251,8 @@ impl FrameGlyphBuffer {
     }
 
     #[cfg(test)]
-    /// THE single source of truth for where a cursor is drawn: the pixel cell
-    /// rect `(x, y, width, height)` of the glyph occupying `slot_id`. When no
-    /// glyph occupies the slot (e.g. an empty line) the layout-supplied
-    /// `fallback` rect is returned. All cursor consumers -- the static draw, the
-    /// window-cursor draw, the slide-animation target, and effects -- resolve
-    /// their position through here so they cannot drift apart (the cursor's
-    /// grid-derived `PhysCursor`/`CursorItem` geometry is only an approximation
-    /// that diverges from the glyph under scaled fonts). Style- and bidi-aware
-    /// shaping (bar width, RTL alignment) is layered on top by the renderer.
+    /// Return the glyph's pixel cell rect, or the layout-supplied fallback
+    /// when the slot is empty.
     pub(crate) fn cursor_cell_rect(
         &self,
         slot_id: DisplaySlotId,
@@ -2279,10 +2271,7 @@ impl FrameGlyphBuffer {
     /// (the layout's grid-derived geometry) is used when no glyph occupies the
     /// slot, e.g. an empty line.
     ///
-    /// This is THE single cursor-placement computation: the static draw, the
-    /// per-window cursors, and the slide-animation target all call it, so they
-    /// cannot drift apart (each independent reconstruction previously produced a
-    /// distinct cursor bug under line numbers, hidden text, or scaled fonts).
+    /// Static and per-window cursor draws share this placement computation.
     pub fn cursor_draw_rect(
         &self,
         slot_id: DisplaySlotId,

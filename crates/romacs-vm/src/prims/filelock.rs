@@ -54,7 +54,6 @@ fn read_lock(path: &Path) -> std::io::Result<Vec<u8>> {
         match host::read_link(path) {
             Ok(target) => return Ok(target.as_os_str().as_bytes().to_vec()),
             Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
-                // TODO(#436): a lock file opened by path, unpaired, until the shared-read slice
                 match host::open_input(path, libc::O_NOFOLLOW | libc::O_NONBLOCK) {
                     Ok(mut file) => {
                         // GNU can block on a FIFO. Refuse nonregular lock files.
@@ -108,35 +107,28 @@ fn owner(cx: &mut Leaf<'_>, path: &Path, local_host: &[u8]) -> std::io::Result<O
             return Ok(Owner::Other { user: bytes[..at].to_vec(), diagnostic });
         }
     }
-    match cx.issue(host::Class::Escape, || host::remove_file(path)) { Ok(()) => Ok(Owner::Free), Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(Owner::Free), Err(e) => Err(e) }
+    match host::remove_file(path) { Ok(()) => Ok(Owner::Free), Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(Owner::Free), Err(e) => Err(e) }
 }
-/// Make PATH's lock naming IDENTITY. A fresh one is owned (DESIGN §2.3):
-/// replay removes it while it still names this session, so it is no
-/// boundary; a takeover (FORCE), stealing another's, is an escape.
+/// Make PATH's lock naming IDENTITY, taking over another's with FORCE.
 fn create(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::io::Result<()> {
-    if force { create_lock(cx, path, identity, true) } else { host::kept(host::Class::Owned, || create_lock(cx, path, identity, false)) }
-}
-fn create_lock(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::io::Result<()> {
     if identity.len() > 8192 { return Err(errno(libc::ENAMETOOLONG)); }
     let target = std::ffi::OsStr::from_bytes(identity);
-    let mut result = cx.issue(host::Class::Acquisition, || host::symlink(target, path));
+    let mut result = host::symlink(target, path);
     if force && result.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EEXIST)) {
-        let _ = cx.issue(host::Class::Escape, || host::remove_file(path));
-        result = cx.issue(host::Class::Acquisition, || host::symlink(target, path));
+        let _ = host::remove_file(path);
+        result = host::symlink(target, path);
     }
     if !result.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM | libc::ENAMETOOLONG))) { return result; }
     let (nonce, mut file) = cx.filelock_create_nonce(path)?;
-    let result = cx.issue(host::Class::Escape, || {
-        // HOST(escape): writes a lock file's owner and mode, which others read; L1b may make a fresh lock
-        // logged-inverse
-        file.write_all(identity)?; file.set_permissions(std::fs::Permissions::from_mode(0o644))
-    }).and_then(|()| cx.fileio_close_output(file))
+    // HOST(escape): writes a lock file's owner and mode, which others read
+    let result = file.write_all(identity).and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o644)))
+        .and_then(|()| cx.fileio_close_output(file))
         .and_then(|()| if force {
-            cx.issue(host::Class::Escape, || host::rename(&nonce, path))
+            host::rename(&nonce, path)
         } else {
-            cx.issue(host::Class::Acquisition, || host::hard_link(&nonce, path))
+            host::hard_link(&nonce, path)
         });
-    let _ = cx.issue(host::Class::Escape, || host::remove_file(&nonce));
+    let _ = host::remove_file(&nonce);
     result
 }
 
@@ -177,7 +169,7 @@ fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     }
     if mode == 2 {
         let result = match owner(cx, &path, &local_host) {
-            Ok(Owner::Ours) => cx.issue(host::Class::Escape, || host::remove_file(&path)),
+            Ok(Owner::Ours) => host::remove_file(&path),
             other => other.map(drop),
         };
         if let Err(e) = result {

@@ -116,10 +116,8 @@ mod on {
             let Some(top) = self.segments.iter().max_by_key(|s| s.wall) else { return };
             let line = format!("gap {:.1} {:.1} {} {:.1} {}\n", wall.as_secs_f64() * 1e3, cpu.as_secs_f64() * 1e3,
                                top.leaf, top.wall.as_secs_f64() * 1e3, if top.frames.is_empty() { "-" } else { &top.frames });
-            // TODO(#436): the gap probe's report, appended on the mutator, in no issuance, until the probe slice
             if let Ok(mut file) = crate::host::open_output(path, crate::host::OpenOptions::new().create(true).append(true)) {
                 // HOST(escape): writes the probe's output file
-                // TODO(#436): the gap probe's report line, unissued, until the probe slice
                 let _ = file.write_all(line.as_bytes());
             }
         }

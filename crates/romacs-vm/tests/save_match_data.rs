@@ -1,6 +1,6 @@
 //! `save-match-data' compiled natively (`match_save.rs'), its macro
-//! defined here as subr.el defines it and marked as Romacs's own, which
-//! subr.el does not do yet; `smd-macro' is the same macro unmarked,
+//! defined here as subr.el defines it and marked as Romacs's own, as
+//! subr.el marks it; `smd-macro' is the same macro unmarked,
 //! compiled as its expansion. Against pinned GNU: the pins moved as GNU
 //! moves markers, by an edit, `transpose-regions' and a multibyte
 //! conversion. Then what no oracle answers: unset match data, which GNU's

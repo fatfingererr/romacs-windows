@@ -4,7 +4,7 @@ import unittest
 from lab import CONTROL
 from motion import B, DOWN, F, MOTIONS, RIGHT, arrival, held_steps, row_ink
 from run import workloads
-from score import Frame
+from score import Frame, carets_apart
 from trials import PHASES, Row
 
 PAPER = bytes((24, 24, 24, 255))
@@ -53,6 +53,23 @@ class Arrival(unittest.TestCase):
                          "caret did not move one cell forward on its row")
         both = [frame(0, [(4, 0)]), frame(2, [(4, 0), (8, 0)]), frame(3, [(4, 0), (8, 0)])]
         self.assertEqual(arrival(both, 11_000_000, ORIGIN, 0, PITCH)["reason"], "more than one caret drawn")
+
+    def test_a_taller_caret_on_a_heading_row_is_still_one_caret(self):
+        def tall(seq, x, y, height):
+            grid = [PAPER] * (WIDTH*HEIGHT)
+            for row in range(y, y+height):
+                grid[row*WIDTH + x] = CARET
+            return Frame(seq, seq*10_000_000, seq*10_000_000, ROI, b"".join(grid))
+        tape = [tall(0, 4, 0, 3), tall(2, 4, 4, 5), tall(3, 4, 4, 5), tall(4, 4, 4, 5)]
+        key = arrival(tape, 11_000_000, ORIGIN, 1, PITCH)
+        self.assertIsNone(key["reason"])
+        self.assertEqual(key["destination"], (4, 4, 1, 5))
+
+    def test_a_glyph_stroke_across_a_block_caret_is_still_one_caret(self):
+        grid = [CARET] * (WIDTH*HEIGHT)
+        for x in range(WIDTH):
+            grid[5*WIDTH + x] = PAPER  # one row of a glyph drawn over the whole block
+        self.assertFalse(carets_apart(Frame(0, 0, 0, ROI, b"".join(grid))))
 
     def test_moving_down_may_change_column(self):
         tape = [frame(0, [(4, 0)]), frame(2, [(4, 0)]), frame(3, [(1, 4)]), frame(4, [(1, 4)]), frame(5, [(1, 4)])]

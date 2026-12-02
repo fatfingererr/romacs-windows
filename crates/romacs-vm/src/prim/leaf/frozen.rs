@@ -3,6 +3,12 @@
 use super::*;
 
 impl Leaf<'_> {
+    /// Ask for a region collection, as regions under id pressure do
+    /// (`romacs--test-request-collection`).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn request_region_collect(&mut self) {
+        self.vm.attention |= crate::ATTEND_REGION_COLLECT;
+    }
     pub(crate) fn freeze(&mut self, object: Value) -> std::result::Result<Value, Fault> {
         self.vm.freeze(object).map_err(|e| self.vm.freeze_fault(e))
     }

@@ -1,6 +1,6 @@
 //! The cursor's look (`romacs-cursor-look-*`): how much of a cursor shows
 //! and the light around it, from the look, whether it is its frame's active
-//! cursor, and the frame's focus light.  Pure: the cursor emitter draws what
+//! cursor, and whether its frame has the focus.  Pure: the cursor emitter draws what
 //! this decides, so every path that draws a cursor shows the same one.
 
 use romacs_display_protocol::{CursorLookConfig, CursorLookStyle, CursorStyle};
@@ -32,20 +32,18 @@ pub(super) fn glow_reach(look: &CursorLookConfig) -> f32 {
     look.glow_reach.max(0.0)
 }
 
-/// The light of a cursor of STYLE under LOOK: ACTIVE when it is its
-/// frame's selected window's cursor, FOCUS the frame's focus light (1
-/// focused, 0 not, between while it fades).
-pub(super) fn cursor_light(look: &CursorLookConfig, style: CursorStyle, active: bool, focus: f32) -> CursorLight {
+/// The light of a cursor of STYLE under LOOK: lit when ACTIVE, its
+/// frame's selected window's cursor, and its frame FOCUSED; a ghost else.
+pub(super) fn cursor_light(look: &CursorLookConfig, style: CursorStyle, active: bool, focused: bool) -> CursorLight {
     if look.style == CursorLookStyle::Plain {
         return CursorLight { body: 1.0, glow: 0.0, hollow_box: false };
     }
-    let ghost = look.ghost_opacity.clamp(0.0, 1.0);
-    let lit = if active { focus.clamp(0.0, 1.0) } else { 0.0 };
+    let lit = active && focused;
     let line = matches!(style, CursorStyle::Bar(_) | CursorStyle::Hbar(_));
     CursorLight {
-        body: ghost + (1.0 - ghost) * lit,
-        glow: if line { look.glow_opacity.clamp(0.0, 1.0) * lit } else { 0.0 },
-        hollow_box: matches!(style, CursorStyle::FilledBox) && lit < 0.5,
+        body: if lit { 1.0 } else { look.ghost_opacity.clamp(0.0, 1.0) },
+        glow: if lit && line { look.glow_opacity.clamp(0.0, 1.0) } else { 0.0 },
+        hollow_box: matches!(style, CursorStyle::FilledBox) && !lit,
     }
 }
 
@@ -64,22 +62,22 @@ mod tests {
     #[test]
     fn plain_draws_every_cursor_whole_and_unlit() {
         let look = CursorLookConfig { style: CursorLookStyle::Plain, ..Default::default() };
-        for (style, active, focus) in [(CursorStyle::Bar(2.0), true, 0.0), (CursorStyle::FilledBox, false, 1.0)] {
-            assert_eq!(cursor_light(&look, style, active, focus), CursorLight { body: 1.0, glow: 0.0, hollow_box: false });
+        for (style, active, focused) in [(CursorStyle::Bar(2.0), true, false), (CursorStyle::FilledBox, false, true)] {
+            assert_eq!(cursor_light(&look, style, active, focused), CursorLight { body: 1.0, glow: 0.0, hollow_box: false });
         }
     }
 
     #[test]
     fn soft_lights_the_focused_cursor_and_ghosts_the_rest() {
         let look = CursorLookConfig::default();
-        let lit = cursor_light(&look, CursorStyle::Bar(2.0), true, 1.0);
+        let lit = cursor_light(&look, CursorStyle::Bar(2.0), true, true);
         assert_eq!((lit.body, lit.glow, lit.hollow_box), (1.0, look.glow_opacity, false));
-        let unselected = cursor_light(&look, CursorStyle::Bar(1.0), false, 1.0);
+        let unselected = cursor_light(&look, CursorStyle::Bar(1.0), false, true);
         assert_eq!((unselected.body, unselected.glow), (look.ghost_opacity, 0.0));
-        let unfocused = cursor_light(&look, CursorStyle::FilledBox, true, 0.0);
+        let unfocused = cursor_light(&look, CursorStyle::FilledBox, true, false);
         assert_eq!((unfocused.body, unfocused.hollow_box), (look.ghost_opacity, true));
-        let fading = cursor_light(&look, CursorStyle::Bar(2.0), true, 0.5);
-        assert!(fading.body > look.ghost_opacity && fading.body < 1.0 && fading.glow > 0.0 && fading.glow < look.glow_opacity);
-        assert_eq!(cursor_light(&look, CursorStyle::FilledBox, true, 1.0).glow, 0.0, "a block is not lit");
+        let unfocused_bar = cursor_light(&look, CursorStyle::Bar(2.0), true, false);
+        assert_eq!((unfocused_bar.body, unfocused_bar.glow), (look.ghost_opacity, 0.0));
+        assert_eq!(cursor_light(&look, CursorStyle::FilledBox, true, true).glow, 0.0, "a block is not lit");
     }
 }

@@ -58,7 +58,7 @@ defsubr! { name = "romacs--inspect-listen", gnu = "romacs:inspect", effect = Glo
 fn romacs_inspect_listen(cx, directory: Value; optional store: Value) {
     let directory = cx.string_text(directory)?;
     let store = if store == Value::NIL { None } else { Some(cx.string_text(store)?) };
-    cx.issue(crate::host::Class::Acquisition, || crate::host::inspect_listen(&directory, store.as_deref()))
+    crate::host::inspect_listen(&directory, store.as_deref())
         .map_err(|error| Fault::Error(format!("inspect listener: {error}")))?;
     Ok(Value::NIL)
 }}
@@ -68,7 +68,7 @@ fn romacs_inspect_listen(cx, directory: Value; optional store: Value) {
 // (romacs-vm-gui watchdog.rs).
 defsubr! { name = "romacs--take-stalls", gnu = "romacs:inspect", effect = Global,
 fn romacs_take_stalls(cx; optional ending: Value) {
-    let Ok((lines, dropped)) = cx.issue(crate::host::Class::Escape, || Ok::<_, std::convert::Infallible>(crate::host::take_stalls(ending != Value::NIL)));
+    let (lines, dropped) = crate::host::take_stalls(ending != Value::NIL);
     let mut list = Value::NIL;
     for line in lines.iter().rev() {
         let text = cx.string(line);
@@ -80,11 +80,8 @@ fn romacs_take_stalls(cx; optional ending: Value) {
 // Stop listening for inspect requests: the listener's threads end and its socket is
 // removed, if it is still this session's.  Returns nil.
 defsubr! { name = "romacs--inspect-stop", gnu = "romacs:inspect", effect = Global,
-fn romacs_inspect_stop(cx) {
-    let Ok(()) = cx.issue(crate::host::Class::Acquisition, || {
-        crate::host::inspect_stop();
-        Ok::<_, std::convert::Infallible>(())
-    });
+fn romacs_inspect_stop(_cx) {
+    crate::host::inspect_stop();
     Ok(Value::NIL)
 }}
 defsubr! { name = "backtrace-debug", gnu = "eval.c:4035", effect = Global,

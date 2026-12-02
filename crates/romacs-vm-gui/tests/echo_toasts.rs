@@ -5,7 +5,7 @@
 //! toast, neither hidden nor rebuilt, and up longer; other faces or text
 //! replace it; no message, C-g and a minibuffer hide it; the same text of
 //! another kind is another toast; a claimed message hides its toast.
-use romacs_vm_gui::{fonts, measure, presentation, startup};
+use romacs_vm_gui::{echo, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 #[path = "support/home.rs"]
@@ -44,6 +44,15 @@ impl Session {
         let snapshot = self.vm.frame_snapshot(1280, 800).unwrap();
         let (_, ends) = self.engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
+    }
+
+    /// The frame laid out and accepted, as the GUI publishes it: the frame
+    /// on screen and what it stood for (`Vm::display_acceptance').
+    fn publish(&mut self) -> (romacs_layout_input::FrameSnapshot, romacs_vm::DisplayAcceptance) {
+        self.paint();
+        let shown = self.vm.frame_snapshot(1280, 800).unwrap();
+        let accepted = self.vm.display_acceptance(Some(&shown)).unwrap();
+        (shown, accepted)
     }
 
     /// One command, its keys CODES, with RESENT the message the buffer's
@@ -143,6 +152,26 @@ fn a_message_a_command_leaves_again_keeps_its_toast() {
         s.command(&[97], "\"42\"");
         printed(&mut s.vm, "(add-hook 'romacs-layer-echo-claim-functions (lambda (text) (equal text \"42\")))");
         report.push(s.command(&[97], "\"42\""));
+        // The idle pass (`echo::sync_current_message'), as a timer sends the
+        // message again (eldoc's idle refresh): the toast and the echo area
+        // as they were, so the frame on screen stays current and no cycle
+        // runs; once the toast expired, the message sent again brings it
+        // back, and the frame is stale.
+        s.command(&[97], sig);
+        let resend = "(message \"%s\" (format \"%s\" \"sig: (A B)\"))";
+        let echo_tick = "(buffer-modified-tick (window-buffer (minibuffer-window)))";
+        let (shown, accepted) = s.publish();
+        let (toast, echo) = (printed(&mut s.vm, TICK), printed(&mut s.vm, echo_tick));
+        printed(&mut s.vm, resend);
+        echo::sync_current_message(&mut s.vm).unwrap();
+        report.push(format!("stale {} {} {}", s.vm.display_stale(&shown, &accepted).unwrap().is_stale(),
+                            printed(&mut s.vm, TICK) == toast, printed(&mut s.vm, echo_tick) == echo));
+        printed(&mut s.vm, "(romacs-layer--toast-expire (car (car romacs-layer--toasts)))");
+        let (shown, accepted) = s.publish();
+        printed(&mut s.vm, "(setq toast-calls nil)");
+        printed(&mut s.vm, resend);
+        echo::sync_current_message(&mut s.vm).unwrap();
+        report.push(format!("stale {} {}", s.vm.display_stale(&shown, &accepted).unwrap().is_stale(), printed(&mut s.vm, STATE)));
         report
     }).unwrap().join().unwrap();
     assert_eq!(report, [
@@ -158,5 +187,7 @@ fn a_message_a_command_leaves_again_keeps_its_toast() {
         "(nil nil nil (hide hide) nil)",
         "(2 error romacs-layer-toast-error)",
         "(nil nil nil (hide stack) \"42\")",
+        "stale false true true",
+        "stale true ((\"sig: (A B)\") nil t (stack) \"sig: (A B)\")",
     ]);
 }

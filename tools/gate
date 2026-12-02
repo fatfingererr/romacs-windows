@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and test the surviving VM2 workspace as one heavy forge job.
+"""Build and test the surviving VM2 workspace as one job.
 
     python3 tools/gate --lane nocore full
     tools/gate focused 'EXPR'
@@ -19,19 +19,14 @@ VM2 and support tests run beside a disjoint display suite. No editor binary,
 compiled Lisp runtime, bootstrap image or bytecode overlay is provisioned.
 Frozen tracked and untracked inputs are mirrored into a persistent source of
 the lane group's, without touching the worktree or index. The job runs
-through `forge run` (admission, memory cap, its unit and log), holding the
-group's lock, so one gate of a group runs at a time; its output is followed
-here. Tests use private HOME/XDG/TMPDIR and
+here, in a systemd scope capped at --mem, under its deadline, holding the
+group's lock, so one gate of a group runs at a time. Tests use private HOME/XDG/TMPDIR and
 no inherited display or session bus. Receipts bind verdict, tree, gate, runner,
 oracle, effective environments and exact nextest test outcomes. Reuse requires
 a complete green receipt, an identical clean tree and identical environment.
 Build-only receipts and stress runs cannot substitute for full acceptance.
 """
 import argparse, fcntl, hashlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, time, tomllib
-
-# forge, which admits every heavy job on the host (docs: forge's how-we-work).
-FORGE = os.environ.get('ROMACS_FORGE') or shutil.which('forge') or str(pathlib.Path.home() / 'Projects/python/forge/bin/forge')
-
 
 def _pinned_oracle(repo):
     """Resolve the submitted reference; copied gates must pass their extracted root."""
@@ -77,12 +72,8 @@ EDITOR_LAUNCH = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
 HOME = pathlib.Path.home()
 # A lane group names one directory of CACHE/lanes: its mirror, target and locks.
 GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
-# What a gate's job may take, from admission (the deleted slot runner's bound).
+# What a gate's job may take (the deleted slot runner's bound).
 DEADLINE_MINUTES = 240
-# The forge job's one argument: its file holds the caller's environment and the
-# inner gate's arguments, so neither passes through systemd (which keeps part of
-# an environment and expands $ in arguments).
-JOB_FLAG = '--forge-job'
 CACHE = pathlib.Path(os.environ.get('ROMACS_GATE_CACHE', HOME / '.cache/emax-gate')).absolute()
 SHORT = pathlib.Path(os.environ.get('ROMACS_GATE_SCRATCH', HOME / '.cache/ng')).absolute()
 DISPLAY_PACKAGES = {
@@ -383,8 +374,9 @@ def mirror(group):
 
 def group_lease(group):
     """The open lease on GROUP's mirror and target, held until this process
-    ends, or None when another gate holds it: forge's lock serializes the
-    queue, but only this one is held by the job itself."""
+    ends, or None when another gate holds it: the group's queue lock
+    (`group_queue') serializes the gates, but only this one is held by the job
+    itself."""
     path = CACHE / 'lanes' / group / 'lease'
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = open(path, 'a')
@@ -596,8 +588,7 @@ def feature_commands(feature, binaries, expr, flags, nextest, threads, repeat):
 def nextest_options(run_dir):
     config = run_dir / 'nextest.toml'
     # One explicit config for build, inventory and execution, apart from
-    # the workspace's; slot admission supplies the memory limit, and this
-    # bounds test hangs.
+    # the workspace's; this bounds test hangs.
     # The warm census loads GNU's loadup chain through abbrev.el into a
     # fresh VM per file: about 275s per pass alone in the gate, and over
     # 600s beside the display suite, so it gets a longer bound. The batch
@@ -1060,17 +1051,6 @@ def provision_fixtures(src):
         raise MissingTool('pinned test fixtures (tools/fetch-test-fixtures failed)')
 
 
-def reexec(path):
-    """Start again as the inner gate the job file PATH describes, in the
-    caller's environment it keeps (forge's unit keeps only part of it, and
-    adds the manager's): every setting this file reads at its start, the
-    build and the receipt then see what the caller's shell had, as a reuse
-    there does."""
-    job = json.loads(pathlib.Path(path).read_text())
-    pathlib.Path(path).unlink()
-    os.execve(sys.executable, [sys.executable, sys.argv[0], *job['argv']], job['environment'])
-
-
 def inner(args):
     global ORACLE
     wt, run_dir = pathlib.Path(args.worktree), pathlib.Path(args.run_dir)
@@ -1177,7 +1157,7 @@ def gate_main():
     ap.add_argument('--repeat', type=int, default=1)
     ap.add_argument('--threads', type=int, default=1, help='VM/support workers (default: 1; GNU tests have inner workers)')
     ap.add_argument('--display-threads', type=int, default=1, help='display workers (default: 1)')
-    ap.add_argument('--mem', default='34G', help='heavy-job memory cap (default: 34G)')
+    ap.add_argument('--mem', default='34G', help='the job\'s memory cap (default: 34G)')
     ap.add_argument('--oracle', metavar='PATH')
     ap.add_argument('--require', action='append', default=[], metavar='TEST')
     for hidden in ('--worktree', '--run-dir', '--tree'):
@@ -1186,8 +1166,6 @@ def gate_main():
     ap.add_argument('--expr', default='all()', help=argparse.SUPPRESS)
     ap.add_argument('mode', choices=['full', 'focused', 'changed', 'build', 'reuse'])
     ap.add_argument('rest', nargs='*')
-    if sys.argv[1:2] == [JOB_FLAG]:
-        reexec(sys.argv[2])
     args = ap.parse_intermixed_args()
     if args.repeat < 1 or (args.repeat != 1 and args.mode != 'focused'):
         ap.error('--repeat requires a positive count and focused mode')
@@ -1218,11 +1196,7 @@ def gate_main():
         expr = changed_filter(wt, *args.rest[:1]) or 'all()'
     (CACHE / 'runs').mkdir(parents=True, exist_ok=True)
     run_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'{lane}-{time.strftime("%Y%m%d-%H%M%S")}-', dir=CACHE / 'runs'))
-    frozen = out('git', 'show', f'{tree}:tools/gate', cwd=wt)
-    if JOB_FLAG.encode() not in frozen:
-        raise SystemExit('gate: the tools/gate in the submitted tree predates its forge job; '
-                         'stage tools/gate, or drop --staged')
-    (run_dir / 'gate').write_bytes(frozen)
+    (run_dir / 'gate').write_bytes(out('git', 'show', f'{tree}:tools/gate', cwd=wt))
     required = [x for name in args.require for x in ('--require', name)]
     oracle = ['--oracle', ORACLE] if args.oracle else []
     return launch(run_dir, group, args, ['--inner', '--worktree', str(wt), '--run-dir', str(run_dir),
@@ -1240,20 +1214,12 @@ def gibibytes(value):
     return -(-size // 1024 ** 3)
 
 
-def forge_command(run_dir, group, mem, payload):
-    """forge's heavy job running PAYLOAD for GROUP, on the group's lock.
-    forge's --mem is what the job needs free to start, and half its MemoryMax:
-    the cap is --mem as before."""
-    if not os.access(FORGE, os.X_OK):
-        raise SystemExit(f'gate: forge not found at {FORGE}; set ROMACS_FORGE to its bin/forge')
-    lock = CACHE / 'lanes' / group / 'forge.lock'
-    if any('$' in str(word) for word in (lock, *payload)):
-        raise SystemExit(f'gate: {CACHE} has a $, which systemd would expand in the job\'s command; '
-                         'give ROMACS_GATE_CACHE a path without one')
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    # A bounded name: the group's head, and the run's time and token (mkdtemp's).
-    return [FORGE, 'run', '--class', 'heavy', '--name', f'gate-{group[:48]}-{run_dir.name[-24:]}',
-            '--mem', str(max(1, -(-gibibytes(mem) // 2))), '--wait', '--lock', str(lock), '--', *payload]
+def job_command(run_dir, mem, inner_argv):
+    """The frozen gate as the inner gate INNER_ARGV, in a scope of its own
+    capped at MEM (a runaway gate must not take the host), under the
+    deadline."""
+    return ['systemd-run', '--user', '--scope', '--quiet', '-p', f'MemoryMax={gibibytes(mem)}G', '--',
+            'timeout', '--kill-after=60', f'{DEADLINE_MINUTES}m', sys.executable, str(run_dir / 'gate'), *inner_argv]
 
 
 def job_environment(group, args):
@@ -1265,24 +1231,24 @@ def job_environment(group, args):
                 NEXTEST_TEST_THREADS=str(threads), RUST_TEST_THREADS=str(threads))
 
 
-def save_job(environment, argv):
-    """A new job file (reexec) only the caller can read, in its runtime
-    directory: never under the cache or TMPDIR, which a worktree may hold,
-    and so a snapshot (git add -A) another gate takes."""
-    runtime = next((d for d in (os.environ.get('XDG_RUNTIME_DIR'), f'/run/user/{os.getuid()}')
-                    if d and os.path.isdir(d)), None)
-    if runtime is None:
-        raise SystemExit('gate: no runtime directory (XDG_RUNTIME_DIR) for the job file')
-    descriptor, path = tempfile.mkstemp(prefix='romacs-gate-', suffix='.json', dir=runtime)
-    with os.fdopen(descriptor, 'w') as stream:
-        json.dump({'environment': environment, 'argv': argv}, stream)
-    return pathlib.Path(path)
+def group_queue(group):
+    """GROUP's queue lock, open and held: one gate of a group runs at a time,
+    the next waiting here for it."""
+    path = CACHE / 'lanes' / group / 'queue.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = open(path, 'a')
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f'gate: waiting for the gate running in group {group}', flush=True)
+        fcntl.flock(stream, fcntl.LOCK_EX)
+    return stream
 
 
 def start_sccache():
-    """The shared compiler cache's server, started here, outside the gate's
-    unit: one a unit started would end with that unit, under another build
-    still using it.  A server already running is left as it is."""
+    """The shared compiler cache's server, started here, apart from the job:
+    one the job started would end with it, under another build still using
+    it.  A server already running is left as it is."""
     environment = dict(os.environ, SCCACHE_CLIENT_SIDE='1', SCCACHE_DIR=str(HOME / '.cache/sccache'),
                        SCCACHE_CACHE_SIZE='20G', SCCACHE_CONF='/dev/null')
     environment.pop('SCCACHE_LOG', None)
@@ -1297,71 +1263,41 @@ def start_sccache():
 CANCEL = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
-def spawn(command):
-    """forge's COMMAND, started in a session of its own, its output read here."""
-    return subprocess.Popen(command, stdout=subprocess.PIPE, text=True, start_new_session=True)
+def spawn(command, environment):
+    """The job COMMAND in ENVIRONMENT, started in a session of its own; its
+    output is this gate's."""
+    return subprocess.Popen(command, env=environment, start_new_session=True)
 
 
 def launch(run_dir, group, args, inner_argv):
-    """Run the inner gate INNER_ARGV as forge's job, printing its log as it
-    grows; its exit.  forge runs in a session of its own, told of every
-    interrupt here (one before it starts: it never starts), so a stop
-    reaches the job once, whoever sent it; the job file goes in any case."""
-    job, forge, pending = None, [], []
+    """Run the job (`job_command') for the inner gate INNER_ARGV on the
+    group's queue lock; its exit.  The job runs in a session of its own,
+    told of every interrupt here (one before it starts: it never starts), so a
+    stop reaches it once, whoever sent it."""
+    job, pending = [], []
 
     def forward(number, _frame):
         number = signal.SIGTERM if number == signal.SIGHUP else number
-        if forge:
-            forge[0].send_signal(number)
+        if job:
+            job[0].send_signal(number)
         else:
             pending.append(number)
     previous = {number: signal.signal(number, forward) for number in CANCEL}
     try:
-        job = save_job(job_environment(group, args), inner_argv)
-        command = forge_command(run_dir, group, args.mem, ['timeout', '--kill-after=60', f'{DEADLINE_MINUTES}m',
-                                                           sys.executable, str(run_dir / 'gate'), JOB_FLAG, str(job)])
-        start_sccache()
-        if pending:
-            return 128 + pending[0]
-        forge.append(spawn(command))
-        for number in pending:
-            forge[0].send_signal(number)
-        return followed(forge[0])
+        command = job_command(run_dir, args.mem, inner_argv)
+        with group_queue(group):
+            start_sccache()
+            if pending:
+                return 128 + pending[0]
+            job.append(spawn(command, job_environment(group, args)))
+            code = job[0].wait()
+            return code if code >= 0 else 128 - code
     finally:
-        if forge:
-            if forge[0].poll() is None:  # this side went wrong (its output closed): the job goes too
-                forge[0].terminate()
-            forge[0].wait()
+        if job and job[0].poll() is None:  # this side went wrong: the job goes too
+            job[0].terminate()
+            job[0].wait()
         for number, handler in previous.items():
             signal.signal(number, handler)
-        if job:
-            job.unlink(missing_ok=True)  # a job that never started
-
-
-def followed(process):
-    """Print the log forge's PROCESS announces (UNIT LOG, once the job runs)
-    as it grows, until forge ends; its exit."""
-    unit, _, path = process.stdout.readline().rstrip('\n').partition(' ')
-    log = pathlib.Path(path) if path else None
-    if unit and not path:
-        print(f'gate: forge said {unit!r}, not its job\'s unit and log', flush=True)
-    if log:
-        start_sccache()  # one the queue's wait let lapse
-    shown = 0
-    while True:
-        done = process.poll() is not None
-        if log and log.exists():
-            with log.open('rb') as stream:
-                stream.seek(shown)
-                chunk = stream.read()
-            shown += len(chunk)
-            sys.stdout.write(chunk.decode(errors='replace'))
-            sys.stdout.flush()
-        if done:
-            sys.stdout.write(process.stdout.read())
-            # forge killed by a signal before it could say so itself
-            return process.returncode if process.returncode >= 0 else 128 - process.returncode
-        time.sleep(1)
 
 
 def main():

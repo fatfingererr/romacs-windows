@@ -68,10 +68,8 @@ fn image_function_header(id: usize, meta: &Json) -> Result<Function> {
 
 impl Vm {
     /// Refuse a code image of anything but a private quiescent world whose
-    /// ENTRY is live. Every string in the table is published, so none kept
-    /// alive by an L1 image may remain: the heap is settled first.
+    /// ENTRY is live.
     fn ready_for_code_image(&mut self, entry: usize) -> Result<()> {
-        self.settle_l1_for_export()?;
         self.require_live_function(entry)?;
         if self.image.is_some()
             || !self.regions_empty()

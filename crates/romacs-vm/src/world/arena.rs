@@ -970,23 +970,16 @@ pub fn may_reserve() -> bool {
     matches!(address_space_limit(), Ok(None))
 }
 
-/// Give the system the whole pages between FROM and TO bytes past BASE, the
-/// spare capacity of a reserved table, whose contents are unused: the
-/// pages come back zeroed, or, in the file heap (`start_heap_file`), as
-/// the heap's file last held them.
-///
-/// # Safety
-/// Those bytes are within one allocation the caller owns, and nothing reads
-/// or holds them.
-// UNSAFE(only the caller knows the pages are its own and unused)
-pub(crate) unsafe fn release_spare(base: *mut u8, from: usize, to: usize) {
-    let start = (base as usize + from).next_multiple_of(PAGE);
-    let end = (base as usize + to) / PAGE * PAGE;
+/// Give the system the whole pages in this exclusively borrowed spare
+/// capacity. The pages come back zeroed, or as the arena file last held them.
+pub(crate) fn release_spare<T>(spare: &mut [std::mem::MaybeUninit<T>]) {
+    let base = spare.as_mut_ptr().cast::<u8>();
+    let start = base.addr().next_multiple_of(PAGE);
+    let end = (base.addr() + std::mem::size_of_val(spare)) / PAGE * PAGE;
     if end > start {
         // UNSAFE(madvise on memory has no safe wrapper: rustix's is unsafe)
-        // SAFETY: this function's contract: these whole pages lie in the
-        // caller's allocation, and nothing reads or holds them.
-        unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED) };
+        // SAFETY: the aligned range lies in the exclusive spare slice.
+        unsafe { libc::madvise(base.with_addr(start).cast(), end - start, libc::MADV_DONTNEED) };
     }
 }
 
@@ -1207,7 +1200,6 @@ fn scrub(heap: &mut Heap<'_>) {
 /// Copy the data extents of FROM's first LEN bytes to the same offsets
 /// of TO, and make TO LEN bytes long: its holes stay holes.
 fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io::Result<()> {
-    crate::host::assert_off_mutator();
     let len = len as u64;
     let mut at = 0u64;
     while at < len {
@@ -1233,7 +1225,6 @@ fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io
 /// The caller holds the allocator's lock, so nothing here may allocate.
 fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) -> std::io::Result<()> {
     static BUFFER: std::sync::Mutex<[u8; 1 << 20]> = std::sync::Mutex::new([0; 1 << 20]);
-    crate::host::assert_off_mutator();
     let ended = || std::io::Error::other("the backing file ended early");
     let mut at = start;
     while at < end {

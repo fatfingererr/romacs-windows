@@ -12,8 +12,7 @@
 ;; never per key, and
 ;; leaves alone a buffer whose `cursor-type' something else set, and every
 ;; buffer when the user's own default `cursor-type' is not t.  How the
-;; shapes are drawn, and the morph between them, is `romacs-cursor-look-style'
-;; (romacs-effects.el).
+;; shapes are drawn is `romacs-cursor-look-style' (romacs-effects.el).
 
 ;;; Code:
 

@@ -86,6 +86,16 @@ impl<T> Storage<T> {
     pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
         self.vec.shrink_to(min_capacity);
     }
+    /// Discard spare whole pages without shrinking the allocation.
+    pub(crate) fn release_spare(&mut self, from: usize, to: usize) {
+        let len = self.len();
+        let spare = self.vec.spare_capacity_mut();
+        let from = from.saturating_sub(len);
+        let to = to.saturating_sub(len).min(spare.len());
+        if from < to {
+            crate::world::arena::release_spare(&mut spare[from..to]);
+        }
+    }
     pub(crate) fn truncate(&mut self, len: usize) {
         self.vec.truncate(len);
     }
