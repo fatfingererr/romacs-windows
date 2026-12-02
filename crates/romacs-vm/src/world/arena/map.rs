@@ -188,13 +188,6 @@ pub(super) fn map(place: &Place, at: usize, len: usize, of: &Of<'_>) -> Result<M
     }
 }
 
-/// Give up the range at AT, LEN bytes, which this module mapped and kept,
-/// and nothing refers to any longer: back to the reservation where it lies
-/// within it, else unmapped.
-pub(super) fn give_up(at: usize, len: usize) {
-    unmap_or_reserve(at, len, within_reservation(at, len));
-}
-
 /// Give up the range at AT, LEN bytes, which this module mapped and
 /// nothing refers to: back to the reservation where it replaced it (OVER),
 /// else unmapped.

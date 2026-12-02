@@ -337,8 +337,8 @@ fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
     dir.join(format!("live-{}.{generation}.rwi", std::process::id()))
 }
 
-/// The save arena, closed when this goes: as its writer ends, or as a
-/// panic unwinds it, so a later pass may open one.
+/// The save arena, given back when this goes: as its writer ends, or as a
+/// panic unwinds it, so a later pass may hold it.
 struct Closing;
 
 impl Drop for Closing {
@@ -349,13 +349,11 @@ impl Drop for Closing {
 
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
 /// image REPLACED: settled in the arena, written to a temporary file that
-/// is synced and renamed into place. The arena is dropped either way. At
-/// idle priority: the session's threads always run first. With SWEEP, the
-/// images directory is swept first (`sweep`).
+/// is synced and renamed into place. The arena is emptied either way. With
+/// SWEEP, the images directory is swept first (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, mut report: Report) -> Result<Written, String> {
     let closing = Closing;
     crate::host::assert_off_mutator();
-    crate::host::lower_priority(crate::host::Priority::Idle);
     if sweep {
         sweep_dead(&asked.dir);
     }

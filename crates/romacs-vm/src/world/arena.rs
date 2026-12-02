@@ -207,12 +207,6 @@ impl Slot {
         self.base.store(base, Ordering::Release);
     }
 
-    /// Withdraw the arena, under the lock: the save arena's only, which is
-    /// unmapped whole (`save::close_save`).
-    fn unpublish(&self) {
-        self.base.store(0, Ordering::Release);
-    }
-
     /// Whether AT lies in this arena.
     #[inline]
     fn holds(&self, at: usize) -> bool {

@@ -70,7 +70,7 @@ fn session(marks: &Path) -> Vm {
 /// moment does.
 fn ask(vm: &mut Vm, dir: &Path) {
     eval(vm, &format!("(romacs--live-image-start {:?} {:?})", dir.to_str().unwrap(), hex(&WORLD)));
-    // The last arena closed may still be given back: begin once it is.
+    // The last pass's arena may still be being emptied: begin once it is.
     let start = Instant::now();
     loop {
         if vm.live_image_begin(Vm::live_image_clock()) {
@@ -178,9 +178,9 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     let ran = counts(&vm);
     assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Abandoned);
     assert_eq!(counts(&vm), ran, "the VM is as it was after an abandoned pass");
-    assert!(arena::save_census().is_none(), "the abandoned pass's arena is gone");
-    // Input abandons a pass at once, its arena given back by a thread of
-    // its own, which the next pass's arena waits for.
+    assert!(arena::save_census().is_none(), "no pass holds the save arena after an abandoned one");
+    // Input abandons a pass at once, its arena emptied by a thread of its
+    // own, which the next pass waits for.
     ask(&mut vm, &dir);
     assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Copying);
     vm.live_image_abandon("input arrived");
