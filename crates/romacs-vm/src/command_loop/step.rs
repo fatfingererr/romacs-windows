@@ -55,7 +55,7 @@ fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut
 }
 
 /// The selected window's buffer made current.
-fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
+pub(super) fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
     let window = vm.selected_window_value()?;
     let buffer = vm.window(window)?.buffer;
     Leaf::new(vm).make_current(buffer);

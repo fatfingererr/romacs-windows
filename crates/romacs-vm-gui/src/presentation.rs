@@ -100,17 +100,19 @@ impl Presentation {
         run: impl FnOnce(&mut romacs_vm::Vm) -> Result<Option<romacs_vm::CommandOutcome>, String>,
     ) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         self.changed();
-        vm.eval_source("(set-buffer (window-buffer (selected-window)))")?;
+        vm.window_buffer_current()?;
         // A confirmation belongs only to the next answer in its original buffer.
         // Unlike GNU's reprompt, other input cancels before ordinary dispatch;
         // clearing the echo area must never leave invisible discard consent.
-        let answer = matches!(first, Some(romacs_vm::CommandEvent::Character(121 | 110 | 7))) && !in_prefix;
-        // Two fixed forms, so the VM's source cache compiles each once.
-        vm.eval_source(if answer {
-            "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless t))"
-        } else {
-            "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless nil))"
-        })?;
+        if vm.variable_non_nil("romacs-gui-pending") == Some(true) {
+            let answer = matches!(first, Some(romacs_vm::CommandEvent::Character(121 | 110 | 7))) && !in_prefix;
+            // Two fixed forms, so the VM's source cache compiles each once.
+            vm.eval_source(if answer {
+                "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless t))"
+            } else {
+                "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless nil))"
+            })?;
+        }
         // What the display shows now is what the command's end replaces.
         crate::echo::begin(vm)?;
         // GNU's command loop clears the previous message when a new command
