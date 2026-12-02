@@ -463,6 +463,17 @@ pub(super) fn type_error(e: &mut threaded::Engine<'_>, predicate: &str, value: V
 }
 
 impl Vm {
+    /// Store NEW in slot K of the vector or record at entry I: every slot
+    /// write's one seam. GC's card and `DIRTY` are `Table::update_element`'s.
+    #[inline]
+    pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), crate::table::SlotFault> {
+        self.objects.update_element(i, k, new)
+    }
+    /// The slots RANGE of the vector or record at entry I, to rewrite in
+    /// place (a reverse, a fill): `update_element`'s seam for many slots.
+    pub(crate) fn update_elements(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], crate::table::SlotFault> {
+        self.objects.elements_mut(i, range)
+    }
     pub(super) fn allocate_record(&mut self, values: Vec<Value>) -> Result<Value> {
         if values.len() > 4095 {
             return Err(format!("Attempt to allocate a record of {} slots; max is 4095", values.len()));
@@ -581,14 +592,13 @@ impl Vm {
         self.allocation.consed.conses += 1;
         Value::reference(self.conses.alloc((car, cdr)), 3)
     }
-    /// As `alloc_cons`, for a caller that found the conses' flag byte 0. Out
-    /// of line, as the `cons` handler calls `alloc_cons` on beta: inlined it
+    /// As `alloc_cons`, out of line, for the `cons` handler: inlined it
     /// would grow the handler eightfold.
     #[inline(never)]
     pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
         self.allocation.allocated += size_of::<(Value, Value)>() as u64;
         self.allocation.consed.conses += 1;
-        Value::reference(self.conses.alloc_unflagged((car, cdr)), 3)
+        Value::reference(self.conses.alloc((car, cdr)), 3)
     }
     /// A new cell holding VALUE: its index (a cell Value is tag 5).
     #[inline]
@@ -596,11 +606,11 @@ impl Vm {
         self.allocation.allocated += size_of::<Value>() as u64;
         self.cells.alloc(value)
     }
-    /// As `alloc_cell`, for a caller that found the cells' flag byte 0.
+    /// As `alloc_cell`, for the `cell` handler.
     #[inline]
     pub(super) fn alloc_cell_unflagged(&mut self, value: Value) -> usize {
         self.allocation.allocated += size_of::<Value>() as u64;
-        self.cells.alloc_unflagged(value)
+        self.cells.alloc(value)
     }
     /// A new closure.
     #[inline]

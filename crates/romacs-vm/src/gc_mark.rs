@@ -897,8 +897,8 @@ impl Marking {
 /// What FUNCTION's own body holds, to mark: its literals and lazy body, the
 /// symbols it names that can die (generated ones, and those of an obarray of
 /// their own: IN_OBARRAY), onto STACK, and the functions its closure sites
-/// and pending body name onto CODE. A table function's (`trace_code`, which
-/// adds its lowered code) and a heap part's (`Vm::part_function_roots`).
+/// and pending body name onto CODE: a table function's (`trace_code`, which
+/// adds its lowered code).
 pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], generated_symbols: &HashMap<GeneratedName, usize>, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
     let keep = |v: &Value| traced(*v, in_obarray);
     // R215: a lazily held body is reachable exactly when its function is,

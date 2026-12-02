@@ -893,7 +893,7 @@ impl Vm {
             let mut fds = self.isolate_fds();
             fds.extend_from_slice(extra);
             if fds.is_empty() {
-                if let Some(timeout) = timeout { self.wait("romacs--isolate-wait", || std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)))); }
+                if let Some(timeout) = timeout { std::thread::sleep(timeout.min(std::time::Duration::from_millis(50))); }
                 return Ok(interrupted);
             }
             // The main VM's wait ends on a C-g, as a process wait does
@@ -901,7 +901,7 @@ impl Vm {
             // a time. A worker or an owner reads its wake pipe and its
             // spawner's socket here itself, and keeps its own poll.
             let main = self.isolates.parent.is_none() && self.worker_wake_fd().is_none() && self.owner_control_fd().is_none();
-            let ready = if main { self.poll_quittable(&fds, timeout) } else { self.wait("romacs--isolate-wait", || crate::subprocess::poll(&fds, timeout)) }
+            let ready = if main { self.poll_quittable(&fds, timeout) } else { crate::subprocess::poll(&fds, timeout) }
                 .map_err(|e| e.to_string())?;
             let ready: Vec<RawFd> = fds.iter().zip(ready).filter(|(_, r)| *r != 0).map(|((fd, _), _)| *fd).collect();
             let mut news = false;

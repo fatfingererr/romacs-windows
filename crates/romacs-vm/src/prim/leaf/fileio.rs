@@ -108,7 +108,7 @@ impl Leaf<'_> {
                     let mut fds = [rustix::event::PollFd::new(&*file, rustix::event::PollFlags::OUT)];
                     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout) * 1_000_000 };
                     // HOST(block): waits on a descriptor
-                    match self.vm.wait("write-region", || rustix::event::poll(&mut fds, Some(&timeout))) {
+                    match rustix::event::poll(&mut fds, Some(&timeout)) {
                         Ok(_) | Err(rustix::io::Errno::INTR) => {}
                         Err(error) => return Err(error.into()),
                     }
