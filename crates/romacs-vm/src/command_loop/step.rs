@@ -236,6 +236,7 @@ fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
         call_named(m, gc.by_ref(), Known::UndoAutoAddBoundary, (), |_, ()| Args::none())?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
+    // REENTRY(execute, clean): dispatch::execute decides on the command's symbol and plist in a leaf, writing debug-on-next-call and the prefix variables only when no watcher sees them and both functions are Romacs's own (`ready`): no Lisp; nothing heap is used after
     if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
         let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
         let called = call_named(m, gc, Known::CallInteractively, (), |vm, ()| Args::one(get(vm, Known::ThisCommand)));
