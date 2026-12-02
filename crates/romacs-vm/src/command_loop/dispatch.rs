@@ -152,10 +152,8 @@ fn plain_command(cx: &Leaf<'_>, command: Value, [selection_key, disabled, obsole
 /// leaves it with the step's own.
 pub(super) fn enter_command_execute(vm: &mut Vm) -> usize {
     let function = vm.known_symbol(Known::CommandExecute);
-    let slot = vm.known_slot(Known::CommandExecute);
-    let resolved = vm.slots[slot].function;
     let command = get(vm, Known::ThisCommand);
     let args = vm.mutator.backtrace.copied(&[command]);
     let dynamic = vm.mutator.dynamic.len();
-    vm.mutator.backtrace.enter(function, resolved, args, dynamic)
+    vm.mutator.backtrace.enter(function, args, dynamic)
 }
