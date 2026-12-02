@@ -1,4 +1,5 @@
 use super::*;
+use super::hook_walk;
 
 defsubr! { name = "bufferp", gnu = "data.c:481", effect = Reads,
 fn bufferp(cx, object: Value) { Ok(if cx.lifecycle_buffer_p(object) { Value::TRUE } else { Value::NIL }) }}
@@ -17,17 +18,24 @@ fn get_buffer_create(cx, name: Value; optional inhibit: Value) -> Step {
     list_updated(cx, buffer)
 }}
 
+/// `buffer-list-update-hook' run (`run-hooks'), natively, then RESULT.
 fn list_updated(cx: &mut Leaf<'_>, result: Value) -> Next {
-    let f = cx.intern("run-hooks");
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f, args: vec![hook], then: return_saved, saved: vec![result] })
+    match hook_walk::start(cx, hook)? {
+        None => Ok(Step::Done(result)),
+        Some(walk) => list_walk(cx, [&walk[..], &[result]].concat()),
+    }
 }
-fn return_saved(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+fn list_walk(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
+    match hook_walk::next(cx, &mut saved[..hook_walk::WIDTH], &[])? {
+        Some(f) => Ok(Step::Call { f, args: vec![], then: list_walked, saved }),
+        None => Ok(Step::Done(saved[hook_walk::WIDTH])),
+    }
 }
-
-fn return_result(_: &mut Leaf<'_>, result: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(result))
+fn list_walked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let mut saved = saved.to_vec();
+    hook_walk::past(cx, &mut saved[..hook_walk::WIDTH]);
+    list_walk(cx, saved)
 }
 
 #[cfg(test)]
@@ -61,9 +69,272 @@ fn kill_buffer(cx; optional arg: Value) -> Step {
         cx.kill_buffer(buffer)?;
         return Ok(Step::Done(Value::TRUE));
     }
-    let inhibit = if cx.buffer_state(buffer).unwrap().inhibit_buffer_hooks { Value::TRUE } else { Value::NIL };
-    lifecycle_lisp(cx, "romacs--kill-buffer", vec![buffer, inhibit])
+    let inhibit = cx.buffer_state(buffer).unwrap().inhibit_buffer_hooks;
+    let mut saved = vec![Value::NIL; K_WIDTH];
+    saved[K_PHASE] = fixnum(QUERY);
+    saved[K_BUFFER] = buffer;
+    saved[K_INHIBIT] = flag(inhibit);
+    saved[K_PREVIOUS] = cx.current_buffer()?;
+    saved[K_ALLOW] = Value::TRUE;
+    kill_run(cx, saved)
 }}
+
+// Fkill_buffer after its plain case, as a run of phases whose Lisp calls
+// return to `kill_called'. Registers:
+//   [PHASE, BUFFER, INHIBIT, PREVIOUS, ALLOW, HELD, TAIL, WALK..]
+// PREVIOUS is the buffer current at entry, made current again after the
+// hooks, with its point (record_unwind_protect_excursion), by the hold
+// taken before the first Lisp call (HELD t) or, with none made, directly.
+// TAIL is the indirect buffers not yet killed; WALK the hook being run.
+const K_PHASE: usize = 0;
+const K_BUFFER: usize = 1;
+const K_INHIBIT: usize = 2;
+const K_PREVIOUS: usize = 3;
+const K_ALLOW: usize = 4;
+const K_HELD: usize = 5;
+const K_TAIL: usize = 6;
+const K_WALK: usize = 7;
+const K_WIDTH: usize = K_WALK + hook_walk::WIDTH;
+
+// The phases, in order; a phase whose Lisp call is pending stays the
+// phase until `kill_called' takes its value.
+const QUERY: i64 = 0;
+const QUERYING: i64 = 1;
+const SAVE: i64 = 2;
+const HOOK: i64 = 3;
+const HOOKING: i64 = 4;
+const RESTORE: i64 = 5;
+const INDIRECT: i64 = 6;
+const INDIRECTS: i64 = 7;
+const WINDOWS: i64 = 8;
+const CURRENT: i64 = 9;
+const MINI: i64 = 10;
+const UNLOCK: i64 = 11;
+const PROCESSES: i64 = 12;
+const FINISH: i64 = 13;
+
+fn fixnum(n: i64) -> Value { Value::integer(n).expect("a phase") }
+fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
+
+/// A Lisp call of the hooks' part, PREVIOUS held across it first.
+fn hooks_call(cx: &mut Leaf<'_>, mut saved: Vec<Value>, phase: i64, f: Value, args: Vec<Value>) -> Next {
+    if saved[K_HELD] == Value::NIL {
+        let buffer = cx.current_buffer()?;
+        cx.make_current(saved[K_PREVIOUS]);
+        cx.hold_excursion()?;
+        cx.make_current(buffer);
+        saved[K_HELD] = Value::TRUE;
+    }
+    saved[K_PHASE] = fixnum(phase);
+    Ok(Step::Call { f, args, then: kill_called, saved })
+}
+
+fn call(mut saved: Vec<Value>, phase: i64, f: Value, args: Vec<Value>) -> Next {
+    saved[K_PHASE] = fixnum(phase);
+    Ok(Step::Call { f, args, then: kill_called, saved })
+}
+
+fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
+    let buffer = saved[K_BUFFER];
+    loop {
+        let live = cx.lifecycle_live_p(buffer);
+        match saved[K_PHASE].integer_value().unwrap_or(FINISH) {
+            // run_hook_with_args_until_failure of the query functions, in
+            // BUFFER.
+            QUERY => {
+                saved[K_PHASE] = fixnum(SAVE);
+                if saved[K_INHIBIT] != Value::NIL { continue; }
+                cx.make_current(buffer);
+                let hook = cx.intern("kill-buffer-query-functions");
+                if let Some(walk) = hook_walk::start(cx, hook)? {
+                    saved[K_WALK..].copy_from_slice(&walk);
+                    saved[K_PHASE] = fixnum(QUERYING);
+                }
+            }
+            QUERYING => match hook_walk::next(cx, &mut saved[K_WALK..], &[])? {
+                Some(f) => return hooks_call(cx, saved, QUERYING, f, vec![]),
+                None => saved[K_PHASE] = fixnum(SAVE),
+            },
+            SAVE => {
+                saved[K_PHASE] = fixnum(HOOK);
+                let save = cx.intern("kill-buffer--possibly-save");
+                if live && cx.kill_asks_to_save(buffer)? && cx.fboundp(save) {
+                    return hooks_call(cx, saved, SAVE, save, vec![buffer]);
+                }
+            }
+            HOOK => {
+                saved[K_PHASE] = fixnum(RESTORE);
+                if saved[K_ALLOW] == Value::NIL || !live || saved[K_INHIBIT] != Value::NIL { continue; }
+                cx.make_current(buffer);
+                let hook = cx.intern("kill-buffer-hook");
+                if let Some(walk) = hook_walk::start(cx, hook)? {
+                    saved[K_WALK..].copy_from_slice(&walk);
+                    saved[K_PHASE] = fixnum(HOOKING);
+                }
+            }
+            HOOKING => match hook_walk::next(cx, &mut saved[K_WALK..], &[])? {
+                Some(f) => return hooks_call(cx, saved, HOOKING, f, vec![]),
+                None => saved[K_PHASE] = fixnum(RESTORE),
+            },
+            RESTORE => {
+                if saved[K_HELD] != Value::NIL {
+                    saved[K_HELD] = Value::NIL;
+                    cx.release_hold()?;
+                } else if cx.lifecycle_live_p(saved[K_PREVIOUS]) {
+                    cx.make_current(saved[K_PREVIOUS]);
+                }
+                if saved[K_ALLOW] == Value::NIL { return Ok(Step::Done(Value::NIL)); }
+                saved[K_PHASE] = fixnum(INDIRECT);
+            }
+            // A base buffer's indirect buffers die before it, and one that
+            // survives its kill keeps the base alive (buffer.c:2019).
+            INDIRECT => {
+                saved[K_PHASE] = fixnum(WINDOWS);
+                if live && cx.buffer_base(buffer) == Value::NIL {
+                    saved[K_TAIL] = cx.indirect_buffers(buffer);
+                    saved[K_PHASE] = fixnum(INDIRECTS);
+                }
+            }
+            INDIRECTS => {
+                let Some((other, rest)) = cx.pair(saved[K_TAIL]) else {
+                    saved[K_PHASE] = fixnum(WINDOWS);
+                    continue;
+                };
+                if cx.buffer_base(other) != buffer {
+                    saved[K_TAIL] = rest;
+                    continue;
+                }
+                let f = cx.intern("kill-buffer");
+                return call(saved, INDIRECTS, f, vec![other]);
+            }
+            // replace_buffer_in_windows (buffer.c:2044), skipped for a
+            // buffer no window named (`windows_may_name').
+            WINDOWS => {
+                saved[K_PHASE] = fixnum(CURRENT);
+                if live && cx.windows_may_name(buffer) {
+                    let f = cx.intern("replace-buffer-in-windows");
+                    return call(saved, WINDOWS, f, vec![buffer]);
+                }
+            }
+            // The buffer stops being current, for `other-buffer''s choice
+            // (buffer.c:2059); one that is its own choice is not killed.
+            CURRENT => {
+                saved[K_PHASE] = fixnum(MINI);
+                if live && cx.current_buffer()? == buffer {
+                    match other_choice(cx, buffer)? {
+                        Some(other) => chosen(cx, &mut saved, other),
+                        None => {
+                            let f = cx.intern("other-buffer");
+                            return call(saved, CURRENT, f, vec![buffer]);
+                        }
+                    }
+                }
+            }
+            // Nor is the minibuffer's only fallback.
+            MINI => {
+                saved[K_PHASE] = fixnum(UNLOCK);
+                if !live { continue; }
+                if saved[K_ALLOW] == Value::NIL { return Ok(Step::Done(Value::NIL)); }
+                if cx.minibuffer_buffer()? == Some(cx.current_buffer()?) {
+                    match other_choice(cx, buffer)? {
+                        Some(other) if other == buffer => return Ok(Step::Done(Value::NIL)),
+                        Some(_) => {}
+                        None => {
+                            let f = cx.intern("other-buffer");
+                            return call(saved, MINI, f, vec![buffer]);
+                        }
+                    }
+                }
+            }
+            // unlock_buffer: a modified buffer's file is unlocked.
+            UNLOCK => {
+                saved[K_PHASE] = fixnum(PROCESSES);
+                if live && let Some(truename) = cx.kill_unlocks(buffer)? {
+                    let f = cx.intern("unlock-file");
+                    return call(saved, UNLOCK, f, vec![truename]);
+                }
+            }
+            // kill_buffer_processes (process.c), absent only in a VM without
+            // the process prelude.
+            PROCESSES => {
+                saved[K_PHASE] = fixnum(FINISH);
+                let f = cx.intern("romacs--kill-buffer-processes");
+                if live && cx.buffer_process(buffer) != Value::NIL && cx.fboundp(f) {
+                    return call(saved, PROCESSES, f, vec![buffer]);
+                }
+            }
+            _ => {
+                if !live { return Ok(Step::Done(Value::TRUE)); }
+                let inhibited = cx.buffer_state(buffer).is_some_and(|s| s.inhibit_buffer_hooks);
+                cx.kill_buffer(buffer)?;
+                return if inhibited { Ok(Step::Done(Value::TRUE)) } else { list_updated(cx, Value::TRUE) };
+            }
+        }
+    }
+}
+
+/// `other-buffer''s choice against BUFFER where it needs no Lisp: no frame
+/// `buffer-predicate', and a candidate found. None where `other-buffer'
+/// must be called.
+fn other_choice(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
+    let frame = cx.windows().decode_live_frame(Value::NIL)?;
+    let key = cx.intern("buffer-predicate");
+    if cx.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
+    cx.other_buffer_unpredicated(buffer, false)
+}
+
+/// OTHER, `other-buffer''s choice for the current BUFFER: BUFFER itself
+/// keeps it, any other is made current.
+fn chosen(cx: &mut Leaf<'_>, saved: &mut [Value], other: Value) {
+    if other == saved[K_BUFFER] { saved[K_ALLOW] = Value::NIL; }
+    else if cx.lifecycle_live_p(other) { cx.make_current(other); }
+}
+
+/// The VALUE of the Lisp call the phase in SAVED made.
+fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
+    let mut saved = saved.to_vec();
+    let buffer = saved[K_BUFFER];
+    match saved[K_PHASE].integer_value().unwrap_or(FINISH) {
+        QUERYING => {
+            if value == Value::NIL {
+                saved[K_ALLOW] = Value::NIL;
+                saved[K_PHASE] = fixnum(RESTORE);
+            } else {
+                hook_walk::past(cx, &mut saved[K_WALK..]);
+            }
+        }
+        SAVE => {
+            saved[K_ALLOW] = flag(value != Value::NIL);
+            if cx.lifecycle_live_p(buffer) { cx.make_current(buffer); }
+            saved[K_PHASE] = fixnum(HOOK);
+        }
+        HOOKING => hook_walk::past(cx, &mut saved[K_WALK..]),
+        INDIRECTS => {
+            let (other, rest) = cx.pair(saved[K_TAIL]).ok_or_else(|| Fault::Wrong("consp", saved[K_TAIL]))?;
+            if cx.lifecycle_live_p(other) {
+                // `error', for its message's quotes (format-message).
+                let f = cx.intern("error");
+                let message = cx.string("Unable to kill buffer whose indirect buffer `%s' cannot be killed");
+                let name = cx.live_buffer_name(other).unwrap_or_default().to_owned();
+                let name = cx.string(&name);
+                return Ok(Step::Call { f, args: vec![message, name], then: returned, saved: vec![] });
+            }
+            saved[K_TAIL] = rest;
+        }
+        CURRENT => {
+            if value != Value::NIL { chosen(cx, &mut saved, value); }
+            saved[K_PHASE] = fixnum(MINI);
+        }
+        MINI => {
+            if value == buffer { return Ok(Step::Done(Value::NIL)); }
+            saved[K_PHASE] = fixnum(UNLOCK);
+        }
+        WINDOWS => saved[K_PHASE] = fixnum(CURRENT),
+        UNLOCK => saved[K_PHASE] = fixnum(PROCESSES),
+        _ => saved[K_PHASE] = fixnum(FINISH),
+    }
+    kill_run(cx, saved)
+}
 
 // The first candidate (`other_buffer_candidate') in the buffer list that
 // FRAME's `buffer-predicate' accepts, preferring one no visible window shows
@@ -118,7 +389,14 @@ fn other_buffer_answered(cx: &mut Leaf<'_>, answer: Value, saved: &[Value]) -> N
 /// buffer.c safe_calln (Qget_scratch_buffer_create), in the lifecycle
 /// half: nil when it signals; a throw reaches the caller, as in GNU.
 fn other_buffer_fallback(cx: &mut Leaf<'_>) -> Next {
-    lifecycle_lisp(cx, "romacs--scratch-safely", vec![])
+    let source = cx.string("(condition-case nil (let ((inhibit-redisplay t)) (get-scratch-buffer-create)) (t nil))");
+    let read = cx.read_from_string(source, Value::NIL, Value::NIL)?;
+    let form = cx.pair(read).expect("read-from-string returns (OBJECT . POSITION)").0;
+    let f = cx.intern("eval");
+    Ok(Step::Call { f, args: vec![form, Value::TRUE], then: returned, saved: vec![] })
+}
+fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(value))
 }
 
 // The kill's question before `replace-buffer-in-windows` (buffer.c:2044):
@@ -141,34 +419,63 @@ defsubr! { name = "make-indirect-buffer", gnu = "buffer.c:807", effect = Global,
 fn make_indirect_buffer(cx, base_buffer: Value, name: Value; optional clone: Value, inhibit_buffer_hooks: Value) -> Step {
     let inhibit = inhibit_buffer_hooks != Value::NIL;
     let (buffer, base) = cx.indirect_buffer(base_buffer, name, clone != Value::NIL, inhibit)?;
-    let flags = [clone, inhibit_buffer_hooks].map(|flag| if flag == Value::NIL { Value::NIL } else { Value::TRUE });
-    lifecycle_lisp(cx, "romacs--indirect-buffer-made", vec![buffer, base, flags[0], flags[1]])
-}}
-
-/// Call HELPER, of the buffer lifecycle's Lisp half, with ARGS. The VM's
-/// prelude defines the half, as GNU's C is there from the start; in a VM
-/// that skipped the prelude, the first call that needs it does.
-fn lifecycle_lisp(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
-    let helper = cx.intern(helper);
-    if cx.fboundp(helper) {
-        return Ok(Step::Call { f: helper, args, then: return_result, saved: vec![] });
+    if clone == Value::NIL { return made(cx, buffer, inhibit); }
+    // A clone forgets its base's save query and file number and runs its
+    // hook in BUFFER (buffer.c:938), the current buffer held across.
+    let stale = cx.intern("buffer-stale-function");
+    let mut calls = vec![
+        (cx.intern("set"), vec![cx.intern("buffer-save-without-query"), Value::NIL]),
+        (cx.intern("set"), vec![cx.intern("buffer-file-number"), Value::NIL]),
+    ];
+    if cx.has_buffer_local(stale, base)? { calls.push((cx.intern("kill-local-variable"), vec![stale])); }
+    let mut saved = vec![buffer, flag(inhibit), Value::NIL];
+    for (f, args) in calls.into_iter().rev() {
+        saved[C_CALLS] = cx.cons(f, saved[C_CALLS]);
+        let args = args.into_iter().rev().fold(Value::NIL, |tail, arg| cx.cons(arg, tail));
+        saved[C_CALLS] = cx.cons(args, saved[C_CALLS]);
     }
-    let form = super::lisp_half(cx, "vm/buffer_lifecycle.el")?;
-    let f = cx.intern("eval");
-    let saved = std::iter::once(helper).chain(args).collect();
-    Ok(Step::Call { f, args: vec![form, Value::TRUE], then: lifecycle_helper, saved })
+    cx.hold_current_buffer();
+    cx.make_current(buffer);
+    clone_run(cx, saved)
+}}
+
+// A clone's calls in BUFFER. Registers: [BUFFER, INHIBIT, CALLS, WALK..],
+// CALLS the calls left, each its ARGS then its function, before the walk
+// of `clone-indirect-buffer-hook'.
+const C_BUFFER: usize = 0;
+const C_INHIBIT: usize = 1;
+const C_CALLS: usize = 2;
+const C_WALK: usize = 3;
+
+fn clone_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
+    if let Some((args, rest)) = cx.pair(saved[C_CALLS]) {
+        let (f, rest) = cx.pair(rest).expect("a clone call's function");
+        saved[C_CALLS] = rest;
+        let mut list = Vec::new();
+        let mut tail = args;
+        while let Some((arg, next)) = cx.pair(tail) { list.push(arg); tail = next; }
+        return Ok(Step::Call { f, args: list, then: clone_called, saved });
+    }
+    if saved.len() == C_WALK {
+        let hook = cx.intern("clone-indirect-buffer-hook");
+        saved.extend(hook_walk::start(cx, hook)?.unwrap_or([Value::NIL; hook_walk::WIDTH]));
+    }
+    if saved[C_WALK] != Value::NIL && let Some(f) = hook_walk::next(cx, &mut saved[C_WALK..], &[])? {
+        return Ok(Step::Call { f, args: vec![], then: clone_walked, saved });
+    }
+    cx.release_hold()?;
+    made(cx, saved[C_BUFFER], saved[C_INHIBIT] != Value::NIL)
 }
-fn lifecycle_helper(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: saved[0], args: saved[1..].to_vec(), then: return_result, saved: vec![] })
+fn clone_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    clone_run(cx, saved.to_vec())
+}
+fn clone_walked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let mut saved = saved.to_vec();
+    hook_walk::past(cx, &mut saved[C_WALK..]);
+    clone_run(cx, saved)
 }
 
-defsubr! { name = "romacs--kill-buffer-finish", gnu = "buffer.c:2003", effect = Global,
-fn kill_buffer_finish(cx, buffer: Value) -> Step {
-    let buffer = cx.decode_buffer(buffer)?;
-    let state = cx.buffer_state(buffer).unwrap();
-    if !state.live { return Ok(Step::Done(Value::TRUE)); }
-    let inhibited = state.inhibit_buffer_hooks;
-    cx.kill_buffer(buffer)?;
-    if inhibited { Ok(Step::Done(Value::TRUE)) }
-    else { list_updated(cx, Value::TRUE) }
-}}
+/// The indirect BUFFER made: the buffer list's hook runs unless INHIBIT.
+fn made(cx: &mut Leaf<'_>, buffer: Value, inhibit: bool) -> Next {
+    if inhibit { Ok(Step::Done(buffer)) } else { list_updated(cx, buffer) }
+}
