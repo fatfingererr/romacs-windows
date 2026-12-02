@@ -251,4 +251,18 @@ level, that colour's alone."
       (romacs-list-tests-mode)
       (should-not hl-line-mode))))
 
+(ert-deftest romacs-list-tests-hl-line-loaded-under-a-local-face-keeps-its-default ()
+  "hl-line loaded first from a list, whose face is buffer-local, still gives
+`hl-line-face' its default: other buffers' highlight never reads it void."
+  (let ((file (locate-library "hl-line.el"))
+        (saved (default-value 'hl-line-face)))
+    (makunbound 'hl-line-face)
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local hl-line-face 'romacs-list-row)
+          (load file nil t)
+          (should (eq hl-line-face 'romacs-list-row))
+          (should (eq (default-value 'hl-line-face) 'hl-line)))
+      (set-default 'hl-line-face saved))))
+
 ;;; romacs-list-tests.el ends here
