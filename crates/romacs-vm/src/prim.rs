@@ -1791,6 +1791,8 @@ mod leaf {
         }
         /// The symbol `type-of` answers for T, interned once per VM.
         pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
+        /// The list head H's symbol, interned once per VM.
+        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
