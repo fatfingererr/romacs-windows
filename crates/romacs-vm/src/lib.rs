@@ -387,7 +387,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.obarray_symbol_names.contains_key(&(value.payload() as usize - 1)),
+            7 => value.payload() == 0 || !vm.own_symbol_names.contains_key(&(value.payload() as usize - 1)),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -1650,6 +1650,10 @@ pub struct Vm {
     /// Lisp read since startup calls (`Vm::echo_current').
     // GC_CLASS(Free)
     echo_function_slots: [usize; 2],
+    /// The symbol slots the timer primitives read (prims/timer.rs
+    /// `TIMER_SLOT_NAMES').
+    // GC_CLASS(Free)
+    pub(crate) timer_slots: [usize; 6],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -1854,20 +1858,20 @@ pub struct Vm {
     initial_obarray: Vec<bool>,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    // Read for the symbols marked, which own-obarray ones are only if reached.
+    // The symbols the collector reclaims once unreached, by slot, with the
+    // names they were made with: those of obarrays of their own and the
+    // uninterned. Read for the symbols marked, which these are only if reached.
     // GC_CLASS(Rescanned)
-    obarray_symbol_names: HashMap<usize, Value>,
+    own_symbol_names: HashMap<usize, Value>,
+    // Which of those are uninterned (`make-symbol'), in no obarray.
+    // GC_CLASS(Free)
+    uninterned_slots: HashSet<usize>,
     // The names interned symbols were made with: kept as long as they are.
     // GC_CLASS(Root)
     permanent_symbol_names: HashMap<u64, Value>,
-    // The names other symbols were made with (`make-symbol'), kept while
-    // something else keeps the string: such a symbol's slot outlives it,
-    // and a dropped name is made again from its key.
-    // GC_CLASS(Cache)
-    uninterned_symbol_names: HashMap<u64, Value>,
     /// The symbol names made since the last collection, the only ones a
     /// minor can find young: those `keep_symbol_name` took, and those
-    /// of symbols of obarrays of their own (`obarray_symbol_names`).
+    /// of symbols of obarrays of their own (`own_symbol_names`).
     #[snapshot(at_rest)]
     // What that map took since the last collection: a minor's roots for it,
     // a full reading the map; emptied at every collection.
@@ -2089,6 +2093,7 @@ impl Vm {
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
             echo_function_slots: [0; 2],
+            timer_slots: [0; 6],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2141,9 +2146,9 @@ impl Vm {
             names: names::Names::default(),
             initial_obarray: Vec::new(),
             symbol_names: vec![],
-            obarray_symbol_names: HashMap::default(),
+            own_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
-            uninterned_symbol_names: HashMap::default(),
+            uninterned_slots: HashSet::default(),
             native_case_roots: std::array::from_fn(|_| std::sync::Weak::new()),
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
@@ -2320,6 +2325,7 @@ impl Vm {
         let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
         self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
         self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
+        self.timer_slots = crate::prim::prims::timer::TIMER_SLOT_NAMES.map(|name| self.slot(name));
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch

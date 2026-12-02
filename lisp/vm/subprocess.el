@@ -1077,36 +1077,13 @@ the processes this one did not."
 
 ;;;; Timers
 
+;; keyboard.c's timer pass, idleness and the next deadline are Rust
+;; (crates/romacs-vm/src/prims/timer.rs): `romacs--timer-check',
+;; `romacs--timer-check-idle', `romacs--timer-delay',
+;; `romacs--timer-start-idle' and `romacs--timer-stop-idle'.  Lisp runs a
+;; ripe timer.
+
 (defvar romacs--timers-run 0 "keyboard.c timers_run: how many timers have run.")
-
-(defun romacs--timer-start-idle ()
-  "keyboard.c timer_start_idle: unless already idle, Emacs is idle from now
-on, and every idle timer may run once more."
-  (unless (current-idle-time)
-    (romacs--set-idle t)
-    ;; timer.el is GNU's preloaded Lisp; a bare VM has no idle timers.
-    (if (fboundp 'internal-timer-start-idle) (internal-timer-start-idle))))
-
-(defun romacs--timer-stop-idle ()
-  "keyboard.c timer_stop_idle."
-  (romacs--set-idle nil))
-
-(defun romacs--timer-check-2 (timers idle-timers)
-  "keyboard.c timer_check_2: of ordinary TIMERS and IDLE-TIMERS, run the
-next valid timer if ripe and return 0, else the seconds until it is, or nil
-if there is none (`romacs--timer-next' chooses).  An idle timer's time
-counts from the start of idleness."
-  (let ((chosen (romacs--timer-next timers idle-timers)))
-    (if (not (vectorp chosen))
-        chosen
-      (let ((old-deactivate-mark deactivate-mark))
-        ;; Triggered, in case its Lisp fails to reschedule it.
-        (aset chosen 0 t)
-        (let ((inhibit-quit t))
-          (funcall 'timer-event-handler chosen))
-        (setq deactivate-mark old-deactivate-mark)
-        (setq romacs--timers-run (1+ romacs--timers-run)))
-      0)))
 
 (defvar romacs-timer-pass-budget 0.008
   "Seconds of timers one pass runs before it lets pending input go first.
@@ -1115,43 +1092,16 @@ network stream queues one per stanza) then holds the key behind it.  Past
 this budget, with input pending, the ripe timers left run on the next pass,
 in order, after the key.  Nil runs them all, as GNU does.")
 
-(defun romacs--timer-check ()
-  "keyboard.c timer_check: run every ripe timer, idle timers only while
-Emacs is idle; the seconds until the next one, or nil.  Copies of the lists
-let a timer add itself again without running twice.  Once the pass has run
-`romacs-timer-pass-budget' and input is pending, it stops and answers 0: the
-ripe timers left stay in the lists for the next pass."
-  (let ((timers (copy-sequence timer-list))
-        (idle-timers (and (current-idle-time) (copy-sequence timer-idle-list)))
-        (start (float-time))
-        (next 0))
-    (while (and (eql next 0)
-                (not (and romacs-timer-pass-budget
-                          (> (- (float-time) start) romacs-timer-pass-budget)
-                          (input-pending-p))))
-      (setq next (romacs--timer-check-2 timers idle-timers)))
-    next))
-
-(defun romacs--timer-delay ()
-  "The seconds until the next valid timer in the current lists falls due,
-0 when one is ripe, or nil if none: what `romacs--timer-check' answers,
-without running a timer, so it counts timers added since that check.  Idle
-timers count only while Emacs is idle, from the start of idleness."
-  (let ((next (romacs--timer-next timer-list (and (current-idle-time) timer-idle-list))))
-    (if (vectorp next) 0 next)))
-
-(defun romacs--timer-check-idle ()
-  "What keyboard.c read_char does before it blocks for a command key with
-no time limit: start idling, then run ripe timers as its wait does.  Return
-\=(RAN . DELAY): whether a timer ran, so the caller redisplays, and the
-seconds until the next timer, or nil."
-  (romacs--timer-start-idle)
-  ;; A wait for input is a safe point: what collections left pending runs
-  ;; here, unless this wait is reached inside a cleanup (VM2-GC-FINALIZER).
-  (romacs--safepoint)
-  (let* ((run romacs--timers-run)
-         (delay (romacs--timer-check)))
-    (cons (/= run romacs--timers-run) delay)))
+(defun romacs--timer-run (timer)
+  "Run the ripe TIMER for `romacs--timer-check', as keyboard.c
+timer_check_2 does: triggered first, in case its Lisp fails to reschedule
+it, with quits held and `deactivate-mark' kept."
+  (let ((old-deactivate-mark deactivate-mark))
+    (aset timer 0 t)
+    (let ((inhibit-quit t))
+      (funcall 'timer-event-handler timer))
+    (setq deactivate-mark old-deactivate-mark)
+    (setq romacs--timers-run (1+ romacs--timers-run))))
 
 ;;;; Waiting
 

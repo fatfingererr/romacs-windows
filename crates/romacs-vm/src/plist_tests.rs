@@ -56,11 +56,12 @@ fn an_uninterned_symbol_referenced_only_by_its_own_plist_keeps_it_across_compact
     // `load-history' keeps each loaded file's entry, as GNU's does; it is
     // not the object under test, so drop it before measuring.
     assert_eq!(show(&mut vm, "(setq load-history nil)"), "nil");
-    vm.collect(&mut []);
-    let dropped = vm.heap_stats();
-    // Nothing in Lisp names the symbol; only its own plist does (self).
+    // Nothing in Lisp names the symbol; only its own plist does (self). A
+    // probe keeps it, which a collection would otherwise reclaim, as GNU's.
     let s = uninterned(&vm, "plist-gc-orphan");
     vm.declare_special_raw("plist-gc-probe", s);
+    vm.collect(&mut []);
+    let dropped = vm.heap_stats();
     assert_eq!(
         show(&mut vm, "(let ((p (get plist-gc-probe 'payload))) (list (length (car p)) (aref (car p) 3999) (car (cdr p)) (eq (get plist-gc-probe 'self) plist-gc-probe)))"),
         "(4000 122 [plist-gc-a 7 \"vv\"] t)",
@@ -80,7 +81,11 @@ fn an_uninterned_symbol_referenced_only_by_its_own_plist_keeps_it_across_compact
     eprintln!("orphan plist: retained {} objects / {} bytes; released {objects} objects / {bytes} bytes", dropped.live_objects, dropped.live_bytes);
     assert_eq!(objects, 9, "plist (4 conses) + payload list (2) + its 2 strings + vector were live until setplist");
     assert!(bytes >= 4000, "the 4000-byte payload string was live until setplist: {bytes} bytes released");
-    // And nothing else: the heap is back at a fresh VM's collected baseline.
+    // And nothing else: once the probe lets the symbol go, with its name,
+    // the heap is back at a fresh VM's collected baseline.
+    assert_eq!(show(&mut vm, "(progn (setq plist-gc-probe nil) nil)"), "nil");
+    vm.collect(&mut []);
+    let released = vm.heap_stats();
     let mut fresh = Vm::new();
     fresh.collect(&mut []);
     let base = fresh.heap_stats();

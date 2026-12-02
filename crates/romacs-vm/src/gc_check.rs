@@ -190,14 +190,14 @@ impl Vm {
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
-            if self.obarray_symbol_names.contains_key(&slot) { continue; }
+            if self.own_symbol_names.contains_key(&slot) { continue; }
             values.extend([s.function, s.plist, s.raw_value()]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
         }
         for (id, entry) in &self.conditions.entries {
-            let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.obarray_symbol_names.contains_key(&slot));
+            let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
             if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
         }
         let active = !self.mutator.stack.at_rest();
@@ -256,7 +256,7 @@ impl Vm {
             }
             7 if v.payload() >= 1 => {
                 let slot = v.payload() as usize - 1;
-                if let Some(&name) = self.obarray_symbol_names.get(&slot) && r.symbols.insert(slot) {
+                if let Some(&name) = self.own_symbol_names.get(&slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
                     values.extend([name, s.raw_value(), s.function, s.plist]);
                     if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {

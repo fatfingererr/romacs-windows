@@ -575,11 +575,9 @@ If the user does not answer after SECONDS seconds, return DEFAULT-VALUE."
       (if (string-match-p "\\`[0-9.]+\\'" string)
 	  (string-to-number string)))))
 
-(defun internal-timer-start-idle ()
-  "Mark all idle-time timers as once again candidates for running."
-  (dolist (timer timer-idle-list)
-    (if (timerp timer) ;; FIXME: Why test?
-        (setf (timer--triggered timer) nil))))
+;; `internal-timer-start-idle' is Romacs's primitive
+;; (crates/romacs-vm/src/prims/timer.rs), which the command loop's idle
+;; start runs without entering Lisp unless it is redefined or advised.
 
 (define-obsolete-function-alias 'disable-timeout #'cancel-timer "30.1")
 

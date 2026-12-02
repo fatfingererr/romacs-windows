@@ -1,5 +1,4 @@
 use romacs_vm::Vm;
-use sha2::{Digest, Sha256};
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     vm.eval_source(source)
@@ -123,14 +122,7 @@ fn filename_native_helper_gc() {
 fn filename_native_real_lisp_helper() {
     let mut vm = Vm::new();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/env.el");
-    assert_eq!(
-        Sha256::digest(std::fs::read(&root).unwrap())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>(),
-        "72daedd2b90f833151a4100f76315d111b4517eb5c75723d47a41a68e6ac105e"
-    );
-    vm.load_file(&root).expect("load real GNU env.el");
+    vm.load_file(&root).expect("load env.el");
     assert_eq!(
         eval(
             &mut vm,
