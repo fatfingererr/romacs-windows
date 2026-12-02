@@ -56,25 +56,37 @@ fn retired_instructions() {
     }
     let (mut vm, owner) = fixture();
     vm.eval_source_raw("(defun turn-meter-command () (interactive) (1+ 41)) (global-set-key [f5] 'turn-meter-command)").unwrap();
+    let window = vm.selected_window_value().unwrap();
+    let selected = vm.window(window).unwrap().buffer;
+    assert_ne!(selected, owner, "the selected window belongs to a different owner");
     let command = CommandEvent::Named("f5".into());
     let run = |vm: &mut Vm| {
         let out = black_box(vm.command_event(command.clone()).unwrap());
-        assert_eq!(out.command.as_deref(), Some("turn-meter-command"));
+        assert_eq!(out.command.as_deref(), Some("turn-meter-command"), "{out:?}");
         assert!(out.signal.is_none());
     };
-    for _ in 0..64 { run(&mut vm); vm.with_nested_turn(owner, None, run).unwrap(); }
+    // A parked caller must not claim the buffer whose command is measured.
+    let nested = |vm: &mut Vm| {
+        vm.set_buffer_cell(owner);
+        vm.owner_turns.owner = Some(owner);
+        vm.with_nested_turn(selected, None, run).unwrap();
+        vm.owner_turns.owner = None;
+    };
+    for _ in 0..64 { run(&mut vm); nested(&mut vm); }
     for round in 0..4 {
         let (base, nested) = if round % 2 == 0 {
-            (count(|| run(&mut vm)), count(|| vm.with_nested_turn(owner, None, run).unwrap()))
+            (count(|| run(&mut vm)), count(|| nested(&mut vm)))
         } else {
-            let nested = count(|| vm.with_nested_turn(owner, None, run).unwrap());
+            let nested = count(|| nested(&mut vm));
             (count(|| run(&mut vm)), nested)
         };
         eprintln!("command-pmu round={round} n={SAMPLES} plain={base} nested={nested}");
     }
     for round in 0..12 {
         vm.owner_turns.spare.clear();
-        let (first, second) = vm.with_nested_turn(owner, None, |vm| {
+        vm.set_buffer_cell(owner);
+        vm.owner_turns.owner = Some(owner);
+        let (first, second) = vm.with_nested_turn(selected, None, |vm| {
             let start = counter();
             run(vm);
             let middle = counter();

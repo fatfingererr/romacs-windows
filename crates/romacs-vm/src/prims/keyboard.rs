@@ -120,7 +120,6 @@ fn run_host_command(cx) -> Step { enter(cx, "romacs--host-command", vec![]) }}
 defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effect = Global,
 fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
 
-// Non-nil when the parked caller's wait can end this idle command read.
 // Count a callback's no-catch error when another owner turn is parked.
 defsubr! { name = "romacs--note-owner-callback-no-catch", gnu = "romacs:keyboard", effect = Global,
 fn note_owner_callback_no_catch(cx) {
