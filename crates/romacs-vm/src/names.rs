@@ -1,6 +1,6 @@
-//! The initial obarray's name table: each interned name's slot, keyed by the
-//! name's internal multibyte bytes, so a Lisp string is looked up by its own
-//! bytes and a name makes text only when it makes a symbol.
+//! The initial obarray's name table. Multibyte and ASCII names are looked
+//! up by their own bytes. Other unibyte names use a distinct key so names
+//! with the same bytes and different character counts stay distinct.
 use std::hash::{BuildHasher, Hasher};
 use std::borrow::Cow;
 
@@ -49,24 +49,37 @@ impl Hasher for KeyHasher {
 /// `symkey::ESC` in UTF-8.
 const ESC_BYTES: [u8; 3] = [0xEF, 0xB7, 0x90];
 
-/// The key of a Lisp name given as BYTES of CHARS characters, MULTIBYTE
-/// or not: its internal multibyte bytes. A multibyte or all-ASCII name is
-/// its own bytes, a multibyte one known by its flag with no scan; a
-/// unibyte name with a byte above 127 names raw-byte characters, as GNU's
-/// `oblookup` tells it apart by its character count, so the unibyte bytes
-/// C3 A9 (two characters) are not the multibyte "é" (one).
-pub(crate) fn key_of(bytes: &[u8], chars: usize, multibyte: bool) -> Cow<'_, [u8]> {
-    if multibyte || chars < bytes.len() || bytes.is_ascii() {
+/// A non-ASCII unibyte name's key starts with a byte no valid internal
+/// multibyte name can contain, followed by its original bytes.
+const UNIBYTE_TAG: u8 = 0xff;
+
+pub(crate) fn key_of(bytes: &[u8], multibyte: bool) -> Cow<'_, [u8]> {
+    if multibyte || bytes.is_ascii() {
         Cow::Borrowed(bytes)
     } else {
-        Cow::Owned(crate::text::octets_to_multibyte(bytes))
+        Cow::Owned(tag_unibyte(bytes))
     }
 }
 
-/// The key of a name given as key text (`symkey`): its own bytes when it is
-/// plain Unicode text, else the internal bytes its escapes stand for.
+fn tag_unibyte(bytes: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(bytes.len() + 1);
+    key.push(UNIBYTE_TAG);
+    key.extend_from_slice(bytes);
+    key
+}
+
+/// The byte key behind escaped compiler text, when there is an escape.
+fn escaped_key(name: &str) -> Option<Vec<u8>> {
+    if crate::symkey::is_unibyte_key(name) {
+        Some(crate::symkey::with_name(name, |view| tag_unibyte(view.bytes)))
+    } else {
+        crate::symkey::to_internal(name)
+    }
+}
+
+/// The byte key of a name given as compiler text (`symkey`).
 pub(crate) fn text_key(name: &str) -> Box<[u8]> {
-    crate::symkey::to_internal(name).map_or_else(|| name.as_bytes().into(), Vec::into_boxed_slice)
+    escaped_key(name).map_or_else(|| name.as_bytes().into(), Vec::into_boxed_slice)
 }
 
 impl Names {
@@ -88,12 +101,12 @@ impl Names {
     #[inline(never)]
     fn get_escaped(&self, name: &str) -> Option<&usize> {
         if name.is_ascii() { return None; }
-        self.slots.get(&crate::symkey::to_internal(name)?[..])
+        self.slots.get(&escaped_key(name)?[..])
     }
     #[cold]
     #[inline(never)]
     fn get_text(&self, name: &str) -> Option<&usize> {
-        match crate::symkey::to_internal(name) {
+        match escaped_key(name) {
             Some(key) => self.slots.get(&key[..]),
             None => self.slots.get(name.as_bytes()),
         }
@@ -112,7 +125,8 @@ impl Names {
     }
     /// Make the name whose key (`key_of`, `text_key`) is KEY name SLOT.
     pub(crate) fn insert_key(&mut self, key: Box<[u8]>, slot: usize) -> Option<usize> {
-        self.escaped |= key.windows(ESC_BYTES.len()).any(|w| w == ESC_BYTES);
+        self.escaped |= key.first() != Some(&UNIBYTE_TAG)
+            && key.windows(ESC_BYTES.len()).any(|w| w == ESC_BYTES);
         self.slots.insert(key, slot)
     }
     /// Forget the name with key text NAME.
@@ -154,10 +168,22 @@ mod tests {
         let mut names = Names::default();
         names.insert("car", 1);
         names.insert("é", 2);
-        assert_eq!(names.get_bytes(&key_of(b"car", 3, false)), Some(&1), "ASCII, unibyte or multibyte, is one name");
-        assert_eq!(names.get_bytes(&key_of(b"car", 3, true)), Some(&1), "multibyte ASCII, by its flag, is the same name");
-        assert_eq!(names.get_bytes(&key_of("é".as_bytes(), 1, true)), Some(&2), "multibyte é is its UTF-8");
-        assert_eq!(names.get_bytes(&key_of(&[0xC3, 0xA9], 2, false)), None, "unibyte C3 A9 is two raw bytes, not é");
+        assert_eq!(names.get_bytes(&key_of(b"car", false)), Some(&1), "ASCII, unibyte or multibyte, is one name");
+        assert_eq!(names.get_bytes(&key_of(b"car", true)), Some(&1), "multibyte ASCII, by its flag, is the same name");
+        assert_eq!(names.get_bytes(&key_of("é".as_bytes(), true)), Some(&2), "multibyte é is its UTF-8");
+        assert_eq!(names.get_bytes(&key_of(&[0xC3, 0xA9], false)), None, "unibyte C3 A9 is two raw bytes, not é");
+        let unibyte = [0xC3, 0xA9];
+        let raw = crate::text::octets_to_multibyte(&unibyte);
+        let raw_name = crate::symkey::from_internal(&raw);
+        let unibyte_name = crate::symkey::unibyte_key(&raw_name);
+        names.insert(&raw_name, 3);
+        names.insert(&unibyte_name, 4);
+        assert_eq!(names.get_bytes(&key_of(&raw, true)), Some(&3));
+        assert_eq!(names.get_bytes(&key_of(&unibyte, false)), Some(&4));
+        assert_eq!(names.get(&unibyte_name), Some(&4));
+        names.remove(&unibyte_name);
+        assert_eq!(names.get_bytes(&key_of(&unibyte, false)), None);
+        names.remove(&raw_name);
         assert_eq!(names.get("é"), Some(&2));
         names.remove("é");
         assert_eq!((names.get("é"), names.len()), (None, 1));

@@ -33,7 +33,7 @@ impl Leaf<'_> {
     pub(crate) fn sleep(&mut self, duration: std::time::Duration) -> std::result::Result<(), Fault> {
         use crate::quit::{Quit, WaitRecord};
         let end = crate::host::monotonic() + duration;
-        let wait = WaitRecord { fds: Vec::new(), deadline: Some(end), quit: Quit::Pressed, debug_events: true, pumps: false, input: false };
+        let wait = WaitRecord { fds: Vec::new(), deadline: Some(end), quit: Quit::Pressed, debug_events: true, pumps: false };
         while crate::host::monotonic() < end && !self.vm.mutator.quit.pressed()
             && !crate::host::user_signal_waiting(self.vm.debug_event_mask()) {
             self.block(&wait).map_err(|e| Fault::Error(format!("sleep-for: {e}")))?;
