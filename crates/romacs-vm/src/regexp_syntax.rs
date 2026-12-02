@@ -200,7 +200,9 @@ pub(crate) struct VmSyntax<'a> {
     /// The current buffer's category table (else the standard one), which
     /// `\\cX' tests, as CHAR_HAS_CATEGORY reads `BVAR (current_buffer,
     /// category_table)'.
-    categories: Option<crate::char_table::TableReader<'a>>,
+    // CELL(Passing): The category table's reader, borrowing the VM for one search, made at
+    // its first `\\cX' test.
+    categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
     /// The subject's `syntax-table` runs, for a text or string: a search
     /// reads the property at one position after another.
     reader: Option<crate::properties::KeyReader<'a>>,
@@ -241,20 +243,34 @@ impl<'a> VmSyntax<'a> {
             ascii: [const { std::cell::Cell::new(None) }; 128],
             subject,
             reader,
-            categories: category_table(vm).map(|table| vm.char_table_reader(table)),
+            categories: std::cell::OnceCell::new(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
+    /// CODE's class in the table: an ASCII character's from the memo after
+    /// its first read in this call, as SYNTAX reads one array slot.
+    #[inline]
     fn class(&self, code: u32) -> SyntaxClass {
-        let read = || self.table.get(code).map_or(SyntaxClass::Whitespace, |entry| self.vm.syntax_entry_class(entry));
         match self.ascii.get(code as usize) {
-            Some(memo) => memo.get().unwrap_or_else(|| { let class = read(); memo.set(Some(class)); class }),
-            None => read(),
+            Some(memo) => match memo.get() {
+                Some(class) => class,
+                None => { let class = self.read_class(code); memo.set(Some(class)); class }
+            },
+            None => self.read_class(code),
         }
     }
+    #[inline(never)]
+    fn read_class(&self, code: u32) -> SyntaxClass {
+        self.table.get(code).map_or(SyntaxClass::Whitespace, |entry| self.vm.syntax_entry_class(entry))
+    }
     /// The class a `syntax-table' property gives CODE at POS, if any.
+    #[inline]
     fn property_class(&self, code: u32, pos: usize) -> Option<SyntaxClass> {
         let s = self.subject?;
+        self.subject_property_class(s, code, pos)
+    }
+    #[inline(never)]
+    fn subject_property_class(&self, s: PropertySubject, code: u32, pos: usize) -> Option<SyntaxClass> {
         let value = match &self.reader {
             Some(reader) => reader.get(ByteOffset(s.base + pos))?,
             None => self.vm.syntax_property(s.object, s.base + pos)?,
@@ -264,6 +280,7 @@ impl<'a> VmSyntax<'a> {
 }
 impl VmSyntax<'_> {
     /// `char_syntax_at` for a character code, raw bytes included.
+    #[inline]
     pub(crate) fn code_syntax_at(&self, code: u32, pos: usize) -> SyntaxClass {
         self.property_class(code, pos).unwrap_or_else(|| self.class(code))
     }
@@ -282,7 +299,8 @@ impl SyntaxLookup for VmSyntax<'_> {
         self.code_syntax_at(c.code(), pos)
     }
     fn char_has_category(&self, c: char, cat: u8) -> bool {
-        let Some(table) = &self.categories else { return regex::default_char_has_category(c, cat) };
+        let categories = self.categories.get_or_init(|| category_table(self.vm).map(|table| self.vm.char_table_reader(table)));
+        let Some(table) = categories else { return regex::default_char_has_category(c, cat) };
         match table.get(c as u32).ok().and_then(|set| self.vm.object_if(set)) {
             Some(Object::BoolVector(bits)) => bits.get(cat as usize).unwrap_or(false),
             _ => false,
