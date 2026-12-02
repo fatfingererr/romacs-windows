@@ -333,11 +333,8 @@ impl WgpuRenderer {
     /// demand and iTime clock stay live only while visible.
     ///
     /// `iMouse` is not touched here. Deciding which surface the pointer is over
-    /// means comparing a pointer position with glyph rects, and these rects are
-    /// in the destination presentation's coordinates while the pointer position
-    /// this pass carries is in the surface's — the same place for a settled
-    /// frame, a different pixel for every frame of a pane morph. The compositor
-    /// resolves it against the projection and calls `surface_mouse_hover`.
+    /// is a hit test against the presentation; the compositor resolves it and
+    /// calls `surface_mouse_hover`.
     pub(super) fn draw_inline_surfaces(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
         self.caches.surface.note_composite();
         let frame_glyphs = ctx.params.frame_glyphs;

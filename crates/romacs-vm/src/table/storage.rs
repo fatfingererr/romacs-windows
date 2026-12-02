@@ -89,9 +89,6 @@ impl<T> Storage<T> {
     pub(crate) fn truncate(&mut self, len: usize) {
         self.vec.truncate(len);
     }
-    pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = T>) {
-        self.vec.extend(values);
-    }
     pub(crate) fn splice(&mut self, range: std::ops::Range<usize>, values: impl IntoIterator<Item = T>) {
         self.vec.splice(range, values);
     }

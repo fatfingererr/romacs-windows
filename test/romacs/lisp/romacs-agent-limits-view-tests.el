@@ -115,39 +115,6 @@ in a private state root: claude2 spent with its token lapsed, claude at
           (dolist (width '(40 100))
             (should (<= (string-width (romacs-agent-limits--line row width)) width))))))))
 
-(ert-deftest romacs-agent-limits-view-a-change-eases ()
-  (should (= (romacs-agent-limits-eased 0.2 0.6 0.0) 0.2))
-  (should (= (romacs-agent-limits-eased 0.2 0.6 1.0) 0.6))
-  (should (< 0.4 (romacs-agent-limits-eased 0.2 0.6 0.5) 0.6))
-  (let ((rows (list (list :id '(window "a" "five_hour") :kind 'window :window '(:used 0.5))
-                    (list :id '(window "b" "five_hour") :kind 'window :window '(:used 0.1)))))
-    ;; Drawn first: every bar grows from empty.
-    (should (equal (romacs-agent-limits-changes nil rows)
-                   '((((window "b" "five_hour") . 0.0) ((window "a" "five_hour") . 0.0)) "b" "a")))
-    ;; One changed: it alone moves, and its account sweeps.
-    (should (equal (romacs-agent-limits-changes '(((window "a" "five_hour") . 0.5) ((window "b" "five_hour") . 0.3)) rows)
-                   '((((window "b" "five_hour") . 0.3)) "b")))
-    ;; Moving: a bar eases from where it was; past its time, it is where it goes.
-    (with-temp-buffer
-      (setq romacs-agent-limits--motion (list :start (float-time) :from '(((window "b" "five_hour") . 0.3)) :accounts '("b")))
-      (should (< 0.1 (romacs-agent-limits--used-at (cadr rows)) 0.31))
-      (setq romacs-agent-limits--motion (plist-put romacs-agent-limits--motion :start (- (float-time) 10)))
-      (should (= (romacs-agent-limits--used-at (cadr rows)) 0.1))
-      ;; A new change mid-motion starts from where the bar shows.
-      (setq romacs-agent-limits--drawn '(((window "b" "five_hour") . 0.1))
-            romacs-agent-limits--motion (plist-put romacs-agent-limits--motion :start (float-time)))
-      (should (< 0.1 (cdar (romacs-agent-limits--shown)) 0.31))
-      ;; Drawn again with nothing new, it keeps moving.
-      (let ((motion romacs-agent-limits--motion))
-        (cl-letf (((symbol-function 'romacs-agent-limits--watched-p) (lambda () t))
-                  ((symbol-function 'romacs-animate-motion-p) (lambda () t)))
-          (romacs-agent-limits--move (list (list :id '(window "b" "five_hour") :kind 'window :window '(:used 0.1)))))
-        (should (eq romacs-agent-limits--motion motion)))
-      ;; A buffer no frame shows does not move.
-      (should-not (romacs-agent-limits--watched-p)))
-    ;; Nothing changed: nothing moves.
-    (should-not (romacs-agent-limits-changes '(((window "a" "five_hour") . 0.5) ((window "b" "five_hour") . 0.1)) rows))))
-
 (ert-deftest romacs-agent-limits-view-the-buffer ()
   (romacs-agent-limits-view-tests--with
     (let ((shown nil) (drawn 0) (romacs-agent-limits-functions (list #'romacs-agent-limits--changed)))
@@ -160,16 +127,14 @@ in a private state root: claude2 spent with its token lapsed, claude at
             (should (commandp (keymap-lookup romacs-agent-limits-mode-map key))))
           (should (string-match-p "⏸ paused · checked 2h ago" (buffer-string)))
           (should (string-match-p "check now" (buffer-string)))
-          ;; Nothing moves at rest: no clock.
-          (should-not romacs-agent-limits--motion)
-          (should-not (romacs-animate--get 'romacs-agent-limits))
           (advice-add 'romacs-agent-limits--redraw :before (lambda (&rest _) (cl-incf drawn)) '((name . count)))
           (unwind-protect
               (progn
                 ;; Hidden: a change draws nothing.
                 (romacs-agent-note-room "claude3" (list :time now :windows (list (romacs-agent-usage-window "five_hour" 0.3 nil))))
                 (should-not romacs-agent-limits--soon)
-                ;; Shown: drawn once for the batch.
+                ;; Shown: drawn once for the batch, each bar at its new
+                ;; use at once.
                 (setq shown (list (selected-window)))
                 (romacs-agent-note-room "claude3" (list :time (1+ now) :windows (list (romacs-agent-usage-window "five_hour" 0.4 nil))))
                 (romacs-agent-note-room "codex" (list :time now :windows (list (romacs-agent-usage-window "seven_day" 0.5 nil))))
@@ -183,73 +148,5 @@ in a private state root: claude2 spent with its token lapsed, claude at
           (re-search-forward "claude2")
           (should (equal (plist-get (romacs-agent-limits--account-at) :name) "claude2"))
           (should-error (romacs-agent-limits-open) :type 'user-error))))))
-
-(defun romacs-agent-limits-view-tests--animation (disposition)
-  "Open *Limits* with animation, then hide, kill, or keep it shown."
-  (romacs-agent-limits-view-tests--with
-    (save-window-excursion
-      (let ((origin (window-buffer))
-            (clock now)
-            (real-float-time (symbol-function 'float-time))
-            (romacs-agent-limits-animate t)
-            (romacs-animate--animations nil)
-            (romacs-animate--keys 0)
-            (romacs-animate--elements nil)
-            (romacs-animate--statistics (vector 0 0.0 0.0))
-            (romacs-animate--retry nil)
-            (romacs-animate--timer nil)
-            (romacs-animate--interval nil)
-            (post-command-hook nil)
-            (window-size-change-functions nil)
-            (after-focus-change-function nil)
-            (timer-list nil))
-        (cl-letf (((symbol-function 'romacs-animate-motion-p) (lambda () t))
-                  ((symbol-function 'float-time)
-                   (lambda (&optional time) (if time (funcall real-float-time time) clock)))
-                  ((symbol-function 'pop-to-buffer) #'switch-to-buffer))
-          (unwind-protect
-              (progn
-                (romacs-agent-limits)
-                (let ((limits (get-buffer "*Limits*")))
-                  (should (buffer-live-p limits))
-                  (should (eq (romacs-animate-buffer 'romacs-agent-limits) limits))
-                  (should (memq #'romacs-animate--wake (default-value 'post-command-hook)))
-                  (romacs-animate--wake)
-                  (should (timerp romacs-animate--timer))
-                  (setq clock (+ now 0.05))
-                  (timer-event-handler romacs-animate--timer)
-                  (pcase disposition
-                    ('hidden
-                     (switch-to-buffer origin)
-                     (should-not (get-buffer-window limits)))
-                    ('killed
-                     (kill-buffer limits)
-                     (should-not (buffer-live-p limits)))
-                    ('shown
-                     (should (get-buffer-window limits))
-                     (should (romacs-animate-buffer 'romacs-agent-limits))))
-                  (run-hooks 'post-command-hook)
-                  (setq clock (+ now 2))
-                  (let ((deadline (time-add (current-time) 2)))
-                    (dolist (timer (copy-sequence timer-list))
-                      (when (time-less-p (timer--time timer) deadline)
-                        (timer-event-handler timer))))
-                  (run-hooks 'post-command-hook)
-                  ;; Hidden, the motion waits for its buffer to be shown, and
-                  ;; holds no hook on the way.
-                  (should-not (memq #'romacs-animate--wake (default-value 'post-command-hook)))
-                  (should-not (memq #'romacs-animate--wake (default-value 'window-size-change-functions)))
-                  (unless (eq disposition 'hidden)
-                    (should-not romacs-animate--animations))))
-            (romacs-animate-stop 'romacs-agent-limits)))))))
-
-(ert-deftest romacs-agent-limits-view-animation-holds-no-hook-when-hidden ()
-  (romacs-agent-limits-view-tests--animation 'hidden))
-
-(ert-deftest romacs-agent-limits-view-animation-ends-when-killed ()
-  (romacs-agent-limits-view-tests--animation 'killed))
-
-(ert-deftest romacs-agent-limits-view-animation-ends-while-shown ()
-  (romacs-agent-limits-view-tests--animation 'shown))
 
 ;;; romacs-agent-limits-view-tests.el ends here

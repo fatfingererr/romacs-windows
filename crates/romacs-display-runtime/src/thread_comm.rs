@@ -152,6 +152,11 @@ pub enum InputEvent {
         id: u32,
         error: String,
     },
+    /// Something the render thread reports about document view `id`.
+    Document {
+        id: u32,
+        event: romacs_display_protocol::document::DocumentEvent,
+    },
     /// Something the renderer reports about native model `id` (design §3):
     /// load outcome, request settlement, readiness, camera and picks.
     Model {
@@ -180,8 +185,7 @@ pub enum InputEvent {
     /// pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
-    /// the presentation, and the two are different pixels for the length of a
-    /// pane morph.
+    /// the presentation.
     FileDrop {
         paths: Vec<String>,
     },
@@ -419,6 +423,20 @@ pub(crate) enum AssetCommand {
     },
     /// Free native model `id` once no presented frame draws it.
     ModelFree { id: u32 },
+    /// Show the document in `path` in a new view `id`, `width` by `height`
+    /// logical pixels; it opens on the engine's threads.
+    DocumentCreate {
+        id: u32,
+        path: std::path::PathBuf,
+        password: Option<String>,
+        width: u32,
+        height: u32,
+    },
+    /// Lisp's request for document view `id`.
+    DocumentUpdate {
+        id: u32,
+        change: romacs_display_protocol::document::DocumentChange,
+    },
     /// Debug-only: latch the device-lost flag so the full device-loss
     /// recovery path (GPU rebuild + `Fact::DisplayReset`) runs against
     /// a healthy device. Sent by the hidden `romacs--debug-lose-device`
@@ -475,11 +493,14 @@ pub(crate) struct PaintScene {
     pub root: romacs_display_protocol::FrameGlyphBuffer,
     pub children: Vec<romacs_display_protocol::FrameGlyphBuffer>,
     pub text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+    /// The scene is the first to show a native key's effect: it draws as
+    /// soon as it arrives (`FrameCoordinator::scene_slot_open`).
+    pub input: bool,
 }
 
 impl From<romacs_display_protocol::FrameGlyphBuffer> for PaintScene {
     fn from(root: romacs_display_protocol::FrameGlyphBuffer) -> Self {
-        Self { root, children: Vec::new(), text_animations: Vec::new() }
+        Self { root, children: Vec::new(), text_animations: Vec::new(), input: false }
     }
 }
 
@@ -658,6 +679,7 @@ impl RenderComms {
             InputEvent::ImageStateChanged { .. } => "image-state-changed",
             InputEvent::SurfaceCreateFailed { .. } => "surface-create-failed",
             InputEvent::Model { .. } => "model",
+            InputEvent::Document { .. } => "document",
             InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",

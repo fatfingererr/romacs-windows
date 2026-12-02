@@ -397,6 +397,26 @@ fn a_newer_paint_supersedes_a_queued_one_behind_the_commands_between() {
     assert_eq!(receiver.len(), 4);
 }
 
+/// A key's effect is in every newer paint of its frame: the paint that
+/// replaces a key's untaken paint draws as the key's would have.
+#[test]
+fn a_paint_replacing_a_keys_paint_carries_the_key() {
+    let paint = |input| RenderCommand::Paint(Box::new(crate::thread_comm::PaintScene {
+        input,
+        ..romacs_display_protocol::FrameGlyphBuffer::with_size(10.0, 10.0).into()
+    }));
+    let input = |command: RenderCommand| match command {
+        RenderCommand::Paint(scene) => scene.input,
+        _ => panic!("not a paint"),
+    };
+    let (sender, receiver) = command_channel(4);
+    sender.try_send(paint(true)).unwrap();
+    sender.try_send(paint(false)).unwrap();
+    assert!(input(receiver.try_recv().unwrap()), "the newer paint carries the key");
+    sender.try_send(paint(false)).unwrap();
+    assert!(!input(receiver.try_recv().unwrap()), "a taken paint's key is not carried");
+}
+
 /// A full channel still takes a frame's opacity setting and a window's
 /// destruction, in order behind what waits: their producers never block on
 /// a render thread that may be waiting on them.

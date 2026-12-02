@@ -307,24 +307,27 @@ impl PaintSender {
     /// repaint. The producer must use a fresh nonzero presentation ID for
     /// every revision.
     pub fn submit(&self, frame: FrameGlyphBuffer) -> Result<(), String> {
-        self.submit_scene(frame, Vec::new(), Vec::new())
+        self.submit_scene(frame, Vec::new(), Vec::new(), false)
     }
 
     /// Queue a top-level frame, the child frames shown over it, lowest
     /// first, and the text animations drawn over it, as one paint: each
     /// child's parent is the frame or a child before it, and each carries
     /// the frame's presentation. A child or an animation the frame's last
-    /// scene showed and this one does not is removed.
+    /// scene showed and this one does not is removed. INPUT when the scene
+    /// is the first to show a native key's effect: the renderer draws it
+    /// as it arrives rather than at the display's next refresh.
     pub fn submit_scene(
         &self,
         frame: FrameGlyphBuffer,
         children: Vec<FrameGlyphBuffer>,
         text_animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
+        input: bool,
     ) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.submit_scene");
         validate_frame(&frame)?;
         validate_children(&frame, &children)?;
-        let scene = crate::thread_comm::PaintScene { root: frame, children, text_animations };
+        let scene = crate::thread_comm::PaintScene { root: frame, children, text_animations, input };
         let result = self.commands
             .try_send(RenderCommand::Paint(Box::new(scene)))
             .map_err(|error| error.to_string());
@@ -412,6 +415,26 @@ impl PaintSender {
     ) -> Result<bool, String> {
         romacs_display_protocol::call_count::count("sender.update_model");
         self.send_model_request(crate::thread_comm::AssetCommand::ModelUpdate { id, req, change })
+    }
+
+    /// Show the document in PATH, opened with PASSWORD, in a new view ID of
+    /// LOGICAL pixels.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn create_document(&self, id: u32, path: std::path::PathBuf, password: Option<String>, logical: (u32, u32)) -> Result<bool, String> {
+        let (width, height) = logical;
+        romacs_display_protocol::call_count::count("sender.create_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentCreate { id, path, password, width, height })
+    }
+
+    /// Lisp's request CHANGE for document view ID.  False while the channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn update_document(&self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<bool, String> {
+        romacs_display_protocol::call_count::count("sender.update_document");
+        self.send_model_request(crate::thread_comm::AssetCommand::DocumentUpdate { id, change })
     }
 
     /// Free surface ID once no presented frame draws it: native models

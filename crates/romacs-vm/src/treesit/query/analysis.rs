@@ -26,6 +26,10 @@ struct ProductionGraph {
 
 type Graphs = BTreeMap<Symbol, ProductionGraph>;
 
+/// The graphs of a query's own keys: its parents' symbols and the
+/// invisible nonterminals.
+type QueryGraphs<'g> = BTreeMap<Symbol, &'g ProductionGraph>;
+
 #[derive(Clone, Copy)]
 struct Edge {
     symbol: Symbol,
@@ -69,10 +73,72 @@ impl Transitions {
     }
 }
 
+/// What analysis reads of a grammar alone: its parse states' transitions,
+/// and every symbol's start and reduction graph extended through the
+/// states' predecessors. Empty until the first query that needs them
+/// scans the grammar; each query analysed against them takes the graphs
+/// of its own keys, as a scan for those keys alone would give them.
+#[derive(Default)]
+pub(crate) struct GrammarGraphs(Option<Tables>);
+
+struct Tables {
+    transitions: Transitions,
+    graphs: Graphs,
+}
+
+impl Tables {
+    /// The graphs of KEYS, those the scan found.
+    fn restricted(&self, keys: &[Symbol]) -> QueryGraphs<'_> {
+        keys.iter()
+            .filter_map(|symbol| self.graphs.get_key_value(symbol))
+            .map(|(&symbol, graph)| (symbol, graph))
+            .collect()
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl GrammarGraphs {
+    /// The bytes the scanned tables hold, each map entry counted as its
+    /// key and value; none before the scan.
+    pub(crate) fn bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.0.as_ref().map_or(0, |tables| {
+            let graphs: usize = tables.graphs.values().map(|graph| {
+                graph.starts.len() * size_of::<StateId>() + graph.nodes.len() * size_of::<ProductionState>()
+            }).sum();
+            tables.transitions.edges.len() * size_of::<Edge>()
+                + tables.transitions.ends.len() * size_of::<usize>()
+                + tables.graphs.len() * (size_of::<Symbol>() + size_of::<ProductionGraph>())
+                + graphs
+        })
+    }
+}
+
+/// The symbols a scan of the grammar registers graphs for: those GRAPHS
+/// holds already, or with EVERY, each symbol it meets.
+struct Registry {
+    graphs: Graphs,
+    every: bool,
+}
+
+impl Registry {
+    fn graph(&mut self, symbol: Symbol) -> Option<&mut ProductionGraph> {
+        if self.every {
+            Some(self.graphs.entry(symbol).or_default())
+        } else {
+            self.graphs.get_mut(&symbol)
+        }
+    }
+}
+
+/// Analyse PROGRAM against GRAMMAR: with SHARED, the grammar's graphs,
+/// scanned into it at first need; without, a scan of its own for the
+/// query's keys.
 pub(super) fn analyze(
     grammar: &impl GrammarTables,
     program: &mut Program,
     offsets: &[(StepId, usize)],
+    shared: Option<&mut GrammarGraphs>,
 ) -> Result<(), Error> {
     let parents = classify(grammar, program, offsets)?;
     let rootless: Vec<_> = program
@@ -84,21 +150,20 @@ pub(super) fn analyze(
     if parents.is_empty() && rootless.is_empty() {
         return Ok(());
     }
-    let mut graphs: Graphs = parents
-        .iter()
-        .map(|&id| program.steps[id].symbol)
-        .chain(
-            grammar
-                .nonterminals()
-                .filter(|&symbol| !grammar.symbol_info(symbol).visible),
-        )
-        .map(|symbol| (symbol, ProductionGraph::default()))
-        .collect();
-    let transitions = collect_graphs(grammar, &mut graphs);
-    let mut analysis = Analysis {
-        transitions,
-        ..Analysis::default()
+    let keys = query_keys(grammar, program, &parents);
+    let own;
+    let tables: &Tables = match shared {
+        Some(shared) => shared.0.get_or_insert_with(|| {
+            scan(grammar, Registry { graphs: Graphs::new(), every: true })
+        }),
+        None => {
+            let graphs = keys.iter().map(|&symbol| (symbol, ProductionGraph::default()));
+            own = scan(grammar, Registry { graphs: graphs.collect(), every: false });
+            &own
+        }
     };
+    let graphs = tables.restricted(&keys);
+    let mut analysis = Analysis::new(&tables.transitions);
     for parent in parents {
         validate_parent(grammar, program, offsets, &graphs, &mut analysis, parent)?;
     }
@@ -106,12 +171,26 @@ pub(super) fn analyze(
     Ok(())
 }
 
+/// The symbols whose graphs a query's analysis reads: its parents' and
+/// the invisible nonterminals.
+fn query_keys(grammar: &impl GrammarTables, program: &Program, parents: &[StepId]) -> Vec<Symbol> {
+    parents
+        .iter()
+        .map(|&id| program.steps[id].symbol)
+        .chain(
+            grammar
+                .nonterminals()
+                .filter(|&symbol| !grammar.symbol_info(symbol).visible),
+        )
+        .collect()
+}
+
 fn collect_repetitions(
     grammar: &impl GrammarTables,
     program: &mut Program,
-    graphs: &Graphs,
+    graphs: &QueryGraphs,
     rootless: &[StepId],
-    analysis: &mut Analysis,
+    analysis: &mut Analysis<'_>,
 ) {
     for &step in rootless {
         let initial = graphs
@@ -182,13 +261,14 @@ fn structural_error(offsets: &[(StepId, usize)], step: StepId) -> Error {
     }
 }
 
-fn collect_graphs(grammar: &impl GrammarTables, graphs: &mut Graphs) -> Transitions {
-    let (transitions, predecessors) = collect_rows(grammar, graphs);
+fn scan(grammar: &impl GrammarTables, mut registry: Registry) -> Tables {
+    let (transitions, predecessors) = collect_rows(grammar, &mut registry);
+    let mut graphs = registry.graphs;
     graphs.retain(|_, graph| !graph.nodes.is_empty());
     for graph in graphs.values_mut() {
         extend_graph(graph, &predecessors);
     }
-    transitions
+    Tables { transitions, graphs }
 }
 
 #[expect(
@@ -197,7 +277,7 @@ fn collect_graphs(grammar: &impl GrammarTables, graphs: &mut Graphs) -> Transiti
 )]
 fn collect_rows(
     grammar: &impl GrammarTables,
-    graphs: &mut Graphs,
+    graphs: &mut Registry,
 ) -> (Transitions, Vec<Vec<StateId>>) {
     let mut predecessors = vec![Vec::new(); grammar.state_count() as usize];
     let mut aliases = Vec::new();
@@ -228,7 +308,7 @@ fn collect_rows(
 
 fn collect_action(
     grammar: &impl GrammarTables,
-    graphs: &mut Graphs,
+    graphs: &mut Registry,
     predecessors: &mut [Vec<StateId>],
     aliases: &mut Vec<Symbol>,
     state: StateId,
@@ -267,9 +347,9 @@ fn collect_action(
     }
 }
 
-fn register_start(graphs: &mut Graphs, aliases: &[Symbol], state: StateId) {
-    for alias in aliases {
-        let Some(graph) = graphs.get_mut(alias) else {
+fn register_start(graphs: &mut Registry, aliases: &[Symbol], state: StateId) {
+    for &alias in aliases {
+        let Some(graph) = graphs.graph(alias) else {
             continue;
         };
         if graph.starts.last() != Some(&state) {
@@ -278,9 +358,9 @@ fn register_start(graphs: &mut Graphs, aliases: &[Symbol], state: StateId) {
     }
 }
 
-fn register_reduction(graphs: &mut Graphs, aliases: &[Symbol], reduction: ProductionState) {
-    for alias in aliases {
-        let Some(graph) = graphs.get_mut(alias) else {
+fn register_reduction(graphs: &mut Registry, aliases: &[Symbol], reduction: ProductionState) {
+    for &alias in aliases {
+        let Some(graph) = graphs.graph(alias) else {
             continue;
         };
         if graph
@@ -388,8 +468,7 @@ impl Explore {
     }
 }
 
-#[derive(Default)]
-struct Analysis {
+struct Analysis<'t> {
     states: Vec<Explore>,
     next: Vec<Explore>,
     deeper: Vec<Explore>,
@@ -398,15 +477,31 @@ struct Analysis {
     aborted: bool,
     recursion_limit: usize,
     previous_finals: usize,
-    transitions: Transitions,
+    transitions: &'t Transitions,
+}
+
+impl<'t> Analysis<'t> {
+    fn new(transitions: &'t Transitions) -> Self {
+        Self {
+            states: Vec::new(),
+            next: Vec::new(),
+            deeper: Vec::new(),
+            final_steps: BTreeSet::new(),
+            finished: BTreeSet::new(),
+            aborted: false,
+            recursion_limit: 0,
+            previous_finals: 0,
+            transitions,
+        }
+    }
 }
 
 fn validate_parent(
     grammar: &impl GrammarTables,
     program: &mut Program,
     offsets: &[(StepId, usize)],
-    graphs: &Graphs,
-    analysis: &mut Analysis,
+    graphs: &QueryGraphs,
+    analysis: &mut Analysis<'_>,
     parent: StepId,
 ) -> Result<(), Error> {
     let head = &program.steps[parent];
@@ -448,9 +543,9 @@ fn validate_parent(
 fn explore(
     grammar: &impl GrammarTables,
     program: &Program,
-    graphs: &Graphs,
+    graphs: &QueryGraphs,
     initial: impl Iterator<Item = Explore>,
-    out: &mut Analysis,
+    out: &mut Analysis<'_>,
 ) {
     out.states.clear();
     out.states.extend(initial);
@@ -479,8 +574,8 @@ fn explore(
 fn advance_states(
     grammar: &impl GrammarTables,
     program: &Program,
-    graphs: &Graphs,
-    out: &mut Analysis,
+    graphs: &QueryGraphs,
+    out: &mut Analysis<'_>,
 ) {
     out.next.clear();
     for index in 0..out.states.len() {
@@ -503,8 +598,8 @@ fn advance_states(
 fn advance_state(
     grammar: &impl GrammarTables,
     program: &Program,
-    graphs: &Graphs,
-    out: &mut Analysis,
+    graphs: &QueryGraphs,
+    out: &mut Analysis<'_>,
     state: Explore,
 ) {
     let frame = state.frames[state.len - 1];
@@ -533,7 +628,7 @@ fn advance_state(
 fn advance_child(
     grammar: &impl GrammarTables,
     program: &Program,
-    out: &mut Analysis,
+    out: &mut Analysis<'_>,
     mut state: Explore,
     frame: Frame,
     symbol: Symbol,
@@ -601,7 +696,7 @@ fn matches_child(
 fn descend(
     frame: Frame,
     node: ProductionState,
-    out: &mut Analysis,
+    out: &mut Analysis<'_>,
     state: &mut Explore,
     symbol: Symbol,
     field: Option<Field>,
@@ -628,7 +723,7 @@ fn descend(
 
 fn record_results(
     program: &Program,
-    out: &mut Analysis,
+    out: &mut Analysis<'_>,
     mut state: Explore,
     depth: u32,
     matched: bool,

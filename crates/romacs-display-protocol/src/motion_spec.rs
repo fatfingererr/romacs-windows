@@ -13,9 +13,110 @@
 use std::fmt;
 use std::time::Duration;
 
-use strum::IntoStaticStr;
+use strum::{EnumString, IntoStaticStr};
 
-use crate::scroll_animation::TransitionEasing;
+/// How a tween's progress `t` is shaped over its duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+#[derive(strum::VariantNames)]
+pub enum TransitionEasing {
+    /// Standard ease-out quadratic (current default).
+    #[strum(
+        to_string = "ease-out-quad",
+        serialize = "ease-out",
+        serialize = "quad"
+    )]
+    #[default]
+    EaseOutQuad,
+
+    /// Ease-out cubic (stronger deceleration).
+    #[strum(to_string = "ease-out-cubic", serialize = "cubic")]
+    EaseOutCubic,
+
+    /// Critically damped spring (Neovide-style, natural feel).
+    #[strum(to_string = "spring", serialize = "damped")]
+    Spring,
+
+    /// Linear interpolation.
+    Linear,
+
+    /// Ease-in-out cubic (smooth S-curve).
+    #[strum(to_string = "ease-in-out-cubic", serialize = "ease-in-out")]
+    EaseInOutCubic,
+
+    /// A cubic Bézier given by control points stored beside this symbol.
+    ///
+    /// Fieldless on purpose. This type is a registry field on four configs and
+    /// the registry can only carry scalars, so the control points live on the
+    /// config that selects this — see [`crate::motion_spec::UnitBezier`].
+    ///
+    /// [`Self::apply`] therefore cannot evaluate the curve and answers
+    /// linearly. That is not a fallback for a broken state: it is what
+    /// `cubic-bezier` means on a config with nowhere to put control points, and
+    /// a straight line is the only honest reading of "a Bézier I cannot see".
+    /// Where the points *are* available the sampler uses them and never calls
+    /// this.
+    #[strum(to_string = "cubic-bezier", serialize = "bezier")]
+    CubicBezier,
+
+    /// Ease-out exponential: very fast start, long tail.
+    ///
+    /// niri's default for opening a window, which is what it is here for. The
+    /// implementation is [`crate::types::ease_out_expo`], which pins `t >= 1.0`
+    /// to exactly 1.0 -- the bare curve `1 - 2^(-10t)` reaches only 0.999 at
+    /// t = 1, and niri gets away with that because it forces the endpoint from
+    /// outside the curve.
+    #[strum(to_string = "ease-out-expo", serialize = "expo")]
+    EaseOutExpo,
+}
+
+impl TransitionEasing {
+    /// Apply easing to a normalized time parameter t ∈ [0, 1].
+    ///
+    /// For non-spring easings this is a simple function.
+    /// Spring easing requires a separate simulation (see [`SpringState`]).
+    pub fn apply(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::EaseOutQuad => 1.0 - (1.0 - t).powi(2),
+            Self::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
+            Self::Linear => t,
+            Self::EaseOutExpo => crate::types::ease_out_expo(t),
+            Self::CubicBezier => t,
+            Self::EaseInOutCubic => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                }
+            }
+            Self::Spring => {
+                // Analytical critically-damped spring approximation.
+                // x(t) = 1 - (1 + ωt) * e^(-ωt)  where ω ≈ 8 for 150ms settle
+                let omega = 8.0;
+                let et = (-omega * t).exp();
+                1.0 - (1.0 + omega * t) * et
+            }
+        }
+    }
+
+    // Inherent infallible parser that defaults on an unknown name; deliberately
+    // not `FromStr` (which would return `Result`), so the name collision is fine.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Self {
+        s.to_lowercase()
+            .replace('_', "-")
+            .parse()
+            .unwrap_or(Self::EaseOutQuad)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        (*self).into()
+    }
+}
 
 /// Why a motion parameter was rejected.
 ///
@@ -350,8 +451,7 @@ pub struct DecelerationSpec {
 pub enum MotionSpec {
     /// No motion: the destination is displayed on the next frame.
     ///
-    /// This is what a disabled or reduced-motion policy resolves to, and what
-    /// the minibuffer and interactive resize always use.
+    /// This is what a disabled or reduced-motion policy resolves to.
     #[default]
     Instant,
     Tween(TweenSpec),

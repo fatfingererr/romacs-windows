@@ -67,48 +67,6 @@ fn frame_default_resolved_font_is_one_coherent_binding_lookup() {
     );
 }
 
-fn make_window_info(window_id: i64, buffer_id: u64, window_start: i64, bounds: Rect) -> WindowInfo {
-    let mode_line_height = 20.0;
-    WindowInfo {
-        window_id: DisplayWindowId::new(window_id),
-        buffer_id,
-        buffer_name: String::new(),
-        window_start,
-        window_end: window_start + 200,
-        buffer_size: 10_000,
-        buffer_modiff: crate::presentation_origin::BufferModiff::default(),
-        bounds,
-        geometry: PresentedWindowGeometry::Complete {
-            cell_origin: PresentedCellOrigin::default(),
-            regions: PresentedWindowRegions {
-                outer: bounds,
-                text_body: Rect::new(
-                    bounds.x,
-                    bounds.y,
-                    bounds.width,
-                    bounds.height - mode_line_height,
-                ),
-                mode_line: Some(Rect::new(
-                    bounds.x,
-                    bounds.y + bounds.height - mode_line_height,
-                    bounds.width,
-                    mode_line_height,
-                )),
-                ..PresentedWindowRegions::default()
-            },
-        },
-        line_number_field: None,
-        mode_line_height,
-        header_line_height: 0.0,
-        tab_line_height: 0.0,
-        selected: false,
-        is_minibuffer: false,
-        char_height: 16.0,
-        buffer_file_name: String::new(),
-        modified: false,
-    }
-}
-
 // =======================================================================
 // new() - initial state
 // =======================================================================
@@ -184,7 +142,6 @@ fn clear_all_resets_glyphs_and_metadata() {
         0,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         800.0,
@@ -196,8 +153,6 @@ fn clear_all_resets_glyphs_and_metadata() {
         false,
         16.0,
         String::new(),
-        "test.rs".to_string(),
-        false,
     );
     buf.set_phys_cursor(PhysCursor {
         window_id: DisplayWindowId::new(1),
@@ -227,7 +182,6 @@ fn clear_all_resets_glyphs_and_metadata() {
 
     assert!(buf.glyphs.is_empty());
     assert!(buf.window_infos.is_empty());
-    assert!(buf.transition_hints.is_empty());
     assert!(buf.active_cursor().is_none());
     assert!(buf.window_cursors.is_empty());
     assert!(buf.faces.is_empty());
@@ -245,27 +199,6 @@ fn clear_all_preserves_frame_dimensions() {
     assert_eq!(buf.width, 1920.0);
     assert_eq!(buf.height, 1080.0);
     assert_color_eq(&buf.background, &Color::BLUE);
-}
-
-#[test]
-fn take_transition_hints_drains_them_once() {
-    let mut buf = FrameGlyphBuffer::new();
-    let region = PresentedWindowRegions {
-        text_body: Rect::new(0.0, 0.0, 100.0, 100.0),
-        ..PresentedWindowRegions::default()
-    }
-    .buffer_viewport()
-    .unwrap();
-    buf.add_transition_hint(ContentTransitionHint::BufferReplaced {
-        target: BufferTransitionTarget::Window {
-            window_id: DisplayWindowId::new(1),
-            region,
-        },
-        intent: ContentTransitionIntent::Replace,
-    });
-    let transition_hints = buf.take_transition_hints();
-    assert_eq!(transition_hints.len(), 1);
-    assert!(buf.transition_hints.is_empty());
 }
 
 #[test]
@@ -931,7 +864,6 @@ fn add_window_info_appends_metadata() {
         1,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         10.0,
         20.0,
         780.0,
@@ -943,8 +875,6 @@ fn add_window_info_appends_metadata() {
         false,
         16.0,
         String::new(),
-        "main.rs".to_string(),
-        true,
     );
 
     assert_eq!(buf.window_infos.len(), 1);
@@ -959,8 +889,6 @@ fn add_window_info_appends_metadata() {
     assert!(info.selected);
     assert!(!info.is_minibuffer);
     assert_eq!(info.char_height, 16.0);
-    assert_eq!(info.buffer_file_name, "main.rs");
-    assert!(info.modified);
 }
 
 #[test]
@@ -974,7 +902,6 @@ fn add_window_info_multiple_windows() {
         0,
         200,
         500,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         400.0,
@@ -986,8 +913,6 @@ fn add_window_info_multiple_windows() {
         false,
         16.0,
         String::new(),
-        "left.rs".to_string(),
-        false,
     );
     buf.add_window_info(
         DisplayWindowId::new(2),
@@ -995,7 +920,6 @@ fn add_window_info_multiple_windows() {
         0,
         300,
         800,
-        crate::presentation_origin::BufferModiff::default(),
         400.0,
         0.0,
         400.0,
@@ -1007,8 +931,6 @@ fn add_window_info_multiple_windows() {
         false,
         16.0,
         String::new(),
-        "right.rs".to_string(),
-        true,
     );
 
     assert_eq!(buf.window_infos.len(), 2);
@@ -1027,7 +949,6 @@ fn add_window_info_minibuffer() {
         0,
         0,
         0,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         580.0,
         800.0,
@@ -1039,41 +960,11 @@ fn add_window_info_minibuffer() {
         true,
         16.0,
         String::new(),
-        String::new(),
-        false,
     );
 
     let info = &buf.window_infos[0];
     assert!(info.is_minibuffer);
     assert!(!info.selected);
-    assert_eq!(info.buffer_file_name, "");
-}
-
-#[test]
-fn presented_window_regions_expose_only_the_buffer_viewport() {
-    let regions = PresentedWindowRegions {
-        outer: Rect::new(10.0, 20.0, 240.0, 180.0),
-        text_body: Rect::new(42.0, 50.0, 160.0, 110.0),
-        left_margin: Some(Rect::new(26.0, 50.0, 8.0, 110.0)),
-        left_fringe: Some(Rect::new(34.0, 50.0, 8.0, 110.0)),
-        right_fringe: Some(Rect::new(202.0, 50.0, 8.0, 110.0)),
-        right_margin: Some(Rect::new(210.0, 50.0, 8.0, 110.0)),
-        left_scroll_bar: Some(Rect::new(10.0, 50.0, 16.0, 110.0)),
-        right_scroll_bar: Some(Rect::new(218.0, 50.0, 16.0, 110.0)),
-        tab_line: Some(Rect::new(10.0, 20.0, 240.0, 16.0)),
-        header_line: Some(Rect::new(10.0, 36.0, 240.0, 14.0)),
-        mode_line: Some(Rect::new(10.0, 160.0, 240.0, 20.0)),
-        horizontal_scroll_bar: Some(Rect::new(10.0, 180.0, 240.0, 10.0)),
-        right_divider: Some(Rect::new(234.0, 20.0, 6.0, 170.0)),
-        bottom_divider: Some(Rect::new(10.0, 190.0, 240.0, 10.0)),
-        ..PresentedWindowRegions::default()
-    };
-
-    let viewport = regions
-        .buffer_viewport()
-        .expect("complete text geometry has a buffer viewport");
-
-    assert_eq!(viewport.bounds(), Rect::new(26.0, 50.0, 192.0, 110.0));
 }
 
 // =======================================================================
@@ -1428,61 +1319,6 @@ fn set_phys_cursor_stores_info() {
     assert!(stored.active);
     assert_color_eq(&stored.color, &cursor.color);
     assert_color_eq(&stored.cursor_fg, &cursor.cursor_fg);
-}
-
-#[test]
-fn effective_phys_cursor_effects_prefers_the_selected_window_profile() {
-    let mut buf = FrameGlyphBuffer::new();
-    let window_id = DisplayWindowId::new(2);
-    buf.set_phys_cursor(PhysCursor {
-        window_id,
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId::ZERO,
-        x: 0.0,
-        y: 0.0,
-        width: 8.0,
-        height: 16.0,
-        ascent: 12.0,
-        style: CursorStyle::FilledBox,
-        color: Color::WHITE,
-        cursor_fg: Color::BLACK,
-    });
-
-    let mut global = EffectsConfig::default();
-    global.cursor_color_cycle.fps = crate::FrameRate::new(24).unwrap();
-    assert_eq!(
-        buf.effective_phys_cursor_effects(&global)
-            .cursor_color_cycle
-            .fps
-            .get(),
-        24
-    );
-
-    let mut local = EffectsConfig::cursor_profile_baseline();
-    local.cursor_color_cycle.enabled = true;
-    local.cursor_color_cycle.fps = crate::FrameRate::new(12).unwrap();
-    buf.set_window_cursor_effects(window_id, local);
-    assert_eq!(
-        buf.effective_window_cursor_effects(window_id, &global)
-            .cursor_color_cycle
-            .fps
-            .get(),
-        12
-    );
-    assert_eq!(
-        buf.effective_window_cursor_effects(DisplayWindowId::new(99), &global)
-            .cursor_color_cycle
-            .fps
-            .get(),
-        24
-    );
-    let effective = &buf
-        .effective_phys_cursor_effects(&global)
-        .cursor_color_cycle;
-    assert!(effective.enabled);
-    assert_eq!(effective.fps.get(), 12);
 }
 
 // =======================================================================
@@ -1857,7 +1693,6 @@ fn full_frame_simulation() {
         0,
         500,
         1000,
-        crate::presentation_origin::BufferModiff::default(),
         0.0,
         0.0,
         960.0,
@@ -1869,8 +1704,6 @@ fn full_frame_simulation() {
         false,
         16.0,
         String::new(),
-        "left.rs".to_string(),
-        false,
     );
     buf.add_window_info(
         DisplayWindowId::new(2),
@@ -1878,7 +1711,6 @@ fn full_frame_simulation() {
         0,
         300,
         800,
-        crate::presentation_origin::BufferModiff::default(),
         961.0,
         0.0,
         959.0,
@@ -1890,8 +1722,6 @@ fn full_frame_simulation() {
         false,
         16.0,
         String::new(),
-        "right.rs".to_string(),
-        true,
     );
 
     assert_eq!(
@@ -1944,98 +1774,3 @@ fn stipple_builtin_named_bitmaps_match_x11() {
     assert_eq!(StipplePattern::builtin("not-a-bitmap"), None);
 }
 
-/// The renderer reads `line_number_field` off a `WindowInfo` that reached it
-/// through serialization, so a field that does not survive the wire leaves the
-/// pulse with nothing to pair with `text_body.x`.
-#[test]
-fn a_measured_line_number_field_survives_a_window_info_serde_round_trip() {
-    let mut info = make_window_info(7, 3, 1, Rect::new(0.0, 0.0, 400.0, 200.0));
-    info.line_number_field = LineNumberFieldWidth::measured(27.5);
-
-    let json = serde_json::to_string(&info).expect("serialize window info");
-    let wire: serde_json::Value = serde_json::from_str(&json).expect("parse window info JSON");
-    assert_eq!(wire["line_number_field"], serde_json::json!(27.5));
-    let decoded: WindowInfo = serde_json::from_str(&json).expect("deserialize window info");
-
-    assert_eq!(decoded.line_number_field, info.line_number_field);
-    assert_eq!(
-        decoded.line_number_field.map(LineNumberFieldWidth::px),
-        Some(27.5)
-    );
-}
-
-/// A window that laid no line-number glyphs must be unable to express a
-/// paintable band: were it `Some(0.0)`, every consumer would have to remember
-/// to test for zero, and the one that forgets paints over buffer text.
-#[test]
-fn an_unmeasured_line_number_field_cannot_become_a_paintable_band() {
-    assert_eq!(LineNumberFieldWidth::measured(0.0), None);
-    assert_eq!(LineNumberFieldWidth::measured(-4.0), None);
-    assert_eq!(LineNumberFieldWidth::measured(f32::NAN), None);
-    assert_eq!(LineNumberFieldWidth::measured(f32::INFINITY), None);
-    assert_eq!(
-        LineNumberFieldWidth::measured(12.0).map(LineNumberFieldWidth::px),
-        Some(12.0)
-    );
-}
-
-#[test]
-fn line_number_field_deserialization_rejects_nonpositive_and_nonfinite_widths() {
-    use serde::Deserialize;
-    use serde::de::value::{Error, F32Deserializer};
-
-    // JSON cannot represent NaN or infinity; exercise Serde's f32 path too.
-    struct WidthDeserializer(f32);
-    impl<'de> serde::Deserializer<'de> for WidthDeserializer {
-        type Error = Error;
-
-        fn deserialize_any<V: serde::de::Visitor<'de>>(
-            self,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_f32(self.0)
-        }
-
-        fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
-            self,
-            _name: &'static str,
-            visitor: V,
-        ) -> Result<V::Value, Error> {
-            visitor.visit_newtype_struct(F32Deserializer::<Error>::new(self.0))
-        }
-
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes
-            byte_buf option unit unit_struct seq tuple tuple_struct map struct enum
-            identifier ignored_any
-        }
-    }
-
-    for width in [f32::from_bits(1), 12.0, f32::MAX] {
-        assert_eq!(
-            LineNumberFieldWidth::deserialize(WidthDeserializer(width))
-                .unwrap()
-                .px(),
-            width
-        );
-    }
-
-    for width in [0.0, -0.0, -4.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(
-            LineNumberFieldWidth::deserialize(WidthDeserializer(width)).is_err(),
-            "accepted invalid width {width:?}"
-        );
-    }
-}
-
-#[test]
-fn window_info_deserialization_rejects_invalid_line_number_fields() {
-    let info = make_window_info(7, 3, 1, Rect::new(0.0, 0.0, 400.0, 200.0));
-    let mut json = serde_json::to_value(&info).expect("serialize window info");
-    for width in [0.0, -4.0] {
-        json["line_number_field"] = serde_json::json!(width);
-        assert!(serde_json::from_value::<WindowInfo>(json.clone()).is_err());
-    }
-    json["line_number_field"] = serde_json::Value::Null;
-    assert!(serde_json::from_value::<WindowInfo>(json).is_ok());
-}

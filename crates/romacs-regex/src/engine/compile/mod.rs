@@ -974,11 +974,3 @@ fn decode_pattern_char(bytes: &[u8], pos: usize, multibyte: bool) -> Option<(u32
         Some((bytes[pos] as u32, 1))
     }
 }
-
-fn emacs_char_to_rust_char(code: u32) -> char {
-    if emacs_char::char_byte8_p(code) {
-        char::from(emacs_char::char_to_byte8(code))
-    } else {
-        char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
-    }
-}

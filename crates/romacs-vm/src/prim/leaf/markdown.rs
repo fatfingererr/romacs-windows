@@ -24,7 +24,9 @@ impl Leaf<'_> {
             Some(data::Object::Buffer(text)) => {
                 let a = text.byte_of_char(char_offset(beg)?).map_err(Fault::Error)?;
                 let b = text.byte_of_char(char_offset(end)?).map_err(Fault::Error)?;
-                Ok(text.slice(a..b).map_err(Fault::Error)?.into_owned())
+                // A placeholder reads as a letter of its width, never as the
+                // character it borrows (a space or a symbol to the parser).
+                Ok(text.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map_err(Fault::Error)?.into_owned())
             }
             _ => Err(Fault::Error("romacs-markdown: not a multibyte buffer".into())),
         }
@@ -102,7 +104,7 @@ impl Leaf<'_> {
             let a = body.byte_of_char(crate::coordinates::CharOffset(r.start));
             let b = body.byte_of_char(crate::coordinates::CharOffset(r.end));
             match (a, b) {
-                (Ok(a), Ok(b)) => body.slice(a..b).map(std::borrow::Cow::into_owned).unwrap_or_default(),
+                (Ok(a), Ok(b)) => body.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map(std::borrow::Cow::into_owned).unwrap_or_default(),
                 _ => String::new(),
             }
         };

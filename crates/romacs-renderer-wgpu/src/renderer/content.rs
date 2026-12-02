@@ -217,18 +217,14 @@ impl WgpuRenderer {
         pointer_selection: Option<romacs_display_protocol::PointerAppearanceSelection>,
         scissor: Option<(u32, u32, u32, u32)>,
         content_alpha: f32,
-        content_scale: f32,
-        content_pivot: [f32; 2],
     ) {
-        let draw = self.parameters_for(
+        let draw = self.parameters_with_alpha(
             [
                 surface_width as f32 / self.scale_factor,
                 surface_height as f32 / self.scale_factor,
             ],
             0.0,
             content_alpha,
-            content_scale,
-            content_pivot,
         );
         if self.may_reset_arenas() {
             self.arenas.glyph.begin_frame();
@@ -507,7 +503,7 @@ impl WgpuRenderer {
                             *thumb_size,
                         )
                     };
-                    let radius = tw.min(th) * self.effects.scroll_bar.thumb_radius;
+                    let radius = tw.min(th) * super::layer_chrome::SCROLL_BAR_THUMB_RADIUS;
                     scroll_bar_thumbs.push((tx, ty, tw, th, radius, *thumb_color));
                 }
                 _ => {}
@@ -529,7 +525,6 @@ impl WgpuRenderer {
         let mut behind_text_cursor_vertices: Vec<RectVertex> = Vec::new();
         let mut cursor_glow_vertices = Vec::new();
         for cursor in &frame.window_cursors {
-            let cursor_effects = frame.effective_window_cursor_effects(cursor.window_id, &self.effects).clone();
             let (x, y, width, height) = frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
@@ -543,7 +538,6 @@ impl WgpuRenderer {
                 cursor.style,
                 &cursor.color,
                 cursor.cursor_fg,
-                &cursor_effects,
                 cursor_visible,
                 &animated_cursor_with_offset,
                 cursor.active,
@@ -559,7 +553,7 @@ impl WgpuRenderer {
         let mut mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])> = Vec::new();
         let mut color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])> = Vec::new();
-        let opaque_text = frame.background_alpha == 1.0 && !frame.text_over_backgrounds;
+        let opaque_text = frame.background_alpha == 1.0;
         let enable_subpixel = glyph_atlas.subpixel_enabled() && opaque_text;
 
         let mut text_face_cache: Option<(FaceId, MaterializedFaceData)> = None;

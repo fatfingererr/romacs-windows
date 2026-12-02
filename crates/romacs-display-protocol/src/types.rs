@@ -485,15 +485,6 @@ impl Color {
         Self::new(r, g, b, 1.0)
     }
 
-    pub(crate) fn from_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self {
-            r: r as f32 / 255.0,
-            g: g as f32 / 255.0,
-            b: b as f32 / 255.0,
-            a: a as f32 / 255.0,
-        }
-    }
-
     /// Convert from Emacs pixel value (0xAARRGGBB or 0x00RRGGBB).
     /// Performs sRGB→linear conversion since Emacs colors are sRGB
     /// and the GPU surface uses an sRGB format (expects linear values).
@@ -750,7 +741,7 @@ pub enum CursorLookStyle {
 #[repr(u8)]
 #[non_exhaustive]
 #[derive(strum::VariantNames, num_enum::IntoPrimitive, num_enum::FromPrimitive)]
-// See `MotionKind`: strum's casing is a separate attribute from serde's, and
+// strum's casing is a separate attribute from serde's, and
 // publishing `Exponential` where the registry accepts `exponential` puts a
 // value in a menu that is then refused.
 #[strum(serialize_all = "kebab-case")]

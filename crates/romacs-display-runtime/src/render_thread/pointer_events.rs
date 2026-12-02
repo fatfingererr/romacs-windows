@@ -316,7 +316,7 @@ impl RenderApp {
             }
         }
     }
-    fn pointer_target_for_frame_window(
+    pub(super) fn pointer_target_for_frame_window(
         window_state: &GuiFrameWindowState,
         x: f32,
         y: f32,
@@ -336,7 +336,7 @@ impl RenderApp {
     /// The one route from a pointer position to a surface's `iMouse`: press and
     /// hover both come through here, so the two cannot answer differently about
     /// the same pixel.
-    fn surface_target_for_frame_window(
+    pub(super) fn surface_target_for_frame_window(
         render: &super::frame_windows::GuiFrameRenderState,
         target_fid: u64,
         x: f32,
@@ -873,16 +873,74 @@ impl RenderApp {
         self.flush_model_events();
     }
 
+    fn route_left_surface_button(
+        &mut self,
+        window_id: WindowId,
+        state: ElementState,
+        button: MouseButton,
+    ) {
+        if button == MouseButton::Left {
+            self.route_model_button(window_id, state);
+            self.route_document_button(window_id, state);
+        }
+    }
+
+    fn route_surface_motion(
+        render: &super::frame_windows::GuiFrameRenderState,
+        target: (u64, f32, f32),
+        document_press: Option<u32>,
+        documents: &mut romacs_renderer_wgpu::document::DocumentStore,
+        model_wheel: &mut ModelWheel,
+        renderer: Option<&mut romacs_renderer_wgpu::WgpuRenderer>,
+    ) -> bool {
+        let (target_fid, ev_x, ev_y) = target;
+        let mut dirty = false;
+        // A press on a document view drags a selection over it.
+        if let Some(id) = document_press
+            && let Some((surface_id, u, v)) =
+                Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
+            && surface_id == id
+            && documents.motion(id, (u, v))
+        {
+            dirty = true;
+        }
+        // A wheel fraction left over a model ends when the pointer
+        // leaves that model's glyph. Asked only while one is pending,
+        // since the surface search reads every glyph in the frame.
+        if model_wheel.pending_model().is_some() {
+            let over = Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
+                .map(|(id, _, _)| id);
+            model_wheel.pointer_over(over);
+        }
+        // iMouse hover state (docs/display-engine/SHADER_SURFACES.md):
+        // resolved here rather than while drawing, because which surface
+        // the pointer is over is a question about the composition, and the
+        // renderer is handed the answer. Deciding it at draw time from the
+        // raw pointer position compared it against glyph rects belonging to
+        // the destination presentation, which is a different pixel for as
+        // long as the surface's pane is moving. Outside every surface
+        // nothing is written, so iMouse persists at the last hover position.
+        //
+        // The surface search reads every glyph in the frame, and unlike the
+        // press it now runs on each pointer motion, so it is asked only
+        // when a shader surface exists to route to.
+        if let Some(renderer) = renderer
+            && renderer.has_shader_surfaces()
+            && let Some((surface_id, u, v)) =
+                Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
+        {
+            renderer.surface_mouse_hover(surface_id, u, v);
+        }
+        dirty
+    }
+
     pub(super) fn handle_mouse_input(
         &mut self,
         window_id: WindowId,
         state: ElementState,
         button: MouseButton,
     ) {
-        self.record_idle_dim_activity(window_id);
-        if button == MouseButton::Left {
-            self.route_model_button(window_id, state);
-        }
+        self.route_left_surface_button(window_id, state, button);
         if state == ElementState::Released
             && let Some(renderer) = self.renderer.as_mut()
         {
@@ -896,7 +954,6 @@ impl RenderApp {
             let mut event = None;
             let mut captured_events = Vec::new();
             let mut handled_chrome = false;
-            let mut delivered_mouse_button = false;
             if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
                 let x = window_state.render.mouse_pos.0;
                 let y = window_state.render.mouse_pos.1;
@@ -1161,7 +1218,6 @@ impl RenderApp {
                                     .interaction
                                     .toolbar_press_captured = false;
                             }
-                            delivered_mouse_button = true;
                         }
                         Err(error) => {
                             tracing::error!(
@@ -1181,22 +1237,6 @@ impl RenderApp {
             if let Some(event) = event {
                 self.dispatch_pointer_input(event, window_id);
             }
-            if state == ElementState::Pressed
-                && self.effects.click_halo.enabled
-                && delivered_mouse_button
-                && let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id)
-                && let Some((x, y)) = window_state.render.root_frame_point_from_surface(
-                    window_state.render.mouse_pos.0,
-                    window_state.render.mouse_pos.1,
-                )
-            {
-                window_state.render.trigger_click_halo(
-                    x,
-                    y,
-                    romacs_display_protocol::frame_time::observe_platform_now(),
-                    self.effects.click_halo.duration_ms,
-                );
-            }
         }
     }
 
@@ -1205,7 +1245,6 @@ impl RenderApp {
         window_id: WindowId,
         position: PhysicalPosition<f64>,
     ) {
-        self.record_idle_dim_activity(window_id);
         let modifiers = self.modifiers;
         let pointer_frame = self.frame_windows.event_frame_for_winit(window_id);
         if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
@@ -1375,42 +1414,14 @@ impl RenderApp {
                 window_state.render.emacs_frame_id,
                 (f64::from(lx), f64::from(ly)),
             );
-            // A wheel fraction left over a model ends when the pointer
-            // leaves that model's glyph. Asked only while one is pending,
-            // since the surface search reads every glyph in the frame.
-            if self.model_wheel.pending_model().is_some() {
-                let over = Self::surface_target_for_frame_window(
-                    &window_state.render,
-                    target_fid,
-                    ev_x,
-                    ev_y,
-                )
-                .map(|(id, _, _)| id);
-                self.model_wheel.pointer_over(over);
-            }
-            // iMouse hover state (docs/display-engine/SHADER_SURFACES.md):
-            // resolved here rather than while drawing, because which surface
-            // the pointer is over is a question about the composition, and the
-            // renderer is handed the answer. Deciding it at draw time from the
-            // raw pointer position compared it against glyph rects belonging to
-            // the destination presentation, which is a different pixel for as
-            // long as the surface's pane is moving. Outside every surface
-            // nothing is written, so iMouse persists at the last hover position.
-            //
-            // The surface search reads every glyph in the frame, and unlike the
-            // press it now runs on each pointer motion, so it is asked only
-            // when a shader surface exists to route to.
-            if let Some(renderer) = self.renderer.as_mut()
-                && renderer.has_shader_surfaces()
-                && let Some((surface_id, u, v)) = Self::surface_target_for_frame_window(
-                    &window_state.render,
-                    target_fid,
-                    ev_x,
-                    ev_y,
-                )
-            {
-                renderer.surface_mouse_hover(surface_id, u, v);
-            }
+            dirty |= Self::route_surface_motion(
+                &window_state.render,
+                (target_fid, ev_x, ev_y),
+                self.document_press,
+                &mut self.documents,
+                &mut self.model_wheel,
+                self.renderer.as_mut(),
+            );
             let appearance_target = pointer_owner
                 .target()
                 .map(|(x, y, frame_id)| (frame_id, x, y));
@@ -1466,6 +1477,33 @@ impl RenderApp {
         }
     }
 
+    fn wheel_over_surface(
+        &mut self,
+        surface_id: u32,
+        device: Option<DeviceId>,
+        delta: MouseScrollDelta,
+        phase: TouchPhase,
+        scale: f64,
+    ) -> bool {
+        if self.documents.contains(surface_id) {
+            self.documents
+                .wheel(surface_id, super::documents::wheel_pixels(delta, scale));
+            self.request_documents_redraw();
+            return true;
+        }
+        if self.models.is_interactive(surface_id) {
+            self.wheel_over_model(
+                device,
+                surface_id,
+                delta,
+                phase,
+                romacs_display_protocol::frame_time::observe_platform_now().into_instant(),
+            );
+            return true;
+        }
+        false
+    }
+
     pub(super) fn handle_mouse_wheel(
         &mut self,
         window_id: WindowId,
@@ -1487,25 +1525,19 @@ impl RenderApp {
                     window_state.render.mouse_pos.1,
                 )
             });
-            // Wheel over a model zooms it instead of scrolling (design §5.1;
-            // the default is not decided yet).
-            if self.modifiers == 0
-                && !self.models.is_empty()
-                && let Some((surface_id, _, _)) = Self::surface_target_for_frame_window(
-                    &window_state.render,
-                    target_fid,
-                    ev_x,
-                    ev_y,
-                )
-                && self.models.is_interactive(surface_id)
+            // Wheel over a document view or interactive model belongs to it.
+            let surface_hit = if self.modifiers == 0
+                && (!self.documents.is_empty() || !self.models.is_empty())
             {
-                self.wheel_over_model(
-                    device,
-                    surface_id,
-                    delta,
-                    phase,
-                    romacs_display_protocol::frame_time::observe_platform_now().into_instant(),
-                );
+                Self::surface_target_for_frame_window(&window_state.render, target_fid, ev_x, ev_y)
+                    .map(|(surface_id, _, _)| surface_id)
+            } else {
+                None
+            };
+            if let Some(surface_id) = surface_hit
+                && (self.documents.contains(surface_id) || self.models.is_interactive(surface_id))
+            {
+                self.wheel_over_surface(surface_id, device, delta, phase, scale);
                 return;
             }
             // Not over an interactive model (or modified): any fraction
@@ -1576,7 +1608,6 @@ impl RenderApp {
                 });
                 self.comms.send_input(input);
             }
-            self.record_idle_dim_activity(window_id);
         }
     }
 }

@@ -2174,6 +2174,7 @@ mod leaf {
     mod animate;
     mod load_progress;
     mod model;
+    mod document;
     mod effects;
     mod clipboard;
     mod keyboard;
@@ -2200,6 +2201,7 @@ mod leaf {
     mod l1_barrier;
     mod boundary;
     mod fontify_stops;
+    mod line_events;
     mod markdown;
     mod compiled_lisp;
     mod casetab;
@@ -2232,6 +2234,7 @@ mod leaf {
     mod undo;
     mod insdel;
     mod sqlite;
+    mod foreign;
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;

@@ -480,9 +480,6 @@ work), dim when none presses; then its folder."
   "Whether one of the threads ROWS show or count works: the banner moves."
   (and (seq-intersection (romacs-agent-board--keys-of rows) romacs-agent-ui--live-keys) t))
 
-(defconst romacs-agent-board--banner-faces '(romacs-working-running romacs-working-waiting romacs-agent-done)
-  "The banner's colours: running, waiting on the user, done.")
-
 (defvar romacs-agent-board-mode-map)
 
 (defun romacs-agent-board--keys-text (width)
@@ -883,8 +880,7 @@ A parent:ID term matches the threads directly delegated by session ID."
               romacs-list-rule-face 'romacs-agent-rule
               romacs-list-empty-function #'romacs-agent-board--empty
               romacs-list-hint-function #'romacs-agent-board--keys-text
-              romacs-list-banner 'thread
-              romacs-list-banner-faces romacs-agent-board--banner-faces
+              romacs-list-banner t
               romacs-list-live-function #'romacs-agent-board--live-p
               romacs-list-fresh-function #'romacs-agent-board--fresh
               romacs-list-level-variable 'romacs-agent-board--project))

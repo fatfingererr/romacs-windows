@@ -251,6 +251,45 @@ fn a_native_sort_quits_and_leaves_its_list() {
     reaches("sort", strings, "(list v #'string-lessp)", "(equal v copy)");
 }
 
+/// The line plans read the buffer and change nothing, so a quit there
+/// leaves it whole.
+#[test]
+fn line_plans_quit_at_their_poll() {
+    let lines = "(dotimes (_ 40000) (insert \"ab\\n\"))";
+    let check = "(= (buffer-size) 120000)";
+    reaches("romacs--line-events", lines, "(list \"[a-z]\" 'keep 1 1 (point-max))", check);
+    reaches("romacs--line-events", lines, "(list \"^$\" 'flush 1 nil (point-max))", check);
+    reaches("romacs--duplicate-line-events", lines, "(list 1 (point-max) nil nil nil)", check);
+}
+
+/// A line far longer than a poll's budget: the pass quits at its poll, and
+/// with the quit held it ends.
+#[test]
+fn line_plans_quit_and_end_on_one_long_line() {
+    let long = "(progn (insert (make-string 10000000 ?a)) (insert \"\\nx\\nx\\n\"))";
+    let check = "(= (buffer-size) 10000005)";
+    reaches("romacs--line-events", long, "(list \"x\" 'keep 1 1 (point-max))", check);
+    reaches("romacs--line-events", long, "(list \"x\" 'flush 1 nil (point-max))", check);
+    reaches("romacs--duplicate-line-events", long, "(list 1 (point-max) nil nil nil)", check);
+    reaches("romacs--duplicate-line-events", long, "(list 1 (point-max) t nil nil)", check);
+}
+
+/// A press while the pass is under way on a line full of matches quits at
+/// its next poll: the pass, left alone, reads ten million of them.
+#[test]
+fn line_plans_quit_inside_a_line_full_of_matches() {
+    let (mut vm, signal) = busy_vm();
+    eval(&mut vm, "(insert (make-string 10000000 ?a))");
+    let call = prepare(&mut vm, "romacs--line-events", "(list \"a\" 'keep 1 1 (point-max))");
+    let press = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        signal.interrupt()
+    });
+    let outcome = invoke(&mut vm, call);
+    assert!(press.join().unwrap(), "a busy evaluator takes the press");
+    assert!(quit_signalled(&mut vm, &outcome), "the press ended the pass");
+}
+
 /// Comparing 5 and 4 occurs only when the two runs merge.
 #[test]
 fn a_native_sort_quits_in_its_merge() {

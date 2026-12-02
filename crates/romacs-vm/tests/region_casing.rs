@@ -91,15 +91,15 @@ fn region_casing_with_a_sigma_table_matches_gnu() {
     assert_eq!(mine, format!("{gnu:?}"));
 }
 
-/// What the buffer cannot hold: a table casing 中 to a surrogate. The edit
-/// loop cases the characters before it, then refuses (pinned GNU stores the
-/// surrogate; Romacs's text cannot).
+/// What the buffer cannot hold: a table casing 中 to a five-byte code. The
+/// edit loop cases the characters before it, then refuses (pinned GNU stores
+/// it; Romacs's text cannot yet).
 #[test]
 fn region_casing_to_an_unstorable_character_refuses_where_it_meets_it() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let got = vm.eval_source("(prin1-to-string (with-temp-buffer (let* ((up (char-table-extra-slot (current-case-table) 0)) (old (aref up 20013))) \
-        (unwind-protect (progn (aset up 20013 55296) (insert (string ?a ?b 20013 ?c ?d)) \
+        (unwind-protect (progn (aset up 20013 #x200000) (insert (string ?a ?b 20013 ?c ?d)) \
           (list (condition-case e (upcase-region 1 (point-max)) (error (car e))) (append (buffer-string) nil))) \
         (aset up 20013 old)))))").unwrap().display().unwrap();
     assert_eq!(got, "\"(error (65 66 20013 99 100))\"");

@@ -66,7 +66,6 @@ fn install_complete_window_geometry(
         window_start: 1,
         window_end: 1,
         buffer_size: 1,
-        buffer_modiff: crate::presentation_origin::BufferModiff::default(),
         bounds: text_body,
         geometry: crate::PresentedWindowGeometry::Complete {
             cell_origin: crate::PresentedCellOrigin::default(),
@@ -76,7 +75,6 @@ fn install_complete_window_geometry(
                 ..crate::PresentedWindowRegions::default()
             },
         },
-        line_number_field: None,
         mode_line_height: 0.0,
         header_line_height: 0.0,
         tab_line_height: 0.0,
@@ -84,8 +82,6 @@ fn install_complete_window_geometry(
         is_minibuffer: false,
         char_height: 16.0,
         buffer_name: String::new(),
-        buffer_file_name: String::new(),
-        modified: false,
     });
 }
 
@@ -1093,24 +1089,6 @@ fn state_with_text(text: &str) -> FrameDisplayState {
         selected: true,
     });
     state
-}
-
-#[test]
-fn materializing_a_display_state_carries_the_origin_it_was_sealed_with() {
-    // The compositor holds a `FrameGlyphBuffer`, never the `FrameDisplayState`
-    // it came from. If this copy is missing, an interactive resize is stamped
-    // by the producer, sealed, shipped — and is invisible at the one place
-    // that reads it, with nothing anywhere failing to say so.
-    use crate::presentation_origin::{InteractionSessionId, PresentationOrigin};
-
-    let mut state = state_with_text("Hello");
-    assert_eq!(state.materialize().origin, PresentationOrigin::Ordinary);
-
-    let session = InteractionSessionId::FIRST;
-    state.origin = PresentationOrigin::InteractiveResize { session };
-    let materialized = state.materialize();
-    assert!(materialized.origin.suppresses_layout_motion());
-    assert!(materialized.origin.belongs_to(session));
 }
 
 #[test]
@@ -2883,7 +2861,7 @@ fn frame_display_state_serde_round_trip() {
     );
 }
 
-/// Integer-keyed maps (faces, fringe bitmaps, per-window effects) must
+/// Integer-keyed maps (faces, fringe bitmaps) must
 /// survive JSON, where keys are strings.
 #[test]
 fn frame_display_state_integer_map_keys_round_trip() {
@@ -2891,16 +2869,9 @@ fn frame_display_state_integer_map_keys_round_trip() {
     state
         .faces
         .insert(FaceId::new(42), Face::new(FaceId::new(42)));
-    state
-        .cursor_effects_by_window
-        .insert(crate::types::DisplayWindowId::new(7), Default::default());
     let json = serde_json::to_string(&state).expect("serialize");
     let back: FrameDisplayState = serde_json::from_str(&json).expect("deserialize");
     assert!(back.faces.contains_key(&FaceId::new(42)));
-    assert!(
-        back.cursor_effects_by_window
-            .contains_key(&crate::types::DisplayWindowId::new(7))
-    );
 }
 
 /// The resolved font table and `Face::default_resolved_font_id` must survive

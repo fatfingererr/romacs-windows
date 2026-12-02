@@ -492,6 +492,14 @@ impl romacs_vm::DisplayHost for Display {
         let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
         sent(sender.update_model(id, req, change))
     }
+    fn create_document(&mut self, id: u32, document: romacs_vm::DocumentCreate) -> Result<(), String> {
+        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
+        sent(sender.create_document(id, document.path, document.password, document.size))
+    }
+    fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String> {
+        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
+        sent(sender.update_document(id, change))
+    }
     fn free_surface(&mut self, id: u32) {
         // Sent after the next frame, which no longer draws it (residency.rs).
         self.decoded.borrow_mut().free_surface(id);
