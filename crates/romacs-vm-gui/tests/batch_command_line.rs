@@ -71,6 +71,10 @@ fn cases(lib: &Path) -> Vec<Case> {
         // kill-emacs's status, taken modulo 256 by the host, and no argument.
         case(&["-Q", "--batch", "--eval", "(kill-emacs 300)"], false),
         case(&["-Q", "--batch", "--eval", "(kill-emacs)"], false),
+        // Raw bytes to stdout as GNU writes them: a unibyte string's byte
+        // as its raw-byte character, in that character's internal form.
+        case(&["-Q", "--batch", "--eval", "(progn (prin1 \"caf\\303\\251\") (princ \"caf\\303\\251\") (print (list \"\\377\")) (princ (list \"\\303\")))"], false),
+        case(&["-Q", "--batch", "--eval", "(let ((print-escape-nonascii t)) (prin1 \"\\303\") (princ \"\\303\"))"], false),
         // An error in a loaded file reports and exits 255.
         case(&["-Q", "--batch", "-l", &bad], true),
     ]
@@ -85,7 +89,8 @@ fn run(binary: &str, dir: &Path, args: &[String], world: bool) -> (Option<i32>, 
         .env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state"));
     if !world { command.env("ROMACS_WORLD", "off"); }
     let output = command.output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    // Output that is not UTF-8 (raw bytes) compares byte for byte.
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap_or_else(|e| format!("{:?}", e.into_bytes()));
     (output.status.code(), text(output.stdout), text(output.stderr))
 }
 
