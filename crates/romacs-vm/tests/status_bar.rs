@@ -800,6 +800,14 @@ fn a_mode_line_update_that_changes_nothing_shown_leaves_the_frame_current() {
     };
     let (shown, accepted) = publish(&mut vm);
     assert_eq!(vm.display_stale(&shown, &accepted).unwrap(), romacs_vm::Staleness::Current);
+    // Without ALL, a buffer no window shows (eldoc's documentation buffer)
+    // updates no mode line, as GNU's marks only that buffer's: the bar is
+    // not even expanded again.
+    let evals = vm.mode_line_evals();
+    let hidden = "(with-current-buffer (get-buffer-create \" *doc*\") (setq bar-word \"hidden\") (force-mode-line-update))";
+    assert_eq!(stale(&mut vm, hidden, &shown, &accepted), romacs_vm::Staleness::Current);
+    assert_eq!(vm.mode_line_evals(), evals, "no expansion");
+    eval(&mut vm, "(setq bar-word nil)");
     for form in ["(force-mode-line-update)", "(force-mode-line-update t)", "(force-mode-line-update) (force-mode-line-update)"] {
         assert_eq!(stale(&mut vm, form, &shown, &accepted), romacs_vm::Staleness::Current, "{form}");
     }

@@ -128,10 +128,17 @@ impl Vm {
                 Ok(value)
             }
             ForceModeLineUpdate => {
-                // GNU's update_mode_lines: the bar is expanded again at the
-                // next redisplay (`BarKey'), from freshly converted forms.
-                self.display_state.mode_line_epoch = self.display_state.mode_line_epoch.wrapping_add(1);
-                self.mode_line_forms.clear();
+                // GNU's update_mode_lines with ALL, else the current buffer's
+                // (bset_update_mode_line): the bar is expanded again at the
+                // next redisplay (`BarKey'), from freshly converted forms. A
+                // buffer no window shows has no mode line to update (eldoc's
+                // documentation buffer, from its idle timer).
+                let all = n > 0 && self.mutator.stack[start] != Value::NIL;
+                let current = self.buffer_cell();
+                if all || self.displayed_windows().into_iter().any(|w| self.window(w).is_ok_and(|w| w.buffer == current)) {
+                    self.display_state.mode_line_epoch = self.display_state.mode_line_epoch.wrapping_add(1);
+                    self.mode_line_forms.clear();
+                }
                 Ok(if n == 0 { Value::NIL } else { self.mutator.stack[start] })
             }
             // emacs.c Fdaemonp: a server's name, as `--fg-daemon=NAME''s.
