@@ -1,65 +1,219 @@
-//! The busy indicator: a quiet "Evaluating… C-g to quit" shown over the
-//! last frame while the evaluator has run one command for more than
-//! [`SHOW_AFTER`], drawn by the render thread alone (the evaluator is
-//! busy, so it paints nothing).
-//!
-//! The render thread is not woken when the evaluator starts work, so a key
-//! it sends arms a check: [`SHOW_AFTER`] later it asks how long the
-//! evaluator has been busy (`InputInterrupt::busy_for`), and asks again
-//! when its command could have run that long, or, while the indicator
-//! shows, every [`RECHECK`] to notice the end. The evaluator stamps when
-//! each command starts: keys that follow each other quickly, each its own
-//! short command, never show the indicator however long they last.
-use romacs_display_protocol::frame_time::EventTime;
+//! Show the evaluator's busy mark after one long command. A key arms the
+//! initial check. The evaluator's completion wakes a visible mark, and the
+//! frame coordinator wakes the render thread only for the next burst frame.
+
+use super::frame_sched::{
+    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, LayerMask, NativeWindowId,
+    PacingAction,
+};
+use super::frame_windows::GuiFrameWindowState;
+use romacs_display_protocol::busy_logo::BusyLogoSample;
+use romacs_display_protocol::frame_time::{EventTime, FrameSample};
+use romacs_renderer_wgpu::WgpuRenderer;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How long the evaluator runs one command before the indicator shows.
 pub(super) const SHOW_AFTER: Duration = Duration::from_millis(300);
-/// How often a shown indicator checks that the evaluator is still busy.
-const RECHECK: Duration = Duration::from_millis(100);
 
 /// What the indicator says.
 pub(crate) const LABEL: &str = "Evaluating\u{2026} C-g to quit";
 
 #[derive(Debug, Default)]
 pub(super) struct BusyToast {
-    /// When to ask the evaluator next, if at all.
-    due: Option<EventTime>,
-    shown: bool,
+    check: Option<EventTime>,
+    shown_since: Option<EventTime>,
+    paused: bool,
 }
 
 impl BusyToast {
-    /// A key went to the evaluator at NOW: check on it later.
     pub(super) fn arm(&mut self, now: EventTime) {
         let at = now.plus(SHOW_AFTER);
-        self.due = Some(self.due.map_or(at, |due| due.min(at)));
+        self.check = Some(self.check.map_or(at, |due| due.min(at)));
     }
 
-    /// Whether the indicator shows.
-    pub(super) fn shown(&self) -> bool {
-        self.shown
+    fn watching(&self) -> bool {
+        self.check.is_some() || self.shown_since.is_some() || self.paused
     }
 
-    /// When to check next, if at all.
-    pub(super) fn deadline(&self) -> Option<EventTime> {
-        self.due
-    }
-
-    /// At NOW, when a check is due, ask `busy_for` how long the evaluator
-    /// has run its command: whether the indicator appeared or went.
-    pub(super) fn update(&mut self, now: EventTime, busy_for: impl FnOnce() -> Option<Duration>) -> bool {
-        if self.due.is_none_or(|due| now < due) {
-            return false;
+    fn update(
+        &mut self,
+        now: EventTime,
+        presentable: bool,
+        finished: bool,
+        busy_for: impl FnOnce() -> Option<Duration>,
+    ) {
+        if !presentable {
+            self.paused = self.watching();
+            self.check = None;
+            self.shown_since = None;
+            return;
+        }
+        let was_shown = self.shown_since.is_some();
+        let recheck = std::mem::take(&mut self.paused) || (was_shown && finished);
+        if !recheck && self.check.is_none_or(|due| now < due) {
+            return;
         }
         let busy = busy_for();
         let shown = busy.is_some_and(|ran| ran >= SHOW_AFTER);
-        self.due = busy.map(|ran| now.plus(if shown { RECHECK } else { SHOW_AFTER.saturating_sub(ran) }));
-        std::mem::replace(&mut self.shown, shown) != shown
+        self.shown_since = shown.then_some(self.shown_since.filter(|_| !finished).unwrap_or(now));
+        self.check = busy
+            .filter(|_| !shown)
+            .map(|ran| now.plus(SHOW_AFTER - ran));
+    }
+}
+
+fn drawable(window: &GuiFrameWindowState) -> bool {
+    window.lifecycle.native().is_some_and(|native| {
+        native.window.is_visible() != Some(false)
+            && matches!(
+                native.surface_state(),
+                romacs_display_protocol::SurfaceState::Drawable(_)
+            )
+    })
+}
+
+fn mark_fits(window: &GuiFrameWindowState) -> bool {
+    window
+        .render
+        .compositor
+        .current_frame
+        .as_ref()
+        .is_some_and(|frame| {
+            WgpuRenderer::busy_logo_fits(frame, window.content_size(), window.scale_factor() as f32)
+        })
+}
+
+fn demand(cadence: Cadence) -> FrameDemand {
+    FrameDemand {
+        invalidation: Invalidation::CompositeOnly {
+            layers: LayerMask::TRANSIENT_OVERLAYS,
+        },
+        cadence,
+        reason: DemandReason::BusyLogo,
+    }
+}
+
+fn next_burst_frame(
+    coordinator: &mut FrameCoordinator,
+    id: NativeWindowId,
+    start: EventTime,
+    now: EventTime,
+    last_was_glitched: bool,
+    motion: bool,
+    interval: impl FnOnce() -> Duration,
+) -> PacingAction {
+    if !motion {
+        coordinator.retract(id, DemandReason::BusyLogo);
+        return if last_was_glitched {
+            coordinator.submit_demand(id, demand(Cadence::NextPresentation), now)
+        } else {
+            PacingAction::Sleep
+        };
+    }
+    if coordinator.request_pending(id) || coordinator.has_deadline(id, DemandReason::BusyLogo) {
+        return PacingAction::Sleep;
+    }
+    let sample = FrameSample::new(now, interval());
+    let phase = BusyLogoSample::at(sample.since_at_presentation(start));
+    if last_was_glitched && phase.glitch.is_none() {
+        coordinator.retract(id, DemandReason::BusyLogo);
+        return coordinator.submit_demand(id, demand(Cadence::NextPresentation), now);
+    }
+    coordinator.submit_demand(id, demand(Cadence::At(now.plus(phase.next))), now)
+}
+
+fn reconcile_window(
+    coordinator: &mut FrameCoordinator,
+    id: NativeWindowId,
+    window: &mut GuiFrameWindowState,
+    shown: Option<EventTime>,
+    now: EventTime,
+    motion: bool,
+) {
+    let drawable = coordinator.is_eligible(id) && drawable(window);
+    let desired = shown.filter(|_| drawable && mark_fits(window));
+    let overlays = &mut window.render.overlays;
+    overlays.busy_motion = motion;
+    let action = if std::mem::replace(&mut overlays.busy_since, desired) != desired {
+        coordinator.retract(id, DemandReason::BusyLogo);
+        overlays.busy_glitched = false;
+        if drawable {
+            coordinator.submit_demand(id, demand(Cadence::NextPresentation), now)
+        } else {
+            PacingAction::Sleep
+        }
+    } else if let Some(start) = desired {
+        next_burst_frame(
+            coordinator,
+            id,
+            start,
+            now,
+            overlays.busy_glitched,
+            motion,
+            || {
+                Duration::from_secs_f64(
+                    1.0 / f64::from(super::RenderApp::window_max_rate(window).get()),
+                )
+            },
+        )
+    } else {
+        PacingAction::Sleep
+    };
+    if action == PacingAction::RequestRedraw {
+        window.request_redraw();
+    }
+}
+
+impl super::RenderApp {
+    pub(super) fn update_busy_toast(&mut self, now: EventTime) {
+        if !self.busy_toast.watching()
+            || (!self.busy_toast.paused
+                && self.busy_toast.shown_since.is_none()
+                && self.busy_toast.check.is_some_and(|at| now < at))
+        {
+            return;
+        }
+        let presentable = self.renderer.is_some()
+            && self.frame_windows.windows.iter().any(|(key, window)| {
+                self.frame_coordinator.is_eligible(key.native_id())
+                    && drawable(window)
+                    && mark_fits(window)
+            });
+        let watch = &self.comms.busy_completion_watch;
+        let finished = !watch.load(Ordering::Acquire);
+        self.busy_toast.update(now, presentable, finished, || {
+            // Arm before reading busy, so a completion cannot fall between
+            // sampling the evaluator and subscribing to its wake.
+            watch.store(true, Ordering::Release);
+            self.comms.evaluator_busy_for(now)
+        });
+        let shown = self.busy_toast.shown_since;
+        if shown.is_none() {
+            watch.store(false, Ordering::Release);
+        }
+        let motion = self.render_policy.allows_dynamic_effects()
+            && !self.requested_visual_config.motion.reduced;
+        for (key, window) in &mut self.frame_windows.windows {
+            reconcile_window(
+                &mut self.frame_coordinator,
+                key.native_id(),
+                window,
+                shown,
+                now,
+                motion,
+            );
+        }
+    }
+
+    pub(super) fn busy_toast_deadline(&self) -> Option<EventTime> {
+        self.busy_toast.check
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::frame_sched::{ClockSource, FrameTick, LoopWake};
     use super::*;
 
     fn ms(n: u64) -> Duration {
@@ -67,64 +221,124 @@ mod tests {
     }
 
     #[test]
-    fn shows_while_one_command_lasts_and_goes_when_it_ends() {
+    fn busy_logo_waits_for_one_long_command_and_clears_on_completion() {
         let start = romacs_display_protocol::frame_time::observe_platform_now();
         let mut toast = BusyToast::default();
         toast.arm(start);
-        assert_eq!(toast.deadline(), Some(start.plus(SHOW_AFTER)));
-        assert!(!toast.update(start.plus(ms(100)), || panic!("not due: the evaluator is not asked")));
-        assert!(toast.update(start.plus(SHOW_AFTER), || Some(SHOW_AFTER)), "busy since the key: shown");
-        assert!(toast.shown());
-        assert_eq!(toast.deadline(), Some(start.plus(SHOW_AFTER + RECHECK)));
-        assert!(!toast.update(start.plus(ms(2000)), || Some(ms(2000))));
-        assert!(toast.update(start.plus(ms(3000)), || None), "idle: gone");
-        assert!(!toast.shown());
-        assert_eq!(toast.deadline(), None, "nothing to check until the next key");
+        let due = start.plus(SHOW_AFTER);
+        assert_eq!(toast.check, Some(due));
+        toast.update(start.plus(ms(100)), true, false, || panic!("not due"));
+        toast.update(due, true, false, || Some(ms(20)));
+        assert_eq!(toast.shown_since, None);
+        let due = due.plus(ms(280));
+        assert_eq!(toast.check, Some(due));
+        toast.update(due, true, false, || Some(SHOW_AFTER));
+        assert_eq!(toast.shown_since, Some(due));
+        assert_eq!(toast.check, None, "completion wakes the renderer");
+        toast.update(due.plus(ms(50)), true, false, || panic!("holding"));
+        toast.update(due.plus(ms(100)), true, true, || None);
+        assert!(!toast.watching());
     }
 
     #[test]
-    fn a_short_command_never_shows_it() {
+    fn busy_logo_pauses_without_a_visible_fitting_window_and_rechecks_after_exposure() {
         let start = romacs_display_protocol::frame_time::observe_platform_now();
         let mut toast = BusyToast::default();
         toast.arm(start);
-        assert!(!toast.update(start.plus(SHOW_AFTER), || None));
-        assert!(!toast.shown());
-        assert_eq!(toast.deadline(), None);
+        toast.update(start.plus(SHOW_AFTER), false, false, || {
+            panic!("nowhere to draw")
+        });
+        assert_eq!((toast.shown_since, toast.check), (None, None));
+        let exposed = start.plus(ms(1000));
+        toast.update(exposed, true, false, || Some(ms(1000)));
+        assert_eq!(toast.shown_since, Some(exposed));
+        toast.update(exposed, false, false, || panic!("occluded"));
+        assert_eq!((toast.shown_since, toast.check), (None, None));
     }
 
-    /// A held key: a key every 25 ms, each its own command of 10 ms. The
-    /// evaluator is busy at most checks, never for long.
     #[test]
-    fn short_commands_one_after_another_never_show_it() {
+    fn busy_logo_requests_only_burst_frames_and_the_clean_end_frame() {
         let start = romacs_display_protocol::frame_time::observe_platform_now();
-        let mut toast = BusyToast::default();
-        for key in 0..400 {
-            let now = start.plus(ms(25 * key));
-            toast.arm(now);
-            assert!(!toast.update(now, || Some(ms(10))), "key {key}");
-            assert!(!toast.shown());
+        let id = NativeWindowId(1);
+        let mut coordinator = FrameCoordinator::new();
+        let mut now = start;
+        let mut times = Vec::new();
+        let mut glitched = false;
+        for _ in 0..64 {
+            let immediate =
+                next_burst_frame(&mut coordinator, id, start, now, glitched, true, || {
+                    Duration::ZERO
+                });
+            let service = coordinator.service_deadlines(now);
+            if immediate == PacingAction::RequestRedraw || service.redraw.contains(&id) {
+                let elapsed = now.saturating_since(start);
+                glitched = BusyLogoSample::at(elapsed).glitch.is_some();
+                times.push((elapsed, glitched));
+                coordinator.begin_frame(
+                    id,
+                    FrameTick {
+                        frame_time: now,
+                        target_presentation_time: now,
+                        estimated_interval: ms(16),
+                        source: ClockSource::Synthetic,
+                    },
+                );
+                if times.len() == 11 {
+                    break;
+                }
+            }
+            if let LoopWake::At(deadline) = service.wake {
+                now = deadline.event_time();
+            }
         }
+        assert_eq!(times.len(), 11);
+        assert_eq!(times[0], (ms(1600), true));
+        assert!(
+            times[..9]
+                .iter()
+                .all(|(at, active)| *active && *at < ms(1750))
+        );
+        assert_eq!(times[9], (ms(1750), false));
+        assert_eq!(times[10], (ms(3200), true));
     }
 
     #[test]
-    fn a_command_already_running_shows_at_the_check() {
+    fn busy_logo_only_reads_cadence_when_it_needs_a_deadline() {
         let start = romacs_display_protocol::frame_time::observe_platform_now();
-        let mut toast = BusyToast::default();
-        toast.arm(start);
-        assert!(toast.update(start.plus(SHOW_AFTER), || Some(ms(2000))));
+        let id = NativeWindowId(1);
+        let mut coordinator = FrameCoordinator::new();
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || ms(16));
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || {
+            panic!("hold already armed")
+        });
+        let now = start.plus(ms(1600));
+        assert_eq!(coordinator.service_deadlines(now).redraw, vec![id]);
+        next_burst_frame(&mut coordinator, id, start, now, false, true, || {
+            panic!("redraw pending")
+        });
     }
 
     #[test]
-    fn the_next_command_waits_its_own_delay() {
+    fn busy_logo_reduced_motion_retracts_bursts_without_polling_the_monitor() {
         let start = romacs_display_protocol::frame_time::observe_platform_now();
-        let mut toast = BusyToast::default();
-        toast.arm(start);
-        assert!(toast.update(start.plus(SHOW_AFTER), || Some(SHOW_AFTER)));
-        let later = start.plus(ms(1000));
-        assert!(toast.update(later, || Some(ms(40))), "another command: hidden until it lasts");
-        assert!(!toast.shown());
-        assert_eq!(toast.deadline(), Some(later.plus(ms(260))), "asked again when it could have");
-        assert!(toast.update(later.plus(ms(260)), || Some(SHOW_AFTER)));
-        assert!(toast.shown());
+        let id = NativeWindowId(1);
+        let mut coordinator = FrameCoordinator::new();
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || ms(16));
+        assert_eq!(
+            next_burst_frame(&mut coordinator, id, start, start, false, false, || panic!(
+                "motion off"
+            )),
+            PacingAction::Sleep
+        );
+        assert_eq!(
+            coordinator.service_deadlines(start.plus(ms(3200))).wake,
+            LoopWake::Idle
+        );
+        assert_eq!(
+            next_burst_frame(&mut coordinator, id, start, start, true, false, || panic!(
+                "only clear the last glitch"
+            )),
+            PacingAction::RequestRedraw
+        );
     }
 }
