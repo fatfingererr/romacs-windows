@@ -63,12 +63,23 @@ def cursor(frame: Frame) -> Box | None:
     return left + min(xs), top + min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
 
 
+# The widest empty run of columns or rows one caret can show inside its
+# box: a glyph's stroke drawn over a block caret in the background colour.
+CARET_GAP = 2
+
+
+def widest_gap(values) -> int:
+    """The longest run of integers missing between VALUES' least and greatest."""
+    ordered = sorted(set(values))
+    return max((b - a - 1 for a, b in zip(ordered, ordered[1:])), default=0)
+
+
 def carets_apart(frame: Frame) -> bool:
-    """Whether FRAME's magenta pixels leave a whole column or row empty
-    inside their box: two carets, not one of whatever size or shape."""
+    """Whether FRAME's magenta pixels leave more than CARET_GAP whole columns
+    or rows empty inside their box: two carets, not one of whatever size or
+    shape, nor one a glyph is drawn over."""
     hits = caret_pixels(frame) if frame.pixels is not None else []
-    xs, ys = {x for x, _ in hits}, {y for _, y in hits}
-    return bool(hits) and (len(xs) < max(xs) - min(xs) + 1 or len(ys) < max(ys) - min(ys) + 1)
+    return bool(hits) and max(widest_gap(x for x, _ in hits), widest_gap(y for _, y in hits)) > CARET_GAP
 
 
 def crop(frame: Frame, cell: Box) -> bytes | None:

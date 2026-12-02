@@ -857,7 +857,7 @@ settles after the key. `tL` is the first present at or after the key
 that shows the caret there. The key is refused when the caret was not
 at its origin before it, when a present before its arrival has no
 pixels, when it moved other than one cell forward on its row or one
-row down, or when its present shows two carets (an empty column or row
+row down, or when its present shows two carets (more than two empty columns or rows
 inside the magenta box). A move down may change column, because a
 shorter line pulls the caret left, and the caret's size, because a
 heading row is taller. Between keys the caret returns to its origin with C-b,
