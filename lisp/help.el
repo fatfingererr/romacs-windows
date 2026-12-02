@@ -7,20 +7,20 @@
 ;; Keywords: help, internal
 ;; Package: emacs
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -72,7 +72,6 @@ buffer.")
   "C-d"  #'view-emacs-debugging
   "C-e"  #'view-external-packages
   "C-f"  #'view-emacs-FAQ
-  "RET"  #'view-order-manuals
   "C-n"  #'view-emacs-news
   "C-o"  #'describe-distribution
   "C-p"  #'view-emacs-problems
@@ -97,7 +96,6 @@ buffer.")
   "d"    #'apropos-documentation
   "e"    #'view-echo-area-messages
   "f"    #'describe-function
-  "g"    #'describe-gnu-project
   "h"    #'view-hello-file
   "u"    #'apropos-user-option
 
@@ -455,12 +453,10 @@ Do not call this in the scope of `with-help-window'."
        ("view-emacs-problems" "Known problems")
        ("view-emacs-debugging" "Debugging Emacs")
        ""
-       ("describe-gnu-project" "About the GNU project")
        ("describe-copying"
         "Emacs copying permission (GNU General Public License)")
        ("describe-distribution"
-        "Emacs ordering and distribution information")
-       ("C-m" "Order printed manuals")
+        "Where to get Romacs")
        ("view-emacs-todo" "Emacs TODO")
        ("describe-no-warranty"
         "Information on absence of warranty"))
@@ -588,7 +584,7 @@ command."
   (goto-char (point-min)))
 
 (defun describe-distribution ()
-  "Display info on how to obtain the latest version of GNU Emacs."
+  "Display etc/DISTRIB: where to get the latest version of Romacs."
   (interactive)
   (view-help-file "DISTRIB"))
 
@@ -597,11 +593,13 @@ command."
   (interactive)
   (view-help-file "COPYING"))
 
-;; Maybe this command should just be removed.
 (defun describe-gnu-project ()
-  "Browse online information on the GNU project."
+  "Say that Romacs is not a GNU project, and where its home is.
+The home is `romacs-project-url'.  Romacs runs a fork of GNU Emacs's
+Lisp; `describe-copying' shows the licence it carries."
   (interactive)
-  (browse-url "https://www.gnu.org/gnu/thegnuproject.html"))
+  (message "Romacs is not a GNU project; its home is %s"
+           romacs-project-url))
 
 (defun describe-no-warranty ()
   "Display info on all the kinds of warranty Emacs does NOT have."

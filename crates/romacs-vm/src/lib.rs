@@ -166,6 +166,7 @@ mod tzfile;
 mod undo;
 mod insdel;
 mod type_names;
+mod head_symbols;
 mod fontify;
 mod change_hold;
 mod change_due;
@@ -1454,6 +1455,14 @@ pub struct Vm {
     /// (usize::MAX until then).
     // GC_CLASS(Free)
     type_slots: [usize; type_names::TYPE_NAME_COUNT],
+    /// The names window queries read (`window::WindowName`), each
+    /// resolved on first use (usize::MAX until then).
+    // GC_CLASS(Free)
+    window_slots: [usize; window::WINDOW_NAME_COUNT],
+    /// The list heads `functionp` and the hook walk test for, each resolved
+    /// on first use (usize::MAX until then).
+    // GC_CLASS(Free)
+    head_slots: [usize; head_symbols::HEAD_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -2032,6 +2041,8 @@ impl Vm {
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
             type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
+            window_slots: [usize::MAX; window::WINDOW_NAME_COUNT],
+            head_slots: [usize::MAX; head_symbols::HEAD_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,

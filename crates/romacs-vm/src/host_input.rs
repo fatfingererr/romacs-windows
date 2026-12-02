@@ -185,17 +185,23 @@ impl Vm {
     }
 
     /// redisplay_internal's run_window_change_functions, which every
-    /// redisplay's frame snapshot runs first (display.rs): the command
-    /// loop's Lisp half (lisp/vm/window-change.el) once it is installed.
-    /// Lisp runs only when the windows differ from what the last run saw,
-    /// so a redisplay that changed no window enters no Lisp.
+    /// redisplay's frame snapshot runs first (display.rs). The diff is
+    /// native (window_change.rs); Lisp (lisp/vm/window-change.el, once it
+    /// is installed) runs only the calls a change made due, then the
+    /// record is taken however they end. The signature gate skips even the
+    /// diff while nothing it covers changed.
     pub(crate) fn run_window_change_functions(&mut self) -> Result<()> {
         if self.window_change_signature()? == self.window_change_seen { return Ok(()); }
-        let run = "(lambda () (and (fboundp 'romacs--run-window-change-functions)
-                     (condition-case err (romacs--run-window-change-functions)
-                       (error (message \"Error in window change functions: %S\" err)))))";
-        // REENTRY(call_prepared_source_propagating, clean): no arguments; its value is discarded
-        self.call_prepared_source_propagating(run, &[])?;
+        let plan = crate::window::Windows::new(self).window_change_plan().map_err(crate::watchers::fault_text)?;
+        if plan != Value::NIL {
+            let run = "(lambda (plan) (and (fboundp 'romacs--window-change-run)
+                         (unwind-protect
+                             (condition-case err (romacs--window-change-run plan)
+                               (error (message \"Error in window change functions: %S\" err)))
+                           (romacs--window-change-record))))";
+            // REENTRY(call_prepared_source_propagating, clean): PLAN is only the call's argument; its value is discarded
+            self.call_prepared_source_propagating(run, &[plan])?;
+        }
         self.window_change_seen = self.window_change_signature()?;
         Ok(())
     }

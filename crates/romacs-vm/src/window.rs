@@ -5,7 +5,50 @@ mod redisplay;
 pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
 #[path = "window_config.rs"]
 mod config;
+#[path = "window_change.rs"]
+mod change;
 pub(crate) use config::WindowConfiguration;
+/// The names window queries and the window change diff read, each
+/// resolved once per VM (`Vm::window_slot`), so a size query or a diff
+/// looks no name up.
+macro_rules! window_names {
+    ($($id:ident = $name:literal,)*) => {
+        #[derive(Clone, Copy)]
+        pub(crate) enum WindowName { $($id,)* }
+        pub(crate) const WINDOW_NAME_COUNT: usize = [$($name,)*].len();
+        const WINDOW_NAMES: [&str; WINDOW_NAME_COUNT] = [$($name,)*];
+    };
+}
+window_names! {
+    ModeLineFormat = "mode-line-format",
+    HeaderLineFormat = "header-line-format",
+    None = "none",
+    Tooltip = "tooltip",
+    ChangeRecord = "romacs--window-change-record",
+    OldSelectedWindow = "romacs--old-selected-window",
+    OldSelectedFrame = "romacs--old-selected-frame",
+    Local = "local",
+    Frame = "frame",
+    BufferChangeFunctions = "window-buffer-change-functions",
+    SizeChangeFunctions = "window-size-change-functions",
+    SelectionChangeFunctions = "window-selection-change-functions",
+    StateChangeFunctions = "window-state-change-functions",
+}
+impl Vm {
+    /// NAME's slot, resolved on first use.
+    pub(crate) fn window_slot(&mut self, name: WindowName) -> usize {
+        let mut slot = self.window_slots[name as usize];
+        if slot == usize::MAX {
+            slot = self.slot(WINDOW_NAMES[name as usize]);
+            self.window_slots[name as usize] = slot;
+        }
+        slot
+    }
+    /// NAME's symbol, as `intern` makes it from its slot.
+    pub(crate) fn window_symbol(&mut self, name: WindowName) -> Value {
+        Value::reference(self.window_slot(name) + 1, 7)
+    }
+}
 pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
@@ -1294,7 +1337,8 @@ impl Vm {
     /// `mode-line-format' parameter when non-nil, else its buffer's; none
     /// for a mini-window, a parameter `none', or a nil format.
     pub(crate) fn window_mode_line_format(&mut self, window: Value) -> Result<Option<Value>> {
-        let (key, none, slot) = (self.intern("mode-line-format"), self.intern("none"), self.slot("mode-line-format"));
+        let slot = self.window_slot(WindowName::ModeLineFormat);
+        let (key, none) = (Value::reference(slot + 1, 7), self.window_symbol(WindowName::None));
         let w = self.window(window)?;
         if w.mini || !w.live() { return Ok(None); }
         let parameter = w.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v);
@@ -2101,8 +2145,14 @@ impl<'a> Windows<'a> {
     /// is `none', or W is no taller than its mode line and one canonical
     /// line.  nil when W wants none.
     pub(crate) fn header_line_format(&mut self, w: Value) -> std::result::Result<Value, Fault> {
-        let mode_line = self.window_mode_line_height(w)?.integer_value().unwrap_or(0) != 0;
-        let (key, none, slot) = (self.vm.intern("header-line-format"), self.vm.intern("none"), self.vm.slot("header-line-format"));
+        let w = self.live(w)?;
+        let mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
+        self.header_line_format_beside(w, mode_line)
+    }
+    /// `header_line_format' for W, whose mode line MODE_LINE says it wants.
+    pub(crate) fn header_line_format_beside(&mut self, w: Value, mode_line: bool) -> std::result::Result<Value, Fault> {
+        let slot = self.vm.window_slot(WindowName::HeaderLineFormat);
+        let (key, none) = (Value::reference(slot + 1, 7), self.vm.window_symbol(WindowName::None));
         let line = self.vm.window_state.line;
         let x = self.get(w)?;
         let (mini, height, buffer) = (x.mini, x.height, x.buffer);
@@ -2115,13 +2165,18 @@ impl<'a> Windows<'a> {
     /// host lays the frame out, the height it gives the header line.
     pub(crate) fn window_header_line_height(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
-        if self.header_line_format(w)? == Value::NIL { return Self::int(0); }
-        let height = if self.vm.display_state.hosted && self.vm.has_layout_host() {
+        let mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
+        Self::int(self.header_line_pixels(w, mode_line)?)
+    }
+    /// The header line height of W, a live window whose mode line
+    /// MODE_LINE says it wants.
+    fn header_line_pixels(&mut self, w: Value, mode_line: bool) -> std::result::Result<i64, Fault> {
+        if self.header_line_format_beside(w, mode_line)? == Value::NIL { return Ok(0); }
+        Ok(i64::from(if self.vm.display_state.hosted && self.vm.has_layout_host() {
             self.vm.host_band_height(w, true).map_err(internal)?
         } else {
             self.vm.window_state.line
-        };
-        Self::int(i64::from(height))
+        }))
     }
     /// window_body_width / window_body_height (window.c): WINDOW's text
     /// area in canonical characters (PIXELWISE nil, or `remap' with no face
@@ -2211,11 +2266,12 @@ impl<'a> Windows<'a> {
         if hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
         let buffer = self.get(w)?.buffer;
         self.vm.mirror_shown(buffer).map_err(internal)?;
-        let mut mode_line = self.window_mode_line_height(w)?.integer_value().unwrap_or(0);
+        let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
+        let mut mode_line = if wants_mode_line { i64::from(self.vm.window_state.line) } else { 0 };
         if hosted && mode_line != 0 {
             mode_line = i64::from(self.vm.host_band_height(w, false).map_err(internal)?);
         }
-        let header_line = self.window_header_line_height(w)?.integer_value().unwrap_or(0);
+        let header_line = self.header_line_pixels(w, wants_mode_line)?;
         let (column, line) = (i64::from(self.vm.window_state.column), i64::from(self.vm.window_state.line));
         let root = self.vm.root_of(w).map_err(internal)?;
         let (root_x, root_width) = self.vm.window(root).map_or((0, 0), |r| (i64::from(r.x), i64::from(r.width)));
@@ -2314,8 +2370,9 @@ impl<'a> Windows<'a> {
             let [divider, _] = self.vm.window_dividers(w).map_err(internal)?;
             pixels - bar - margins - i64::from(fringes[0] + fringes[1] + divider)
         } else {
-            let mode_line = self.window_mode_line_height(w)?.integer_value().unwrap_or(0);
-            let header_line = self.window_header_line_height(w)?.integer_value().unwrap_or(0);
+            let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
+            let mode_line = if wants_mode_line { i64::from(self.vm.window_state.line) } else { 0 };
+            let header_line = self.header_line_pixels(w, wants_mode_line)?;
             let [_, divider] = self.vm.window_dividers(w).map_err(internal)?;
             i64::from(self.get(w)?.height) - mode_line - header_line - i64::from(divider)
         })

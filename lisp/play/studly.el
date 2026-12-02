@@ -3,7 +3,7 @@
 ;;; This is in the public domain, since it was distributed
 ;;; by its author in 1986 without a copyright notice.
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
 ;; Maintainer: emacs-devel@gnu.org
 ;; Keywords: games

@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2026 Free Software Foundation, Inc.
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
 ;;; Commentary:
 
