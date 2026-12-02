@@ -138,8 +138,14 @@ known! {
     Quit = "quit",
     Error = "error",
     TopLevel = "top-level",
-    // The reader's shorthand table (reader/build.rs).
+    // The reader's shorthand table and the heads its prefixes read as
+    // (reader/build.rs, reader/parse.rs).
     ReadSymbolShorthands = "read-symbol-shorthands",
+    Quote = "quote",
+    Function = "function",
+    Backquote = "`",
+    Comma = ",",
+    CommaAt = ",@",
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
     Keymap = "keymap",

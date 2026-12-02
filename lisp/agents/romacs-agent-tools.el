@@ -2217,7 +2217,8 @@ on this one (`romacs-agent-switch-harness-soon')."
     (if (eq (plist-get instance :harness) (romacs-agent-harness task))
         (let ((wanted (romacs-agent--wanted task))
               (verb (if (equal provider (romacs-agent-provider task)) "change" "move")))
-          (romacs-agent-select task (or model (plist-get wanted :model)) (or effort (plist-get wanted :effort)) provider)
+          ;; One change waits at a time: this one replaces a harness switch.
+          (romacs-agent-run-on task provider (or model (plist-get wanted :model)) (or effort (plist-get wanted :effort)))
           (when (and next (not (string-empty-p (string-trim next))))
             (if (equal id caller)
                 ;; Its own next step: its own words.

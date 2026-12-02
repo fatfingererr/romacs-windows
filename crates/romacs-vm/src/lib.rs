@@ -1429,9 +1429,6 @@ pub struct Vm {
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
-    /// buffer-undo-list's per-buffer index, once looked up.
-    // GC_CLASS(Free)
-    undo_list_slot: u16,
     // `Shown`'s Values are compared only while `collections` still matches, and
     // `previous` and the bar's caches go the same way; faces are hidden slots.
     // GC_CLASS(Cache)
@@ -1987,7 +1984,6 @@ impl Vm {
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
-            undo_list_slot: u16::MAX,
             display_state: display::DisplayState::new(),
             window_state: window::WindowState::default(),
             world_version: 1,
