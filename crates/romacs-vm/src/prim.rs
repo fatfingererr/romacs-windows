@@ -2191,6 +2191,8 @@ mod leaf {
     mod frozen;
     mod records;
     pub(crate) use records::Source;
+    mod eieio_slots;
+    pub(crate) use eieio_slots::SlotLayout;
     mod isolate;
     mod owner_window;
     mod keeper;
