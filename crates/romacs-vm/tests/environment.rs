@@ -47,6 +47,46 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
     }
 }
 
+/// env.el's `setenv-internal' against pinned GNU's: the value it
+/// returns and the list it leaves, for a replacement, a deletion at the
+/// head and further on, KEEP-EMPTY, an addition, a near name, a scan
+/// that stops at a non-string, a dotted tail and raw bytes.
+#[test]
+fn setenv_internal_matches_pinned_gnu() {
+    let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
+    let env_el = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/env.el");
+    let abc = r#"(list "A=1" "B=2" "C=3")"#;
+    let near = r#"(list "A=1" "BB=2")"#;
+    let cases = [
+        (abc, r#""B" "x" nil"#),
+        (abc, r#""A" nil nil"#),
+        (abc, r#""C" nil nil"#),
+        (abc, r#""B" nil t"#),
+        (r#"(list "A=1" "B" "C=3")"#, r#""B" "y" nil"#),
+        (near, r#""B" "new" nil"#),
+        (near, r#""B" nil t"#),
+        (near, r#""B" nil nil"#),
+        (r#"(list "A=1" 7 "B=2")"#, r#""B" "x" nil"#),
+        (r#"(cons "A=1" (cons "B=2" "C=3"))"#, r#""C" "x" nil"#),
+        (r#"(cons "A=1" 'tail)"#, r#""Z" "x" nil"#),
+        ("nil", r#""A" "1" nil"#),
+        (r#"(list "A=1")"#, r#"'A "1" nil"#),
+        (r#"(list "A.B=1" "AxB=2")"#, r#""AxB" nil nil"#),
+        (r#"(list "λ=1" "A=2")"#, r#""λ" "Ж" nil"#),
+        (r#"(list (unibyte-string 255 61 49) "A=2")"#, r#"(string (unibyte-char-to-multibyte 255)) "x" nil"#),
+    ];
+    for (env, args) in cases {
+        let case = format!("{env} {args}");
+        let source = format!("(condition-case err (let* ((env {env}) (new (setenv-internal env {args}))) (prin1-to-string (list new env))) (error (list 'signal (car err))))");
+        let result = std::process::Command::new(&binary).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
+        assert!(result.status.success(), "setenv-internal probe failed: {case}");
+        let expected = String::from_utf8(result.stdout).unwrap();
+        let mut vm = Vm::new();
+        vm.load_file(&env_el).expect("load env.el");
+        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{case}");
+    }
+}
+
 #[test]
 fn dynamic_environment_binding_and_gc_preserve_exact_values() {
     let mut vm = Vm::new();

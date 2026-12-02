@@ -388,6 +388,7 @@ impl LispString {
     }
     pub fn is_utf8(&self) -> bool { self.flags & UTF8 != 0 }
     pub(super) fn is_ascii(&self) -> bool { self.flags & ASCII != 0 }
+    #[inline]
     pub fn is_multibyte(&self) -> bool {
         self.flags & MULTIBYTE != 0
     }
@@ -655,6 +656,7 @@ impl Vm {
         value.index_if(0).is_some_and(|index| matches!(self.objects.get(index.wrapping_sub(1)),
             Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
     }
+    #[inline]
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         let index = value.index_if(0)?;
