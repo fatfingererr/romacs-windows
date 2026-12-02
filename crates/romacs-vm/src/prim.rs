@@ -2804,21 +2804,14 @@ impl Vm {
         self.arity_check(d, target, argc)?;
         Ok(target.index_if(6).expect("a subr"))
     }
-    /// F on the ARGC values at ARGS, with no activation or `Step': the value,
-    /// or UNBOUND with FAULT set. Copied off the register stack as
-    /// `call_generated' copies, the caller having checked ARGC against
-    /// LEAF_ARGUMENTS.
-    ///
-    /// # Safety
-    /// ARGS must point at ARGC live values.
+    /// F on ARGS, with no activation or `Step': the value, or UNBOUND with
+    /// FAULT set. ARGS are the caller's registers, read in place: no
+    /// collection runs while F does, and Lisp F runs uses a stack set aside
+    /// above them, so nothing writes them meanwhile.
     #[inline(never)]
-    pub(crate) unsafe fn leaf_value(&mut self, f: LeafBody, args: *const Value, argc: usize, fault: &mut Option<Fault>) -> Value {
+    pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        let mut small = [Value::NIL; LEAF_ARGUMENTS];
-        // SAFETY: ARGS points at ARGC live values (`# Safety`); the copy is
-        // bounds-checked, so an ARGC past LEAF_ARGUMENTS panics.
-        small[..argc].copy_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);

@@ -144,3 +144,16 @@ fn lexical_dispatcher_assertion_does_not_change_binding_mode() {
     check("(let ((lexical-binding nil)) (let ((x 1)) (funcall (let ((x 2)) (lambda () x)))))", "2");
     check("(let ((lexical-binding (progn t))) 7)", "7");
 }
+
+#[test]
+fn a_method_added_between_two_calls_at_a_direct_site_is_dispatched_to() {
+    let mut vm = Vm::new();
+    load_gnu_generic(&mut vm);
+    let source = "(cl-defgeneric general-kind (x))
+        (cl-defmethod general-kind ((x t)) 'other)
+        (defun general-run (x) (general-kind x))
+        (list (general-run 1) (general-run 1)
+              (progn (cl-defmethod general-kind ((x integer)) (list 'integer (cl-call-next-method))) (general-run 1))
+              (general-run 'a))";
+    assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "(other other (integer other) other)");
+}

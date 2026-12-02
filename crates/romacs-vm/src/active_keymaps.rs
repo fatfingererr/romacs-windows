@@ -188,12 +188,14 @@ impl Vm {
     fn local_map_at(&mut self, buffer: Value, position: i64, property: Value) -> Faulty<Value> {
         let extent = self.keymap_extent(buffer)?;
         let at = Value::integer(position.clamp(extent.begv, extent.zv)).map_err(Fault::Error)?;
-        let value = self.widened(buffer, |vm| {
-            match vm.get_char_property_values(at, property, buffer).map_err(Fault::Error)? {
-                Value::NIL => vm.get_pos_property_values(at, property, buffer),
-                value => Ok(value),
-            }
-        })??;
+        let value = if self.property_nowhere(buffer, property) { Value::NIL } else {
+            self.widened(buffer, |vm| {
+                match vm.get_char_property_values(at, property, buffer).map_err(Fault::Error)? {
+                    Value::NIL => vm.get_pos_property_values(at, property, buffer),
+                    value => Ok(value),
+                }
+            })??
+        };
         let map = if value == Value::NIL { None } else { self.resolve_keymap(value) };
         Ok(match map {
             Some(map) => map,
@@ -203,6 +205,17 @@ impl Vm {
             }
             None => Value::NIL,
         })
+    }
+
+    /// Whether PROPERTY is known to read nil everywhere in BUFFER, which is
+    /// current: a multibyte buffer with no overlay, and no text holding a
+    /// key that decides PROPERTY (`char_property_absent`). A buffer whose
+    /// text never had a keymap property so asks nothing per key.
+    fn property_nowhere(&self, buffer: Value, property: Value) -> bool {
+        match self.object(buffer) {
+            Ok(Object::Buffer(b)) if b.intervals.is_empty() => self.char_property_absent(buffer, property, 0..b.len_bytes()),
+            _ => false,
+        }
     }
 
     /// READ's value with BUFFER's narrowing lifted meanwhile, point where
