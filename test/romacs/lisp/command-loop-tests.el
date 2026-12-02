@@ -1324,7 +1324,7 @@ the help function made in between included."
                     (let ((unread-command-events (list 'f6)))
                       (push (read-key-sequence-vector nil) log))
                     t))))
-      (cl-letf (((symbol-function 'romacs--host-event) (lambda (&rest _) (pop queue))))
+      (cl-letf (((symbol-function 'romacs--read-host-event) (lambda (&rest _) (pop queue))))
         (should (equal (list (romacs--read-key-sequence nil t nil) (this-command-keys-vector)
                              (this-single-command-raw-keys) log)
                        '([24 97] [24 97] [24 97] ([f6]))))))))
@@ -1416,7 +1416,7 @@ GNU's C pop runs no watcher."
       (message nil)
       (add-variable-watcher 'input-method-previous-message watch)
       (unwind-protect
-          (cl-letf* (((symbol-function 'romacs--host-event) (lambda (&rest _) (pop queue)))
+          (cl-letf* (((symbol-function 'romacs--read-host-event) (lambda (&rest _) (pop queue)))
                      (clear (symbol-function 'romacs--clear-echo))
                      ((symbol-function 'romacs--clear-echo)
                       (lambda () (push (this-command-keys-vector) seen) (funcall clear))))

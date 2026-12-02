@@ -202,7 +202,12 @@ known! {
     RomacsCollectIdle = "romacs--collect-idle",
     RomacsSafepoint = "romacs--safepoint",
     InternalTimerStartIdle = "internal-timer-start-idle",
-    RomacsHostEvent = "romacs--host-event",
+    RomacsReadHostEvent = "romacs--read-host-event",
+    RomacsHostEventQuit = "romacs--host-event-quit",
+    // The host's command (prims/keyboard.rs `host_command`).
+    RomacsCommandLoopStep = "romacs--command-loop-step",
+    RomacsCommandLoopPrologue = "romacs--command-loop-prologue",
+    RomacsNoteSignalingFunction = "romacs--note-signaling-function",
     RomacsSpecialEvent = "romacs--special-event",
     RomacsPointer = "romacs-pointer",
     RomacsPointerEvent = "romacs--pointer-event",

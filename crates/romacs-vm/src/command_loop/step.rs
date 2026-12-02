@@ -66,6 +66,13 @@ fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
 /// command (`romacs--command-loop-top`, a leaf) so idle timers and
 /// redisplay see no command running: the window's buffer current, and the
 /// running command's variables nil, telling no watcher.
+/// `(prog1 this-command (romacs--command-loop-top))`: the command that ran,
+/// read before `reset` clears it. Nothing here collects.
+pub(crate) fn finish(vm: &mut Vm) -> crate::Result<Value> {
+    let command = super::get(vm, Known::ThisCommand);
+    reset(vm)?;
+    Ok(command)
+}
 pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
     // A variable already nil is left: the step's own top follows the
