@@ -144,7 +144,7 @@ fn a_prefix_help_checkpoint_survives_moving_collections() {
     let got = shown(&mut vm, "(progn (setq queue (list 24 8 97) romacs--host-input t)
        (use-local-map (make-sparse-keymap)) (define-key (current-local-map) [24 97] 'done)
        (setq romacs--prefix-help-functions (list (lambda (_p _e) (garbage-collect) t)))
-       (fset 'romacs--host-event (lambda (&rest _) (prog1 (car queue) (setq queue (cdr queue)))))
+       (fset 'romacs--read-host-event (lambda (&rest _) (prog1 (car queue) (setq queue (cdr queue)))))
        (clear-this-command-keys t)
        (prog1 (list (romacs--read-key-sequence nil t nil) romacs--key-sequence-command (this-command-keys-vector))
          (setq romacs--host-input nil romacs--prefix-help-functions nil)))");

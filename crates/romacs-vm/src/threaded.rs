@@ -12,10 +12,11 @@ use super::*;
 #[path = "threaded_signal.rs"]
 mod signal_handlers;
 pub(super) use signal_handlers::SignalHandler;
+pub(crate) use signal_handlers::Guarded;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -84,7 +85,9 @@ mod control_tests {
     }
 
     /// The typed handlers' bytes and the branch field took no room: an
-    /// instruction is two 64-byte lines, as the measured build's was.
+    /// instruction is two 64-byte lines, as the measured build's was. Its
+    /// fields fill 120 bytes since the `&rest` wrapper's handler went; the
+    /// alignment keeps the two lines.
     #[test]
     fn inst_is_128_bytes() {
         assert_eq!(std::mem::size_of::<Inst>(), 128);
@@ -449,7 +452,10 @@ mod control_tests {
 /// A raw handler's engine: moved into its dispatch (`crate::brand`).
 pub(super) type Eng<'x, 'a> = crate::brand::Eng<'x, Engine<'a>>;
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
+/// Two whole 64-byte lines: the alignment pads the fields to 128 bytes
+/// (`inst_is_128_bytes`) and starts every instruction on a line.
 #[derive(Clone, Copy)]
+#[repr(align(64))]
 struct Inst {
     handler: Handler,
     a: usize,
@@ -3568,8 +3574,9 @@ unsafe fn enter_frame_marked(
 // It runs the fixed instructions of K_CODE: call F on the arguments
 // (`t2_call`), hand the value and the saved registers to the continuation
 // (`t2_resume`), and return K_RES to the primitive's caller (the ordinary
-// `ret`); a protected call's caught signal lands on the fourth
-// (`t2_resume` there), which hands the continuation the condition instead. Saved Values are therefore registers of a live frame: `Vm::collect`
+// `ret`); a protected call's caught signal lands on the fourth and a throw
+// to its tag on the fifth (`t2_resume` there), which hand the continuation
+// the condition, or the value thrown, instead. Saved Values are therefore registers of a live frame: `Vm::collect`
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
@@ -3608,12 +3615,22 @@ const fn k_inst(handler: Handler) -> Inst {
         kernel: direct,
     }
 }
-static K_CODE: [Inst; 4] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume)];
+static K_CODE: [Inst; 5] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume), k_inst(t2_resume)];
 /// Where a protected call's caught signal lands (`Step::Protected`).
 const K_CAUGHT: usize = 3;
-/// `K_THEN` holds the continuation's index, and a protected call's
-/// `caught` continuation's index plus one above this bit.
-const K_CAUGHT_SHIFT: u32 = 32;
+/// Where a throw to a protected call's tag lands.
+const K_THROWN: usize = 4;
+/// `K_THEN` holds a call's continuation index, or a protected call's
+/// `Protect` index plus one above this bit (`Continuations::protect`).
+const K_PROTECT_SHIFT: u32 = 32;
+/// Where a continuation activation's call came back: which of its
+/// `Protect`'s continuations runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Landing {
+    Returned,
+    Caught,
+    Thrown,
+}
 fn k_count(v: Value) -> usize {
     v.integer_value().expect("continuation count register") as usize
 }
@@ -3983,10 +4000,10 @@ unsafe fn take_step(
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
-        let mut index = e.vm.mutator_rest.continuations.index(then);
-        if let Some(protect) = protected {
-            index |= (e.vm.mutator_rest.continuations.index(protect.caught) + 1) << K_CAUGHT_SHIFT;
-        }
+        let index = match protected {
+            Some(protect) => (e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT,
+            None => e.vm.mutator_rest.continuations.index(then),
+        };
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4007,7 +4024,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some(protect) = protected { protect_call(e, protect.catches); }
+        if let Some(protect) = protected { protect_call(e, protect.guard); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4034,16 +4051,25 @@ fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> pri
 /// # Safety
 /// K is the continuation activation that is the current frame, and PC its
 /// instruction (`K_CODE`).
-unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Continue<'static> {
+unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, landing: Landing) -> Continue<'static> {
     // SAFETY: K as the function's contract.
     unsafe {
         let result = *k.add(K_RES);
         let packed = k_count(*k.add(K_THEN));
-        let index = if caught { (packed >> K_CAUGHT_SHIFT) - 1 } else { packed & ((1 << K_CAUGHT_SHIFT) - 1) };
-        // A normal return leaves the protection first: the continuation
-        // runs outside it. A caught signal's landing already popped it.
-        if !caught && packed >> K_CAUGHT_SHIFT != 0 { unprotect(e); }
-        let then = e.vm.mutator_rest.continuations.get(index);
+        let then = match packed >> K_PROTECT_SHIFT {
+            0 => e.vm.mutator_rest.continuations.get(packed),
+            index => {
+                // Every landing leaves the guard first: the continuation
+                // runs outside it.
+                unprotect(e);
+                let protect = e.vm.mutator_rest.continuations.protect(index - 1);
+                match landing {
+                    Landing::Returned => protect.then,
+                    Landing::Caught => protect.caught,
+                    Landing::Thrown => protect.thrown,
+                }
+            }
+        };
         let n = k_count(*k.add(K_SAVED_N));
         // Copied off the register stack, which the continuation may widen; on
         // the native stack for the common counts, as a primitive's arguments
@@ -4063,7 +4089,7 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
             // Not from a protected activation, whose condition case its
             // return took away.
             Ok(prim::Step::Again { f, register, value }) => {
-                if packed >> K_CAUGHT_SHIFT != 0 || register >= n {
+                if packed >> K_PROTECT_SHIFT != 0 || register >= n {
                     fail(e, "Step::Again from a protected activation or past its registers");
                     return Continue::Stop;
                 }
@@ -4079,26 +4105,29 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
         }
     }
 }
-/// Put the continuation activation now current under a condition case for
-/// CATCHES: a signal it catches lands at `K_CAUGHT` with
-/// `(condition . data)` in `K_RES` (`land`).
+/// Put the continuation activation now current under GUARD: a signal its
+/// condition case catches lands at `K_CAUGHT` with `(condition . data)` in
+/// `K_RES`, a throw to its tag at `K_THROWN` with the value (`land`).
 #[inline(never)]
-fn protect_call(e: &mut Engine<'_>, catches: prim::Catches) {
-    let conditions = match catches {
-        prim::Catches::Everything => Value::TRUE,
-        prim::Catches::Errors => e.vm.intern("error"),
-    };
-    let registry = e.vm.mutator.signal_handlers.len();
-    e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
-    e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
-        dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
+fn protect_call(e: &mut Engine<'_>, guard: prim::Guard) {
+    let pushed = e.vm.push_guard(guard);
+    let dynamic = e.vm.mutator.dynamic.len();
+    if let Some((registry, tag)) = pushed.catch {
+        e.controls.push(Control { kind: ControlKind::Catch(tag), dest: K_RES, target: K_THROWN, dynamic, registry: Some(registry) });
+    }
+    if let Some((registry, choices)) = pushed.condition {
+        e.controls.push(Control { kind: ControlKind::Condition(choices), dest: K_RES, target: K_CAUGHT, dynamic, registry: Some(registry) });
+    }
+    if let Some(mark) = pushed.bind {
+        e.controls.push(Control { kind: ControlKind::HandlerBind { mark }, dest: 0, target: 0, dynamic, registry: None });
+    }
 }
-/// Take the current continuation activation's condition case away
-/// (`protect_call`), its call having returned.
+/// Take what is left of the current continuation activation's guard away
+/// (`protect_call`): all of it after a return, the catch after a caught
+/// signal, nothing after a throw to the tag.
 fn unprotect(e: &mut Engine<'_>) {
-    debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
-    if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {
-        let control = e.controls.pop().expect("the condition case");
+    while e.controls.len() > e.controls_base {
+        let control = e.controls.pop().expect("a guard's control");
         release_control(e, &control);
     }
 }
@@ -4115,16 +4144,25 @@ unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         t2_dispatch(e, r, pc, *r.add(K_F), K_SAVED + saved, argc)
     }
 }
-/// `K_CODE[1]`: run the continuation on K_RES and the saved registers;
+/// `K_CODE[1]`: run the continuation on `K_RES` and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
-/// on the caught `(condition . data)` in K_RES, where its signal landed.
+/// on the caught `(condition . data)` in `K_RES`, where its signal landed;
+/// `K_CODE[4]` (`K_THROWN`): its `thrown` on the value thrown to its tag.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`), a continuation
 /// activation, and PC one of those two instructions.
 unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R as the function's contract (`# Safety`).
     unsafe {
-        let to = resume_step(&mut e, r, std::ptr::eq(pc, &K_CODE[K_CAUGHT]));
+        let at = |index: usize| std::ptr::eq(pc, std::ptr::from_ref(&K_CODE[index]));
+        let landing = if at(K_CAUGHT) {
+            Landing::Caught
+        } else if at(K_THROWN) {
+            Landing::Thrown
+        } else {
+            Landing::Returned
+        };
+        let to = resume_step(&mut e, r, landing);
         continue_at(e, to)
     }
 }
@@ -4372,9 +4410,6 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
     use Primitive::*;
     match p {
         ClosureMetadata | ClosureDocument | MakeInterpretedClosure => Vm::interpreted_closure_primitive,
-        ForwardChar | BackwardChar | BeginningOfLine | EndOfLine => {
-            Vm::command_primitive
-        }
         // Their own entry, which raises a poll's escape (`primitive_value`).
         DeepEqual => |vm, p, start, n| vm.inside_quit_scope(|vm| vm.eval_data_primitive(p, start, n)),
         // Granting their quit scope at their first chunk boundary
@@ -4382,7 +4417,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         Append => |vm, _, start, n| vm.append_values::<true>(start, n),
         Min => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Less),
         Max => |vm, _, start, n| vm.min_max::<true>(start, n, std::cmp::Ordering::Greater),
-        TempBuffer | GetBuffer | ForwardLine | SwitchToBuffer | EmacsLispMode | MenuBarMode
+        TempBuffer | GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode
         | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized => {
             Vm::eval_buffer_primitive
         }
@@ -4467,20 +4502,6 @@ fn primitive_value(
     // allocations below: `list_value` only pushes, and collection is request
     // driven, which is the same sequencing `condition_call` and `hash_call` rely
     // on.
-    if desc.adapter == Adapter::Command {
-        let mut signal = None;
-        let result = e.vm.command_call(p, start, argc, &mut signal);
-        if let Some((condition, data)) = signal {
-            e.escape = Some(Escape::Signal(condition, data));
-        }
-        return match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                e.error = Some(error);
-                None
-            }
-        };
-    }
     if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());
@@ -5516,7 +5537,7 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
         return None;
     }
     let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
+    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
         return None;
     }
     Some(length)
@@ -5982,7 +6003,7 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 }
                 Op::Condition(dest, conditions, target) => {
                     let registry = e.vm.mutator.signal_handlers.len();
-                    e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
+                    e.vm.mutator.signal_handlers.push(SignalHandler::Condition { choices: conditions, debug: false });
                     e.controls.push(Control {
                         kind: ControlKind::Condition(conditions), dest, target,
                         dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry),

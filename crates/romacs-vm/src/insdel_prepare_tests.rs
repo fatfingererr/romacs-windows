@@ -57,10 +57,37 @@ fn a_quiet_interior_insertion_equals_the_general_call() {
     assert_eq!(quiet, general);
 }
 
+/// `insert-before-markers' with no Lisp to run stores quietly, as `insert'
+/// does, every marker at point (of either insertion type) moved past the
+/// text, as the general kernel moves them once an overlay is in the
+/// buffer: in the interior and appended at the end, to the same state.
+#[test]
+fn a_plain_insertion_before_markers_equals_the_general_call() {
+    let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
+                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p) buffer-undo-list)"#;
+    for at in [4, 7] {
+        let setup = format!(r#"(insert "aé€bcd") (setq buffer-undo-list nil) (set-buffer-modified-p nil) (goto-char {at})
+                               (setq m-before (copy-marker 2) m-at (copy-marker {at}) m-at-t (copy-marker {at} t) m-after (copy-marker 6))"#);
+        let run = |edit: &str| {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude().unwrap();
+            vm.eval_source(&format!("(progn (set-buffer (get-buffer-create \"q\")) {setup})")).unwrap();
+            let interiors = quiet_interiors();
+            vm.eval_source(edit).unwrap();
+            (vm.eval_source(state).unwrap().display().unwrap(), quiet_interiors() - interiors)
+        };
+        let (quiet, taken) = run(r#"(insert-before-markers "xy")"#);
+        let (general, untaken) = run(r#"(progn (make-overlay 1 1) (insert-before-markers "xy"))"#);
+        let interior = usize::from(at == 4);
+        assert_eq!((taken, untaken), (interior, 0), "at {at}: quietly, then by the general kernel");
+        assert_eq!(quiet, general, "at {at}");
+    }
+}
+
 /// A hooked insertion goes through the `insert' call, which stores through
 /// the quiet kernel only where the general kernel has nothing more to do:
 /// no text properties (so none read-only, and nothing to inherit), no
-/// overlays, text of its own buffer alone, and not before markers. A
+/// overlays, and text of its own buffer alone; before markers or not. A
 /// read-only buffer under `inhibit-read-only' has no property to consult
 /// and stores quietly; its hooks run in each case.
 #[test]
@@ -78,11 +105,11 @@ fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
     };
     assert_eq!(run("nil", r#"(insert "xy")"#), (1, "(3)".into()));
     assert_eq!(run("(setq buffer-read-only t)", r#"(let ((inhibit-read-only t)) (insert "xy"))"#), (1, "(3)".into()));
+    assert_eq!(run("nil", r#"(insert-before-markers "xy")"#), (1, "(3)".into()));
     for (setup, edit) in [("(put-text-property 5 6 'face 'bold)", r#"(insert "xy")"#),
                           ("(put-text-property 5 6 'read-only t)", r#"(insert "xy")"#),
                           ("(make-overlay 5 6)", r#"(insert "xy")"#),
-                          (r#"(make-indirect-buffer (current-buffer) "h-indirect")"#, r#"(insert "xy")"#),
-                          ("nil", r#"(insert-before-markers "xy")"#)] {
+                          (r#"(make-indirect-buffer (current-buffer) "h-indirect")"#, r#"(insert "xy")"#)] {
         assert_eq!(run(setup, edit), (0, "(3)".into()), "{setup} {edit}: the general kernel");
     }
 }

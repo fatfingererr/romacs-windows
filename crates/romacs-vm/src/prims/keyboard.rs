@@ -6,14 +6,16 @@
 //! (`read_key_sequence`, `read_char`) are Rust (`crate::command_loop`):
 //! reading primitives (`Body::Reader`) that call the Lisp they keep (the
 //! hooks, `command-execute`, input methods, filters). The shells around
-//! them (the host's command, `command_loop_2`, the recursive edit) and
-//! keyboard macros are lisp/vm/keyboard.el, the "Lisp half": each of those
-//! entry points below enters it with one `Step::Call`. The VM's prelude
+//! them (`command_loop_2`, the recursive edit) and keyboard macros are
+//! lisp/vm/keyboard.el, the "Lisp half": each of those entry points below
+//! enters it with one `Step::Call`. The host's command, the shell a GUI
+//! runs for each key, is a protected call here (`host_command`). The VM's prelude
 //! installs it; a bare `Vm::new()` that skipped the prelude installs it on
 //! first use. This command's keys
 //! (`this-command-keys` and its siblings) are the input stream's. The Rust
 //! half also keeps `recent-keys` recording and `ding`.
 use super::*;
+use crate::known::Known;
 
 /// The Lisp half, evaluated once per VM from the runtime tree, with the
 /// prelude or else on first use, with minibuf.c's (prims/minibuf.rs), whose recursive edit is this
@@ -110,9 +112,82 @@ defsubr! { name = "recursive-edit", gnu = "keyboard.c:781", effect = Global,
 fn recursive_edit(cx) -> Step { enter(cx, "romacs--recursive-edit", vec![]) }}
 
 // command_loop_2 one command at a time, for an embedder's loop (the GUI):
-// `romacs--host-command' of the Lisp half, which says what ran.
+// `romacs--host-command', which says what ran.
 defsubr! { name = "romacs--run-host-command", gnu = "keyboard.c:1158", effect = Global,
-fn run_host_command(cx) -> Step { enter(cx, "romacs--host-command", vec![]) }}
+fn run_host_command(cx) -> Step { host_command(cx) }}
+
+// keyboard.c command_loop_2 one command at a time, for a host whose own loop
+// calls this whenever input waits (the GUI): read one key sequence, from the
+// unread queues, a keyboard macro, then the host, and run its command as
+// command_loop_1 does (`romacs--command-loop-step').  A signal ends the
+// command and is reported by the loop's prologue turn
+// (`romacs--command-loop-prologue'), outside the handler and inside the catch
+// of `top-level', as GNU's depth-0 catch covers cmd_error; a throw to
+// `top-level', from the command or from that report, re-enters by a prologue
+// turn that evaluates `top-level'.  Either way `post-command-hook' runs for
+// that command too.  Value: (COMMAND . ERROR), COMMAND `this-command' and
+// ERROR nil or the (CONDITION . DATA) signalled.  The host waits for the
+// next input at the top of the loop (`romacs--command-loop-top').
+defsubr! { name = "romacs--host-command", gnu = "keyboard.c:1158", effect = Global,
+fn host_command_subr(cx) -> Step { host_command(cx) }}
+
+/// `romacs--host-command`, the Lisp half installed first: its handler and
+/// its report are the half's.
+fn host_command(cx: &mut Leaf<'_>) -> Next {
+    if !is_installed(cx)? { return install(cx, host_command_installed, vec![]); }
+    Ok(host_step(cx))
+}
+#[expect(clippy::unnecessary_wraps, reason = "a continuation, a `Then`, answers a `Next`")]
+fn host_command_installed(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Ok(host_step(cx))
+}
+/// The step, as `(catch 'top-level (condition-case data (handler-bind-1
+/// #'romacs--command-loop-step '(t) #'romacs--note-signaling-function)
+/// ((debug t) ...)))`. The saved register is the error, nil so far.
+const HOST_COMMAND: Protect = Protect {
+    guard: Guard { catches: Catches::DebugAll, tag: Some(Known::TopLevel), bind: Some(Known::RomacsNoteSignalingFunction) },
+    then: host_finish,
+    caught: host_failed,
+    thrown: host_thrown,
+};
+/// The error's report, inside the catch of `top-level` still.
+const HOST_REPORT: Protect = Protect {
+    guard: Guard { catches: Catches::Nothing, tag: Some(Known::TopLevel), bind: None },
+    then: host_finish,
+    caught: host_finish,
+    thrown: host_thrown,
+};
+fn host_step(cx: &mut Leaf<'_>) -> Step {
+    let f = cx.known_symbol(Known::RomacsCommandLoopStep);
+    let saved = cx.step_vec(&[Value::NIL]);
+    Step::Protected { f, args: Vec::new(), protect: &HOST_COMMAND, saved }
+}
+/// The step signalled ERROR, `(condition . data)`: the prologue reports it.
+#[expect(clippy::unnecessary_wraps, reason = "a continuation, a `Then`, answers a `Next`")]
+fn host_failed(cx: &mut Leaf<'_>, error: Value, _: &[Value]) -> Next {
+    let f = cx.known_symbol(Known::RomacsCommandLoopPrologue);
+    let kind = cx.known_symbol(Known::Error);
+    let tail = cx.cons(error, Value::NIL);
+    let entry = cx.cons(kind, tail);
+    let args = cx.step_vec(&[entry]);
+    let saved = cx.step_vec(&[error]);
+    Ok(Step::Protected { f, args, protect: &HOST_REPORT, saved })
+}
+/// A throw to `top-level`, from the step or its report: the prologue's
+/// `top-level` turn, outside the catch.
+#[expect(clippy::unnecessary_wraps, reason = "a continuation, a `Then`, answers a `Next`")]
+fn host_thrown(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let f = cx.known_symbol(Known::RomacsCommandLoopPrologue);
+    let top = cx.known_symbol(Known::TopLevel);
+    let args = cx.step_vec(&[top]);
+    let saved = cx.step_vec(saved);
+    Ok(Step::Call { f, args, then: host_finish, saved })
+}
+/// `(prog1 (cons this-command error) (romacs--command-loop-top))`.
+fn host_finish(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let command = cx.command_loop_finish()?;
+    Ok(Step::Done(cx.cons(command, saved[0])))
+}
 
 // command_loop_2 one command for an embedder with no host keyboard, whose
 // keys it queued: `romacs--transport-command' of the Lisp half, which ends

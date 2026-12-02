@@ -3,7 +3,9 @@ use super::*;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum SignalHandler {
-    Condition(Value),
+    /// A condition case's clause: CHOICES its conditions, DEBUG whether it
+    /// lists `debug` too (a native guard's, which builds no list).
+    Condition { choices: Value, debug: bool },
     Catch(Value),
     Bind { conditions: Value, function: Value, group: usize },
     Mask(usize),
@@ -21,7 +23,7 @@ pub(crate) enum SignalHandler {
 impl SignalHandler {
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         match self {
-            Self::Condition(value) | Self::Catch(value) => visit(value),
+            Self::Condition { choices: value, .. } | Self::Catch(value) => visit(value),
             Self::Bind { conditions, function, .. } => { visit(conditions); visit(function); }
             Self::Mask(_) | Self::Boundary | Self::Job(_) => {}
         }
@@ -47,6 +49,94 @@ fn matches(vm: &Vm, conditions: Value, mut choices: Value) -> bool {
         choices = tail;
     }
     false
+}
+
+/// Where `Vm::push_guard` put a guard's handlers: each one's index in
+/// `signal_handlers`, and the catch's tag.
+#[derive(Clone, Copy)]
+pub(crate) struct Pushed {
+    pub(crate) mark: usize,
+    pub(crate) catch: Option<(usize, Value)>,
+    pub(crate) condition: Option<(usize, Value)>,
+    pub(crate) bind: Option<usize>,
+}
+
+impl Vm {
+    /// GUARD's handlers on the signal search's stack, outermost first, as
+    /// the Lisp forms push theirs: a catch, a condition case, then a
+    /// `handler-bind` handler. Truncating to the mark takes them away.
+    pub(crate) fn push_guard(&mut self, guard: crate::prim::Guard) -> Pushed {
+        use crate::prim::Catches;
+        let mark = self.mutator.signal_handlers.len();
+        let catch = guard.tag.map(|tag| {
+            let tag = self.known_symbol(tag);
+            self.mutator.signal_handlers.push(SignalHandler::Catch(tag));
+            (mark, tag)
+        });
+        let clause = match guard.catches {
+            Catches::Nothing => None,
+            Catches::Everything => Some((Value::TRUE, false)),
+            Catches::Errors => Some((self.known_symbol(crate::known::Known::Error), false)),
+            Catches::DebugAll => Some((Value::TRUE, true)),
+            Catches::DebugQuit => Some((self.known_symbol(crate::known::Known::Quit), true)),
+        };
+        let condition = clause.map(|(choices, debug)| {
+            let at = self.mutator.signal_handlers.len();
+            self.mutator.signal_handlers.push(SignalHandler::Condition { choices, debug });
+            (at, choices)
+        });
+        let bind = guard.bind.map(|function| {
+            let at = self.mutator.signal_handlers.len();
+            let function = self.known_symbol(function);
+            self.mutator.signal_handlers.push(SignalHandler::Bind { conditions: Value::TRUE, function, group: at });
+            at
+        });
+        Pushed { mark, catch, condition, bind }
+    }
+    /// FUNCTION on ARGS under GUARD, for orchestration, which has no engine
+    /// to land in (`call_frame_guarded`): what its condition case takes is
+    /// taken here, as `land` takes it, and any other escape stays pending.
+    /// A tag is a native call's alone: orchestration lands no throw.
+    pub(crate) fn guarded_call(&mut self, function: Value, args: &[Value], guard: crate::prim::Guard) -> Result<Guarded> {
+        debug_assert!(guard.tag.is_none(), "orchestration lands no throw");
+        let pushed = self.push_guard(guard);
+        // REENTRY(reader_call, rooted): FUNCTION and ARGS are the caller's copy, which the call roots in its registers; what is kept across it is symbols and indices
+        let result = self.reader_call(function, args);
+        self.mutator.signal_handlers.truncate(pushed.mark);
+        let error = match result {
+            Ok(value) => return Ok(Guarded::Returned(value)),
+            Err(error) => error,
+        };
+        let taken = match self.mutator.propagated_escape {
+            Some(Escape::Error { object, target, .. }) if pushed.condition.is_some_and(|(at, _)| target == Some(at)) => {
+                self.retire_thrown_no_catch(object);
+                Guarded::Caught(object)
+            }
+            // A signal no search saw, as the call's entry raises one past
+            // `max-lisp-eval-depth' (`execute_args_on').
+            Some(Escape::Signal(condition, data)) => match pushed.condition {
+                Some((_, choices)) if {
+                    let conditions = self.signal_conditions(condition);
+                    matches(self, conditions, choices)
+                } => Guarded::Caught(self.alloc_cons(condition, data)),
+                _ => return Err(error),
+            },
+            _ => return Err(error),
+        };
+        self.mutator.propagated_escape = None;
+        self.mutator.propagated_escape_hooked = false;
+        self.mutator.propagated_eval_depth = None;
+        // Caught: a quit from C-g unwinding to here ends here.
+        self.mutator.quit_unwinding = false;
+        Ok(taken)
+    }
+}
+
+/// What a guarded call came back with (`Vm::guarded_call`).
+pub(crate) enum Guarded {
+    Returned(Value),
+    /// The `(condition . data)` its condition case caught.
+    Caught(Value),
 }
 
 pub(super) fn release_control(e: &mut Engine<'_>, control: &Control) {
@@ -104,7 +194,7 @@ pub(super) fn speculative(e: &mut Engine<'_>, condition: Value) -> bool {
         match e.vm.mutator.signal_handlers[at] {
             SignalHandler::Mask(skip) => at = skip,
             SignalHandler::Boundary => return true,
-            SignalHandler::Condition(choices) | SignalHandler::Bind { conditions: choices, .. }
+            SignalHandler::Condition { choices, .. } | SignalHandler::Bind { conditions: choices, .. }
                 if matches(e.vm, conditions, choices) => return false,
             _ => {}
         }
@@ -120,18 +210,19 @@ pub(super) fn speculative(e: &mut Engine<'_>, condition: Value) -> bool {
 /// `romacs--call-debugger-p' (lisp/vm/prelude.el) makes the rest.
 fn debugger_wanted(e: &mut Engine<'_>) -> bool {
     let Some(Escape::Error { conditions, target, .. }) = e.escape.as_ref() else { return false; };
-    let (conditions, clause) = match target.and_then(|at| e.vm.mutator.signal_handlers.get(at)) {
+    let (conditions, clause, debug) = match target.and_then(|at| e.vm.mutator.signal_handlers.get(at)) {
         // A compile-time expansion's escape: GNU signals it at the form's
         // reach, where the debugger is considered then.
         Some(SignalHandler::Boundary) => return false,
-        Some(SignalHandler::Condition(choices)) => (*conditions, *choices),
-        _ => (*conditions, Value::NIL),
+        Some(SignalHandler::Condition { choices, debug }) => (*conditions, *choices, *debug),
+        _ => (*conditions, Value::NIL, false),
     };
     let set = |e: &mut Engine<'_>, name: &str| {
         let slot = e.vm.slot(name);
         !matches!(e.vm.variable_value(slot), Ok(Value::NIL | Value::UNBOUND) | Err(_))
     };
     let considered = clause == Value::NIL
+        || debug
         || (clause.tag() == 3 && { let debug = e.vm.intern("debug"); member(e.vm, debug, clause) })
         || set(e, "debug-on-signal");
     if !considered || set(e, "inhibit-debugger") { return false; }
@@ -172,7 +263,7 @@ fn search<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>) -> bool {
                     if let Some(Escape::Error { target, .. }) = e.escape.as_mut() { *target = Some(at); }
                     Found::Stop
                 }
-                SignalHandler::Condition(choices) if matches(e.vm, conditions, choices) => {
+                SignalHandler::Condition { choices, .. } if matches(e.vm, conditions, choices) => {
                     if let Some(Escape::Error { target, .. }) = e.escape.as_mut() { *target = Some(at); }
                     Found::Stop
                 }

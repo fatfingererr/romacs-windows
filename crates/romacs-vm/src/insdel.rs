@@ -566,10 +566,30 @@ impl Vm {
         let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
         let index = self.buffer_index().map_err(Fault::Error)?;
         let Object::Buffer(text) = self.objects.entry_mut(index) else { return Ok(false) };
-        if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(s) {
+        if text.base != Value::NIL || !text.indirect.is_empty() || !text.quiet_insert_utf8(s, false) {
             return Ok(false);
         }
         self.quiet_inserted(quiet, s.chars().count())?;
+        self.display_state.version += 1;
+        Ok(true)
+    }
+
+    /// A quiet insertion of the string ARG at point, as `quiet_insert_str'
+    /// makes one, BEFORE moving the markers at point past it: false for a
+    /// string with properties, or an insertion that would run Lisp, for the
+    /// general path.
+    pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> Faulty<bool> {
+        if !self.mutator.deferred_writes.is_empty() { return Ok(false); }
+        let Some(Object::String(s)) = self.object_if(arg) else { return Ok(false) };
+        if !s.is_utf8() || !s.properties.is_empty() { return Ok(false); }
+        if s.len() == 0 { return Ok(true); }
+        let Some(quiet) = self.quiet_insertion() else { return Ok(false) };
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let source = arg.index(0).map_err(Fault::Error)? - 1;
+        let (Object::Buffer(text), Object::String(chars)) = self.objects.entry_mut_with(index, source) else { return Ok(false) };
+        let length = chars.len();
+        if !text.quiet_insert_utf8(chars.as_str(), before) { return Ok(false); }
+        self.quiet_inserted(quiet, length)?;
         self.display_state.version += 1;
         Ok(true)
     }
@@ -634,12 +654,12 @@ impl Vm {
     /// `insert_change' of ARG, after its hooks, by the quiet kernel
     /// (`quiet_insert_utf8'), as a quiet insertion stores: only for a
     /// character or a property-free multibyte string into a buffer whose
-    /// text has no intervals or overlays, is its own and lives, and not
-    /// before markers. With no intervals there is nothing to inherit or to
-    /// refuse as read-only. True once the text and its undo record are in;
-    /// false, nothing done, for `insert_change'.
+    /// text has no intervals or overlays, is its own and lives;
+    /// BEFORE-MARKERS moving the markers at point past it. With no intervals
+    /// there is nothing to inherit or to refuse as read-only. True once the
+    /// text and its undo record are in; false, nothing done, for
+    /// `insert_change'.
     pub(crate) fn insert_plain(&mut self, arg: Value, before_markers: bool) -> Faulty<bool> {
-        if before_markers { return Ok(false); }
         // The text, copied out of its string: short on the stack.
         let (mut short, long): ([u8; 64], String);
         let text: &str = match self.object_if(arg) {
@@ -664,7 +684,7 @@ impl Vm {
         let unmodified = !b.state.modified();
         let point = self.point_char()?;
         let Object::Buffer(b) = self.objects.entry_mut(index) else { return Ok(false) };
-        if !b.insert_utf8_at_point(text) { return Ok(false); }
+        if !b.insert_utf8_at_point(text, before_markers) { return Ok(false); }
         #[cfg(test)]
         PLAIN_INSERTS.with(|n| n.set(n.get() + 1));
         self.display_state.version += 1;
