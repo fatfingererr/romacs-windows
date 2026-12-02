@@ -1224,8 +1224,29 @@ impl TextBody {
     /// R of the text as a multibyte Lisp string with its properties, raw
     /// bytes kept.
     pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
-        let mut s = crate::data::LispString::from_bytes(self.internal(r.clone())?.into_owned(), true);
-        s.properties = self.properties.slice(r);
+        use crate::data::LispString;
+        let mut s = if self.is_ascii {
+            self.validate_range(&r)?;
+            let start = r.start.0;
+            let end = r.end.0;
+            let bytes = if let Some(flat) = self.flat.get() {
+                flat.as_bytes()[start..end].to_vec()
+            } else {
+                let mut bytes = Vec::with_capacity(end - start);
+                let mut at = start;
+                while at < end {
+                    let chunk = self.chunk_from(at);
+                    let part = &chunk[..chunk.len().min(end - at)];
+                    bytes.extend_from_slice(part);
+                    at += part.len();
+                }
+                bytes
+            };
+            LispString::from_ascii(bytes, true)
+        } else {
+            LispString::from_bytes(self.internal(r.clone())?.into_owned(), true)
+        };
+        if self.properties.has_intervals() { s.properties = self.properties.slice(r); }
         Ok(s)
     }
     /// R of the text with each placeholder in it replaced by the stand-in of

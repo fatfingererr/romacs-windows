@@ -238,6 +238,42 @@ pub(crate) fn string_object(string: LispString) -> Object {
     if string.is_utf8() { Object::String(string) } else { Object::RawString(string) }
 }
 
+/// A string or vector from which substring and match-string copy a range.
+pub(super) enum ArraySource<'a> {
+    Vector(&'a [Value]),
+    String(&'a LispString),
+    Plain(crate::lstring::StrView<'a>),
+}
+
+impl ArraySource<'_> {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Vector(v) => v.len(),
+            Self::String(s) => s.len(),
+            Self::Plain(view) => view.len(),
+        }
+    }
+
+    /// RANGE has been checked against the length in characters.
+    pub(super) fn copy(self, range: std::ops::Range<usize>) -> Object {
+        match self {
+            Self::Vector(v) => Object::Vector(v[range].to_vec()),
+            Self::String(s) => string_object(s.slice(range)),
+            Self::Plain(view) if !view.multibyte => unibyte_object(view.bytes[range].to_vec()),
+            Self::Plain(view) => {
+                // This is a UTF-8 executable-image literal with no cursor.
+                let mut offsets = view.bytes.iter().enumerate()
+                    .filter(|&(_, byte)| byte & 0xc0 != 0x80)
+                    .map(|(index, _)| index);
+                let start = offsets.nth(range.start).unwrap_or(view.bytes.len());
+                let end = if range.is_empty() { start }
+                    else { offsets.nth(range.len() - 1).unwrap_or(view.bytes.len()) };
+                string_object(LispString::from_multibyte(view.bytes[start..end].to_vec(), range.len(), true))
+            }
+        }
+    }
+}
+
 impl LispString {
     pub fn new(s: &str) -> Self {
         let chars=s.chars().count();
@@ -256,6 +292,36 @@ impl LispString {
     pub(super) fn from_ascii(bytes: Vec<u8>, multibyte: bool) -> Self {
         let chars = bytes.len();
         Self::with_metadata(bytes, chars, ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 })
+    }
+
+    /// Internal multibyte BYTES with a known character count and UTF-8 flag.
+    pub(super) fn from_multibyte(bytes: Vec<u8>, chars: usize, utf8: bool) -> Self {
+        if bytes.len() == chars { return Self::from_ascii(bytes, true); }
+        Self::with_metadata(bytes, chars, MULTIBYTE | if utf8 { UTF8 } else { 0 })
+    }
+
+    fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        use crate::coordinates::{ByteOffset, CharOffset};
+        let chars = range.len();
+        let (from, to) = if self.is_ascii() || !self.is_multibyte() {
+            (range.start, range.end)
+        } else {
+            (self.byte_offset(CharOffset(range.start)).expect("checked range"),
+             self.byte_offset(CharOffset(range.end)).expect("checked range"))
+        };
+        let bytes = self.bytes[from..to].to_vec();
+        let mut result = if self.is_ascii() {
+            Self::from_ascii(bytes, self.is_multibyte())
+        } else if self.is_multibyte() {
+            let utf8 = self.is_utf8() || std::str::from_utf8(&bytes).is_ok();
+            Self::from_multibyte(bytes, chars, utf8)
+        } else {
+            Self::from_bytes(bytes, false)
+        };
+        if self.properties.has_intervals() {
+            result.properties = self.properties.slice(ByteOffset(from)..ByteOffset(to));
+        }
+        result
     }
 
     pub fn from_bytes(bytes: Vec<u8>, multibyte: bool) -> Self {
@@ -618,14 +684,25 @@ impl Vm {
     fn str_view_past_table(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         if Self::image_string(value) {
             let text = self.string_value(value).ok()?;
+            let multibyte = !text.is_ascii();
             return Some(crate::lstring::StrView {
                 bytes: text.as_bytes(),
-                chars: text.chars().count(),
+                chars: if multibyte { text.chars().count() } else { text.len() },
                 // An image holds literals, whose kind is the reader's rule.
-                multibyte: !text.is_ascii(),
+                multibyte,
             });
         }
         object_text(self.object_if(value)?)
+    }
+    #[inline]
+    pub(super) fn array_source(&self, value: Value) -> Option<ArraySource<'_>> {
+        match self.object_if(value) {
+            Some(Object::Vector(v)) => Some(ArraySource::Vector(v)),
+            Some(Object::String(s) | Object::RawString(s)) => Some(ArraySource::String(s)),
+            Some(object @ Object::Bytes(_)) => object_text(object).map(ArraySource::Plain),
+            None if Self::image_string(value) => self.str_view_past_table(value).map(ArraySource::Plain),
+            _ => None,
+        }
     }
     /// VALUE's text from character FROM on: a string's through its own
     /// character/byte cursor (`LispString::byte_offset`, GNU's
