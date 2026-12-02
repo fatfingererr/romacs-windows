@@ -9,6 +9,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 #[path = "text_gap.rs"]
 mod gap;
+#[path = "text_rank.rs"]
+mod rank;
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -40,14 +42,14 @@ pub(crate) fn char_conversions() -> usize {
     CHAR_CONVERSIONS.with(std::cell::Cell::get)
 }
 
+/// A rope chunk held for conversions, with its rank index.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
 struct ChunkCursor {
     text: String,
     byte: usize,
     scalar: usize,
     chars: usize,
-    middle_byte: usize,
-    middle_char: usize,
+    rank: rank::CharRank,
 }
 impl ChunkCursor {
     fn fill(&mut self, text: &str, byte: usize, scalar: usize) {
@@ -55,24 +57,17 @@ impl ChunkCursor {
         self.text.push_str(text);
         self.byte = byte;
         self.scalar = scalar;
-        self.chars = text.chars().count();
-        self.middle_byte = text.len() / 2;
-        while !text.is_char_boundary(self.middle_byte) {
-            self.middle_byte += 1;
-        }
-        self.middle_char = text[..self.middle_byte].chars().count();
+        self.chars = self.rank.build(text.as_bytes());
     }
-    fn byte_of_char(&self, local: usize) -> (usize, usize) {
-        if self.text.len() == self.chars {
-            return (local, 0);
-        }
-        let (byte, scalar) = if local >= self.middle_char {
-            (self.middle_byte, self.middle_char)
-        } else {
-            (0, 0)
-        };
-        let at = str_indices::chars::to_byte_idx(&self.text[byte..], local - scalar);
-        (byte + at, at)
+    /// The byte of character LOCAL within the chunk.
+    #[inline]
+    fn byte_of_char(&self, local: usize) -> usize {
+        if self.text.len() == self.chars { local } else { self.rank.byte_of_char(local) }
+    }
+    /// The character of byte LOCAL within the chunk.
+    #[inline]
+    fn char_of_byte(&self, local: usize) -> usize {
+        if self.text.len() == self.chars { local } else { self.rank.char_of_byte(local) }
     }
 }
 /// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
@@ -1448,25 +1443,7 @@ impl TextBody {
             return Ok(ByteOffset(prior_byte));
         }
         let chunk = self.chunk_for_char(c.0);
-        let local = c.0 - chunk.scalar;
-        let (at, scanned) = if chunk.text.len() == chunk.chars {
-            (local, 0)
-        } else if c.0 > prior_char
-            && c.0 - prior_char <= 8
-            && prior_byte >= chunk.byte
-            && prior_byte < chunk.byte + chunk.text.len()
-        {
-            let origin = prior_byte - chunk.byte;
-            let at =
-                origin + str_indices::chars::to_byte_idx(&chunk.text[origin..], c.0 - prior_char);
-            (at, at - origin)
-        } else {
-            chunk.byte_of_char(local)
-        };
-        #[cfg(test)]
-        self.scanned_bytes.set(self.scanned_bytes.get() + scanned);
-        #[cfg(not(test))]
-        let _ = scanned;
+        let at = chunk.byte_of_char(c.0 - chunk.scalar);
         self.coordinate.set((c.0, chunk.byte + at));
         Ok(ByteOffset(chunk.byte + at))
     }
@@ -1495,10 +1472,7 @@ impl TextBody {
             ));
         }
         let chunk = self.chunk_for_byte(b.0);
-        let local = b.0 - chunk.byte;
-        let at = chunk.scalar + str_indices::chars::from_byte_idx(&chunk.text, local);
-        #[cfg(test)]
-        self.scanned_bytes.set(self.scanned_bytes.get() + local);
+        let at = chunk.scalar + chunk.char_of_byte(b.0 - chunk.byte);
         self.coordinate.set((at, b.0));
         Ok(CharOffset(at))
     }
@@ -1713,7 +1687,7 @@ impl TextBody {
         {
             prior_byte - chunk.byte
         } else {
-            chunk.byte_of_char(c.0 - chunk.scalar).0
+            chunk.byte_of_char(c.0 - chunk.scalar)
         };
         let ch = chunk.text[at..].chars().next().unwrap();
         self.coordinate
