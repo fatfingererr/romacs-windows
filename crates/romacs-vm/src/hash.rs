@@ -49,6 +49,15 @@ const END: u32 = u32::MAX;
 /// GNU's index cannot exceed 2^31 - 1 buckets: `:size` 2^30 and above fail.
 const MAXIMUM_SIZE: i64 = 1 << 30;
 
+#[inline]
+fn immediate_identity_key(key: Value) -> bool {
+    key.0 & 3 == 1 || symbol_identity_key(key)
+}
+#[inline]
+fn symbol_identity_key(key: Value) -> bool {
+    key.0 & 7 == 7 || key == Value::NIL || key == Value::TRUE
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(super) enum Test {
     Eq,
@@ -211,7 +220,7 @@ impl HashTable {
     }
     /// Head of the collision chain for `hash`; END when empty.
     fn chain(&self, hash: u64) -> u32 {
-        assert!(!self.stale, "hash table lookup through a stale index");
+        debug_assert!(!self.stale, "hash table lookup through a stale index");
         self.buckets[self.bucket(hash)]
     }
     #[inline]
@@ -226,14 +235,14 @@ impl HashTable {
         }
         None
     }
-    /// Every native test hashes a fixnum by its bits and compares it by
-    /// identity. Request the arena's barrier only after the lookup.
+    /// Every native test handles fixnums by identity, as do `eq` and
+    /// `eql` for symbols. Request the arena's barrier after the lookup.
     #[inline]
-    pub(super) fn put_fixnum_key<'a>(
+    pub(super) fn put_immediate_key<'a, const FIXNUM_KEY: bool>(
         &mut self, key: Value, value: Value, outside_image: bool,
         stores: impl FnOnce() -> Stores<'a>,
     ) -> bool {
-        if self.stale {
+        if self.stale || !FIXNUM_KEY && !matches!(self.test, Test::Eq | Test::Eql) {
             return false;
         }
         let found = self.identity_slot(key, key.0);
@@ -1097,8 +1106,13 @@ impl Vm {
         } else {
             t
         };
-        let (hash, moving) = self.hash_key(t.test, key);
-        let found = self.table_key_slot(t, key, hash)?.map(|slot| hit(t, slot));
+        let (hash, moving, slot) = if matches!(t.test, Test::Eq | Test::Eql) && immediate_identity_key(key) {
+            (key.0, false, t.identity_slot(key, key.0))
+        } else {
+            let (hash, moving) = self.hash_key(t.test, key);
+            (hash, moving, self.table_key_slot(t, key, hash)?)
+        };
+        let found = slot.map(|slot| hit(t, slot));
         Ok(Lookup { index, found, hash, moving })
     }
     #[inline]
@@ -1118,7 +1132,7 @@ impl Vm {
     fn hash_put(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
         if key.0 & 3 == 1
             && let Some(index) = table.index_if(0)
-            && self.objects.put_hash_fixnum_key(index.wrapping_sub(1), key, value)
+            && self.objects.put_hash_immediate_key::<true>(index.wrapping_sub(1), key, value)
         {
             return Ok(value);
         }
@@ -1126,6 +1140,12 @@ impl Vm {
     }
     #[inline(never)]
     fn hash_put_general(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
+        if symbol_identity_key(key)
+            && let Some(index) = table.index_if(0)
+            && self.objects.put_hash_immediate_key::<false>(index.wrapping_sub(1), key, value)
+        {
+            return Ok(value);
+        }
         let Lookup { index, found, hash, moving } = self.table_lookup(table, key, |_, slot| slot)?;
         Self::check_table_writable(table)?;
         let (table, stores) = self.table_mut(index);
