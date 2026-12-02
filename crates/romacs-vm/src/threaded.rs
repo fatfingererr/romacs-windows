@@ -3216,6 +3216,7 @@ unsafe fn resolve_entry(
                     | Primitive::ReadHostEvent
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
+                    | Primitive::EvalToplevel
             ) {
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
@@ -3289,6 +3290,7 @@ unsafe fn invoke_full(
                 || target == Value::reference(Primitive::AutoloadDoLoad as usize, 6)
                 || target == Value::reference(Primitive::ReadHostEvent as usize, 6)
                 || target == Value::reference(Primitive::FormatModeLine as usize, 6)
+                || target == Value::reference(Primitive::EvalToplevel as usize, 6)
             {
                 return primitive(e, r, pc, target, start, argc);
             }
@@ -4223,7 +4225,7 @@ unsafe fn t2_dispatch(
                 t2_dispatch(e, r, pc, target, offset - base, count)
             }
             // These use neither the site caches nor the caller's width.
-            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure => {
+            Primitive::Throw | Primitive::Signal | Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel => {
                 invoke_full(e, r, pc, target, start, argc)
             }
             _ => {
@@ -4453,7 +4455,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         // The other loader primitives never come here: the engine lends them
         // (`loader_body`). These two run no Lisp.
         Provide | Featurep => feature_call,
-        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine => |_, _, _, _| {
+        Load | Require | Eval | Macroexpand | AutoloadDoLoad | ReadHostEvent | FormatModeLine | EvalToplevel => |_, _, _, _| {
             Err("a loader primitive is lent from its engine (`loader_body`), never called here".into())
         },
         Get | Put | RawPropertiesAt | GetCharProperty | BufferSubstring
@@ -4743,7 +4745,7 @@ unsafe fn primitive(
         let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
         let p = prim::legacy(target).expect("legacy primitive");
         debug_assert!(
-            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure),
+            matches!(p, Primitive::Load | Primitive::Require | Primitive::Eval | Primitive::Macroexpand | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent | Primitive::FormatModeLine | Primitive::MakeInterpretedClosure | Primitive::EvalToplevel),
             "invoke_full sends only the primitives that run Lisp here"
         );
         debug_assert_eq!(r, en.regs, "a call runs in the current frame");

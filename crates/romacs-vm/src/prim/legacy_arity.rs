@@ -156,5 +156,6 @@ pub(super) fn arity(primitive: Primitive) -> (usize, Option<usize>) {
         }
         ClosureMetadata => (6, Some(6)),
         MakeInterpretedClosure => (3, Some(5)),
+        EvalToplevel => (3, Some(3)),
     }
 }
