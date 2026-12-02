@@ -134,18 +134,31 @@ system; then GNU's function runs."
                    default-frame-alist nil)))
     (frame-notice-user-settings)))
 
+(defun romacs-startup-screen-close ()
+  "Close the *Romacs* startup screen: kill it and quit its window."
+  (interactive)
+  (quit-window t))
+
+(defvar-keymap romacs-startup-screen-map
+  :doc "The *Romacs* startup screen's keys: typing does nothing, SPC and
+DEL scroll, q closes it (`romacs-startup-screen-close')."
+  :suppress t :parent button-buffer-map
+  "DEL"   #'scroll-down-command
+  "S-SPC" #'scroll-down-command
+  "SPC"   #'scroll-up-command
+  "q"     #'romacs-startup-screen-close)
+
 (defun romacs-gui-loadup-startup-buffer (name)
   "The startup screen, the buffer NAME, built if it is not live.
-As `fancy-startup-screen' sets up *GNU Emacs* (startup.el:2269), it
-starts in `command-line-default-directory' and takes GNU's
-`splash-screen-keymap': typing does nothing, SPC and DEL scroll, and q
-\(`exit-splash-screen') kills it.  It is the animated logo
-\(lisp/ui/romacs-landing.el), whose keys (SPC, Home) come first, and
+As GNU's startup screen did, it starts in
+`command-line-default-directory'; its keys are
+`romacs-startup-screen-map'.  It is the animated logo
+\(lisp/ui/romacs-landing.el), whose keys (SPC, r, t) come first, and
 nothing else; without the logo, one title line."
   (or (get-buffer name)
       (with-current-buffer (get-buffer-create name)
         (setq default-directory command-line-default-directory)
-        (use-local-map splash-screen-keymap)
+        (use-local-map romacs-startup-screen-map)
         (if (fboundp 'romacs-landing)
             (progn (setq buffer-read-only t) (set-buffer-modified-p nil) (romacs-landing))
           (insert "Romacs\n")
@@ -155,10 +168,9 @@ nothing else; without the logo, one title line."
         (current-buffer))))
 
 (defun romacs-gui-loadup-startup-screen (buffer concise)
-  "Show BUFFER, the filled *Romacs* startup screen, as startup.el
-`fancy-startup-screen' shows *GNU Emacs* (startup.el:2269): if
-CONCISE, in another window, fitted when that window is a split; else
-in the selected one."
+  "Show BUFFER, the filled *Romacs* startup screen, as GNU's fancy
+startup screen showed *GNU Emacs*: if CONCISE, in another window, fitted
+when that window is a split; else in the selected one."
   (if concise
       (progn
         (display-buffer buffer)

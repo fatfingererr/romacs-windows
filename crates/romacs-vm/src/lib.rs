@@ -1658,6 +1658,10 @@ pub struct Vm {
     /// `TIMER_SLOT_NAMES').
     // GC_CLASS(Free)
     pub(crate) timer_slots: [usize; 6],
+    /// The symbol slots the process wait reads (prims/process_wait.rs
+    /// `WAIT_SLOT_NAMES').
+    // GC_CLASS(Free)
+    pub(crate) wait_slots: [usize; crate::prim::prims::process_wait::WAIT_SLOTS],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -1690,8 +1694,9 @@ pub struct Vm {
     // roots them itself (buffer_order.rs).
     // GC_CLASS(Root)
     buffer_order: buffer_order::BufferOrder,
-    /// The windows the last window change functions run saw
-    /// (host_input.rs `window_change_signature').
+    /// The numbers of the signature the last window change functions run
+    /// saw (host_input.rs `window_change_signature'); its objects are in a
+    /// slot, which the collector updates.
     // GC_CLASS(Free)
     window_change_seen: Vec<u64>,
     /// The macro cells the open compiles expanded through, by scope
@@ -2099,6 +2104,7 @@ impl Vm {
             debug_event_slots: [0; 3],
             echo_function_slots: [0; 2],
             timer_slots: [0; 6],
+            wait_slots: [0; crate::prim::prims::process_wait::WAIT_SLOTS],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2331,6 +2337,7 @@ impl Vm {
         self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
         self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
         self.timer_slots = crate::prim::prims::timer::TIMER_SLOT_NAMES.map(|name| self.slot(name));
+        self.wait_slots = crate::prim::prims::process_wait::WAIT_SLOT_NAMES.map(|name| self.slot(name));
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch

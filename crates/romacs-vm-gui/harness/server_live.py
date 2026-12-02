@@ -341,7 +341,7 @@ def landing(args, base):
         result = {'started': started, 'buffers': buffers, 'state': state, 'reused': reused, 'native': native,
                   'emacsclient': client, 'chosen': chosen, 'inhibited': inhibited, 'cleared': cleared, 'prompt': prompt,
                   'search': search, 'beside_native': beside_native, 'beside_client': beside_client}
-        result['ok'] = (started == '"*Romacs*"' and state == '(t nil romacs-landing-pause exit-splash-screen t t)'
+        result['ok'] = (started == '"*Romacs*"' and state == '(t nil romacs-landing-pause romacs-startup-screen-close t t)'
                         and reused == 't' and native == client == '"*Romacs*"' and chosen == inhibited == ['"*scratch*"'] * 2
                         and cleared == '"*scratch*"' and prompt == '(t t)' and search == ['t', '"*scratch*"']
                         and beside_native == '"a.txt"' and beside_client == '"*scratch*"')

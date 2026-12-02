@@ -657,7 +657,6 @@ impl Vm {
             Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
     }
     #[inline]
-    #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
         let index = value.index_if(0)?;
         match self.objects.get(index.wrapping_sub(1)) {
