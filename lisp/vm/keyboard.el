@@ -155,18 +155,15 @@ that reports errors cannot spin on this one."
       (throw 'exit (lambda () (signal 'end-of-file '("Error reading from stdin"))))
     (signal 'end-of-file '("Error reading from stdin"))))
 
-(defun romacs--host-event (seconds display)
-  "`romacs--read-host-event', whose `quit' is one of two.  A C-g that quit the
-wait's redisplay is the read's key, as one typed in the wait itself.  Once the
-frame has closed (the quit's data says so) it leaves the innermost recursive
-edit first, as end of input does: the command loop there reports every signal
-(GNU's C `error' handler), so it would read, and quit, again.  Each level
-quits in turn, down to the host's command."
-  (condition-case err (romacs--read-host-event seconds display)
-    ((debug quit)
-     (cond ((null (cdr err)) ?\C-g)
-           ((> (recursion-depth) 0) (throw 'exit (lambda () (signal 'quit nil))))
-           (t (signal 'quit nil))))))
+(defun romacs--host-event-quit ()
+  "The host's wait's `quit' once the frame has closed (the quit's data says
+so; read_char's wait in Rust takes a C-g's for the read's key).  It leaves the
+innermost recursive edit first, as end of input does: the command loop there
+reports every signal (GNU's C `error' handler), so it would read, and quit,
+again.  Each level quits in turn, down to the host's command."
+  (if (> (recursion-depth) 0)
+      (throw 'exit (lambda () (signal 'quit nil)))
+    (signal 'quit nil)))
 
 (defvar romacs--last-auto-save 0
   "keyboard.c last_auto_save: `num-nonmacro-input-events' at the command
@@ -383,31 +380,6 @@ keymap primitive comes first: a VM's first one binds `special-event-map'
       (setq last-input-event event)
       (command-execute command nil (vector event) t)
       t)))
-
-(defun romacs--host-command ()
-  "keyboard.c command_loop_2 one command at a time, for a host whose own
-loop calls this whenever input waits (the GUI): read one key sequence,
-from the unread queues, a keyboard macro, then the host, and run its
-command as command_loop_1 does (`romacs--command-loop-step').  A signal
-ends the command and is reported by the loop's prologue turn
-(`romacs--command-loop-prologue'), outside the handler and inside the
-catch of `top-level', as GNU's depth-0 catch covers cmd_error; a throw to
-`top-level', from the command or from that report, re-enters by a
-prologue turn that evaluates `top-level'.  Either way `post-command-hook'
-runs for that command too.  Value: (COMMAND . ERROR), COMMAND
-`this-command' and ERROR nil or the (CONDITION . DATA) signalled.  The
-host waits for the next input at the top of the loop
-(`romacs--command-loop-top')."
-  (let ((error nil) (thrown t))
-    (catch 'top-level
-      (condition-case data
-          (romacs--note-signals #'romacs--command-loop-step)
-        ((debug t) (setq error data)))
-      (when error (romacs--command-loop-prologue (list 'error error)))
-      (setq thrown nil))
-    (when thrown (romacs--command-loop-prologue 'top-level))
-    (prog1 (cons this-command error)
-      (romacs--command-loop-top))))
 
 (defun romacs--transport-command ()
   "`romacs--host-command' for an embedder with no host keyboard, whose

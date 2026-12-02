@@ -771,7 +771,7 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
             vm.list_value(&[head, inner])
         }
         HostEvent::Closed => {
-            // Its data tells it from a C-g's (`romacs--host-event').
+            // Its data tells it from a C-g's (`command_loop::idle`'s `event`).
             let (quit, closed) = (vm.intern("quit"), vm.intern("frame-closed"));
             vm.mutator.propagated_escape = Some(threaded::Escape::Signal(quit, closed));
             return Err("quit: frame closed while reading input".into());

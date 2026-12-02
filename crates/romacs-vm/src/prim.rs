@@ -126,10 +126,12 @@ pub(crate) enum Step {
         then: Then,
         saved: Vec<Value>,
     },
-    /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that PROTECT catches unwinds to here and runs its
-    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
-    /// normal return, runs unprotected.
+    /// As `Call`, under PROTECT's guard (GNU's `internal_condition_case`, with
+    /// a catch and a `handler-bind` as the Lisp forms would put them): a
+    /// signal from `f` the guard catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`, a throw to its tag its
+    /// `thrown` with the value thrown. Every continuation, `then` after a
+    /// normal return too, runs outside the guard.
     Protected {
         f: Value,
         args: Vec<Value>,
@@ -143,21 +145,42 @@ pub(crate) enum Step {
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
 }
-/// A protected call's continuations and what it catches, a primitive's
-/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
-/// `Call`, which every step moves.
+/// A protected call's continuations and its guard, a primitive's const
+/// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
+/// which every step moves.
 pub(crate) struct Protect {
+    pub(crate) guard: Guard,
     pub(crate) then: Then,
     pub(crate) caught: Then,
-    pub(crate) catches: Catches,
+    pub(crate) thrown: Then,
 }
-/// The conditions a protected call catches.
+/// What a protected call establishes around its call, outermost first, as
+/// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
+/// would: a native call (`Step::Protected`) and an orchestration's
+/// (`command_loop::call_to`) push it alike (`Vm::push_guard`).
 #[derive(Clone, Copy)]
+pub(crate) struct Guard {
+    pub(crate) catches: Catches,
+    /// A catch for this tag, outermost.
+    pub(crate) tag: Option<crate::known::Known>,
+    /// A `handler-bind` handler for every condition, innermost: called with
+    /// the error object before anything unwinds.
+    pub(crate) bind: Option<crate::known::Known>,
+}
+/// The conditions a guard's condition case catches.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Catches {
+    /// None: no condition case.
+    Nothing,
     /// t: every signal, quit included (keyboard.c safe_run_hooks).
     Everything,
     /// `error' and its children.
     Errors,
+    /// `(debug t)`: every signal, the debugger considered first
+    /// (keyboard.c's C handler `error` of `command_loop`).
+    DebugAll,
+    /// `(debug quit)`.
+    DebugQuit,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -351,6 +374,11 @@ mod leaf {
         /// (`command_loop::reset`).
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
+        /// `command_loop_top` after reading `this-command`, which it
+        /// clears: the command that ran.
+        pub(crate) fn command_loop_finish(&mut self) -> std::result::Result<Value, Fault> {
+            crate::command_loop::finish(self.vm).map_err(Fault::Error)
         }
         /// `call-interactively`'s command variables and `current-prefix-arg`
         /// from the current stream, and that stream's number, a fixnum

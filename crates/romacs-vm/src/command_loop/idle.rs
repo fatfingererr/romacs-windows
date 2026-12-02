@@ -4,7 +4,7 @@
 //! collection. Each check is a read here first; Lisp runs only for the work
 //! it finds (a callback, an event's binding, output, a ripe timer, a save).
 //! The round never blocks: it answers when the next thing is due, and its
-//! caller waits (the host's wait, `romacs--host-event`, or the GUI loop).
+//! caller waits (the host's wait, `event`, or the GUI loop).
 //!
 //! The policy users change stays Lisp-visible: `auto-save-interval`,
 //! `auto-save-timeout`, `romacs-gc-idle-delay`, `romacs-gc-idle-factor` are
@@ -12,7 +12,8 @@
 use super::{Args, Done, M, Known, bound, escape, fboundp_at, put, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
-use crate::prim::Leaf;
+use crate::prim::{Catches, Guard, Leaf};
+use crate::threaded::{self, Guarded};
 use crate::{Value, Vm};
 use std::time::{Duration, Instant};
 
@@ -489,6 +490,9 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
     }
 }
 
+/// The host's wait's guard: `(condition-case err ... ((debug quit) ...))`.
+const HOST_WAIT: Guard = Guard { catches: Catches::DebugQuit, tag: None, bind: None };
+
 /// One host event into OWN's `EVENT`: a user signal (SIGUSR1, SIGUSR2)
 /// first, as `kbd_buffer_get_event`'s; then a C-g left as `quit-flag` (a
 /// timer's `with-local-quit`), the read's key; else the host's, waiting at
@@ -496,7 +500,11 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
 /// A signal `debug-on-event` names sets `quit-flag` and clears
 /// `inhibit-quit` (`Vm::debug_event`): that one is no key, but quits into
 /// the debugger in the host's wait, which quits as the read's caller does.
-fn event<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, limit: Option<f64>, current: bool) -> Done<()> {
+///
+/// The wait's `quit` is one of two. A C-g that quit the wait's redisplay
+/// (no data) is the read's key, as one typed in the wait itself. Once the
+/// frame has closed (its data says so) `romacs--host-event-quit` quits on.
+fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, limit: Option<f64>, current: bool) -> Done<()> {
     let taken = m.leaf(own, |vm, own| {
         let flagged = var(vm, Known::QuitFlag) == Value::TRUE;
         let mut event = crate::prim::prims::keyboard::user_signal(&mut Leaf::new(vm));
@@ -509,14 +517,37 @@ fn event<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, limit: Option<f
         Ok(event != Value::NIL)
     })?;
     if taken { return Ok(()); }
-    call_into(m, gc, own, Known::RomacsHostEvent, (limit, current), |vm, (limit, current)| {
+    let frame = m.leaf((limit, current), |vm, (limit, current)| {
         let seconds = limit.map_or(Value::NIL, |limit| Leaf::new(vm).float(limit));
-        Args::two(seconds, if current { Value::TRUE } else { Value::NIL })
-    })?;
-    m.leaf(own, |vm, own| {
-        let event = vm.rooted(own, VALUE);
-        vm.set_rooted(own, EVENT, event);
+        let call = [vm.known_symbol(Known::RomacsReadHostEvent), seconds, if current { Value::TRUE } else { Value::NIL }];
+        vm.root_frame(&call)
     });
+    let quits = threaded::call_frame_guarded(m, gc.by_ref(), &frame, HOST_WAIT, own, |vm, own, outcome| {
+        let event = match outcome {
+            Ok(Guarded::Returned(event)) => event,
+            Ok(Guarded::Caught(object)) => match Leaf::new(vm).pair(object) {
+                Some((_, Value::NIL)) => Value::integer(7).unwrap_or(Value::NIL),
+                _ => return Ok(true),
+            },
+            Err(error) => {
+                escape(vm, error);
+                return Err(());
+            }
+        };
+        vm.set_rooted(own, EVENT, event);
+        Ok(false)
+    });
+    m.leaf(frame, |vm, frame| {
+        vm.drop_frame(frame);
+        vm.reads.callouts += 1;
+    });
+    if quits? {
+        call_into(m, gc, own, Known::RomacsHostEventQuit, (), |_, ()| Args::none())?;
+        m.leaf(own, |vm, own| {
+            let event = vm.rooted(own, VALUE);
+            vm.set_rooted(own, EVENT, event);
+        });
+    }
     Ok(())
 }
 
