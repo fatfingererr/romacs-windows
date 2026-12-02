@@ -87,7 +87,7 @@ impl Vm {
             self.mutator.quit.set_turn_parked(true);
             self.owner_turns.input_signal = Some(self.mutator.quit.clone());
         }
-        self.publish_parked_owner(current);
+        self.publish_parked_owner();
         self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
@@ -403,9 +403,9 @@ impl Vm {
         }
     }
 
-    fn publish_parked_owner(&mut self, current: Value) {
+    fn publish_parked_owner(&mut self) {
         if !self.owner_turns.publish_busy || self.owner_turns.owner_published { return; }
-        let owner = self.owner_turns.owner.unwrap_or(current);
+        let Some(owner) = self.owner_turns.owner else { return; };
         if let Some(id) = self.assign_busy_buffer_id(owner) {
             self.turn_input_signal().set_busy_owner(self.owner_turns.parked.len(), id);
             self.owner_turns.owner_published = true;
@@ -673,6 +673,25 @@ mod tests {
         assert!(!vm.objects.stored_into(index));
         assert_eq!(vm.busy_buffer_id(buffer), Some(id));
         assert!(!vm.objects.stored_into(index));
+    }
+
+    #[test]
+    fn a_lend_before_command_dispatch_does_not_claim_its_buffer() {
+        let mut vm = Vm::new();
+        let temporary = vm.create_named_buffer("owner-temporary", false).unwrap();
+        let command = vm.create_named_buffer("owner-command", false).unwrap();
+        let feed = vm.quit_signal();
+        vm.share_quit_signal(feed.clone());
+        vm.enter_busy();
+        vm.set_var(vm.buffer_slot, temporary);
+
+        vm.with_nested_turn(command, None, |_| {}).unwrap();
+        assert!(feed.busy_owners().is_empty());
+        assert_eq!(vm.busy_buffer_id(temporary), None);
+
+        vm.note_command_owner(command);
+        vm.with_nested_turn(temporary, None, |_| {}).unwrap();
+        assert_eq!(feed.busy_owners(), [vm.busy_buffer_id(command).unwrap()]);
     }
 
     #[test]
