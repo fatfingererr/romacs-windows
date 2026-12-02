@@ -209,6 +209,29 @@ pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> 
     World { store, key, recipe: Vec::new() }.restore_only::<Carry>().map_err(|reason| reason.to_string())
 }
 
+/// In a worker isolate: map the live image FILE of its spawner's session
+/// (`romacs_vm::world::save`), whose key is KEY. Refused when FILE cannot be
+/// opened, is no image of this format or has another key, before anything
+/// is mapped: the worker may then adopt its world instead.
+pub fn map_live(file: &Path, key: &[u8; 32]) -> Result<(), String> {
+    let image = romacs_vm::host::open_store_file(file, romacs_vm::host::StoreOpen::Read).map_err(|e| format!("{}: {e}", file.display()))?;
+    if romacs_vm::world::arena::image_key(&image).as_ref() != Some(key) {
+        return Err(format!("{}: not the image of this world at this generation", file.display()));
+    }
+    match romacs_vm::world::arena::adopt(&image) {
+        romacs_vm::world::arena::Restore::Mapped => Ok(()),
+        failed => Err(format!("{}: {failed:?}", file.display())),
+    }
+}
+
+/// The VM of the live image `map_live` mapped, made from the world WORLD
+/// at write GENERATION, restored: refused when it is no image of this build
+/// of that world at that generation.
+pub fn restore_live(world: &[u8; 32], generation: u32) -> Result<Box<Vm>, String> {
+    let key = romacs_vm::world::save::live_key(world, generation);
+    romacs_vm::world::image::restore::<()>(&key).map(|(vm, ())| Box::new(vm))
+}
+
 /// KEY in hexadecimal, as a manifest names it.
 fn hex(key: &[u8; 32]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
