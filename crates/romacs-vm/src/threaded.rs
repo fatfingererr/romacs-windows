@@ -4828,7 +4828,10 @@ unsafe fn cached_primitive(
                 e.budget = 0;
             }
             *r.add((*pc).a) = value;
-            return if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) };
+            if e.vm.mutator.deferred_writes.is_empty() {
+                return advance(e, r, pc);
+            }
+            return drain_at(e, Pc::new(pc.add(1)));
         }
         enter_native(&mut e, r, pc, target, start, argc);
         let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {

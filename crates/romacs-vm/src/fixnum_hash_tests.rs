@@ -62,3 +62,18 @@ fn immediate_hashes_and_position_hashes_remain_distinct_after_compaction() {
         "S109 odd integer car is not a cell"
     );
 }
+
+#[test]
+fn replacing_a_fixnum_in_an_image_table_remembers_the_table() {
+    let mut vm = Vm::new();
+    let mut roots = [vm.eval_source_raw("(setq h (make-hash-table)) (puthash 1 11 h) h").unwrap()];
+    vm.collect(&mut roots);
+    vm.make_image_permanent();
+    let index = roots[0].index_if(0).unwrap() - 1;
+    assert!(vm.objects.permanent(index));
+
+    let replaced = vm.eval_source_raw("(puthash 1 22 h)").unwrap();
+    assert_eq!(replaced.as_integer(), Ok(22));
+    assert!(vm.objects.is_remembered(index));
+    assert_eq!(vm.eval_source_raw("(gethash 1 h)").unwrap(), replaced);
+}

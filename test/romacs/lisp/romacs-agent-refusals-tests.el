@@ -7,7 +7,7 @@
 (require 'json)
 
 (defconst romacs-agent-refusals-tests--sha256
-  "d6ca10a3428d57b1b091f07b670b6e70a438cde9d79e86ff6a81d62db1a9b962"
+  "6bd5469ea9359dc75b45fd7852800bf7e70cb84cfd44b14ca899ab9a124808f1"
   "SHA-256 of the issue log extract used by these tests.")
 
 (defconst romacs-agent-refusals-tests--corpus
