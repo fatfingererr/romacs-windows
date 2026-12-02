@@ -54,9 +54,9 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
         assert_ne!(later_burst, burst);
         assert_eq!(capture(&mut renderer, &mut render, &frame, at(1750)), still);
         assert!(!render.overlays.busy_glitched);
-        frame.busy_motion_off = true;
+        render.overlays.busy_motion = false;
         assert_eq!(capture(&mut renderer, &mut render, &frame, at(1600)), still);
-        frame.busy_motion_off = false;
+        render.overlays.busy_motion = true;
         let right = painted.iter().map(|&(x, _)| x).max().unwrap() + 1;
         let bottom = painted.iter().map(|&(_, y)| y).max().unwrap() + 1;
         let inset = (8.0 * scale).round() as u32;

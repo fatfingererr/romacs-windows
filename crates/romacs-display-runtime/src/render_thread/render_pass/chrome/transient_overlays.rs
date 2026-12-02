@@ -179,7 +179,7 @@ pub(in crate::render_thread::render_pass) fn draw_busy(
 ) {
     let Some(start) = render.overlays.busy_since else { return };
     let age = renderer.frame_sample().since_at_presentation(start);
-    let glitch = (render.overlays.busy_motion && !frame.busy_motion_off)
+    let glitch = render.overlays.busy_motion
         .then(|| romacs_display_protocol::busy_logo::BusyLogoSample::at(age).glitch)
         .flatten();
     render.overlays.busy_glitched = glitch.is_some();

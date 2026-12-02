@@ -129,11 +129,10 @@ fn reconcile_window(
     window: &mut GuiFrameWindowState,
     shown: Option<EventTime>,
     now: EventTime,
-    dynamic_effects: bool,
+    motion: bool,
 ) {
     let drawable = coordinator.is_eligible(id) && drawable(window);
     let desired = shown.filter(|_| drawable && mark_fits(window));
-    let motion = dynamic_effects && window.render.has_busy_motion();
     let overlays = &mut window.render.overlays;
     overlays.busy_motion = motion;
     let action = if std::mem::replace(&mut overlays.busy_since, desired) != desired {
@@ -193,7 +192,8 @@ impl super::RenderApp {
         if shown.is_none() {
             watch.store(false, Ordering::Release);
         }
-        let dynamic_effects = self.render_policy.allows_dynamic_effects();
+        let motion = self.render_policy.allows_dynamic_effects()
+            && !self.requested_visual_config.motion.reduced;
         for (key, window) in &mut self.frame_windows.windows {
             reconcile_window(
                 &mut self.frame_coordinator,
@@ -201,7 +201,7 @@ impl super::RenderApp {
                 window,
                 shown,
                 now,
-                dynamic_effects,
+                motion,
             );
         }
     }

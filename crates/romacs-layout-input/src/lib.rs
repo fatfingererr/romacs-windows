@@ -120,9 +120,10 @@ pub struct FrameChrome {
     pub radius: u32,
     pub dim: f32,
     pub focus: Option<[u8; 3]>,
+    /// The cached theme ink for the badge's ordinary caption text.
     pub busy_caption: Option<[u8; 3]>,
-    pub busy_plate: Option<[u8; 3]>,
-    pub busy_motion_off: bool,
+    /// Backing ink and logical radius of the echo floater's plate.
+    pub busy_plate: Option<([u8; 3], f32)>,
     pub border: Option<[u8; 3]>,
     pub cursor: Option<[u8; 3]>,
     pub selected: u64,

@@ -614,10 +614,6 @@ impl GuiFrameRenderState {
         self.compositor.current_frame.is_some()
     }
 
-    pub(super) fn has_busy_motion(&self) -> bool {
-        self.compositor.current_frame.as_ref().is_some_and(|frame| !frame.busy_motion_off)
-    }
-
     /// Where a frame-local surface point lands in the presentation being shown.
     ///
     /// The only way to obtain the `PresentationFramePoint` a hit query needs.

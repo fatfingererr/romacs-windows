@@ -505,6 +505,7 @@ impl WgpuRenderer {
     ) -> (Vec<RoundedRectVertex>, Vec<RectVertex>) {
         let mut rounded = Vec::new();
         let mut rects = Vec::new();
+        let radius = radius.min(0.5 * plate.width.min(plate.height));
         if radius > 0.0 {
             self.add_rounded_rect(
                 &mut rounded,
@@ -607,6 +608,17 @@ mod tests {
         assert_ne!(renderer.busy_logo_texture(extent(1.25)).unwrap(), second);
         assert_eq!(renderer.image_cache_usage(), usage);
         assert!(!renderer.has_pending_images());
+    }
+
+    #[test]
+    fn busy_logo_plate_clamps_the_radius_to_fit_either_dimension() {
+        let renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
+        for (width, height) in [(56.0, 32.0), (12.0, 32.0)] {
+            let plate = Rect::new(0.0, 0.0, width, height);
+            let (rounded, _) = renderer.plate_vertices(plate, &[], Color::BLACK, 128.0);
+            assert!(!rounded.is_empty());
+            assert!(rounded.iter().all(|v| v.params[1] == width.min(height) / 2.0));
+        }
     }
 
     #[test]

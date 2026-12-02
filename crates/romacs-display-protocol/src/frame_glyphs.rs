@@ -1078,7 +1078,6 @@ pub struct FrameGlyphBuffer {
     pub busy_caption: Option<(Color, FaceId)>,
     /// The floating echo area's opaque backing ink and radius.
     pub busy_plate: Option<(Color, f32)>,
-    pub busy_motion_off: bool,
     /// The windows owners lay out, drawn over the glyphs as pane pictures.
     pub foreign_panes: Vec<crate::foreign_pane::ForeignPaneEntry>,
 
@@ -1209,7 +1208,7 @@ impl FrameGlyphBuffer {
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects, panes).
             window_infos: _, foreign_panes: _, busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
-            busy_plate: _, busy_motion_off: _,
+            busy_plate: _,
             layer: _,
             frame_alpha: _,
             no_accept_focus: _,
@@ -1530,7 +1529,6 @@ impl FrameGlyphBuffer {
             busy_logo_foreground: None,
             busy_caption: None,
             busy_plate: None,
-            busy_motion_off: false,
             foreign_panes: Vec::new(),
             status_bar: None,
             status_bar_places: Vec::new(),
@@ -1575,7 +1573,6 @@ impl FrameGlyphBuffer {
         self.busy_logo_text_area = None;
         self.busy_caption = None;
         self.busy_plate = None;
-        self.busy_motion_off = false;
         self.status_bar = None;
         self.status_bar_places.clear();
         self.rounded_fills.clear();

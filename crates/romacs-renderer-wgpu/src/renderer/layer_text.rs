@@ -307,13 +307,13 @@ impl TextTessellator<'_, '_> {
                     } else {
                         SubpixelRequest::Disabled
                     };
-                    // Nested within tessellation. Cache hits emit no atlas span.
+                    // Only painting records atlas spans, and only on a miss.
                     let misses_before = self.atlas.cache_misses_this_frame;
-                    let atlas_start = romacs_display_protocol::present_trace::stamp(
+                    let atlas_start = (!INK_ONLY).then(|| romacs_display_protocol::present_trace::stamp(
                         romacs_display_protocol::present_trace::Stage::AtlasUploadStart,
                         frame_glyphs.frame_placement.frame().get(),
                         frame_glyphs.presentation_id,
-                    );
+                    )).flatten();
                     let handles = if let Some(text) = composed {
                         self.seen_composed_keys.insert(ComposedGlyphKey {
                             text: text.clone(),
