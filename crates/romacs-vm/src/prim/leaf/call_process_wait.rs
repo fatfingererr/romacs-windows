@@ -86,15 +86,7 @@ pub(crate) fn call_process_wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, 
         let active = match look {
             Ok((active, expired)) => { budget_expired = expired; active }
             Err((signalled, grace)) => {
-                // The outcome is landed: a further interrupt the stop takes
-                // leaves its unwinding as the outcome made it.
-                let (unwinding, routed) = m.leaf((), |vm, ()| (vm.mutator.quit_unwinding, vm.begin_native_quit_route()));
-                let end = call_process_stop(m, gc.by_ref(), pid, pidfd.as_ref(), grace.then_some(CANCEL_GRACE));
-                debug_assert!(end == ChildEnd::Reaped || m.leaf(pid, |vm, pid| vm.subprocesses.owns(pid)), "a handed-off child has one owner");
-                m.leaf((unwinding, routed), |vm, (unwinding, routed)| {
-                    vm.end_native_quit_route(routed);
-                    vm.mutator.quit_unwinding = unwinding;
-                });
+                stop_after_quit(m, gc.by_ref(), pid, pidfd.as_ref(), grace.then_some(CANCEL_GRACE));
                 return signalled;
             }
         };
@@ -133,6 +125,18 @@ pub(crate) fn call_process_wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, 
         };
         land(vm, out, outcome)
     })
+}
+
+/// Stop a child after landing its quit. Further interrupts reach the
+/// child cleanup and leave the landed outcome's unwind state intact.
+fn stop_after_quit<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, pid: i32, pidfd: Option<&OwnedFd>, grace: Option<Duration>) {
+    let (unwinding, routed) = m.leaf((), |vm, ()| (vm.mutator.quit_unwinding, vm.begin_native_quit_route()));
+    let end = call_process_stop(m, gc, pid, pidfd, grace);
+    debug_assert!(end == ChildEnd::Reaped || m.leaf(pid, |vm, pid| vm.subprocesses.owns(pid)), "a handed-off child has one owner");
+    m.leaf((unwinding, routed), |vm, (unwinding, routed)| {
+        vm.end_native_quit_route(routed);
+        vm.mutator.quit_unwinding = unwinding;
+    });
 }
 
 /// The wait's look at its quit before it blocks: a worker's interrupt or
