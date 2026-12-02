@@ -11,6 +11,8 @@ mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
 #[cfg(test)]
+mod change_hold_tests;
+#[cfg(test)]
 mod undo_auto_quiet_tests;
 #[cfg(test)]
 mod file_name_handler_tests;
@@ -163,6 +165,9 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
+mod type_names;
+mod change_hold;
+mod change_due;
 mod indirect;
 use romacs_brand as brand;
 mod gc;
@@ -1430,6 +1435,10 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
+    /// The original `:null` and `:false` symbols, even after `unintern`.
+    // Their initial-obarray slots are never reclaimed.
+    // GC_CLASS(Free)
+    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1440,6 +1449,10 @@ pub struct Vm {
     /// on first use (usize::MAX until then).
     // GC_CLASS(Free)
     typing_slots: [usize; insdel::TYPING_COUNT],
+    /// The symbols `type-of` names, each resolved on first use
+    /// (usize::MAX until then).
+    // GC_CLASS(Free)
+    type_slots: [usize; type_names::TYPE_NAME_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1604,6 +1617,9 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
+    /// Blocking waits reached where no other turn could run (`Vm::block`).
+    // GC_CLASS(Free)
+    unswitchable_waits: u64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
     // GC_CLASS(Free)
@@ -1706,6 +1722,9 @@ pub struct Vm {
     inotify: Option<std::os::fd::OwnedFd>,
     // GC_CLASS(Free)
     buffer_slot: usize,
+    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
+    // GC_CLASS(Free)
+    pub(crate) hold_slot: usize,
     // GC_CLASS(Free)
     pub(crate) multibyte_slot: usize,
     // GC_CLASS(Free)
@@ -1989,9 +2008,11 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
+            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
+            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
@@ -2038,6 +2059,7 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
+            unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
@@ -2062,6 +2084,7 @@ impl Vm {
             live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
+            hold_slot: 0,
             multibyte_slot: 0,
             truncate_lines_slot: usize::MAX,
             permanent_local_slot: usize::MAX,
@@ -2145,6 +2168,8 @@ impl Vm {
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
         vm.buffer_slot = vm.slot("#:vm2-current-buffer");
+        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
+        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
         vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
@@ -2243,6 +2268,12 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.specials.insert(name.into());
         }
+        vm.json_defaults = [":null", ":false"].map(|name| {
+            let slot = vm.slot(name);
+            let symbol = Value::reference(slot + 1, 7);
+            vm.set_var(slot, symbol);
+            symbol
+        });
         vm.finish_initialization()
     }
 
@@ -3853,6 +3884,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
+        if slot == self.hold_slot { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());

@@ -35,7 +35,7 @@ impl Leaf<'_> {
         name: Value,
     ) -> std::result::Result<Option<Value>, Fault> {
         let name = self.string_view(name)?;
-        Ok(self.vm.obarray_lookup_value(table, &name.bytes, name.chars))
+        Ok(self.vm.obarray_lookup_value(table, &name.bytes, name.chars, name.multibyte))
     }
 
     pub(crate) fn completion_hash_next(

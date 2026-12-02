@@ -271,6 +271,24 @@ fn grid_wraps_wide_characters_within_the_width() {
 }
 
 #[test]
+fn grid_cells_read_as_rendered() {
+    let source = "| a | b |\n|---|---|\n| **bold** `code` | [label](file:///a/very/long/path/results.json) |\n";
+    let drawn = grid(source, 80, &narrow).expect("a table");
+    assert!(drawn.text.contains("| bold code | label |"), "{}", drawn.text);
+    assert_eq!(drawn.natural_width, "| bold code | label |".len());
+    let kinds_at = |needle: &str| {
+        let at = drawn.text.find(needle).unwrap();
+        drawn.runs.iter().find(|r| r.start <= at && at < r.end).map(|r| r.kinds.clone()).unwrap_or_default()
+    };
+    assert_eq!(kinds_at("bold"), [Kind::Strong, Kind::Table]);
+    assert_eq!(kinds_at("code"), [Kind::Code, Kind::Table]);
+    assert!(kinds_at("label").contains(&Kind::Link));
+    // An autolink has no label: what it shows is its address.
+    let auto = grid("| a |\n|---|\n| <https://x.org> |\n", 80, &narrow).expect("a table");
+    assert!(auto.text.contains("https://x.org"), "{}", auto.text);
+}
+
+#[test]
 fn grid_fills_ragged_rows() {
     let drawn = grid("| a | b |\n|---|---|\n| only |\n", 40, &narrow).expect("a table");
     assert!(drawn.text.contains("| only |    |"), "{}", drawn.text);

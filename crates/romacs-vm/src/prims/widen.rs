@@ -19,8 +19,7 @@ fn use_global_map(cx, map: Value) {
 
 defsubr! { name = "make-symbol", gnu = "alloc.c:3708", effect = Pure,
 fn make_symbol(cx, name: Value) {
-    let key = cx.string_view(name).map_err(|_| Fault::Wrong("stringp", name)).map(|v| crate::obarray::symbol_key(v.bytes(), v.len()).map(std::borrow::Cow::into_owned))?;
-    Ok(cx.make_symbol(&key.ok_or_else(|| Fault::NotUnicode(name))?))
+    cx.make_named_symbol(name)
 }}
 
 defsubr! { name = "listp", gnu = "data.c:332", effect = Pure,
@@ -33,16 +32,14 @@ fn numberp(cx, object: Value) {
     Ok(if matches!(cx.kind(object), crate::prim::leaf::Kind::Integer | crate::prim::leaf::Kind::Bignum | crate::prim::leaf::Kind::Float) { Value::TRUE } else { Value::NIL })
 }}
 
-// GNU data.c:826 checks SYMBOL before returning its name. VM2 currently
-// materializes name text; symbol-name identity is tracked by primh explicitly.
 defsubr! { name = "symbol-name", gnu = "data.c:826", effect = Pure,
 fn symbol_name(cx, symbol: Value) {
     cx.symbol_name_value(symbol)
 }}
 
-// Default-obarray interning is sufficient for the empty-name identity witness.
 defsubr! { name = "intern", gnu = "lread.c:4771", effect = Global,
 fn intern(cx, name: Value; optional obarray: Value) {
+    if let Some(Some(found)) = cx.initial_name_lookup(name, obarray) { return Ok(found); }
     let table = cx.resolve_obarray(obarray)?;
     cx.intern_in(table, name)
 }}

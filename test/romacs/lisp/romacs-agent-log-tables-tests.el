@@ -53,6 +53,20 @@ BODY may set), its events drawn by `draw', a reply by `reply'."
     (should (equal (car (get-text-property (1- (point)) 'romacs-agent-log-table))
                    romacs-agent-log-tables-tests--table))))
 
+(ert-deftest romacs-agent-log-tables-a-table-is-drawn-while-the-reply-streams ()
+  (romacs-agent-log-tables-tests--with 70
+    (draw :type 'delta :text (concat "Here it is:\n\n" romacs-agent-log-tables-tests--table "\nMore"))
+    (romacs-agent-log-faces--batch (current-buffer))
+    (let ((text (transcript)))
+      (should-not (string-match-p "|---|" text))
+      (should (string-match-p "^\\+-" text)))
+    (draw :type 'delta :text " to come.")
+    (draw :type 'message-end)
+    (should (equal (car (get-text-property (text-property-not-all (point-min) romacs-agent-log--end 'romacs-agent-log-table nil)
+                                           'romacs-agent-log-table))
+                   romacs-agent-log-tables-tests--table))
+    (should (string-match-p "More to come\\." (transcript)))))
+
 (ert-deftest romacs-agent-log-tables-a-table-refits-as-the-window-resizes ()
   (romacs-agent-log-tables-tests--with 70
     (let ((table "| A | B |\n|---|---|\n| one | a rather long cell of text that has to wrap somewhere |\n"))
