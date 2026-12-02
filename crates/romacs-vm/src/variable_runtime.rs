@@ -116,7 +116,7 @@ mod reclamation_tests {
           (defvar lk-explicit 3) (make-local-variable 'lk-explicit) (defvaralias 'lk-alias 'lk-plain)
           (make-local-variable 'undo-limit)").unwrap();
         let mut seen = Vec::new();
-        for name in ["lk-plain", "lk-auto", "lk-explicit", "lk-alias", "undo-limit", "inhibit-modification-hooks", "undo-strong-limit", "print-length", "fill-column", "never-a-variable"] {
+        for name in ["lk-plain", "lk-auto", "lk-explicit", "lk-alias", "undo-limit", "inhibit-modification-hooks", "undo-strong-limit", "print-length", "fill-column", "most-positive-fixnum", "never-a-variable"] {
             let slot = vm.slot(name);
             let fast = vm.localized(slot);
             let redirect = vm.variable_redirects[slot];
@@ -124,7 +124,7 @@ mod reclamation_tests {
             assert_eq!(fast, kept, "{name}: {redirect:?}");
             seen.push(std::mem::discriminant(&redirect.expect("resolved")));
         }
-        for kind in [VariableRedirect::Plain, VariableRedirect::Localized, VariableRedirect::Alias(0),
+        for kind in [VariableRedirect::Plain, VariableRedirect::PlainWritable, VariableRedirect::Localized, VariableRedirect::Alias(0),
                      VariableRedirect::LocalizedForwarded(forwarded::Fwd::Int(0)), VariableRedirect::Forwarded(forwarded::Fwd::Int(0))] {
             assert!(seen.contains(&std::mem::discriminant(&kind)), "no case of {kind:?}");
         }
@@ -258,9 +258,14 @@ impl Vm {
         let base = self.indirect_variable(slot);
         // An alias inherits its base's constness (GNU copies trapped_write,
         // eval.c:720), including nil, t and keywords as bases.
-        base == self.multibyte_slot
-            || self.fixnum_slots.contains(&base)
+        self.native_constant_slot(base)
             || (base != slot && (matches!(self.symbol_names[base].as_str(), "nil" | "t") || self.interned_keyword_slot(base)))
+    }
+    fn native_constant_slot(&self, slot: usize) -> bool {
+        slot == self.multibyte_slot || self.fixnum_slots.contains(&slot)
+    }
+    fn lazy_automatic_slot(&self, slot: usize) -> bool {
+        slot == self.truncate_lines_slot || slot == self.case_symbols_slot
     }
     /// Whether SLOT is a keyword GNU makes constant: only a `:' name interned
     /// in the obarray is SYMBOL_NOWRITE (lread.c intern_sym); an uninterned
@@ -318,11 +323,30 @@ impl Vm {
             self.variable_redirects[slot] = Some(VariableRedirect::Forwarded(fwd));
         }
         if self.variable_redirects[slot].is_none() {
-            let localized = self.slots[slot].localness != Localness::Never;
-            self.variable_redirects[slot] = Some(if localized { VariableRedirect::Localized } else { VariableRedirect::Plain });
+            let redirect = if self.slots[slot].localness == Localness::Never {
+                self.plain_write_redirect(slot)
+            } else {
+                VariableRedirect::Localized
+            };
+            self.variable_redirects[slot] = Some(redirect);
         }
         if self.tracking.is_some() {
             self.observe_new_variable(slot);
+        }
+    }
+    /// The redirect for a slot value, reserving direct assignment for writes
+    /// that cannot need a watcher, a constant check or first-use localization.
+    pub(super) fn plain_write_redirect(&self, slot: usize) -> VariableRedirect {
+        if self.native_constant_slot(slot)
+            || self.lazy_automatic_slot(slot)
+            || matches!(self.symbol_names[slot].as_str(), "nil" | "t")
+            || self.interned_keyword_slot(slot)
+            || self.variable_trapped(slot)
+            || self.mutator.retrap.contains(&slot)
+        {
+            VariableRedirect::Plain
+        } else {
+            VariableRedirect::PlainWritable
         }
     }
     /// Declare SLOT's variable one with buffer-local values, LOCALNESS
@@ -381,7 +405,7 @@ impl Vm {
         // declared inside the tracking's access, under its own redirect,
         // which the access then reaches (`Vm::tracked`): declared here, its
         // kept redirect would stay plain and never localize.
-        if (slot == self.truncate_lines_slot || slot == self.case_symbols_slot)
+        if self.lazy_automatic_slot(slot)
             && self.slots[slot].localness == Localness::Never
             && !matches!(self.variable_redirects.get(slot).copied().flatten(), Some(VariableRedirect::Forwarded(forwarded::Fwd::Tracked(_))))
         {
