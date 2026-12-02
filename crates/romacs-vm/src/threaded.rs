@@ -2922,7 +2922,7 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
             return advance(e, r, pc);
         }
         let new = r.add(width);
-        std::ptr::copy(r.add(i.d), new, i.e as usize);
+        move_args(r.add(i.d), new, i.e as usize);
         enter_frame(e, r, pc, new, entry.function, entry.target, i.d, i.e as usize)
     }
 }
@@ -3040,25 +3040,18 @@ unsafe fn enter_closure(
         if simple_arity == argc {
             let new = r.add(width);
             let mark = call_mark(en, r, pc, target, start, argc);
-            match argc {
-                0 => {}
-                1 => *new = *r.add(start),
-                2 => {
-                    *new = *r.add(start);
-                    *new.add(1) = *r.add(start + 1);
-                }
-                n => std::ptr::copy(r.add(start), new, n),
-            }
+            move_args(r.add(start), new, argc);
             return enter_frame_marked(e, r, pc, new, function, mark);
         }
         let f = en.vm.functions.get_unchecked(function);
-        if argc < f.required || (!f.rest && argc > f.arity) {
+        let (required, arity, captures, has_rest) = (f.required, f.arity, f.captures, f.rest);
+        if argc < required || (!has_rest && argc > arity) {
             enter_native::<false>(en, r, pc, target, start, argc);
             return closure_arity_error(en, function, argc);
         }
         let new = r.add(width);
-        let dst = new.add(f.captures);
-        let (positional, has_rest) = (argc.min(f.arity), f.rest);
+        let dst = new.add(captures);
+        let positional = argc.min(arity);
         // The arguments may lie where the new frame goes (`apply`'s spread,
         // written at this caller's end): read them all before writing
         // the frame (the backtrace entry, then rest values, then the
@@ -3071,25 +3064,42 @@ unsafe fn enter_closure(
         } else {
             Value::NIL
         };
-        let f = en.vm.functions.get_unchecked(function);
-        let closure = &en.vm.closures[target.payload() as usize];
-        std::ptr::copy(r.add(start), dst, positional);
-        match closure.captures.len() {
-            0 => {}
-            1 => *new = closure.captures[0],
-            2 => {
-                *new = closure.captures[0];
-                *new.add(1) = closure.captures[1];
-            }
-            n => std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, n),
+        move_args(r.add(start), dst, positional);
+        if captures != 0 {
+            let closure = &en.vm.closures[target.payload() as usize];
+            std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, closure.captures.len());
         }
-        for i in positional..f.arity {
+        for i in positional..arity {
             *dst.add(i) = Value::NIL;
         }
-        if f.rest {
-            *dst.add(f.arity) = rest;
+        if has_rest {
+            *dst.add(arity) = rest;
         }
         enter_frame_marked(e, r, pc, new, function, mark)
+    }
+}
+/// Move N arguments from SRC to DST, which may overlap it (`apply`'s spread
+/// lies where a frame goes): the common counts read all before writing, so
+/// no call to `memmove`.
+/// # Safety
+/// SRC and DST each name N slots of the running engine's register file.
+#[inline(always)]
+unsafe fn move_args(src: *const Value, dst: *mut Value, n: usize) {
+    // SAFETY: SRC and DST as the function's contract (`# Safety`).
+    unsafe {
+        match n {
+            0 => {}
+            1 => *dst = *src,
+            2 => {
+                let (a, b) = (*src, *src.add(1));
+                (*dst, *dst.add(1)) = (a, b);
+            }
+            3 => {
+                let (a, b, c) = (*src, *src.add(1), *src.add(2));
+                (*dst, *dst.add(1), *dst.add(2)) = (a, b, c);
+            }
+            n => std::ptr::copy(src, dst, n),
+        }
     }
 }
 /// The list of ARGS, a `&rest` binding. Out of line, as a dispatching
