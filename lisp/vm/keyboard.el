@@ -105,7 +105,7 @@ After AUTO-SAVE idle seconds with no input, it auto-saves once and waits
 on.  A VM without the process prelude runs no timers."
   (let ((end (and seconds (+ (float-time) seconds)))
         (save-at (and auto-save (+ (float-time) auto-save)))
-        (timers (fboundp 'romacs--timer-check))
+        (timers (fboundp 'romacs--timer-run))
         (outer-inhibit inhibit-quit)
         (c nil) (waiting t) (shown nil) (collect-ok t))
     (and timers (null end) (romacs--timer-start-idle))

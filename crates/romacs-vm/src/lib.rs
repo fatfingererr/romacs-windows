@@ -1605,6 +1605,10 @@ pub struct Vm {
     /// Lisp read since startup calls (`Vm::echo_current').
     // GC_CLASS(Free)
     echo_function_slots: [usize; 2],
+    /// The symbol slots the timer primitives read (prims/timer.rs
+    /// `TIMER_SLOT_NAMES').
+    // GC_CLASS(Free)
+    pub(crate) timer_slots: [usize; 6],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -2013,6 +2017,7 @@ impl Vm {
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
             echo_function_slots: [0; 2],
+            timer_slots: [0; 6],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2233,6 +2238,7 @@ impl Vm {
         let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
         self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
         self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
+        self.timer_slots = crate::prim::prims::timer::TIMER_SLOT_NAMES.map(|name| self.slot(name));
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
