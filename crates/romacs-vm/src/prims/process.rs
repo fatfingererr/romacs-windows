@@ -476,12 +476,12 @@ fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optio
 }}
 
 /// The select's wait on FDS until DEADLINE.
-fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
+pub(super) fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
     WaitRecord { fds, deadline, quit: Quit::Pressed, debug_events: true, pumps: true }
 }
 
 /// The select's WAIT made in place, no lend, and its answer for ARGS.
-fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: WaitRecord) -> Out {
+pub(super) fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: WaitRecord) -> Out {
     let ready = cx.block(&wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
     cx.process_select_finish(wait_proc, just_this, read_kbd, send_proc, &wait.fds, ready)
 }
@@ -494,7 +494,7 @@ fn proc_wait(call, wait_proc: Value, just_this_one: Value, seconds: Value; optio
 }}
 
 /// The select's SECONDS: nil (forever) or a number.
-fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
+pub(super) fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
     if seconds == Value::NIL { return Ok(None) }
     cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds))).map(Some)
 }

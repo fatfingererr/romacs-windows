@@ -22,9 +22,7 @@ fn emacs_pid(_cx) {
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs
-// timers and reads subprocess output. With the process prelude loaded that
-// wait is lisp/vm/subprocess.el's; a VM without it sleeps only when no timer
-// is pending, since nothing else would run them.
+// timers and reads subprocess output (prims/process_wait.rs).
 defsubr! { name = "sleep-for", gnu = "dispnew.c:6894", effect = Global,
 fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
     // extract_float: any integer or float.
@@ -36,18 +34,8 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
     }
     if duration > 0.0 {
         let wait = cx.intern("romacs--wait-reading-process-output");
-        if cx.fboundp(wait) {
-            let end = cx.float(now() + duration.min(1e9));
-            return slept(cx, Value::NIL, &[wait, end]);
-        }
-        for name in ["timer-list", "timer-idle-list"] {
-            let symbol = cx.intern(name);
-            if cx.variable_value(symbol)?.is_some_and(|timers| timers != Value::NIL) {
-                return Err(Fault::Error("VM2 sleep-for with pending timers is unsupported (timers do not run while it waits)".into()));
-            }
-        }
-        // Only a VM without the prelude comes here: no lend.
-        cx.sleep(std::time::Duration::from_secs_f64(duration.min(1e9)))?;
+        let end = cx.float(now() + duration.min(1e9));
+        return slept(cx, Value::NIL, &[wait, end]);
     }
     Ok(Step::Done(Value::NIL))
 }}
