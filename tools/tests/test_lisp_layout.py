@@ -118,7 +118,7 @@ class LispLayoutTests(unittest.TestCase):
                         self.assertIn(notice, source)
                     for line in lines:
                         self.assertIn(line, source)
-                self.assertNotIn('This file is part of GNU Emacs.', source)
+                self.assertNotIn('This file is part of Romacs.', source)
 
     def test_ported_rust_keeps_its_notice(self):
         # src/fzf.rs ports fzf's matcher (MIT), which requires its notice.

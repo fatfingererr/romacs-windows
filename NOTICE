@@ -1,0 +1,15 @@
+Romacs is a modified version of GNU Emacs.
+
+Romacs carries Lisp, data and documentation derived from GNU Emacs and
+has changed them: the Rust runtime replaces GNU Emacs's C core, and the
+Lisp under lisp/ and the data under etc/ have been edited throughout.
+The licence notices in those files name Romacs as the program they are
+part of.  GNU Emacs's test suite under test/gnu/test is carried
+unmodified, as the specification Romacs is tested against.
+
+Files derived from GNU Emacs keep their original copyright and licence
+notices.  Romacs as a whole is distributed under the GNU General Public
+License, version 3 or (at your option) any later version; see COPYING.
+
+Romacs is not affiliated with, or endorsed by, the Free Software
+Foundation or the GNU Project.

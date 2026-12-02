@@ -80,3 +80,8 @@ From the repository root:
 cargo build --release --locked -p romacs-vm-gui
 tools/romacs
 ```
+
+## Licence
+
+Romacs is a modified version of GNU Emacs, not affiliated with the FSF or the
+GNU Project; see [NOTICE](NOTICE).
