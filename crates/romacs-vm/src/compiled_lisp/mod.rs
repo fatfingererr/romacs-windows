@@ -741,7 +741,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let load_path = self.load_path_roots()?;
         if let Ok(Some((held, artifact))) = self.stored(configured, &source, &load_path) {
             if let store::Status::Source(reason) | store::Status::Error(reason) = &artifact.status {
-                self.compile_report(&source, reason);
+                compile_report(&source, reason);
             }
             return Ok((held, true, failure(&artifact.status)));
         }
