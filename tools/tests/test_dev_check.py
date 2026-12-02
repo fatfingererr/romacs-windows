@@ -1,7 +1,6 @@
 """tools/dev-check: how a conflict is classed, what the structural run is, and the report."""
 import importlib.machinery
 import importlib.util
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -40,7 +39,7 @@ class Kind(unittest.TestCase):
                          'both sides rewrote the same lines; fix: merge the trunk in and resolve it')
         self.assertEqual(check.conflict('a.rs', 'additive', 8),
                          'conflict a.rs: additive in a hot file (8 of the last 150 landings touched it), both sides add at the '
-                         "same place; fix: merge the trunk in and keep both sides' lines, then submit at once: it moves often")
+                         "same place; fix: merge the trunk in and keep both sides' lines, then land at once: it moves often")
 
     def test_landings_count_each_file_once_a_landing(self):
         touched = check.landings('\0\na.rs\0b.rs\0\0\na.rs\0')
@@ -196,17 +195,16 @@ class Toolchain(unittest.TestCase):
     def test_the_stage_runs_on_the_toolchains_path_and_puts_its_callers_back(self):
         seen, keep = [], {name: os.environ.get(name) for name in ('PATH', 'ROMACS_TOOLCHAIN_BIN', 'ROMACS_NEXTEST_BIN', 'CARGO_HOME')}
         real = check.run_tests
-        check.run_tests = lambda root, names, threads: seen.append(os.environ['PATH']) or ('ok', 'ran', [], [])
+        check.run_tests = lambda root, names, threads: seen.append(os.environ['PATH']) or ('ok', 'ran', [])
         try:
             os.environ.update(PATH='/nowhere', ROMACS_TOOLCHAIN_BIN=str(self.root / 'rust'),
                               ROMACS_NEXTEST_BIN=str(self.root / 'nextest'), CARGO_HOME='/h')
-            self.assertEqual(check.tests(ROOT, [], 1), ('ok', 'ran', [], []))
+            self.assertEqual(check.tests(ROOT, ['crates/romacs-vm/src/gc.rs'], 1), ('ok', 'ran', []))
             self.assertEqual(seen, [os.pathsep.join(['/nowhere', str(self.root / 'rust'), str(self.root / 'nextest'), '/h/bin'])])
             self.assertEqual(os.environ['PATH'], '/nowhere')
             del os.environ['ROMACS_TOOLCHAIN_BIN']
-            status, _, _, failed = check.tests(ROOT, [], 1)
+            status, _, _ = check.tests(ROOT, ['crates/romacs-vm/src/gc.rs'], 1)
             self.assertEqual(status, 'SKIP')
-            self.assertIsNone(failed)
             self.assertEqual((os.environ['PATH'], len(seen)), ('/nowhere', 1))
         finally:
             check.run_tests = real
@@ -215,6 +213,14 @@ class Toolchain(unittest.TestCase):
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
+
+    def test_quiet_paths_skip_the_toolchain_check_and_run_no_rust_tests(self):
+        with patch.dict(os.environ, {'PATH': '/nowhere'}, clear=True), \
+             patch.object(check, 'run_tests', side_effect=AssertionError('must not run')):
+            self.assertEqual(check.tests(ROOT, ['README.md', 'doc/benchmarks.md',
+                                                'crates/romacs-vm-gui/harness/perfbench/readme.py'], 1),
+                             ('ok', 'no Rust test reached', []))
+            self.assertEqual(check.tests(ROOT, [], 1), ('ok', 'no Rust test reached', []))
 
     def test_the_tests_see_no_running_editors_launch_variables(self):
         # A check started from inside Romacs: the session's source
@@ -231,10 +237,14 @@ class Toolchain(unittest.TestCase):
 
 
 class Tests(unittest.TestCase):
-    def test_a_change_that_reaches_no_package_runs_the_quick_rules(self):
-        runs = {package: (flags, rule) for package, flags, rule in check.plan(answer(), ROOT)}
+    def test_a_change_that_reaches_no_rust_test_plans_nothing(self):
+        self.assertEqual(check.plan(answer(), ROOT), [])
+        self.assertEqual(check.plan(answer(harnesses=['scaling', 'world']), ROOT), [])
+
+    def test_explicit_structural_runs_only_the_quick_rules(self):
+        runs = {package: (flags, rule) for package, flags, rule in check.plan(answer(), ROOT, structural=True)}
         self.assertEqual(set(runs), {binary.split('::')[0] for binary in check.impact.STRUCTURAL})
-        # The rules that run the compiler take minutes: the queue's, not a lane's.
+        # The rules that run the compiler take minutes: the gate's, not dev-check's.
         self.assertTrue(set(check.impact.SLOW_RULES) <= set(check.impact.STRUCTURAL))
         self.assertNotIn('compile_boundaries', runs['romacs-vm'][1])
         self.assertNotIn('primitive_gc_boundary', runs['romacs-vm'][1])
@@ -285,10 +295,10 @@ class Tests(unittest.TestCase):
     def test_a_change_that_reaches_everything_has_no_plan(self):
         self.assertIsNone(check.plan(answer(everything=True), ROOT))
 
-    def test_the_summary_names_what_the_queue_runs(self):
-        self.assertEqual(check.queue_runs(answer(harnesses=['popup', 'agent'])),
-                         'the queue runs compile_boundaries, primitive_gc_boundary, the parity ratchets and the harnesses agent, popup')
-        self.assertEqual(check.queue_runs(answer()), 'the queue runs compile_boundaries, primitive_gc_boundary, the parity ratchets')
+    def test_the_summary_names_what_the_gate_runs(self):
+        self.assertEqual(check.gate_runs(answer(harnesses=['popup', 'agent'])),
+                         'the gate runs compile_boundaries, primitive_gc_boundary, the parity ratchets and the harnesses agent, popup')
+        self.assertEqual(check.gate_runs(answer()), 'the gate runs compile_boundaries, primitive_gc_boundary, the parity ratchets')
 
     def test_a_build_that_failed_says_its_errors_and_where(self):
         log = '\n'.join([
@@ -318,9 +328,8 @@ class Tests(unittest.TestCase):
         ])
         self.assertEqual(check.failed_runs(log, '9 s'), ('FAIL', '1 test(s) failed of what the change reaches; and a package did not build (9 s)', [
             'romacs-vm::all quit_async::c_g_stops: it did not stop',
-            'crates/romacs-gnu-tests/tests/x.rs:3:16: error[E0433]: cannot find type `Path` in this scope; fix: make it compile'],
-            None))
-        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log'], None))
+            'crates/romacs-gnu-tests/tests/x.rs:3:16: error[E0433]: cannot find type `Path` in this scope; fix: make it compile']))
+        self.assertEqual(check.failed_runs('nothing useful', '9 s'), ('FAIL', 'the tests did not build or run (9 s)', ['fix: read the log']))
 
     def test_a_failing_rule_is_named_with_what_it_printed(self):
         log = '\n'.join([
@@ -405,10 +414,6 @@ class Epoch(unittest.TestCase):
         self.git('commit', '-q', '-m', name)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class Nonincremental(unittest.TestCase):
     BINARY = 'romacs-vm::primitive_call_cost'
     NAME = 'a_cold_list_scan_costs_what_the_plain_scan_does'
@@ -421,8 +426,7 @@ class Nonincremental(unittest.TestCase):
 
     def test_the_selected_test_runs_once_in_the_sibling_target(self):
         stage, calls = self.run_stage(answer(files=[self.BINARY]))
-        self.assertEqual(stage[0], 'ok')
-        self.assertEqual(stage[-1], [])
+        self.assertEqual((stage[0], stage[2]), ('ok', []))
         vm, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target'
                and 'romacs-vm' in call[0]]
         cost, = [call for call in calls if call[1]['CARGO_TARGET_DIR'] == '/lane/target-nonincremental']
@@ -441,38 +445,20 @@ class Nonincremental(unittest.TestCase):
             self.assertEqual(env['CARGO_TARGET_DIR'], '/lane/target')
             self.assertNotIn(self.NAME, cmd[-1])
 
-    def test_failed_test_identities_include_both_builds(self):
+    def test_a_change_reaching_no_rust_test_runs_no_commands(self):
+        stage, calls = self.run_stage(answer())
+        self.assertEqual(stage, ('ok', 'no Rust test reached', []))
+        self.assertEqual(calls, [])
+        stage, calls = self.run_stage(answer(harnesses=['world', 'scaling']))
+        self.assertEqual(stage, ('ok', 'no Rust test reached; live harnesses: scaling, world', []))
+        self.assertEqual(calls, [])
+
+    def test_failures_in_both_builds_are_reported(self):
         stage, _ = self.run_stage(answer(files=[self.BINARY]), self.fail_runs)
         self.assertEqual(stage[0], 'FAIL')
-        self.assertEqual(self.failed_receipt(stage)['failed_tests'], [
-            {'binary_id': 'romacs-vm::all', 'test': 'quit_polls::one_poll'},
-            {'binary_id': self.BINARY, 'test': self.NAME},
-        ])
-
-    def test_mixed_failures_leave_the_receipt_unknown(self):
-        cases = [
-            (101, 'error: could not compile'), (103, 'error: setup script failed'), (-9, ''),
-            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'TIMEOUT [')),
-            (100, self.failure_log(self.BINARY, self.NAME).replace('FAIL [', 'SIGABRT [')),
-            (100, self.failure_log(self.BINARY, self.NAME, failed=2)),
-            (100, 'error: setup script failed\n' + self.failure_log(self.BINARY, self.NAME)),
-            (100, self.failure_log(self.BINARY, self.NAME).replace('Starting 2', 'Starting 3')),
-        ]
-        for code, output in cases:
-            with self.subTest(code=code, output=output):
-                def fail(cmd, env, stdout):
-                    if env['CARGO_INCREMENTAL'] == '0':
-                        stdout.write(output)
-                        return code
-                    return self.fail_runs(cmd, env, stdout)
-
-                stage, _ = self.run_stage(answer(files=[self.BINARY]), fail)
-                self.assertEqual(stage[0], 'FAIL')
-                self.assertNotIn('failed_tests', self.failed_receipt(stage))
-
-    def failed_receipt(self, stage):
-        status, summary, findings, failed = stage
-        return check.receipt('tree', 'head', 'beta', [('tests', status, summary, findings)], 1, True, failed)
+        joined = '\n'.join(stage[2])
+        self.assertIn('romacs-vm::all quit_polls::one_poll', joined)
+        self.assertIn(f'{self.BINARY} {self.NAME}', joined)
 
     def fail_runs(self, cmd, env, stdout):
         if 'romacs-vm' not in cmd:
@@ -526,7 +512,7 @@ class Everything(unittest.TestCase):
         check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
         def execute(root, runs, threads, separate, target):
             seen.extend((runs, separate))
-            return status, Path('/dev/null'), '1 s, log x', None if status else []
+            return status, Path('/dev/null'), '1 s, log x'
         check.execute = execute
         try:
             return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
@@ -534,9 +520,8 @@ class Everything(unittest.TestCase):
             check.impact.select, check.impact.metadata_of, check.execute = saved
 
     def test_the_structural_rules_run_and_the_rest_is_left(self):
-        (status, summary, _, failed), seen = self.run_with(0)
+        (status, summary, _), seen = self.run_with(0)
         self.assertEqual(status, 'SKIP')
-        self.assertEqual(failed, [])
         self.assertIn('structural rules and non-incremental tests hold', summary)
         normal, separate = seen
         filters = ' '.join(rule for _, _, rule in normal)
@@ -546,78 +531,10 @@ class Everything(unittest.TestCase):
         self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
 
     def test_a_broken_structural_rule_fails_the_stage(self):
-        (status, _, _, _), _ = self.run_with(4)
+        (status, _, _), _ = self.run_with(4)
         self.assertEqual(status, 'FAIL')
 
 
-class Receipt(unittest.TestCase):
-    """A run on a clean worktree leaves a receipt for HEAD's tree; on a dirty one, none."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / 'wt'
-        self.root.mkdir()
-        env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
-               'GIT_COMMITTER_EMAIL': 't@t', 'ROMACS_DEV_CHECK_RECEIPTS': str(Path(tmp.name) / 'receipts')}
-        self.old = {k: os.environ.get(k) for k in env}
-        os.environ.update(env)
-        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-                                 for k, v in self.old.items()])
-        for args in (['init', '-q'], ['config', 'commit.gpgsign', 'false']):
-            subprocess.run(['git', '-C', str(self.root), *args], check=True)
-        (self.root / 'a').write_text('a\n')
-        subprocess.run(['git', '-C', str(self.root), 'add', 'a'], check=True)
-        subprocess.run(['git', '-C', str(self.root), 'commit', '-qm', 'a'], check=True)
-        self.stages = [('forecast', 'ok', '', []), ('lint', 'FAIL', 'x', ['y'])]
-
-    def test_a_clean_worktree_gets_a_receipt_for_its_tree(self):
-        path = check.write_receipt(self.root, 'beta', self.stages, 1, True, [])
-        tree = check.git(self.root, 'rev-parse', 'HEAD^{tree}').stdout.strip()
-        self.assertEqual(path, check.receipt_path(tree))
-        got = json.loads(path.read_text())
-        self.assertEqual((got['tree'], got['exit'], got['tests'], got['stages'][1]),
-                         (tree, 1, True, {'name': 'lint', 'status': 'FAIL'}))
-
-    def test_a_private_home_does_not_move_the_receipt(self):
-        import pwd
-        account = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/romacs/dev-check/receipts'
-        named = os.environ.pop('ROMACS_DEV_CHECK_RECEIPTS')
-        try:
-            old = {k: os.environ.get(k) for k in ('HOME', 'XDG_CACHE_HOME')}
-            os.environ.update({'HOME': '/private/home', 'XDG_CACHE_HOME': '/private/cache'})
-            try:
-                self.assertEqual(check.receipt_path('T'), account / 'T.json')
-            finally:
-                for k, v in old.items():
-                    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-        finally:
-            os.environ['ROMACS_DEV_CHECK_RECEIPTS'] = named
-
-    def test_the_receipt_names_each_failing_test(self):
-        failed = [('romacs-vm::primitive_call_cost', 'cold_scan'), ('romacs-vm', 'module::test')]
-        stages = [('tests', 'FAIL', '', [])]
-        path = check.write_receipt(self.root, 'beta', stages, 1, True, failed)
-        got = json.loads(path.read_text())
-        self.assertEqual(got['schema'], 1)
-        self.assertEqual(got['failed_tests'], [
-            {'binary_id': 'romacs-vm::primitive_call_cost', 'test': 'cold_scan'},
-            {'binary_id': 'romacs-vm', 'test': 'module::test'},
-        ])
-
-    def test_passed_tests_leave_an_empty_list(self):
-        path = check.write_receipt(self.root, 'beta', [('tests', 'ok', '', [])], 0, True, [])
-        self.assertEqual(json.loads(path.read_text())['failed_tests'], [])
-
-    def test_skipped_tests_leave_the_field_out(self):
-        for requested, stages in ((False, []), (True, [('tests', 'SKIP', '', [])])):
-            with self.subTest(requested=requested):
-                path = check.write_receipt(self.root, 'beta', stages, 2, requested, None)
-                got = json.loads(path.read_text())
-                self.assertEqual(got['tests'], requested)
-                self.assertNotIn('failed_tests', got)
-
-    def test_a_worktree_with_uncommitted_changes_gets_none(self):
-        (self.root / 'a').write_text('changed\n')
-        self.assertIsNone(check.write_receipt(self.root, 'beta', self.stages, 0, True, []))
+if __name__ == '__main__':
+    unittest.main()
 
