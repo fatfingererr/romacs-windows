@@ -223,10 +223,15 @@ fn a_non_pumping_wait_runs_the_keyboard_idle_round_after_a_command() {
     let mut vm = bootstrap();
     text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
       (push 'command s1-events)
-      (run-at-time 0.02 nil (lambda () (push 'idle-timer s1-events)))))"#);
+      (let ((process (make-process :name "idle-output" :command '("cat")
+                       :connection-type 'pipe :noquery t
+                       :filter (lambda (_process output) (push output s1-events)))))
+        (run-at-time 0.02 nil (lambda ()
+          (push 'idle-timer s1-events)
+          (process-send-string process "idle output"))))))"#);
     vm.set_host_input(Some(Box::new(IdleKeyboard(Some(CommandEvent::Named("f8".into()))))));
     let got = vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1") (reverse s1-events))"#).unwrap();
-    assert_eq!(got, "(command idle-timer)");
+    assert_eq!(got, r#"(command idle-timer "idle output")"#);
 }
 
 fn select_a_and_show_b(vm: &mut Vm) {
