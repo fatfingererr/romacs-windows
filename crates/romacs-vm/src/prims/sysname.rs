@@ -47,7 +47,7 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
             }
         }
         let duration = std::time::Duration::from_secs_f64(duration.min(1e9));
-        cx.wait("sleep-for", || std::thread::sleep(duration));
+        std::thread::sleep(duration);
     }
     Ok(Step::Done(Value::NIL))
 }}

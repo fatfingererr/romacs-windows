@@ -687,10 +687,10 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
         let (mut child, record) = start_compile(configured, program, args, environment)?;
         // The compile process runs to its end: a wait. Past its
         // deadline it is killed, then reaped, a wait.
-        let status = self.wait("compile", || await_compile(&mut child));
+        let status = await_compile(&mut child);
         if status.is_none() {
             let _ = kill_compile(&mut child);
-            self.wait("compile", || reap_compile(&mut child));
+            reap_compile(&mut child);
         }
         compile_record(status, &record, &configured.config.store).map(|record| (record.artifact, record.held))
     }

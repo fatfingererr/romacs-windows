@@ -23,8 +23,6 @@ impl Vm {
         first_cache: usize,
         e: &Entry,
     ) -> Result<()> {
-        // The functions from FIRST are published by position.
-        self.settle_l1_for_export()?;
         let Some(store) = &self.source_cache.store else {
             return Ok(());
         };

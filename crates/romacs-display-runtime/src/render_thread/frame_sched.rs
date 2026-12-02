@@ -37,7 +37,6 @@ bitflags::bitflags! {
     pub(crate) struct LayerMask: u32 {
         const ROOT_CONTENT = 1 << 0;
         const CHILD_FRAMES = 1 << 1;
-        const CURSOR_EFFECTS = 1 << 2;
         const TRANSIENT_OVERLAYS = 1 << 3;
         const CHROME = 1 << 4;
         const MEDIA = 1 << 5;

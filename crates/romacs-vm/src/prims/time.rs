@@ -476,7 +476,7 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
         Some(r) => std::path::PathBuf::from(ZONEINFO).join(r),
     };
     // A zone file is read by path, which can name a FIFO: a wait.
-    match cx.wait("zone file", || crate::host::zone_file(&path)) {
+    match crate::host::zone_file(&path) {
         Ok(bytes) if bytes.starts_with(b"TZif") => {
             let file = crate::tzfile::TzFile::parse(&bytes)
                 .ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into()))?;
@@ -488,7 +488,7 @@ fn zone_rule(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<ZoneRule, F
             let Some(rule) = rule else { return Ok(utc()) };
             let posix = crate::posix_tz::PosixTz::parse(rule);
             if posix.ruleless && let Some((std, dst)) = posix.zones()
-                && let Some(rules) = cx.wait("zone file", || crate::host::zone_file(std::path::Path::new(ZONEINFO).join("posixrules"))).ok()
+                && let Some(rules) = crate::host::zone_file(std::path::Path::new(ZONEINFO).join("posixrules")).ok()
                     .and_then(|bytes| crate::tzfile::TzFile::parse(&bytes)) {
                 let retained = cx.tz_rule_dstoff();
                 cx.set_tz_rule_dstoff(rules.rule_dstoff(retained));

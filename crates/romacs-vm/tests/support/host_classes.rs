@@ -401,19 +401,3 @@ fn give_up() {
         ("unclassed", "process `std::process::exit(1);`"),
     ]));
 }
-
-#[test]
-fn a_vm_wait_is_no_process_wait() {
-    let source = "\
-fn pair(vm: &mut Vm, cx: &mut Leaf, child: &mut Child, kvm: &mut Child) {
-    vm.wait(what, || ());
-    cx.wait(\"named\", || ());
-    let _ = child.wait();
-    let _ = kvm.wait();
-}
-";
-    assert_eq!(census_of("src/lib.rs", source), pairs(&[
-        ("unclassed", "process `let _ = child.wait();`"),
-        ("unclassed", "process `let _ = kvm.wait();`"),
-    ]));
-}

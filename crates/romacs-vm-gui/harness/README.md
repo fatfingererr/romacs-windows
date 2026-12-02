@@ -886,7 +886,7 @@ shows the letter when its ink differs from the settled mask in at most
 key's settled mask comes from the presents before the next key, when the
 cell settled there (`settled_before_next_key`), so a later key's
 recolouring (`if` turning into a keyword) cannot move it. A caret still
-over part of the cell (a block caret, or one gliding away) hides what it
+over part of the cell hides what it
 covers: a present also shows the letter when the pixels outside that
 present's caret box match within the same tolerance and at least half
 the settled ink lies outside it. `tL_cursor_pixels` counts the cell

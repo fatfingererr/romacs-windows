@@ -689,7 +689,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     let numeric = if hint == Value::NIL { false }
         else if hint == cx.intern("numeric") { true }
         else { return Err(Fault::Error("Unsupported hints value".into())) };
-    match cx.wait("network-lookup-address-info", || crate::host::lookup_addresses(&text, family, numeric)) {
+    match crate::host::lookup_addresses(&text, family, numeric) {
         Ok(addresses) => {
             let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
             Ok(Step::Done(cx.coding_list(&items)))
