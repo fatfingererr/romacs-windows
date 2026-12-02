@@ -2152,11 +2152,11 @@ mod leaf {
         /// GNU `substring': type-check ARRAY, normalize its bounds and
         /// copy the requested elements or characters once.
         pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> super::Out {
-            let source = self.vm.array_source(array).ok_or(Fault::Wrong("arrayp", array))?;
+            let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
             let size = source.len() as i64;
             let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
                 if v == Value::NIL { return Ok(default); }
-                let n = v.integer_value().ok_or(Fault::Wrong("integerp", v))?;
+                let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
                 Ok(if n < 0 { n + size } else { n })
             };
             let start = bound(from, 0)?;
