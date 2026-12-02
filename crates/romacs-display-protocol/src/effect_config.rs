@@ -51,7 +51,6 @@ macro_rules! symbol_property {
     };
 }
 
-symbol_property!(crate::CursorAnimStyle);
 symbol_property!(crate::CursorLookStyle);
 
 /// One property, as a customization widget would need it.
@@ -103,7 +102,6 @@ mod tests;
 #[must_use]
 pub fn schema_for(effect: &str) -> Option<&'static [PropertySchema]> {
     match effect.replace('-', "_").as_str() {
-        "cursor_motion" => Some(crate::visual_config::CursorMotionConfig::PROPERTIES),
         "cursor_look" => Some(crate::visual_config::CursorLookConfig::PROPERTIES),
         "motion" => Some(crate::visual_config::MotionConfig::PROPERTIES),
         _ => None,

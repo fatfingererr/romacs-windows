@@ -489,5 +489,24 @@ and its resume reads none of the session's records."
                             (cadr (should-error (romacs-agent--claude-rollback session (romacs-agent--journal-records session) 3)
                                                 :type 'user-error))))))
 
+(ert-deftest romacs-agent-rollback-prompt-text-uses-driver-decode ()
+  (let ((claude (romacs-agent--make :id "c" :harness 'claude))
+        (codex (romacs-agent--make :id "x" :harness 'codex))
+        (agy (romacs-agent--make :id "a" :harness 'agy)))
+    (should (equal (romacs-agent--prompt-text claude (romacs-agent-rollback-tests--prompt 1 "fix bug"))
+                   "fix bug"))
+    (should (equal (romacs-agent--prompt-text
+                    codex (romacs-mcp--object
+                           "in" (romacs-mcp--object "method" "turn/start" "id" "turn/start:1"
+                                                    "params" (romacs-mcp--object
+                                                              "input" (vector (romacs-mcp--object "type" "text" "text" "ship it"))))))
+                   "ship it"))
+    (should (equal (romacs-agent--prompt-text
+                    agy (romacs-mcp--object
+                         "in" (romacs-mcp--object "method" "session/prompt" "id" "session/prompt:1"
+                                                  "params" (romacs-mcp--object
+                                                            "prompt" (vector (romacs-mcp--object "type" "text" "text" "review it"))))))
+                   "review it"))))
+
 (provide 'romacs-agent-rollback-tests)
 ;;; romacs-agent-rollback-tests.el ends here

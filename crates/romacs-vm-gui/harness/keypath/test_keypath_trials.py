@@ -3,7 +3,7 @@ import unittest
 
 from run import refusals
 from score import Frame, held_summary
-from trials import Marker, held_letters, score_tap
+from trials import Marker, continuity, held_letters, score_tap
 
 PAPER = bytes((24, 24, 24, 255))
 CARET = bytes((255, 0, 255, 255))
@@ -51,7 +51,18 @@ class RefusalAccounting(unittest.TestCase):
     def test_held_counts_each_letter_and_does_not_bridge_refused_intervals(self):
         tape = [frame(0, 4), frame(1, 12, [5, 9]), frame(2, 16, [5, 9, 13]),
                 frame(3, 16, [5, 9, 13])]
-        letters = held_letters(tape, 1, MARKER)
+        letters, problem = held_letters(tape, 1, MARKER)
+        continuity(tape, letters, 1)
+        self.assertIsNone(problem)
         self.assertEqual([letter["tL_ns"] for letter in letters], [10_000_000]*2+[20_000_000])
         self.assertTrue(all(letter["reason"] is None for letter in letters))
+
+    def test_a_dropped_commit_refuses_the_repeat_after_it(self):
+        # A commit is missing between the first letter's present and the
+        # second's: the second may have shown earlier, unseen.
+        tape = [frame(0, 4), frame(1, 8, [5]), frame(3, 12, [5, 9]), frame(4, 12, [5, 9])]
+        letters, _ = held_letters(tape, 1, MARKER)
+        continuity(tape, letters, 1)
+        self.assertIsNone(letters[0]["reason"])
+        self.assertEqual(letters[1]["reason"], "discontinuous commit sequence or present clock")
         self.assertEqual(held_summary([10_000_000, None, 20_000_000, 40_000_000])["p50_ms"], 20)

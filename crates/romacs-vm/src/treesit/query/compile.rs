@@ -79,6 +79,77 @@ pub(super) fn compile(
     Ok(parser.program)
 }
 
+/// What `compile` gives for JOINED, made from PARTS, each a program
+/// compiled alone and its text's length: JOINED is their texts in order,
+/// each followed by a newline. A part's patterns, steps, predicates and
+/// negated fields follow the earlier parts', its captures and operands
+/// take the numbers the earlier parts gave their names, and its offsets
+/// move to its text's place in JOINED. Analysis reads one pattern at a
+/// time, so what it found of each part holds in the whole, and the
+/// repetitions it found are the parts' together.
+pub(super) fn join(joined: &[u8], parts: &[(&Program, usize)]) -> Program {
+    let mut program = Program::default();
+    let mut base = 0;
+    for &(part, len) in parts {
+        // The compiler skips the space after a pattern before it ends it,
+        // so the last pattern's end runs on into the next part's space.
+        let end = space_end(joined, base + len);
+        append(&mut program, part, |offset| {
+            if offset == len { end } else { base + offset }
+        });
+        base += len + 1;
+    }
+    program.repetitions.sort_unstable();
+    program.repetitions.dedup();
+    program.index_starts();
+    program
+}
+
+/// Append PART to PROGRAM, its offsets moved by OFFSET.
+fn append(program: &mut Program, part: &Program, offset: impl Fn(usize) -> usize) {
+    let (steps, absent) = (program.steps.len(), program.absent.len());
+    let (patterns, predicates) = (
+        query_index(program.patterns.len()),
+        program.predicates.len(),
+    );
+    let names = intern_all(&mut program.names, &part.names);
+    let operands = intern_all(&mut program.operands, &part.operands);
+    program.steps.extend(part.steps.iter().map(|step| {
+        let mut step = step.clone();
+        step.offset = offset(step.offset);
+        if !step.absent.is_empty() {
+            step.absent = step.absent.start + absent..step.absent.end + absent;
+        }
+        for capture in &mut step.captures {
+            *capture = names[*capture as usize];
+        }
+        if let Some(link) = &mut step.alternative {
+            link.step += steps;
+        }
+        step
+    }));
+    program
+        .patterns
+        .extend(part.patterns.iter().map(|pattern| Pattern {
+            predicates: pattern.predicates.start + predicates..pattern.predicates.end + predicates,
+        }));
+    program
+        .predicates
+        .extend(part.predicates.iter().map(|predicate| match *predicate {
+            Predicate::Capture(id) => Predicate::Capture(names[id as usize]),
+            Predicate::String(id) => Predicate::String(operands[id as usize]),
+            Predicate::Done => Predicate::Done,
+        }));
+    program.starts.extend(part.starts.iter().map(|start| Start {
+        step: start.step + steps,
+        pattern: start.pattern + patterns,
+        parent: start.parent.map(|parent| parent + steps),
+        ..*start
+    }));
+    program.absent.extend_from_slice(&part.absent);
+    program.repetitions.extend_from_slice(&part.repetitions);
+}
+
 impl<G: GrammarTables> Parser<'_, G> {
     fn error(&self, kind: ErrorKind) -> Error {
         Error {
@@ -100,19 +171,7 @@ impl<G: GrammarTables> Parser<'_, G> {
     }
 
     fn skip_space(&mut self) {
-        loop {
-            match self.byte() {
-                Some(byte) if byte.is_ascii_whitespace() || byte == 0x0b => self.offset += 1,
-                Some(b';') => {
-                    self.offset += 1;
-                    self.offset = self.source[self.offset..]
-                        .iter()
-                        .position(|&byte| byte == b'\n' || byte == 0)
-                        .map_or(self.source.len(), |length| self.offset + length);
-                }
-                _ => return,
-            }
-        }
+        self.offset = space_end(self.source, self.offset);
     }
 
     // The current C runtime tokenizes outside string literals in the C locale.
@@ -647,6 +706,24 @@ impl<G: GrammarTables> Parser<'_, G> {
     }
 }
 
+/// The offset of SOURCE's first byte from OFFSET on that is neither space
+/// nor in a comment.
+fn space_end(source: &[u8], mut offset: usize) -> usize {
+    loop {
+        match source.get(offset) {
+            Some(&byte) if byte.is_ascii_whitespace() || byte == 0x0b => offset += 1,
+            Some(b';') => {
+                offset += 1;
+                offset = source[offset..]
+                    .iter()
+                    .position(|&byte| byte == b'\n' || byte == 0)
+                    .map_or(source.len(), |length| offset + length);
+            }
+            _ => return offset,
+        }
+    }
+}
+
 fn is_identifier(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
@@ -662,6 +739,12 @@ fn branch(step: StepId) -> Alternative {
         step,
         skips_repeat: false,
     }
+}
+
+/// The number VALUES gives each of PART's values, interning those it
+/// lacks.
+fn intern_all(values: &mut Vec<Box<[u8]>>, part: &[Box<[u8]>]) -> Vec<u32> {
+    part.iter().map(|value| intern(values, value)).collect()
 }
 
 fn intern(values: &mut Vec<Box<[u8]>>, value: &[u8]) -> u32 {

@@ -1669,6 +1669,12 @@ and the message's id."
       (puthash "delivery" (symbol-name delivery) record)
       record)))
 
+(defun romacs-agent-forge-notify (id text)
+  "Queue Forge's external message TEXT for the session with exact ID."
+  (let ((session (or (romacs-agent-get id)
+                     (user-error "Unknown agent session %s" id))))
+    (gethash "messageId" (romacs-agent-tools--message-to nil session text "queue"))))
+
 (defun romacs-agent-tools--send (arguments)
   "Send ARGUMENTS' message to task taskId: the caller's own task, or
 another task of the caller's parent, its parent then copied."

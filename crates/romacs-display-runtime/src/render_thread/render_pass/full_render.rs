@@ -35,6 +35,6 @@ pub(super) fn onto_target(
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    render.mark_active_visuals_dirty();
+    render.compositor.mark_active_visuals_dirty();
     Ok(())
 }

@@ -1250,13 +1250,27 @@ impl Leaf<'_> {
         let text = match &expanded { Some(e) => std::borrow::Cow::Borrowed(&e.bytes[..]), None => self.string_bytes(source)?.into() };
         match self.vm.treesit_queries.compiled(&language, &text) {
             Ok(compiled) => Ok(compiled),
-            Err((offset, message)) => {
+            Err(error) => {
                 // The signal names the text compiled: a sexp's expansion.
                 let source = expanded.map_or(source, |e| self.ts_expanded_value(e));
-                let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
-                Err(self.ts_signal("treesit-query-error", &data))
+                Err(self.ts_query_error(error, source))
             }
         }
+    }
+    /// The `treesit-query-error` for the compiler's ERROR in SOURCE.
+    fn ts_query_error(&mut self, (offset, message): (u32, &'static str), source: Value) -> Fault {
+        let data = [self.string(message), fixnum(i64::from(offset) + 1), source, self.string("Debug the query with `treesit-query-validate'")];
+        self.ts_signal("treesit-query-error", &data)
+    }
+    /// The grammar of a query of LANGUAGE, remapped as GNU's
+    /// `treesit_ensure_query_compiled` does.
+    fn ts_query_language(&mut self, language: Value) -> R<native::Language> {
+        let remapped = self.ts_remap(language)?;
+        if self.kind(remapped) != Kind::Symbol {
+            let message = self.string("Invalid language symbol");
+            return Err(self.ts_signal("treesit-query-error", &[message, remapped]));
+        }
+        self.ts_language(remapped)
     }
     /// treesit_ensure_query_compiled for the compiled query QUERY.
     pub(crate) fn ts_ensure_compiled(&mut self, query: Value) -> R<std::sync::Arc<ts::Compiled>> {
@@ -1265,12 +1279,7 @@ impl Leaf<'_> {
             return Ok(compiled.clone());
         }
         let (language, source) = (q.language, q.source);
-        let remapped = self.ts_remap(language)?;
-        if self.kind(remapped) != Kind::Symbol {
-            let message = self.string("Invalid language symbol");
-            return Err(self.ts_signal("treesit-query-error", &[message, remapped]));
-        }
-        let lang = self.ts_language(remapped)?;
+        let lang = self.ts_query_language(language)?;
         let compiled = self.ts_compile(lang, source)?;
         if let ts::Object::Query(q) = self.ts_mut(query) {
             q.compiled = Some(compiled.clone());
@@ -1403,6 +1412,7 @@ impl Leaf<'_> {
     /// override in OVERRIDES beside it.
     pub(crate) fn ts_query_combine(&mut self, language: Value, queries: &[Value], overrides: &[Value]) -> Out {
         let mut text = Vec::new();
+        let mut parts = Vec::with_capacity(queries.len());
         let mut spans = Vec::with_capacity(queries.len());
         let mut first = 0u32;
         for (&query, &overriding) in queries.iter().zip(overrides) {
@@ -1411,17 +1421,24 @@ impl Leaf<'_> {
             text.push(b'\n');
             spans.push(self.cons(fixnum(i64::from(first)), overriding));
             first += compiled.query.pattern_count();
+            parts.push(compiled);
         }
         let combined = if let [only] = queries {
             *only
         } else {
-            let source = self.ts_text_value(&text);
-            let query = self.ts_allocate(ts::Object::Query(ts::Query { language, source, compiled: None }));
-            self.ts_ensure_compiled(query)?;
-            query
+            self.ts_joined_query(language, &parts, &text)?
         };
         let spans = self.vector_from(spans);
         Ok(self.cons(combined, spans))
+    }
+    /// A query of LANGUAGE whose text is TEXT, PARTS's texts joined,
+    /// compiled from PARTS (`query_memo::Memo::joined`).
+    fn ts_joined_query(&mut self, language: Value, parts: &[std::sync::Arc<ts::Compiled>], text: &[u8]) -> Out {
+        let grammar = self.ts_query_language(language)?;
+        let outcome = self.vm.treesit_queries.joined(&grammar, parts, text);
+        let source = self.ts_text_value(text);
+        let compiled = outcome.map_err(|error| self.ts_query_error(error, source))?;
+        Ok(self.ts_allocate(ts::Object::Query(ts::Query { language, source, compiled: Some(compiled) })))
     }
     fn ts_capture_with(&mut self, node: Value, query: Value, beg: Value, end: Value, flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let n = self.ts_check_node(node)?;

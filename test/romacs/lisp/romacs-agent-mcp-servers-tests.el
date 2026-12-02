@@ -45,10 +45,12 @@
 (ert-deftest romacs-agent-mcp-servers-reach-codexs-words-beside-romacs ()
   (romacs-agent-mcp-servers-tests--with
       '(("forge" :command "/f/forge" :args ("mcp") :env (("FORGE_PROJECT" . "romacs"))))
-    (let ((words (romacs-agent--codex-mcp-words 'session)))
+    (let* ((session (romacs-agent--make :id "forge-session"))
+           (words (romacs-agent--codex-mcp-words session)))
       (should (member "mcp_servers.romacs.command=\"/bin/romacs-mcp\"" words))
       (should (member "mcp_servers.forge.command=\"/f/forge\"" words))
       (should (member "mcp_servers.forge.args=[\"mcp\"]" words))
+      (should (member "mcp_servers.forge.env.FORGE_SESSION=\"forge-session\"" words))
       (should (member "mcp_servers.forge.env.FORGE_PROJECT=\"romacs\"" words)))))
 
 (ert-deftest romacs-agent-mcp-servers-none-leaves-romacs-alone ()

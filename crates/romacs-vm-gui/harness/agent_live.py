@@ -404,7 +404,7 @@ def session(args, base):
                   'attached_after_reshow': attached,
                   'chat_has': {**{k: k in chat for k in ('❯ say hello', 'hello from the fake harness',
                                                          '⚠ The agent wants to run Bash', 'touch approved.txt',
-                                                         '✔ allowed by you',
+                                                         '✓ allowed by you',
                                                          # An eval's answer, on its row.
                                                          '⇒ 42')},
                                # A Romacs tool's row: its mark, then its name as words.
@@ -3052,16 +3052,19 @@ SUBMIT_PROBE = r"""
                  (push (list index (copy-tree answer)) s8-submit-answers)
                  (s8-submit-deliver file callback answer)))))
   (defun s8-submit-sending-face-p ()
-    (let ((start (save-excursion
-                   (goto-char romacs-agent-log--input)
-                   (let ((inhibit-field-text-motion t)) (line-beginning-position)))))
-      (cl-loop for p from start to romacs-agent-log--input
-               thereis
-               (let ((face (get-char-property p 'face))
-                     (prefix (get-char-property p 'line-prefix)))
-                 (string-match-p "\\_<romacs-agent-compose-sending\\_>"
-                                 (format "%S %S" face (and (stringp prefix)
-                                                           (text-properties-at 0 prefix))))))))
+    (if romacs-agent-log--floating
+        (let ((hdr (buffer-local-value 'header-line-format (romacs-agent-log--draft-buffer))))
+          (and (stringp hdr) (string-search "sending" hdr) t))
+      (let ((start (save-excursion
+                     (goto-char romacs-agent-log--input)
+                     (let ((inhibit-field-text-motion t)) (line-beginning-position)))))
+        (cl-loop for p from start to romacs-agent-log--input
+                 thereis
+                 (let ((face (get-char-property p 'face))
+                       (prefix (get-char-property p 'line-prefix)))
+                   (string-match-p "\\_<romacs-agent-compose-sending\\_>"
+                                   (format "%S %S" face (and (stringp prefix)
+                                                             (text-properties-at 0 prefix)))))))))
   (advice-add 'romacs-agent-submit :around #'s8-submit-record)
   (global-set-key [f8] (lambda () (interactive) (cl-incf s8-submit-barrier)))
   t)
@@ -3095,8 +3098,7 @@ def submit_calls(a, sid):
 
 
 def submit_draft(a, chat):
-    return submit_read(a, f'(with-current-buffer {chat} '
-                       '(buffer-substring-no-properties romacs-agent-log--input (point-max)))')
+    return submit_read(a, f'(with-current-buffer {chat} (romacs-agent-log--draft-raw))')
 
 
 def submit_chat(a, text):
@@ -3125,7 +3127,7 @@ def composer_submit_hold(a):
         until(lambda: submit_answers(a), 10, 'submit answer held behind release file')
         draft = submit_draft(a, chat)
         assert draft == SUBMIT_DRAFT, ('draft erased before answer', draft)
-        assert submit_read(a, f'(with-current-buffer {chat} '
+        assert submit_read(a, f'(with-current-buffer (with-current-buffer {chat} (romacs-agent-log--draft-buffer)) '
                            '(condition-case nil (progn (goto-char (point-max)) (insert "x") nil) '
                            '((buffer-read-only text-read-only) t)))'), 'pending draft was writable'
         assert submit_read(a, f'(with-current-buffer {chat} (s8-submit-sending-face-p))') is not None, 'sending face missing'
@@ -3247,12 +3249,18 @@ def composer(args, base, real=False):
             # whether its text shows: any invisible character, its
             # properties, and its width as laid out in the window.
             return parity_live.read_sexp(a.eval(
-                f'(with-current-buffer {chat} (let ((end (marker-position romacs-agent-log--input))) '
-                '(list (romacs-agent-log--draft) (point) end (point-max) (buffer-name) '
-                '(eq (window-buffer (selected-window)) (current-buffer)) (window-start (selected-window)) '
+                f'(with-current-buffer {chat} '
+                '(let* ((text (romacs-agent-log--draft)) '
+                '(name (buffer-name)) '
+                '(draft (romacs-agent-log--draft-buffer)) '
+                '(win (or (get-buffer-window draft t) (selected-window)))) '
+                '(with-current-buffer draft '
+                '(let ((end (marker-position romacs-agent-log--input))) '
+                '(list text (point) end (point-max) name '
+                '(eq (window-buffer (selected-window)) (current-buffer)) (window-start win) '
                 '(cl-loop for p from end below (point-max) thereis (invisible-p p)) '
                 '(and (< end (point-max)) (format "%S" (text-properties-at end))) '
-                '(and (< end (point-max)) (car (window-text-pixel-size (selected-window) end (point-max)))))))'))
+                '(and (< end (point-max)) (car (window-text-pixel-size win end (point-max)))))))))'))
 
         def messages():
             return parity_live.read_sexp(a.eval(f'(with-current-buffer "*Messages*" '
@@ -3280,9 +3288,15 @@ def composer(args, base, real=False):
             except RuntimeError:
                 steps[name] = {'state': look(), 'expect': ''}
                 # Cleared for the steps after, whatever the keys did.
-                a.eval(f'(with-current-buffer {chat} (delete-region romacs-agent-log--input (point-max)))')
+                a.eval(f'(with-current-buffer {chat} (romacs-agent-log--edit-draft (lambda () (delete-region romacs-agent-log--input (point-max))) :replaced t))')
                 return False
             return True
+
+        def dismiss():
+            if a.eval(f'(and (romacs-agent-composer-visible-p {chat}) t)') == 't':
+                a.keys('-k', 'Escape')
+                until(lambda: a.eval(f'(and (romacs-agent-composer-visible-p {chat}) t)') == 'nil',
+                      10, 'composer dismissed')
 
         def turn(name):
             done = a.eval(f'(romacs-agent-done-seq {a.s(sid)})')
@@ -3332,7 +3346,7 @@ def composer(args, base, real=False):
         until(lambda: a.eval(f'(romacs-agent-title {a.s(sid)})') == '"menu title"', 10, 'renamed from the menu')
         steps['renamed'] = a.eval(f'(buffer-name (romacs-agent-log-chat {a.s(sid)}))')
         good.append(steps['menu_opened'] and 'menu title' in steps['renamed'])
-        a.eval(f'(with-current-buffer {chat} (delete-region romacs-agent-log--input (point-max)))')
+        a.eval(f'(with-current-buffer {chat} (romacs-agent-log--edit-draft (lambda () (delete-region romacs-agent-log--input (point-max))) :replaced t :show (quote hide)))')
         # A message queued while a turn runs is sent when it ends.
         a.keys('slow 30'); a.keys('-k', 'Return')
         until(lambda: a.state(sid) in ('running', 'starting'), 10, 'the slow turn')
@@ -3358,6 +3372,7 @@ def composer(args, base, real=False):
         a.keys('-M', 'alt', '-k', 'p', '-m', 'alt')
         good.append(typed('history_previous', '', 'say after interrupt'))
         good.append(cleared('composer cleared for transcript keys'))
+        dismiss()
         a.keys('-M', 'alt', '<', '-m', 'alt')
         a.keys('?')
         try:
@@ -3444,8 +3459,10 @@ def composer(args, base, real=False):
         # Point in the transcript (M-<, as a scroll leaves it): a key typed
         # there goes to the composer (SPC there scrolls); M-> from there
         # reaches it too.
+        dismiss()
         a.keys('-M', 'alt', '<', '-m', 'alt')
         good.append(typed('typed_in_transcript', '+sixth', 'third fourth fifth+sixth'))
+        dismiss()
         a.keys('-M', 'alt', '<', '-m', 'alt')
         a.keys('-M', 'alt', '>', '-m', 'alt')
         good.append(typed('after_top_then_end', ' seventh', 'third fourth fifth+sixth seventh'))
@@ -3819,7 +3836,7 @@ def chat_log(args, base):
             # Its answer is the user's, said under the plan.
             chat_now = a.chat(sid)
             after = chat_now.split('presents its plan', 1)[1] if 'presents its plan' in chat_now else ''
-            result['plan_answered_by_user'] = '✔ allowed by you' in after
+            result['plan_answered_by_user'] = '✓ allowed by you' in after
         a.idle(sid, 300)
         text = a.chat(sid)
 
@@ -4218,7 +4235,7 @@ def board_keys(args, base):
 
         steps['hidden_after_settle'] = settle_thread('nil')
         steps['shows_settled_count'] = a.eval(f'(with-selected-window {board} (goto-char {project_row}) '
-                                             '(and (string-search "✔️ 1" (buffer-substring-no-properties '
+                                             '(and (string-search "✓ 1" (buffer-substring-no-properties '
                                              '(line-beginning-position) (line-end-position))) t))')
         a.keys('-M', 'alt', '-k', 'Return', '-m', 'alt')
         steps['visible_in_settled'] = settled(thread_row, 't')

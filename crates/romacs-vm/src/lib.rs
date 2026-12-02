@@ -213,6 +213,7 @@ mod profiler;
 mod threaded;
 
 mod expand;
+mod match_save;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -2800,6 +2801,9 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             return self.reach_thunk(b, f);
         }
@@ -2988,6 +2992,9 @@ impl Vm {
         }
     }
     fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
             return self.expr(b, &expanded);

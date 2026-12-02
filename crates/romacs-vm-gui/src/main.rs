@@ -972,10 +972,11 @@ fn run() -> Result<Option<exit::Exit>, String> {
         let sender = std::sync::Arc::new(sender);
         let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
-        // session's first frame (loading.rs); a server shows it in the
-        // window a client asked for at its start.
+        // session's first frame (loading.rs), in the font the session's
+        // default face will have; a server shows it in the window a client
+        // asked for at its start.
         let loading = if live && (!serving || serve_frame) {
-            let started = loading::start(sender.clone(), width, height, loading::profile_path());
+            let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
             romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": started.is_ok(),
                                                                "error": started.as_ref().err()}));
             // A first frame that failed may still have been submitted.

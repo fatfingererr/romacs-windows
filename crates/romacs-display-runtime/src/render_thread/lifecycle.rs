@@ -384,11 +384,6 @@ impl RenderApp {
         // root/child presentation.
         self.process_video_frames(now);
 
-        self.frame_windows.tick_top_level_cursor_animations(now);
-
-        self.frame_windows
-            .tick_top_level_cursor_size_animations(now);
-
         // The busy indicator appears or goes on the last frame, which the
         // evaluator does not repaint while it runs.
         if self.busy_toast.update(now, || self.comms.evaluator_busy_for()) {
@@ -620,11 +615,6 @@ impl RenderApp {
                     DemandReason::AnimatedBorder,
                     dynamic_animation_rate,
                 ),
-                (
-                    dynamic_effects_allowed && window_state.render.cursor.is_animating(),
-                    DemandReason::CursorAnimation,
-                    dynamic_animation_rate,
-                ),
             ];
             let mut action = PacingAction::Sleep;
             for (active, reason, rate) in effect_demands {
@@ -701,28 +691,6 @@ impl RenderApp {
             } else {
                 self.frame_coordinator
                     .retract(id, DemandReason::FrameShader);
-            }
-
-            // A cursor-layer change (a motion step) needs its frame now. It
-            // changes only the cursor layer, so it asks for a composite of the
-            // retained scene; a content repaint owed on the same pass has
-            // already submitted the stronger Redisplay demand above and wins
-            // the strongest-invalidation merge.
-            if window_state.has_presentable_cursor_change() {
-                let cursor_action = self.frame_coordinator.submit_demand(
-                    id,
-                    FrameDemand {
-                        invalidation: Invalidation::CompositeOnly {
-                            layers: LayerMask::CURSOR_EFFECTS,
-                        },
-                        cadence: Cadence::NextPresentation,
-                        reason: DemandReason::CursorAnimation,
-                    },
-                    now,
-                );
-                if cursor_action == PacingAction::RequestRedraw {
-                    action = PacingAction::RequestRedraw;
-                }
             }
 
             if action == PacingAction::RequestRedraw {

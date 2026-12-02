@@ -1,6 +1,6 @@
 //! A frame drawn through the root picture equals the same frame drawn whole,
 //! byte for byte, over a sequence of frames: edits in either of two windows,
-//! a scroll, cursor moves, styles and a glide, a blink, a selection and a
+//! a scroll, cursor moves and styles, a blink, a selection and a
 //! theme change, with a mode line, a border, a scroll bar, a boxed face and
 //! a wave underline on screen; at a whole and at a fractional device scale,
 //! and with rows that share slot ids.
@@ -18,7 +18,6 @@ struct Scene {
     fg: Color,
     bg: Color,
     cursor: (usize, usize, CursorStyle),
-    glide: Option<(f32, bool)>,
     /// A fringe bitmap wider than its column on the other window's last row.
     fringe: bool,
 }
@@ -221,24 +220,6 @@ fn scene_frame(scene: &Scene, scale: f32, shared_slots: bool) -> FrameGlyphBuffe
     frame
 }
 
-/// Where SCENE's gliding cursor is drawn this frame, if it glides.
-fn animated(scene: &Scene) -> Option<AnimatedCursor> {
-    scene.glide.map(|(x, trail)| AnimatedCursor {
-        window_id: DisplayWindowId::new(1),
-        x,
-        y: 1.0 + ROW,
-        width: CELL,
-        height: ROW,
-        corners: trail.then_some([
-            (x - 9.0, 4.0),
-            (x + CELL, 1.0 + ROW),
-            (x + CELL, 1.0 + 2.0 * ROW),
-            (x - 9.0, 9.0),
-        ]),
-        frame_id: DisplayFrameId::new(0),
-    })
-}
-
 /// The scenes a session goes through, and whether each shows its cursor.
 fn sequence() -> Vec<(&'static str, Scene, bool)> {
     let start = Scene {
@@ -249,13 +230,11 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
         fg: Color::rgb(0.9, 0.9, 0.85),
         bg: Color::rgb(0.10, 0.12, 0.16),
         cursor: (0, 0, CursorStyle::FilledBox),
-        glide: None,
         fringe: false,
     };
     let mut steps = vec![("start", start.clone(), true)];
     let mut next = |name, change: &dyn Fn(&mut Scene), visible| {
         let mut scene = steps.last().unwrap().1.clone();
-        scene.glide = None;
         change(&mut scene);
         steps.push((name, scene, visible));
     };
@@ -265,12 +244,6 @@ fn sequence() -> Vec<(&'static str, Scene, bool)> {
     next(
         "cursor moves down",
         &|s| s.cursor = (1, 2, CursorStyle::FilledBox),
-        true,
-    );
-    next("cursor glides", &|s| s.glide = Some((9.5, false)), true);
-    next(
-        "cursor glides with a trail",
-        &|s| s.glide = Some((12.0, true)),
         true,
     );
     next("a character is typed", &|s| s.left[2] = "thxird", true);
@@ -348,7 +321,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             &mut h.atlas,
             mapping,
             visible,
-            animated(&scene),
             None,
             None,
         );
@@ -358,7 +330,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
             view: &view,
             mapping,
             cursor_visible: visible,
-            animated_cursor: animated(&scene),
         };
         order.push((name, picture.paint(&mut h.renderer, &mut h.atlas, &frame, target)));
         let through = read_tex(&h.renderer, &texture);
@@ -403,8 +374,6 @@ fn through_picture_equals_whole(scale: f32, shared_slots: bool, alpha: f32) {
     for name in [
         "cursor blinks off",
         "cursor blinks on",
-        "cursor glides",
-        "cursor glides with a trail",
         "a bar cursor",
         "a hollow cursor",
     ] {
@@ -451,7 +420,7 @@ fn a_frame_through_the_root_picture_equals_it_drawn_whole_at_a_fractional_scale(
 
 
 #[test]
-fn moving_filled_box_matches_whole_over_adjacent_ink() {
+fn a_filled_box_matches_whole_over_adjacent_ink() {
     let mut h = try_harness().expect("this comparison requires a GPU adapter");
 
     for (label, scale, frame_alpha, base_alpha, cursor_alpha) in [
@@ -467,8 +436,7 @@ fn moving_filled_box_matches_whole_over_adjacent_ink() {
         frame.active_cursor_mut().unwrap().color.a = cursor_alpha;
         frame.active_cursor_mut().unwrap().cursor_fg.a = 0.73;
 
-        // The original failure: this glyph is outside the destination
-        // cursor slot, but intersects the moving box.
+        // A glyph outside the cursor's slot, next to its box.
         frame.add_char('W', 9.0, 16.0, 10.0, 18.0, 14.0, false);
 
         // Its second layer has a different ink color and baseline. The
@@ -505,34 +473,13 @@ fn moving_filled_box_matches_whole_over_adjacent_ink() {
         let (actual_texture, actual_view) = make_tex(&h.renderer, label);
         let mut picture = RootPicture::new(&h.renderer, SnapshotSize::new(W, H).unwrap());
         let mut previous = None;
-        for (step, moving, visible) in [
-            ("first", None, true),
-            ("warm", None, true),
-            ("adjacent W", Some((12.5, 16.0, None)), true),
-            (
-                "skewed trail",
-                Some((12.5, 16.0, Some([(13.0, 11.0), (24.0, 18.0), (23.0, 33.0), (9.0, 29.0)]))),
-                true,
-            ),
-            ("blinked", None, false),
-            ("settled", None, true),
-        ] {
-            let animated_cursor = moving.map(|(x, y, corners)| AnimatedCursor {
-                window_id: frame.active_cursor().unwrap().window_id,
-                x,
-                y,
-                width: 10.0,
-                height: 18.0,
-                corners,
-                frame_id: DisplayFrameId::new(0),
-            });
+        for (step, visible) in [("first", true), ("warm", true), ("blinked", false), ("shown", true)] {
             h.renderer.render_frame_glyphs(
                 &expected_view,
                 &frame,
                 &mut h.atlas,
                 mapping,
                 visible,
-                animated_cursor,
                 None,
                 None,
             );
@@ -545,7 +492,6 @@ fn moving_filled_box_matches_whole_over_adjacent_ink() {
                     view: &actual_view,
                     mapping,
                     cursor_visible: visible,
-                    animated_cursor,
                 },
             );
             let actual = read_tex(&h.renderer, &actual_texture);
@@ -649,10 +595,10 @@ fn typing_through_the_root_picture_equals_whole_frames() {
         let mapping = mapping_for(&frame, W, H);
         h.atlas.set_current_frame_fonts(frame.font_bindings());
         h.renderer.render_frame_glyphs(
-            &h.view, &frame, &mut h.atlas, mapping, true, None, None, None,
+            &h.view, &frame, &mut h.atlas, mapping, true, None, None,
         );
         let whole = read_back(&h);
-        let target = PaintTarget { view: &h.view, mapping, cursor_visible: true, animated_cursor: None };
+        let target = PaintTarget { view: &h.view, mapping, cursor_visible: true };
         let painted = picture.paint(&mut h.renderer, &mut h.atlas, &frame, target);
         let retained = read_back(&h);
         assert!(retained == whole, "typing step {step}, {lines:?}, cursor {cursor:?}");

@@ -229,11 +229,14 @@ text size, in pixels."
       (`(pixel ,left ,top)
        ;; At LEFT TOP of the root frame, outer: a key-hint card's corner.
        (list left top width height))
-      (`(window-bottom ,window)
-       ;; At the bottom left of WINDOW's text, a margin inside it.
-       (pcase-let ((`(,left ,_ ,right ,bottom) (window-edges window t nil t)))
-         (let ((width (min width (- right left 24 (* 2 border)))))
-           (list (+ left 12) (- bottom 12 outer-height) (max cw width) height))))
+      (`(window-bottom ,window . ,insets)
+       ;; At the bottom left of WINDOW's text, a margin inside it (default 12px;
+       ;; optional SIDE and BOTTOM pixel insets).
+       (pcase-let ((`(,left ,_ ,right ,bottom) (window-edges window t nil t))
+                   (side (or (car insets) 12))
+                   (gap (or (cadr insets) (car insets) 12)))
+         (let ((width (min width (- right left (* 2 side) (* 2 border)))))
+           (list (+ left side) (- bottom gap outer-height) (max cw width) height))))
       ('point
        (let* ((edges (window-edges nil t nil t))
               (posn (posn-x-y (posn-at-point)))

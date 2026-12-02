@@ -213,6 +213,16 @@ fn keymap_roots_survive_counted_compaction() {
     check(&mut vm, "(list (lookup-key m [97 98]) (key-binding [97 98]) (lookup-key (key-binding [f1]) [97 98]))", "([\"payload\"] [\"payload\"] [\"payload\"])");
 }
 
+/// A special event (a model's, a file notification) can come before any
+/// key read: its dispatch finds `special-event-map' though no keymap
+/// primitive ran yet.
+#[test]
+fn a_special_event_before_any_key_finds_the_special_event_map() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    check(&mut vm, "(romacs--run-special-event '(no-such-event))", "nil");
+}
+
 /// keyboard.c read_char runs a special event's `special-event-map'
 /// binding at once with the event as its keys; focus-in and focus-out are
 /// bound as keys_of_keyboard binds them, and `internal-handle-focus-in'
