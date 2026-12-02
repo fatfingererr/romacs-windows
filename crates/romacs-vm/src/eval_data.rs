@@ -97,7 +97,8 @@ impl Vm {
     /// object met while `print-unreadable-function' is set is an error.
     pub(super) fn print_render(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool) -> Result<String> {
         let unreadable = if self.print_unreadable_function()? == Value::NIL { Unreadable::Ignored } else { Unreadable::Refused };
-        self.print_render_as(value, quoted, overrides, buffer_output, unreadable).map(|(text, _)| text)
+        let target = if buffer_output { PrintTarget::Buffer } else { PrintTarget::Stream };
+        self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
     /// `print-unreadable-function', nil when unbound.
@@ -109,9 +110,9 @@ impl Vm {
     /// The unreadable objects VALUE's print meets, in order: the calls of
     /// `print-unreadable-function' print.c's print_vectorlike_unreadable
     /// would make. The print's number-table state is left as it was.
-    pub(crate) fn print_unreadables(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool) -> Result<Vec<Value>> {
+    pub(crate) fn print_unreadables(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget) -> Result<Vec<Value>> {
         let index = self.print_number_index;
-        let met = self.print_render_as(value, quoted, overrides, buffer_output, Unreadable::Met(Default::default()));
+        let met = self.print_render_as(value, quoted, overrides, target, Unreadable::Met(Default::default()));
         self.print_number_index = index;
         match met?.1 { Unreadable::Met(objects) => Ok(objects.into_inner()), _ => unreachable!("the print keeps its mode") }
     }
@@ -120,9 +121,9 @@ impl Vm {
     /// ANSWERS, the values of `print-unreadable-function' for the objects
     /// [`Self::print_unreadables'] listed: nil prints the object as usual,
     /// a string prints as `princ' would, and anything else prints nothing.
-    pub(crate) fn print_render_answered(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool, answers: Vec<Value>) -> Result<String> {
+    pub(crate) fn print_render_answered(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, answers: Vec<Value>) -> Result<String> {
         let unreadable = Unreadable::Answered(answers, Default::default());
-        self.print_render_as(value, quoted, overrides, buffer_output, unreadable).map(|(text, _)| text)
+        self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
     fn print_options(&mut self, unreadable: Unreadable) -> Result<PrintOptions> {
@@ -147,7 +148,7 @@ impl Vm {
         Ok(options)
     }
 
-    fn print_render_as(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool, unreadable: Unreadable) -> Result<(String, Unreadable)> {
+    fn print_render_as(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, unreadable: Unreadable) -> Result<(String, Unreadable)> {
         let mut options = self.print_options(unreadable)?;
         let continuous = self.slot("print-continuous-numbering");
         let mut continuous = !matches!(self.variable_value(continuous)?, Value::NIL | Value::UNBOUND);
@@ -172,7 +173,9 @@ impl Vm {
                 _ => return Err("unsupported printing override".into()),
             }
         }
-        if buffer_output { (options.nonascii, options.buffer) = (true, true); }
+        // print_prepare: a multibyte buffer escapes raw bytes.
+        if target == PrintTarget::Buffer { options.nonascii = true; }
+        options.target = target;
         // print.c print: the number table and its index survive between
         // calls only while print-continuous-numbering and the table are set.
         let table_slot = self.slot("print-number-table");
@@ -221,10 +224,11 @@ impl Vm {
         self.publish_print_number_table(Some(slot), table, options.graph.get_mut(), true)
     }
 
-    /// print_string for princ of a plain string into a multibyte buffer:
-    /// the printer's own escaping, without print's numbering state.
-    pub(super) fn print_plain_string(&self, value: Value) -> Result<String> {
-        let options = PrintOptions { nonascii: true, buffer: true, ..PrintOptions::default() };
+    /// print_string for princ of a plain string to TARGET, a multibyte
+    /// buffer or the stream: the printer's own escaping (octal under
+    /// NONASCII), without print's numbering state.
+    pub(super) fn print_plain_string(&self, value: Value, target: PrintTarget, nonascii: bool) -> Result<String> {
+        let options = PrintOptions { nonascii: nonascii || target == PrintTarget::Buffer, target, ..PrintOptions::default() };
         self.print_body(value, false, &options, 0)
     }
 
@@ -476,13 +480,16 @@ impl Vm {
             if start != 0 && self.native_stop_due() { return Err(PRINT_STOPPED.into()); }
             for _ in 0..KERNEL_CHUNK {
                 let Some(code) = codes.next() else { break };
-                // princ into a buffer escapes a unibyte string's raw bytes too.
-                if code > lstring::MAX_5_BYTE_CHAR || (!view.is_multibyte() && code >= 128 && (quoted || options.buffer)) {
-                    if !view.is_multibyte() && code >= 128 && !options.nonascii {
-                        return Err("printing raw-byte strings to callbacks is not supported".into());
-                    }
+                // print.c: a unibyte string's raw byte is an octal escape
+                // under print-escape-nonascii, else its raw-byte character;
+                // princ to a function passes the byte itself (print_string_1).
+                let raw = !view.is_multibyte() && code >= 128 && (quoted || options.target != PrintTarget::Callback);
+                if code > lstring::MAX_5_BYTE_CHAR || (raw && options.nonascii) {
                     let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
                     write!(out, "\\{byte:03o}").unwrap();
+                    hex = false;
+                } else if raw {
+                    crate::symkey::push_char(&mut out, lstring::BYTE8_OFFSET + code);
                     hex = false;
                 } else if quoted && options.multibyte && code >= 128 {
                     write!(out, "\\x{code:04x}").unwrap(); hex = true;
@@ -773,20 +780,30 @@ enum Unreadable {
     /// This print cannot call Lisp.
     Refused,
 }
+/// Where a print's text goes, as print.c's PRINTCHARFUN tells it apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintTarget {
+    /// A multibyte buffer (or the print buffer of `prin1-to-string').
+    Buffer,
+    /// stdout or the echo area (t), or a unibyte buffer.
+    Stream,
+    /// A function called with each character.
+    Callback,
+}
 struct PrintOptions {
     // CELL(Held)
     graph: std::cell::RefCell<PrintGraph>,
     unreadable: Unreadable,
     length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
     nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool,
-    /// Output goes to a multibyte buffer, as print_string's does.
-    buffer: bool,
+    /// Where the output goes (print_string_1's cases).
+    target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
     // CELL(Plain)
     objects: std::cell::Cell<u32>,
 }
 impl Default for PrintOptions {
-    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, buffer: false, objects: std::cell::Cell::new(0) } }
+    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
 }
 
 use crate::quit::KERNEL_CHUNK;

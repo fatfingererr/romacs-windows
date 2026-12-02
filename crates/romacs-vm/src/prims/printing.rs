@@ -47,7 +47,11 @@ fn print(cx, object: Value; optional stream: Value) -> Step {
 }}
 fn print_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
     let text = cx.print_text(saved[0], true, Value::NIL, saved[3], answers)?;
-    let text = cx.string(&format!("\n{}\n", cx.string_text(text)?));
+    // The printed bytes as they are: they may hold raw-byte characters.
+    let view = cx.string_view(text)?;
+    let multibyte = view.is_multibyte();
+    let bytes = [b"\n", view.bytes(), b"\n"].concat();
+    let text = cx.make_string(bytes, multibyte);
     output(cx, saved[0], text, saved[3])
 }
 
