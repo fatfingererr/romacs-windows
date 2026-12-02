@@ -140,7 +140,7 @@ As GNU's fancy startup screen set up *GNU Emacs*, it
 starts in `command-line-default-directory' and takes GNU's
 `splash-screen-keymap': typing does nothing, SPC and DEL scroll, and q
 \(`exit-splash-screen') kills it.  It is the animated logo
-\(lisp/ui/romacs-landing.el), whose keys (SPC, Home) come first, and
+\(lisp/ui/romacs-landing.el), whose keys (SPC, r, t) come first, and
 nothing else; without the logo, one title line."
   (or (get-buffer name)
       (with-current-buffer (get-buffer-create name)
