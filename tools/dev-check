@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a branch before it is submitted: what would send it back, cheapest first.
+"""Check a branch before landing: what would fail, cheapest first.
 
   forecast    the merge with the trunk, made in memory. A conflicting file is
               `additive` (both sides add at the same place: keep both), an
@@ -16,34 +16,26 @@
               and unwrap()/expect( calls and undocumented unsafe sites in that
               Rust do not rise.
   lint        tools/romacs-lint on the runtime Lisp files the change touches:
-              what it adds since the merge-base, as the queue's Lisp tier holds
-              it. It runs a Romacs: --binary, else what tools/romacs-lint finds.
+              what it adds since the merge-base, as the Lisp tier holds it.
+              It runs a Romacs: --binary, else what tools/romacs-lint finds.
   epoch       etc/romacs-runtime-epoch.d holds well-formed fragment names.
   loaddefs    lisp/'s loaddefs files are what tools/lisp-loaddefs makes of the tree,
               when the change touches a .el under lisp/ or etc/themes. It runs the
               pinned GNU binary; without one the stage cannot run.
   tests       the Rust tests the change can reach, by tools/lib/impact.py (the
-              packages and test files it selects, and the structural rules),
-              run on this tree into CARGO_TARGET_DIR. Codegen-sensitive tests
-              use a non-incremental build in a persistent sibling target.
+              packages and test files it selects, and the structural rules when
+              any Rust test is reached), run on this tree into CARGO_TARGET_DIR.
+              Codegen-sensitive tests use a non-incremental build in a persistent
+              sibling target.  When no Rust test is reached, nothing builds.
               The rules that run the compiler (SLOW_RULES) and the live
-              harnesses are the queue's, and the summary names them.
-              A change the map cannot place reaches
-              everything: the stage runs the structural and non-incremental
-              tests here and leaves the full check to the queue.
+              harnesses are left to tools/gate, and the summary names them.
+              A change the map cannot place reaches everything: the stage runs
+              the structural and non-incremental tests here and leaves the full
+              check to tools/gate.
               --no-tests leaves the stage out.
 
 One line a stage and one a finding, each with its fix. Exit 1 when a stage
 fails, 2 when one could not run.
-
-A run on a worktree with no uncommitted change leaves a receipt for HEAD's
-tree, ~/.cache/romacs/dev-check/receipts/TREE.json: the exit, each
-stage's status, whether tests were requested, and a list of failing test
-identities when all test runs can be accounted for. The merge queue's submit reads it to
-know this exact tree was checked, and never reruns the check. ~ is the
-account's home from the password database, so a run under a private HOME
-or XDG_CACHE_HOME still leaves it there; ROMACS_DEV_CHECK_RECEIPTS names
-another directory.
 
 cargo and cargo-nextest are looked for on PATH, then in the host's pins
 ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN, which an agent's shell has even
@@ -54,10 +46,8 @@ import argparse
 from collections import Counter
 import importlib.machinery
 import importlib.util
-import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import subprocess
@@ -141,7 +131,7 @@ def conflict(path, how, touched):
     A file one landing in twenty changes is hot: it will have moved again by the next attempt."""
     hot = touched * 20 >= LANDINGS
     return (f'conflict {path}: {how}{" in a hot file" if hot else ""} ({touched} of the last {LANDINGS} landings touched it), '
-            f'{ADVICE[how]}{", then submit at once: it moves often" if hot else ""}')
+            f'{ADVICE[how]}{", then land at once: it moves often" if hot else ""}')
 
 
 def git(root, *args, check=True):
@@ -309,19 +299,21 @@ def loaddefs(root, names):
 
 # The tests a change can reach.
 
-def plan(answer, root):
-    """IMPACT's runs for ANSWER, one a package, less what only the queue can run:
+def plan(answer, root, structural=None):
+    """IMPACT's runs for ANSWER, one a package, less what only the gate runs:
     the rules that run the compiler, and the tests that need the gate's own
     evidence. None when the change reaches everything."""
-    runs = impact.runs(answer, root, leave=impact.SLOW_RULES)
-    return runs and [(package, flags, f'({rule}) & not {impact.GATE_ONLY}') for package, flags, rule in runs]
+    runs = impact.runs(answer, root, leave=impact.SLOW_RULES, structural=structural)
+    if runs is None:
+        return None
+    return [(package, flags, f'({rule}) & not {impact.GATE_ONLY}') for package, flags, rule in runs]
 
 
-def queue_runs(answer):
-    """What the queue runs of ANSWER that this check does not, as text."""
+def gate_runs(answer):
+    """What tools/gate runs of ANSWER that this check does not, as text."""
     slow = ', '.join(name.split('::')[1] for name in impact.SLOW_RULES)
     harnesses = ', '.join(sorted(answer['harnesses']))
-    return f'the queue runs {slow}, the parity ratchets' + (f' and the harnesses {harnesses}' if harnesses else '')
+    return f'the gate runs {slow}, the parity ratchets' + (f' and the harnesses {harnesses}' if harnesses else '')
 
 
 def toolchain_path(env):
@@ -359,35 +351,6 @@ def failures(log):
     return sorted(found.items())
 
 
-COMMAND_ERROR = re.compile(r'^error(?:\[[^\]\n]+\])?:', re.MULTILINE)
-NEXTEST_START = re.compile(r'^    Starting (\d+) tests? across ', re.MULTILINE)
-NEXTEST_DURATION = r'\[\s*\d+(?:\.\d+)?s\]'
-NEXTEST_SUMMARY = re.compile(
-    rf'^     Summary {NEXTEST_DURATION}\s+(\d+) tests? run: (\d+) passed(?:, (\d+) failed)?, \d+ skipped$',
-    re.MULTILINE)
-NEXTEST_FAIL = re.compile(rf'^\s+FAIL {NEXTEST_DURATION}\s+(?:\(\d+/\d+\)\s+)?(\S+)\s+(\S+)$')
-
-
-def nextest_failures(code, output):
-    """Exact ordinary failures in a complete Nextest run, or None when uncertain."""
-    selected = NEXTEST_START.findall(output)
-    reports = list(NEXTEST_SUMMARY.finditer(output))
-    if code not in (0, 100) or len(selected) != 1 or len(reports) != 1 or '\ufffd' in output:
-        return None
-    summary = reports[0]
-    ran, passed, failed = (int(value or 0) for value in summary.groups())
-    if ran == 0 or ran != int(selected[0]) or passed + failed != ran or COMMAND_ERROR.search(output[:summary.start()]):
-        return None
-    tail = [line.rstrip() for line in output[summary.end():].splitlines() if line.strip()]
-    if code == 0:
-        return [] if not failed and not tail else None
-    if not failed or len(tail) != failed + 1 or tail[-1] != 'error: test run failed':
-        return None
-    rows = [NEXTEST_FAIL.fullmatch(line) for line in tail[:-1]]
-    identities = {row.groups() for row in rows if row}
-    return sorted(identities) if len(identities) == failed else None
-
-
 def build_errors(log, limit=4):
     """The compiler's errors in a nextest LOG, each its message and where it is: what a
     run that did not build says, rather than leaving the log to be read."""
@@ -407,12 +370,13 @@ def log_path(root):
 
 
 def tests(root, names, threads):
-    """(STATUS, SUMMARY, FINDINGS, FAILED_TESTS) of the tests the change can reach.
-    FAILED_TESTS is None when the stage never ran its commands."""
+    """(STATUS, SUMMARY, FINDINGS) of the tests the change can reach."""
+    if all(impact.QUIET.search(name) for name in names):
+        return 'ok', 'no Rust test reached', []
     path = toolchain_path(os.environ)
     if path is None:
         return 'SKIP', 'incomplete: no cargo (neither PATH nor ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN has cargo and cargo-nextest)', [
-            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH'], None
+            'fix: set ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN to the pinned toolchain, or put it on PATH']
     # What the stage runs finds the toolchain on PATH; its caller's PATH is put back.
     before = os.environ.get('PATH')
     os.environ['PATH'] = path
@@ -485,71 +449,66 @@ def run_tests(root, names, threads):
     try:
         entries = impact.selected_nonincremental(impact.nonincremental_tests(root), answer)
     except (OSError, ValueError) as exc:
-        return 'FAIL', 'could not read the non-incremental test list', [f'{exc}; fix: check the listed test identities'], None
+        return 'FAIL', 'could not read the non-incremental test list', [f'{exc}; fix: check the listed test identities']
     runs = plan(answer, root)
     if runs is None:
-        runs = plan({**answer, 'everything': False, 'packages': {}, 'files': {}, 'leave': []}, root)
+        runs = plan({**answer, 'everything': False, 'packages': {}, 'files': {}, 'leave': []}, root, structural=True)
     normal, separate = split_runs(runs, entries)
-    status, log, spent, failed = execute(root, normal, threads, separate, metadata['target_directory'])
+    if not normal and not separate:
+        harnesses = ', '.join(sorted(answer['harnesses']))
+        summary = f'no Rust test reached; live harnesses: {harnesses}' if harnesses else 'no Rust test reached'
+        return 'ok', summary, []
+    status, log, spent = execute(root, normal, threads, separate, metadata['target_directory'])
     if status:
-        return failed_runs(log.read_text(errors='replace'), spent, failed)
+        return failed_runs(log.read_text(errors='replace'), spent)
     if answer['everything']:
         why = ', '.join(answer['reasons'][:3]) + (' ...' if len(answer['reasons']) > 3 else '')
-        return 'SKIP', f'the change reaches everything ({why}): the structural rules and non-incremental tests hold ({spent}); the queue runs the full check', [
-            'fix: none needed; submit, or run `python3 tools/gate full` for the whole suite here'], failed
+        return 'SKIP', f'the change reaches everything ({why}): the structural rules and non-incremental tests hold ({spent}); tools/gate runs the full check', [
+            'fix: run `python3 tools/gate full` for the whole suite here']
     reached = f'{len(answer["packages"])} package(s) and {len(answer["files"])} test file(s) reached'
-    return 'ok', f'{reached} hold ({spent}); {queue_runs(answer)}', [], failed
+    return 'ok', f'{reached} hold ({spent}); {gate_runs(answer)}', []
 
 
 def execute(root, runs, threads, separate, target):
-    """Run both builds: (FAILED, LOG, SPENT, FAILED_TESTS)."""
+    """Run both builds: (FAILED, LOG, SPENT)."""
     log, started = log_path(root), time.monotonic()
-    with log.open('w+', encoding='utf-8', errors='replace') as sink, \
+    with log.open('w', encoding='utf-8', errors='replace') as sink, \
          tempfile.TemporaryDirectory(prefix='rdc-', dir=log.parent) as scratch:
         env = test_environment(scratch)
-        results = run_commands(root, commands(runs, threads), env, sink)
+        codes = run_commands(root, commands(runs, threads), env, sink)
         if separate:
             sibling = Path(target).with_name(Path(target).name + '-nonincremental')
             sink.write(f'\nNon-incremental tests in {sibling}\n')
-            results.extend(run_commands(root, commands(separate, threads),
-                                        {**env, 'CARGO_INCREMENTAL': '0', 'CARGO_TARGET_DIR': str(sibling)}, sink))
-    failed = (sorted({test for _, identities in results for test in identities})
-              if results and all(identities is not None for _, identities in results) else None)
-    return any(code for code, _ in results), log, f'{time.monotonic() - started:.0f} s, log {log}', failed
+            codes.extend(run_commands(root, commands(separate, threads),
+                                      {**env, 'CARGO_INCREMENTAL': '0', 'CARGO_TARGET_DIR': str(sibling)}, sink))
+    return any(codes), log, f'{time.monotonic() - started:.0f} s, log {log}'
 
 
 def run_commands(root, commands, env, sink):
-    """Log each command and retain its exit code and independently checked failures."""
-    results = []
+    """Log each command and return its exit code."""
+    codes = []
     for command in commands:
         sink.write(f'$ {" ".join(command)}\n')
         sink.flush()
-        start = sink.tell()
         try:
             code = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                                   stdout=sink, stderr=subprocess.STDOUT).returncode
         except OSError as exc:
             sink.write(f'error: {exc}\n')
             code = 1
-        sink.seek(start)
-        output = sink.read()
-        if command[1:3] == ['nextest', 'run']:
-            failed = nextest_failures(code, output)
-        else:
-            failed = [] if code == 0 and not COMMAND_ERROR.search(output) else None
-        results.append((code, failed))
-    return results
+        codes.append(code)
+    return codes
 
 
-def failed_runs(log, spent, failed_tests=None):
-    """Report failed runs, with identities only when every run was accounted for."""
+def failed_runs(log, spent):
+    """Report failed runs from the test log."""
     failed, errors = failures(log), build_errors(log)
     findings = [f'{binary} {test}: {" ".join(why)[:400] or "see the log"}' for (binary, test), why in failed] + \
                [f'{error}; fix: make it compile' for error in errors]
     if not failed:
-        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log'], None
+        return 'FAIL', f'the tests did not build or run ({spent})', findings or ['fix: read the log']
     built = '; and a package did not build' if errors else ''
-    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings, failed_tests
+    return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings
 
 
 def report(stages):
@@ -563,38 +522,6 @@ def report(stages):
     skipped = [name for name, status, _, _ in stages if status == 'SKIP']
     verdict = f'FAIL ({", ".join(failed)})' if failed else f'INCOMPLETE ({", ".join(skipped)} did not run)' if skipped else 'ok'
     return lines + [f'dev-check: {verdict}'], 1 if failed else 2 if skipped else 0
-
-
-def receipt_path(tree):
-    named = os.environ.get('ROMACS_DEV_CHECK_RECEIPTS')
-    receipts = Path(named) if named else Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/romacs/dev-check/receipts'
-    return receipts / f'{tree}.json'
-
-
-def receipt(tree, head, trunk, stages, status, tests_ran, failed_tests):
-    """The receipt of a run over STAGES (NAME, STATUS, ...) that ended with STATUS, for TREE."""
-    record = {'schema': 1, 'tree': tree, 'head': head, 'trunk': trunk, 'exit': status, 'tests': tests_ran,
-              'stages': [{'name': name, 'status': stage_status} for name, stage_status, *_ in stages],
-              'time': time.strftime('%Y-%m-%dT%H:%M:%S%z')}
-    if failed_tests is not None:
-        record['failed_tests'] = [{'binary_id': binary, 'test': test} for binary, test in failed_tests]
-    return record
-
-
-def write_receipt(root, trunk, stages, status, tests_ran, failed_tests):
-    """Leave this run's receipt for HEAD's tree, when the worktree holds no uncommitted change
-    (then what was checked is that tree): its path, or None."""
-    if git(root, 'status', '--porcelain', '--untracked-files=no', check=False).stdout.strip():
-        return None
-    tree = git(root, 'rev-parse', 'HEAD^{tree}').stdout.strip()
-    head = git(root, 'rev-parse', 'HEAD').stdout.strip()
-    path = receipt_path(tree)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    draft = path.with_name(f'.{path.name}.{os.getpid()}')
-    record = receipt(tree, head, trunk, stages, status, tests_ran, failed_tests)
-    draft.write_text(json.dumps(record, indent=1) + '\n')
-    draft.replace(path)
-    return path
 
 
 def main():
@@ -611,17 +538,10 @@ def main():
               ('git-tests', *gate_git_roots(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
-    failed_tests = None
     if not args.no_tests:
-        *test_stage, failed_tests = tests(ROOT, names, args.threads)
-        stages.append(('tests', *test_stage))
+        stages.append(('tests', *tests(ROOT, names, args.threads)))
     lines, status = report(stages)
     print('\n'.join(lines))
-    try:
-        if write_receipt(ROOT, trunk, stages, status, not args.no_tests, failed_tests) is None:
-            print('dev-check: no receipt: the worktree has uncommitted changes, so no commit\'s tree was checked')
-    except (OSError, RuntimeError) as exc:
-        print(f'dev-check: no receipt: {exc}')
     return status
 
 
