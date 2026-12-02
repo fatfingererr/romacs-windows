@@ -82,8 +82,11 @@ them are left to read."
   "Have a worker VM fold SESSION's journal and write its kept state;
 SESSION, made from MANIFEST, loads on from it once that is done
 \(`romacs-agent--folded').  Until then it is known, unattached, its
-journal unread here."
+journal unread here: with no supervisor listening, in the state its
+loading on will give it (`romacs-agent--unsupervised'), not the one it
+was kept in mid-turn."
   (puthash (romacs-agent-id session) (cons session manifest) romacs-agent--folding)
+  (unless (romacs-agent--supervisor-listens-p session) (romacs-agent--unsupervised session))
   (setq romacs-agent--fold-queue (append romacs-agent--fold-queue (list (cons session manifest))))
   (romacs-agent--fold-next))
 
