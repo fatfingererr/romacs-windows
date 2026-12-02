@@ -236,6 +236,7 @@ impl LayoutEngine {
         let mut frame = last.frame.clone();
         stamp(&mut frame, presentation)?;
         frame.background_alpha = snapshot.background_alpha;
+        frame.busy_logo_foreground = snapshot.chrome.focus.map(color);
         hide_cursors_off(&mut frame, snapshot);
         Ok((frame, last.ends.clone()))
     }

@@ -43,6 +43,17 @@ fn the_retained_front_layer_excludes_filled_boxes() {
 }
 
 #[test]
+fn a_visible_busy_logo_is_never_baked_into_the_retained_scene() {
+    let mut render = super::GuiFrameRenderState::new_without_device(42, false);
+    render.set_current_frame(Some(FrameGlyphBuffer::with_size(96.0, 64.0)));
+    assert!(super::is_eligible(true, &render));
+    render.overlays.busy_since = Some(romacs_display_protocol::frame_time::observe_platform_now());
+    assert!(!super::is_eligible(true, &render));
+    render.overlays.busy_since = None;
+    assert!(super::is_eligible(true, &render));
+}
+
+#[test]
 fn a_hovered_or_pressed_pointer_appearance_forces_the_full_render() {
     let mut pointer = PointerAppearanceState::default();
     assert!(super::pointer_appearance_allowed(&pointer));

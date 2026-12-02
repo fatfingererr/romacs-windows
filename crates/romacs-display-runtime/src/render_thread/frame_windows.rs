@@ -309,8 +309,8 @@ pub(crate) struct ChromeState {
 pub(crate) struct OverlayState {
     pub visual_bell_start: Option<romacs_display_protocol::frame_time::EventTime>,
     pub(super) fps: FpsCounter,
-    /// The evaluator has been busy long enough to say so (busy_toast.rs).
-    pub busy: bool,
+    /// The start of the visible pulse (busy_toast.rs).
+    pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
 }
 
 /// One complete native input-method preedit update.
@@ -468,7 +468,7 @@ impl GuiFrameRenderState {
                     enabled: fps_enabled,
                     ..FpsCounter::default()
                 },
-                busy: false,
+                busy_since: None,
             },
             frame_post_src: None,
             native_content_src: None,

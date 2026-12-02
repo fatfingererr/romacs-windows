@@ -114,6 +114,7 @@ impl StencilTargets {
 pub(crate) struct RenderCaches {
     pub(crate) image: ImageCache,
     pub(crate) surface: ShaderSurfaceCache,
+    pub(super) busy_logo: Option<romacs_display_protocol::ImageId>,
 }
 
 /// Per-frame reusable vertex upload arenas.

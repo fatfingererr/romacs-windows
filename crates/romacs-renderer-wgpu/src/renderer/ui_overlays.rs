@@ -803,81 +803,65 @@ impl WgpuRenderer {
         surface_width: u32,
         surface_height: u32,
     ) {
-        // Green for good visibility, in linear.
-        self.render_text_badge(view, lines, glyph_atlas, (surface_width, surface_height), BadgePlace::TopRight, [0.0, 1.0, 0.0, 1.0]);
-    }
-
-    /// The evaluator's busy indicator: one quiet line at the bottom right,
-    /// above the echo area.
-    pub fn render_busy_badge(
-        &mut self,
-        view: &wgpu::TextureView,
-        label: &str,
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        surface_width: u32,
-        surface_height: u32,
-    ) {
-        self.render_text_badge(view, &[label.to_owned()], glyph_atlas, (surface_width, surface_height), BadgePlace::BottomRight, [0.8, 0.8, 0.8, 1.0]);
-    }
-
-    /// LINES of text in TEXT_COLOR on a translucent dark badge at PLACE.
-    fn render_text_badge(
-        &mut self,
-        view: &wgpu::TextureView,
-        lines: &[String],
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        (surface_width, surface_height): (u32, u32),
-        place: BadgePlace,
-        text_color: [f32; 4],
-    ) {
         if lines.is_empty() {
             return;
         }
 
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
-        let uniforms = Uniforms {
-            screen_size: [logical_w, logical_h],
-            time: 0.0,
-            content_alpha: 1.0,
-        };
-        let draw = self.parameters(uniforms.screen_size, uniforms.time);
-
+        let draw = self.parameters([logical_w, logical_h], 0.0);
         let char_width = glyph_atlas.default_char_width();
         let line_height = glyph_atlas.default_line_height();
-        let padding = 4.0_f32;
-        let line_spacing = 2.0_f32;
-
-        // Badge size: width = longest line, height = all lines
-        let max_text_w = lines
-            .iter()
-            .map(|l| l.chars().count() as f32 * char_width)
-            .fold(0.0_f32, f32::max);
+        let (padding, line_spacing) = (4.0, 2.0);
+        let columns = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
         let num_lines = lines.len() as f32;
-        let badge_w = max_text_w + padding * 2.0;
+        let badge_w = columns as f32 * char_width + padding * 2.0;
         let badge_h = num_lines * line_height + (num_lines - 1.0) * line_spacing + padding * 2.0;
         let badge_x = logical_w - badge_w - 4.0;
-        let badge_y = match place {
-            BadgePlace::TopRight => 4.0,
-            BadgePlace::BottomRight => logical_h - badge_h - 2.0 * line_height,
-        };
+        let badge_y = 4.0;
+        let badge = romacs_display_protocol::Rect::new(badge_x, badge_y, badge_w, badge_h);
+        self.draw_fps_badge_backing(view, badge, &draw);
 
-        // A translucent dark badge; the busy indicator's covers the text
-        // beneath it.
-        let bg = match place {
-            BadgePlace::TopRight => Color::new(0.0, 0.0, 0.0, 0.6),
-            BadgePlace::BottomRight => Color::new(0.02, 0.02, 0.025, 0.92),
-        };
+        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> = Vec::new();
+        for (li, line) in lines.iter().enumerate() {
+            let y = badge_y + padding + li as f32 * (line_height + line_spacing);
+            for (ci, ch) in line.chars().enumerate() {
+                let key = GlyphKey {
+                    charcode: ch as u32,
+                    face_id: FaceId::new(0),
+                    font_size_bits: 0.0_f32.to_bits(),
+                    x_bin: SubpixelBin::Zero,
+                    y_bin: SubpixelBin::Zero,
+                };
+                if let Some(handle) = glyph_atlas.get_or_create_atlas(
+                    &self.device,
+                    &self.queue,
+                    &key,
+                    None,
+                    SubpixelRequest::Disabled,
+                ) {
+                    overlay_glyphs.push((
+                        handle,
+                        badge_x + padding + ci as f32 * char_width,
+                        y,
+                        [0.0, 1.0, 0.0, 1.0],
+                    ));
+                }
+            }
+        }
+        self.render_overlay_glyphs(view, &mut overlay_glyphs, glyph_atlas, &draw);
+    }
+
+    fn draw_fps_badge_backing(
+        &mut self,
+        view: &wgpu::TextureView,
+        badge: romacs_display_protocol::Rect,
+        draw: &super::draw::DrawParameters,
+    ) {
+        let bg = Color::new(0.0, 0.0, 0.0, 0.6);
         let mut rect_vertices: Vec<RectVertex> = Vec::new();
-        self.add_rect(&mut rect_vertices, badge_x, badge_y, badge_w, badge_h, &bg);
+        self.add_rect(&mut rect_vertices, badge.x, badge.y, badge.width, badge.height, &bg);
 
-        let Some(rect_buffer) = self
-            .arenas
-            .rect
-            .upload(&self.device, &self.queue, &rect_vertices)
-        else {
-            return;
-        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -900,42 +884,10 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipelines.rect);
             pass.set_bind_group(0, draw.binding(), &[]);
-            pass.set_vertex_buffer(0, rect_buffer.buffer_slice());
-            pass.draw(0..rect_vertices.len() as u32, 0..1);
+            self.draw_rect_vertex_layer(&mut pass, &rect_vertices);
         }
         self.submit_commands(Some(encoder.finish()));
-
-        let font_size_bits = 0.0_f32.to_bits();
-        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> = Vec::new();
-        for (li, line) in lines.iter().enumerate() {
-            let y = badge_y + padding + li as f32 * (line_height + line_spacing);
-            for (ci, ch) in line.chars().enumerate() {
-                let key = GlyphKey {
-                    charcode: ch as u32,
-                    face_id: FaceId::new(0),
-                    font_size_bits,
-                    x_bin: SubpixelBin::Zero,
-                    y_bin: SubpixelBin::Zero,
-                };
-                if let Some(handle) = glyph_atlas.get_or_create_atlas(
-                    &self.device,
-                    &self.queue,
-                    &key,
-                    None,
-                    SubpixelRequest::Disabled,
-                ) {
-                    overlay_glyphs.push((
-                        handle,
-                        badge_x + padding + ci as f32 * char_width,
-                        y,
-                        text_color,
-                    ));
-                }
-            }
-        }
-        self.render_overlay_glyphs(view, &mut overlay_glyphs, glyph_atlas, &draw);
     }
 
     pub fn render_visual_bell(
@@ -1720,10 +1672,3 @@ impl WgpuRenderer {
 
 #[cfg(test)]
 mod tests;
-
-/// Where a text badge sits on the surface.
-#[derive(Clone, Copy)]
-enum BadgePlace {
-    TopRight,
-    BottomRight,
-}

@@ -384,15 +384,7 @@ impl RenderApp {
         // root/child presentation.
         self.process_video_frames(now);
 
-        // The busy indicator appears or goes on the last frame, which the
-        // evaluator does not repaint while it runs.
-        if self.busy_toast.update(now, || self.comms.evaluator_busy_for()) {
-            let shown = self.busy_toast.shown();
-            self.frame_windows.for_each_top_level_window_mut(|window_state| {
-                window_state.render.overlays.busy = shown;
-                window_state.render.compositor.dirty = true;
-            });
-        }
+        self.update_busy_toast(now);
         self.frame_windows.mark_active_top_level_visuals_dirty();
 
         // Stage 2 of the frame scheduling plan: legacy activity latches are

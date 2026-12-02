@@ -219,6 +219,7 @@ pub(in crate::render_thread) fn retained_scene_is_current(
 /// retained static scene, so their presence forces the full render path.
 pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
     render.overlays.visual_bell_start.is_some()
+        || render.overlays.busy_since.is_some()
         || render.has_ime_preedit()
         // The FPS counter is redrawn from a live timer every frame; the
         // retained scene would freeze it, so a full render is required

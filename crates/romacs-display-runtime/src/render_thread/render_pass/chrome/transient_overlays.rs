@@ -22,6 +22,7 @@
 use crate::render_thread::child_frames::ChildFrameManager;
 use crate::render_thread::cursor::CursorTarget;
 use crate::render_thread::frame_windows::{GuiFrameRenderState, ImePreedit};
+use romacs_display_protocol::FrameGlyphBuffer;
 use romacs_renderer_wgpu::WgpuRenderer;
 
 /// How long the visual-bell flash ramps down over.
@@ -168,17 +169,15 @@ pub(super) fn draw_fps(
     render.mark_dirty();
 }
 
-/// Say that the evaluator is busy and how to quit it (busy_toast.rs).
-pub(super) fn draw_busy(
+/// Sample the busy mark at the expected presentation time.
+pub(in crate::render_thread::render_pass) fn draw_busy(
     renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
+    render: &GuiFrameRenderState,
     surface_view: &wgpu::TextureView,
-    width: u32,
-    height: u32,
+    frame: &FrameGlyphBuffer,
+    size: (u32, u32),
 ) {
-    if !render.overlays.busy {
-        return;
-    }
-    let glyph_atlas = render.compositor.glyph_atlas.as_mut().unwrap();
-    renderer.render_busy_badge(surface_view, crate::render_thread::busy_toast::LABEL, glyph_atlas, width, height);
+    let Some(start) = render.overlays.busy_since else { return };
+    let age = renderer.frame_sample().since_at_presentation(start);
+    renderer.render_busy_logo(surface_view, frame, size, age);
 }

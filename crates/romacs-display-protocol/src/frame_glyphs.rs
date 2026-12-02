@@ -1070,6 +1070,8 @@ pub struct FrameGlyphBuffer {
 
     /// The windows drawn as panes over the glyphs, none in GNU's look.
     pub panes: Vec<Pane>,
+    /// The pane-focus face's foreground, also used to tint the busy mark.
+    pub busy_logo_foreground: Option<Color>,
     /// The windows owners lay out, drawn over the glyphs as pane pictures.
     pub foreign_panes: Vec<crate::foreign_pane::ForeignPaneEntry>,
 
@@ -1197,7 +1199,7 @@ impl FrameGlyphBuffer {
             status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects, panes).
-            window_infos: _, foreign_panes: _,
+            window_infos: _, foreign_panes: _, busy_logo_foreground: _,
             layer: _,
             frame_alpha: _,
             no_accept_focus: _,
@@ -1514,6 +1516,7 @@ impl FrameGlyphBuffer {
             presented_hit_index: crate::presented_pointer::PresentedHitIndex::default(),
             window_infos: Vec::new(),
             panes: Vec::new(),
+            busy_logo_foreground: None,
             foreign_panes: Vec::new(),
             status_bar: None,
             status_bar_places: Vec::new(),

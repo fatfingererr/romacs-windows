@@ -1,5 +1,5 @@
-//! The busy indicator: a quiet "Evaluating… C-g to quit" shown over the
-//! last frame while the evaluator has run one command for more than
+//! The busy indicator: a pulsing Romacs mark shown over the last frame
+//! while the evaluator has run one command for more than
 //! [`SHOW_AFTER`], drawn by the render thread alone (the evaluator is
 //! busy, so it paints nothing).
 //!
@@ -7,25 +7,22 @@
 //! it sends arms a check: [`SHOW_AFTER`] later it asks how long the
 //! evaluator has been busy (`InputInterrupt::busy_for`), and asks again
 //! when its command could have run that long, or, while the indicator
-//! shows, every [`RECHECK`] to notice the end. The evaluator stamps when
-//! each command starts: keys that follow each other quickly, each its own
+//! shows, every [`TICK`] to animate and notice the end. The evaluator
+//! stamps when each command starts: keys that follow each other quickly, each its own
 //! short command, never show the indicator however long they last.
 use romacs_display_protocol::frame_time::EventTime;
 use std::time::Duration;
 
 /// How long the evaluator runs one command before the indicator shows.
 pub(super) const SHOW_AFTER: Duration = Duration::from_millis(300);
-/// How often a shown indicator checks that the evaluator is still busy.
-const RECHECK: Duration = Duration::from_millis(100);
-
-/// What the indicator says.
-pub(crate) const LABEL: &str = "Evaluating\u{2026} C-g to quit";
+/// A slow pulse needs only twenty redraws a second.
+const TICK: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
 pub(super) struct BusyToast {
     /// When to ask the evaluator next, if at all.
     due: Option<EventTime>,
-    shown: bool,
+    shown_since: Option<EventTime>,
 }
 
 impl BusyToast {
@@ -35,9 +32,9 @@ impl BusyToast {
         self.due = Some(self.due.map_or(at, |due| due.min(at)));
     }
 
-    /// Whether the indicator shows.
-    pub(super) fn shown(&self) -> bool {
-        self.shown
+    /// When the current pulse started, if visible.
+    pub(super) fn shown_since(&self) -> Option<EventTime> {
+        self.shown_since
     }
 
     /// When to check next, if at all.
@@ -46,15 +43,29 @@ impl BusyToast {
     }
 
     /// At NOW, when a check is due, ask `busy_for` how long the evaluator
-    /// has run its command: whether the indicator appeared or went.
+    /// has run its command. Redraw if the indicator shows or just went away.
     pub(super) fn update(&mut self, now: EventTime, busy_for: impl FnOnce() -> Option<Duration>) -> bool {
         if self.due.is_none_or(|due| now < due) {
             return false;
         }
+        let was_shown = self.shown_since.is_some();
         let busy = busy_for();
         let shown = busy.is_some_and(|ran| ran >= SHOW_AFTER);
-        self.due = busy.map(|ran| now.plus(if shown { RECHECK } else { SHOW_AFTER.saturating_sub(ran) }));
-        std::mem::replace(&mut self.shown, shown) != shown
+        self.shown_since = shown.then_some(self.shown_since.unwrap_or(now));
+        self.due = busy.map(|ran| now.plus(if shown { TICK } else { SHOW_AFTER.saturating_sub(ran) }));
+        was_shown || shown
+    }
+}
+
+impl super::RenderApp {
+    pub(super) fn update_busy_toast(&mut self, now: EventTime) {
+        if self.busy_toast.update(now, || self.comms.evaluator_busy_for()) {
+            let shown_since = self.busy_toast.shown_since();
+            self.frame_windows.for_each_top_level_window_mut(|window| {
+                window.render.overlays.busy_since = shown_since;
+                window.render.mark_dirty();
+            });
+        }
     }
 }
 
@@ -74,12 +85,15 @@ mod tests {
         assert_eq!(toast.deadline(), Some(start.plus(SHOW_AFTER)));
         assert!(!toast.update(start.plus(ms(100)), || panic!("not due: the evaluator is not asked")));
         assert!(toast.update(start.plus(SHOW_AFTER), || Some(SHOW_AFTER)), "busy since the key: shown");
-        assert!(toast.shown());
-        assert_eq!(toast.deadline(), Some(start.plus(SHOW_AFTER + RECHECK)));
-        assert!(!toast.update(start.plus(ms(2000)), || Some(ms(2000))));
+        assert_eq!(toast.shown_since(), Some(start.plus(SHOW_AFTER)));
+        assert_eq!(toast.deadline(), Some(start.plus(SHOW_AFTER + TICK)));
+        assert!(!toast.update(start.plus(SHOW_AFTER + ms(49)), || panic!("not due")));
+        assert!(toast.update(start.plus(SHOW_AFTER + TICK), || Some(SHOW_AFTER + TICK)));
+        assert_eq!(toast.shown_since(), Some(start.plus(SHOW_AFTER)), "pulse keeps its origin");
         assert!(toast.update(start.plus(ms(3000)), || None), "idle: gone");
-        assert!(!toast.shown());
+        assert_eq!(toast.shown_since(), None);
         assert_eq!(toast.deadline(), None, "nothing to check until the next key");
+        assert!(!toast.update(start.plus(ms(4000)), || panic!("idle")));
     }
 
     #[test]
@@ -88,7 +102,7 @@ mod tests {
         let mut toast = BusyToast::default();
         toast.arm(start);
         assert!(!toast.update(start.plus(SHOW_AFTER), || None));
-        assert!(!toast.shown());
+        assert_eq!(toast.shown_since(), None);
         assert_eq!(toast.deadline(), None);
     }
 
@@ -102,7 +116,7 @@ mod tests {
             let now = start.plus(ms(25 * key));
             toast.arm(now);
             assert!(!toast.update(now, || Some(ms(10))), "key {key}");
-            assert!(!toast.shown());
+            assert_eq!(toast.shown_since(), None);
         }
     }
 
@@ -122,9 +136,9 @@ mod tests {
         assert!(toast.update(start.plus(SHOW_AFTER), || Some(SHOW_AFTER)));
         let later = start.plus(ms(1000));
         assert!(toast.update(later, || Some(ms(40))), "another command: hidden until it lasts");
-        assert!(!toast.shown());
+        assert_eq!(toast.shown_since(), None);
         assert_eq!(toast.deadline(), Some(later.plus(ms(260))), "asked again when it could have");
         assert!(toast.update(later.plus(ms(260)), || Some(SHOW_AFTER)));
-        assert!(toast.shown());
+        assert_eq!(toast.shown_since(), Some(later.plus(ms(260))));
     }
 }

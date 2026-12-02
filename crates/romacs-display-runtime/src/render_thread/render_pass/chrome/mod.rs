@@ -102,8 +102,8 @@ pub(super) fn render_frame_window_overlays_with_toolbar_resources(
         renderer,
         render,
         surface_view,
-        native.content_size().0,
-        native.content_size().1,
+        frame,
+        native.content_size(),
     );
     Ok(())
 }
