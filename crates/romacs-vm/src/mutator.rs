@@ -55,7 +55,7 @@ pub(crate) struct Mutator {
     /// eval.c:990-996, consing onto the `internal-interpreter-environment'
     /// that readevalloop binds once per file). Saved and restored per load.
     // GC_CLASS(Free)
-    pub(crate) file_specials: NameSet<String>,
+    pub(crate) file_specials: crate::LocalSpecials,
     /// Set by the loader for exactly one root compilation of a file's form,
     /// so that compilation (and nothing nested in it) starts from
     /// `file_specials`.

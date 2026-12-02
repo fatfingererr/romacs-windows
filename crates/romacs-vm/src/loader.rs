@@ -33,7 +33,7 @@ pub(super) struct Loader {
     /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
     /// The outer file's `(defvar X)`s, saved by each load in progress.
-    file_specials: Vec<NameSet<String>>,
+    file_specials: Vec<LocalSpecials>,
     /// The last compiled load's local specials memo, with the slots its
     /// names resolve to: another load's units start a memo of their own.
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
@@ -633,7 +633,7 @@ impl Vm {
         let form = self.expansion_form(form, 0)?;
         let declared = self.environment_specials(environment);
         self.enter_regime(eager == Value::NIL, true, environment == Value::NIL);
-        self.mutator.file_specials = declared;
+        self.mutator.file_specials = declared.into();
         Ok(form)
     }
     /// The names a readevalloop ENVIRONMENT declares special: every symbol

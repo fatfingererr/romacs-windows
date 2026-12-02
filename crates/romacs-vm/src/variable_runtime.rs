@@ -815,7 +815,7 @@ impl Vm {
     }
     /// What `special_cache' answers hold under: a specials change since
     /// moves it (an insertion that matters grows `specials').
-    fn special_key(&self) -> u64 {
+    pub(crate) fn special_key(&self) -> u64 {
         ((self.specials.len() as u64) << 24 ^ self.special_changes) + 1
     }
     /// `slot_is_special', remembered per slot until specials change: the
