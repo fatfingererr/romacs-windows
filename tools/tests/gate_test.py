@@ -26,20 +26,19 @@ def pinned_fixture(test, repo):
     return binary
 
 
-def forge_job(cmd):
-    """(the frozen gate, the inner gate's arguments, its environment) of forge
-    COMMAND, its job under the deadline; the job file is read while it exists."""
-    payload = cmd[cmd.index('--') + 1:]
-    assert payload[:3] == ['timeout', '--kill-after=60', f'{gate.DEADLINE_MINUTES}m'], payload[:3]
-    assert payload[3] == gate.sys.executable and payload[5] == gate.JOB_FLAG, payload
-    path = pathlib.Path(payload[6])
-    assert path.stat().st_mode & 0o777 == 0o600
-    job = json.loads(path.read_text())
-    return payload[4], job['argv'], job['environment']
+def inner_job(cmd):
+    """(the frozen gate, the inner gate's arguments) of the job COMMAND, in its
+    capped scope under the deadline."""
+    scope = cmd[:cmd.index('--') + 1]
+    assert scope[:4] == ['systemd-run', '--user', '--scope', '--quiet'], scope
+    job = cmd[len(scope):]
+    assert job[:3] == ['timeout', '--kill-after=60', f'{gate.DEADLINE_MINUTES}m'], job[:3]
+    assert job[3] == gate.sys.executable, job
+    return job[4], job[5:]
 
 
 def finished(code):
-    """A forge process that ended with CODE before announcing a job."""
+    """A job process that ended with CODE."""
     return mock.Mock(stdout=io.StringIO(''), poll=mock.Mock(return_value=code), returncode=code,
                      wait=mock.Mock(return_value=code))
 
@@ -132,15 +131,6 @@ class FixtureProvisioning(unittest.TestCase):
 
 
 class PortableToolTrust(unittest.TestCase):
-    def test_romacs_forge_names_forge_before_the_path(self):
-        with mock.patch.dict(os.environ, {'ROMACS_FORGE': '/chosen/bin/forge', 'ROMACS_GATE_CACHE': 'relative'}), \
-             mock.patch.object(shutil, 'which', return_value='/on/path/forge'):
-            local_loader = importlib.machinery.SourceFileLoader('local_gate', gate.__file__)
-            module = importlib.util.module_from_spec(importlib.util.spec_from_loader('local_gate', local_loader))
-            local_loader.exec_module(module)
-        self.assertEqual(module.FORGE, '/chosen/bin/forge')
-        self.assertEqual(module.CACHE, pathlib.Path.cwd() / 'relative')  # one root, wherever the job runs
-
     def test_mutable_usr_directory_is_not_an_immutable_tool_closure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -582,7 +572,6 @@ class GateArguments(unittest.TestCase):
         self.oracle = pinned_fixture(self, self.root)
         (self.root / 'tools').mkdir()
         (self.root / 'tools/gate').write_bytes(pathlib.Path(gate.__file__).read_bytes())
-        self.enterContext(mock.patch.object(gate, 'FORGE', '/bin/true'))
         self.enterContext(mock.patch.object(gate, 'start_sccache'))
         self.runtime = self.root / 'run-user'
         self.runtime.mkdir(mode=0o700)
@@ -638,10 +627,10 @@ class GateArguments(unittest.TestCase):
 
 
     def slot_command(self, options):
-        """The forge command the gate runs, its job's environment kept in
-        self.environment (the file is gone once the gate returns)."""
-        def admitted(cmd):
-            self.frozen, self.payload, self.environment = forge_job(cmd)
+        """The job command the gate runs, its environment kept in
+        self.environment."""
+        def admitted(cmd, environment):
+            (self.frozen, self.payload), self.environment = inner_job(cmd), environment
             return finished(23)
         with mock.patch.object(gate.sys, 'argv', ['gate', '--lane', 'velocity-N4', *options,
                                                 'focused', 'test(n4_selected)']), \
@@ -649,15 +638,8 @@ class GateArguments(unittest.TestCase):
             self.assertEqual(gate.main(), 23)
         call.assert_called_once()
         cmd = call.call_args.args[0]
-        forge = cmd[:cmd.index('--')]
-        self.assertEqual(forge[:4], ['/bin/true', 'run', '--class', 'heavy'])
-        self.assertIn('--wait', forge)
-        run_dir = pathlib.Path(self.payload[self.payload.index('--run-dir') + 1])
-        job = pathlib.Path(cmd[-1])
-        self.assertEqual(job.parent, self.runtime, 'the caller environment stays out of the cache and any worktree')
-        self.assertEqual(list(self.runtime.iterdir()), [], 'the caller environment is not left behind')
         self.assertEqual(self.environment['CARGO_TARGET_DIR'], str(gate.CACHE / 'lanes/velocity-N4/target'))
-        self.assertEqual(forge[forge.index('--lock') + 1], str(gate.CACHE / 'lanes/velocity-N4/forge.lock'))
+        self.assertTrue((gate.CACHE / 'lanes/velocity-N4/queue.lock').is_file())
         return cmd
 
     def assert_nextest_threads(self, cmd, core, display):
@@ -739,49 +721,14 @@ class GateArguments(unittest.TestCase):
     def test_default_threads_reach_inner_nextest(self):
         self.assert_nextest_threads(self.slot_command([]), 1, 1)
 
-    def test_default_memory_limit_reaches_admission(self):
-        # forge's --mem is half the job's MemoryMax: 34G stays the cap.
-        cmd = self.slot_command([])
-        self.assertEqual(cmd[cmd.index('--mem') + 1], '17')
-        self.assertEqual(self.slot_command(['--mem', '9G'])[cmd.index('--mem') + 1], '5')
-        with self.assertRaises(SystemExit):
-            self.slot_command(['--mem', 'lots'])
-
-    def test_a_missing_forge_is_named_before_any_job(self):
-        with mock.patch.object(gate, 'FORGE', str(self.root / 'no-forge')), \
-             mock.patch.object(gate.sys, 'argv', ['gate', 'focused', 'all()']), \
-             mock.patch.object(gate.subprocess, 'Popen', wraps=gate.subprocess.Popen) as popen, \
-             self.assertRaisesRegex(SystemExit, 'ROMACS_FORGE'):
-            gate.gate_main()
-        self.assertFalse([c for c in popen.call_args_list if c.args[0][:1] == [str(self.root / 'no-forge')]])
-
-    def follow(self, script):
-        process = subprocess.Popen([gate.sys.executable, '-c', script], stdout=subprocess.PIPE, text=True)
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            code = gate.followed(process)
-        return code, output.getvalue()
-
-    def test_the_job_s_log_is_followed_until_forge_ends(self):
-        log = self.root / 'job.log'
-        script = (f'import pathlib, sys, time\nprint("forge-heavy-gate-x {log}", flush=True)\n'
-                  f'pathlib.Path({str(log)!r}).write_text("gate: GREEN\\n")\ntime.sleep(1.5)\nsys.exit(7)\n')
-        self.assertEqual(self.follow(script), (7, 'gate: GREEN\n'))
-
-    def test_a_log_path_with_spaces_is_followed(self):
-        log = self.root / 'with space' / 'job.log'
-        log.parent.mkdir()
-        log.write_text('gate: RED\n')
-        self.assertEqual(self.follow(f'print("forge-heavy-gate-x {log}", flush=True)'), (0, 'gate: RED\n'))
-
     def launch_args(self):
         return argparse.Namespace(threads=1, display_threads=1, jobs=None, mem='34G')
 
-    def test_an_interrupt_reaches_forge_once_and_its_exit_is_the_gate_s(self):
+    def test_an_interrupt_reaches_the_job_once_and_its_exit_is_the_gate_s(self):
         ready = self.root / 'ready'
         script = ('import pathlib, signal, sys, time\n'
                   'signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))\n'
                   f'pathlib.Path({str(ready)!r}).touch()\n'
-                  'print("forge-heavy-gate-x /nonexistent/job.log", flush=True)\n'
                   'time.sleep(30)\nsys.exit(0)\n')
         def interrupt():
             while not ready.exists():
@@ -792,51 +739,43 @@ class GateArguments(unittest.TestCase):
         run_dir = self.root / 'run'
         run_dir.mkdir()
         started = time.monotonic()
-        with mock.patch.object(gate, 'spawn', lambda command: subprocess.Popen(
-                 [gate.sys.executable, '-c', script], stdout=subprocess.PIPE, text=True, start_new_session=True)), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(gate, 'spawn', lambda command, environment: subprocess.Popen(
+                 [gate.sys.executable, '-c', script], start_new_session=True)):
             self.assertEqual(gate.launch(run_dir, 'g', self.launch_args(), ['--inner', 'build']), 143)
         self.assertLess(time.monotonic() - started, 20)
         self.assertIs(gate.signal.getsignal(gate.signal.SIGTERM), gate.signal.SIG_DFL)
-        self.assertEqual(list(self.runtime.iterdir()), [])
 
-    def test_an_interrupt_before_forge_starts_means_it_never_starts(self):
+    def test_an_interrupt_before_the_job_starts_means_it_never_starts(self):
         run_dir = self.root / 'run'
         run_dir.mkdir()
         with mock.patch.object(gate, 'start_sccache', lambda: os.kill(os.getpid(), gate.signal.SIGHUP)), \
              mock.patch.object(gate, 'spawn') as spawn:
             self.assertEqual(gate.launch(run_dir, 'g', self.launch_args(), ['--inner', 'build']), 143)
         spawn.assert_not_called()
-        self.assertEqual(list(self.runtime.iterdir()), [])
 
-    def test_forge_killed_by_a_signal_is_128_plus_it(self):
-        self.assertEqual(self.follow('import os, signal; os.kill(os.getpid(), signal.SIGTERM)'), (143, ''))
+    def test_a_job_killed_by_a_signal_is_128_plus_it(self):
+        run_dir = self.root / 'run'
+        run_dir.mkdir()
+        script = 'import os, signal; os.kill(os.getpid(), signal.SIGTERM)'
+        with mock.patch.object(gate, 'spawn', lambda command, environment: subprocess.Popen(
+                 [gate.sys.executable, '-c', script], start_new_session=True)):
+            self.assertEqual(gate.launch(run_dir, 'g', self.launch_args(), ['--inner', 'build']), 143)
 
-    def test_a_cache_with_a_dollar_is_refused_before_systemd_expands_it(self):
-        with mock.patch.object(gate, 'CACHE', self.root / 'gate-${USER}'), \
-             self.assertRaisesRegex(SystemExit, 'without one'):
-            gate.forge_command(self.root / 'run', 'g', '34G', ['true'])
+    def test_the_memory_cap_reaches_the_job_s_scope(self):
+        cap = lambda cmd: next(w for w in cmd if w.startswith('MemoryMax='))
+        self.assertEqual(cap(self.slot_command([])), 'MemoryMax=34G')
+        self.assertEqual(cap(self.slot_command(['--mem', '9G'])), 'MemoryMax=9G')
+        self.assertEqual(cap(self.slot_command(['--mem', '1500M'])), 'MemoryMax=2G')
+        with self.assertRaises(SystemExit):
+            self.slot_command(['--mem', 'lots'])
 
-    def test_the_job_file_never_goes_to_tmpdir_or_the_cache(self):
-        inside = self.root / 'tmp-in-worktree'
-        inside.mkdir()
-        with mock.patch.dict(os.environ, TMPDIR=str(inside)):
-            path = gate.save_job({'SECRET': 'x'}, ['build'])
-        self.addCleanup(path.unlink)
-        self.assertEqual(path.parent, self.runtime)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root / 'absent')), \
-             mock.patch.object(gate.os.path, 'isdir', lambda d: d == str(inside)), \
-             self.assertRaisesRegex(SystemExit, 'no runtime directory'):
-            gate.save_job({}, [])
-
-    def test_a_long_lane_gets_a_bounded_unique_job_name(self):
-        lane = 'l' * 220
-        run_dir = self.root / f'{lane}-20261122-083517-kzgfdkdx'
-        cmd = gate.forge_command(run_dir, lane, '34G', ['true'])
-        name = cmd[cmd.index('--name') + 1]
-        self.assertLessEqual(len(name), 80)
-        self.assertTrue(name.endswith('-20261122-083517-kzgfdkdx'), name)
+    def test_the_job_runs_the_frozen_gate_under_the_deadline(self):
+        run_dir = self.root / 'run'
+        run_dir.mkdir()
+        with mock.patch.object(gate, 'spawn', return_value=finished(0)) as spawn:
+            self.assertEqual(gate.launch(run_dir, 'g', self.launch_args(), ['--inner', 'build']), 0)
+        frozen, argv = inner_job(spawn.call_args.args[0])
+        self.assertEqual((frozen, argv), (str(run_dir / 'gate'), ['--inner', 'build']))
 
     def test_a_group_is_a_name_never_a_path(self):
         for group in ('../escape', '/abs', 'shared/', '.hidden', ''):
@@ -848,35 +787,12 @@ class GateArguments(unittest.TestCase):
             spawn.assert_not_called()
 
     def test_groups_named_like_another_group_s_locks_run_side_by_side(self):
-        for group in ('shared', 'shared.lock', 'shared.lease', 'forge.lock'):
+        for group in ('shared', 'shared.lock', 'shared.lease', 'queue.lock'):
             with self.subTest(group=group):
                 lease = gate.group_lease(group)
                 self.assertIsNotNone(lease)
                 self.addCleanup(lease.close)
-                gate.forge_command(self.root / 'run-x', group, '34G', ['true'])
-
-    def test_the_inner_gate_starts_again_as_its_job_file_says(self):
-        path = self.root / 'job.json'
-        environment = {'ROMACS_GATE_CACHE': '/caller/cache', 'PATH': '/caller/bin'}
-        path.write_text(json.dumps({'environment': environment,
-                                    'argv': ['--inner', '--expr', 'test(${HOME})', '--group', 'g', 'build']}))
-        with mock.patch.object(gate.sys, 'argv', ['frozen-gate', gate.JOB_FLAG, str(path)]), \
-             mock.patch.object(gate.os, 'execve', side_effect=SystemExit(0)) as execve, \
-             self.assertRaises(SystemExit):
-            gate.gate_main()
-        program, args, given = execve.call_args.args
-        self.assertEqual(args, [program, 'frozen-gate', '--inner', '--expr', 'test(${HOME})', '--group', 'g', 'build'])
-        self.assertEqual(given, environment)
-        self.assertFalse(path.exists(), 'the caller environment is read once, then gone')
-
-    def test_a_submitted_gate_without_the_forge_job_is_named(self):
-        path = self.root / 'tools/gate'
-        path.write_text('# a gate from before forge admitted it\n')
-        subprocess.run(['git', 'add', 'tools/gate'], cwd=self.root, check=True)
-        with mock.patch.object(gate.sys, 'argv', ['gate', '--staged', 'focused', 'all()']), \
-             mock.patch.object(gate, 'spawn') as spawn, self.assertRaisesRegex(SystemExit, 'predates its forge job'):
-            gate.gate_main()
-        spawn.assert_not_called()
+                self.addCleanup(gate.group_queue(group).close)
 
     def test_explicit_jobs_is_forwarded_unchanged(self):
         for jobs in (3, 8):
@@ -918,7 +834,7 @@ class Receipts(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {'CARGO_HOME': str(self.root / 'cargo'),
                                                        'ROMACS_SCCACHE': '/bin/true',
                                                        'XDG_RUNTIME_DIR': str(self.root / 'run-user')}, clear=False))
-        self.enterContext(mock.patch.multiple(gate, ORACLE=str(self.oracle), FORGE='/bin/true',
+        self.enterContext(mock.patch.multiple(gate, ORACLE=str(self.oracle),
                                              SCCACHE='/bin/true', start_sccache=mock.DEFAULT))
         original = gate.out
         self.rustc = self.enterContext(mock.patch.object(gate, 'out', wraps=gate.out))
@@ -941,9 +857,9 @@ class Receipts(unittest.TestCase):
             os.chdir(previous)
 
     def submit(self, mode='full', *options):
-        def slot(cmd):
+        def slot(cmd, environment):
             self.after_submission()
-            frozen, payload, environment = forge_job(cmd)
+            frozen, payload = inner_job(cmd)
             self.run_dir = pathlib.Path(payload[payload.index('--run-dir') + 1])
             self.assertEqual(pathlib.Path(frozen).read_bytes(), (self.wt / 'tools/gate').read_bytes())
             def admitted():

@@ -97,7 +97,7 @@ follows it."
 (defconst eldoc-bounded-tests--unit
   (concat "(defun eldoc-bounded-tests--k (alpha beta)\n  \"Doc.\"\n"
           "  (eldoc-bounded-tests--g alpha (eldoc-bounded-tests--f beta 1)))\n\n"
-          (apply #'concat (make-list 8 ";; 2026-11-28T15:03:24 INFO job=forge stage=syntax result=passed\n"))
+          (apply #'concat (make-list 8 ";; 2026-11-28T15:03:24 INFO job=build stage=syntax result=passed\n"))
           "\n")
   "One unit of a large Elisp buffer: a form and log comment lines.")
 

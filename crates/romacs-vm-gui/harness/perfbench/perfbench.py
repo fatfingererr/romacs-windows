@@ -2233,7 +2233,7 @@ def runtime_of(args):
 
 def commit_of(args):
     """--commit, else the build.json beside the binary, or at the root of
-    its installation (beside its bin/), where forge writes it."""
+    its installation (beside its bin/), where an install writes it."""
     if args.commit:
         return args.commit
     binary = Path(args.romacs).resolve()

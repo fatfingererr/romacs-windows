@@ -67,7 +67,7 @@ passes.  A measured figure with no bar is reported as "no bar yet".  A
 figure whose bar is "report" is measured for information only.  A bar
 without its measurement fails.  --write-bars FILE writes the counts as
 measured and the instruction and cons ceilings a tenth higher.  It requires
-branch beta or FORGE_TRUNK_JOB=1.
+branch beta or ROMACS_TRUNK_JOB=1.
 
 --record profiles each scenario's steps with `perf record', enabled by the
 session at its first step and disabled after its last reading, and writes
@@ -322,7 +322,7 @@ def run(binary, home, selected, bars, args):
 
 def bar_writer_allowed(root):
     """Allow recording from the source checkout's beta branch or a trunk job."""
-    if os.environ.get('FORGE_TRUNK_JOB') == '1':
+    if os.environ.get('ROMACS_TRUNK_JOB') == '1':
         return True
     env = {key: value for key, value in os.environ.items()
            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
@@ -353,7 +353,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=300, help='seconds per session')
     args = parser.parse_args()
     if args.write_bars and not bar_writer_allowed(HERE):
-        parser.error('--write-bars requires beta or FORGE_TRUNK_JOB=1')
+        parser.error('--write-bars requires beta or ROMACS_TRUNK_JOB=1')
     if args.steps < 1:
         parser.error('--steps: at least one step')
     args.output = args.output.resolve()
