@@ -1,8 +1,8 @@
 # tools
-Checks and runners for branches and the merge queue.
+Checks and runners for branches and builds.
 
 ## Boundary
-- A check lives here as a command a person, a lane and the queue run alike; its
+- A check lives here as a command a person, a lane and a build run alike; its
   rules and lists live in `tools/lib/`, each with its tests in `tools/tests/`.
 - `tools/lib/impact.py` is the one map from changed paths to what must run: the
   Rust tests (whole packages, single test files), the live harnesses, the
@@ -50,7 +50,7 @@ Checks and runners for branches and the merge queue.
   newer mtimes only): give each its own target, or touch both tests dirs first.
 
 ## Decisions
-- The structural rules that run the compiler (`SLOW_RULES`) are the queue's:
+- The structural rules that run the compiler (`SLOW_RULES`) are `tools/gate`'s:
   `tools/dev-check` runs the rest of what `impact.py` selects.
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.

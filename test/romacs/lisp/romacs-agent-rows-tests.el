@@ -195,15 +195,11 @@
   (should (equal (romacs-agent-rows-outcome "") ""))
   (should (equal (substring-no-properties (romacs-agent-rows-ended "some_tool" nil "● some_tool" "{\"state\":\"done\"}"))
                  "● some_tool · done"))
-  ;; A command's: a commit, a request queued.
+  ;; A command's: a commit.
   (should (equal (substring-no-properties
                   (romacs-agent-rows-tests--draw "Bash" :ended (romacs-agent-rows-tests--table "command" "git commit -S -m x")
                                                  "[fix/a 8d19aa448] agents: Do it\n 2 files changed"))
                  "$ git commit -S -m x · ✓ committed 8d19aa448 agents: Do it"))
-  (should (equal (substring-no-properties
-                  (romacs-agent-rows-tests--draw "Bash" :ended (romacs-agent-rows-tests--table "command" "forge submit feat/x")
-                                                 "20261120T182628-feat-x-6c8da7d2\n"))
-                 "$ forge submit feat/x · ⇡ queued 20261120T182628-feat-x-6c8da7d2"))
   ;; A command longer than a row holds says its description; RET, itself.
   (should (equal (romacs-agent-rows-tests--draw "Bash" :row (romacs-agent-rows-tests--table
                                                             "command" (make-string 80 ?x) "description" "List the worktrees"))

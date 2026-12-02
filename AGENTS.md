@@ -390,17 +390,15 @@ standalone Cargo execution without it.
 
 - `beta` is the development branch. `master` holds releases only: a release
   fast-forwards it to a fully checked `beta` commit and tags it.
-- Never commit to, merge into or reset `beta` or `master`. A local
-  reference-transaction hook refuses it (`tools/hooks/`, installed by
-  `tools/git-setup`).
+- Never commit to `beta`, and never move `master` outside a release. A local
+  reference-transaction hook allows only forward moves of `beta`
+  (`tools/hooks/`, installed by `tools/git-setup`).
 - Work on your own branch in its own worktree, started from `beta`, and merge
   `beta` in as it moves.
-- Before submitting, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
+- Before landing, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
   in a Romacs session): the merge forecast with `beta`, tracked generated files,
   the lint of the Lisp the branch touches, and the Rust tests the change can reach
   (`tools/lib/impact.py`), each finding with its fix.
-- A branch lands through the merge queue: signed commits, the full check, then
-  a submitted request. The queue merges requests onto `beta` in order and
-  reruns what each merge changes.
-- A session without the queue's tools leaves its branch committed and checked,
-  and reports the branch name.
+- To land, with signed commits: merge `beta` into the branch, run the dev-check,
+  fix what fails, then move `beta` forward to the branch with `git update-ref`
+  (giving `beta`'s old commit, so a moved `beta` refuses).
