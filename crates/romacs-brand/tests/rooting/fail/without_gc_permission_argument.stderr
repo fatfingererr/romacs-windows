@@ -12,7 +12,7 @@ error[E0277]: the trait bound `romacs_brand::Gc<'_, 'b>: romacs_brand::Plain` is
             (A, B, C, D)
             Arc<T>
             Box<T>
-            Option<T>
+            Instant
           and $N others
 note: required by a bound in `romacs_brand::without_gc`
  --> src/lib.rs
