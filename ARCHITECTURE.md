@@ -78,7 +78,7 @@ Each top-level entry, and what it holds:
 - `flake.nix` and `flake.lock`: the toolchain and packages.
 - `Makefile`: the gates and Lisp checks; `.github/`: CI.
 - `.gitattributes`, `.gitignore`, `README.md`, `AGENTS.md`,
-  `ARCHITECTURE.md`, `COPYING`.
+  `ARCHITECTURE.md`, `COPYING`, `NOTICE`.
 
 A new top-level entry is named here; `tools/lib/smells.py` fails while one is
 not.

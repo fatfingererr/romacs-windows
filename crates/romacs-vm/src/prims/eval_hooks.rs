@@ -95,7 +95,7 @@ fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, mut val: Value, hoo
             let global = default_value(cx, sym)?.ok_or_else(|| Fault::VoidVariable(sym))?;
             if global != Value::NIL {
                 match cx.pair(global) {
-                    Some((head, _)) if head != cx.intern("lambda") => {
+                    Some((head, _)) if head != cx.head_symbol(crate::head_symbols::Head::Lambda) => {
                         return walk_global(cx, args, sym, val, global, hooks, mode);
                     }
                     _ => return call_then(cx, global, ran_local, args, &[sym, val], hooks, mode),

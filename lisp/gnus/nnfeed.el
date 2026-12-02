@@ -3,7 +3,7 @@
 ;; Copyright (C) 2023, 2025-2026 Free Software Foundation, Inc.
 ;; Author: Daniel Semyonov <daniel@dsemy.com>
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
 ;; nnfeed is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by

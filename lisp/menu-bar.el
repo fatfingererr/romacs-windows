@@ -7,20 +7,20 @@
 ;; Keywords: internal, mouse
 ;; Package: emacs
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;; Avishai Yacobi suggested some menu rearrangements.
 
@@ -2109,9 +2109,6 @@ key, a click, or a menu-item"))
                   :help "Man-page docs for external commands and libraries"))
     (define-key menu [sep2]
       menu-bar-separator)
-    (define-key menu [order-emacs-manuals]
-      '(menu-item "Ordering Manuals" view-order-manuals
-                  :help "How to order manuals from the Free Software Foundation"))
     (define-key menu [lookup-subject-in-all-manuals]
       '(menu-item "Lookup Subject in all Manuals..." info-apropos
                   :help "Find description of a subject in all installed manuals"))
@@ -2133,9 +2130,6 @@ key, a click, or a menu-item"))
 
 (defvar menu-bar-help-menu
   (let ((menu (make-sparse-keymap "Help")))
-    (define-key menu [about-gnu-project]
-      '(menu-item "About GNU" describe-gnu-project
-                  :help "About the GNU System, GNU Project, and GNU/Linux"))
     (define-key menu [about-emacs]
       '(menu-item "About Emacs" about-emacs
                   :help "Display version number, copyright info, and basic help"))
@@ -2149,7 +2143,7 @@ key, a click, or a menu-item"))
                   :help "Show the Emacs license (GPL)"))
     (define-key menu [getting-new-versions]
       '(menu-item "Getting New Versions" describe-distribution
-                  :help "How to get the latest version of Emacs"))
+                  :help "Where to get the latest version of Romacs"))
     (define-key menu [sep2]
       menu-bar-separator)
     (define-key menu [external-packages]
@@ -2174,7 +2168,7 @@ key, a click, or a menu-item"))
                   :help "Our doctor will help you feel better"))
     (define-key menu [send-emacs-bug-report]
       '(menu-item "Send Bug Report..." report-emacs-bug
-                  :help "Send e-mail to Emacs maintainers"))
+                  :help "Report a bug in Romacs"))
     (define-key menu [emacs-manual-bug]
       '(menu-item "How to Report a Bug" info-emacs-bug
                   :help "Read about how to report an Emacs bug"))
