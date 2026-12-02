@@ -10,7 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
-pub(crate) const PRELUDES: [&str; 20] = [
+pub(crate) const PRELUDES: [&str; 21] = [
     // `safe_run_hooks`, for the prelude and the keyboard half alike.
     "vm/hooks.el",
     // T3 tier: Lisp loops that call Lisp per element, over leaf cursors.
@@ -33,6 +33,9 @@ pub(crate) const PRELUDES: [&str; 20] = [
     "vm/owner-window.el",
     // Buffer snapshots, the frozen buffers worker isolates compute from.
     "vm/buffer-snapshot.el",
+    // The session's live image: when one is made, and what a worker that
+    // adopts it drops, over prims/live_image.rs.
+    "vm/live-image.el",
     // T3 tier: window.c's change functions and its old-state accessors
     // (`run-window-configuration-change-hook`, `window-old-buffer`, ...),
     // which redisplay runs (host_input.rs) and any session may call.
@@ -54,8 +57,7 @@ pub(crate) const PRELUDES: [&str; 20] = [
 /// which its primitive evaluates on first use in a bare VM that skipped
 /// prelude installation.
 pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Value, Fault> {
-    let file = cx.wait("runtime lisp", || crate::host::runtime_lisp(path)).map_err(Fault::Error)?;
-    // TODO(#436): a runtime Lisp half read by path, unpaired, until the shared-read slice
+    let file = crate::host::runtime_lisp(path).map_err(Fault::Error)?;
     let text = crate::host::read_to_string(&file).map_err(|e| Fault::Error(format!("{}: {e}", file.display())))?;
     let source = cx.string(&text);
     let form = cx.read_from_string(source, Value::NIL, Value::NIL)?;

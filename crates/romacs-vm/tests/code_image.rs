@@ -7,8 +7,6 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-#[path = "support/l1_sentinel.rs"]
-mod l1_sentinel;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Store(PathBuf);
@@ -934,19 +932,3 @@ fn snapshot_cli_refuses_every_property_route_and_unreachable_garbage() {
     }
 }
 
-/// P0A-10: a code image of a VM with L1 on publishes no text only L1's
-/// images hold (`l1_sentinel`): no file of its store holds a copy.
-#[test]
-fn a_code_image_published_with_l1_on_holds_no_before_image() {
-    let store = Store::new();
-    let mut vm = Vm::new();
-    for form in l1_sentinel::SETUP {
-        vm.eval_source(form).unwrap();
-    }
-    vm.collect_garbage();
-    let entry = vm.compile_source("(list l1-sentinel-held l1-sentinel-text)").unwrap();
-    vm.publish_code_image(&store.0, entry, [7; 32]).unwrap();
-    let files: Vec<_> = std::fs::read_dir(&store.0).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
-    assert!(!files.is_empty(), "a code image was published");
-    assert!(!files.iter().any(|bytes| l1_sentinel::holds(bytes)), "no file holds the sentinel");
-}

@@ -285,6 +285,12 @@ mod leaf {
         pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
         }
+        /// A `Step::Call` Vec holding VALUES, an emptied one reused when the
+        /// engine handed one back (`MutatorRest::step_vecs`): a call from a
+        /// hot native path allocates nothing.
+        pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
+            self.vm.mutator_rest.step_vecs.take(values)
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
@@ -381,7 +387,6 @@ mod leaf {
             if let Some((cached, at, file)) = &self.vm.doc_file && cached == path && *at == modified {
                 return Some(file.clone());
             }
-            // TODO(#436): the DOC file read by path, unpaired, until the shared-read slice
             let file = std::sync::Arc::new(crate::prim::prims::doc::DocFile::new(crate::host::read_file(path).ok()?));
             self.vm.doc_file = Some((path.to_path_buf(), modified, file.clone()));
             Some(file)
@@ -936,21 +941,16 @@ mod leaf {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
             self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
-            // The old text is wiped where it lies, not only replaced, and
-            // past L1's hooks, which would keep a copy of it (P0A-8): an
-            // in-process escape no abort may undo, so it is issued and its
-            // segment commits at the step's exit (L1b §3.2).
-            self.issue_with(crate::host::Class::Escape, |cx| {
-                let i = cx.writable_object(value)?;
-                let entry = cx.vm.objects.unlogged_entry_mut(i);
-                match entry {
-                    data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
-                    data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
-                    _ => {}
-                }
-                *entry = data::Object::Bytes(vec![0;bytes]);
-                Ok(Value::NIL)
-            })
+            // The old text is wiped where it lies, not only replaced.
+            let i = self.writable_object(value)?;
+            let entry = self.vm.objects.unlogged_entry_mut(i);
+            match entry {
+                data::Object::String(string) | data::Object::RawString(string) => string.wipe(),
+                data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
+                _ => {}
+            }
+            *entry = data::Object::Bytes(vec![0;bytes]);
+            Ok(Value::NIL)
         }
         pub fn sxhash(&self, value: Value) -> Value {
             let hash = self.vm.public_sxhash::<false>(value).unwrap_or_else(|| unreachable!());
@@ -1601,7 +1601,6 @@ mod leaf {
         /// GNU calls `display-warning`, which writes to stderr in batch.
         pub fn batch_warning(&self, kind: &str, text: &str) {
             // HOST(escape): stdout and stderr are sends another process reads
-            // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
             eprintln!("Warning ({kind}): {text}");
         }
         /// The slot whose function cell symbol V names: `nil` and `t`, which
@@ -2198,14 +2197,14 @@ mod leaf {
     mod frozen;
     mod records;
     pub(crate) use records::Source;
+    mod eieio_slots;
+    pub(crate) use eieio_slots::SlotLayout;
     mod isolate;
     mod owner_window;
     mod keeper;
     mod flight;
     mod host_calls;
     mod display_stats;
-    mod l1_barrier;
-    mod boundary;
     mod fontify_stops;
     mod line_events;
     mod markdown;
@@ -2791,21 +2790,13 @@ impl Vm {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
         let mut small = [Value::NIL; LEAF_ARGUMENTS];
         unsafe { std::ptr::copy_nonoverlapping(args, small.as_mut_ptr(), argc) };
-        // A site leaf is `Pure` or `Reads`: it issues nothing, so it leaves no
-        // escape for the drain `leaf_call` skips (SPEC §3.2; the bypass census
-        // is L1b-3's). One already pending is counted late (`left_an_escape`).
-        #[cfg(any(debug_assertions, feature = "test-hooks"))]
-        let before = self.attention & crate::ATTEND_ESCAPE;
-        let value = match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
                 Value::UNBOUND
             }
-        };
-        #[cfg(any(debug_assertions, feature = "test-hooks"))]
-        if self.left_an_escape(before) { leaf_issued_an_escape() }
-        value
+        }
     }
     /// A leaf's fault, as `call_generated' reports one.
     pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
@@ -2886,23 +2877,13 @@ impl Vm {
     pub(crate) fn install_lisp_prelude_raw(&mut self) -> Result<Value> {
         let mut value = Value::NIL;
         for path in prims::PRELUDES {
-            let file = self.wait("prelude", || crate::host::runtime_lisp(path))?;
-            // TODO(#436): a prelude read by path, unpaired, until the shared-read slice
+            let file = crate::host::runtime_lisp(path)?;
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // REENTRY(eval_source_raw, boundary): VM setup: no caller Values
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(value)
     }
-}
-
-/// `Vm::leaf_value`'s check, cold and out of the dispatch's frame
-/// (`every_dispatch_is_a_jump`): a site leaf issued an escape.
-#[cfg(any(debug_assertions, feature = "test-hooks"))]
-#[cold]
-#[inline(never)]
-fn leaf_issued_an_escape() -> ! {
-    panic!("a site leaf issued an escape")
 }
 
 #[cfg(test)]

@@ -53,6 +53,7 @@ import time
 
 import fileio_live as fio
 import live_oracle as live
+import parity_live
 
 ROOT = Path(__file__).resolve().parents[3]
 TAB_FILE = ROOT / 'lisp/help-macro.el'
@@ -60,7 +61,7 @@ TAB_FILE = ROOT / 'lisp/help-macro.el'
 # The journeys start where a GNU init that inhibits the startup screen
 # starts: in *scratch*, or in the visited file alone.  Without it GNU, and
 # --loadup, show the read-only screen, or its concise form beside the file.
-INIT = live.NO_LINE_NUMBERS + '''(setq inhibit-startup-screen t)
+INIT = parity_live.ROMACS_DEFAULTS_OFF + live.NO_LINE_NUMBERS + '''(setq inhibit-startup-screen t)
 (defun lines-live-record (form)
   (write-region (concat (prin1-to-string form) "\\n") nil {state} 'append 'silent))
 (run-with-timer 1 nil (lambda () (lines-live-record

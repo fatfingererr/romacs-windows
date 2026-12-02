@@ -93,9 +93,11 @@ event carries them: plists of :path :kind (image, file or capture) :alt
 STEER is non-nil when the journal already records a turn under way."
   (let ((request (gethash "romacsRequest" input))
         (messages (romacs-agent--messages-of (gethash "romacsMessages" input)))
-        (own (romacs-agent--value (gethash "romacsOwn" input))))
+        (own (romacs-agent--value (gethash "romacsOwn" input)))
+        (queued (romacs-agent--value (gethash "romacsQueued" input))))
     (when (or request messages)
       (append (and request (list :request request))
+              (and (stringp queued) (list :queued queued))
               (and messages (list :messages messages))
               (and own (list :own own))
               (and steer (list :steer t))))))

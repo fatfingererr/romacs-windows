@@ -617,7 +617,6 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
     let (event, frame) = match (vm.read_quit_event(), vm.deferred_event.take()) {
         (Some(event), deferred) => { vm.deferred_event = deferred; (Ok(event), None) }
         (None, Some((event, frame))) => (Ok(event), frame),
-        // TODO(#436): the GUI host's blocking event read on the main mutator, unpaired: a wait pair here must keep its wake and quit, the input slice's
         (None, None) => with_waiting(vm, |wait| { let event = wait.host.next_event(timeout); (event, wait.host.event_frame()) }),
     };
     vm.mutator.quit.set_busy(busy);

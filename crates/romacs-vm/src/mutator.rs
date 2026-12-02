@@ -12,18 +12,10 @@ use crate::{Form, GeneratedName, Let, NameSet, Value, backtrace, gap_probe, quit
 /// field leaves the rest of `Vm` free.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Mutator {
-    /// This mutator replays Lisp (L1's abort): no L1 recording, by the heaps'
-    /// hooks or the ordered funnels (`Vm::set_replaying`).
+    /// How many entries from Rust run (`execute_args_on`): a capture's check
+    /// (`world_quiescent`), put back after a caught panic (`Vm::catching`).
     // GC_CLASS(Free)
-    pub(crate) replaying: bool,
-    /// The ordered receiver's calls (`stamps.rs`): counts until L1b's turn
-    /// log takes them.
-    // GC_CLASS(Free)
-    pub(crate) l1_ordered: crate::stamps::OrderedCalls,
-    /// The boundaries this mutator ran and its pending take (`boundary.rs`):
-    /// numbers and flags, and the tally its crossings count in.
-    // GC_CLASS(Free)
-    pub(crate) boundaries: crate::boundary::Boundaries,
+    pub(crate) entries: u32,
     /// The input stream this mutator's steps and Lisp read (command-loop
     /// DESIGN §2.1; GNU's `current_kboard`).
     // GC_CLASS(Free)
@@ -44,6 +36,11 @@ pub(crate) struct Mutator {
     // and a slot holding another value resolves afresh (buffer.rs).
     // GC_CLASS(Cache)
     pub(crate) resolved_buffer: Option<(Value, usize)>,
+    /// While this mutator's turn is parked (`Vm::park_bindings`): the
+    /// current buffer and match buffer outside its bindings, written back
+    /// when it resumes.
+    // GC_CLASS(Root)
+    pub(crate) parked_bases: Option<[Value; 2]>,
     /// A storage kernel runs inside insdel's bracket, which checked read-only.
     // GC_CLASS(Free)
     pub(crate) change_prepared: bool,
@@ -236,13 +233,12 @@ impl Mutator {
     // SMELL(long-function): the context's one constructor, a field a line
     pub(crate) fn new() -> Self {
         Mutator {
-            replaying: false,
-            l1_ordered: Default::default(),
-            boundaries: crate::boundary::Boundaries::default(),
+            entries: 0,
             current_stream: crate::command_loop::MAIN,
             regexp: Default::default(),
             match_saves: Default::default(),
             resolved_buffer: Default::default(),
+            parked_bases: None,
             change_prepared: Default::default(),
             compile_depth: Default::default(),
             pending_specials: Default::default(),
@@ -324,4 +320,11 @@ pub(crate) struct MutatorRest {
     // A pattern's syntax table goes at every collection (`forget_table_bound_patterns`).
     // GC_CLASS(Cache)
     pub(crate) regexp_cache: regexp::PatternCache,
+    /// The T2 continuations a continuation activation's `K_THEN` names by
+    /// index, for every engine of this mutator (`threaded::take_step`).
+    // GC_CLASS(Free)
+    pub(crate) continuations: crate::step_call::Continuations,
+    /// Emptied `Step::Call` Vecs for the next request (`Leaf::step_vec`).
+    // GC_CLASS(Free)
+    pub(crate) step_vecs: crate::step_call::StepVecs,
 }

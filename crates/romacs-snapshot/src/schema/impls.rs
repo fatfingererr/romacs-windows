@@ -4,6 +4,7 @@
 //! bignums and shared pointers they are estimates from their lengths and
 //! capacities, without node overhead or padding.
 use super::{EMPTY_HASH_TABLE, Schema, Settle, TAKEN, Walk};
+use crate::copy::{Copier, Partial, Pointee};
 use std::any::Any;
 use std::mem::{size_of, size_of_val};
 
@@ -18,15 +19,37 @@ macro_rules! leaves {
                     Some(self)
                 }
                 fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    self.clone()
+                }
             }
         )*
     };
 }
 leaves!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, bool, char, (),
         std::time::Duration, std::time::SystemTime, std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroUsize,
-        std::hash::RandomState, std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU8, std::sync::atomic::AtomicU32,
-        std::sync::atomic::AtomicU64, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicI64,
-        rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+        std::hash::RandomState, rustc_hash::FxBuildHasher, foldhash::fast::FixedState);
+
+/// Atomics: leaves, copied by their value now.
+macro_rules! atomics {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl Schema for $t {
+                const LEAF: bool = true;
+                fn walk(&self, _: &mut Walk<'_>) {}
+                fn any(&self) -> Option<&dyn Any> {
+                    Some(self)
+                }
+                fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    <$t>::new(self.load(std::sync::atomic::Ordering::Relaxed))
+                }
+            }
+        )*
+    };
+}
+atomics!(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicU8, std::sync::atomic::AtomicU32,
+         std::sync::atomic::AtomicU64, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicI64);
 
 /// Unsized text, met through a pointer that owns it.
 macro_rules! unsized_text {
@@ -57,11 +80,97 @@ macro_rules! owned_text {
                     Some(self)
                 }
                 fn settle(&mut self, _: &mut Settle) {}
+                fn copy(&self, _: &mut Copier) -> Self {
+                    self.clone()
+                }
+                // A chunk of 64 bytes an element, as a rope's.
+                fn weigh(&self, budget: &mut usize) {
+                    *budget = budget.saturating_sub(size_of_val(&**self) / 64);
+                }
             }
         )*
     };
 }
-owned_text!(String, std::path::PathBuf, std::ffi::OsString, ropey::Rope);
+owned_text!(std::path::PathBuf, std::ffi::OsString);
+
+/// The bytes of text a step of a copy takes at most (`String::copy_step`).
+const TEXT_CHUNK: usize = 64 << 10;
+
+/// Owned text, copied in chunks of `TEXT_CHUNK` bytes, each ending on a
+/// character's boundary.
+impl Schema for String {
+    fn walk(&self, w: &mut Walk<'_>) {
+        w.own(self.capacity());
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
+    // A chunk of 64 bytes an element, as a rope's.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.len() / 64);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(|| Self::with_capacity(self.len()), crate::copy::unbox::<Self>);
+        while p.at < self.len() {
+            let mut end = (p.at + TEXT_CHUNK).min(self.len());
+            while !self.is_char_boundary(end) {
+                end += 1;
+            }
+            made.push_str(&self[p.at..end]);
+            p.at = end;
+            if p.at < self.len() && c.tick() {
+                p.made = Some(Box::new(made));
+                return None;
+            }
+        }
+        Some(made)
+    }
+}
+
+/// A rope's clone shares its nodes: a copy is built again from its text.
+impl Schema for ropey::Rope {
+    fn walk(&self, w: &mut Walk<'_>) {
+        w.own(self.capacity());
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        let mut built = ropey::RopeBuilder::new();
+        for chunk in self.chunks() {
+            built.append(chunk);
+        }
+        built.finish()
+    }
+    // A chunk of 64 bytes an element.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.len_bytes() / 64);
+    }
+    // Chunk by chunk, from the byte P is at.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut built = p.made.take().map_or_else(ropey::RopeBuilder::new, crate::copy::unbox::<ropey::RopeBuilder>);
+        if p.at < self.len_bytes() {
+            let (chunks, start, _, _) = self.chunks_at_byte(p.at);
+            // The chunk P is in starts at START: what of it was built is skipped.
+            let mut skip = p.at - start;
+            for chunk in chunks {
+                built.append(&chunk[skip..]);
+                p.at += chunk.len() - skip;
+                skip = 0;
+                if p.at < self.len_bytes() && c.tick() {
+                    p.made = Some(Box::new(built));
+                    return None;
+                }
+            }
+        }
+        Some(built.finish())
+    }
+}
 
 impl Schema for num_bigint::BigUint {
     fn walk(&self, w: &mut Walk<'_>) {
@@ -71,6 +180,10 @@ impl Schema for num_bigint::BigUint {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    // Its digits are a vector of its own.
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
 }
 
 impl Schema for num_bigint::BigInt {
@@ -81,6 +194,10 @@ impl Schema for num_bigint::BigInt {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    // Its digits are a vector of its own.
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
 }
 
 impl<T: Schema> Schema for [T] {
@@ -109,11 +226,25 @@ impl<T: Schema, const N: usize> Schema for [T; N] {
             item.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        std::array::from_fn(|i| self[i].copy(c))
+    }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(N, self.iter(), budget);
+    }
+    // Element by element, as a sequence's.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let made = super::copy_elements(N, |at| &self[at], p, c, || Vec::with_capacity(N), Vec::push)?;
+        match made.try_into() {
+            Ok(array) => Some(array),
+            Err(_) => unreachable!("every element copied"),
+        }
+    }
 }
 
 /// Sequences: an allocation of their capacity, and their elements.
 macro_rules! sequences {
-    ($($t:ident)::+; $($rest:tt)*) => {
+    ($($t:ident)::+ $push:ident; $($rest:tt)*) => {
         impl<T: Schema> Schema for $($t)::+<T> {
             fn walk(&self, w: &mut Walk<'_>) {
                 w.own(self.capacity() * size_of::<T>());
@@ -127,16 +258,27 @@ macro_rules! sequences {
                     item.settle(s);
                 }
             }
+            fn copy(&self, c: &mut Copier) -> Self {
+                self.iter().map(|item| item.copy(c)).collect()
+            }
+            fn weigh(&self, budget: &mut usize) {
+                super::weigh_elements(self.len(), self.iter(), budget);
+            }
+            // Element by element, each resuming in itself: a step ends
+            // where the clock says.
+            fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+                super::copy_elements(self.len(), |at| &self[at], p, c, || $($t)::+::<T>::with_capacity(self.len()), |made, copy| made.$push(copy))
+            }
         }
         sequences!($($rest)*);
     };
     () => {};
 }
-sequences!(Vec; std::collections::VecDeque;);
+sequences!(Vec push; std::collections::VecDeque push_back;);
 
 /// A heap's elements are not reached mutably: making the heap again would
 /// run their comparison, which may change them, so they are checked.
-impl<T: Schema> Schema for std::collections::BinaryHeap<T> {
+impl<T: Schema + Ord> Schema for std::collections::BinaryHeap<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.capacity() * size_of::<T>());
         w.elements(self.iter());
@@ -148,6 +290,10 @@ impl<T: Schema> Schema for std::collections::BinaryHeap<T> {
         for item in self.iter() {
             s.unreachable(item);
         }
+    }
+    // Its elements' order is a heap's still: copies compare as they do.
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|item| item.copy(c)).collect::<Vec<T>>().into()
     }
 }
 
@@ -163,6 +309,20 @@ impl<T: Schema> Schema for Option<T> {
     fn settle(&mut self, s: &mut Settle) {
         if let Some(value) = self {
             value.settle(s);
+        }
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.as_ref().map(|value| value.copy(c))
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        match self {
+            Some(value) => value.copy_step(p, c).map(Some),
+            None => Some(None),
+        }
+    }
+    fn weigh(&self, budget: &mut usize) {
+        if let Some(value) = self {
+            value.weigh(budget);
         }
     }
 }
@@ -183,6 +343,12 @@ impl<T: Schema, E: Schema> Schema for Result<T, E> {
             Err(error) => error.settle(s),
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        match self {
+            Ok(value) => Ok(value.copy(c)),
+            Err(error) => Err(error.copy(c)),
+        }
+    }
 }
 
 impl<T: Schema> Schema for std::cell::OnceCell<T> {
@@ -198,6 +364,9 @@ impl<T: Schema> Schema for std::cell::OnceCell<T> {
         if let Some(value) = self.get_mut() {
             value.settle(s);
         }
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.get().map_or_else(Self::new, |value| Self::from(value.copy(c)))
     }
 }
 
@@ -215,6 +384,21 @@ impl<T: Schema> Schema for std::sync::OnceLock<T> {
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.get().map_or_else(Self::new, |value| Self::from(value.copy(c)))
+    }
+    fn weigh(&self, budget: &mut usize) {
+        if let Some(value) = self.get() {
+            value.weigh(budget);
+        }
+    }
+    // Its value in steps, as the value steps.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        match self.get() {
+            Some(value) => value.copy_step(p, c).map(Self::from),
+            None => Some(Self::new()),
+        }
+    }
 }
 
 impl<T: Schema> Schema for std::ops::Range<T> {
@@ -228,6 +412,9 @@ impl<T: Schema> Schema for std::ops::Range<T> {
     fn settle(&mut self, s: &mut Settle) {
         self.start.settle(s);
         self.end.settle(s);
+    }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.start.copy(c)..self.end.copy(c)
     }
 }
 
@@ -244,6 +431,9 @@ impl<T: Schema> Schema for std::ops::RangeInclusive<T> {
         s.unreachable(self.start());
         s.unreachable(self.end());
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.start().copy(c)..=self.end().copy(c)
+    }
 }
 
 /// An empty standard hash table points its control bytes at a static of
@@ -254,6 +444,30 @@ fn hash_table<E>(w: &mut Walk<'_>, capacity: usize) {
     } else {
         w.own(capacity * (size_of::<E>() + 1));
     }
+}
+
+/// Room for LEN entries in a hash table's copy, and at least one: an empty
+/// table would point at the executable's static (`Settle`).
+fn table_room(len: usize) -> usize {
+    len.max(1)
+}
+
+/// The elements of a map or set ITEMS copied by COPY from P's element on,
+/// a step at a time (`Schema::copy_step`): whether all are. A map
+/// unchanged since the last step iterates in the same order, and the
+/// elements copied before are skipped: a walk of up to the map's length a
+/// step, which costs a step less than its entries' addresses taken in one
+/// as its copy begins (a list of them faulted into the save arena at once
+/// doubled a pass's longest step, measured).
+fn copy_items<I>(items: impl Iterator<Item = I>, p: &mut Partial, c: &mut Copier, mut copy: impl FnMut(I, &mut Copier)) -> bool {
+    for item in items.skip(p.at) {
+        copy(item, c);
+        p.at += 1;
+        if c.tick() {
+            return false;
+        }
+    }
+    true
 }
 
 impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHasher> Schema for std::collections::HashMap<K, V, S> {
@@ -278,6 +492,27 @@ impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHa
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let mut copy = Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c));
+        for (key, value) in self {
+            copy.insert(key.copy(c), value.copy(c));
+        }
+        copy
+    }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.keys(), budget);
+        super::weigh_elements(0, self.values(), budget);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = match p.made.take() {
+            Some(made) => crate::copy::unbox::<Self>(made),
+            None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
+        };
+        let done = copy_items(self.iter(), p, c, |(key, value), c| {
+            made.insert(key.copy(c), value.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
 impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schema for std::collections::HashSet<K, S> {
@@ -298,10 +533,30 @@ impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schem
             s.unreachable(key);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let mut copy = Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c));
+        for key in self {
+            copy.insert(key.copy(c));
+        }
+        copy
+    }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.iter(), budget);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = match p.made.take() {
+            Some(made) => crate::copy::unbox::<Self>(made),
+            None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
+        };
+        let done = copy_items(self.iter(), p, c, |key, c| {
+            made.insert(key.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
 /// A B-tree's nodes, counted by the entries they hold.
-impl<K: Schema, V: Schema> Schema for std::collections::BTreeMap<K, V> {
+impl<K: Schema + Ord, V: Schema> Schema for std::collections::BTreeMap<K, V> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.len() * size_of::<(K, V)>());
         w.elements(self.keys());
@@ -318,9 +573,23 @@ impl<K: Schema, V: Schema> Schema for std::collections::BTreeMap<K, V> {
             value.settle(s);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|(key, value)| (key.copy(c), value.copy(c))).collect()
+    }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.keys(), budget);
+        super::weigh_elements(0, self.values(), budget);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
+        let done = copy_items(self.iter(), p, c, |(key, value), c| {
+            made.insert(key.copy(c), value.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
-impl<K: Schema> Schema for std::collections::BTreeSet<K> {
+impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(self.len() * size_of::<K>());
         w.elements(self.iter());
@@ -333,9 +602,22 @@ impl<K: Schema> Schema for std::collections::BTreeSet<K> {
             s.unreachable(key);
         }
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        self.iter().map(|key| key.copy(c)).collect()
+    }
+    fn weigh(&self, budget: &mut usize) {
+        super::weigh_elements(self.len(), self.iter(), budget);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
+        let done = copy_items(self.iter(), p, c, |key, c| {
+            made.insert(key.copy(c));
+        });
+        if done { Some(made) } else { p.made = Some(Box::new(made)); None }
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for Box<T> {
+impl<T: Schema + Pointee + ?Sized> Schema for Box<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         w.own(size_of_val(&**self));
         w.value(&**self);
@@ -346,13 +628,25 @@ impl<T: Schema + ?Sized> Schema for Box<T> {
     fn settle(&mut self, s: &mut Settle) {
         (**self).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        (**self).copy_box(c)
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        (**self).copy_box_step(p, c)
+    }
+    // Its allocation is an element.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(1);
+        (**self).weigh_pointee(budget);
+    }
 }
 
 /// Shared pointers: the allocation and its value, the first time the walk
-/// meets them; its two counts beside the value.
+/// meets them; its two counts beside the value. A copy is made once, the
+/// first time a copy meets it (`Copier::rc`).
 macro_rules! shared {
-    ($($t:ident)::+; $($rest:tt)*) => {
-        impl<T: Schema + ?Sized> Schema for $($t)::+<T> {
+    ($($t:ident)::+, $copy:ident, $step:ident; $($rest:tt)*) => {
+        impl<T: Schema + Pointee + ?Sized> Schema for $($t)::+<T> {
             fn walk(&self, w: &mut Walk<'_>) {
                 if w.first_share($($t)::+::as_ptr(self).cast::<u8>() as usize) {
                     w.own(size_of_val(&**self) + 2 * size_of::<usize>());
@@ -369,28 +663,51 @@ macro_rules! shared {
                     None => s.shared(address, &**self),
                 }
             }
+            fn copy(&self, c: &mut Copier) -> Self {
+                (**self).$copy($($t)::+::as_ptr(self).cast::<u8>() as usize, c)
+            }
+            fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+                (**self).$step($($t)::+::as_ptr(self).cast::<u8>() as usize, p, c)
+            }
+            // Its allocation is an element.
+            fn weigh(&self, budget: &mut usize) {
+                *budget = budget.saturating_sub(1);
+                (**self).weigh_pointee(budget);
+            }
         }
         shared!($($rest)*);
     };
     () => {};
 }
-shared!(std::rc::Rc; std::sync::Arc;);
+shared!(std::rc::Rc, copy_rc, copy_rc_step; std::sync::Arc, copy_arc, copy_arc_step;);
 
-/// A weak pointer's value is its strong pointers' to walk.
+/// A weak pointer's value is its strong pointers' to walk. Its copy points
+/// to its value's copy, made now when no copy met it yet, or dangles when
+/// the value is gone (`Copier::rc_weak`).
 macro_rules! weak {
-    ($($t:ident)::+; $($rest:tt)*) => {
-        impl<T: Schema + ?Sized> Schema for $($t)::+<T> {
+    ($($t:ident)::+, $copy:ident, $weak:ident; $($rest:tt)*) => {
+        impl<T: Schema> Schema for $($t)::+<T> {
             fn walk(&self, _: &mut Walk<'_>) {}
             fn any(&self) -> Option<&dyn Any> {
                 Some(self)
             }
             fn settle(&mut self, _: &mut Settle) {}
+            fn copy(&self, c: &mut Copier) -> Self {
+                // Its value is read through a strong pointer only when no copy
+                // met it yet: the count it takes is given back at once.
+                let address = self.as_ptr().cast::<u8>() as usize;
+                let copied = c.$weak(address, self.strong_count() > 0, |c| {
+                    let live = self.upgrade().unwrap_or_else(|| crate::copy::broken("a weak pointer's value gone"));
+                    (*live).$copy(address, c)
+                });
+                copied.unwrap_or_default()
+            }
         }
         weak!($($rest)*);
     };
     () => {};
 }
-weak!(std::rc::Weak; std::sync::Weak;);
+weak!(std::rc::Weak, copy_rc, rc_weak; std::sync::Weak, copy_arc, arc_weak;);
 
 impl<T: Schema + Copy> Schema for std::cell::Cell<T> {
     fn walk(&self, w: &mut Walk<'_>) {
@@ -400,9 +717,16 @@ impl<T: Schema + Copy> Schema for std::cell::Cell<T> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, c: &mut Copier) -> Self {
+        Self::new(self.get().copy(c))
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::cell::RefCell<T> {
+/// A cell or lock a copy finds taken: nothing at rest holds one, so a copy
+/// of it is no copy of a VM at rest.
+const TAKEN_IN_COPY: &str = "a copy met a cell or lock taken";
+
+impl<T: Schema> Schema for std::cell::RefCell<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         // Mutably, so that a borrow of any kind held now is seen: a restored
         // process would find its count still held.
@@ -417,9 +741,20 @@ impl<T: Schema + ?Sized> Schema for std::cell::RefCell<T> {
     fn settle(&mut self, s: &mut Settle) {
         self.get_mut().settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        Self::new(self.try_borrow().unwrap_or_else(|_| crate::copy::broken(TAKEN_IN_COPY)).copy(c))
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        self.try_borrow().unwrap_or_else(|_| crate::copy::broken(TAKEN_IN_COPY)).copy_step(p, c).map(Self::new)
+    }
+    fn weigh(&self, budget: &mut usize) {
+        if let Ok(value) = self.try_borrow() {
+            value.weigh(budget);
+        }
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::sync::Mutex<T> {
+impl<T: Schema> Schema for std::sync::Mutex<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         match self.try_lock() {
             Ok(value) => w.value(&*value),
@@ -434,9 +769,35 @@ impl<T: Schema + ?Sized> Schema for std::sync::Mutex<T> {
         // A poisoned lock's value is as settled as any other.
         self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        Self::new(self.held().copy(c))
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        self.held().copy_step(p, c).map(Self::new)
+    }
+    fn weigh(&self, budget: &mut usize) {
+        if let Ok(value) = self.try_lock() {
+            value.weigh(budget);
+        }
+    }
 }
 
-impl<T: Schema + ?Sized> Schema for std::sync::RwLock<T> {
+/// A lock a copy reads: held for the copy, a poisoned one's value as any.
+trait Held<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Held<T> for std::sync::Mutex<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T> {
+        match self.try_lock() {
+            Ok(value) => value,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => panic!("{TAKEN_IN_COPY}"),
+        }
+    }
+}
+
+impl<T: Schema> Schema for std::sync::RwLock<T> {
     fn walk(&self, w: &mut Walk<'_>) {
         // For writing, so that a reader holding it now is seen.
         match self.try_write() {
@@ -452,6 +813,14 @@ impl<T: Schema + ?Sized> Schema for std::sync::RwLock<T> {
         // A poisoned lock's value is as settled as any other.
         self.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).settle(s);
     }
+    fn copy(&self, c: &mut Copier) -> Self {
+        let value = match self.try_read() {
+            Ok(value) => value,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => panic!("{TAKEN_IN_COPY}"),
+        };
+        Self::new(value.copy(c))
+    }
 }
 
 impl<T: ?Sized + 'static> Schema for std::marker::PhantomData<T> {
@@ -461,6 +830,9 @@ impl<T: ?Sized + 'static> Schema for std::marker::PhantomData<T> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self
+    }
 }
 
 impl<H: 'static> Schema for std::hash::BuildHasherDefault<H> {
@@ -470,4 +842,7 @@ impl<H: 'static> Schema for std::hash::BuildHasherDefault<H> {
         Some(self)
     }
     fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        Self::default()
+    }
 }

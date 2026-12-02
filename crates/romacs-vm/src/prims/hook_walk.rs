@@ -24,9 +24,12 @@ pub(crate) fn run_hook(cx: &mut Leaf<'_>, hook: Value) -> Next {
     if value == Value::NIL { return Ok(Step::Done(Value::NIL)); }
     // A function as the whole value: `run-hooks' itself calls it.
     if !member_list(cx, value) {
-        return Ok(Step::Call { f: cx.typing_symbol(Typing::RunHooks), args: vec![hook], then: walked_done, saved: vec![] });
+        let f = cx.typing_symbol(Typing::RunHooks);
+        let args = cx.step_vec(&[hook]);
+        return Ok(Step::Call { f, args, then: walked_done, saved: Vec::new() });
     }
-    walk(cx, vec![hook, value, Value::NIL, Value::NIL])
+    let saved = cx.step_vec(&[hook, value, Value::NIL, Value::NIL]);
+    walk(cx, saved)
 }
 
 /// Whether VALUE is a list of members, not a lambda form called as one.
@@ -61,20 +64,20 @@ fn walk(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 continue;
             }
             if global != Value::NIL {
-                return Ok(Step::Call { f: global, args: vec![], then: walked, saved });
+                return Ok(Step::Call { f: global, args: Vec::new(), then: walked, saved });
             }
             saved[TAIL] = rest;
             continue;
         }
         if !twin(cx, member)? {
-            return Ok(Step::Call { f: member, args: vec![], then: walked, saved });
+            return Ok(Step::Call { f: member, args: Vec::new(), then: walked, saved });
         }
         saved[TAIL] = rest;
     }
 }
 
 fn walked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
+    let mut saved = cx.step_vec(saved);
     saved[TAIL] = cx.pair(saved[TAIL]).map_or(Value::NIL, |(_, rest)| rest);
     walk(cx, saved)
 }

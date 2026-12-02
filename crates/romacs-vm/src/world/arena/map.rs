@@ -98,7 +98,7 @@ pub(super) struct Place {
 /// nothing is mapped.
 pub(super) fn place(at: usize, len: usize) -> Place {
     let arena = |(base, reserve): (usize, usize)| at < base + reserve && base < at + len;
-    let live = [&FIRST_ARENA, &IMAGE_ARENA].iter().any(|slot| slot.get().is_some_and(arena));
+    let live = [&FIRST_ARENA, &IMAGE_ARENA, &super::save::SAVE_ARENA].iter().any(|slot| slot.get().is_some_and(arena));
     Place { span: (at, len), over: within_reservation(at, len) && !live }
 }
 

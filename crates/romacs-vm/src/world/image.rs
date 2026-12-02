@@ -31,13 +31,21 @@ impl Vm {
     /// All a capture asks of the VM before it writes it: at rest
     /// (`world_quiescent`), and its heap one old generation with no log,
     /// whatever was allocated or stored since the last collection, since to
-    /// the process that restores the image all of it is old.
-    fn at_rest_for_image(mut self) -> Result<AtRest, String> {
-        self.world_quiescent()?;
+    /// the process that restores the image all of it is old. A world's
+    /// slots start the image's write history clear; a live image's keep it
+    /// (WORLD false): a symbol written since its world's restore stays so,
+    /// which the typing path and `romacs--written-p' read.
+    fn at_rest_for_image(mut self, world: bool) -> Result<AtRest, String> {
+        // A live image's copy is at rest by its making (`world::save`).
+        if world {
+            self.world_quiescent()?;
+        }
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
-        self.slots.clear_written_since_restore();
+        if world {
+            self.slots.clear_written_since_restore();
+        }
         // A leaf read kept for a list scan's rerun belongs to one live
         // stop for Lisp, whose id means nothing after a restore.
         self.forget_kept_reads();
@@ -53,7 +61,7 @@ impl Vm {
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
-            ("boundaries", self.boundaries_at_rest()),
+            ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
@@ -130,6 +138,49 @@ impl Vm {
                 self.set_directory_of(buffer, directory);
             }
         }
+        self.process_reinit();
+    }
+
+    /// What a process makes for itself, rebuilt in a VM restored from a
+    /// live image (`world::save`): as `world_reinit`, but the buffers keep
+    /// their directories and the environment lists their values, which are
+    /// the session's state, not its builder's. The session's processes,
+    /// which the copy holds ended, leave the process list without a word,
+    /// and read as killed with no sentinel or filter: none of the session's
+    /// runs here, whatever a job does with a process it holds.
+    pub fn live_reinit(&mut self) {
+        self.environment_snapshot = Some(crate::environment::snapshot());
+        let processes = self.slot(crate::subprocess::PROCESS_ALIST);
+        self.set_var(processes, Value::NIL);
+        let (killed, ignore) = (self.intern("signal"), self.intern("ignore"));
+        let processes: Vec<usize> = (0..self.objects.len())
+            .filter(|&at| matches!(self.objects[at], crate::data::Object::Process(_))).collect();
+        for at in processes {
+            if let crate::data::Object::Process(process) = self.objects.entry_mut(at) {
+                process.set(crate::subprocess::Slot::Status, killed);
+                process.set(crate::subprocess::Slot::Sentinel, ignore);
+                process.set(crate::subprocess::Slot::Filter, ignore);
+            }
+        }
+        self.process_reinit();
+    }
+
+    /// Made at rest as a copy must be for a live image, on its writer's
+    /// thread: what the copy keeps of the session's own host is forgotten.
+    /// The terminals' bindings, the embedder's handles, the windows'
+    /// layouts and the processes' liveness the copy made fresh
+    /// (`#[snapshot(fresh)]`): a live process is one that ended there. Its tables are coloured here, off the
+    /// session's thread (`Table::color_copied`).
+    pub(crate) fn rest_copy(&mut self) {
+        self.local_zone = LocalZone::Process;
+        self.closures.color_copied();
+        self.cells.color_copied();
+        self.conses.color_copied();
+        self.objects.color_copied();
+    }
+
+    /// The process's own state, rebuilt after a restore of either kind.
+    fn process_reinit(&mut self) {
         self.random = crate::random::Random::from_entropy();
         self.mktime_offset = 0;
         self.tz_rule_dstoff = 0;
@@ -149,12 +200,20 @@ impl Vm {
 /// the process exits after it. CARRY travels as it is, unencoded: the image
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
-pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
-    // L1's first-store images, which a world must never publish: a builder
-    // settles the heap first (`World::publish_world`). A capture cannot
-    // itself, as it needs the tables dense.
-    vm.require_no_l1_images()?;
-    let mut vm = vm.at_rest_for_image()?;
+pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
+    let fields = settled_root(vm.at_rest_for_image(true)?, carry, key)?;
+    // UNSAFE(write_image's root is a promise only this caller can keep)
+    // SAFETY: ROOT is the Box `image_root` leaked for this capture, which the
+    // image owns from here and `restore` takes back.
+    let written = unsafe { arena::write_image(file, fields) }.map_err(|e| format!("world image: {e}"))?;
+    // The VM stays allocated: the image owns it, and this process exits.
+    whole_in_memory(file, written).map(|()| written)
+}
+
+/// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
+/// write it with. None when a table is not dense or a table out of reach
+/// is empty.
+fn settled_root<T: super::safe::SnapshotSafe + super::safe::Schema>(mut vm: AtRest, mut carry: T, key: [u8; 32]) -> Result<ImageFields, String> {
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
     // them would hand it to a young one.
@@ -163,17 +222,31 @@ pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut c
         return Err("world image: the tables are not dense (collect compacting first)".into());
     }
     settle(&mut vm.0, &mut carry)?;
+    Ok(image_fields(vm, carry, key))
+}
+
+/// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
+/// write it with.
+fn image_fields<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: AtRest, carry: T, key: [u8; 32]) -> ImageFields {
     let [serials, writes] = crate::char_table::image_counters();
     let counters = [crate::expand::next_generated(), serials, writes, 0];
     let root = image_root(vm, carry);
-    let fields = ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
-                               carry_name: carry_name::<T>() };
-    // UNSAFE(write_image's root is a promise only this caller can keep)
-    // SAFETY: ROOT is the Box `image_root` leaked for this capture, which the
-    // image owns from here and `restore` takes back.
-    let written = unsafe { arena::write_image(file, fields) }.map_err(|e| format!("world image: {e}"))?;
-    // The VM stays allocated: the image owns it, and this process exits.
-    whole_in_memory(file, written).map(|()| written)
+    ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
+                  carry_name: carry_name::<T>() }
+}
+
+/// The copy VM of a live image (`world::save`), on its writer's thread, in
+/// the save arena: made at rest (`Vm::rest_copy`), its generations settled
+/// as a world's are (the minors' books it carries) but keeping its slots'
+/// write generations, and boxed as the image's root for KEY, with no carry.
+/// The fields to write it with (`arena::write_save`). What a world is
+/// checked for the copy holds by its making: its pass began on a VM at rest
+/// (`Vm::copy_at_rest`), what a world holds at rest it makes anew
+/// (`#[snapshot(at_rest)]`, `#[snapshot(fresh)]`), its tables are dense
+/// (`Table::copied`), and each map it makes has an allocation of its own.
+pub(crate) fn prepare_live(mut vm: Vm, key: [u8; 32]) -> Result<ImageFields, String> {
+    vm.rest_copy();
+    Ok(image_fields(vm.at_rest_for_image(false)?, (), key))
 }
 
 /// tmpfs's `f_type` (linux/magic.h).
@@ -186,7 +259,6 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// this build with ENOSPC instead, as any failed write does. On a disk
 /// the holes stay holes.
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
-    crate::host::assert_off_mutator();
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
     if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
@@ -304,8 +376,6 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
-    // The tally's scope is this process's: nothing installed it yet.
-    root.0.restore_boundaries();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();
@@ -371,26 +441,9 @@ mod tests {
         for change in unsettle {
             change(&mut vm, roots[0]);
             assert!(!vm.generations_settled());
-            vm = vm.at_rest_for_image().expect("a VM at rest").0;
+            vm = vm.at_rest_for_image(true).expect("a VM at rest").0;
             assert!(vm.generations_settled());
         }
-    }
-
-    /// P0A-9: a capture refuses a VM whose heap parts hold an image, before
-    /// it writes anything: a world must not publish a before-image.
-    #[test]
-    fn a_capture_refuses_an_open_heap_part() {
-        let mut vm = Vm::new();
-        let held = vm.alloc_cons(Value::TRUE, Value::NIL);
-        vm.set_l1(true);
-        vm.conses.set_car(held.index_if(3).expect("a cons"), Value::NIL);
-        let path = std::env::temp_dir().join(format!("romacs-l1-part-{}", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
-        let refused = super::capture(vm, (), &file, [0; 32]).unwrap_err();
-        let written = file.metadata().unwrap().len();
-        let _ = std::fs::remove_file(&path);
-        assert!(refused.contains("l1_parts"), "{refused}");
-        assert_eq!(written, 0, "nothing written");
     }
 
     /// An image's entries are the indices below each table's length, so a

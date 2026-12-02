@@ -49,6 +49,15 @@ const END: u32 = u32::MAX;
 /// GNU's index cannot exceed 2^31 - 1 buckets: `:size` 2^30 and above fail.
 const MAXIMUM_SIZE: i64 = 1 << 30;
 
+#[inline]
+fn immediate_identity_key(key: Value) -> bool {
+    key.0 & 3 == 1 || symbol_identity_key(key)
+}
+#[inline]
+fn symbol_identity_key(key: Value) -> bool {
+    key.0 & 7 == 7 || key == Value::NIL || key == Value::TRUE
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(super) enum Test {
     Eq,
@@ -211,8 +220,42 @@ impl HashTable {
     }
     /// Head of the collision chain for `hash`; END when empty.
     fn chain(&self, hash: u64) -> u32 {
-        assert!(!self.stale, "hash table lookup through a stale index");
+        debug_assert!(!self.stale, "hash table lookup through a stale index");
         self.buckets[self.bucket(hash)]
+    }
+    #[inline]
+    fn identity_slot(&self, key: Value, hash: u64) -> Option<usize> {
+        let mut at = self.chain(hash);
+        while at != END {
+            let slot = at as usize;
+            if self.keys[slot] == key {
+                return Some(slot);
+            }
+            at = self.next[slot];
+        }
+        None
+    }
+    /// Every native test handles fixnums by identity, as do `eq` and
+    /// `eql` for symbols. Request the arena's barrier after the lookup.
+    #[inline]
+    pub(super) fn put_immediate_key<'a, const FIXNUM_KEY: bool>(
+        &mut self, key: Value, value: Value, outside_image: bool,
+        stores: impl FnOnce() -> Stores<'a>,
+    ) -> bool {
+        if self.stale || !FIXNUM_KEY && !matches!(self.test, Test::Eq | Test::Eql) {
+            return false;
+        }
+        let found = self.identity_slot(key, key.0);
+        if let Some(slot) = found
+            && outside_image
+            && self.weakness == Weakness::None
+            && value.0 & 3 == 1
+        {
+            self.values[slot] = value;
+        } else {
+            self.put(stores(), found, key, value, key.0, false);
+        }
+        true
     }
     /// `puthash` after a lookup that found slot FOUND, or none. Every table
     /// tells its stores, weak ones too: a key-weak table holds its value while
@@ -1063,8 +1106,13 @@ impl Vm {
         } else {
             t
         };
-        let (hash, moving) = self.hash_key(t.test, key);
-        let found = self.table_key_slot(t, key, hash)?.map(|slot| hit(t, slot));
+        let (hash, moving, slot) = if matches!(t.test, Test::Eq | Test::Eql) && immediate_identity_key(key) {
+            (key.0, false, t.identity_slot(key, key.0))
+        } else {
+            let (hash, moving) = self.hash_key(t.test, key);
+            (hash, moving, self.table_key_slot(t, key, hash)?)
+        };
+        let found = slot.map(|slot| hit(t, slot));
         Ok(Lookup { index, found, hash, moving })
     }
     #[inline]
@@ -1080,7 +1128,24 @@ impl Vm {
         }
         Ok(None)
     }
+    #[inline]
     fn hash_put(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
+        if key.0 & 3 == 1
+            && let Some(index) = table.index_if(0)
+            && self.objects.put_hash_immediate_key::<true>(index.wrapping_sub(1), key, value)
+        {
+            return Ok(value);
+        }
+        self.hash_put_general(table, key, value)
+    }
+    #[inline(never)]
+    fn hash_put_general(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
+        if symbol_identity_key(key)
+            && let Some(index) = table.index_if(0)
+            && self.objects.put_hash_immediate_key::<false>(index.wrapping_sub(1), key, value)
+        {
+            return Ok(value);
+        }
         let Lookup { index, found, hash, moving } = self.table_lookup(table, key, |_, slot| slot)?;
         Self::check_table_writable(table)?;
         let (table, stores) = self.table_mut(index);
@@ -1134,13 +1199,7 @@ impl Vm {
         if t.stale || t.test != Test::Eq {
             return t.entries().find(|(_, k, _)| *k == key).map(|(_, _, v)| v);
         }
-        let mut at = t.chain(self.hash_key(t.test, key).0);
-        while at != END {
-            let slot = at as usize;
-            if t.keys[slot] == key { return Some(t.values[slot]); }
-            at = t.next[slot];
-        }
-        None
+        t.identity_slot(key, key.0).map(|slot| t.values[slot])
     }
     pub(super) fn declaration_hash_get(
         &mut self,
@@ -1181,13 +1240,34 @@ impl Vm {
         count_declaration_store();
         self.hash_put(table, key, value).map(|_| ()).map_err(|_| "hash table required".into())
     }
+    #[inline]
     fn hash_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
+        use Primitive::*;
+        let stack = &self.mutator.stack;
+        match p {
+            Gethash if n == 2 => self.hash_get(stack[start + 1], stack[start], Value::NIL),
+            Gethash if n == 3 => self.hash_get(stack[start + 1], stack[start], stack[start + 2]),
+            Puthash if n == 3 => self.hash_put(stack[start + 2], stack[start], stack[start + 1]),
+            Remhash if n == 2 => self.hash_remove(stack[start + 1], stack[start]),
+            HashTableCount if n == 1 => {
+                let count = self.table(stack[start])?.count() as i64;
+                Ok(Value::fixnum(count).expect("a table's count fits a fixnum"))
+            }
+            Gethash | Puthash | Remhash | HashTableCount => Err(HashFault::Arity(p, n)),
+            _ => self.hash_other_primitive(p, start, n),
+        }
+    }
+    #[inline]
+    fn hash_get(&mut self, table: Value, key: Value, default: Value) -> Hashed<Value> {
+        let found = self.table_lookup(table, key, |t, slot| t.values[slot])?;
+        Ok(found.found.unwrap_or(default))
+    }
+    fn hash_other_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Hashed<Value> {
         use Primitive::*;
         let arity = match p {
             MakeHashTable => true,
-            Gethash => (2..=3).contains(&n),
-            Puthash | DefineHashTableTest => n == 3,
-            Remhash | HashTableContainsP | HashNext | HashKeyAt | HashValueAt => n == 2,
+            DefineHashTableTest => n == 3,
+            HashTableContainsP | HashNext | HashKeyAt | HashValueAt => n == 2,
             _ => n == 1,
         };
         if !arity {
@@ -1201,14 +1281,7 @@ impl Vm {
                 self.make_hash_table(options)
             }
             HashTableP => Ok(truth(self.table(args[0]).is_ok())),
-            Gethash => {
-                let default = args.get(2).copied().unwrap_or(Value::NIL);
-                let found = self.table_lookup(args[1], args[0], |t, slot| t.values[slot])?;
-                Ok(found.found.unwrap_or(default))
-            }
             HashTableContainsP => Ok(truth(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
-            Puthash => self.hash_put(args[2], args[0], args[1]),
-            Remhash => self.hash_remove(args[1], args[0]),
             Clrhash => {
                 let v = args[0];
                 self.table(v)?;
@@ -1232,7 +1305,6 @@ impl Vm {
         use Primitive::*;
         let table = self.table(value)?;
         match p {
-            HashTableCount => Ok(Value::integer(table.count() as i64).unwrap()),
             HashTableSize => Ok(Value::integer(table.size() as i64).unwrap()),
             HashTableTest => {
                 let name = match table.test {
@@ -1345,6 +1417,7 @@ impl Vm {
     }
     /// The `(CONDITION . DATA)` a hash fault signals; `Err` carries an
     /// internal fault's text, which has no Lisp condition.
+    #[cold]
     pub(super) fn hash_fault_signal(
         &mut self,
         fault: HashFault,

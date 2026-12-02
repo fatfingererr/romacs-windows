@@ -130,12 +130,9 @@ impl Leaf<'_> {
             None => (format!(":memory:{}", MEMORY_COUNT.fetch_add(1, Ordering::Relaxed) + 1).into_bytes(), true),
         };
         let name = c_string(&name);
-        let opened = self.vm.issue(crate::host::Class::Acquisition, || {
-            crate::host::sqlite_open(name).map_err(drop)?;
-            // HOST(acquisition): `sqlite-open`'s connection and the file SQLite may make; host::sqlite_open is its guard
-            Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory).ok_or(())
-        });
-        let Ok(connection) = opened else { return Ok(Value::NIL) };
+        if crate::host::sqlite_open(name).is_err() { return Ok(Value::NIL) }
+        // HOST(acquisition): `sqlite-open`'s connection and the file SQLite may make; host::sqlite_open is its guard
+        let Some(connection) = Connection::open(name, readonly != Value::NIL, disable_uri == Value::NIL, memory) else { return Ok(Value::NIL) };
         let handle = Handle { name: String::from_utf8_lossy(name).into_owned(), state: State::Database(Some(connection)) };
         Ok(self.vm.allocate_object(data::Object::Sqlite(Box::new(handle))))
     }

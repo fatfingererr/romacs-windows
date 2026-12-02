@@ -100,7 +100,7 @@ def main() -> int:
     from display_stages_live import bar_writer_allowed
 
     if not bar_writer_allowed(ROOT):
-        parser.error('recording stage bars requires beta or FORGE_TRUNK_JOB=1')
+        parser.error('recording stage bars requires beta or ROMACS_TRUNK_JOB=1')
     for name in ('ROMACS_TOOLCHAIN_BIN', 'ROMACS_TEST_LABWC', 'CARGO_TARGET_DIR'):
         if not os.environ.get(name):
             parser.error(f'set {name} for the recorder')

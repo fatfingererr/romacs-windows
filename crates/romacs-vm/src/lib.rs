@@ -57,6 +57,7 @@ mod layout_host;
 mod display_host;
 mod session_host;
 mod ui;
+mod terminal_edits;
 mod terminal_host;
 mod terminal_keys;
 mod process_jobs;
@@ -78,14 +79,15 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
-pub use subprocess::ProcessWatch;
+pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
-pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalHost, TerminalInputState, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
+pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
 // seed per map, so a precomputed set of colliding names cannot make their
@@ -98,8 +100,15 @@ type NameSet<K> = std::collections::HashSet<K, NameState>;
 /// shared one this process leaked to the heap. A map in a world image
 /// (`world::arena`) then hashes alike in every process that maps it, where
 /// foldhash's own `RandomState` reads a seed each process draws anew.
+/// Its own seed and the shared one are kept beside the state made of them,
+/// so a copy (`Schema::copy`) hashes as its source does; the state, made
+/// once, is what every hash starts from.
 #[derive(Clone)]
-pub(crate) struct NameState(foldhash::fast::SeedableRandomState);
+pub(crate) struct NameState {
+    state: foldhash::fast::SeedableRandomState,
+    seed: u64,
+    shared: &'static foldhash::SharedSeed,
+}
 // SAFETY: its own seed is a number, and its shared seed the one `default`
 // leaked to the heap, never foldhash's global one in a writable static.
 unsafe impl romacs_snapshot::SnapshotSafe for NameState {}
@@ -110,6 +119,13 @@ impl romacs_snapshot::Schema for NameState {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// The shared seed leaked again, once for every state that shares it:
+    /// a copy holds no reference into its source's heap.
+    fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
+        let address = std::ptr::from_ref(self.shared) as usize;
+        let shared = c.leaked(address, |_| Box::leak(Box::new(self.shared.clone())));
+        Self { state: foldhash::fast::SeedableRandomState::with_seed(self.seed, shared), seed: self.seed, shared }
+    }
 }
 
 impl Default for NameState {
@@ -118,14 +134,15 @@ impl Default for NameState {
         static SHARED: std::sync::OnceLock<&'static foldhash::SharedSeed> = std::sync::OnceLock::new();
         let random = || std::collections::hash_map::RandomState::new().hash_one(0u8);
         let shared = *SHARED.get_or_init(|| Box::leak(Box::new(foldhash::SharedSeed::from_u64(random()))));
-        NameState(foldhash::fast::SeedableRandomState::with_seed(random(), shared))
+        let seed = random();
+        NameState { state: foldhash::fast::SeedableRandomState::with_seed(seed, shared), seed, shared }
     }
 }
 
 impl std::hash::BuildHasher for NameState {
     type Hasher = foldhash::fast::FoldHasher<'static>;
     fn build_hasher(&self) -> Self::Hasher {
-        self.0.build_hasher()
+        self.state.build_hasher()
     }
 }
 use std::sync::Arc;
@@ -156,9 +173,6 @@ mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
-mod stamps;
-mod boundary;
-mod heap_part;
 mod gc_mark;
 mod table;
 mod handle;
@@ -195,6 +209,7 @@ mod let_forms;
 mod symkey;
 mod display;
 mod display_stats;
+mod step_call;
 pub use display_stats::TriggerBracket;
 mod fringe;
 mod tab_bar;
@@ -208,6 +223,7 @@ mod intervals;
 mod properties;
 pub mod text;
 mod backtrace;
+mod binding_exchange;
 mod inspect;
 mod profiler;
 mod threaded;
@@ -1328,7 +1344,10 @@ enum Localness {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 enum VariableRedirect {
+    /// A slot value whose assignment still needs the general checks.
     Plain,
+    /// A plain variable that may be assigned directly to its slot.
+    PlainWritable,
     /// GNU `SYMBOL_LOCALIZED`: buffers may hold local values of it, each in
     /// its own store. Set-only: never cleared once published.
     Localized,
@@ -1390,8 +1409,6 @@ pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 /// `Vm::attention`'s bit: a region attached under id pressure asks for a
 /// collection soon.
 pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-/// `Vm::attention`'s bit: an issued escape waits for its commit.
-pub(crate) const ATTEND_ESCAPE: u8 = 2;
 
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
@@ -1461,20 +1478,6 @@ pub struct Vm {
     buffer_resolutions: usize,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
-    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
-    /// only by `Vm::segment_boundary`, never repeating.
-    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
-    // GC_CLASS(Free)
-    segment: u64,
-    /// Whether the write log's barrier is on (`Vm::set_l1`), whatever a
-    /// replay leaves of the heaps' `L1` bits.
-    // Whether L1 is on, whether this mutator replays, and the ordered
-    // receiver's count (stamps.rs): flags and a number.
-    // GC_CLASS(Free)
-    l1: bool,
-    /// Where the heaps' stamps count from (`stamps.rs`): `B = 2(S - base)`.
-    // GC_CLASS(Free)
-    stamp_base: u64,
     /// The rest of that context, which no world image holds: the engines'
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
@@ -1633,9 +1636,14 @@ pub struct Vm {
     /// SYMBOL_TRAPPED_WRITE base slots: variables with watchers (watchers.rs).
     // GC_CLASS(Free)
     trapped: HashSet<usize>,
-    /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
+    /// etc/DOC as last read, keyed by path and modification time
+    /// (prims/doc.rs). None in a copy, which reads it again if it needs it.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
+    /// The terminals' hosts this process runs (`terminal_host.rs`): none in
+    /// a copy, whose process has its own.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     terminal_bindings: Vec<terminal_host::TerminalBinding>,
     /// The buffer list's order (buffer_order.rs): roots for collection.
@@ -1674,9 +1682,7 @@ pub struct Vm {
     /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
     /// test a generated call's return makes, whatever the reason, as GNU's
     /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`);
-    /// `ATTEND_ESCAPE`: an issued escape waits for its commit
-    /// (`boundary.rs`). Each reason clears only its own bit.
+    /// region ids are live, collect at the next entry (`frozen.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     attention: u8,
@@ -1688,6 +1694,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     keeper: Option<keeper::Link>,
+    /// This process's live images (`world::save`): the pass under way and
+    /// its writer, which an image never holds.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    live_image: world::save::Saver,
     /// GNU inotify.c inotifyfd: the file notification instance, made by
     /// the first watch and closed with the last (`prim/leaf/inotify.rs`).
     #[snapshot(at_rest)]
@@ -1823,10 +1834,6 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
-    // CELL(Held)
-    // Weak references to nodes the case tables own.
-    // GC_CLASS(Cache)
-    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -1890,6 +1897,12 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
+    // CELL(Held)
+    // Weak references to nodes the case tables own. After the objects
+    // that own those nodes: a copy meets them there first, in steps, and
+    // these only point at its copies (`Copier::rc_weak`).
+    // GC_CLASS(Cache)
+    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
@@ -1929,7 +1942,9 @@ pub struct Vm {
     // Custom symbols' entries are read with their symbol, and will shade at their store.
     // GC_CLASS(Owed)
     conditions: conditions::Registry,
-    /// Embedder `Rooted` handles; see handle.rs.
+    /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
+    /// embedder holds.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
 }
@@ -1996,9 +2011,6 @@ impl Vm {
             #[cfg(test)]
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
-            segment: 1,
-            l1: false,
-            stamp_base: 0,
             mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
@@ -2047,6 +2059,7 @@ impl Vm {
             attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
+            live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
             multibyte_slot: 0,
@@ -2311,7 +2324,6 @@ impl Vm {
         self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::new());
-        self.l1_born_symbol(i);
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -4018,7 +4030,6 @@ impl Vm {
             }
             line.push(b'\n');
             // HOST(escape): stdout and stderr are sends another process reads
-            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }

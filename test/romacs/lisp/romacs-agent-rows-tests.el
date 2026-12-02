@@ -195,15 +195,11 @@
   (should (equal (romacs-agent-rows-outcome "") ""))
   (should (equal (substring-no-properties (romacs-agent-rows-ended "some_tool" nil "● some_tool" "{\"state\":\"done\"}"))
                  "● some_tool · done"))
-  ;; A command's: a commit, a request queued.
+  ;; A command's: a commit.
   (should (equal (substring-no-properties
                   (romacs-agent-rows-tests--draw "Bash" :ended (romacs-agent-rows-tests--table "command" "git commit -S -m x")
                                                  "[fix/a 8d19aa448] agents: Do it\n 2 files changed"))
                  "$ git commit -S -m x · ✓ committed 8d19aa448 agents: Do it"))
-  (should (equal (substring-no-properties
-                  (romacs-agent-rows-tests--draw "Bash" :ended (romacs-agent-rows-tests--table "command" "forge submit feat/x")
-                                                 "20261120T182628-feat-x-6c8da7d2\n"))
-                 "$ forge submit feat/x · ⇡ queued 20261120T182628-feat-x-6c8da7d2"))
   ;; A command longer than a row holds says its description; RET, itself.
   (should (equal (romacs-agent-rows-tests--draw "Bash" :row (romacs-agent-rows-tests--table
                                                             "command" (make-string 80 ?x) "description" "List the worktrees"))
@@ -226,9 +222,9 @@
                      "⑂ AGY Subagent View Engineer · self · All green")))
     ;; Message subagent: title or shortened UUID, empty output says sent, body quotes message/prompt.
     (let ((msg (funcall T "recipient" "28d33c1f-8496-4613-b467-b6d4b9c66d8b"
-                        "recipient_title" "Forge Auditor" "message" "Check logs")))
-      (should (equal (funcall draw "Message subagent" :row msg) "✉\uFE0E → Forge Auditor"))
-      (should (equal (funcall draw "Message subagent" :ended msg "") "✉\uFE0E → Forge Auditor · sent"))
+                        "recipient_title" "Log Auditor" "message" "Check logs")))
+      (should (equal (funcall draw "Message subagent" :row msg) "✉\uFE0E → Log Auditor"))
+      (should (equal (funcall draw "Message subagent" :ended msg "") "✉\uFE0E → Log Auditor · sent"))
       (should (equal (funcall draw "Message subagent" :body msg "") "┃ Check logs")))
     (should (equal (funcall draw "Message subagent" :row
                             (funcall T "recipient" "28d33c1f-8496-4613-b467-b6d4b9c66d8b"))

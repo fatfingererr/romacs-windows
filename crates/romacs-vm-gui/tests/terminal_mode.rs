@@ -342,12 +342,16 @@ fn the_alternate_screen_takes_every_key_but_its_exceptions() {
 #[test]
 fn a_sequence_keeps_the_route_it_started_with() {
     let (mut vm,state)=setup(); open(&mut vm);
-    // vim takes the screen between C-c and C-k: still the interrupt.
+    // vim takes the screen between C-c and C-k: still the interrupt, which
+    // waits for the screen to be shown rather than reach a screen the
+    // user has not seen.
+    vm.eval_source("(setq ran nil pre-command-hook (cons (lambda () (setq ran (cons this-command ran))) pre-command-hook))").unwrap();
     let vim: Before = Some(Box::new(|s: &mut State| { s.alternate = true; s.show("vim", 0); }));
     let signals = type_keys(&mut vm, &state, vec![(CommandEvent::Character(3), None), (CommandEvent::Character(11), vim)], 1);
-    assert!(signals[0].is_none(), "{signals:?}");
-    assert_eq!(printed(&mut vm, "(list last-command (plist-get (romacs--term-state romacs-term-session) :alternate))"), "(romacs-term-interrupt t)");
-    assert_eq!(sent(&state), vec![vec![3]], "A_PREFIX_STARTED_ON_THE_NORMAL_SCREEN_KEEPS_ITS_MAPS");
+    assert_eq!(signals, vec![Some("user-error (\"Wait for the active terminal screen\")".to_owned())]);
+    assert_eq!(printed(&mut vm, "(list ran (plist-get (romacs--term-state romacs-term-session) :alternate))"), "((romacs-term-interrupt) t)",
+               "A_PREFIX_STARTED_ON_THE_NORMAL_SCREEN_KEEPS_ITS_MAPS");
+    assert!(sent(&state).is_empty(), "nothing reaches the screen being switched to");
     // A sequence started in another buffer gets Emacs maps in the terminal.
     assert_eq!(printed(&mut vm, "(let ((term (current-buffer)) (other (get-buffer-create \"other\")))
         (set-buffer other) (romacs-term--sequence-start)

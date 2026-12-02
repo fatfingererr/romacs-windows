@@ -60,6 +60,31 @@ impl Conversion {
 type ConversionResult = std::result::Result<Conversion, Fault>;
 
 impl Leaf<'_> {
+    /// Valid UTF-8 has the same byte positions in the listing and the Lisp
+    /// string. Keep the general decoder for redefined codings and hooks.
+    pub(crate) fn decoded_dired_text(
+        &mut self, coding: Value, text: &str, names: Vec<std::ops::Range<usize>>,
+    ) -> super::super::Out {
+        if coding != self.intern("utf-8-unix") || self.coding_spec(coding)? == Value::NIL {
+            return Ok(Value::NIL);
+        }
+        let system = self.string_coding(coding, Value::NIL)?;
+        if system.eol != self.intern("unix")
+            || self.vector_get(system.attrs, num(3))? != self.intern("utf-8")
+            || self.vector_get(system.attrs, num(24))? != Value::NIL
+            || self.coding_has_hooks(system.attrs)? {
+            return Ok(Value::NIL);
+        }
+        let key = crate::properties::Key::of(self.intern("dired-filename")).expect("property symbol");
+        let mut string = crate::data::LispString::new(text);
+        use crate::coordinates::ByteOffset;
+        for (i, range) in names.into_iter().enumerate() {
+            if i % 256 == 0 { self.native_poll()?; }
+            string.properties.put(ByteOffset(range.start)..ByteOffset(range.end), key, Value::TRUE);
+        }
+        Ok(self.vm.allocate_object(crate::data::string_object(string)))
+    }
+
     pub(crate) fn coding_convert_string(&mut self, string: Value, coding: Value, nocopy: Value, buffer: Value, encode: bool) -> super::super::Out {
         let source = self.string_view(string)?;
         self.coding_symbol(coding)?;

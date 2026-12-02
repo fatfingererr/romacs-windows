@@ -217,6 +217,7 @@ impl Vm {
     }
     pub(crate) fn set_variable_trapped(&mut self, base: usize, trapped: bool) {
         if trapped { self.trapped.insert(base); } else { self.trapped.remove(&base); }
+        self.refresh_plain_write_redirect(base);
     }
     /// Call each watcher of SLOT's base variable with (SYMBOL NEWVAL
     /// OPERATION WHERE), WHERE being the buffer of a buffer-local binding.

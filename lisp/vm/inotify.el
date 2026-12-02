@@ -264,9 +264,6 @@ read first: run each through its `special-event-map' binding.  An error
 leaves the rest queued.  Non-nil if any ran."
   (when (or romacs--special-events romacs--inotify-watch-list)
     (setq romacs--special-events (nconc romacs--special-events (romacs--inotify-events)))
-    ;; The events read are recorded in the queue: their take settles
-    ;; before any handler runs.
-    (romacs--settle-take)
     (let ((ran nil))
       (while romacs--special-events
         (let ((event (car romacs--special-events)))
