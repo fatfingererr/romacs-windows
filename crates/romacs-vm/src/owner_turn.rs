@@ -1,5 +1,5 @@
 //! A nested command uses its caller's native lend and a fresh execution pair.
-use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::InputStream}, loader::LoadActive,
+use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::InputStream}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
 
 #[derive(Default)]
@@ -99,7 +99,7 @@ impl Vm {
             command_variables,
             owner: self.owner_turns.owner.take(),
             current,
-            quit_flag: self.var(self.quit_slots[0]),
+            quit_flag: self.var(self.known_captured(Known::QuitFlag)),
             force_quit_count: std::mem::take(&mut self.force_quit_count),
             wait: wait.cloned(),
             idle_done: false,
@@ -112,7 +112,7 @@ impl Vm {
         self.owner_turns.parked.push(parked);
         self.owner_turns.switches += 1;
         self.set_var(self.buffer_slot, owner);
-        self.set_var(self.quit_slots[0], Value::NIL);
+        self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
         let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero]);
         debug_assert!(reset.is_ok(), "a fresh turn's command context accepts its defaults");
@@ -138,7 +138,7 @@ impl Vm {
         self.typing.restore_active(parked.typing);
         self.command_point = parked.command_point;
         self.owner_turns.owner = parked.owner;
-        self.set_var(self.quit_slots[0], parked.quit_flag);
+        self.set_var(self.known_captured(Known::QuitFlag), parked.quit_flag);
         self.force_quit_count = parked.force_quit_count;
         self.owner_turns.deferred_keys = parked.deferred_keys;
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
