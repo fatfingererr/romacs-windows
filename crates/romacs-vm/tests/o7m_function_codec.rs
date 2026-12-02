@@ -16,8 +16,8 @@ fn artifact(root: &Path) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
     let mut compiler = gnu_lisp(&[]);
     eval(&mut compiler, "(require 'romacs-compile)");
     configure_store(&root.join("store"));
-    let (path, held) = compiler.compile_lisp_file(&source).unwrap();
-    assert!(!held);
+    let (path, held, failed) = compiler.compile_lisp_file(&source).unwrap();
+    assert!(!held && failed.is_none(), "{failed:?}");
     let bytes = fs::read(&path).unwrap();
     assert_eq!(&bytes[..5], b"RLC6\n");
     (source, path, bytes)
