@@ -1479,6 +1479,10 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    general_hits: usize,
     #[cfg(test)]
     // GC_CLASS(Free)
     disable_inline: bool,
@@ -2025,6 +2029,8 @@ impl Vm {
             speculative_hits: 0,
             #[cfg(test)]
             inline_hits: 0,
+            #[cfg(test)]
+            general_hits: 0,
             #[cfg(test)]
             disable_inline: false,
             #[cfg(test)]
