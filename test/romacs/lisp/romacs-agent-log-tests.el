@@ -1239,6 +1239,27 @@ them inherits."
 (cl-defmethod romacs-agent-log-source-approvals ((source romacs-agent-log-tests--source) _session)
   (romacs-agent-log-tests--source-approvals source))
 
+(ert-deftest romacs-agent-log-draws-a-sent-prompt-before-its-record ()
+  ;; Accepted, a prompt is in the transcript at once; its record, which
+  ;; names its draft, draws it no second time.
+  (romacs-agent-log-tests--with
+    (cl-letf (((symbol-function 'romacs-agent-submit)
+               (lambda (_id intent callback)
+                 (romacs-agent-submit-answer callback (list :draft-id (plist-get intent :draft-id) :status 'accepted)))))
+      (goto-char (point-max))
+      (insert "hello there")
+      (romacs-agent-log-steer)
+      (romacs-agent-log-tests--answered)
+      (should (string-match-p "hello there" (romacs-agent-log-tests--transcript)))
+      (should (equal (romacs-agent-log--draft) ""))
+      (draw :type 'input :text "hello there" :request "r1" :queued (caar romacs-agent-log--drawn-ahead) :seq 1 :last t)
+      (should-not romacs-agent-log--drawn-ahead)
+      (should (= 1 (how-many "hello there" (point-min) romacs-agent-log--end)))
+      ;; Its turn, which a diff or a rollback at point reads, is the record's.
+      (let ((at (string-match "hello there" (buffer-string))))
+        (should (equal (get-text-property at 'romacs-agent-log-turn) "r1"))
+        (should (equal (get-text-property at 'romacs-agent-log-seq) 1))))))
+
 (ert-deftest romacs-agent-log-a-send-that-signals-leaves-the-draft-writable ()
   ;; A source that signals instead of answering ends the sending: the
   ;; draft stays, writable, and RET sends it again.
