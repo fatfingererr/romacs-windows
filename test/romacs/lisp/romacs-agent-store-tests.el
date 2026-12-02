@@ -120,9 +120,9 @@ journal one turn long."
                     do (should (equal (nth 8 (romacs-agent-store-row id)) stale))
                     collect (cons id state))))
       (should (= (romacs-agent-store-fill) 0))
-      (should (equal (mapcar (lambda (entry) (romacs-agent-state (romacs-agent-store-row-session (car entry))))
-                             expected)
-                     (mapcar #'cdr expected))))))
+      ;; As the rows hold them.
+      (should (equal (mapcar (lambda (entry) (nth 8 (romacs-agent-store-row (car entry)))) expected)
+                     (mapcar (lambda (entry) (symbol-name (cdr entry))) expected))))))
 
 (defmacro romacs-agent-store-tests--with-resume (&rest body)
   "Run BODY with a recorded running child SESSION, its ID and private ROOT."
@@ -204,7 +204,8 @@ journal one turn long."
            (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
            (romacs-agent-ui--children-timer nil)
            (romacs-agent-ui-changed-hook nil))
-      (record id "child")
+      ;; Running, its supervisor there.
+      (record id "child" t)
       (puthash "parent" parent romacs-agent--sessions)
       (romacs-agent-store-write (list :id id :dir dir :harness "claude" :state "running" :parent "parent"))
       (romacs-agent-ui--summarize-children parent)
@@ -700,6 +701,36 @@ writes: the sessions table made again in its form, the rest left.")
           (should (eq (romacs-agent-state row) 'idle))
           (should-not (romacs-agent-pending-selection row))))
       (should-not (romacs-agent-store-row-session "nothing")))))
+
+(ert-deftest romacs-agent-store-a-running-row-with-no-supervisor-reads-detached ()
+  ;; Its row keeps the state its records left (running, mid-turn, or
+  ;; starting), and its supervisor is gone: the session made from the row
+  ;; alone reads detached, so its parent waits on no worker.  Its summary
+  ;; follows the socket, its row unchanged.  With the socket there, or the
+  ;; session loaded here (a launch's row comes before its socket), the
+  ;; row's state stands.
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'romacs-agent-summary)
+  (romacs-agent-store-tests--with
+    (let* ((id "bbbbbbbb-0000-4000-8000-00000000000a")
+           (romacs-agent--summaries (make-hash-table :test #'equal))
+           (session (romacs-agent--make :id id :harness 'claude :provider "claude" :title "child"
+                                        :dir (expand-file-name id root) :seq 2 :options '(:parent "p"))))
+      (record id "child")
+      (cl-flet ((row-state (state)
+                  (should (romacs-agent-store--put session state))
+                  (romacs-agent-state (romacs-agent-store-row-session id))))
+        (should (eq (row-state 'starting) 'detached))
+        (should (eq (row-state 'waiting-approval) 'detached))
+        (should (eq (row-state 'running) 'detached))
+        (should (eq (romacs-agent-ui--state-key (car (romacs-agent-store-unloaded "p"))) 'detached))
+        (should (eq (romacs-agent-summary-state (romacs-agent-summary id)) 'detached))
+        (romacs-agent-store-tests--live id)
+        (should (eq (romacs-agent-summary-state (romacs-agent-summary id)) 'running))
+        (should (eq (row-state 'running) 'running))
+        (delete-file (romacs-agent--host-socket id))
+        (puthash id session romacs-agent--sessions)
+        (should (eq (row-state 'starting) 'starting))))))
 
 (ert-deftest romacs-agent-store-what-waits-is-loaded ()
   ;; A session with watches kept, or a resume due, is loaded as a restore

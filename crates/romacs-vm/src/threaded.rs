@@ -5078,8 +5078,7 @@ fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
     if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
         return false;
     }
-    e.vm.set_var(slot, value);
-    true
+    e.vm.try_set_var(slot, value)
 }
 
 /// None leaves a watched write for `set_global_lent`.
@@ -6084,11 +6083,16 @@ unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
         if set_global_now(&mut e, i.a, *r.add(i.b)) {
             return advance(e, r, pc);
         }
-        match assign_global_step(&mut e, i.a, i.b) {
-            Some(true) => advance(e, r, pc),
-            Some(false) => Value::UNBOUND,
-            None => orchestrate(e, Pc::new(pc), assign_lent, continue_at),
-        }
+        assign_global_slow(e, Pc::new(pc))
+    }
+}
+/// Keep the checked write's register saves off the plain store path.
+#[cold]
+#[inline(never)]
+fn assign_global_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
+    match assign_global_step(&mut e, pc.a(), pc.b()) {
+        Some(ok) => continue_at(e, after_if(ok, pc)),
+        None => orchestrate(e, pc, assign_lent, continue_at),
     }
 }
 #[inline(never)]
