@@ -62,10 +62,10 @@ mod loaded;
 mod map;
 mod save;
 mod write;
-pub use save::{Routing, close_save, open_save, write_save};
+pub(crate) use save::{Routing, close_save, open_save, write_save};
+pub use write::write_image;
 
 pub(crate) fn routes_save_allocations() -> bool { save::routed() }
-pub use write::write_image;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};

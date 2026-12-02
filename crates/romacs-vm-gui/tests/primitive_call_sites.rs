@@ -1,6 +1,6 @@
 //! Primitives called from compiled call sites against pinned GNU, once the
 //! sites have cached their primitive (each function runs warm first): a
-//! signaling `gethash', `puthash', `remhash' and `intern' shows its frame to
+//! signaling `gethash', `puthash', `remhash', `intern' or `float-time' shows its frame to
 //! `backtrace-frames' from `handler-bind' and from the debugger;
 //! `apply' of one; and redefining one under a warm site (`advice-add',
 //! `fset', a `defalias' chain, `fmakunbound', `debug-on-entry') takes effect
@@ -17,7 +17,8 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
 (defun pcs-put (h) (puthash 'b 2 h))
 (defun pcs-rem (h) (remhash 'b h))
 (defun pcs-intern (s) (intern s))
-(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym")))
+(defun pcs-float (time) (float-time time))
+(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym") (pcs-float 0)))
 (pcs-warm)
 (defvar pcs-value 17)
 (defun pcs-value (s) (symbol-value s))
@@ -37,9 +38,11 @@ const CASES: &str = r###"
 (pcs-handled 'puthash (pcs-put 'not-a-table))
 (pcs-handled 'remhash (pcs-rem 'not-a-table))
 (pcs-handled 'intern (pcs-intern 123))
+(pcs-handled 'float-time (pcs-float t))
 (pcs-debugged 'gethash (pcs-get 'not-a-table))
 (pcs-debugged 'puthash (pcs-put 'not-a-table))
 (pcs-debugged 'intern (pcs-intern 123))
+(pcs-debugged 'float-time (pcs-float t))
 (let ((h (make-hash-table))) (apply #'puthash '(k v)) 'unreached)
 (let ((h (make-hash-table))) (apply #'puthash (list 'k 'v h)) (gethash 'k h))
 (pcs-handled 'puthash (apply #'puthash '(k v not-a-table)))

@@ -318,13 +318,16 @@ fn sweep_dead(dir: &std::path::Path) {
 }
 
 /// The PID a live image's file NAME names, `live-PID.GENERATION.rwi` or
-/// `.tmp`; None for any other name.
+/// `.tmp`, each number decimal digits alone, and the PID one a process may
+/// have (above 0, within an i32); None for any other name. A session names
+/// its images by its own PID (`image_path`).
 fn image_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("live-")?;
     let rest = rest.strip_suffix(".rwi").or_else(|| rest.strip_suffix(".tmp"))?;
     let (pid, generation) = rest.split_once('.')?;
-    generation.parse::<u32>().ok()?;
-    pid.parse().ok()
+    let digits = |text: &str| (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse::<u32>().ok()).flatten();
+    digits(generation)?;
+    digits(pid).filter(|&pid| pid > 0 && i32::try_from(pid).is_ok())
 }
 
 /// The file of this session's live image at GENERATION in DIR.
@@ -350,6 +353,9 @@ impl Drop for Closing {
 /// (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
     let closing = Closing;
+    // Declared after the guard, so a panic drops the copy, whose blocks are
+    // the arena's, before the arena is given back.
+    let copy = copy;
     // Off a busy machine's CPUs while the session's threads want them: a
     // profile on a saturated host saw the session's threads wait on the run
     // queue behind the writer.
@@ -382,8 +388,11 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
         drop(routing);
         prepared.map_err(|why| why.as_str().to_owned())?
     };
+    // Private as a world store is (under /dev/shm, any user may make a
+    // directory): made 0700 where missing, never through a symlink, and in
+    // no directory another user owns or may write.
     // HOST(thread): the writer's thread, which holds no session's Vm, makes the images' directory
-    crate::host::create_dir_all(dir).map_err(|e| format!("live image directory: {e}"))?;
+    drop(crate::host::open_store_dir(dir, true).map_err(|e| format!("live image directory: {e}"))?);
     let path = image_path(dir, generation);
     let temporary = path.with_extension("tmp");
     // HOST(thread): the writer's thread, which holds no session's Vm, makes the image's file

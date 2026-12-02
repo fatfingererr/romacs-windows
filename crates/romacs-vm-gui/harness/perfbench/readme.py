@@ -39,11 +39,16 @@ MARGIN = .80
 RIVALS = (('GNU', 'gnu', ''), ('GNU native', 'gnu_native', 'native_'), ('neomacs', 'neomacs', 'neomacs_'))
 SUMMARIES = ('elb geometric mean', 'elb median')
 VC_HISTORY = 'vc-print-root-log whole history'
+SYNTAX_XDISP_TS = 'syntax-ppss xdisp.c c-ts-mode'
+KEY_XDISP_TS = 'key self-insert xdisp.c c-ts-mode'
+FONTIFY_XDISP_TS = 'font-lock-ensure xdisp.c c-ts-mode'
+FINDFILE_FIDO = 'C-x C-f 5000 files fido'
+FINDFILE_ROMACS = 'C-x C-f 5000 files romacs-complete'
 OPEN_XDISP_TS = 'open xdisp.c c-ts-mode'
 OPEN_HEADER_TS = 'open 15 MB header c-ts-mode'
 UNCOMPILED = {'arith': 'uncompiled arithmetic', 'call': 'uncompiled named call', 'list': 'uncompiled dolist 10'}
 THEME = 'theme switch first visit'
-LEAD_ROWS = (VC_HISTORY, OPEN_XDISP_TS, OPEN_HEADER_TS, THEME, *UNCOMPILED.values())
+LEAD_ROWS = (SYNTAX_XDISP_TS, KEY_XDISP_TS, FONTIFY_XDISP_TS, FINDFILE_FIDO, FINDFILE_ROMACS, OPEN_XDISP_TS, OPEN_HEADER_TS)
 DEFAULT_FILES = ('README.md', 'crates/romacs-vm-gui/harness/README.md')
 RERUN = ('python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --romacs BINARY',
          'python3 -B crates/romacs-vm-gui/harness/perfbench/readme.py OUT/COMMIT/TIME/results.json')
@@ -76,6 +81,13 @@ def header(line):
 
 def ratio(value):
     return '-' if value is None else f'{value:.2f}x'
+
+
+def speedup(gnu_value, romacs_value):
+    if gnu_value is None or romacs_value is None or gnu_value <= 0 or romacs_value <= 0:
+        return None
+    factor = gnu_value / romacs_value
+    return f'{factor:.0f}×' if factor >= 10 else f'{factor:.1f}×'
 
 
 def machine():
@@ -225,18 +237,24 @@ def lead_values(results):
     """Every {{name}} lead.md uses, or None where the run has no value."""
     rows = {r['row']: r for r in results['rows']}
 
-    def figure(row, engine, metric='wall'):
-        value = ((rows.get(row) or {}).get(engine) or {}).get(metric)
-        return None if value is None else scaled(value, 's')
+    def raw(row, engine, metric='wall'):
+        return ((rows.get(row) or {}).get(engine) or {}).get(metric)
+
+    def pair(prefix, row, metric='wall', romacs_row=None):
+        gnu, romacs = raw(row, 'gnu', metric), raw(romacs_row or row, 'romacs', metric)
+        return {f'{prefix}-romacs': None if romacs is None else scaled(romacs, 's'),
+                f'{prefix}-gnu': None if gnu is None else scaled(gnu, 's'),
+                f'{prefix}-speedup': speedup(gnu, romacs)}
+
     size = results['meta'].get('header_bytes')
-    return {'vc-history-romacs': figure(VC_HISTORY, 'romacs'), 'vc-history-gnu': figure(VC_HISTORY, 'gnu'),
-            'vc-history-commits': commits(rows, results['meta'].get('history_commits')),
-            'open-xdisp-romacs': figure(OPEN_XDISP_TS, 'romacs'),
-            'open-big-size': f'{size / 1e6:.0f} MB' if size else None,
-            'open-big-romacs': figure(OPEN_HEADER_TS, 'romacs'),
-            'open-xdisp-ts-gnu': figure(OPEN_XDISP_TS, 'gnu'), 'open-big-ts-gnu': figure(OPEN_HEADER_TS, 'gnu'),
-            'theme-romacs': figure(THEME, 'romacs'), 'theme-gnu': figure(THEME, 'gnu'),
-            **{f'uncompiled-call-{engine}': figure(UNCOMPILED['call'], engine) for engine in ('romacs', 'gnu')}}
+    return {'open-big-size': f'{size / 1e6:.0f} MB' if size else None,
+            **pair('syntax-xdisp-ts', SYNTAX_XDISP_TS),
+            **pair('findfile-5000', FINDFILE_FIDO, romacs_row=FINDFILE_ROMACS),
+            **pair('key-xdisp-ts', KEY_XDISP_TS),
+            **pair('fontify-xdisp-ts', FONTIFY_XDISP_TS),
+            **pair('open-big-block', OPEN_HEADER_TS, 'block'),
+            **pair('open-big', OPEN_HEADER_TS),
+            **pair('open-xdisp', OPEN_XDISP_TS)}
 
 
 def lead_measured(results):

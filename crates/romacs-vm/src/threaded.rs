@@ -6007,6 +6007,12 @@ unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
         Some(e.escape.is_none())
     }
 }
+/// Keep the checked write's `Result` return slot off the dispatcher's stack.
+#[cold]
+#[inline(never)]
+fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<bool> {
+    set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
+}
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -6018,8 +6024,7 @@ unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
         if set_global_now(&mut e, i.a, *r.add(i.b)) {
             return advance(e, r, pc);
         }
-        let outcome = set_global_checked(&mut e, i.a, i.b);
-        match outcome.map(|outcome| stepped(&mut e, outcome)) {
+        match assign_global_step(&mut e, i.a, i.b) {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => orchestrate(e, Pc::new(pc), assign_lent, continue_at),
