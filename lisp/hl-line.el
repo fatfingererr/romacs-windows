@@ -90,7 +90,7 @@ Used only when the value of `global-hl-line-sticky-flag' is `window'."
   :type 'face
   :group 'hl-line
   :set (lambda (symbol value)
-	 (set symbol value)
+	 (set-default symbol value)
 	 (dolist (buffer (buffer-list))
 	   (with-current-buffer buffer
 	     (when (overlayp hl-line-overlay)
