@@ -184,7 +184,7 @@ mod control_tests {
         let mut vm = Vm::new();
         let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
         let p = Primitive::Consp;
-        let run = |vm: &mut Vm| measured_primitive_value(&mut empty_engine(vm), p, 0, 0, Some(|_, _, _, _| Ok(Value::NIL)));
+        let run = |vm: &mut Vm| measured_primitive_value(&mut empty_engine(vm), p, 0, 0, &crate::prim_call::CallDesc { kernel: |_, _, _, _| Ok(Value::NIL), adapter: crate::prim_call::Adapter::Plain, flags: 0 });
         let before = late(&vm);
         assert_eq!(run(&mut vm), Some(Value::NIL));
         assert_eq!(late(&vm), before);
@@ -494,9 +494,10 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure, or a
+    // Nonzero only for a direct, capture-free, exact-arity closure, a
     // closure a generic call reaches through its symbol, TARGET
-    // (`remember_symbol`).
+    // (`remember_symbol`), or a direct call's primitive whose symbol's cell
+    // holds it (`direct_site_version`).
     world_version: u64,
     target: Value,
     function: usize,
@@ -504,7 +505,8 @@ struct EntryCache {
     /// enter it without asking.
     lowered: bool,
     simple_arity: usize,
-    primitive: Option<PrimitiveCall>,
+    /// A legacy primitive's descriptor, at a site that calls one.
+    primitive: Option<&'static crate::prim_call::CallDesc>,
 }
 
 // A deliberately narrow expression language, not copied IR. Operands contain
@@ -3135,6 +3137,16 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             std::ptr::copy(r.add(i.d), new, i.e as usize);
             return enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize);
         }
+        // A primitive site whose symbol's cell has not been written since
+        // (`direct_site_version'): its entry still names the primitive.
+        if entry.world_version != 0 && entry.world_version == e.vm.world_version {
+            if entry.simple_arity == LEAF_ENTRY + i.e as usize {
+                return leaf_call(e, r, pc, entry.target, i.d, i.e as usize);
+            }
+            if entry.simple_arity == PRIMITIVE_ENTRY {
+                return cached_primitive(e, r, pc, entry.target, i.d, i.e as usize);
+            }
+        }
         #[cfg(test)]
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
             e.vm.speculative_misses += 1;
@@ -3381,7 +3393,7 @@ unsafe fn resolve_entry(
             };
             en.inline_bodies[(*pc).site] = None;
             *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
-                world_version: 0,
+                world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                 target,
                 function: leaf as usize,
                 lowered: false,
@@ -3409,15 +3421,14 @@ unsafe fn resolve_entry(
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
             ) {
-                let call = primitive_target(p);
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
-                    world_version: 0,
+                    world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                     target,
                     function: usize::MAX,
                     lowered: false,
-                    simple_arity: usize::MAX,
-                    primitive: Some(call),
+                    simple_arity: PRIMITIVE_ENTRY,
+                    primitive: Some(crate::prim_call::legacy_call(p)),
                 };
                 return cached_primitive(e, r, pc, target, start, argc);
             }
@@ -4328,7 +4339,7 @@ unsafe fn t2_dispatch(
             }
             _ => {
                 enter_native(&mut e, r, pc, target, start, argc);
-                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, None) else {
+                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, crate::prim_call::legacy_call(p)) else {
                     return Value::UNBOUND;
                 };
                 leave_native(&mut e);
@@ -4612,14 +4623,13 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 /// Attribute the whole legacy primitive call on both dispatch paths,
 /// including an error return.
 #[inline]
-fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, cached: Option<PrimitiveCall>) -> Option<Value> {
+fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, desc: &crate::prim_call::CallDesc) -> Option<Value> {
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
-    let target = cached.unwrap_or_else(|| primitive_target(p));
     // Only what this primitive did: an escape already pending is counted
     // late (`Vm::left_an_escape`).
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
     let before = e.vm.attention & crate::ATTEND_ESCAPE;
-    let value = primitive_value(e, p, start, argc, target);
+    let value = primitive_value(e, p, start, argc, desc);
     #[cfg(any(debug_assertions, feature = "test-hooks"))]
     if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
     crate::gap_probe::exit(e.vm);
@@ -4643,8 +4653,9 @@ fn primitive_value(
     p: Primitive,
     start: usize,
     argc: usize,
-    call: PrimitiveCall,
+    desc: &crate::prim_call::CallDesc,
 ) -> Option<Value> {
+    use crate::prim_call::Adapter;
     // `error` signals a typed condition. It must not travel the internal string
     // channel: `route_escape`'s text fallback classifies VM-raised faults by
     // their wording, so a user's message chose the condition -- `(error "x
@@ -4657,9 +4668,7 @@ fn primitive_value(
     // allocations below: `list_value` only pushes, and collection is request
     // driven, which is the same sequencing `condition_call` and `hash_call` rely
     // on.
-    if (Primitive::ForwardChar as usize..=Primitive::EndOfLine as usize)
-        .contains(&(p as usize))
-    {
+    if desc.adapter == Adapter::Command {
         let mut signal = None;
         let result = e.vm.command_call(p, start, argc, &mut signal);
         if let Some((condition, data)) = signal {
@@ -4673,7 +4682,7 @@ fn primitive_value(
             }
         };
     }
-    if p == Primitive::DisplayError {
+    if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());
             return None;
@@ -4693,26 +4702,19 @@ fn primitive_value(
         e.escape = Some(Escape::Signal(condition, data));
         return None;
     }
-    if matches!(
-        p,
-        Primitive::DefineError | Primitive::ErrorMessage | Primitive::Get | Primitive::Put
-    ) || hash::is_hash_primitive(p)
-        || regexp::is_regexp_primitive(p)
-    {
+    if matches!(desc.adapter, Adapter::Condition | Adapter::Hash | Adapter::Regexp) {
         let mut signal = None;
-        let result = if regexp::is_regexp_primitive(p) {
-            e.vm.regexp_call(p, start, argc, &mut e.error, &mut signal)
-        } else if hash::is_hash_primitive(p) {
-            e.vm.hash_call(p, start, argc, &mut e.error, &mut signal)
-        } else {
-            e.vm.condition_call(p, start, argc, &mut e.error, &mut signal)
+        let result = match desc.adapter {
+            Adapter::Regexp => e.vm.regexp_call(p, start, argc, &mut e.error, &mut signal),
+            Adapter::Hash => e.vm.hash_call(p, start, argc, &mut e.error, &mut signal),
+            _ => e.vm.condition_call(p, start, argc, &mut e.error, &mut signal),
         };
         if let Some((condition, data)) = signal {
             e.escape = Some(Escape::Signal(condition, data));
         }
         return result;
     }
-    match call(e.vm, p, start, argc) {
+    match (desc.kernel)(e.vm, p, start, argc) {
         Ok(value) => Some(value),
         Err(error) => {
             // A `defvar` watcher's own signal travels behind the write's text,
@@ -4737,6 +4739,24 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a legacy primitive's site.
+const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// The world version a primitive site's entry is good for: the current one
+/// where `direct' may trust it (a direct call of a symbol whose own cell holds
+/// TARGET, no macro, no `debug-on-next-call'), else 0, when every call
+/// resolves the symbol again. Any later function-cell write advances the
+/// version (`Vm::define_function'), aliases' and advice's included.
+/// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
+// Out of line: inlined, its `&slot' escapes and `resolve_entry' could no
+// longer tail-call `leaf_call' (`every_dispatch_is_a_jump').
+#[inline(never)]
+fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
+    if direct && vm.slots[slot].function == target && !vm.macros.contains(&slot) && !vm.profiler.next_call {
+        vm.world_version
+    } else {
+        0
+    }
+}
 /// A leaf through its site: no activation unless it fails, as nothing can see
 /// one while it runs. Whatever watches calls keeps the full path. Six
 /// register arguments, for the reason `cached_primitive' gives.
@@ -4755,9 +4775,7 @@ unsafe fn leaf_call(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        if en.native_mark.is_some() || en.apply_mark.is_some() || en.vm.profiler.active
-            || en.vm.mutator.backtrace.observing() || en.vm.tracking.is_some()
-        {
+        if watched(en) {
             return enter_generated(e, r, pc, target, start, argc);
         }
         let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
@@ -4819,6 +4837,14 @@ unsafe fn leaf_failed(
         continue_at(e, to)
     }
 }
+/// Whether something watches calls: a pending `apply' or native frame, a
+/// profiler, a startup observer or tracking. A call it watches records its
+/// activation: `leaf_call' and a `NO_ACTIVATION' primitive take the full path.
+#[inline(always)]
+fn watched(e: &Engine<'_>) -> bool {
+    e.native_mark.is_some() || e.apply_mark.is_some() || e.vm.profiler.active
+        || e.vm.mutator.backtrace.observing() || e.vm.tracking.is_some()
+}
 /// A primitive through the site's entry cache, which holds its call. Six
 /// register arguments: a seventh on the stack would stop every caller from
 /// tail-calling it, so each funcall or apply of a primitive kept a frame.
@@ -4836,11 +4862,28 @@ unsafe fn cached_primitive(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let call = e.entries.get_unchecked((*pc).site).primitive.expect("cached primitive call");
-        enter_native(&mut e, r, pc, target, start, argc);
-        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        let desc = e.entries.get_unchecked((*pc).site).primitive.expect("cached primitive call");
         let p = prim::legacy(target).expect("legacy primitive");
-        let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, Some(call)) else {
+        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        // A `NO_ACTIVATION' primitive runs as `leaf_call' runs a leaf: no
+        // frame unless it fails, when it is recorded before its fault is
+        // raised, as if it had been there all along.
+        if desc.flags & crate::prim_call::NO_ACTIVATION != 0 && !watched(&e) {
+            e.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+            let value = measured_primitive_value(&mut e, p, base + start, argc, desc);
+            e.vm.mutator_rest.site_leaf = (0, 0);
+            let Some(value) = value else {
+                enter_native(&mut e, r, pc, target, start, argc);
+                return Value::UNBOUND;
+            };
+            if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (e.vm.poll_requested() && e.vm.may_collect(1)) {
+                e.budget = 0;
+            }
+            *r.add((*pc).a) = value;
+            return if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) };
+        }
+        enter_native(&mut e, r, pc, target, start, argc);
+        let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
             return Value::UNBOUND;
         };
         leave_native(&mut e);
