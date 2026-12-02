@@ -2221,6 +2221,8 @@ fn service_native(vm: &mut Vm) -> Result<Native, String> {
 
 /// END, once the session's processes and window are shut down.
 fn shutdown_editor(vm: &mut Vm, sender: &PaintSender, end: exit::Exit) -> Result<exit::Exit, String> {
+    // A clean end: the session's live images go with it.
+    vm.live_image_forget();
     vm.shutdown_background_processes()?;
     sender.shutdown()?;
     Ok(end)

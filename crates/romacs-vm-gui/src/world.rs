@@ -184,11 +184,14 @@ pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> 
 }
 
 /// In a worker isolate: map the live image FILE of its spawner's session
-/// (`romacs_vm::world::save`). Refused when FILE cannot be opened or is no
-/// image of this format, before anything is mapped: the worker may then
-/// adopt its world instead.
-pub fn map_live(file: &Path) -> Result<(), String> {
+/// (`romacs_vm::world::save`), whose key is KEY. Refused when FILE cannot be
+/// opened, is no image of this format or has another key, before anything
+/// is mapped: the worker may then adopt its world instead.
+pub fn map_live(file: &Path, key: &[u8; 32]) -> Result<(), String> {
     let image = romacs_vm::host::open_store_file(file, romacs_vm::host::StoreOpen::Read).map_err(|e| format!("{}: {e}", file.display()))?;
+    if romacs_vm::world::arena::image_key(&image).as_ref() != Some(key) {
+        return Err(format!("{}: not the image of this world at this generation", file.display()));
+    }
     match romacs_vm::world::arena::adopt(&image) {
         romacs_vm::world::arena::Restore::Mapped => Ok(()),
         failed => Err(format!("{}: {failed:?}", file.display())),

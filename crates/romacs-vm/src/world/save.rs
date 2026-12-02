@@ -122,6 +122,9 @@ pub(crate) struct Saver {
     /// The collection epoch at which the last pass was refused as it began
     /// (`Vm::copy_at_rest`): none is due again until a collection.
     refused: Option<u64>,
+    /// Whether this session's writer has swept the images directory of the
+    /// images of sessions no longer running (`sweep`).
+    swept: bool,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
     why: Option<String>,
@@ -232,9 +235,10 @@ impl Saver {
         // The image before the last: the last stays while a worker may still
         // be starting from it.
         let replaced = self.previous.clone();
+        let sweep = !std::mem::replace(&mut self.swept, true);
         let spawned = std::thread::Builder::new().name("romacs-live-image".into())
             // HOST(pure): starts a thread of this process, no outside resource (rule 5)
-            .spawn(move || write(copy, &asked, generation, replaced, report));
+            .spawn(move || write(copy, &asked, generation, replaced, sweep, report));
         match spawned {
             Ok(writer) => self.writer = Some((writer, features)),
             Err(error) => {
@@ -296,6 +300,37 @@ pub fn live_key(world: &[u8; 32], generation: u32) -> [u8; 32] {
     hash.finalize().into()
 }
 
+/// Remove from DIR the live images, and the files their writers left, of
+/// sessions no longer running: `live-PID.GENERATION.rwi` or `.tmp`, PID no
+/// process of this machine. A session removes its own as it ends
+/// (`Vm::live_image_forget`); one that crashed left them.
+fn sweep_dead(dir: &std::path::Path) {
+    // HOST(thread): the writer's thread, which holds no session's Vm, lists the images' directory
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(image_pid) else { continue };
+        let alive = pid == std::process::id() || i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_none_or(|pid| {
+            // HOST(rustix::process, pure): signal 0 asks only whether PID is a process; it sends nothing
+            rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
+        });
+        if !alive {
+            // HOST(thread): the writer's thread removes an image no running session holds
+            let _ = crate::host::remove_file(entry.path());
+        }
+    }
+}
+
+/// The PID a live image's file NAME names, `live-PID.GENERATION.rwi` or
+/// `.tmp`; None for any other name.
+fn image_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("live-")?;
+    let rest = rest.strip_suffix(".rwi").or_else(|| rest.strip_suffix(".tmp"))?;
+    let (pid, generation) = rest.split_once('.')?;
+    generation.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
 /// The file of this session's live image at GENERATION in DIR.
 fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
     // HOST(std::process::id, pure): the session's process names its images
@@ -314,10 +349,16 @@ impl Drop for Closing {
 
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
 /// image REPLACED: settled in the arena, written to a temporary file that
-/// is synced and renamed into place. The arena is dropped either way.
-fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, mut report: Report) -> Result<Written, String> {
+/// is synced and renamed into place. The arena is dropped either way. At
+/// idle priority: the session's threads always run first. With SWEEP, the
+/// images directory is swept first (`sweep`).
+fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, mut report: Report) -> Result<Written, String> {
     let closing = Closing;
     crate::host::assert_off_mutator();
+    crate::host::lower_priority(crate::host::Priority::Idle);
+    if sweep {
+        sweep_dead(&asked.dir);
+    }
     // HOST(Instant::now, pure): the writer's start, for the pass's report
     let start = std::time::Instant::now();
     let key = live_key(&asked.world, generation);
@@ -375,6 +416,34 @@ impl Vm {
         self.live_image.asked = Some(Asked { dir, world });
     }
 
+    /// Remove this session's live images, as it ends cleanly: what a worker
+    /// may start from goes with the session. A writer still writing leaves
+    /// a temporary file, which the next session's sweep removes.
+    pub fn live_image_forget(&mut self) {
+        let saver = &mut self.live_image;
+        for path in saver.last.take().map(|last| last.path).into_iter().chain(saver.previous.take()) {
+            // HOST(thread): the session's end removes the images it wrote
+            let _ = crate::host::remove_file(path);
+        }
+    }
+
+    /// The last live image's generation, None before one is written: what
+    /// a spawn asks to choose its zygote (`romacs--live-image-generation`),
+    /// without a list made or a file read.
+    pub(crate) fn live_image_generation(&mut self) -> Option<u32> {
+        self.live_image.poll_writer();
+        self.live_image.last.as_ref().map(|last| last.generation)
+    }
+
+    /// Now, by the wall clock and this thread's CPU clock: where a pass's
+    /// first step starts, taken before Lisp asks for it so that the ask is
+    /// counted in it (`live_image_begin`).
+    #[must_use]
+    pub fn live_image_clock() -> (std::time::Instant, Duration) {
+        // HOST(Instant::now, pure): a pass's beginning, for its report
+        (std::time::Instant::now(), thread_cpu())
+    }
+
     /// Note a feature loaded (`provide`): the next live image is due.
     pub(crate) fn live_image_feature_loaded(&mut self) {
         self.live_image.features = self.live_image.features.wrapping_add(1);
@@ -383,14 +452,13 @@ impl Vm {
     /// Begin the pass of the live image Lisp just asked for
     /// (lisp/vm/live-image.el `romacs--live-image-ask`), when the VM is at
     /// rest (`copy_at_rest`); a refused one is not due again until a
-    /// collection. Whether a pass is under way: the command loop's quiet
-    /// moment then steps it (romacs-vm-gui's `live_image`).
-    pub fn live_image_begin(&mut self) -> bool {
+    /// collection. Its first step counts from BEGAN (`live_image_clock`),
+    /// taken before the ask. Whether a pass is under way: the command
+    /// loop's quiet moment then steps it (romacs-vm-gui's `live_image`).
+    pub fn live_image_begin(&mut self, began: (std::time::Instant, Duration)) -> bool {
         let mut saver = std::mem::take(&mut self.live_image);
         saver.poll_writer();
         if saver.wants_start() {
-            // HOST(Instant::now, pure): a pass's beginning is its first step
-            let began = (std::time::Instant::now(), thread_cpu());
             match self.copy_at_rest() {
                 Ok(()) => {
                     // The last pass's count and an eighth, or before the first

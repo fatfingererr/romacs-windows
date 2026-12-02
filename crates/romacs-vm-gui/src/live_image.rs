@@ -60,8 +60,10 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
 /// is under way. Lisp runs only here, once a pass is due and the session
 /// quiet.
 fn begin(vm: &mut Vm) -> bool {
+    // The ask is the pass's: its first step counts from here.
+    let began = Vm::live_image_clock();
     match vm.eval_as_wait("(romacs--live-image-ask)") {
-        Ok(Some(_)) => vm.live_image_begin(),
+        Ok(Some(_)) => vm.live_image_begin(began),
         // A key ended the ask, which may have asked: nothing stays asked.
         Ok(None) => {
             vm.live_image_abandon("input arrived");

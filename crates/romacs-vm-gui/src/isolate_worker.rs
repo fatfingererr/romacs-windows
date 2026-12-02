@@ -101,7 +101,7 @@ fn boot_vm(boot: Boot, socket: std::os::fd::OwnedFd) -> Result<(Vm, &'static str
             Ok((vm, _carry)) => Ok((world_ready(*vm)?, "world", socket)),
             Err(reason) => refused(socket, format!("isolate world unavailable: {reason}")),
         },
-        Boot::Live { image, generation, store, key } => match super::world::map_live(&image) {
+        Boot::Live { image, generation, store, key } => match super::world::map_live(&image, &romacs_vm::world::save::live_key(&key, generation)) {
             Ok(()) => match super::world::restore_live(&key, generation) {
                 Ok(vm) => Ok((live_ready(*vm)?, "live", socket)),
                 // Mapped, the image is this process's: it cannot adopt its
@@ -109,7 +109,7 @@ fn boot_vm(boot: Boot, socket: std::os::fd::OwnedFd) -> Result<(Vm, &'static str
                 // starts no more workers from; its world stays.
                 Err(reason) => refused(socket, format!("isolate live image unavailable: {reason}")),
             },
-            // Nothing mapped yet (the image gone, say): its world serves.
+            // Nothing mapped yet (the image gone or another, say): its world serves.
             Err(reason) => {
                 romacs_vm::host::event_line("romacs-worker", &serde_json::json!({"event": "live-image-unavailable", "reason": reason, "boot": "world"}));
                 boot_vm(Boot::World(store, key), socket)

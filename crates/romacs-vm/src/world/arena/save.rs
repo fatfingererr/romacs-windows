@@ -16,10 +16,20 @@ use super::*;
 
 /// The save arena's lock: its own, so a copy's steps, which allocate there
 /// alone, never wait on a thread that took the allocator's and was
-/// preempted (`Locked`).
-pub(super) static SAVE_LOCK: AtomicBool = AtomicBool::new(false);
+/// preempted (`LockedOn`).
+static SAVE_LOCK: AtomicBool = AtomicBool::new(false);
 /// The save arena, while one is open.
-pub(super) static SAVE_ARENA: Slot = Slot::locked_by(&SAVE_LOCK);
+pub(super) static SAVE_ARENA: Slot = Slot::new();
+
+/// The save arena's lock, as a type (`Lock`).
+pub(super) struct Saving;
+
+impl Lock for Saving {
+    #[inline]
+    fn lock() -> &'static AtomicBool {
+        &SAVE_LOCK
+    }
+}
 /// Its memory file, while it is open.
 static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
 /// The thread giving back the last arena closed, until it is joined: the
@@ -31,19 +41,26 @@ thread_local! {
     static ROUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread's new blocks come from the save arena: one is open,
-/// it asked, and it is not panicking. With none open, as but during a
-/// pass, every allocation pays one load of a word, and no more.
+/// The save arena, when it holds AT: what a free or a resize of a block no
+/// other arena holds asks while one is open (`ROUTE`'s `SAVING`).
+#[inline]
+pub(super) fn holding(at: usize) -> Option<Published> {
+    SAVE_ARENA.published().filter(|saved| saved.holds(at))
+}
+
+/// Whether this thread's new blocks come from the save arena, which is open
+/// (`ROUTE`'s `SAVING`, which alone a process off a pass reads): it asked,
+/// and it is not panicking.
 #[inline]
 pub(super) fn routed() -> bool {
-    SAVE_ARENA.is_open() && ROUTED.get() && !std::thread::panicking()
+    ROUTED.get() && !std::thread::panicking()
 }
 
 /// A block for LAYOUT from the save arena, zeroed when ZEROED: null when
 /// it is spent.
 pub(super) fn allocate_saved(layout: Layout, zeroed: bool) -> *mut u8 {
     let Some(arena) = SAVE_ARENA.published() else { return std::ptr::null_mut() };
-    let (at, zero) = allocate_in(arena, layout);
+    let (at, zero) = allocate_with(&mut LockedOn::<Saving>::take(), arena, layout);
     // Memory at or above the old zero mark was never handed out.
     if zeroed && at != 0 && at < zero {
         // UNSAFE(a new block is raw memory until it is returned; no type owns it)
@@ -98,7 +115,7 @@ pub fn open_save() -> Result<(), String> {
     let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
-    let mut locked = Locked::on(&SAVE_LOCK);
+    let mut locked = LockedOn::<Saving>::take();
     if SAVE_ARENA.get().is_some() {
         return Err("a save arena is open".into());
     }
@@ -112,6 +129,7 @@ pub fn open_save() -> Result<(), String> {
         if let Ok(mapping) = map::map(&map::place(base, reserve), base, reserve, &map::Of::File { fd: fd.as_fd(), shared: true }) {
             mapping.keep();
             SAVE_ARENA.publish(base, reserve);
+            ROUTE.fetch_or(SAVING, Ordering::Release);
             let Some(mut heap) = locked.heap(&SAVE_ARENA) else { break };
             heap.magic = MAGIC;
             heap.base = base;
@@ -128,26 +146,51 @@ pub fn open_save() -> Result<(), String> {
 }
 
 /// Close the save arena: no thread routes to it from now on, and a thread
-/// of its own unmaps it whole and closes its memory file. What it holds is
-/// given up with it: nothing outside the copy it holds refers into it.
+/// of its own, at idle priority, unmaps it and closes its memory file. What
+/// it holds is given up with it: nothing outside the copy it holds refers
+/// into it.
 pub fn close_save() {
-    let locked = Locked::on(&SAVE_LOCK);
+    let mut locked = LockedOn::<Saving>::take();
+    let used = locked.heap(&SAVE_ARENA).map(|heap| heap.top);
     let closed = SAVE_ARENA.get();
     if closed.is_some() {
+        ROUTE.fetch_and(!SAVING, Ordering::Release);
         SAVE_ARENA.unpublish();
     }
     drop(locked);
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let Some((base, reserve)) = closed else { return };
+    let used = used.unwrap_or(base + reserve);
     // HOST(pure): starts a thread of this process, no outside resource (rule 5)
     let closing = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
-        map::give_up(base, reserve);
+        crate::host::lower_priority(crate::host::Priority::Idle);
+        give_up_in_pieces(base, used, base + reserve);
         drop(backing);
     });
     match closing {
         Ok(closing) => *CLOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(closing),
         // The memory file went with the closure; the mapping holds its pages.
         Err(_) => map::give_up(base, reserve),
+    }
+}
+
+/// How much of a save arena's used part is given up at once: an unmap holds
+/// the process's address-space lock for writing while it runs, and the
+/// render thread's faults and mappings wait on it.
+const PIECE: usize = 32 << 20;
+
+/// Give up the save arena from BASE to END, its used part, to USED, a
+/// piece at a time with a yield between, then the rest at once.
+fn give_up_in_pieces(base: usize, used: usize, end: usize) {
+    let mut at = base;
+    while at < used.min(end) {
+        let len = PIECE.min(end - at);
+        map::give_up(at, len);
+        at += len;
+        std::thread::yield_now();
+    }
+    if at < end {
+        map::give_up(at, end - at);
     }
 }
 
@@ -160,7 +203,7 @@ pub(super) fn in_save(at: usize) -> bool {
 /// holds: None when none is open.
 #[must_use]
 pub fn save_census() -> Option<(Census, u64)> {
-    let census = census_of(&[&SAVE_ARENA])?;
+    let census = census_of::<Saving>(&[&SAVE_ARENA])?;
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // HOST(rustix::file, pure): the bytes the save arena's memory file holds
     let held = backing.as_ref().and_then(|fd| rustix::fs::fstat(fd).ok()).map_or(0, |stat| stat.st_blocks as u64 * 512);
@@ -179,7 +222,7 @@ pub fn save_census() -> Option<(Census, u64)> {
 pub unsafe fn write_save(file: &std::fs::File, mut fields: ImageFields) -> std::io::Result<usize> {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return Err(std::io::Error::other("no save arena is open")) };
-    let mut locked = Locked::on(&SAVE_LOCK);
+    let mut locked = LockedOn::<Saving>::take();
     let Some(mut heap) = locked.heap(&SAVE_ARENA) else { return Err(std::io::Error::other("no save arena is open")) };
     super::write::scrub(&mut heap);
     fields.len = heap.top - heap.base;

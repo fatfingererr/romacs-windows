@@ -73,7 +73,7 @@ fn ask(vm: &mut Vm, dir: &Path) {
     // The last arena closed may still be given back: begin once it is.
     let start = Instant::now();
     loop {
-        if vm.live_image_begin() {
+        if vm.live_image_begin(Vm::live_image_clock()) {
             return;
         }
         assert!(start.elapsed() < Duration::from_secs(10), "no pass began: {}", eval(vm, "(romacs--live-image-state)"));
