@@ -1,11 +1,7 @@
 						-*- text -*-
             Romacs availability information
 
-Romacs is a Lisp machine written in Rust that runs Emacs Lisp.  It
-carries a fork of GNU Emacs's Lisp, under the GNU General Public
-License; it is not a GNU or FSF project.
-
-Its source, releases and bug reports live at
+Romacs's source, releases and bug reports are at
 
     https://git.thanosapollo.org/romacs
 
@@ -16,7 +12,3 @@ To install the latest release:
 and the rolling build of the development branch:
 
     curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --nightly
-
-The conditions for copying and changing Romacs are in the GNU General
-Public License, in the file 'COPYING' in this directory (C-h C-c).
-Romacs comes with ABSOLUTELY NO WARRANTY (C-h C-w).

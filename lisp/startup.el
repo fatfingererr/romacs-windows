@@ -82,9 +82,8 @@ once you are familiar with the contents of the startup screen."
 (defcustom inhibit-startup-echo-area-message nil
   "Non-nil inhibits the initial startup echo area message.
 
-The startup message is in the echo area as it provides information
-about GNU Emacs and the GNU system in general, which we want all
-users to see.  As this is the least intrusive startup message,
+The startup message is in the echo area as it says where to find
+information about Romacs.  As this is the least intrusive startup message,
 this variable gets specialized treatment to prevent the message
 from being disabled site-wide by systems administrators, while
 still allowing individual users to do so.
@@ -2561,9 +2560,8 @@ Romacs comes with ABSOLUTELY NO WARRANTY; type \\[describe-no-warranty] for "))
 		 'action (lambda (_button) (describe-no-warranty))
 		 'follow-link t)
   (insert (substitute-command-keys ".
-Romacs is free software, so you can redistribute copies
-of it and modify it; type \\[describe-copying] to see "))
-  (insert-button "the conditions"
+Type \\[describe-copying] to see "))
+  (insert-button "the copying conditions"
 		 'action (lambda (_button) (describe-copying))
 		 'follow-link t)
   (insert (substitute-command-keys".
