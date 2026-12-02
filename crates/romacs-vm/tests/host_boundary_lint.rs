@@ -141,6 +141,7 @@ const APIS: &[Api] = &[
          "UnixDatagram::pair", "to_socket_addrs", "ToSocketAddrs"),
     api!("SystemTime::now"),
     api!("Instant::now"),
+    api!("quit::clock"),
     api!("available_parallelism"),
     api!("libc::getpw*"),
     api!("libc::getgr*"),

@@ -127,8 +127,8 @@ impl Vm {
         let owner = self.named_buffer(owner).ok_or("no live buffer with that name")?;
         self.owner_turns.owner = Some(owner);
         self.set_var(self.buffer_slot, owner);
-        // REENTRY(eval_source, clean): OWNER is in the turn state, and the result is consumed as text
-        let result = self.eval_source(form).and_then(crate::Local::display);
+        // REENTRY(eval_source_raw, clean): OWNER is in the turn state, and the result is consumed as text
+        let result = self.eval_source_raw(form).and_then(|value| self.display(value));
         self.owner_turns.owner = None;
         self.finish_turn_exit();
         result
@@ -163,7 +163,7 @@ impl Vm {
     }
 
     pub(super) fn owner_quantum_elapsed(&mut self) -> bool {
-        // HOST(clock, pure): this turn measures a quantum only once input is pending
+        // HOST(quit::clock, pure): this turn measures a quantum only once input is pending
         let now = crate::quit::clock();
         let busy_since = self.mutator.quit.busy_since();
         let quantum = self.owner_turns.since.get_or_insert((busy_since, now));
@@ -215,13 +215,9 @@ impl Vm {
     }
 
     fn run_owner_command(&mut self, transport: bool) -> Result<()> {
-        if transport {
-            // REENTRY(command_keys, clean): already queued and the result is text
-            self.command_keys(&[])?;
-        } else {
-            // REENTRY(host_command, clean): no Lisp values live outside the VM
-            self.host_command()?;
-        }
+        let entry = if transport { "romacs--run-transport-command" } else { "romacs--run-host-command" };
+        // REENTRY(run_command_step, clean): input is queued and the result is owned text
+        self.run_command_step(entry)?;
         if self.owner_turns.exit.is_none() {
             // REENTRY(redisplay_nested_input, clean): the step's result is owned text and has already been consumed
             self.redisplay_nested_input()?;
@@ -253,21 +249,21 @@ impl ParkedTurn {
         visit(&mut self.current);
         visit(&mut self.quit_flag);
         if let Some(owner) = &mut self.owner { visit(owner); }
-        let m = &mut self.mutator;
-        m.external_roots.iter_mut().for_each(&mut *visit);
-        m.parked_bases.iter_mut().flatten().for_each(&mut *visit);
+        let mutator = &mut self.mutator;
+        mutator.external_roots.iter_mut().for_each(&mut *visit);
+        mutator.parked_bases.iter_mut().flatten().for_each(&mut *visit);
         // HOST(dynamic:saved): parked bindings are traced as the active ones are
-        for (slot, value, owner, _) in &mut m.dynamic {
+        for (slot, value, owner, _) in &mut mutator.dynamic {
             visit(value);
             visit(owner);
             visit(&mut Value::reference(*slot + 1, 7));
         }
-        if let Some(escape) = &mut m.propagated_escape { escape.visit_values(visit); }
-        for handler in &mut m.signal_handlers { handler.visit_values(visit); }
-        m.backtrace.visit_values(visit);
+        if let Some(escape) = &mut mutator.propagated_escape { escape.visit_values(visit); }
+        for handler in &mut mutator.signal_handlers { handler.visit_values(visit); }
+        mutator.backtrace.visit_values(visit);
     }
 }
 
 #[cfg(test)]
-#[path = "owner_turn_cost.rs"]
+#[path = "owner_turn_cost_tests.rs"]
 mod cost;

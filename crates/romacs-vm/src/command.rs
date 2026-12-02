@@ -337,9 +337,10 @@ impl Vm {
     /// own error report (a `command-error-function` that signals): the loop's
     /// top reset is then skipped, as for the live GUI.
     pub fn host_command(&mut self) -> Result<CommandOutcome> {
-        self.run_command("romacs--run-host-command")
+        // REENTRY(run_command_step, boundary): the host request holds no Lisp value
+        self.run_command_step("romacs--run-host-command")
     }
-    fn run_command(&mut self, entry: &'static str) -> Result<CommandOutcome> {
+    pub(super) fn run_command_step(&mut self, entry: &'static str) -> Result<CommandOutcome> {
         let ran = threaded::toplevel(self, entry, run_host_command);
         // An embedder's request ends as `eval_source`'s does: a pending escape
         // retired, a collection due served, then what collections left.
@@ -363,7 +364,8 @@ impl Vm {
     /// as `host_command`.
     pub fn command_keys(&mut self, events: &[CommandEvent]) -> Result<CommandOutcome> {
         self.queue_command_keys(events)?;
-        self.run_command("romacs--run-transport-command")
+        // REENTRY(run_command_step, boundary): the transport events are in the VM's unread queue
+        self.run_command_step("romacs--run-transport-command")
     }
 
     pub(super) fn queue_command_keys(&mut self, events: &[CommandEvent]) -> Result<()> {
