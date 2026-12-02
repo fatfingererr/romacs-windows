@@ -34,7 +34,7 @@ impl Leaf<'_> {
     ) -> std::result::Result<(i64, i64), Fault> {
         let pos = if pos == Value::NIL { self.point()? } else { self.field_position(pos)? };
         let shape = self.buffer_shape()?;
-        let key = self.intern("field");
+        let key = self.known_symbol(crate::Known::Field);
         let after = self.char_property_here(pos, key)?;
         // Not nil: a buffer may start with a non-sticky field.
         let before = if pos > shape.begv { self.char_property_here(pos - 1, key)? } else { after };
@@ -50,7 +50,7 @@ impl Leaf<'_> {
                 (at_start, at_end) = (false, false);
             }
         }
-        let boundary = self.intern("boundary");
+        let boundary = self.known_symbol(crate::Known::Boundary);
         let at = Value::integer(pos).map_err(Fault::Error)?;
         let beg = if !want_beg || at_start { pos } else {
             let mut p = at;

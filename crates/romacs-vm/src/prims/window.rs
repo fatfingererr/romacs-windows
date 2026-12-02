@@ -320,7 +320,7 @@ fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_mar
         }
         cx.windows().set_window_dedicated_p(window, Value::NIL)?;
     }
-    let record = cx.intern("record-window-buffer");
+    let record = cx.known_symbol(crate::Known::RecordWindowBuffer);
     // Bootstrap regimes that have not loaded window.el have nothing to record.
     if changed && cx.fboundp(record) {
         return Ok(Step::Call { f: record, args: vec![window], then: show_buffer, saved: vec![window, buffer, keep_margins] });
@@ -329,7 +329,7 @@ fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_mar
 }}
 fn show_buffer(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.windows().set_window_buffer(saved[0], saved[1], saved[2])?;
-    let run = cx.intern("run-window-scroll-functions");
+    let run = cx.known_symbol(crate::Known::RunWindowScrollFunctions);
     Ok(Step::Call { f: run, args: vec![saved[0]], then: shown, saved: vec![] })
 }
 fn shown(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }

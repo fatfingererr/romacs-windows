@@ -4,12 +4,12 @@
 //! on any value that Lisp would signal on or compare as other than fixnums,
 //! and while `syntax-propertize--done' has a watcher.
 use super::*;
-use crate::insdel::Typing;
+use crate::known::Known;
 
 type Answer<T> = std::result::Result<T, Fault>;
 
-fn value_of(cx: &mut Leaf<'_>, name: Typing) -> Answer<Option<Value>> {
-    let symbol = cx.typing_symbol(name);
+fn value_of(cx: &mut Leaf<'_>, name: Known) -> Answer<Option<Value>> {
+    let symbol = cx.known_symbol(name);
     cx.variable_value(symbol)
 }
 
@@ -18,11 +18,11 @@ struct Planned { beg: i64, done: i64, cells: [(Value, Option<Flush>); 2] }
 
 fn planned(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<Option<Planned>> {
     let Some(beg) = args.first().and_then(|v| v.integer_value()) else { return Ok(None) };
-    let Some(done) = value_of(cx, Typing::SyntaxPropertizeDone)?.and_then(|v| v.integer_value()) else { return Ok(None) };
-    let (Some(wide), Some(narrow)) = (value_of(cx, Typing::SyntaxPpssWide)?, value_of(cx, Typing::SyntaxPpssNarrow)?) else {
+    let Some(done) = value_of(cx, Known::SyntaxPropertizeDone)?.and_then(|v| v.integer_value()) else { return Ok(None) };
+    let (Some(wide), Some(narrow)) = (value_of(cx, Known::SyntaxPpssWide)?, value_of(cx, Known::SyntaxPpssNarrow)?) else {
         return Ok(None);
     };
-    if !cx.typing_variable_plain(Typing::SyntaxPropertizeDone) { return Ok(None); }
+    if !cx.typing_variable_plain(Known::SyntaxPropertizeDone) { return Ok(None); }
     let (Some(wide_plan), Some(narrow_plan)) = (plan(cx, wide, beg), plan(cx, narrow, beg)) else { return Ok(None) };
     Ok(Some(Planned { beg, done, cells: [(wide, wide_plan), (narrow, narrow_plan)] }))
 }
@@ -39,7 +39,7 @@ pub(super) fn flush(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     let Some(Planned { beg, done, cells }) = planned(cx, args)? else { return Ok(false) };
     // `syntax-propertize--in-process-p'. A `setq' of the value the
     // buffer's own binding has, which no watcher hears, changes nothing.
-    let symbol = cx.typing_symbol(Typing::SyntaxPropertizeDone);
+    let symbol = cx.known_symbol(Known::SyntaxPropertizeDone);
     if done != Value::MAX_FIXNUM && (beg < done || { let buffer = cx.current_buffer()?; !cx.has_buffer_local(symbol, buffer)? }) {
         cx.variable_set(symbol, insdel::fixnum(done.min(beg)))?;
     }

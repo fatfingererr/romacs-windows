@@ -1584,7 +1584,7 @@ impl Vm {
     /// whatever it is, since handle_user_signal clears it.
     fn arm_regexp_quit(&self) -> ArmedQuit {
         let reached = self.native_quit_reached();
-        let inhibit = self.var(self.quit_slots[1]);
+        let inhibit = self.var(self.known_captured(crate::Known::InhibitQuit));
         let presses = reached && std::sync::Arc::strong_count(&self.mutator.quit) > 1 && (inhibit == Value::NIL || inhibit == Value::UNBOUND);
         let debug_events = if reached { self.debug_event_mask() } else { 0 };
         let inspected = self.mutator.process_signals && crate::host::inspect_enabled();

@@ -7,39 +7,36 @@
 use super::*;
 use crate::prim::leaf::Select;
 use crate::subprocess::Slot;
+use crate::Known;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
-/// The variables and symbols the wait reads, by `Vm::wait_slots' index.
-pub(crate) const WAIT_SLOTS: usize = 22;
-pub(crate) const WAIT_SLOT_NAMES: [&str; WAIT_SLOTS] = [
-    "romacs--process-dispatches", "unread-command-events", "romacs--special-events", "romacs--timers-run",
-    "romacs--timer-check", "romacs--status-notify", "romacs--drain-process", "romacs--proc-wait",
-    "romacs--read-process-output", "romacs--connect-finished", "romacs--tls-finished",
-    "romacs--server-accept-connection",
-    "terminated", "input", "writable", "connect", "tls", "run", "listen", "minimum", "forever", "idle",
+/// The variables and symbols the wait reads, each resolved as the VM
+/// starts (`Vm::capture_symbol_slots`).
+pub(crate) const WAIT_NAMES: [Known; 22] = [
+    Known::RomacsProcessDispatches,
+    Known::UnreadCommandEvents,
+    Known::RomacsSpecialEvents,
+    Known::RomacsTimersRun,
+    Known::RomacsTimerCheck,
+    Known::RomacsStatusNotify,
+    Known::RomacsDrainProcess,
+    Known::RomacsProcWait,
+    Known::RomacsReadProcessOutput,
+    Known::RomacsConnectFinished,
+    Known::RomacsTlsFinished,
+    Known::RomacsServerAcceptConnection,
+    Known::Terminated,
+    Known::Input,
+    Known::Writable,
+    Known::Connect,
+    Known::Tls,
+    Known::Run,
+    Known::Listen,
+    Known::Minimum,
+    Known::Forever,
+    Known::Idle,
 ];
-const DISPATCHES: usize = 0;
-const UNREAD: usize = 1;
-const SPECIAL_EVENTS: usize = 2;
-const TIMERS_RUN: usize = 3;
-const TIMER_CHECK: usize = 4;
-const STATUS_NOTIFY: usize = 5;
-const DRAIN: usize = 6;
-const PROC_WAIT: usize = 7;
-const READ_OUTPUT: usize = 8;
-const CONNECT_FINISHED: usize = 9;
-const TLS_FINISHED: usize = 10;
-const SERVER_ACCEPT: usize = 11;
-const TERMINATED: usize = 12;
-const WRITABLE: usize = 14;
-const CONNECT: usize = 15;
-const TLS: usize = 16;
-const RUN: usize = 17;
-const LISTEN: usize = 18;
-const MINIMUM: usize = 19;
-const FOREVER: usize = 20;
-const IDLE: usize = 21;
 
 /// A wait with no end blocks this long a round, in microseconds.
 const FOREVER_MICROS: i64 = 100_000_000_000;
@@ -102,7 +99,7 @@ impl Wait {
         let prev_nbytes = if wait_proc == Value::NIL { 0 } else { cx.process_nbytes(wait_proc)? };
         Ok(Wait {
             limit, end: (limit == Limit::Timeout).then(|| now_micros().saturating_add(micros_of(seconds))),
-            got: -1, prev_nbytes, got_output_end: None, timer_delay: None, timers_run: cx.wait_value(TIMERS_RUN)?,
+            got: -1, prev_nbytes, got_output_end: None, timer_delay: None, timers_run: cx.wait_value(Known::RomacsTimersRun)?,
             wait_proc, just, read_kbd: false, send_proc: Value::NIL, timeout: 0, ready: Value::NIL, boolean: false,
         })
     }
@@ -146,7 +143,7 @@ fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_pro
 
 /// LIMIT as a kind of wait and its seconds.
 fn wait_limit(cx: &Leaf<'_>, limit: Value) -> Faulty<(Limit, f64)> {
-    for (slot, kind) in [(MINIMUM, Limit::Minimum), (FOREVER, Limit::Forever), (IDLE, Limit::Idle)] {
+    for (slot, kind) in [(Known::Minimum, Limit::Minimum), (Known::Forever, Limit::Forever), (Known::Idle, Limit::Idle)] {
         if limit == cx.wait_symbol(slot) { return Ok((kind, 0.0)) }
     }
     let seconds = super::process::select_seconds(cx, limit)?.ok_or(Fault::Wrong("numberp", limit))?;
@@ -197,7 +194,7 @@ fn drain_process(cx, proc: Value, got_some_output: Value) -> Step {
 fn drain_read(cx: &mut Leaf<'_>, proc: Value, got: Value) -> Next {
     let args = cx.step_vec(&[proc]);
     let saved = cx.step_vec(&[proc, got]);
-    Ok(Step::Call { f: cx.wait_symbol(READ_OUTPUT), args, then: drained, saved })
+    Ok(Step::Call { f: cx.wait_symbol(Known::RomacsReadProcessOutput), args, then: drained, saved })
 }
 
 fn drained(cx: &mut Leaf<'_>, nread: Value, saved: &[Value]) -> Next {
@@ -229,7 +226,7 @@ fn resume(cx: &mut Leaf<'_>, flow: Flow) -> Next {
 }
 
 /// Call the wait's function SLOT on ARGS, then THEN with WAIT.
-fn call(cx: &mut Leaf<'_>, slot: usize, args: &[Value], then: Then, wait: &Wait) -> Faulty<Flow> {
+fn call(cx: &mut Leaf<'_>, slot: Known, args: &[Value], then: Then, wait: &Wait) -> Faulty<Flow> {
     let saved = wait.save(cx)?;
     let args = cx.step_vec(args);
     Ok(Flow::Step(Step::Call { f: cx.wait_symbol(slot), args, then, saved }))
@@ -249,7 +246,7 @@ fn top(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     };
     if wait.just >= 0 {
         match super::timer::next_deadline(cx)? {
-            Some(0) => return call(cx, TIMER_CHECK, &[], timers_checked, &wait),
+            Some(0) => return call(cx, Known::RomacsTimerCheck, &[], timers_checked, &wait),
             deadline => wait.timer_delay = deadline.map(|nanos| nanos / 1000),
         }
     }
@@ -271,15 +268,15 @@ fn delay_micros(cx: &Leaf<'_>, delay: Value) -> Option<i64> {
 /// Past the timers: what read_char waits for, then the status changes.
 fn after_timers(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     if wait.read_kbd
-        && (cx.wait_value(UNREAD)? != Value::NIL
-            || cx.wait_value(SPECIAL_EVENTS)? != Value::NIL
-            || cx.wait_value(TIMERS_RUN)? != wait.timers_run)
+        && (cx.wait_value(Known::UnreadCommandEvents)? != Value::NIL
+            || cx.wait_value(Known::RomacsSpecialEvents)? != Value::NIL
+            || cx.wait_value(Known::RomacsTimersRun)? != wait.timers_run)
     {
         return Ok(Flow::Finish(wait));
     }
     // A status change never takes back output this wait delivered.
     if cx.process_ticks_pending() && !cx.process_input_pending()? {
-        return call(cx, STATUS_NOTIFY, &[Value::NIL, wait.wait_proc], notified, &wait);
+        return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.wait_proc], notified, &wait);
     }
     before_select(cx, wait)
 }
@@ -300,12 +297,12 @@ fn status(cx: &mut Leaf<'_>, proc: Value) -> Faulty<Value> {
 /// Whether PROC's :nowait connection has not completed.
 fn connecting(cx: &mut Leaf<'_>, proc: Value) -> Faulty<bool> {
     let status = status(cx, proc)?;
-    Ok(cx.pair(status).is_some_and(|(head, _)| head == cx.wait_symbol(CONNECT)))
+    Ok(cx.pair(status).is_some_and(|(head, _)| head == cx.wait_symbol(Known::Connect)))
 }
 
 /// Whether no filter or sentinel call is left (`romacs--process-spent-p').
 fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
-    let left = cx.wait_value(DISPATCHES)?;
+    let left = cx.wait_value(Known::RomacsProcessDispatches)?;
     Ok(left != Value::NIL && left.integer_value().is_some_and(|n| n <= 0))
 }
 
@@ -314,9 +311,9 @@ fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
 /// next timer.
 fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     let proc = wait.wait_proc;
-    if proc != Value::NIL && status(cx, proc)? != cx.wait_symbol(RUN) && !connecting(cx, proc)? {
+    if proc != Value::NIL && status(cx, proc)? != cx.wait_symbol(Known::Run) && !connecting(cx, proc)? {
         let got = fixnum(wait.got)?;
-        return call(cx, DRAIN, &[proc, got], drained_wait, &wait);
+        return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
     }
     if spent(cx)? { return Ok(Flow::Finish(wait)); }
     if wait.got > 0 && wait.timeout > AFTER_OUTPUT_MICROS { wait.timeout = AFTER_OUTPUT_MICROS; }
@@ -332,7 +329,7 @@ fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
         #[expect(clippy::cast_precision_loss, reason = "a wait's seconds, as Lisp's float")]
         let seconds = cx.float(wait.timeout as f64 / 1e6);
         let args = [wait.wait_proc, flag(wait.just != 0), seconds, flag(wait.read_kbd), wait.send_proc];
-        return call(cx, PROC_WAIT, &args, selected, &wait);
+        return call(cx, Known::RomacsProcWait, &args, selected, &wait);
     }
     let ready = poll(cx, &wait)?;
     after_select(cx, wait, ready)
@@ -363,26 +360,26 @@ fn selected(cx: &mut Leaf<'_>, ready: Value, saved: &[Value]) -> Next {
 /// server's client, or output to read.
 fn after_select(cx: &mut Leaf<'_>, mut wait: Wait, ready: Value) -> Faulty<Flow> {
     // `terminated', `input' or `writable'.
-    if (TERMINATED..=WRITABLE).any(|slot| ready == cx.wait_symbol(slot)) { return Ok(Flow::Finish(wait)); }
+    if [Known::Terminated, Known::Input, Known::Writable].into_iter().any(|slot| ready == cx.wait_symbol(slot)) { return Ok(Flow::Finish(wait)); }
     if ready == Value::NIL {
         if cx.process_ticks_pending() {
-            return call(cx, STATUS_NOTIFY, &[Value::NIL, wait.wait_proc], notified_idle, &wait);
+            return call(cx, Known::RomacsStatusNotify, &[Value::NIL, wait.wait_proc], notified_idle, &wait);
         }
         return nothing_ready(cx, wait);
     }
     if ready == Value::TRUE { return Ok(end_round(wait)); }
     if let Some((head, rest)) = cx.pair(ready) {
-        let finished = if head == cx.wait_symbol(CONNECT) { Some(CONNECT_FINISHED) } else if head == cx.wait_symbol(TLS) { Some(TLS_FINISHED) } else { None };
+        let finished = if head == cx.wait_symbol(Known::Connect) { Some(Known::RomacsConnectFinished) } else if head == cx.wait_symbol(Known::Tls) { Some(Known::RomacsTlsFinished) } else { None };
         if let Some(slot) = finished {
             let args = list_items(cx, rest);
             return call(cx, slot, &args, called_back, &wait);
         }
     }
-    if status(cx, ready)? == cx.wait_symbol(LISTEN) {
-        return call(cx, SERVER_ACCEPT, &[ready], called_back, &wait);
+    if status(cx, ready)? == cx.wait_symbol(Known::Listen) {
+        return call(cx, Known::RomacsServerAcceptConnection, &[ready], called_back, &wait);
     }
     wait.ready = ready;
-    call(cx, READ_OUTPUT, &[ready, Value::TRUE], read, &wait)
+    call(cx, Known::RomacsReadProcessOutput, &[ready, Value::TRUE], read, &wait)
 }
 
 fn list_items(cx: &Leaf<'_>, mut list: Value) -> Vec<Value> {

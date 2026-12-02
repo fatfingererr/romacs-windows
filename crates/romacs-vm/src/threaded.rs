@@ -186,7 +186,6 @@ mod control_tests {
         Engine {
             vm,
             code: vec![],
-            rest: RestStack::default(),
             frames: vec![],
             native_mark: None,
             apply_function: None,
@@ -297,7 +296,6 @@ mod control_tests {
         let mut e = Engine {
             vm: &mut vm,
             code: vec![],
-            rest: RestStack::default(),
             frames: vec![Frame {
                 pc: std::ptr::null(),
                 regs: std::ptr::null_mut(),
@@ -454,7 +452,6 @@ type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
 #[derive(Clone, Copy)]
 struct Inst {
     handler: Handler,
-    observed_handler: Handler,
     a: usize,
     b: usize,
     c: u32,
@@ -662,8 +659,6 @@ pub(super) struct Program {
     // Idle storage is not part of the GC root set: NIL above `dirty`, and
     // all NIL after a collection (`clear_registers`).
     registers: Vec<Value>,
-    // Empty between executions; reuse argument-stack capacity like registers.
-    rest: RestStack,
     /// How many of `registers`' first slots may still hold what the last run
     /// wrote; NIL above. Untraced, so cleared before every collection
     /// (`clear_registers`): what they hold is valid until then.
@@ -676,15 +671,6 @@ pub(super) struct Program {
 /// entry and exit.
 const FRAMES: usize = 16;
 impl Program {
-    #[cfg(test)]
-    pub(super) fn rest_stack_capacity(&self) -> (usize, usize) {
-        assert!(self.rest.values.is_empty());
-        assert!(self.rest.activations.is_empty());
-        (
-            self.rest.values.capacity(),
-            self.rest.activations.capacity(),
-        )
-    }
     /// Whether it holds no lowered code: no instruction, whose handlers are
     /// function pointers, and no entry cache, which points into the code.
     pub(super) fn holds_nothing(&self) -> bool {
@@ -839,7 +825,6 @@ impl Program {
 pub(super) struct Suspended {
     code: Vec<Code>,
     entries: Vec<EntryCache>,
-    rest: RestStack,
     apply_function: Option<Value>,
     controls: Vec<Control>,
     escape: Option<Escape>,
@@ -910,7 +895,6 @@ impl Suspended {
     }
     /// Every Value but its code's and entry caches'.
     pub(super) fn visit_state_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        self.rest.visit_values(visit);
         if let Some(function) = &mut self.apply_function { visit(function); }
         for control in &mut self.controls {
             control.visit_values(visit);
@@ -1321,7 +1305,6 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
 fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
     if let Some(frame) = e.frames.pop() {
         leave_call(e, frame.mark);
-        e.rest.leave(e.frames.len() + 1);
         e.regs = frame.regs;
         e.function = frame.function as usize;
         e.dynamic = frame.dynamic;
@@ -1453,71 +1436,9 @@ fn routed(e: Eng<'_, '_>, landing: Option<usize>) -> Option<(*mut Value, *const 
     let at = at.expect("a landing inside its activation's code");
     Some((e.regs, at))
 }
-// This is argument-stack storage, not Lisp heap objects. Its capacity is reused
-// across calls and every live element is forwarded at the engine's safepoints.
-#[derive(Default)]
-struct RestStack {
-    values: Vec<Value>,
-    /// The activations that own a window of `values`, innermost last: only
-    /// calls of a `&rest' function with extra arguments, keyed by their
-    /// frame depth (`Engine::frames.len()` while they run).
-    activations: Vec<RestActivation>,
-}
-#[derive(Clone, Copy)]
-struct RestActivation {
-    depth: usize,
-    base: usize,
-    pending: Option<OpaqueRest>,
-}
-#[derive(Clone, Copy)]
-struct OpaqueRest {
-    reg: usize,
-    start: usize,
-    end: usize,
-}
-impl RestStack {
-    fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        for value in &mut self.values {
-            visit(value);
-        }
-    }
-    // Out of line and by scalars, as `leave_call`: a push inlined into a
-    // dispatching handler, or a struct argument's stack temporary whose
-    // address escapes, keeps the handler from tail-calling the next
-    // instruction (`funcall_and_apply_tail_dispatch_has_bounded_native_stack`).
-    #[inline(never)]
-    fn enter(&mut self, depth: usize, reg: usize, start: usize, end: usize) {
-        self.activations.push(RestActivation { depth, base: start, pending: Some(OpaqueRest { reg, start, end }) });
-    }
-    /// The activation at DEPTH leaves: its window goes with it.
-    #[inline(never)]
-    fn leave(&mut self, depth: usize) {
-        if let Some(activation) = self.activations.pop_if(|a| a.depth == depth) {
-            self.values.truncate(activation.base);
-        }
-    }
-    fn pending(&self, depth: usize) -> Option<OpaqueRest> {
-        self.activations.last().filter(|a| a.depth == depth).and_then(|a| a.pending)
-    }
-    fn materialized(&mut self, depth: usize) {
-        if let Some(a) = self.activations.last_mut().filter(|a| a.depth == depth) {
-            a.pending = None;
-        }
-    }
-    fn materialize(&self, vm: &mut Vm, rest: OpaqueRest) -> Value {
-        let mut tail = Value::NIL;
-        // Arena pushes do not collect; collection is only at explicit strand
-        // wait points. No Value copy survives a safepoint in this routine.
-        for i in (rest.start..rest.end).rev() {
-            tail = vm.alloc_cons(self.values[i], tail);
-        }
-        tail
-    }
-}
 pub(super) struct Engine<'a> {
     pub(super) vm: &'a mut Vm,
     code: Vec<Code>,
-    rest: RestStack,
     /// The highest slot of the file written since the last collection, or
     /// since the engine began: frame entry, a continuation's layout and
     /// `apply`'s spread raise it, and a collection lowers it to the engine's
@@ -1574,7 +1495,6 @@ impl Engine<'_> {
         for entry in &mut self.entries {
             visit(&mut entry.target);
         }
-        self.rest.visit_values(visit);
         if let Some(function) = &mut self.apply_function { visit(function); }
         for control in &mut self.controls {
             control.visit_values(visit);
@@ -1584,77 +1504,6 @@ impl Engine<'_> {
         }
     }
 }
-#[cfg(test)]
-pub(super) fn assert_opaque_rest_compaction() {
-    let mut vm = Vm::new();
-    vm.set_gc_moving(true);
-    // The opaque stack is the ONLY owner of these payloads; stale caller
-    // registers must not accidentally make an omitted root traversal pass.
-    for _ in 0..20 {
-        vm.conses.push((Value::NIL, Value::NIL));
-    }
-    let a = vm.list_value(&[Value::integer(17).unwrap()]);
-    let b = vm.list_value(&[Value::integer(42).unwrap()]);
-    let desc = OpaqueRest {
-        reg: 0,
-        start: 0,
-        end: 2,
-    };
-    let mut e = Engine {
-        vm: &mut vm,
-        code: vec![],
-        rest: RestStack {
-            values: vec![a, b],
-            activations: vec![RestActivation { depth: 0, base: 0, pending: Some(desc) }],
-        },
-        stack_used: 0,
-        limit: 0,
-        spread_end: 0,
-        frames: vec![],
-        native_mark: None,
-        apply_function: None,
-        apply_mark: None,
-        depth_base: 0,
-        regs: std::ptr::null_mut(),
-        function: 0,
-        dynamic: 0,
-        error: None,
-        fatal_image_failure: false,
-        escape: None,
-        escape_hooked: false,
-        failed_eval_depth: None,
-            leaf_fault: None,
-        native_floor: 0,
-        propagate: false,
-        controls: vec![],
-        controls_base: 0,
-        budget: 0,
-        entries: vec![],
-        inline_bodies: vec![],
-        free_entries: vec![],
-        #[cfg(debug_assertions)]
-        resume: None,
-    };
-    let before = e.vm.heap_stats().allocations;
-    assert_eq!(before, 22, "opaque tail must not allocate any conses");
-    let mut roots = Vec::new();
-    e.visit_values(&mut |v| roots.push(*v));
-    assert_eq!(roots.len(), 2, "opaque arguments must be collector roots");
-    e.vm.collect(&mut roots);
-    let mut roots = roots.into_iter();
-    e.visit_values(&mut |v| *v = roots.next().unwrap());
-    assert_ne!(e.rest.values[0], a, "fixture must force compaction");
-    assert_ne!(e.rest.values[1], b, "fixture must forward every payload");
-    assert_eq!(e.vm.heap_stats().reclaimed, 20);
-    assert_eq!(e.vm.heap_stats().collections, 1);
-    let value = e.rest.materialize(e.vm, desc);
-    assert_eq!(
-        e.vm.display(value).unwrap(),
-        "((17) (42))",
-        "compacted opaque arguments must materialize intact"
-    );
-}
-
 /// Arguments a native call into Lisp passes in registers; more go to
 /// `apply' as one list (`Vm::reader_trampoline`).
 const TRAMPOLINE_ARITY: usize = 8;
@@ -1726,13 +1575,9 @@ impl Vm {
         // SAFETY: `leaf_call' set SITE and is still running: the instruction
         // and its registers are live, and nothing has widened them.
         unsafe {
-            let (function, resolved, start, argc) = match (*pc).op {
-                Op::Direct(_, slot, _, start, argc) => (Value::reference(slot + 1, 7), self.slots[slot].function, start, argc),
-                Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), (*pc).value, start, argc),
-                Op::Call(_, function, start, argc) => {
-                    let function = *r.add(function);
-                    (function, self.backtrace_resolve(function).unwrap_or(function), start, argc)
-                }
+            let (function, start, argc) = match (*pc).op {
+                Op::Direct(_, slot, _, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
+                Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
                 _ => return None,
             };
             let args = backtrace::Arguments::Registers {
@@ -1740,7 +1585,7 @@ impl Vm {
                 offset: r.add(start).offset_from(self.mutator.stack.as_ptr()) as usize,
                 count: argc,
             };
-            Some(self.mutator.backtrace.enter(function, resolved, args, self.mutator.dynamic.len()))
+            Some(self.mutator.backtrace.enter(function, args, self.mutator.dynamic.len()))
         }
     }
     /// The permanent function a native call of N arguments enters:
@@ -1922,7 +1767,6 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         depth_base: vm.mutator.eval_depth,
         vm,
         code: program.code,
-        rest: program.rest,
         frames: Vec::with_capacity(FRAMES),
         native_mark: None,
         apply_function: None,
@@ -2037,10 +1881,7 @@ fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
     // Every write raises `stack_used` (frames, continuation layouts, apply's
     // spreads): the file goes back with that extent (`Registers::leave`).
     let (registers, dirty) = engine.vm.mutator.stack.leave(engine.stack_used);
-    engine.rest.values.clear();
-    engine.rest.activations.clear();
     let program = Program {
-        rest: std::mem::take(&mut engine.rest),
         code: std::mem::take(&mut engine.code),
         entries: std::mem::take(&mut engine.entries),
         inline_bodies: std::mem::take(&mut engine.inline_bodies),
@@ -2115,7 +1956,6 @@ fn lower_function(
 fn lower(vm: &Vm, op: Op) -> Inst {
     let mut i = Inst {
         handler: cold,
-        observed_handler: cold,
         a: 0,
         b: 0,
         c: 0,
@@ -2309,67 +2149,6 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         | (Primitive::GotoChar, 1) => buffer_read,
         _ => return None,
     })
-}
-// Keep observation scratch out of dispatch handlers. Inlining this register
-// walk into next gives handlers address-taken locals that prevent sibling calls
-// in optimized builds, retaining native frames even in non-rest programs.
-#[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn observe_rest(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) {
-    // A pending binding cannot be copied into an ordinary Value. Materialize
-    // before any instruction that can read it, including implicit captures and
-    // contiguous call windows. Conservative destination matches are intentional.
-    if let Some(rest) = e.rest.pending(e.frames.len()) {
-        // SAFETY: R and PC as the function's contract (`# Safety`).
-        let mut op = unsafe { (*pc).op };
-        // These writes cannot fail or transfer control before replacing the
-        // binding. Its previous tail is genuinely dead, not observed.
-        if matches!(op, Op::Const(dst, _) if dst == rest.reg)
-            || matches!(op, Op::Move(dst, src) if dst == rest.reg && src != rest.reg)
-        {
-            e.rest.materialized(e.frames.len());
-            return;
-        }
-        let mut observed = false;
-        op.map_registers(&mut |reg| {
-            observed |= reg == rest.reg;
-            reg
-        });
-        match op {
-            Op::Call(_, _, start, count) | Op::Direct(_, _, _, start, count)
-            | Op::Sealed(_, _, start, count) => {
-                observed |= (start..start + count).contains(&rest.reg);
-            }
-            Op::Closure(_, _, site) => {
-                observed |= e.vm.functions[e.function].sites[site].contains(&rest.reg);
-            }
-            _ => {}
-        }
-        if observed {
-            let value = e.rest.materialize(e.vm, rest);
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                *r.add(rest.reg) = value;
-            }
-            e.rest.materialized(e.frames.len());
-        }
-    }
-}
-// Observation may allocate, but cannot collect or reenter dispatch. The rest
-// side stack and register window remain traced by Engine::visit_values.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn observe_then(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        observe_rest(&mut e, r, pc);
-        ((*pc).observed_handler)(e, r, pc)
-    }
 }
 #[inline(always)]
 /// # Safety
@@ -2712,7 +2491,6 @@ unsafe fn ret(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         if let Some(frame) = en.frames.pop() {
             leave_return(en, frame.mark);
-            en.rest.leave(en.frames.len() + 1);
             *frame.regs.add(frame.dest as usize) = value;
             en.function = frame.function as usize;
             en.dynamic = frame.dynamic;
@@ -2884,7 +2662,6 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
         // and can mislabel a real failing callee as apply itself.
         let spread = e.apply_function.take();
         let function = spread.unwrap_or(function);
-        let resolved = if target == Value::UNBOUND { e.vm.backtrace_resolve(function).unwrap_or(target) } else { target };
         // GNU records a pointer to the caller's pushed arguments; so does this,
         // as an offset into the register stack. `apply`'s spread is the
         // exception: the callee's frame overwrites it, so those are copied.
@@ -2899,9 +2676,9 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
         };
         // One test for every call boundary hook; the hooked path is cold.
         if e.vm.profiler.active {
-            return hooked_call::<LISP>(e, function, resolved, args);
+            return hooked_call::<LISP>(e, function, args);
         }
-        e.vm.mutator.backtrace.enter(function, resolved, args, e.vm.mutator.dynamic.len())
+        e.vm.mutator.backtrace.enter(function, args, e.vm.mutator.dynamic.len())
     }
 }
 /// A call's backtrace entry while a hook is armed: the profilers sample the
@@ -2909,9 +2686,9 @@ unsafe fn trace_call<const LISP: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *c
 /// `debug-on-next-call'.
 #[cold]
 #[inline(never)]
-fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, resolved: Value, args: backtrace::Arguments) -> usize {
+fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: backtrace::Arguments) -> usize {
     e.vm.profile_boundary();
-    let mark = e.vm.mutator.backtrace.enter(function, resolved, args, e.vm.mutator.dynamic.len());
+    let mark = e.vm.mutator.backtrace.enter(function, args, e.vm.mutator.dynamic.len());
     if LISP { arm_debug_on_call(e, mark); }
     mark
 }
@@ -3035,7 +2812,6 @@ fn debugged_exit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, f
 unsafe fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
     target: Value, start: usize, argc: usize) {
     let mark = if let Some(mark) = e.native_mark.take() {
-        e.vm.mutator.backtrace.resolve_pending(target);
         mark
     } else {
         // SAFETY: R and PC as the function's contract (`# Safety`).
@@ -3146,8 +2922,8 @@ unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, e
             return advance(e, r, pc);
         }
         let new = r.add(width);
-        std::ptr::copy(r.add(i.d), new, i.e as usize);
-        enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize)
+        move_args(r.add(i.d), new, i.e as usize);
+        enter_frame(e, r, pc, new, entry.function, entry.target, i.d, i.e as usize)
     }
 }
 /// # Safety
@@ -3264,63 +3040,74 @@ unsafe fn enter_closure(
         if simple_arity == argc {
             let new = r.add(width);
             let mark = call_mark(en, r, pc, target, start, argc);
-            match argc {
-                0 => {}
-                1 => *new = *r.add(start),
-                2 => {
-                    *new = *r.add(start);
-                    *new.add(1) = *r.add(start + 1);
-                }
-                n => std::ptr::copy(r.add(start), new, n),
-            }
-            return enter_frame_marked(e, r, pc, new, function, None, mark);
+            move_args(r.add(start), new, argc);
+            return enter_frame_marked(e, r, pc, new, function, mark);
         }
         let f = en.vm.functions.get_unchecked(function);
-        if argc < f.required || (!f.rest && argc > f.arity) {
+        let (required, arity, captures, has_rest) = (f.required, f.arity, f.captures, f.rest);
+        if argc < required || (!has_rest && argc > arity) {
             enter_native::<false>(en, r, pc, target, start, argc);
             return closure_arity_error(en, function, argc);
         }
         let new = r.add(width);
-        let dst = new.add(f.captures);
-        let positional = argc.min(f.arity);
+        let dst = new.add(captures);
+        let positional = argc.min(arity);
         // The arguments may lie where the new frame goes (`apply`'s spread,
         // written at this caller's end): read them all before writing
         // the frame (the backtrace entry, then rest values, then the
         // positional ones by memmove) and only then write the captures.
         let mark = call_mark(en, r, pc, target, start, argc);
-        let f = en.vm.functions.get_unchecked(function);
-        let closure = &en.vm.closures[target.payload() as usize];
-        let rest = if f.rest {
-            let begin = en.rest.values.len();
-            for i in positional..argc {
-                en.rest.values.push(*r.add(start + i));
-            }
-            Some(OpaqueRest {
-                reg: f.captures + f.arity,
-                start: begin,
-                end: en.rest.values.len(),
-            })
+        // GNU's list of the extra arguments, unless no instruction touches
+        // the `&rest` register (`Code::reads_rest`), as `ignore`'s.
+        let rest = if has_rest && argc > positional && en.code.get_unchecked(function).reads_rest() {
+            rest_list(en.vm, std::slice::from_raw_parts(r.add(start + positional), argc - positional))
         } else {
-            None
+            Value::NIL
         };
-        std::ptr::copy(r.add(start), dst, positional);
-        match closure.captures.len() {
-            0 => {}
-            1 => *new = closure.captures[0],
-            2 => {
-                *new = closure.captures[0];
-                *new.add(1) = closure.captures[1];
-            }
-            n => std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, n),
+        move_args(r.add(start), dst, positional);
+        if captures != 0 {
+            let closure = &en.vm.closures[target.payload() as usize];
+            std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, closure.captures.len());
         }
-        for i in positional..f.arity {
+        for i in positional..arity {
             *dst.add(i) = Value::NIL;
         }
-        if f.rest {
-            *dst.add(f.arity) = Value::NIL;
+        if has_rest {
+            *dst.add(arity) = rest;
         }
-        enter_frame_marked(e, r, pc, new, function, rest, mark)
+        enter_frame_marked(e, r, pc, new, function, mark)
     }
+}
+/// Move N arguments from SRC to DST, which may overlap it (`apply`'s spread
+/// lies where a frame goes): the common counts read all before writing, so
+/// no call to `memmove`.
+/// # Safety
+/// SRC and DST each name N slots of the running engine's register file.
+#[inline(always)]
+unsafe fn move_args(src: *const Value, dst: *mut Value, n: usize) {
+    // SAFETY: SRC and DST as the function's contract (`# Safety`).
+    unsafe {
+        match n {
+            0 => {}
+            1 => *dst = *src,
+            2 => {
+                let (a, b) = (*src, *src.add(1));
+                (*dst, *dst.add(1)) = (a, b);
+            }
+            3 => {
+                let (a, b, c) = (*src, *src.add(1), *src.add(2));
+                (*dst, *dst.add(1), *dst.add(2)) = (a, b, c);
+            }
+            n => std::ptr::copy(src, dst, n),
+        }
+    }
+}
+/// The list of ARGS, a `&rest` binding. Out of line, as a dispatching
+/// handler keeps no allocation inline. Allocation does not collect, so
+/// ARGS, the caller's registers, stand.
+#[inline(never)]
+fn rest_list(vm: &mut Vm, args: &[Value]) -> Value {
+    args.iter().rev().fold(Value::NIL, |tail, &arg| vm.alloc_cons(arg, tail))
 }
 #[inline(never)]
 /// # Safety
@@ -3696,7 +3483,6 @@ unsafe fn enter_frame(
     pc: *const Inst,
     new: *mut Value,
     function: usize,
-    rest: Option<OpaqueRest>,
     target: Value,
     start: usize,
     argc: usize,
@@ -3704,7 +3490,7 @@ unsafe fn enter_frame(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let mark = call_mark(&mut e, r, pc, target, start, argc);
-        enter_frame_marked(e, r, pc, new, function, rest, mark)
+        enter_frame_marked(e, r, pc, new, function, mark)
     }
 }
 /// The backtrace entry of the call about to enter: its arguments are read
@@ -3721,7 +3507,6 @@ unsafe fn call_mark(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst, target: 
         if let Some(mark) = e.native_mark.take() {
             // The activation a primitive (`funcall') entered becomes this
             // Lisp call's: it is the call `debug-on-next-call' stops.
-            e.vm.mutator.backtrace.resolve_pending(target);
             if e.vm.profiler.active { arm_debug_on_call(e, mark); }
             mark
         } else {
@@ -3740,7 +3525,6 @@ unsafe fn enter_frame_marked(
     pc: *const Inst,
     new: *mut Value,
     function: usize,
-    rest: Option<OpaqueRest>,
     mark: usize,
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
@@ -3764,12 +3548,6 @@ unsafe fn enter_frame_marked(
             controls_base: en.controls_base,
             mark: en.apply_mark.take().unwrap_or(mark),
         });
-        // An empty window needs no record: the rest register already holds nil.
-        if let Some(rest) = rest
-            && rest.start != rest.end
-        {
-            en.rest.enter(en.frames.len(), rest.reg, rest.start, rest.end);
-        }
         en.controls_base = en.controls.len();
         en.regs = new;
         en.function = function;
@@ -3784,7 +3562,7 @@ unsafe fn enter_frame_marked(
 }
 // T2 call requests (PRIMITIVE-DOCTRINE section 3). A T2 primitive returns
 // `Step::Call` instead of calling Lisp. The engine then pushes a CONTINUATION
-// activation: an ordinary Frame plus rest activation whose registers begin where
+// activation: an ordinary Frame whose registers begin where
 // a callee's would, laid out as
 //   [K_RES, K_THEN, K_F, K_SAVED_N, K_ARGS_N, saved.., args..].
 // It runs the fixed instructions of K_CODE: call F on the arguments
@@ -3814,7 +3592,6 @@ const K_SAVED: usize = 5;
 const fn k_inst(handler: Handler) -> Inst {
     Inst {
         handler,
-        observed_handler: handler,
         a: K_RES,
         b: 0,
         c: 0,

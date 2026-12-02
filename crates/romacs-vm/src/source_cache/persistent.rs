@@ -142,6 +142,9 @@ impl Vm {
                     _ => {}
                 }
             }
+            if let Some(layout) = &mut f.environment {
+                layout.specials = layout.specials.iter().map(|&s| slots[s]).collect();
+            }
         }
         let function = ids[a.entry];
         let mut calls: Vec<_> = a
@@ -204,6 +207,9 @@ fn valid_artifact(a: &Artifact) -> bool {
         }
         let r = |r| r < f.regs;
         let s = |s| s < a.symbols.len();
+        if f.environment.as_ref().is_some_and(|layout| !layout.specials.iter().all(|&slot| s(slot))) {
+            return false;
+        }
         let jump = |t| t < f.code.len();
         for (pc, op) in f.code.iter().enumerate() {
             let valid = match *op {

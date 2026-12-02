@@ -6,7 +6,7 @@
 //! run timers, processes and special events.
 //! Then the input method, the record and the command keys. And
 //! `read_filtered_event`, behind `read-event` and `read-char`.
-use super::{Done, M, Store, call, call_bound, signal, step, store, var};
+use super::{Done, M, Known, Store, call, call_bound, signal, step, store, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::{Kind, Leaf, ReadCall};
@@ -77,7 +77,7 @@ fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, m
             (taken, keyboard_quit) = host_event(m, gc.by_ref(), at, own)?;
             quit = keyboard_quit;
         } else if source == BATCH {
-            call(m, gc.by_ref(), at, args.seconds, |vm, seconds| Ok(vec![vm.intern("romacs--read-batch-input"), seconds_value(vm, seconds)]))?;
+            call(m, gc.by_ref(), at, args.seconds, |vm, seconds| Ok(vec![vm.known_symbol(Known::RomacsReadBatchInput), seconds_value(vm, seconds)]))?;
             taken.again = m.leaf((at, own), |vm, (at, own)| {
                 let event = vm.reads.act(at).result;
                 let again = event == Value::TRUE;
@@ -110,21 +110,21 @@ fn seconds_value(vm: &mut Vm, seconds: Option<f64>) -> Value {
 /// from one of them, or the source to wait on.
 fn take_queued(vm: &mut Vm, (at, own): (usize, &RootFrame)) -> Done<(u8, [bool; 4])> {
     let mut taken = Taken::default();
-    let event = if let Some(event) = pop(vm, at, "unread-post-input-method-events")? {
+    let event = if let Some(event) = pop(vm, at, Known::UnreadPostInputMethodEvents)? {
         (taken.reread, taken.recorded, taken.post) = (true, true, true);
         unwrap_menu_event(vm, event)
-    } else if let Some(event) = pop(vm, at, "unread-command-events")? {
+    } else if let Some(event) = pop(vm, at, Known::UnreadCommandEvents)? {
         vm.set_rooted(own, 0, event);
         return Ok((UNREAD, taken.pack()));
-    } else if let Some(event) = pop(vm, at, "unread-input-method-events")? {
+    } else if let Some(event) = pop(vm, at, Known::UnreadInputMethodEvents)? {
         taken.reread = true;
         unwrap_menu_event(vm, event)
-    } else if var(vm, "executing-kbd-macro") != Value::NIL && !at_end_of_macro(vm) {
+    } else if var(vm, Known::ExecutingKbdMacro) != Value::NIL && !at_end_of_macro(vm) {
         macro_event(vm, at)?
     } else {
         let event = vm.take_unread_switch_frame();
         if event == Value::NIL {
-            let host = var(vm, "romacs--host-input") != Value::NIL;
+            let host = var(vm, Known::RomacsHostInput) != Value::NIL;
             return Ok((if host { HOST } else { BATCH }, taken.pack()));
         }
         event
@@ -139,8 +139,8 @@ fn take_queued(vm: &mut Vm, (at, own): (usize, &RootFrame)) -> Done<(u8, [bool; 
 fn unread_entry(vm: &mut Vm, own: &RootFrame) -> [bool; 4] {
     let mut taken = Taken::default();
     let entry = vm.rooted(own, 0);
-    let mut cx = Leaf::new(vm);
-    let (no_record, disabled) = (cx.intern("no-record"), cx.intern("disabled"));
+    let (no_record, disabled) = (vm.known_symbol(Known::NoRecord), vm.known_symbol(Known::Disabled));
+    let cx = Leaf::new(vm);
     let event = match cx.pair(entry) {
         Some((head, event)) if head == Value::TRUE => event,
         Some((head, event)) if head == no_record => {
@@ -163,7 +163,7 @@ fn unread_entry(vm: &mut Vm, own: &RootFrame) -> [bool; 4] {
 /// The head of the list in the variable NAME, which keeps the rest; None
 /// when it is empty. The write is the leaf's one: what follows it is the
 /// leaf's own state.
-fn pop(vm: &mut Vm, at: usize, name: &str) -> Done<Option<Value>> {
+fn pop(vm: &mut Vm, at: usize, name: Known) -> Done<Option<Value>> {
     let list = var(vm, name);
     let Some((event, rest)) = Leaf::new(vm).pair(list) else { return Ok(None) };
     store(vm, at, name, rest)?;
@@ -184,8 +184,8 @@ fn unwrap_menu_event(vm: &mut Vm, event: Value) -> Value {
 
 /// macros.c `at_end_of_macro_p`, while `executing-kbd-macro` is non-nil.
 pub(super) fn at_end_of_macro(vm: &mut Vm) -> bool {
-    let macro_ = var(vm, "executing-kbd-macro");
-    let index = var(vm, "executing-kbd-macro-index").integer_value().unwrap_or(0);
+    let macro_ = var(vm, Known::ExecutingKbdMacro);
+    let index = var(vm, Known::ExecutingKbdMacroIndex).integer_value().unwrap_or(0);
     macro_ == Value::TRUE || usize::try_from(index).is_ok_and(|index| index >= macro_length(vm, macro_))
 }
 
@@ -200,8 +200,8 @@ fn macro_length(vm: &mut Vm, macro_: Value) -> usize {
 
 /// The executing macro's next event; a string's 0x80 bit is meta.
 fn macro_event(vm: &mut Vm, at: usize) -> Done<Value> {
-    let macro_ = var(vm, "executing-kbd-macro");
-    let index = var(vm, "executing-kbd-macro-index").integer_value().unwrap_or(0);
+    let macro_ = var(vm, Known::ExecutingKbdMacro);
+    let index = var(vm, Known::ExecutingKbdMacroIndex).integer_value().unwrap_or(0);
     let i = usize::try_from(index).unwrap_or(0);
     let cx = Leaf::new(vm);
     let event = if matches!(cx.kind(macro_), Kind::String | Kind::Bytes) {
@@ -211,16 +211,16 @@ fn macro_event(vm: &mut Vm, at: usize) -> Done<Value> {
     } else {
         cx.vector_get(macro_, Value::integer(index).unwrap_or(Value::NIL)).map_err(|fault| signal(vm, fault))?
     };
-    store(vm, at, "executing-kbd-macro-index", Value::integer(index + 1).unwrap_or(Value::NIL))?;
+    store(vm, at, Known::ExecutingKbdMacroIndex, Value::integer(index + 1).unwrap_or(Value::NIL))?;
     Ok(event)
 }
 
 /// Whether `read_char` has a requeued event: in any of its unread queues, or
 /// a `switch-frame` a focus change queued.
 pub(super) fn unread_p(vm: &mut Vm) -> bool {
-    ["unread-post-input-method-events", "unread-command-events", "unread-input-method-events"]
-        .iter().any(|name| var(vm, name) != Value::NIL)
-        || vm.unread_switch_frame_waits()
+    [Known::UnreadPostInputMethodEvents, Known::UnreadCommandEvents, Known::UnreadInputMethodEvents]
+        .into_iter().any(|name| var(vm, name) != Value::NIL)
+        || { let slot = vm.known_slot(Known::UnreadSwitchFrame); vm.unread_switch_frame_waits_at(slot) }
 }
 
 /// The host wait's answer, `(EVENT RECORDED QUIT)` or nil, in the
@@ -249,17 +249,17 @@ fn host_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFr
     // What the echo area held, for an input method to refer to.
     step(m, gc.by_ref(), at, (at, own), |vm, (at, own)| {
         let event = vm.rooted(own, 0);
-        if var(vm, "input-method-function") == Value::NIL || !printable(event) { return Ok(()); }
+        if var(vm, Known::InputMethodFunction) == Value::NIL || !printable(event) { return Ok(()); }
         let message = vm.current_message().unwrap_or(Value::NIL);
         vm.set_rooted(own, 1, message);
-        store(vm, at, "input-method-previous-message", message)
+        store(vm, at, Known::InputMethodPreviousMessage, message)
     })?;
     // Then the echo area as it is now, which that write's watcher may have changed.
     let clear = m.leaf(own, |vm, own| {
         let event = vm.rooted(own, 0);
         vm.current_message().unwrap_or(Value::NIL) != Value::NIL && !echo_kept(vm, event)
     });
-    if clear { call(m, gc, at, (), |vm, ()| Ok(vec![vm.intern("romacs--clear-echo")]))?; }
+    if clear { call(m, gc, at, (), |vm, ()| Ok(vec![vm.known_symbol(Known::RomacsClearEcho)]))?; }
     Ok((taken, quit))
 }
 
@@ -268,14 +268,14 @@ fn host_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFr
 /// (macros.c `store_kbd_macro_char`); none of it for keyboard macro input.
 fn record<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame) -> Done<()> {
     let recorded = step(m, gc.by_ref(), at, (at, own), |vm, (at, own)| {
-        if var(vm, "executing-kbd-macro") != Value::NIL || var(vm, "inhibit--record-char") != Value::NIL { return Ok(false); }
+        if var(vm, Known::ExecutingKbdMacro) != Value::NIL || var(vm, Known::InhibitRecordChar) != Value::NIL { return Ok(false); }
         vm.record_recent_value(vm.rooted(own, 0), false);
-        let count = var(vm, "num-nonmacro-input-events").integer_value().unwrap_or(0);
-        store(vm, at, "num-nonmacro-input-events", Value::integer(count + 1).unwrap_or(Value::NIL))?;
+        let count = var(vm, Known::NumNonmacroInputEvents).integer_value().unwrap_or(0);
+        store(vm, at, Known::NumNonmacroInputEvents, Value::integer(count + 1).unwrap_or(Value::NIL))?;
         Ok(true)
     })?;
-    if recorded && m.leaf((), |vm, ()| var(vm, "defining-kbd-macro") != Value::NIL) {
-        call(m, gc, at, own, |vm, own| Ok(vec![vm.intern("romacs--store-kbd-macro-char"), vm.rooted(own, 0)]))?;
+    if recorded && m.leaf((), |vm, ()| var(vm, Known::DefiningKbdMacro) != Value::NIL) {
+        call(m, gc, at, own, |vm, own| Ok(vec![vm.known_symbol(Known::RomacsStoreKbdMacroChar), vm.rooted(own, 0)]))?;
     }
     Ok(())
 }
@@ -283,15 +283,14 @@ fn record<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame)
 /// A help, frame or window selection event, which keeps the echo area.
 fn echo_kept(vm: &mut Vm, event: Value) -> bool {
     let Some((head, _)) = Leaf::new(vm).pair(event) else { return false };
-    let mut cx = Leaf::new(vm);
-    ["help-echo", "switch-frame", "select-window"].iter().any(|name| head == cx.intern(name))
+    [Known::HelpEcho, Known::SwitchFrame, Known::SelectWindow].into_iter().any(|name| head == vm.known_symbol(name))
 }
 
 /// keyboard.c `read_char`: a host character through
 /// `keyboard-translate-table`; a nil entry, or one beyond a string or
 /// vector table, is no translation.
 fn keyboard_translate(vm: &mut Vm, event: Value) -> Value {
-    let table = var(vm, "keyboard-translate-table");
+    let table = var(vm, Known::KeyboardTranslateTable);
     let Some(c) = event.integer_value().filter(|&c| c >= 0) else { return event };
     let cx = Leaf::new(vm);
     let entry = match cx.kind(table) {
@@ -313,7 +312,7 @@ fn printable(event: Value) -> bool {
 
 /// `reread_for_input_method`: whether the input method sees the event.
 fn method_due(vm: &mut Vm, (own, post, method): (&RootFrame, bool, bool)) -> bool {
-    method && !post && var(vm, "input-method-function") != Value::NIL && printable(vm.rooted(own, 0))
+    method && !post && var(vm, Known::InputMethodFunction) != Value::NIL && printable(vm.rooted(own, 0))
 }
 
 /// The input method on the event: `list` only wipes a message; another
@@ -324,10 +323,10 @@ fn method_due(vm: &mut Vm, (own, post, method): (&RootFrame, bool, bool)) -> boo
 /// cleared for it, and put back after; a C-g it read was its key. Whether it
 /// was called, and whether it gave an event.
 fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, keymap_read: bool) -> Done<(bool, bool)> {
-    let list = m.leaf((), |vm, ()| var(vm, "input-method-function") == Leaf::new(vm).intern("list"));
+    let list = m.leaf((), |vm, ()| var(vm, Known::InputMethodFunction) == vm.known_symbol(Known::List));
     if list {
         if m.leaf((), |vm, ()| vm.current_message().unwrap_or(Value::NIL) != Value::NIL) {
-            call(m, gc, at, (), |vm, ()| Ok(vec![vm.intern("romacs--clear-echo")]))?;
+            call(m, gc, at, (), |vm, ()| Ok(vec![vm.known_symbol(Known::RomacsClearEcho)]))?;
         }
         return Ok((false, true));
     }
@@ -354,7 +353,7 @@ fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
         if previous {
             call_bound(m, gc, at, &["message-log-max"], own, |_, _| Ok(vec![Value::NIL]), |vm, own| {
                 let format = Leaf::new(vm).string("%s");
-                Ok(vec![vm.intern("message"), format, vm.rooted(own, 1)])
+                Ok(vec![vm.known_symbol(Known::Message), format, vm.rooted(own, 1)])
             })?;
         }
         return Ok((true, false));
@@ -367,13 +366,13 @@ fn method<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
 /// activation's result.
 fn method_call<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, keymap_read: bool) -> Done<()> {
     if m.leaf((), |vm, ()| vm.current_message().unwrap_or(Value::NIL) != Value::NIL) {
-        call(m, gc.by_ref(), at, (), |vm, ()| Ok(vec![vm.intern("romacs--clear-echo")]))?;
+        call(m, gc.by_ref(), at, (), |vm, ()| Ok(vec![vm.known_symbol(Known::RomacsClearEcho)]))?;
     }
     let names: &'static [&'static str] = &["input-method-use-echo-area", "romacs--reading-command-keys"];
     call_bound(m, gc, at, names, (own, keymap_read), |vm, (_, keymap_read)| {
-        let echo = var(vm, "input-method-use-echo-area") != Value::NIL || !keymap_read;
+        let echo = var(vm, Known::InputMethodUseEchoArea) != Value::NIL || !keymap_read;
         Ok(vec![if echo { Value::TRUE } else { Value::NIL }, Value::NIL])
-    }, |vm, (own, _)| Ok(vec![var(vm, "input-method-function"), vm.rooted(own, 0)]))
+    }, |vm, (own, _)| Ok(vec![var(vm, Known::InputMethodFunction), vm.rooted(own, 0)]))
 }
 
 /// The method's events: the first is the event now, and the rest go before
@@ -385,13 +384,13 @@ fn queue_rest(vm: &mut Vm, at: usize, own: &RootFrame) -> Done<bool> {
     let cx = Leaf::new(vm);
     let Some((first, rest)) = cx.pair(events) else { return Ok(false) };
     vm.set_rooted(own, 0, first);
-    let queued = var(vm, "unread-post-input-method-events");
+    let queued = var(vm, Known::UnreadPostInputMethodEvents);
     let tail = if rest == Value::NIL {
         queued
     } else {
         crate::prim::prims::fns_seq::nconc_values(&mut Leaf::new(vm), &[rest, queued]).map_err(|fault| signal(vm, fault))?
     };
-    store(vm, at, "unread-post-input-method-events", tail)?;
+    store(vm, at, Known::UnreadPostInputMethodEvents, tail)?;
     Ok(true)
 }
 
@@ -406,7 +405,7 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
         if untimed && (!reread || vm.streams().keys(vm.stream()).is_empty()) {
             vm.store_stream(Store::PushKey(event));
         }
-        store(vm, at, "last-input-event", event)
+        store(vm, at, Known::LastInputEvent, event)
     })
 }
 
@@ -435,8 +434,8 @@ pub(crate) fn read_filtered_event(call: ReadCall<'_, '_, '_, '_>, ascii: bool, e
 
 fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize), (ascii, error_nonascii): (bool, bool)) -> Done<()> {
     let (prompt, seconds, method) = m.leaf(place, |vm, place| {
-        if var(vm, "inhibit-interaction") != Value::NIL {
-            let condition = vm.intern("inhibited-interaction");
+        if var(vm, Known::InhibitInteraction) != Value::NIL {
+            let condition = vm.known_symbol(Known::InhibitedInteraction);
             signal(vm, crate::prim::Fault::Signal(condition, Value::NIL));
             return Err(());
         }
@@ -449,7 +448,7 @@ fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize,
     if let Some(prompt) = prompt {
         let shown = call_bound(m, gc.by_ref(), at, &["message-log-max"], &prompt, |_, _| Ok(vec![Value::NIL]), |vm, prompt| {
             let format = Leaf::new(vm).string("%s");
-            Ok(vec![vm.intern("message"), format, vm.rooted(prompt, 0)])
+            Ok(vec![vm.known_symbol(Known::Message), format, vm.rooted(prompt, 0)])
         });
         m.leaf(prompt, Vm::drop_frame);
         shown?;
@@ -473,8 +472,8 @@ fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: 
         // `read_char`'s quit: `maybe_quit` acts on a C-g before the event is returned.
         let verdict = step(m, gc.by_ref(), at, ((at, delayed), quit, seconds.is_some(), (ascii, error_nonascii)),
             |vm, ((at, delayed), quit, timed, (ascii, error_nonascii))| {
-            if quit && var(vm, "inhibit-quit") == Value::NIL {
-                let condition = vm.intern("quit");
+            if quit && var(vm, Known::InhibitQuit) == Value::NIL {
+                let condition = vm.known_symbol(Known::Quit);
                 signal(vm, crate::prim::Fault::Signal(condition, Value::NIL));
                 return Err(());
             }
@@ -489,7 +488,7 @@ fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: 
             if event.integer_value().is_some() { return Ok(0); }
             if !error_nonascii { return Ok(1); }
             let queued = Leaf::new(vm).cons(event, Value::NIL);
-            store(vm, at, "unread-command-events", queued)?;
+            store(vm, at, Known::UnreadCommandEvents, queued)?;
             Ok(2)
         })?;
         match verdict {
@@ -497,8 +496,8 @@ fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: 
             1 => {}
             _ => {
                 call(m, gc, at, (), |vm, ()| {
-                    let mut cx = Leaf::new(vm);
-                    Ok(vec![cx.intern("error"), cx.string("Non-character input-event")])
+                    let error = vm.known_symbol(Known::Error);
+                    Ok(vec![error, Leaf::new(vm).string("Non-character input-event")])
                 })?;
                 return Err(());
             }
@@ -508,18 +507,17 @@ fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: 
 
 fn switch_frame_event(vm: &mut Vm, event: Value) -> bool {
     let Some((head, _)) = Leaf::new(vm).pair(event) else { return false };
-    head == Leaf::new(vm).intern("switch-frame")
+    head == vm.known_symbol(Known::SwitchFrame)
 }
 
 /// A function key with an ASCII equivalent is that character, with the
 /// symbol's modifiers; a GUI key (`C-M-m`) names its whole character.
 fn ascii_character(vm: &mut Vm, event: Value) -> Value {
+    let (ascii, mask_key) = (vm.known_symbol(Known::AsciiCharacter), vm.known_symbol(Known::EventSymbolElementMask));
     let mut cx = Leaf::new(vm);
     if cx.kind(event) != Kind::Symbol || event == Value::NIL { return event; }
-    let ascii = cx.intern("ascii-character");
     let own = cx.symbol_property(event, ascii).unwrap_or(Value::NIL);
     if own.integer_value().is_some() { return own; }
-    let mask_key = cx.intern("event-symbol-element-mask");
     let mask = cx.symbol_property(event, mask_key).unwrap_or(Value::NIL);
     let Some((base, rest)) = cx.pair(mask) else { return event };
     let modifiers = cx.pair(rest).map_or(Value::NIL, |(modifiers, _)| modifiers);

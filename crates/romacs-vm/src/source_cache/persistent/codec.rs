@@ -102,7 +102,7 @@ fn environment_json(layout: &CaptureLayout) -> J {
             CaptureBinding::Late { shadow } => json!([name, shadow]),
         }
     }).collect::<Vec<_>>();
-    json!([slots, layout.specials, layout.bare_context])
+    json!([slots, layout.specials.to_vec(), layout.bare_context])
 }
 fn environment(v: &J, count: usize) -> Option<CaptureLayout> {
     let slots = v.get(0)?.as_array()?;
@@ -119,8 +119,8 @@ fn environment(v: &J, count: usize) -> Option<CaptureLayout> {
         };
         Some(CaptureSlot { name, binding })
     }).collect::<Option<Vec<_>>>()?;
-    let specials = v.get(1)?.as_array()?.iter()
-        .map(|name| name.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?;
+    // The artifact's symbol slots, remapped with its code's (`persistent.rs`).
+    let specials = v.get(1)?.as_array()?.iter().map(num).collect::<Option<Arc<[usize]>>>()?;
     let bare_context = v.get(2)?.as_bool()?;
     Some(CaptureLayout { slots, specials, bare_context })
 }
@@ -222,7 +222,7 @@ mod tests {
                 slot(None, CaptureBinding::Lexical),
                 slot(Some(Name::Source("y".into())), CaptureBinding::Late { shadow: None }),
             ],
-            specials: vec!["s".into()],
+            specials: Arc::from([5]),
             bare_context: false,
         };
         let back = environment(&environment_json(&layout), 3).expect("a layout");
@@ -236,7 +236,7 @@ mod tests {
     fn a_layout_naming_an_uninterned_symbol_is_not_portable() {
         let layout = CaptureLayout {
             slots: vec![slot(Some(Name::Generated(crate::expand::generated_id())), CaptureBinding::Lexical)],
-            specials: vec![],
+            specials: Arc::from([]),
             bare_context: false,
         };
         assert_eq!(environment_json(&layout), J::Null);

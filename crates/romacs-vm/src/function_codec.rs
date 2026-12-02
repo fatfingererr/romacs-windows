@@ -205,8 +205,9 @@ fn write_environment(refs: &mut impl CodeRefs, out: &mut Writer, layout: Option<
     out.byte(1);
     out.byte(u8::from(layout.bare_context));
     out.n(layout.specials.len());
-    for name in &layout.specials {
-        out.n(refs.name(name));
+    for &slot in layout.specials.iter() {
+        let name = refs.vm().symbol_names[slot].clone();
+        out.n(refs.name(&name));
     }
     out.n(layout.slots.len());
     for slot in &layout.slots {
@@ -358,6 +359,46 @@ fn write_plain_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, deps: &mut
 pub(crate) struct Symbols<'a> {
     pub(crate) names: &'a [usize],
     pub(crate) uninterned: &'a [usize],
+    /// A load's last local specials list, over these NAMES (`SpecialsMemo`).
+    pub(crate) specials: Option<&'a std::cell::RefCell<SpecialsMemo>>,
+}
+
+/// The local specials list a load decoded last, with its encoding: a bare
+/// context lists every special its file declared so far, so the next
+/// function's list is the same one until the file declares another, and
+/// shares it.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct SpecialsMemo {
+    count: usize,
+    bytes: Vec<u8>,
+    list: Option<Arc<[usize]>>,
+}
+
+/// COUNT local specials at R, as slots through SYMBOLS' names: the memo's
+/// list when the same bytes encode them.
+fn read_specials(r: &mut Reader, count: usize, symbols: Symbols) -> Result<Arc<[usize]>> {
+    if let Some(memo) = symbols.specials {
+        let memo = memo.borrow();
+        if let Some(list) = &memo.list && memo.count == count && r.rest().starts_with(&memo.bytes) {
+            let list = list.clone();
+            r.skip(memo.bytes.len());
+            return Ok(list);
+        }
+    }
+    let start = r.rest();
+    let mut list = Vec::with_capacity(count);
+    for _ in 0..count {
+        list.push(*symbols.names.get(r.n()?).ok_or("bad local special")?);
+    }
+    let list: Arc<[usize]> = list.into();
+    if let Some(memo) = symbols.specials {
+        let mut memo = memo.borrow_mut();
+        memo.bytes.clear();
+        memo.bytes.extend_from_slice(&start[..start.len() - r.rest().len()]);
+        memo.count = count;
+        memo.list = Some(list.clone());
+    }
+    Ok(list)
 }
 
 /// What a function's body names, where its bytes are in the encoding, and
@@ -428,10 +469,7 @@ fn read_environment(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) 
     }
     let bare_context = r.byte()? != 0;
     let special_count = r.count()?;
-    let specials = (0..special_count).map(|_| {
-        let slot = *symbols.names.get(r.n()?).ok_or("bad local special")?;
-        Ok(vm.symbol_names[slot].clone())
-    }).collect::<Result<Vec<_>>>()?;
+    let specials = read_specials(r, special_count, symbols)?;
     if r.count()? != captures {
         return Err("capture layout does not match the body".into());
     }

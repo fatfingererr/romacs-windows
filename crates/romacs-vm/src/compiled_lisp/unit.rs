@@ -437,6 +437,7 @@ fn read_node(r: &mut Reader) -> Result<Node> {
 pub(super) struct Install<'a> {
     pub(super) bytes: &'a Arc<Vec<u8>>,
     pub(super) slots: &'a Arc<Vec<usize>>,
+    pub(super) specials: &'a std::cell::RefCell<function_codec::SpecialsMemo>,
 }
 
 impl Install<'_> {
@@ -450,7 +451,7 @@ impl Install<'_> {
         let n = r.count()?;
         let nodes = (0..n).map(|_| read_node(r)).collect::<Result<Vec<_>>>()?;
         let n = r.count()?;
-        let symbols = Symbols { names: self.slots, uninterned: &uninterned };
+        let symbols = Symbols { names: self.slots, uninterned: &uninterned, specials: Some(self.specials) };
         let (headers, refs): (Vec<Function>, Vec<Option<BodyRefs>>) = (0..n)
             .map(|_| function_codec::read_function(r, self.bytes, symbols, vm).map(|(f, l)| (f, Some(l))))
             .collect::<Result<Vec<_>>>()?.into_iter().unzip();

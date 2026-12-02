@@ -9,11 +9,10 @@
 //!
 //! Validation alone installs a typed handler (`threaded_audited.rs` I3): it
 //! writes the operands the handler reads from the operation it checked, and
-//! refuses code that names one anywhere else. It also wraps an instruction
-//! that reads a pending `&rest` list (`observes`), so the wrapper sees the
-//! handler validation chose.
+//! refuses code that names one anywhere else. It also notes whether any
+//! instruction touches the `&rest` register (`Code::reads_rest`).
 use super::audited::{self, terminator};
-use super::{k_inst, observe_then, prim, Function, Handler, Inst, Op, Primitive, Value};
+use super::{k_inst, prim, Function, Handler, Inst, Op, Primitive, Value};
 use std::fmt;
 use std::ops::Deref;
 
@@ -22,7 +21,7 @@ use std::ops::Deref;
 /// pointers into it (`entry`) while the collector writes its Values in place
 /// through a borrow, and a `Vec`'s base pointer, unlike a box's, outlives
 /// such a borrow and the moves of the `Vec` itself (`Vec::as_ptr`).
-pub(super) struct Code(Vec<Inst>);
+pub(super) struct Code(Vec<Inst>, bool);
 
 /// Why lowered code was refused: AT is the instruction's index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +34,7 @@ pub(super) enum Refusal {
     Site { at: usize, site: usize, sites: usize },
     /// A branch or landing to TO, outside the LEN instructions.
     Target { at: usize, to: usize, len: usize },
-    /// A typed handler, or the `&rest` wrapper, that validation did not install.
+    /// A typed handler that validation did not install.
     Typed { at: usize },
 }
 
@@ -71,18 +70,14 @@ fn seal(
     observes: impl Fn(&Op) -> bool,
 ) -> Result<Code, Refusal> {
     let len = body.len();
+    let mut reads_rest = false;
     for (at, inst) in body.iter_mut().enumerate() {
         check(at, &inst.op)?;
-        // Validation alone installs a typed handler and the `&rest` wrapper,
-        // so the handler the wrapper runs is the one chosen here.
-        let observe: Handler = observe_then;
-        if std::ptr::fn_addr_eq(inst.handler, observe) || (!install_typed(inst) && audited::is_typed(inst.handler)) {
+        // Validation alone installs a typed handler.
+        if !install_typed(inst) && audited::is_typed(inst.handler) {
             return Err(Refusal::Typed { at });
         }
-        inst.observed_handler = inst.handler;
-        if observes(&inst.op) {
-            inst.handler = observe;
-        }
+        reads_rest |= observes(&inst.op);
         let target = |to: usize| if to < len { Ok(to) } else { Err(Refusal::Target { at, to, len }) };
         inst.branch = match inst.op {
             Op::Jump(to) | Op::Unless(_, to) => {
@@ -98,7 +93,7 @@ fn seal(
         };
     }
     body.push(k_inst(terminator));
-    Ok(Code(body))
+    Ok(Code(body, reads_rest))
 }
 
 /// Whether OP, instruction AT of FUNCTION, names only registers and sites
@@ -132,10 +127,8 @@ fn operands(function: &Function, at: usize, op: &Op) -> Result<(), Refusal> {
 pub(super) fn narrow(operand: usize) -> u32 {
     u32::try_from(operand).expect("an operand fits 32 bits")
 }
-/// Whether OP, an instruction of FUNCTION, reads or replaces its pending
-/// `&rest` register: it then runs behind `observe_then`. Replacement writes
-/// count, as they discard a pending tail before a later observation could
-/// resurrect its old value.
+/// Whether OP, an instruction of FUNCTION, reads or writes its `&rest`
+/// register: a function none does gets nil there, not a list.
 fn observes(function: &Function, op: &Op) -> bool {
     if !function.rest {
         return false;
@@ -234,7 +227,13 @@ impl Code {
     }
     /// No code: its function was not lowered yet, or was released.
     pub(super) fn none() -> Code {
-        Code(Vec::new())
+        Code(Vec::new(), false)
+    }
+    /// Whether an instruction touches the `&rest` register: else a call
+    /// leaves it nil and conses nothing (`enter_closure`).
+    #[inline]
+    pub(super) fn reads_rest(&self) -> bool {
+        self.1
     }
     /// Whether this is `none`.
     pub(super) fn is_none(&self) -> bool {
@@ -323,13 +322,10 @@ mod tests {
         let t_constant: Handler = audited::t_constant;
         assert!(std::ptr::fn_addr_eq(code[0].handler, t_constant), "validation chose the handler");
         assert_eq!((code[0].a, code[0].a8), (0, 0), "and the operand it reads");
-        // A typed handler on an operation that has none is refused, wrapped or not.
+        // A typed handler on an operation that has none is refused.
         let mut stray = body.clone();
         stray[0] = lower(&vm, Op::Return(0));
         stray[0].handler = audited::t_constant_wide;
-        assert_eq!(validate(&f, stray.clone()).err(), Some(Refusal::Typed { at: 0 }));
-        // Nor may lowering wrap one: the wrapper's handler is validation's.
-        (stray[0].handler, stray[0].observed_handler) = (observe_then, audited::t_mov_wide);
         assert_eq!(validate(&f, stray).err(), Some(Refusal::Typed { at: 0 }));
     }
 

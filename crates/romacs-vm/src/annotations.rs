@@ -1315,6 +1315,25 @@ impl DerefMut for AnnotatedBuffer {
     }
 }
 impl AnnotatedBuffer {
+    /// Fkill_buffer's remains: the text and all that is on it dropped
+    /// (`Text::clear`), the state killed, PER_BUFFER the locals it keeps.
+    /// A killed indirect buffer still names its base, as GNU's keeps
+    /// `base_buffer`, and leaves the text and markers it shared to it.
+    pub(crate) fn kill(&mut self, per_buffer: crate::forwarded::PerBuffer) {
+        self.text.clear();
+        // HOST(pure): the buffer's own state, not a process
+        self.text.state.kill();
+        if self.anchors.is_unique() { *self.anchors = AnchorTree::new(0); } else { self.anchors = Shared::new(AnchorTree::new(0)); }
+        if self.reversed_pairs.is_unique() { self.reversed_pairs.clear(); } else { self.reversed_pairs = Default::default(); }
+        self.intervals = Default::default();
+        self.evaporating = Default::default();
+        self.local_keymap = Value::NIL;
+        self.case_tables = [Value::NIL; 4];
+        self.per_buffer = per_buffer;
+        self.indirect = Vec::new();
+        self.overlay_insertions = 0;
+        self.overlay_revision = 0;
+    }
     /// A new buffer sharing this one's text, markers and modification
     /// counts (Fmake_indirect_buffer), at its point and narrowing; all else
     /// is a new buffer's.

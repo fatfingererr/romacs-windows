@@ -177,6 +177,47 @@ pub struct TextBody {
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
 }
+impl TextBody {
+    /// A body of ROPE, BYTES_LEN bytes and CHARS_LEN characters, its raw
+    /// bytes' placeholders at RAW; nothing cached yet.
+    fn new(rope: ropey_stable::Rope, bytes_len: usize, chars_len: usize, raw: Vec<u32>, is_ascii: bool) -> Self {
+        Self {
+            rope,
+            bytes_len,
+            chars_len,
+            tail: String::new(),
+            tail_chars: 0,
+            flat: std::sync::OnceLock::new(),
+            flat_moved: Default::default(),
+            raw,
+            flat_internal: std::sync::OnceLock::new(),
+            search: Default::default(),
+            edits: Default::default(),
+            is_ascii,
+            coordinate: std::cell::Cell::new((0, 0)),
+            chunk: std::cell::RefCell::new(ChunkCursor::default()),
+            cold_chunks: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            cold_order: std::cell::RefCell::new(std::collections::VecDeque::new()),
+            #[cfg(test)]
+            scanned_bytes: std::cell::Cell::new(0),
+            properties: crate::properties::BodyProperties::new(Properties::new()),
+            #[cfg(test)]
+            coordinate_steps: std::cell::Cell::new(0),
+            #[cfg(test)]
+            property_edit_visits: 0,
+            treesit: Default::default(),
+            unshown: Default::default(),
+            syntax: Default::default(),
+            markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
+        }
+    }
+    /// An empty body. Its rope is the thread's one empty rope, shared until
+    /// a first insertion copies it (ropey's copy on write).
+    fn empty() -> Self {
+        thread_local! { static EMPTY: ropey_stable::Rope = ropey_stable::Rope::new(); }
+        Self::new(EMPTY.with(Clone::clone), 0, 0, Vec::new(), true)
+    }
+}
 // Characters GNU's buffers hold that no Unicode scalar stands for cannot
 // be UTF-8, which the rope requires. Each is stored as a placeholder: the
 // Unicode character whose UTF-8 is GNU's internal form of it with another
@@ -674,46 +715,38 @@ impl std::ops::DerefMut for Text {
 }
 impl Text {
     pub fn new(bytes: &[u8]) -> Result<Self> {
+        if bytes.is_empty() { return Ok(Self::empty()); }
         let (s, raw) = internal_to_rope(bytes).map_err(|unheld| unheld.message(1))?;
         let rope = ropey_stable::Rope::from_str(&s);
         let chars_len = rope.len_chars();
-        Ok(Self {
-            body: Shared::new(TextBody {
-                rope,
-                bytes_len: s.len(),
-                chars_len,
-                tail: String::new(),
-                tail_chars: 0,
-                flat: std::sync::OnceLock::new(),
-                flat_moved: Default::default(),
-                raw,
-                flat_internal: std::sync::OnceLock::new(),
-                search: Default::default(),
-                edits: Default::default(),
-                is_ascii: s.is_ascii(),
-                coordinate: std::cell::Cell::new((0, 0)),
-                chunk: std::cell::RefCell::new(ChunkCursor::default()),
-                cold_chunks: std::cell::RefCell::new(std::collections::BTreeMap::new()),
-                cold_order: std::cell::RefCell::new(std::collections::VecDeque::new()),
-                #[cfg(test)]
-                scanned_bytes: std::cell::Cell::new(0),
-                properties: crate::properties::BodyProperties::new(Properties::new()),
-                #[cfg(test)]
-                coordinate_steps: std::cell::Cell::new(0),
-                #[cfg(test)]
-                property_edit_visits: 0,
-                treesit: Default::default(),
-                unshown: Default::default(),
-                syntax: Default::default(),
-                markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
-            }),
-            restriction: ByteOffset(0)..ByteOffset(s.len()),
+        Ok(Self::of(TextBody::new(rope, s.len(), chars_len, raw, s.is_ascii())))
+    }
+    /// An empty text, a new buffer's.
+    pub(crate) fn empty() -> Self {
+        Self::of(TextBody::empty())
+    }
+    fn of(body: TextBody) -> Self {
+        let len = body.bytes_len;
+        Self {
+            body: Shared::new(body),
+            restriction: ByteOffset(0)..ByteOffset(len),
             state: Default::default(),
             point: ByteOffset(0),
             syntax_table: Value::NIL,
             category_table: Value::NIL,
             ts_linecols: [crate::treesit::EMPTY_LINECOL; 3],
-        })
+        }
+    }
+    /// This view emptied, as a killed buffer's is: its text and all that
+    /// reads it dropped, in place when no other buffer shares the body
+    /// (an indirect relative keeps the shared one); STATE kept.
+    pub(crate) fn clear(&mut self) {
+        if self.body.is_unique() { *self.body = TextBody::empty(); } else { self.body = Shared::new(TextBody::empty()); }
+        self.restriction = ByteOffset(0)..ByteOffset(0);
+        self.point = ByteOffset(0);
+        self.syntax_table = Value::NIL;
+        self.category_table = Value::NIL;
+        self.ts_linecols = [crate::treesit::EMPTY_LINECOL; 3];
     }
     /// A view of this text for a new indirect buffer: the same body and
     /// modification counts, with this view's point and narrowing (GNU

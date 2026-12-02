@@ -1,4 +1,5 @@
-//! Opaque rest bindings: allocation, observation, and moving-root regression.
+//! `&rest` bindings: lists consed at entry, none for an unread one, and
+//! their survival across collection and non-local exits.
 use super::*;
 
 #[test]
@@ -35,29 +36,18 @@ fn opaque_rest_allocation_observation_and_compaction() {
     .unwrap();
     let slot = vm.slot("rest1-n");
     let mut counts = Vec::new();
-    let mut capacities = Vec::new();
     for n in [100, 1000, 10000] {
         vm.set_var(slot, Value::integer(n).unwrap());
         let before = vm.heap_stats().allocations;
         let answer = vm.eval_source_raw("(rest1-run)").unwrap();
         assert_eq!(answer, Value::integer(n).unwrap());
         let count = vm.heap_stats().allocations - before;
-        let capacity = vm.mutator_rest.execution.rest_stack_capacity();
-        eprintln!("rest1 N={n} allocations={count} stack_capacity={capacity:?}");
-        capacities.push(capacity);
         counts.push(count);
     }
     assert!(
         counts[2] <= counts[0] + 16,
         "unused rest tails must allocate O(1), not per call: {counts:?}"
     );
-
-    assert!(
-        capacities.iter().all(|&capacity| capacity == capacities[0]),
-        "rest argument-stack backing must be reused, not grow per call: {capacities:?}"
-    );
-
-    threaded::assert_opaque_rest_compaction();
 
     vm.set_collection_floor(1);
     let before_gc = vm.heap_stats().collections;
@@ -71,11 +61,11 @@ fn opaque_rest_allocation_observation_and_compaction() {
     assert_eq!(
         vm.display(live).unwrap(),
         "((17) (42))",
-        "opaque rest must survive real dispatch safepoints"
+        "a rest list must survive real dispatch safepoints"
     );
     assert!(
         vm.heap_stats().collections > before_gc,
-        "live opaque tail fixture must actually collect"
+        "the live rest list fixture must actually collect"
     );
     let nested = vm
         .eval_source_raw(
