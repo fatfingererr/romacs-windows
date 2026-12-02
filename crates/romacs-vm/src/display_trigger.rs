@@ -248,8 +248,9 @@ impl Vm {
     /// paints no tab line, so a wanted one changes no picture; whoever
     /// paints tab lines adds them here.
     fn window_wants_band(&mut self, window: Value) -> Result<bool> {
-        let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
-        Ok(header != Value::NIL || self.window_wants_mode_line(window)?)
+        let mode_line = self.window_wants_mode_line(window)?;
+        let header = crate::window::Windows::new(self).header_line_format_beside(window, mode_line).map_err(crate::forwarded::fault_text)?;
+        Ok(header != Value::NIL || mode_line)
     }
     /// Whether the frame's status bar or tab bar would paint differently
     /// from SHOWN's. The bar is expanded again only when what its line

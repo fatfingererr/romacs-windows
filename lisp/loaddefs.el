@@ -10682,13 +10682,13 @@ or penultimate step during initialization.
 
 ;;; Generated autoloads from mail/emacsbug.el
 
+(autoload 'report-emacs-bug-where "emacsbug"
+"Say in the echo area where to report a Romacs bug: `romacs-project-url'." t)
 (autoload 'report-emacs-bug "emacsbug"
-"Report a bug in GNU Emacs.
+"Report a bug by mail to `report-emacs-bug-address'.
 Prompts for bug subject.  Leaves you in a mail buffer.
-
-Already submitted bugs can be found in the Emacs bug tracker:
-
-  https://debbugs.gnu.org/cgi/pkgreport.cgi?package=emacs;max-bugs=100;base-order=1;bug-rev=1
+Romacs has no bug mailing list, so while that address is empty
+this only says where to report: `romacs-project-url'.
 
 (fn TOPIC &optional UNUSED)" t)
 (set-advertised-calling-convention 'report-emacs-bug '(topic) '"24.5")
@@ -10699,6 +10699,8 @@ Already submitted bugs can be found in the Emacs bug tracker:
 Interactively, you will be prompted for SUBJECT and a patch FILE
 name (which will be attached to the mail).  You will end up in a
 Message buffer where you can explain more about the patch.
+While `report-emacs-bug-address' is empty, as in Romacs, this only
+says where to report: `romacs-project-url'.
 
 (fn SUBJECT FILE)" t)
 (register-definition-prefixes "emacsbug" '("report-emacs-bug-" "submit-emacs-patch-excluded-maintainers"))
