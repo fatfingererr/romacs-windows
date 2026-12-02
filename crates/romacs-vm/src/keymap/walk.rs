@@ -288,7 +288,27 @@ impl KeyWalk {
         let (keymap, limit, event) = (self.keymap, self.limit, self.event);
         let frame = self.top();
         let mut steps = frame.steps;
+        let symbol_event = event.tag_is(7);
         let nested = loop {
+            // A symbol event (a function key, `remap') is bound only by an
+            // entry whose car is that symbol, or found as a default: an entry
+            // whose car is anything else, nor `keymap' nor t, is passed over
+            // here, its cdr never read. The rest is the general scan's below,
+            // one entry at a time, as are an image's or a frozen region's
+            // conses, which are past the private table read here.
+            if symbol_event {
+                let conses = vm.conses.iter().as_slice();
+                let pair = |v: Value| v.index_if(3).and_then(|i| conses.get(i)).copied();
+                let mut tail = frame.tail;
+                while steps <= limit {
+                    let Some((entry, next)) = pair(tail) else { break };
+                    let Some((key, _)) = pair(entry) else { break };
+                    if key == event || key == keymap || key == Value::TRUE { break; }
+                    tail = next;
+                    steps += 1;
+                }
+                frame.tail = tail;
+            }
             steps += 1;
             if steps > limit + 1 { return Err("circular keymap".into()); }
             if frame.tail == Value::NIL { return self.finish(vm); }

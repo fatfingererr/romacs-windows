@@ -1011,6 +1011,8 @@ fn reader_callback_partials_and_source_survive_compaction() {
             gc: Some(gc),
             input: Input::Function { root },
             unibyte: false,
+            shorthands: false,
+            token: String::new(),
             at: 0,
             lookahead: None,
             error: None,

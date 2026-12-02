@@ -138,6 +138,8 @@ known! {
     Quit = "quit",
     Error = "error",
     TopLevel = "top-level",
+    // The reader's shorthand table (reader/build.rs).
+    ReadSymbolShorthands = "read-symbol-shorthands",
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
     Keymap = "keymap",
@@ -203,7 +205,12 @@ known! {
     RomacsCollectIdle = "romacs--collect-idle",
     RomacsSafepoint = "romacs--safepoint",
     InternalTimerStartIdle = "internal-timer-start-idle",
-    RomacsHostEvent = "romacs--host-event",
+    RomacsReadHostEvent = "romacs--read-host-event",
+    RomacsHostEventQuit = "romacs--host-event-quit",
+    // The host's command (prims/keyboard.rs `host_command`).
+    RomacsCommandLoopStep = "romacs--command-loop-step",
+    RomacsCommandLoopPrologue = "romacs--command-loop-prologue",
+    RomacsNoteSignalingFunction = "romacs--note-signaling-function",
     RomacsSpecialEvent = "romacs--special-event",
     RomacsPointer = "romacs-pointer",
     RomacsPointerEvent = "romacs--pointer-event",
@@ -322,6 +329,10 @@ known! {
     RomacsDrainProcess = "romacs--drain-process",
     RomacsProcWait = "romacs--proc-wait",
     RomacsReadProcessOutput = "romacs--read-process-output",
+    // What the native read hands on (prims/process_read.rs).
+    RomacsHandleProcessOutput = "romacs--handle-process-output",
+    InternalDefaultProcessFilter = "internal-default-process-filter",
+    FastReadProcessOutput = "fast-read-process-output",
     RomacsConnectFinished = "romacs--connect-finished",
     RomacsTlsFinished = "romacs--tls-finished",
     RomacsServerAcceptConnection = "romacs--server-accept-connection",

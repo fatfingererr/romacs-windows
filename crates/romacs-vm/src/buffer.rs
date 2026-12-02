@@ -593,6 +593,22 @@ impl Vm {
     pub(crate) fn buffer_name_value(&mut self, name: &str) -> Value {
         self.allocate_object(buffer_name_object(name))
     }
+    /// buffer-name: the one string BUFFER keeps as its name, as GNU's
+    /// BVAR (name) is, or nil once killed. It is made when the buffer holds
+    /// none, or holds one that no longer spells the name: another buffer's,
+    /// copied with its store (an indirect buffer's), or one since changed.
+    pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Result<Value> {
+        let index = buffer.index(0)? - 1;
+        let Some(name) = self.buffer_state(buffer)?.name.as_deref() else { return Ok(Value::NIL) };
+        let kept = self.per_buffer(index).and_then(forwarded::PerBuffer::name_string);
+        if let Some(kept) = kept && self.str_view(kept).is_some_and(|view| view.bytes == &*buffer_name_bytes(name)) {
+            return Ok(kept);
+        }
+        let name = name.to_owned();
+        let made = self.buffer_name_value(&name);
+        if let Some(store) = self.per_buffer_mut(index) { store.set_name_string(made); }
+        Ok(made)
+    }
     /// The model's name for the Lisp string VALUE, or None for another
     /// object.
     pub(crate) fn buffer_name_text(&self, value: Value) -> Option<String> {
@@ -720,7 +736,9 @@ impl Vm {
     }
     /// Frename_buffer's renaming: BUFFER (live) is now NAME, keeping its
     /// place in the buffer list.
-    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
+    /// BUFFER takes NAME; STRING, unless nil, is the string `buffer-name`
+    /// then gives (`buffer_name_of`), as Frename_buffer keeps its own.
+    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
         let old_slot = self.buffer_name_slot_made(&old);
         if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
@@ -729,6 +747,9 @@ impl Vm {
         let state = self.buffer_state_mut(buffer)?;
         state.name = Some(name.to_owned());
         state.name_slot = Some(slot);
+        if string != Value::NIL && let Some(store) = self.per_buffer_mut(buffer.index(0)? - 1) {
+            store.set_name_string(string);
+        }
         self.display_state.version += 1;
         Ok(())
     }

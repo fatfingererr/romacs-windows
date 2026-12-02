@@ -457,9 +457,8 @@ impl Vm {
     /// for `Self::leave_load_expansion`.
     fn enter_load_expansion(&mut self) -> usize {
         let mark = self.mutator.signal_handlers.len();
-        let (debug, error) = (self.intern("debug"), self.intern("error"));
-        let clause = self.list_value(&[debug, error]);
-        self.mutator.signal_handlers.push(threaded::SignalHandler::Condition(clause));
+        let choices = self.known_symbol(crate::known::Known::Error);
+        self.mutator.signal_handlers.push(threaded::SignalHandler::Condition { choices, debug: true });
         mark
     }
     fn leave_load_expansion(&mut self, mark: usize) {

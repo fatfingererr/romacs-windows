@@ -123,6 +123,9 @@ impl Leaf<'_> {
     pub(crate) fn typing_variable_plain(&mut self, s: crate::known::Known) -> bool {
         self.vm.typing_variable_plain(s)
     }
+    pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> std::result::Result<bool, Fault> {
+        self.vm.quiet_insert_value(arg, before)
+    }
     pub(crate) fn quiet_insert_str(&mut self, s: &str) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_str(s)
     }

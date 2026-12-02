@@ -218,6 +218,13 @@ fn with_frame_values<T>(vm: &mut Vm, frame: &RootFrame, run: impl FnOnce(&mut Vm
         run(vm, copy[0], &copy[1..])
     }
 }
+/// `call_frame` under GUARD (`Vm::guarded_call`).
+pub(crate) fn call_frame_guarded<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, frame: &RootFrame, guard: crate::prim::Guard, b: B,
+    then: impl FnOnce(&mut Vm, B, Result<super::Guarded>) -> R + Copy + 'static) -> R {
+    m.request(&EngineKey, gc, |vm| with_frame_values(vm, frame, |vm, f, args| {
+        vm.guarded_call(f, args, guard)
+    }), b, then)
+}
 /// `call_frame` while an escape is pending, as an exit's cleanup runs: the
 /// escape is kept across the call, rooted, and pending after it unless the
 /// call made its own, which replaces it (`Vm::call_lisp_at_write`).

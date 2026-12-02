@@ -214,8 +214,12 @@ impl Leaf<'_> {
         (name.chars().count() == view.chars && crate::buffer::buffer_name_bytes(&name).as_ref() == view.bytes)
             .then_some(name)
     }
-    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> std::result::Result<(), Fault> {
-        self.vm.rename_buffer_model(buffer, name).map_err(Fault::Error)
+    pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str, string: Value) -> std::result::Result<(), Fault> {
+        self.vm.rename_buffer_model(buffer, name, string).map_err(Fault::Error)
+    }
+    /// `buffer-name` of BUFFER (`Vm::buffer_name_of`).
+    pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Out {
+        self.vm.buffer_name_of(buffer).map_err(Fault::Error)
     }
     pub(crate) fn bury_buffer_model(&mut self, buffer: Value) { self.vm.bury_buffer_model(buffer); }
     /// The buffer list with LEAD first, in that order, then every other
