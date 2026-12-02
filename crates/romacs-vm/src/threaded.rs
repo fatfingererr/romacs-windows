@@ -3087,7 +3087,8 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 }
                 // The live cell, traced, never a Value kept in the entry.
                 let target = e.vm.slots.get_unchecked(i.b).function;
-                return enter_closure(e, r, pc, target, entry.function, GENERAL_ENTRY, i.d, argc);
+                let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
+                return enter_closure(e, r, pc, target, entry.function, GENERAL_ENTRY, width, i.d, argc);
             }
         }
         #[cfg(test)]
@@ -3231,12 +3232,14 @@ unsafe fn invoke(
         if entry.function != function || !entry.lowered {
             return resolve_entry(e, r, pc, target, start, argc);
         }
-        enter_closure(e, r, pc, target, function, entry.simple_arity, start, argc)
+        let width = en.vm.functions.get_unchecked(en.function).regs.max(1);
+        enter_closure(e, r, pc, target, function, entry.simple_arity, width, start, argc)
     }
 }
 /// Enter closure TARGET, whose FUNCTION is lowered, with the ARGC arguments
-/// from register START: by copying them alone when SIMPLE_ARITY is ARGC,
-/// else by the general path (arity check, captures, optionals, `&rest').
+/// from register START, its frame WIDTH registers above R: by copying them
+/// alone when SIMPLE_ARITY is ARGC, else by the general path (arity check,
+/// captures, optionals, `&rest').
 /// # Safety
 /// As `invoke`'s; TARGET is a live closure of FUNCTION.
 #[inline(always)]
@@ -3248,6 +3251,7 @@ unsafe fn enter_closure(
     target: Value,
     function: usize,
     simple_arity: usize,
+    width: usize,
     start: usize,
     argc: usize,
 ) -> Value {
@@ -3255,7 +3259,6 @@ unsafe fn enter_closure(
     unsafe {
         let en: &mut Engine<'_> = &mut e;
         if !depth_room(en) { return Value::UNBOUND; }
-        let width = en.vm.functions.get_unchecked(en.function).regs.max(1);
         let end = width + en.vm.functions.get_unchecked(function).regs;
         let Some(r) = frame_room(en, r, end) else { return fail(en, "register storage overflow"); };
         if simple_arity == argc {
@@ -4148,6 +4151,11 @@ unsafe fn take_step(
                 protected = Some(protect);
                 (f, args, protect.then, saved)
             }
+            // Only a continuation may ask again (`resume_step`).
+            Ok(prim::Step::Again { .. }) => {
+                fail(e, "Step::Again outside a continuation");
+                return Continue::Stop;
+            }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
                 (body, Vec::new(), handler_bind_return as prim::Then, Vec::new())
@@ -4272,8 +4280,26 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
             heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
             &heap
         };
-        let step = e.vm.resume_generated(then, result, saved);
-        take_step(e, k, &K_CODE[1], step)
+        match e.vm.resume_generated(then, result, saved) {
+            // The same call again, one saved register changed: the argument
+            // registers, which no callee frame overlaps, stand as they are.
+            // Not from a protected activation, whose condition case its
+            // return took away.
+            Ok(prim::Step::Again { f, register, value }) => {
+                if packed >> K_CAUGHT_SHIFT != 0 || register >= n {
+                    fail(e, "Step::Again from a protected activation or past its registers");
+                    return Continue::Stop;
+                }
+                *k.add(K_SAVED + register) = value;
+                *k.add(K_F) = f;
+                *k.add(K_RES) = Value::NIL;
+                // Then call K_F again, as a `Call` continues (`take_step`).
+                e.spread_end = 0;
+                e.budget -= 1;
+                if e.budget < 0 { Continue::Poll(Pc::new(K_CODE.as_ptr())) } else { step_at(e, Pc::new(K_CODE.as_ptr())) }
+            }
+            step => take_step(e, k, &K_CODE[1], step),
+        }
     }
 }
 /// Put the continuation activation now current under a condition case for
@@ -4348,14 +4374,16 @@ unsafe fn t2_dispatch(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
+        // A closure is neither an autoload nor a lambda list, `lend_target''s
+        // two cases, both conses.
+        if target.tag_is(4) {
+            return t2_enter_closure(e, r, pc, target, start, argc);
+        }
         match lend_target(&mut e, r, pc, (function, target), (start, argc), true) {
             Slow::Autoload(retry) => return orchestrate(e, retry, autoload_call, continue_at),
             Slow::Lambda(retry) => return orchestrate(e, retry, lambda_call, continue_at),
             Slow::Raise(raised) => return orchestrate(e, raised, lambda_list_raise, continue_at),
             Slow::Done => {}
-        }
-        if target.tag_is(4) {
-            return t2_enter_closure(e, r, pc, target, start, argc);
         }
         if prim::generated(target).is_some() {
             return enter_generated(e, r, pc, target, start, argc);
@@ -4514,8 +4542,8 @@ fn t2_prepare_apply(
         }
     }
 }
-/// `invoke`'s general closure entry, with the callee after the activation.
-#[cold]
+/// A continuation's closure call: TARGET forced and lowered if need be, then
+/// entered as `invoke` enters one, its frame after the activation.
 #[inline(never)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -4537,64 +4565,28 @@ unsafe fn t2_enter_closure(
             return fail(en, "invalid closure reference");
         };
         let function = closure.function;
-        if !depth_room(en) { return Value::UNBOUND; }
         // A lazy function's width is a placeholder until it is forced, so the
-        // room is made below, once forcing and lowering have fixed it.
+        // room is made after, once forcing and lowering have fixed it.
         // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
         if en.vm.functions[function].lazy.is_some() && !force_lazy(en, function) {
             return Value::UNBOUND;
         }
-        if let Err(error) = lower_function(
-            en.vm,
-            &mut en.code,
-            &mut en.entries,
-            &mut en.inline_bodies,
-            &mut en.free_entries,
-            function,
-        ) {
+        if en.code.get(function).is_none_or(Code::is_none)
+            && let Err(error) = lower_function(
+                en.vm,
+                &mut en.code,
+                &mut en.entries,
+                &mut en.inline_bodies,
+                &mut en.free_entries,
+                function,
+            )
+        {
             en.fatal_image_failure = true;
             en.error = Some(error);
             return Value::UNBOUND;
         }
         let width = k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
-        let end = width + en.vm.functions[function].regs;
-        let Some(r) = frame_room(en, r, end) else { return fail(en, "register storage overflow"); };
-        let f = &en.vm.functions[function];
-        if argc < f.required || (!f.rest && argc > f.arity) {
-            enter_native::<false>(en, r, pc, target, start, argc);
-            return closure_arity_error(en, function, argc);
-        }
-        let new = r.add(width);
-        let dst = new.add(f.captures);
-        let positional = argc.min(f.arity);
-        // As in the cached entry: read every argument, the backtrace's
-        // included, before writing the frame, which overlaps `apply`'s
-        // spread when there is one.
-        let mark = call_mark(en, r, pc, target, start, argc);
-        let f = &en.vm.functions[function];
-        let closure = &en.vm.closures[target.payload() as usize];
-        let rest = if f.rest {
-            let begin = en.rest.values.len();
-            for i in positional..argc {
-                en.rest.values.push(*r.add(start + i));
-            }
-            Some(OpaqueRest {
-                reg: f.captures + f.arity,
-                start: begin,
-                end: en.rest.values.len(),
-            })
-        } else {
-            None
-        };
-        std::ptr::copy(r.add(start), dst, positional);
-        std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, closure.captures.len());
-        for i in positional..f.arity {
-            *dst.add(i) = Value::NIL;
-        }
-        if f.rest {
-            *dst.add(f.arity) = Value::NIL;
-        }
-        enter_frame_marked(e, r, pc, new, function, rest, mark)
+        enter_closure(e, r, pc, target, function, GENERAL_ENTRY, width, start, argc)
     }
 }
 // Resolve the ordinary primitive family once per call site. Each cached call
