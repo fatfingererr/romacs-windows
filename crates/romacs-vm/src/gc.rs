@@ -705,12 +705,17 @@ impl Vm {
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own
     }
     /// What still holds the VM on this turn at a proposed lend, if anything.
-    pub(super) fn may_switch(&self) -> std::result::Result<(), &'static str> {
+    pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
         if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
         if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
         if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
         if self.aftermath_held() || self.mutator.quit_unwinding { return Err("cleanup-or-aftermath"); }
         if !self.reads.idle() { return Err("keyboard-read"); }
+        if self.known_slot_peek(crate::known::Known::ExecutingKbdMacro)
+            .is_some_and(|slot| self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND)))
+        {
+            return Err("keyboard-macro");
+        }
         if self.display_state.turn_switch_blocked() { return Err("redisplay"); }
         if !self.mutator.retrap.is_empty() || self.mutator.rooted_write || self.mutator_rest.site_leaf != (0, 0) {
             return Err("native-write");

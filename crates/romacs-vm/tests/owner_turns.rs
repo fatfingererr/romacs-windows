@@ -228,6 +228,20 @@ fn consecutive_nested_commands_keep_prefix_and_kill_history() {
         r#"("xxxxkilled\nretained\n" ("killed\n"))"#);
 }
 
+#[test]
+fn a_keyboard_macro_waits_before_taking_its_next_event() {
+    let mut vm = bootstrap();
+    text(&mut vm, r#"(progn
+      (switch-to-buffer "turn-A")
+      (global-set-key [f8] (lambda () (interactive)
+        (let ((before executing-kbd-macro-index))
+          (call-process "sleep" nil nil nil "0.12")
+          (push (list before executing-kbd-macro-index) s1-events)))))"#);
+    vm.set_host_input(Some(Box::new(IdleKeyboard(None))));
+    assert_eq!(text(&mut vm, r#"(progn (execute-kbd-macro [f8 ?x]) (list s1-events (buffer-string)))"#),
+        r#"(((1 1)) "x")"#);
+}
+
 // A child cannot exit normally before a nested command or filter releases it.
 fn run_held_child(vm: &mut Vm, observation: &str) -> String {
     vm.run_owner_form("turn-A", &format!(r#"
