@@ -986,7 +986,7 @@ mod leaf {
             let mut bytes = Vec::with_capacity(size);
             let mut properties = Properties::new();
             let mut append = |(text, props): (&[u8], Option<&Properties>)| {
-                if let Some(props) = props { properties.append_string(ByteOffset(bytes.len()), props); }
+                if let Some(props) = props.filter(|props| !props.is_empty()) { properties.append_string(ByteOffset(bytes.len()), props); }
                 if POLL && text.len() > KERNEL_CHUNK {
                     for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
                         if index != 0 && self.vm.own_stop_due() { return false; }
