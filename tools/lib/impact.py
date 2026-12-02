@@ -32,16 +32,17 @@ The rule, by path:
   assets/)
       every test of each package whose sources name that tree, and of its
       dependents; runtime Lisp also goes to the Lisp tier (`lisp`).
-  documentation (doc/, *.md, *.org outside ledger/), tools/tests/
+  documentation (doc/, *.md, *.org outside ledger/), tools/tests/,
+  standalone benchmark suites under crates/romacs-vm-gui/harness/{perfbench,bench,keypath}/
       nothing.
   anything else (the workspace's manifests, the toolchain, the test tools)
       everything.
-The structural rules (STRUCTURAL) run whatever changed, and a crate's own
-rules (CRATE_RULES) when it changed. A test of PATH_GATED runs only for its
-paths (or its own file), though its package is selected: the answer leaves it
-(`leave`), unless everything runs. A change that reaches romacs-vm-gui's
-binary or the runtime tree it reads calls for every standard harness
-(HARNESSES); HARNESS_RULES add others for their paths.
+The structural rules (STRUCTURAL) run when any Rust package or test file is
+reached, and a crate's own rules (CRATE_RULES) when it changed. A test of
+PATH_GATED runs only for its paths (or its own file), though its package is
+selected: the answer leaves it (`leave`), unless everything runs. A change
+that reaches romacs-vm-gui's binary or the runtime tree it reads calls for
+every standard harness (HARNESSES); HARNESS_RULES add others for their paths.
 
 For a landing (--landing), whole-package checks cover the changed
 packages and tree readers only. Matching PATH_GATED tests also run when
@@ -72,7 +73,7 @@ STRUCTURAL = ('romacs-vm::reentry_sites', 'romacs-vm::compile_boundaries', 'roma
 
 # The structural rules whose compile-fail fixtures run the compiler: minutes
 # when their inputs changed, where the rest take seconds once the test target
-# is built. A check a lane runs before it submits leaves them to the queue.
+# is built. tools/dev-check leaves them to tools/gate.
 SLOW_RULES = ('romacs-vm::compile_boundaries', 'romacs-vm::primitive_gc_boundary')
 
 # The tests that refuse to pass without the gate's run-local evidence
@@ -184,7 +185,8 @@ HARNESS_DIR = 'crates/romacs-vm-gui/harness/'
 DATA = ('lisp', 'test', 'etc', 'ledger', 'assets')
 RUNTIME = ('lisp', 'etc')
 # Paths that change nothing a test runs.
-QUIET = re.compile(r'^(?:doc/|tools/tests/)|\.md$|^(?!ledger/).*\.org$')
+QUIET = re.compile(
+    r'^(?:doc/|tools/tests/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath)/)|\.md$|^(?!ledger/).*\.org$')
 
 
 def workspace(metadata):
@@ -268,7 +270,8 @@ def select(paths, root, metadata, landing=False):
     everything (bool) and reasons; packages and files ({name: why}: every
     test of a package, the tests of a file `PACKAGE::FILE`); harnesses
     ({name: why}); lisp (the runtime Lisp paths, the Lisp tier's); filter, a
-    nextest expression, None when everything runs; packages_to_build."""
+    nextest expression, '' when no Rust test is reached, None when everything
+    runs; packages_to_build."""
     root = pathlib.Path(root)
     dirs, reach = workspace(metadata)
     by_dir = sorted(dirs.items(), key=lambda kv: -len(kv[1]))
@@ -355,32 +358,38 @@ def select(paths, root, metadata, landing=False):
     if not landing and EDITOR in packages:
         for name in HARNESSES:
             harnesses.setdefault(name, f'{EDITOR}: {packages[EDITOR]}')
-    rules = [test_file(binary) for binary in STRUCTURAL] + [rule for crate, rule in sorted(CRATE_RULES.items())
-                                                             if crate in packages]
+    has_rust = bool(packages or files)
+    rules = ([test_file(binary) for binary in STRUCTURAL] if has_rust else []) + \
+            [rule for crate, rule in sorted(CRATE_RULES.items()) if crate in packages]
     terms = [f'package({name})' for name in sorted(packages)] + \
             [test_file(f) for f in sorted(files) if f.split('::')[0] not in packages] + rules
     left = ' | '.join(test_file(test) for test in leave)
-    build = {name for name in packages} | {f.split('::')[0] for f in files} | {b.split('::')[0] for b in STRUCTURAL}
+    build = ({name for name in packages} | {f.split('::')[0] for f in files} |
+             ({b.split('::')[0] for b in STRUCTURAL} if has_rust else set()))
     joined = ' | '.join(terms)
     return {'everything': False, 'reasons': [], 'packages': packages, 'files': files, 'harnesses': harnesses,
             'lisp': lisp, 'filter': f'({joined}) & not ({left})' if leave else joined,
             'packages_to_build': sorted(build), 'leave': leave}
 
 
-def runs(answer, root, leave=()):
+def runs(answer, root, leave=(), structural=None):
     """ANSWER (select's, including landing) as one run a package: [(package, cargo target flags,
     nextest filter)], for a caller that runs each package alone; None when
     everything runs. A package's filter keeps the terms that name it. LEAVE
     are test files, `PACKAGE::FILE` (as SLOW_RULES), that no run takes, though
     the answer reaches them, with the answer's own (`PATH_GATED`): a
-    package's filter then ends `& not (...)`."""
+    package's filter then ends `& not (...)`. STRUCTURAL defaults to whether
+    ANSWER reaches any Rust package or test file."""
     if answer['everything']:
         return None
+    if structural is None:
+        structural = bool(answer['packages'] or answer['files'])
     leave = set(leave) | set(answer.get('leave', []))
     terms = {}
     for name in answer['packages']:
         terms.setdefault(name, []).append(f'package({name})')
-    for name in sorted((set(answer['files']) | set(STRUCTURAL)) - set(leave)):
+    extra = set(STRUCTURAL) if structural else set()
+    for name in sorted((set(answer['files']) | extra) - set(leave)):
         package = name.split('::')[0]
         if package not in answer['packages']:
             terms.setdefault(package, []).append(test_file(name))

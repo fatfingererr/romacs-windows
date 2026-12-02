@@ -58,9 +58,42 @@ class ChangedFilter(unittest.TestCase):
         self.write('crates/romacs-vm/tests/quit_async.rs')
         self.assertEqual(changed_filter(self.repo), impact.test_file('romacs-vm::quit_async') + ' | ' + ONLY_STRUCTURAL)
 
-    def test_docs_and_test_commands_select_only_the_structural_rules(self):
-        self.write('doc/x.org', 'AGENTS.md', 'tools/tests/test_x.py')
-        self.assertEqual(changed_filter(self.repo), ONLY_STRUCTURAL)
+    def test_docs_and_test_commands_select_no_rust_tests(self):
+        self.write('doc/x.org', 'AGENTS.md', 'tools/tests/test_x.py',
+                   'crates/romacs-vm-gui/harness/perfbench/readme.py')
+        self.assertEqual(changed_filter(self.repo), '')
+
+    def test_gate_changed_passes_without_launching_when_no_rust_test_is_reached(self):
+        self.write('doc/x.org', 'crates/romacs-vm-gui/harness/perfbench/readme.py')
+        out = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/gate'), 'changed'],
+                             cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('no Rust test reached', out.stdout)
+        req = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/gate'), '--require', 'pkg::t', 'changed'],
+                             cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(req.returncode, 1, req.stdout + req.stderr)
+        self.assertIn('required tests did not pass', req.stdout)
+
+    def test_staged_changed_inspects_the_index_not_the_working_tree(self):
+        # Staged quiet file + unstaged Rust edit: --staged sees only the quiet file.
+        self.write('doc/x.org')
+        self.git('add', 'doc/x.org')
+        self.write('crates/romacs-vm/src/gc.rs')
+        self.assertEqual(changed_filter(self.repo, staged=True), '')
+        self.assertIn('package(romacs-vm)', changed_filter(self.repo))
+        out = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/gate'), '--staged', 'changed'],
+                             cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('no Rust test reached', out.stdout)
+        # Staged Rust edit + unstaged worktree removal + unstaged Cargo.lock:
+        # --staged sees only the staged Rust crate, not the unstaged Cargo.lock.
+        self.git('add', 'crates/romacs-vm/src/gc.rs')
+        (self.repo / 'crates/romacs-vm/src/gc.rs').unlink()
+        self.write('Cargo.lock')
+        staged = changed_filter(self.repo, staged=True)
+        self.assertIsNotNone(staged)
+        self.assertIn('package(romacs-vm)', staged)
+        self.assertIsNone(changed_filter(self.repo))
 
     def test_a_base_leaves_out_what_came_before_it(self):
         self.git('checkout', '-q', '-b', 'trunk')
