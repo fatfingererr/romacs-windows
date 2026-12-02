@@ -145,19 +145,21 @@ fn the_default_obarray_is_the_original_obarray_variable_even_uninterned() {
 /// and character count (romacs#326): unibyte C3 A9 (two raw-byte
 /// characters) is not the multibyte "é", while an ASCII name is one symbol
 /// either way; names with a raw byte or the key's escape U+FDD0 round-trip;
-/// and `make-symbol` of the unibyte name has its two characters. Pinned GNU:
-/// `(nil 2 1 t t t t t 2)`.
+/// and names made from a unibyte string keep that string.
 #[test]
 fn initial_names_are_told_apart_by_bytes_and_characters_as_gnu() {
     let mut vm = Vm::new();
     let got = run(&mut vm, "(let* ((u (string-to-unibyte \"\\303\\251\")) (m (string 233)) \
                                    (au (string-to-unibyte \"abc\")) (am (string-to-multibyte \"abc\")) \
-                                   (raw (string (unibyte-char-to-multibyte 233))) (nc (string #xfdd0 ?x)) \
+                                   (raw (string-to-multibyte u)) (nc (string #xfdd0 ?x)) \
                                    (sr (intern raw)) (sn (intern nc))) \
                               (list (eq (intern u) (intern m)) (length (symbol-name (intern u))) (length (symbol-name (intern m))) \
                                     (eq (intern au) (intern am)) \
                                     (eq (intern-soft (copy-sequence raw)) sr) (equal (symbol-name sr) raw) \
                                     (eq (intern-soft (copy-sequence nc)) sn) (equal (symbol-name sn) nc) \
-                                    (length (symbol-name (make-symbol u)))))");
-    assert_eq!(vm.display(got).unwrap(), "(nil 2 1 t t t t t 2)");
+                                    (eq u (symbol-name (make-symbol u))) \
+                                    (eq u (symbol-name (intern u))) (eq sr (intern u)) \
+                                    (multibyte-string-p (symbol-name (intern u))) \
+                                    (unintern u obarray) (intern-soft u) (eq sr (intern-soft raw))))");
+    assert_eq!(vm.display(got).unwrap(), "(nil 2 1 t t t t t t t nil nil t nil t)");
 }

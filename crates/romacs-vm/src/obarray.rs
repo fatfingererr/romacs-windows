@@ -152,7 +152,7 @@ impl Vm {
     }
     pub(super) fn obarray_lookup_value(&self, table: Value, bytes: &[u8], chars: usize, multibyte: bool) -> Option<Value> {
         let Object::Obarray(table) = self.object_if(table)? else { return None };
-        if table.initial { self.initial_lookup(bytes, chars, multibyte) } else { table.lookup(bytes, chars) }
+        if table.initial { self.initial_lookup(bytes, multibyte) } else { table.lookup(bytes, chars) }
     }
     /// `intern' and `intern-soft''s common case, NAME a string looked up in
     /// the initial obarray (OBARRAY nil while `obarray' holds it, or that
@@ -168,18 +168,18 @@ impl Vm {
         let Some(Object::Obarray(table)) = self.object_if(table) else { return None };
         if !table.initial { return None; }
         let view = self.str_view(name)?;
-        Some(self.initial_lookup(view.bytes, view.chars, view.multibyte))
+        Some(self.initial_lookup(view.bytes, view.multibyte))
     }
     /// The symbol the initial obarray holds by the name of BYTES, by the
     /// name's own bytes: no text is made for a lookup.
     /// A name that is its own key, the common case, makes no key at all.
     #[inline(always)]
-    fn initial_lookup(&self, bytes: &[u8], chars: usize, multibyte: bool) -> Option<Value> {
-        if multibyte || chars < bytes.len() { self.initial_key_lookup(bytes) } else { self.initial_unibyte_lookup(bytes, chars) }
+    fn initial_lookup(&self, bytes: &[u8], multibyte: bool) -> Option<Value> {
+        if multibyte { self.initial_key_lookup(bytes) } else { self.initial_unibyte_lookup(bytes) }
     }
     /// `initial_lookup' of a unibyte name: its key once its bytes are scanned.
-    fn initial_unibyte_lookup(&self, bytes: &[u8], chars: usize) -> Option<Value> {
-        self.initial_key_lookup(&crate::names::key_of(bytes, chars, false))
+    fn initial_unibyte_lookup(&self, bytes: &[u8]) -> Option<Value> {
+        self.initial_key_lookup(&crate::names::key_of(bytes, false))
     }
     /// The symbol the initial obarray holds by KEY: nil and t are no names'.
     #[inline(always)]
@@ -193,47 +193,47 @@ impl Vm {
         }
         self.names.get_bytes(key).map(|&s| Value::reference(s + 1, 7))
     }
+    /// Keep a name on a permanent symbol slot, including across a minor GC.
+    pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
+        self.permanent_symbol_names.insert(symbol.0, name);
+        self.names_added.push(name);
+    }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
-        let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
-        // Looked up in place: the name is copied only for a new symbol.
-        let found = if initial {
-            self.initial_lookup(view.bytes, view.chars, view.multibyte)
-        } else {
-            self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte)
-        };
-        if let Some(found) = found { return Ok(found); }
-        let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let text = symbol_key(&bytes, chars).ok_or_else(|| prim::Fault::NotUnicode(name))?;
-        // The initial obarray's names are the VM's own (`Vm::names`); its
-        // Obarray object holds none of them. The lookup above missed (and
-        // answers nil and t), so the new symbol takes the key it used.
-        if initial {
-            let key = crate::names::key_of(&bytes, chars, false).into_owned().into_boxed_slice();
-            return Ok(Value::reference(self.new_slot(&text, key) + 1, 7));
+        if let Some(found) = self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte) {
+            return Ok(found);
         }
-        let text = &*text;
-        let symbol = {
-            let id = expand::generated_id();
-            let slot = if let Some(slot) = self.obarray_free_slots.pop() {
-                self.allocation.consed.reused_symbols += 1;
-                slot
-            } else {
-                let slot = self.slots.len();
-                self.slots.push(Slot::new()); self.symbol_names.push(String::new()); slot
-            };
-            self.generated_slots.insert(slot, id);
-            self.generated_symbols.insert(id, slot);
+        let text = crate::symkey::from_name(view);
+        if matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial) {
+            let key = crate::names::key_of(view.bytes, view.multibyte).into_owned().into_boxed_slice();
+            let slot = self.new_slot(&text.into_owned(), key);
             let symbol = Value::reference(slot + 1, 7);
-            let slot = symbol.payload() as usize - 1;
-            self.symbol_names[slot] = text.to_owned();
-            self.obarray_symbol_names.insert(slot, name);
-            self.names_added.push(name);
-            symbol
-        };
+            self.keep_symbol_name(symbol, name);
+            return Ok(symbol);
+        }
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
+        let (bytes, chars) = (view.bytes.to_vec(), view.chars);
+        let symbol = self.new_obarray_symbol(text.into_owned(), name);
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.insert(bytes, chars, symbol); }
         Ok(symbol)
+    }
+    fn new_obarray_symbol(&mut self, text: String, name: Value) -> Value {
+        let id = expand::generated_id();
+        let slot = if let Some(slot) = self.obarray_free_slots.pop() {
+            self.allocation.consed.reused_symbols += 1;
+            slot
+        } else {
+            let slot = self.slots.len();
+            self.slots.push(Slot::new());
+            self.symbol_names.push(String::new());
+            slot
+        };
+        self.generated_slots.insert(slot, id);
+        self.generated_symbols.insert(id, slot);
+        self.symbol_names[slot] = text;
+        self.obarray_symbol_names.insert(slot, name);
+        self.names_added.push(name);
+        Value::reference(slot + 1, 7)
     }
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
@@ -294,18 +294,4 @@ impl Vm {
         }
         None
     }
-}
-
-/// The key text (symkey.rs) of a name's BYTES (CHARS characters): the
-/// name's own bytes, borrowed, when they are their key text (ASCII, or
-/// multibyte Unicode text without the key's escape); escaped otherwise. A
-/// unibyte name's bytes above 127 are raw-byte characters.
-pub(super) fn symbol_key(bytes: &[u8], chars: usize) -> Option<std::borrow::Cow<'_, str>> {
-    use std::borrow::Cow;
-    if bytes.is_ascii() { return std::str::from_utf8(bytes).ok().map(Cow::Borrowed); }
-    // A unibyte name: its bytes above 127 name raw-byte characters, though
-    // they may read as UTF-8 (romacs#326).
-    if chars == bytes.len() { return Some(Cow::Owned(crate::symkey::from_internal(&crate::text::octets_to_multibyte(bytes)))); }
-    if let Ok(text) = std::str::from_utf8(bytes) && !text.contains(crate::symkey::ESC) { return Some(Cow::Borrowed(text)); }
-    Some(Cow::Owned(crate::symkey::from_internal(bytes)))
 }

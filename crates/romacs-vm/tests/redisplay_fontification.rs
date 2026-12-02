@@ -198,13 +198,15 @@ fn deleting_the_window_drops_it_from_the_frame() {
     assert_eq!(vm.take_display_diagnostics(), Vec::<String>::new());
 }
 
-/// A failure outside the functions themselves is a display diagnostic.
+/// A failure outside the functions themselves is a display diagnostic: a
+/// watcher of `fontification-functions` that signals as the walk binds it.
 #[test]
 fn a_failing_walk_is_a_diagnostic() {
-    let mut vm = romacs_vm("(progn (setq fontification-functions (list 'ignore)) (fset 'romacs--redisplay-fontify (lambda (_window start end) (error \"walk %d %d\" start end))))");
+    let mut vm = romacs_vm("(progn (setq fontification-functions (list (lambda (pos) (romacs-fl-log pos)))) (add-variable-watcher 'fontification-functions (lambda (_symbol _value operation _where) (when (eq operation 'let) (error \"walk\")))))");
     let snapshot = vm.display_snapshot(400, 200).unwrap();
     assert!(snapshot.text.utf8.starts_with("line 05"));
-    assert_eq!(vm.take_display_diagnostics(), ["fontification: walk 196 586"]);
+    assert_eq!(printed(&mut vm, "romacs-fl-log"), "nil");
+    assert_eq!(vm.take_display_diagnostics().len(), 1);
 }
 
 /// One line per call: the position of each line redisplay fontifies.

@@ -3063,27 +3063,27 @@ impl Vm {
         outcome
     }
     /// GNU `handle_fontified_prop` (`xdisp.c:4667`) from START to END of
-    /// the current buffer, which WINDOW shows. The walk over the positions
-    /// the display iterator would call at and the calls are Lisp
-    /// (`romacs--redisplay-fontify`, lisp/vm/prelude.el), so nothing
-    /// is held across them; a signal is logged there and never ends
-    /// redisplay, and any other failure becomes a display diagnostic. False
-    /// when `fontification-functions` is nil or the walk finds nowhere to
-    /// call it (`fontify_next`), so no Lisp ran.
+    /// the current buffer, which WINDOW shows (`fontify_walk`): a signal
+    /// from a function is logged and never ends redisplay, and any other
+    /// failure becomes a display diagnostic. False when
+    /// `fontification-functions` is nil or the walk finds nowhere to call
+    /// it (`fontify_next`), so no Lisp ran.
     fn fontify_range(&mut self, window: Value, start: usize, end: usize) -> Result<bool> {
         let functions = self.slot("fontification-functions");
         if self.variable_value(functions)? == Value::NIL {
             return Ok(false);
         }
-        // Nothing to call at: no Lisp runs.
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if matches!(crate::prim::fontify_next(self, window, at(start), at(end)), Ok(None)) {
-            return Ok(false);
-        }
-        let args = [window, Value::integer(start as i64)?, Value::integer(end as i64)?];
-        let call = "(lambda (window start end) (romacs--redisplay-fontify window start end))";
-        // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums; the window and buffer are #: slots, read back by redisplay_window_fontify
-        if let Err(error) = self.call_prepared_source_raw(call, &args) {
+        let first = match crate::prim::fontify_next(self, window, at(start), at(end), false) {
+            Ok(Some(first)) => first,
+            // Nothing to call at: no Lisp runs.
+            Ok(None) => return Ok(false),
+            Err(_) => {
+                self.display_state.diagnostics.get_mut().push("fontification: the walk could not start".into());
+                return Ok(false);
+            }
+        };
+        if let Err(error) = self.fontify_walk(window, first, at(end)) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
         // Lisp ran: no row converted before it stands, whatever it touched.

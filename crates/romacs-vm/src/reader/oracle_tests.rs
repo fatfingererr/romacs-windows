@@ -1010,6 +1010,7 @@ fn reader_callback_partials_and_source_survive_compaction() {
             m: &mut m,
             gc: Some(gc),
             input: Input::Function { root },
+            unibyte: false,
             at: 0,
             lookahead: None,
             error: None,

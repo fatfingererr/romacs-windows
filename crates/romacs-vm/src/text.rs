@@ -534,14 +534,31 @@ fn raw_byte(lead: u8, cont: u8) -> u8 {
 /// copy_text from unibyte to multibyte (insert_from_string, raw-text
 /// decoding): every byte above 127 becomes a raw-byte character.
 pub(crate) fn octets_to_multibyte(octets: &[u8]) -> Vec<u8> {
+    if octets.is_ascii() { return octets.to_vec(); }
     let mut out = Vec::with_capacity(octets.len());
-    for &byte in octets {
-        if byte < 128 { out.push(byte); continue; }
-        let mut encoded = [0; 5];
-        let width = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut encoded);
-        out.extend_from_slice(&encoded[..width]);
-    }
+    append_multibyte_octets(&mut out, octets);
     out
+}
+
+/// Append unibyte octets in GNU multibyte storage. The two forms of a
+/// raw byte have lead bytes C0 and C1, and its low six bits follow.
+pub(crate) fn append_multibyte_octets(out: &mut Vec<u8>, octets: &[u8]) {
+    let start = out.len();
+    out.resize(start + octets.len() * 2, 0);
+    let mut target = &mut out[start..];
+    for &byte in octets {
+        if byte < 128 {
+            let (first, rest) = target.split_first_mut().expect("space for the octet");
+            *first = byte;
+            target = rest;
+        } else {
+            let (pair, rest) = target.split_first_chunk_mut::<2>().expect("space for the raw character");
+            *pair = [0xc0 | ((byte >> 6) & 1), 0x80 | (byte & 0x3f)];
+            target = rest;
+        }
+    }
+    let unused = target.len();
+    out.truncate(out.len() - unused);
 }
 
 /// Unibyte OCTETS as multibyte text: valid UTF-8 sequences of scalars
@@ -933,6 +950,8 @@ impl Text {
         visit(&mut self.category_table);
     }
 }
+const TAIL_BYTES: usize = 1024;
+
 impl TextBody {
     /// The revision of this text (typing.rs `EditEntry`).
     pub(crate) fn edits_revision(&self) -> u64 {
@@ -951,7 +970,7 @@ impl TextBody {
         let end = self.bytes_len;
         self.invalidate_reads_for(end..end, s);
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
-        if self.tail.len() + s.len() > 1024 {
+        if self.tail.len() + s.len() > TAIL_BYTES {
             self.flush_tail();
         }
         self.edit_derived(self.chars_len, self.chars_len, chars);
@@ -964,22 +983,25 @@ impl TextBody {
     /// `Text::replace`'s edit of the body: R replaced by S. Returns the
     /// characters changed, deleted and inserted.
     fn replace_body(&mut self, r: &Range<ByteOffset>, s: &str, local: &[u32]) -> usize {
-        self.flush_tail();
+        let removed_bytes = r.end.0 - r.start.0;
+        let bytes = self.bytes_len - removed_bytes + s.len();
+        let prefix = self.bytes_len - self.tail.len();
+        // Keep small text in the tail, or keep it alongside an indexed
+        // prefix. Splitting medium text leaves a single Ropey leaf whose
+        // line and character counts must be rescanned at each lookup.
+        let keep_tail = bytes <= TAIL_BYTES || prefix >= TAIL_BYTES;
+        let in_tail = keep_tail
+            && r.start.0 >= prefix
+            && local.is_empty()
+            && self.tail.len() - removed_bytes + s.len() <= TAIL_BYTES;
+        // A prefix edit can leave the pending append in place. Flush only
+        // when an edit reaches the tail and cannot stay in it.
+        if !keep_tail || (!in_tail && r.end.0 > prefix) {
+            self.flush_tail();
+        }
         self.sync_syntax_properties();
         raw_splice(&mut self.raw, r.start.0..r.end.0, s.len(), local);
         self.search.replace(r.start.0..r.end.0, || internal_of(s, local));
-        // The edit API already validated UTF-8 boundaries; use the rope's native
-        // scalar summaries without perturbing the read-coordinate cursor.
-        let start = CharOffset(if self.is_ascii {
-            r.start.0
-        } else {
-            self.rope.byte_to_char(r.start.0)
-        });
-        let end = CharOffset(if self.is_ascii {
-            r.end.0
-        } else {
-            self.rope.byte_to_char(r.end.0)
-        });
         let property_work = self.properties.replace(r.clone(), s.len());
         #[cfg(test)]
         {
@@ -988,18 +1010,42 @@ impl TextBody {
         #[cfg(not(test))]
         let _ = property_work;
         self.invalidate_reads_for(r.start.0..r.end.0, s);
-        if start != end {
-            self.rope.remove(start.0..end.0);
-        }
-        if !s.is_empty() {
-            self.rope.insert(start.0, s);
-        }
-        self.bytes_len = self.rope.len_bytes();
-        let inserted = self.rope.len_chars() + end.0 - start.0 - self.chars_len;
-        self.edit_derived(start.0, end.0, inserted);
-        self.chars_len = self.rope.len_chars();
+
+        let (start, end, inserted) = if in_tail {
+            let from = r.start.0 - prefix;
+            let to = r.end.0 - prefix;
+            let (start, removed) = if self.is_ascii {
+                (r.start.0, removed_bytes)
+            } else {
+                let start = self.chars_len - self.tail_chars + self.tail[..from].chars().count();
+                (start, self.tail[from..to].chars().count())
+            };
+            let inserted = s.chars().count();
+            self.tail.replace_range(from..to, s);
+            self.tail_chars = self.tail_chars - removed + inserted;
+            (start, start + removed, inserted)
+        } else {
+            // The edit API already validated the UTF-8 boundaries. The
+            // indexed byte ranks don't disturb the read-coordinate cursor.
+            let (start, end) = if self.is_ascii {
+                (r.start.0, r.end.0)
+            } else {
+                (self.rope.byte_to_char(r.start.0), self.rope.byte_to_char(r.end.0))
+            };
+            if start != end {
+                self.rope.remove(start..end);
+            }
+            if !s.is_empty() {
+                self.rope.insert(start, s);
+            }
+            let inserted = self.rope.len_chars() + self.tail_chars + (end - start) - self.chars_len;
+            (start, end, inserted)
+        };
+        self.bytes_len = bytes;
+        self.chars_len = self.chars_len - (end - start) + inserted;
         self.is_ascii = self.bytes_len == self.chars_len;
-        end.0 - start.0 + inserted
+        self.edit_derived(start, end, inserted);
+        end - start + inserted
     }
     /// `Text::rewrite_unanchored`'s edit of the body.
     fn rewrite_body(&mut self, r: Range<ByteOffset>, replacement: &str, local: &[u32]) {
@@ -1224,8 +1270,29 @@ impl TextBody {
     /// R of the text as a multibyte Lisp string with its properties, raw
     /// bytes kept.
     pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
-        let mut s = crate::data::LispString::from_bytes(self.internal(r.clone())?.into_owned(), true);
-        s.properties = self.properties.slice(r);
+        use crate::data::LispString;
+        let mut s = if self.is_ascii {
+            self.validate_range(&r)?;
+            let start = r.start.0;
+            let end = r.end.0;
+            let bytes = if let Some(flat) = self.flat.get() {
+                flat.as_bytes()[start..end].to_vec()
+            } else {
+                let mut bytes = Vec::with_capacity(end - start);
+                let mut at = start;
+                while at < end {
+                    let chunk = self.chunk_from(at);
+                    let part = &chunk[..chunk.len().min(end - at)];
+                    bytes.extend_from_slice(part);
+                    at += part.len();
+                }
+                bytes
+            };
+            LispString::from_ascii(bytes, true)
+        } else {
+            LispString::from_bytes(self.internal(r.clone())?.into_owned(), true)
+        };
+        if self.properties.has_intervals() { s.properties = self.properties.slice(r); }
         Ok(s)
     }
     /// R of the text with each placeholder in it replaced by the stand-in of
@@ -1648,10 +1715,7 @@ impl TextBody {
         let prefix_bytes = self.bytes_len - self.tail.len();
         if b.0 >= prefix_bytes {
             Ok(self.rope.len_lines() - 1
-                + self.tail.as_bytes()[..b.0 - prefix_bytes]
-                    .iter()
-                    .filter(|&&c| c == b'\n')
-                    .count())
+                + newlines_in(&self.tail.as_bytes()[..b.0 - prefix_bytes]))
         } else {
             Ok(self.rope.byte_to_line(b.0))
         }
@@ -1665,14 +1729,9 @@ impl TextBody {
                 .map(ByteOffset)
                 .map_err(|_| "index out of range".into());
         }
-        let at = self
-            .tail
-            .as_bytes()
-            .iter()
-            .enumerate()
-            .filter(|&(_, &c)| c == b'\n')
+        let at = memchr::memchr_iter(b'\n', self.tail.as_bytes())
             .nth(line - prefix_lines - 1)
-            .map(|(b, _)| ByteOffset(self.bytes_len - self.tail.len() + b + 1));
+            .map(|b| ByteOffset(self.bytes_len - self.tail.len() + b + 1));
         at.ok_or_else(|| "index out of range".into())
     }
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
@@ -2359,6 +2418,26 @@ mod tests {
             Err("index out of range".into())
         );
     }
+    #[test]
+    fn editing_prefix_and_tail_keeps_the_tail_until_an_edit_crosses_it() {
+        let mut text = crate::text::Text::new("one\nα\n".as_bytes()).unwrap();
+        let end = ByteOffset(text.len_bytes());
+        text.replace(end..end, "λ\n".as_bytes()).unwrap();
+        text.replace(ByteOffset(0)..ByteOffset(4), b"").unwrap();
+        assert_eq!(text.tail, "λ\n");
+        assert_eq!(text.byte_of_line(1), Ok(ByteOffset(3)));
+
+        text.replace(ByteOffset(3)..ByteOffset(5), "🙂".as_bytes()).unwrap();
+        assert_eq!(text.tail, "🙂\n");
+        assert_eq!(text.char_of_byte(ByteOffset(7)), Ok(CharOffset(3)));
+        assert_eq!(text.byte_of_line(2), Ok(ByteOffset(8)));
+
+        text.replace(ByteOffset(2)..ByteOffset(7), b"/").unwrap();
+        assert!(text.tail.is_empty());
+        assert_eq!(text.as_str(), "α/\n");
+        assert_eq!(text.len_chars(), 3);
+    }
+
     #[test]
     fn bounded_work() {
         contract::bounded_unicode_conversion_work(make)

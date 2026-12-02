@@ -70,6 +70,10 @@ pub(crate) struct KeyseqFrame {
     /// `maps_at` (no Lisp ran since they were taken).
     maps: Value,
     maps_at: Option<u64>,
+    /// The last `remap`: a command and its remapping in `maps`, current
+    /// while the reader's call count is the one given (no Lisp ran since):
+    /// `test_undefined` and the finished sequence ask for the same one.
+    remapped: Option<(Value, Value, u64)>,
     /// GNU's `first_event` is known: the maps are taken.
     first_taken: bool,
     first_unbound: usize,
@@ -98,7 +102,7 @@ pub(crate) struct KeyseqFrame {
 impl KeyseqFrame {
     fn new((dont_downcase_last, command, can_return_switch_frame): (bool, bool, bool)) -> Self {
         let scan = Scan::new(Value::NIL);
-        Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None,
+        Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None, remapped: None,
                first_taken: false, first_unbound: 0, scans: [scan; 3], fake_prefixed: Vec::new(), upper: None,
                shift_translated: false, delayed: Value::NIL, checkpoint: None, clean: false, raw: Vec::new(), key: Value::NIL,
                key_start: 0, click: Value::NIL,
@@ -109,6 +113,7 @@ impl KeyseqFrame {
         self.keybuf.iter_mut().chain(self.fake_prefixed.iter_mut()).chain(self.raw.iter_mut()).for_each(&mut *visit);
         for v in [&mut self.binding, &mut self.maps, &mut self.delayed, &mut self.key, &mut self.click, &mut self.help] { visit(v); }
         if let Some((_, event)) = &mut self.upper { visit(event); }
+        if let Some((command, remapping, _)) = &mut self.remapped { visit(command); visit(remapping); }
         for scan in &mut self.scans { scan.visit_values(visit); }
         if let Some(c) = &mut self.checkpoint {
             for v in [&mut c.binding, &mut c.maps, &mut c.nonmenu, &mut c.macro_events] { visit(v); }
@@ -887,9 +892,22 @@ pub(super) fn undefined<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> 
 
 /// `command-remapping` of the command in the activation's result, at point:
 /// the remapping, or nil, in its result. The maps taken at point are
-/// used again while no Lisp ran since (they would be the same).
+/// used again while no Lisp ran since (they would be the same), and so is
+/// the remapping last found for the same command in them.
 fn remap<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
-    walk(m, gc, depth, depth, |vm, depth| {
+    let known = m.leaf(depth, |vm, depth| {
+        let (command, callouts) = (vm.reads.act(depth).result, vm.reads.callouts);
+        let f = frame(vm, depth);
+        let remapping = f.remapped.filter(|&(of, _, at)| of == command && at == callouts && f.maps_at == Some(callouts)).map(|(_, remapping, _)| remapping);
+        if let Some(remapping) = remapping { vm.reads.act(depth).result = remapping; }
+        remapping.is_some()
+    });
+    if known { return Ok(()); }
+    let (command, callouts) = m.leaf(depth, |vm, depth| {
+        let (command, callouts) = (vm.reads.act(depth).result, vm.reads.callouts);
+        (vm.root_frame(&[command]), callouts)
+    });
+    let walked = walk(m, gc, depth, depth, |vm, depth| {
         let command = vm.reads.act(depth).result;
         let callouts = vm.reads.callouts;
         let f = frame(vm, depth);
@@ -902,12 +920,17 @@ fn remap<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
             maps
         };
         Ok((maps, [vm.intern("remap"), command], 2, false))
-    })?;
-    m.leaf(depth, |vm, depth| {
+    });
+    m.leaf((depth, command, callouts, walked.is_ok()), |vm, (depth, command, callouts, walked)| {
+        let [command] = vm.release_frame(command);
+        if !walked { return; }
         let act = vm.reads.act(depth);
         if act.result.integer_value().is_some() { act.result = Value::NIL; }
+        let remapping = act.result;
+        // A walk that called a filter is no answer to keep: the next asks again.
+        if vm.reads.callouts == callouts { frame(vm, depth).remapped = Some((command, remapping, callouts)); }
     });
-    Ok(())
+    walked
 }
 
 /// The keymap walk SETUP gives (its map, one or two events and whether

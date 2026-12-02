@@ -1230,7 +1230,10 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
                         (setq got-output-end-time timeout-abs))
                     (setq timeout timer-delay))
                 (setq got-output-end-time nil))
-              (let ((ready (romacs--proc-select wait-proc (/= just-wait-proc 0) timeout read-kbd send-proc)))
+              (let ((ready (if (> timeout 0)
+                               ;; A wait that can block is a lend; a zero one polls in place.
+                               (romacs--proc-wait wait-proc (/= just-wait-proc 0) timeout read-kbd send-proc)
+                             (romacs--proc-select wait-proc (/= just-wait-proc 0) timeout read-kbd send-proc))))
                 (cond
                  ((memq ready '(terminated input writable)) (setq done t))
                  ((null ready)
