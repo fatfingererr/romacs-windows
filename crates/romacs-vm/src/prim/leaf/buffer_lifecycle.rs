@@ -7,8 +7,11 @@ const WINDOW_REPLACER: &str = "#:vm2-window-replacer";
 
 impl Vm {
     pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
-        matches!(self.object_if(value), Some(Object::Buffer(b)) if b.state.live)
-            || matches!(self.object_if(value), Some(Object::ByteBuffer(b)) if b.state.live)
+        match self.object_if(value) {
+            Some(Object::Buffer(b)) => b.state.live,
+            Some(Object::ByteBuffer(b)) => b.state.live,
+            _ => false,
+        }
     }
 }
 
