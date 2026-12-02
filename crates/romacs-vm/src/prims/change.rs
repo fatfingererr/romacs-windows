@@ -356,9 +356,9 @@ fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
 
 /// Hold the positions FROM.. of BEG, END and PRESERVE not held yet, as
 /// PRESERVE_VALUE and PRESERVE_START_END make their markers before the
-/// Lisp they are held across.
+/// Lisp they are held across: PRESERVE first, as the undo list records them.
 fn hold(cx: &mut Leaf<'_>, saved: &mut [Value], from: usize) -> Answer<()> {
-    for i in from..3 {
+    for i in [2, 0, 1].into_iter().filter(|&i| i >= from) {
         if saved[BEG_HOLD + i] != Value::NIL { continue; }
         if let Some(p) = saved[S_BEG + i].integer_value() && let Some(at) = cx.hold_position(p)? {
             saved[BEG_HOLD + i] = fixnum(at as i64);
