@@ -423,6 +423,18 @@ impl Leaf<'_> {
         Ok(Some(x as i64 + lnum + area.first_visible * area.column))
     }
 
+    /// A row question's ERROR as this primitive's fault: the quit or escape
+    /// its poll or display iterator took (`Vm::iterator_refused`) as raised
+    /// there, else the text.
+    fn rows_fault(&mut self, error: String) -> Fault {
+        if error != crate::quit::ESCAPED { return Fault::Error(error) }
+        match self.vm.mutator.propagated_escape.take() {
+            Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
+            escape @ Some(_) => { self.vm.mutator.propagated_escape = escape; Fault::Escape }
+            None => Fault::Error(error),
+        }
+    }
+
     /// Vertical motion over paint's rows (`Vm::rows_vertical_motion`) from
     /// position PT of BUFFER, which WINDOW shows: point moved and the rows
     /// moved; None with no layout host or where WINDOW shows another buffer.
@@ -430,7 +442,7 @@ impl Leaf<'_> {
         if !self.vm.has_layout_host() || self.vm.window(window).map_err(Fault::Error)?.buffer != buffer { return Ok(None); }
         let pt = usize::try_from(pt - 1).unwrap_or(0);
         let pt = self.vm.shown_text(buffer).map_err(Fault::Error)?.byte_of_char(crate::coordinates::CharOffset(pt)).map_err(Fault::Error)?.0;
-        let Some((byte, moved)) = self.vm.rows_vertical_motion(window, pt, lines).map_err(Fault::Error)? else { return Ok(None) };
+        let Some((byte, moved)) = self.vm.rows_vertical_motion(window, pt, lines).map_err(|error| self.rows_fault(error))? else { return Ok(None) };
         let at = self.vm.shown_text(buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
         self.goto_char_position(i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1))?;
         Ok(Some(moved))
@@ -458,7 +470,7 @@ impl Leaf<'_> {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         let area = self.windows().text_area(window, "line-pixel-height")?;
         let buffer = area.buffer;
-        if let Some(height) = self.vm.rows_line_height(window).map_err(Fault::Error)? {
+        if let Some(height) = self.vm.rows_line_height(window).map_err(|error| self.rows_fault(error))? {
             return Value::integer(i64::from(height)).map_err(Fault::Error);
         }
         let height = self.with_buffer(buffer, |leaf| {
@@ -524,7 +536,7 @@ impl Leaf<'_> {
         let b = self.vm.shown_text(area.buffer).map_err(Fault::Error)?;
         let (zv, top_byte) = (b.accessible().end.0, b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(top - 1).unwrap_or(0))).map_err(Fault::Error)?.0);
         let body = u32::try_from(area.body_height.max(0)).unwrap_or(u32::MAX);
-        if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(Fault::Error)? {
+        if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(|error| self.rows_fault(error))? {
             let end = self.vm.shown_text(area.buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
             return Value::integer(i64::try_from(end).unwrap_or(i64::MAX).saturating_add(1)).map_err(Fault::Error);
         }

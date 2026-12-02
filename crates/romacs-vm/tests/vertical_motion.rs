@@ -1,7 +1,8 @@
 //! `vertical-motion' (indent.c Fvertical_motion) against pinned GNU in
 //! batch, on its initial 80-column frame: continued lines, short, empty
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
-//! text hides a newline), counts that run past either end, the argument
+//! text hides a newline), counts that run past either end or over more
+//! rows than a motion goes between its polls, the argument
 //! checks, and `line-pixel-height`. Batch moves by lines only, as GNU's
 //! vmotion does, over paint's layout in the frame's cells; where that
 //! shows a display string's newline, as GNU's vmotion does not, its rows
@@ -21,6 +22,7 @@ const CASES: &str = r###"
 (progn (insert "aa\n" (make-string 300 ?x) "\nbb\ncc") (setq truncate-lines t) (narrow-to-region 5 (point-max)) (goto-char 100) (list (vertical-motion -1) (point) (vertical-motion 2) (point) (vertical-motion 5) (point) (vertical-motion -9) (point)))
 (progn (insert "a\nb\nc\nd\n") (setq truncate-lines t) (put-text-property 2 3 'invisible t) (goto-char 1) (list (vertical-motion 1) (point) (vertical-motion 1) (point) (vertical-motion -1) (point) (vertical-motion -1) (point)))
 (progn (insert "\n\n\n") (goto-char (point-max)) (list (vertical-motion -1) (point) (vertical-motion -5) (point) (vertical-motion 5) (point)))
+(progn (dotimes (i 1500) (insert (make-string (% (* i 37) 250) ?a) "\n")) (goto-char 1) (list (vertical-motion 2600) (point) (vertical-motion -2000) (point) (vertical-motion 9000) (point) (vertical-motion -9000) (point)))
 "###;
 
 /// A VM as GNU's batch shows text: the initial 80-column terminal frame,

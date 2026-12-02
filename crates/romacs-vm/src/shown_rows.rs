@@ -307,8 +307,10 @@ impl Vm {
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
             let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
             let (from, to) = (pos(shown.start)?, pos(shown.end)?);
-            let Ok(elements) = crate::prim::window_shown_elements(self, window, from, to) else { return Ok(None) };
-            Some(elements)
+            match crate::prim::window_shown_elements(self, window, from, to) {
+                Ok(elements) => Some(elements),
+                Err(fault) => return self.iterator_refused(&fault).map(|()| None),
+            }
         } else { None };
         let region_face = self.intern("region");
         let mut sources = ElementFaces::new(self, window, buffer, shown.clone())?;
@@ -317,6 +319,22 @@ impl Vm {
         // Only the lists are kept (`note_read'): a named face is free.
         for &face in &walk.faces { self.note_read(Value(face)); }
         Ok(Some(walk))
+    }
+
+    /// The display iterator's FAULT: Ok where it only refused the text,
+    /// which then shows as characters. Under a question Lisp asked, a quit its
+    /// poll took (C-g, `debug-on-event') and an escape leave the question,
+    /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
+    /// again); redisplay's polls quit nothing.
+    fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
+        if !self.mutator.native_quit { return Ok(()); }
+        match fault {
+            crate::prim::Fault::Escape => {}
+            &crate::prim::Fault::Signal(condition, data) if condition == self.intern("quit") =>
+                self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data)),
+            _ => return Ok(()),
+        }
+        Err(crate::quit::ESCAPED.into())
     }
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,

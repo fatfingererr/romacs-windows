@@ -7,6 +7,9 @@ use crate::text::{Newlines, TextBody};
 use crate::display::{Span, SpanRow};
 use crate::{Result, Value, Vm};
 
+/// The rows a motion goes between polls.
+const MOTION_STEP: i64 = 1024;
+
 impl Vm {
     /// GNU's vertical-motion over paint's rows: from the row holding byte
     /// PT of WINDOW's buffer, LINES rows down (up when negative), as far as
@@ -15,7 +18,23 @@ impl Vm {
     /// begin first), and the rows moved; None with no layout host. A row
     /// that starts at PT (a display string's) is stepped over, as the row
     /// holding PT is the last to start at or before it.
+    ///
+    /// A long motion goes [`MOTION_STEP`] rows at a time, each from the
+    /// row the last reached, and polls between them: C-g, `debug-on-event'
+    /// and an inspection land within one step.
     pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
+        let (mut at, mut moved) = (pt, 0i64);
+        loop {
+            let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
+            let Some((reached, went)) = self.rows_motion_step(window, at, step)? else { return Ok(None) };
+            (at, moved) = (reached, moved + went);
+            if went != step || moved == lines { return Ok(Some((at, moved))); }
+            self.native_poll_text()?;
+        }
+    }
+
+    /// `rows_vertical_motion` of one step, LINES rows from byte PT.
+    fn rows_motion_step(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
         let buffer = self.window(window)?.buffer;
         let start = self.window(window)?.start;
         let start = usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
