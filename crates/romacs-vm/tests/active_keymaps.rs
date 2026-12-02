@@ -108,9 +108,12 @@ fn sources_and_positions() -> Vec<String> {
     (push (ak-names (current-active-maps)) r)
     (undo-boundary) (put-text-property 2 5 'keymap (ak-map "U")) (undo-boundary)
     (push (ak-names (current-active-maps)) r)
-    (primitive-undo 1 (if (car buffer-undo-list) buffer-undo-list (cdr buffer-undo-list)))
+    ;; The recorded (nil PROP VAL BEG . END), applied as primitive-undo
+    ;; (simple.el, not in the prelude) applies it.
+    (let ((e (car (if (car buffer-undo-list) buffer-undo-list (cdr buffer-undo-list)))))
+      (put-text-property (nth 3 e) (nthcdr 4 e) (nth 1 e) (nth 2 e)))
     (push (ak-names (current-active-maps)) r)
-    (let ((other (generate-new-buffer "ak-other")))
+    (let ((other (get-buffer-create (generate-new-buffer-name "ak-other"))))
       (with-current-buffer other (insert "xyzxyz") (put-text-property 1 7 'local-map (ak-map "SW")))
       (buffer-swap-text other) (goto-char 3)
       (push (ak-names (current-active-maps)) r)
