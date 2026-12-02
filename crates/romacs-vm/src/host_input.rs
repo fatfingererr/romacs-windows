@@ -661,10 +661,10 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:
         // Lisp may run its callback between commands
-        // (lisp/vm/keyboard.el `romacs--read-host-char').
+        // (command_loop/idle.rs).
         HostEvent::Background if vm.background_processes_ready() => (None, ended(vm, HostEvent::Timeout)),
         HostEvent::Background => (None, false),
-        // Lisp reads it (lisp/vm/keyboard.el `romacs--read-host-char').
+        // Lisp reads it (command_loop/idle.rs).
         HostEvent::Process => (None, ended(vm, HostEvent::Timeout)),
         event => (None, ended_from(vm, event, frame)),
     })

@@ -64,19 +64,16 @@ that defines GNU's later replaces what is still this.")
 
 ;;;; read_char
 
+;; The host wait's rounds (background callbacks, special events, process
+;; output, worker messages, timers, auto-saves, idle collection) are Rust:
+;; crates/romacs-vm/src/command_loop/idle.rs, for read_char's wait and for
+;; the GUI's idle pass (`romacs--idle-round').  They call the functions
+;; below only for the work they find, and read the variables below on
+;; every round.
+
 (defvar romacs--reading-command-keys nil
   "Non-nil while the command loop reads a command's key sequence, between
 commands: completed background commands may run their callbacks then.")
-
-(defun romacs--dispatch-background ()
-  "Run completed background commands' callbacks while the command loop
-waits for a command's keys outside any minibuffer read (lisp/vm/process.el
-runs them between commands, never inside a recursive minibuffer read).
-Non-nil when any ran."
-  (when (and romacs--reading-command-keys (= (minibuffer-depth) 0)
-             (fboundp 'romacs-process-dispatch-ready) (romacs--process-pending-p))
-    (romacs-process-dispatch-ready)
-    t))
 
 (defun romacs--wait-state ()
   "What a host wait's deadline depends on besides the clock: whether input
@@ -93,97 +90,6 @@ timer) ends the wait, so the deadline is computed again (host_input.rs)."
                 timers (cdr timers))))
       (setq times (cons 'idle times) lists (cdr lists)))
     (cons (romacs--unread-p) times)))
-
-(defun romacs--read-host-char (seconds &optional auto-save)
-  "keyboard.c kbd_buffer_get_event's wait for the host keyboard: the next
-host event, running timers as they fall due, or nil once SECONDS pass or a
-timer queues input in `unread-command-events' (which read_char reads next).
-Without SECONDS Emacs is idle meanwhile, so idle timers run too (read_char's
-timer_start_idle and timer_stop_idle), and it collects garbage as the host's
-idle pass does (`romacs--idle-collect'), once what it ran is on screen.
-After AUTO-SAVE idle seconds with no input, it auto-saves once and waits
-on.  A VM without the process prelude runs no timers."
-  (let ((end (and seconds (+ (float-time) seconds)))
-        (save-at (and auto-save (+ (float-time) auto-save)))
-        (timers (fboundp 'romacs--timer-run))
-        (outer-inhibit inhibit-quit)
-        (c nil) (waiting t) (shown nil) (collect-ok t))
-    (and timers (null end) (romacs--timer-start-idle))
-    (unwind-protect
-        ;; The wait's own Lisp does not quit: as GNU's, a C-g typed meanwhile
-        ;; is this read's key (keyboard.c quit_throw_to_read_char), not a
-        ;; `quit' through the read's caller, an input method among them.
-        (let ((inhibit-quit t))
-         (while waiting
-          ;; Each round, as wait_reading_process_output's: completed
-          ;; background commands' callbacks (before every block, not only
-          ;; after a completion's wake, which a minibuffer read may have
-          ;; used), the processes' ready output, connections and status
-          ;; changes, then one timer_check pass, which runs each ripe timer at
-          ;; most once.  Requeued input and the time limit come next, then
-          ;; the deadline, from the timers as they are now: one that a
-          ;; callback or timer added and is ripe already gives 0 and another
-          ;; round, so a timer that keeps rescheduling itself never starves
-          ;; the keyboard or the limit.  The host redisplays only when that
-          ;; changed something or it has not yet, and a redisplay that
-          ;; schedules a timer or requeues input ends the wait
-          ;; (`romacs--wait-state').
-          (let* ((background (romacs--dispatch-background))
-                 ;; read_char's special events: file notification events
-                 ;; run here, never input; an error ends the read.
-                 (notified (and (fboundp 'romacs--file-notify-dispatch) (romacs--file-notify-dispatch)))
-                 ;; Process output and worker messages both, every round:
-                 ;; a busy connection must not starve the workers.
-                 (processes (and timers (romacs--process-idle)))
-                 (isolates (and (fboundp (quote romacs--isolate-idle)) (romacs--isolate-idle)))
-                 (dispatched (or processes isolates background notified))
-                 left)
-            (and timers (romacs--timer-check))
-            (when (and save-at (<= save-at (float-time)) (not (romacs--unread-p)) (not (romacs--input-pending-p)))
-              (setq save-at nil shown nil)
-              (romacs--auto-save))
-            (setq left (and end (- end (float-time))))
-            (if (or (romacs--unread-p) (and left (<= left 0)))
-                (setq waiting nil)
-              ;; A VM without the process prelude runs no timers.
-              (let* ((ran (if timers romacs--timers-run 0))
-                     (current (and shown (not dispatched) (= shown ran)))
-                     ;; read_char's idle collection: a wait with no limit
-                     ;; collects as the top level's does, once its screen is
-                     ;; current; one held or abandoned for a key is not
-                     ;; tried again in this wait.
-                     (collect (and (null end) collect-ok (romacs--idle-collect t)))
-                     (delay (and timers (romacs--timer-delay)))
-                     (delay (if save-at (min (or delay save-at) (max 0 (- save-at (float-time)))) delay))
-                     (delay (cond ((numberp collect) (min (or delay collect) collect))
-                                  ((and collect (not current)) 0)
-                                  (t delay))))
-                (when (and (eq collect t) current (not (romacs--collect-idle)))
-                  (setq collect-ok nil))
-                ;; A user signal (SIGUSR1, SIGUSR2) is an event before the
-                ;; host's (kbd_buffer_get_event).
-                (setq c (or (romacs--take-user-signal)
-                            ;; `debug-on-event' and a third C-g clear
-                            ;; `inhibit-quit': those do quit.
-                            (and inhibit-quit (eq quit-flag t) (progn (setq quit-flag nil) ?\C-g))
-                            (let ((inhibit-quit outer-inhibit))
-                              (romacs--host-event
-                               (if (and delay left) (min delay left) (or delay left))
-                               current)))
-                      shown ran)
-                ;; read_char: an event `special-event-map' binds (focus, a
-                ;; user signal, a native model's) runs its binding at once
-                ;; and is never input; the read goes on, and redisplays
-                ;; first what the binding changed.  The binding quits as
-                ;; the read's caller does: GNU runs it outside the wait.
-                (when (and (or (consp c) (and c (symbolp c)))
-                           (lookup-key special-event-map (vector (if (consp c) (car c) c))))
-                  (let ((inhibit-quit outer-inhibit))
-                    (romacs--special-event c))
-                  (setq c nil shown nil))
-                (setq waiting (null c)))))))
-      (and timers (null end) (romacs--timer-stop-idle)))
-    c))
 
 (defvar romacs-batch-read-horizon 1.0
   "Seconds a batch read with nothing queued waits for a timer to queue input.
@@ -278,39 +184,6 @@ Value: whether it ran."
            t)
     (setq romacs--last-auto-save num-nonmacro-input-events)))
 
-(defun romacs--auto-save-delay ()
-  "read_char's idle auto-save delay: `auto-save-timeout' seconds, slowed
-logarithmically by the size of the last buffer outside the minibuffer
-(four quarters up to about 50k), or nil when there is nothing new to save."
-  (unless (window-minibuffer-p (selected-window))
-    (setq romacs--last-non-minibuffer-size (buffer-size)))
-  (when (and (not noninteractive) (null executing-kbd-macro)
-             (> num-nonmacro-input-events romacs--last-auto-save)
-             (integerp auto-save-timeout) (> auto-save-timeout 0))
-    (let ((size (1+ (ash romacs--last-non-minibuffer-size -8))) (level 0))
-      (while (> size 64)
-        (setq level (1+ level) size (- size (ash size -2))))
-      (/ (* (max level 4) auto-save-timeout) 4))))
-
-(defun romacs--auto-save-due-p ()
-  "Whether more than `auto-save-interval' input events, and at least 20,
-came since the command loop's last auto-save."
-  (and (> auto-save-interval 0)
-       (> (- num-nonmacro-input-events romacs--last-auto-save) (max auto-save-interval 20))))
-
-(defun romacs--idle-auto-save ()
-  "read_char's auto-saves before a command's first key, for a host that
-waits for that key itself (the GUI), idle since `current-idle-time' and
-with no input pending, as timers and process output left it: by event
-count at once, else once the idle delay has passed.  Value: t when it
-saved, else the seconds until it is due, or nil when none is."
-  (cond ((or (romacs--unread-p) (romacs--input-pending-p)) nil)
-        ((romacs--auto-save-due-p) (romacs--auto-save))
-        (t (let ((delay (romacs--auto-save-delay)) (idle (current-idle-time)))
-             (when (and delay idle)
-               (let ((left (- delay (float-time idle))))
-                 (if (> left 0) left (romacs--auto-save))))))))
-
 (defvar romacs-gc-idle-delay 2
   "Seconds of idleness after which the command loop collects garbage,
 once `romacs-gc-idle-factor' says enough was allocated since the last
@@ -322,22 +195,6 @@ collection while commands run.")
 (defvar romacs-gc-idle-factor 4
   "The idle collection waits for more than 1/FACTOR of what makes an
 automatic collection due, as `garbage-collect-maybe' with FACTOR does.")
-
-(defun romacs--idle-collect (&optional in-lisp)
-  "When the command loop's host, waiting for keys itself (the GUI), should
-collect: once idle for `romacs-gc-idle-delay' seconds with no input
-pending, and more than 1/`romacs-gc-idle-factor' of the way to an
-automatic collection (`romacs--collection-share').  Value: t to collect
-now, the seconds until then, or nil: a quiet session never waits for it.
-The host collects outside any Lisp, where request code retires; IN-LISP,
-for a wait inside Lisp (a prompt's), counts only the objects allocated,
-all a collection there reclaims."
-  (let ((idle (current-idle-time)))
-    (when (and (numberp romacs-gc-idle-delay) (natnump romacs-gc-idle-factor) idle
-               (not (romacs--unread-p)) (not (romacs--input-pending-p))
-               (> (* romacs-gc-idle-factor (romacs--collection-share in-lisp)) 1))
-      (let ((left (- romacs-gc-idle-delay (float-time idle))))
-        (if (> left 0) left t)))))
 
 (defun romacs--unread-p ()
   "Whether read_char has a requeued event: in any of its unread queues, or
@@ -456,46 +313,6 @@ wheel counts its turns in the same time as clicks."
             (list (romacs--pointer-name prefix count (concat "drag-" text)) (car press) position count))
            (t (append (list (romacs--pointer-name prefix count text) position)
                       (and (> count 1) (list count)))))))))))
-
-(defun romacs--read-host-input-event (seconds sit)
-  "`romacs--read-host-char', a pointer's host event made a mouse event; one
-outside every window is no input, and the wait goes on for what is left of
-SECONDS."
-  (let ((end (and seconds (+ (float-time) seconds)))
-        (event nil) (waiting t))
-    (while waiting
-      (setq event (romacs--read-host-char (and end (max 0 (- end (float-time)))) sit)
-            waiting nil)
-      (if (and (consp event) (eq (car event) 'romacs-pointer))
-          (setq event (romacs--pointer-event event)
-                waiting (null event))
-        ;; A key ends a run of clicks or turns (button_down_time = 0).
-        (when (and event romacs--pointer-last) (setq romacs--pointer-last nil))))
-    event))
-
-(defun romacs--read-host-input (seconds)
-  "read_char's host source, for the Rust reader: read_char's auto-saves
-for a command's keys (after `auto-save-interval' events, and while idle),
-then the host wait (`romacs--read-host-char') for at most SECONDS.  An
-event a timer or filter queued in `unread-command-events' meanwhile is
-the wait's own input, read as the keyboard's (kbd_buffer_get_event,
-keyboard.c:4169), unless the wait was read_char's auto-save `sit_for'
-\=(keyboard.c:2999), which leaves it requeued.  Value: (EVENT RECORDED
-QUIT), RECORDED when it was queued as (no-record . EVENT) and QUIT when it
-is the quit character from the keyboard; nil when the wait ended with
-none."
-  (when (and romacs--reading-command-keys (romacs--auto-save-due-p) (not (romacs--unread-p)) (not (romacs--input-pending-p)))
-    (romacs--auto-save))
-  (let* ((sit (and romacs--reading-command-keys (null seconds) (romacs--auto-save-delay)))
-         (c (romacs--read-host-input-event seconds sit))
-         (quit (eq c ?\C-g))
-         (recorded nil))
-    (when (and (null c) (not sit) (consp unread-command-events))
-      (setq c (car unread-command-events)
-            unread-command-events (cdr unread-command-events))
-      (cond ((and (consp c) (eq (car c) t)) (setq c (cdr c)))
-            ((and (consp c) (eq (car c) 'no-record)) (setq c (cdr c) recorded t))))
-    (and c (list c recorded quit))))
 
 (defvar romacs--queue-transport nil
   "Non-nil while an embedder's transport runs a command from the events it
