@@ -369,10 +369,8 @@ fn clear_string_leaves_no_copy_of_the_secret() {
 }
 
 #[test]
-fn clear_string_wipes_an_imaged_secret_before_its_escape_drains() {
-    // L1b-0a: the wipe of a string an ordinary write imaged is an issued
-    // escape; no copy of the secret remains once it returns, before the step
-    // path drains the escape and commits its segment.
+fn clear_string_wipes_an_imaged_secret() {
+    // No copy of a secret an ordinary write imaged remains once it returns.
     let mut vm = Vm::new();
     let secret = "s3cret-".repeat(10);
     vm.eval_source_raw(&format!("(setq hp-w (copy-sequence \"{secret}\"))")).expect("runs");
@@ -381,8 +379,7 @@ fn clear_string_wipes_an_imaged_secret_before_its_escape_drains() {
     let string = vm.eval_source_raw("hp-w").expect("runs");
     assert!(vm.objects.stamps().part().iter().any(|(at, _)| *at == object(string)), "an image is present");
     crate::prim::Leaf::new(&mut vm).clear_string(string).unwrap_or_else(|_| panic!("clears"));
-    assert_eq!(vm.mutator.boundaries.tally.span(), crate::host::Span::Out, "the escape waits for its drain");
-    assert!(no_image_holds(&mut vm, &secret.as_bytes()[1..]), "no copy remains before it drains");
+    assert!(no_image_holds(&mut vm, &secret.as_bytes()[1..]), "no copy remains");
 }
 
 #[test]

@@ -45,7 +45,7 @@ impl Link {
     /// A duplicate of a held descriptor, for a part of the session that
     /// talks to the resource itself (a terminal's helper).
     pub(crate) fn duplicate(&self, handle: u64, slot: usize) -> Result<OwnedFd, String> {
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table (L1b-0's ruling (b))
+        // HOST(pure): in-process: a duplicate in this process's own descriptor table
         self.slot(handle, slot)?.try_clone().map_err(|e| e.to_string())
     }
 
@@ -53,12 +53,10 @@ impl Link {
     /// within TIMEOUT, empty at end of file.
     pub(crate) fn read(&self, handle: u64, slot: usize, max: usize, timeout: std::time::Duration) -> Result<Option<Vec<u8>>, String> {
         let fd = self.slot(handle, slot)?;
-        // TODO(#436): the keeper's read wait, unpaired, until the keeper slice
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLIN)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(None); }
         let mut bytes = vec![0; max.clamp(1, 1 << 20)];
-        // HOST(pure): in-process: a duplicate in this process's own descriptor table, read (L1b-0's ruling (b))
-        // TODO(#436): a kept descriptor's read, after a poll its caller runs unpaired, until the keeper slice
+        // HOST(pure): in-process: a duplicate in this process's own descriptor table, read
         let count = std::fs::File::from(fd.try_clone().map_err(|e| e.to_string())?).read(&mut bytes).map_err(|e| e.to_string())?;
         bytes.truncate(count);
         Ok(Some(bytes))
@@ -72,13 +70,10 @@ impl Link {
     pub(crate) fn write(&self, handle: u64, slot: usize, bytes: &[u8], timeout: std::time::Duration) -> Result<usize, String> {
         use std::os::fd::AsFd;
         let fd = self.slot(handle, slot)?;
-        // TODO(#436): the keeper's write path, unissued and unpaired, until the keeper slice
         crate::host::set_nonblocking(fd.as_fd()).map_err(|e| e.to_string())?;
-        // TODO(#436): the keeper's write wait, unpaired, until the keeper slice
         let ready = crate::subprocess::poll(&[(fd.as_raw_fd(), libc::POLLOUT)], Some(timeout)).map_err(|e| e.to_string())?;
         if ready.first().is_none_or(|events| *events == 0) { return Ok(0); }
         // HOST(acquisition): duplicates a kept descriptor to write it, an escape (rule 1: acquisition first)
-        // TODO(#436): the keeper's write, unissued, until the keeper slice
         match std::fs::File::from(fd.try_clone().map_err(|e| e.to_string())?).write(bytes) {
             Ok(count) => Ok(count),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
@@ -90,7 +85,6 @@ impl Link {
     /// handles and duplicates stay good.
     pub(crate) fn events(&mut self) -> Result<Vec<Event>, String> {
         let events = self.client.pump()?;
-        // TODO(#436): the keeper found again after its exec, unissued, until the keeper slice
         if events.contains(&Event::Exec) { crate::host::keeper_reconnect(&mut self.client)?; }
         Ok(events)
     }

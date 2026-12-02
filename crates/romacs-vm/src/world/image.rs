@@ -263,7 +263,6 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// this build with ENOSPC instead, as any failed write does. On a disk
 /// the holes stay holes.
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
-    crate::host::assert_off_mutator();
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
     if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
@@ -381,8 +380,6 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
-    // The tally's scope is this process's: nothing installed it yet.
-    root.0.restore_boundaries();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();

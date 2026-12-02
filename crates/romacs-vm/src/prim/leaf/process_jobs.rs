@@ -9,7 +9,7 @@ impl Leaf<'_> {
         let directory = std::path::PathBuf::from(self.string_text(directory)?);
         let seconds = u64::try_from(seconds).map_err(|_| Fault::Error("Invalid process timeout".into()))?;
         let request = crate::process_jobs::Request { argv, input, directory, timeout: std::time::Duration::from_secs(seconds) };
-        let id = self.issue_with(crate::host::Class::Acquisition, |cx| cx.vm.process_jobs.start(request)).map_err(Fault::Error)?;
+        let id = self.vm.process_jobs.start(request).map_err(Fault::Error)?;
         Value::integer(i64::try_from(id).map_err(|_| Fault::Error("Process identity exhausted".into()))?).map_err(Fault::Error)
     }
 
@@ -32,8 +32,6 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn process_ready(&mut self) -> Out {
-        // TODO(#436): a job batch's acknowledgement (`ready` marks it notified), a take, unsettled before its callbacks, until the
-        // job queue's own slice
         let ids = self.vm.process_jobs.ready();
         let mut list = Value::NIL;
         for id in ids.into_iter().rev() {
@@ -43,11 +41,10 @@ impl Leaf<'_> {
         Ok(list)
     }
 
-    /// Forget job ID: an issued escape, since the watcher kills a running
-    /// child.
+    /// Forget job ID: the watcher kills a running child.
     pub(crate) fn process_forget(&mut self, id: i64) -> Out {
         let id = u64::try_from(id).map_err(|_| Fault::Error("Invalid process identity".into()))?;
-        self.issue_with(crate::host::Class::Escape, |cx| cx.vm.process_jobs.forget(id).map_err(Fault::Error))?;
+        self.vm.process_jobs.forget(id).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 

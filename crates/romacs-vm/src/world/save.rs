@@ -349,7 +349,6 @@ impl Drop for Closing {
 /// (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
     let closing = Closing;
-    crate::host::assert_off_mutator();
     // Off a busy machine's CPUs while the session's threads want them: a
     // profile on a saturated host saw the session's threads wait on the run
     // queue behind the writer.
@@ -370,7 +369,6 @@ fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, 
 
 /// COPY written as the image KEY to DIR, at GENERATION: its path.
 fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<PathBuf, String> {
-    crate::host::assert_off_mutator();
     let Copy { vm, copier, partial } = copy;
     // The pass's bookkeeping is the arena's: freed into it, with the copies
     // only weak pointers met (`Copier::rc_weak`).

@@ -117,7 +117,7 @@ impl Vm {
                             .to_str()
                             .is_some_and(|s| s.starts_with("source-") && s.len() == 71)
                         {
-                            let removed = crate::host::kept(crate::host::Class::Cache, || crate::host::remove_file(file.path()));
+                            let removed = crate::host::remove_file(file.path());
                             removed.map_err(|e| e.to_string())?;
                         }
                     }
@@ -171,7 +171,7 @@ impl Vm {
         roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
     }
     pub fn set_source_cache_store(&mut self, path: PathBuf) -> Result<()> {
-        crate::host::kept(crate::host::Class::Cache, || crate::host::create_dir_all(&path)).map_err(|e| e.to_string())?;
+        crate::host::create_dir_all(&path).map_err(|e| e.to_string())?;
         self.source_cache.store = Some(path);
         Ok(())
     }
