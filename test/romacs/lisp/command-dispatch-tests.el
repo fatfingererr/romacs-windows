@@ -30,6 +30,7 @@ then a recursive edit that runs them up to [f12]."
              (command-error-function nil)
              (prefix-arg nil)
              (current-prefix-arg nil)
+             (undo-auto--this-command-amalgamating nil)
              (command-dispatch-tests--log nil))
          (use-local-map (make-sparse-keymap))
          (local-set-key [f12] #'exit-recursive-edit)
