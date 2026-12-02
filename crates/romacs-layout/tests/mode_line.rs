@@ -58,8 +58,8 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
         fontsets: Default::default(), no_font: Default::default(), width: 110, height: 130,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
         status_bar: None, windows: vec![
-            PlacedWindowSnapshot { x: 5, y: 5, snapshot: scene() },
-            PlacedWindowSnapshot { x: 5, y: 65, snapshot: minibuffer },
+            PlacedWindowSnapshot { buffer_id: None, x: 5, y: 5, snapshot: scene() },
+            PlacedWindowSnapshot { buffer_id: None, x: 5, y: 65, snapshot: minibuffer },
         ],
     };
     snapshot.chrome.minibuffer = 2;
@@ -71,6 +71,28 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
     assert_eq!(area.height, ends[0].body_height);
     assert_eq!(area.bottom(), mode_line.y);
     assert!(area.bottom() < 65.0);
+}
+
+#[test]
+fn busy_logo_areas_follow_all_windows_showing_the_owner() {
+    use romacs_layout_input::{FrameSnapshot, PlacedWindowSnapshot};
+    let windows = [31, 31, 47].into_iter().enumerate().map(|(index, id)| {
+        let mut snapshot = scene();
+        snapshot.id = index as u64 + 1;
+        PlacedWindowSnapshot { x: 100 * index as u32, y: 0, buffer_id: Some(id), snapshot }
+    }).collect();
+    let snapshot = FrameSnapshot {
+        font_selection: Default::default(), font_alternatives: Default::default(),
+        fontsets: Default::default(), no_font: Default::default(), width: 300, height: 65,
+        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
+        status_bar: None, windows,
+    };
+    let (frame, _) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
+    let x = |owners: &[u64]| frame.busy_logo_areas(owners).map(|area| area.x).collect::<Vec<_>>();
+    assert_eq!(x(&[31]), vec![0.0, 100.0]);
+    assert_eq!(x(&[47]), vec![200.0]);
+    assert!(x(&[99]).is_empty());
+    assert_eq!(x(&[]), vec![200.0]);
 }
 
 #[test]
@@ -263,8 +285,8 @@ fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
         font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
         width: 100, height: 120,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot: header },
-            romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 60, snapshot: below },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: header },
+            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 60, snapshot: below },
         ],
     };
     let (frame, _) = romacs_layout::layout_frame(&frame_snapshot, 1).unwrap();

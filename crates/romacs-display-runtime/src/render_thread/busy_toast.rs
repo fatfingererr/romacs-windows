@@ -73,14 +73,14 @@ fn drawable(window: &GuiFrameWindowState) -> bool {
     })
 }
 
-fn mark_fits(window: &GuiFrameWindowState) -> bool {
+fn mark_fits(window: &GuiFrameWindowState, owners: &[u64]) -> bool {
     window
         .render
         .compositor
         .current_frame
         .as_ref()
         .is_some_and(|frame| {
-            WgpuRenderer::busy_logo_fits(frame, window.content_size(), window.scale_factor() as f32)
+            WgpuRenderer::busy_logo_fits(frame, window.content_size(), window.scale_factor() as f32, owners)
         })
 }
 
@@ -127,15 +127,22 @@ fn reconcile_window(
     coordinator: &mut FrameCoordinator,
     id: NativeWindowId,
     window: &mut GuiFrameWindowState,
-    shown: Option<EventTime>,
+    shown: (Option<EventTime>, &[u64]),
     now: EventTime,
     motion: bool,
 ) {
     let drawable = coordinator.is_eligible(id) && drawable(window);
-    let desired = shown.filter(|_| drawable && mark_fits(window));
+    let (shown, owners) = shown;
+    let desired = shown.filter(|_| drawable && mark_fits(window, owners));
     let overlays = &mut window.render.overlays;
     overlays.busy_motion = motion;
-    let action = if std::mem::replace(&mut overlays.busy_since, desired) != desired {
+    let owners = if desired.is_some() { owners } else { &[] };
+    let moved = overlays.busy_owners != owners;
+    if moved {
+        overlays.busy_owners.clear();
+        overlays.busy_owners.extend_from_slice(owners);
+    }
+    let action = if std::mem::replace(&mut overlays.busy_since, desired) != desired || moved {
         coordinator.retract(id, DemandReason::BusyLogo);
         overlays.busy_glitched = false;
         if drawable {
@@ -174,11 +181,12 @@ impl super::RenderApp {
         {
             return;
         }
+        let owners = self.comms.evaluator_busy_owners();
         let presentable = self.renderer.is_some()
             && self.frame_windows.windows.iter().any(|(key, window)| {
                 self.frame_coordinator.is_eligible(key.native_id())
                     && drawable(window)
-                    && mark_fits(window)
+                    && mark_fits(window, &owners)
             });
         let watch = &self.comms.busy_completion_watch;
         let finished = !watch.load(Ordering::Acquire);
@@ -199,7 +207,7 @@ impl super::RenderApp {
                 &mut self.frame_coordinator,
                 key.native_id(),
                 window,
-                shown,
+                (shown, &owners),
                 now,
                 motion,
             );

@@ -225,6 +225,8 @@ pub struct ChildFrameSnapshot {
 pub struct PlacedWindowSnapshot {
     pub x: u32,
     pub y: u32,
+    /// Opaque buffer identity for the busy badge.
+    pub buffer_id: Option<u64>,
     pub snapshot: WindowSnapshot,
 }
 

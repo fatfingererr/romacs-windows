@@ -598,6 +598,17 @@ impl Vm {
             _ => Err("buffer required".into()),
         }
     }
+    /// A native buffer identity, stable across GC and changes to its text.
+    pub(super) fn busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let state = self.buffer_state_mut(buffer).ok()?;
+        if state.display_id == 0 {
+            state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(state.display_id)
+    }
+
     /// BUFFER's point as a character position, multibyte or unibyte.
     pub(crate) fn buffer_point_position(&self, buffer: Value) -> Result<i64> {
         match self.object(buffer)? {

@@ -165,7 +165,7 @@ fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {
     let width = windows.iter().map(|w| w.width + w.chrome.left_fringe + w.chrome.right_fringe).max().unwrap_or(1);
     let mut y = 0;
     let windows = windows.into_iter().map(|snapshot| {
-        let placed = PlacedWindowSnapshot { x: snapshot.chrome.left_fringe, y, snapshot };
+        let placed = PlacedWindowSnapshot { buffer_id: None, x: snapshot.chrome.left_fringe, y, snapshot };
         y += placed.snapshot.height;
         placed
     }).collect::<Vec<_>>();

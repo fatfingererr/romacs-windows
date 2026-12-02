@@ -351,7 +351,7 @@ impl Vm {
             // REENTRY(finish_owner_input, clean): the finished command's outcome is owned text
             self.finish_owner_input()
         } else { Ok(()) };
-        if owns_owner { self.owner_turns.owner = None; }
+        if owns_owner { self.clear_command_owner(); }
         finished?;
         replayed?;
         self.finish_turn_exit();

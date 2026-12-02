@@ -19,6 +19,7 @@ impl InputInterrupt for QuitHook {
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
         self.0.busy_for_at(now)
     }
+    fn busy_owners(&self) -> Vec<u64> { self.0.busy_owners() }
 }
 
 /// Whether EVENT is the quit character as typed: its key with its control

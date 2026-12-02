@@ -56,10 +56,10 @@ impl Outline {
 /// The text area and fitted mark, in aligned device pixels.
 fn placement(
     frame: &FrameGlyphBuffer,
+    area: Rect,
     (width, height): (u32, u32),
     scale: f32,
 ) -> Option<(Rect, Rect)> {
-    let area = frame.busy_logo_text_area?;
     let (w, h) = outline()?.extent(scale);
     if w.max(h) > MAX_TEXTURE_EDGE {
         return None;
@@ -336,8 +336,8 @@ impl BadgeGeometry {
 
 impl WgpuRenderer {
     /// Whether this presentation has room for the entire busy mark and plate.
-    pub fn busy_logo_fits(frame: &FrameGlyphBuffer, size: (u32, u32), scale: f32) -> bool {
-        placement(frame, size, scale).is_some()
+    pub fn busy_logo_fits(frame: &FrameGlyphBuffer, size: (u32, u32), scale: f32, owners: &[u64]) -> bool {
+        frame.busy_logo_areas(owners).any(|area| placement(frame, area, size, scale).is_some())
     }
 
     fn snap_plate(
@@ -434,14 +434,15 @@ impl WgpuRenderer {
     pub fn render_busy_logo(
         &mut self,
         view: &wgpu::TextureView,
-        frame: &FrameGlyphBuffer,
+        target: (&FrameGlyphBuffer, Rect),
         size: (u32, u32),
         glitch: Option<u64>,
         caption: Option<(&str, &mut WgpuGlyphAtlas)>,
         cache: &mut BusyPlateCache,
     ) {
+        let (frame, area) = target;
         let scale = self.scale_factor;
-        let Some((area, mark)) = placement(frame, size, scale) else {
+        let Some((area, mark)) = placement(frame, area, size, scale) else {
             return;
         };
         let Some(texture) = self.busy_logo_texture((mark.width as u32, mark.height as u32)) else {

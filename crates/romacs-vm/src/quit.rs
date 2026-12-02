@@ -36,6 +36,12 @@ pub struct QuitSignal {
     /// wrote it reads it: a host shares its own signal
     /// (`Vm::share_quit_signal`) before it runs a command.
     since: AtomicU64,
+    // CELL(Plain)
+    #[snapshot(fresh)]
+    busy_owner: AtomicU64,
+    // CELL(Plain)
+    #[snapshot(fresh)]
+    nested_owners: std::sync::Mutex<Vec<u64>>,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -147,7 +153,30 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0) }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default() }
+    }
+
+    pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
+        if depth == 0 {
+            self.busy_owner.store(owner, Ordering::Release);
+        } else if let Ok(mut owners) = self.nested_owners.lock() {
+            owners.resize(depth, 0);
+            owners[depth - 1] = owner;
+        }
+    }
+
+    pub(super) fn restore_busy_owners(&self, depth: usize) {
+        if let Ok(mut owners) = self.nested_owners.lock() { owners.truncate(depth); }
+    }
+
+    /// Buffers with a running or parked command, as stable opaque IDs.
+    pub fn busy_owners(&self) -> Vec<u64> {
+        let root = self.busy_owner.load(Ordering::Acquire);
+        let mut owners: Vec<u64> = (root != 0).then_some(root).into_iter().collect();
+        if let Ok(nested) = self.nested_owners.lock() {
+            owners.extend(nested.iter().copied().filter(|&owner| owner != 0));
+        }
+        owners
     }
 
     /// The input thread's `C-g': counted, and true, when the evaluator is
@@ -640,6 +669,7 @@ impl Vm {
     pub fn share_quit_signal(&mut self, signal: std::sync::Arc<QuitSignal>) {
         signal.set_busy(false);
         self.mutator.quit = signal;
+        self.owner_turns.publish_busy = true;
     }
 
     /// The host runs a command: a C-g typed from now on quits it.

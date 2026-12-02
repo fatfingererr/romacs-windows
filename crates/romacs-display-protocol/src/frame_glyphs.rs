@@ -1072,6 +1072,8 @@ pub struct FrameGlyphBuffer {
     pub panes: Vec<Pane>,
     /// Text body of the bottom-right editor window, excluding its mode line.
     pub busy_logo_text_area: Option<Rect>,
+    /// Text bodies keyed by their opaque buffer IDs, in window order.
+    pub busy_logo_owner_areas: Vec<(u64, Rect)>,
     /// The pane-focus face's foreground, also used to tint the busy mark.
     pub busy_logo_foreground: Option<Color>,
     /// Caption's ordinary theme ink and the echo area's face.
@@ -1145,6 +1147,13 @@ pub struct FrameGlyphBuffer {
 }
 
 impl FrameGlyphBuffer {
+    /// Text bodies to mark for the live owners, or the default corner when there are none.
+    pub fn busy_logo_areas<'a>(&'a self, owners: &'a [u64]) -> impl Iterator<Item = Rect> + 'a {
+        self.busy_logo_text_area.filter(|_| owners.is_empty()).into_iter().chain(
+            self.busy_logo_owner_areas.iter().filter_map(|&(id, area)| owners.contains(&id).then_some(area)),
+        )
+    }
+
     #[cfg(test)]
     /// Resolve the default face's concrete font from this frame's matching
     /// font table.
@@ -1208,7 +1217,7 @@ impl FrameGlyphBuffer {
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects, panes).
             window_infos: _, foreign_panes: _, busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
-            busy_plate: _,
+            busy_logo_owner_areas: _, busy_plate: _,
             layer: _,
             frame_alpha: _,
             no_accept_focus: _,
@@ -1526,6 +1535,7 @@ impl FrameGlyphBuffer {
             window_infos: Vec::new(),
             panes: Vec::new(),
             busy_logo_text_area: None,
+            busy_logo_owner_areas: Vec::new(),
             busy_logo_foreground: None,
             busy_caption: None,
             busy_plate: None,
@@ -1571,6 +1581,7 @@ impl FrameGlyphBuffer {
         self.window_infos.clear();
         self.panes.clear();
         self.busy_logo_text_area = None;
+        self.busy_logo_owner_areas.clear();
         self.busy_caption = None;
         self.busy_plate = None;
         self.status_bar = None;

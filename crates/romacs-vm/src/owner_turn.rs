@@ -7,6 +7,7 @@ pub(super) struct Turns {
     pub(super) parked: Vec<ParkedTurn>,
     pub(super) spare: Vec<MutatorRest>,
     pub(super) owner: Option<Value>,
+    pub(super) publish_busy: bool,
     since: Option<(u64, u64)>,
     queued: Vec<crate::CommandEvent>,
     unswitchable: std::collections::BTreeMap<&'static str, usize>,
@@ -96,7 +97,7 @@ impl Vm {
             typing: self.typing.park_active(),
             command_point: std::mem::replace(&mut self.command_point, (0, Value::NIL)),
             command_variables,
-            owner: self.owner_turns.owner.replace(owner),
+            owner: self.owner_turns.owner.take(),
             current,
             quit_flag: self.var(self.quit_slots[0]),
             force_quit_count: std::mem::take(&mut self.force_quit_count),
@@ -128,6 +129,9 @@ impl Vm {
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
         self.owner_turns.spare.push(rest);
+        if self.owner_turns.publish_busy {
+            self.turn_input_signal().restore_busy_owners(self.owner_turns.parked.len());
+        }
         self.loader.restore_active(parked.loader);
         self.macro_record.restore_active(parked.macros);
         self.store_stream(Store::Exchange(&mut parked.input));
@@ -165,12 +169,13 @@ impl Vm {
     pub fn run_owner_form(&mut self, owner: &str, form: &str) -> Result<String> {
         let owner = self.named_buffer(owner).ok_or("no live buffer with that name")?;
         self.owner_turns.owner = Some(owner);
+        self.publish_command_owner(owner);
         self.set_var(self.buffer_slot, owner);
         // REENTRY(eval_source_raw, clean): OWNER is in the turn state, and the result is consumed as text
         let result = self.eval_source_raw(form).and_then(|value| self.display(value));
         // REENTRY(finish_owner_input, clean): the form's outcome is owned text
         let replayed = self.finish_owner_input();
-        self.owner_turns.owner = None;
+        self.clear_command_owner();
         self.finish_turn_exit();
         result.and_then(|outcome| replayed.map(|()| outcome))
     }
@@ -311,7 +316,23 @@ impl Vm {
 
     pub(crate) fn note_command_owner(&mut self, buffer: Value) {
         // A minibuffer command runs inside its caller's command extent.
-        if self.owner_turns.owner.is_none() { self.owner_turns.owner = Some(buffer); }
+        if self.owner_turns.owner.is_none() {
+            self.owner_turns.owner = Some(buffer);
+            self.publish_command_owner(buffer);
+        }
+    }
+
+    fn publish_command_owner(&mut self, owner: Value) {
+        if self.owner_turns.publish_busy && let Some(id) = self.busy_buffer_id(owner) {
+            self.turn_input_signal().set_busy_owner(self.owner_turns.parked.len(), id);
+        }
+    }
+
+    pub(super) fn clear_command_owner(&mut self) {
+        self.owner_turns.owner = None;
+        if self.owner_turns.publish_busy {
+            self.turn_input_signal().set_busy_owner(self.owner_turns.parked.len(), 0);
+        }
     }
 
     pub(crate) fn defer_busy_owner_keys(&mut self, buffer: Value, command: Value, last: Value) -> bool {
@@ -506,3 +527,36 @@ impl ParkedTurn {
 #[cfg(test)]
 #[path = "owner_turn_cost_tests.rs"]
 mod cost;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_owners_stay_visible_while_parked_and_use_stable_buffer_ids() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(get-buffer-create "owner-a") (get-buffer-create "owner-b")"#).unwrap();
+        let a = vm.named_buffer("owner-a").unwrap();
+        let b = vm.named_buffer("owner-b").unwrap();
+        let feed = vm.quit_signal();
+        vm.share_quit_signal(feed.clone());
+        vm.enter_busy();
+        vm.note_command_owner(a);
+        let a_id = vm.busy_buffer_id(a).unwrap();
+        let b_id = vm.busy_buffer_id(b).unwrap();
+        assert_ne!(a_id, b_id);
+        vm.with_nested_turn(b, None, |vm| {
+            assert_eq!(feed.busy_owners(), [a_id]);
+            vm.note_command_owner(b);
+            assert_eq!(feed.busy_owners(), [a_id, b_id]);
+            vm.collect_compacting();
+            let a = vm.named_buffer("owner-a").unwrap();
+            let b = vm.named_buffer("owner-b").unwrap();
+            assert_eq!(vm.busy_buffer_id(a), Some(a_id));
+            assert_eq!(vm.busy_buffer_id(b), Some(b_id));
+        }).unwrap();
+        assert_eq!(feed.busy_owners(), [a_id]);
+        vm.clear_command_owner();
+        assert!(feed.busy_owners().is_empty());
+    }
+}

@@ -183,7 +183,9 @@ pub(in crate::render_thread::render_pass) fn draw_busy(
         .then(|| romacs_display_protocol::busy_logo::BusyLogoSample::at(age).glitch)
         .flatten();
     render.overlays.busy_glitched = glitch.is_some();
-    let caption = render.compositor.glyph_atlas.as_mut()
-        .map(|atlas| (crate::render_thread::busy_toast::LABEL, atlas));
-    renderer.render_busy_logo(surface_view, frame, size, glitch, caption, &mut render.overlays.busy_plate);
+    for area in frame.busy_logo_areas(&render.overlays.busy_owners) {
+        let caption = render.compositor.glyph_atlas.as_mut()
+            .map(|atlas| (crate::render_thread::busy_toast::LABEL, atlas));
+        renderer.render_busy_logo(surface_view, (frame, area), size, glitch, caption, &mut render.overlays.busy_plate);
+    }
 }
