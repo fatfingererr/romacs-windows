@@ -489,10 +489,8 @@ impl RenderApp {
     }
 
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw
-    /// until the last frame's callback, which a running animation keeps
-    /// pending, so a typed character behind a gliding cursor would wait out
-    /// the frame for nothing: a commit before the compositor's next frame
-    /// replaces the one it has. A key's scene draws whenever the surface
+    /// until the last frame's callback. A commit before the compositor's
+    /// next frame can replace the queued image. A key's scene draws when the surface
     /// replaces queued images; any other, with the display's slot spent,
     /// takes the platform's pace (`FrameCoordinator::scene_slot_open`). A
     /// redraw already asked for still brings its tick, which this draw has

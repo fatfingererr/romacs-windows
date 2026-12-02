@@ -1883,7 +1883,7 @@ fn evaluate(
                     continue;
                 }
                 // A key the command loop would only send to the selected
-                // terminal goes to its pty now (`Vm::terminal_passthrough_key'):
+                // terminal is handled now (`Vm::terminal_passthrough_key'):
                 // the keymaps decide, without the loop's cost per key.
                 if live && matches!(event, InputEvent::Key { pressed: true, .. })
                     && let Some(key) = native::translate(event.clone()) {
