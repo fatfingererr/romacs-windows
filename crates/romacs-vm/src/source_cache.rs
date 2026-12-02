@@ -55,6 +55,11 @@ impl romacs_snapshot::Schema for LambdaList {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// Only at rest, never copied (`Vm::lambda_lists`): a compiled closure
+    /// is this process's cache, which a copy starts without.
+    fn copy(&self, _: &mut romacs_snapshot::Copier) -> Self {
+        unreachable!("lambda lists are at rest: a copy holds none")
+    }
 }
 impl LambdaList {
     /// Each Value the entry holds, to VISIT: its closure and every object
