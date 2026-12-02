@@ -80,6 +80,7 @@ mod watchers;
 mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
+pub use command_loop::IdleRound;
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
@@ -165,8 +166,8 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
-mod type_names;
-mod known_symbols;
+mod known;
+pub(crate) use known::Known;
 mod fontify;
 mod change_hold;
 mod change_due;
@@ -1444,25 +1445,10 @@ pub struct Vm {
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
-    /// The slots insdel's bracket reads on every change, once resolved.
-    // GC_CLASS(Free)
-    change_slots: Option<insdel::ChangeSlots>,
-    /// The symbols the native typing path names on every key, each resolved
-    /// on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    typing_slots: [usize; insdel::TYPING_COUNT],
-    /// The symbols `type-of` names, each resolved on first use
-    /// (usize::MAX until then).
-    // GC_CLASS(Free)
-    type_slots: [usize; type_names::TYPE_NAME_COUNT],
-    /// The names window queries read (`window::WindowName`), each
+    /// The slots of the symbols the VM's Rust names (`known::Known`), each
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
-    window_slots: [usize; window::WINDOW_NAME_COUNT],
-    /// The symbols the VM's own primitives name (`known_symbols::Known`),
-    /// each resolved on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    known_slots: [usize; known_symbols::KNOWN_COUNT],
+    known_slots: [usize; known::KNOWN_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1638,30 +1624,10 @@ pub struct Vm {
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
     unswitchable_waits: u64,
-    /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
-    /// the evaluator's quit polls (quit.rs).
-    // GC_CLASS(Free)
-    quit_slots: [usize; 3],
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
-    /// The slots of `debug-on-event' and of the user signal events, in
-    /// host::USER_SIGNAL_NAMES's order (`Vm::debug_event_mask').
-    // GC_CLASS(Free)
-    debug_event_slots: [usize; 3],
-    /// `current-message' and `minibuffer-depth''s symbol slots, the symbols
-    /// Lisp read since startup calls (`Vm::echo_current').
-    // GC_CLASS(Free)
-    echo_function_slots: [usize; 2],
-    /// The symbol slots the timer primitives read (prims/timer.rs
-    /// `TIMER_SLOT_NAMES').
-    // GC_CLASS(Free)
-    pub(crate) timer_slots: [usize; 6],
-    /// The symbol slots the process wait reads (prims/process_wait.rs
-    /// `WAIT_SLOT_NAMES').
-    // GC_CLASS(Free)
-    pub(crate) wait_slots: [usize; crate::prim::prims::process_wait::WAIT_SLOTS],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -2043,11 +2009,7 @@ impl Vm {
             json_empty_vector: Value::NIL,
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
-            change_slots: None,
-            typing_slots: [usize::MAX; insdel::TYPING_COUNT],
-            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
-            window_slots: [usize::MAX; window::WINDOW_NAME_COUNT],
-            known_slots: [usize::MAX; known_symbols::KNOWN_COUNT],
+            known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
@@ -2099,12 +2061,7 @@ impl Vm {
             force_quit_count: 0,
             deferred_escapes: 0,
             unswitchable_waits: 0,
-            quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
-            debug_event_slots: [0; 3],
-            echo_function_slots: [0; 2],
-            timer_slots: [0; 6],
-            wait_slots: [0; crate::prim::prims::process_wait::WAIT_SLOTS],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2331,13 +2288,14 @@ impl Vm {
     /// this order: the quit polls', the face primitives', `debug-on-event''s
     /// and the user signals', and the echo guard's public functions.
     fn capture_symbol_slots(&mut self) {
-        self.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| self.slot(name));
+        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
-        let [usr2, usr1] = crate::host::USER_SIGNAL_NAMES;
-        self.debug_event_slots = ["debug-on-event", usr2, usr1].map(|name| self.slot(name));
-        self.echo_function_slots = ["current-message", "minibuffer-depth"].map(|name| self.slot(name));
-        self.timer_slots = crate::prim::prims::timer::TIMER_SLOT_NAMES.map(|name| self.slot(name));
-        self.wait_slots = crate::prim::prims::process_wait::WAIT_SLOT_NAMES.map(|name| self.slot(name));
+        use known::Known as K;
+        for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
+                  K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
+            self.known_slot(k);
+        }
+        for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
@@ -2641,10 +2599,11 @@ impl Vm {
                 .collect();
         }
         let macros = self.function_record();
+        let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
-            environment: Some(self.capture_layout(&names, outer, local_specials, Some(&b.code))),
+            environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
             captures: names.len(),
@@ -2744,6 +2703,7 @@ impl Vm {
             interpreting: self.mutator.interpreting_source,
         };
         let macros = self.lazy_record();
+        let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2755,7 +2715,7 @@ impl Vm {
             rest,
             sites: vec![],
             dynamic: Some(self.mutator.dynamic_scope),
-            environment: Some(self.capture_layout(&names, &b.env, &b.local_specials, None)),
+            environment: Some(environment),
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),

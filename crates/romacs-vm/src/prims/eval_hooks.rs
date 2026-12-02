@@ -112,7 +112,7 @@ fn local_next(cx: &mut Leaf<'_>, sym: Value, mut val: Value) -> std::result::Res
         let global = default_value(cx, sym)?.ok_or_else(|| Fault::VoidVariable(sym))?;
         if global != Value::NIL {
             return Ok(match cx.pair(global) {
-                Some((head, _)) if head != cx.known(crate::known_symbols::Known::Lambda) => Local::Global { val, global },
+                Some((head, _)) if head != cx.known_symbol(crate::known::Known::Lambda) => Local::Global { val, global },
                 _ => Local::Call { f: global, val },
             });
         }

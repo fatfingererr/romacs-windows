@@ -73,7 +73,7 @@ impl Leaf<'_> {
 
     /// FOR_EACH_PROCESS: the processes of Vprocess_alist, in order.
     pub(crate) fn process_values(&mut self) -> Vec<Value> {
-        let slot = self.vm.known_slot(crate::known_symbols::Known::ProcessAlist);
+        let slot = self.vm.known_slot(crate::known::Known::ProcessAlist);
         let mut tail = match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value };
         let mut out = Vec::new();
         while let Some((pair, rest)) = self.pair(tail) {
@@ -83,10 +83,6 @@ impl Leaf<'_> {
             tail = rest;
         }
         out
-    }
-    /// Whether any process exists, as a non-empty `process-list` says.
-    pub(crate) fn has_processes(&mut self) -> bool {
-        self.hidden_value(ALIST) != Value::NIL
     }
     pub(crate) fn process_list(&mut self) -> Value {
         let processes = self.process_values();

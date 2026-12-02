@@ -20,7 +20,7 @@ fn get_buffer_create(cx, name: Value; optional inhibit: Value) -> Step {
 
 /// `buffer-list-update-hook' run (`run-hooks'), natively, then RESULT.
 fn list_updated(cx: &mut Leaf<'_>, result: Value) -> Next {
-    let hook = cx.known(crate::known_symbols::Known::BufferListUpdateHook);
+    let hook = cx.known_symbol(Known::BufferListUpdateHook);
     match hook_walk::start(cx, hook)? {
         None => Ok(Step::Done(result)),
         Some(walk) => list_walk(cx, [&walk[..], &[result]].concat()),
@@ -148,7 +148,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 phase = SAVE;
                 if saved[K_INHIBIT] != Value::NIL { continue; }
                 cx.make_current(buffer);
-                let hook = cx.known(crate::known_symbols::Known::KillBufferQueryFunctions);
+                let hook = cx.known_symbol(Known::KillBufferQueryFunctions);
                 if let Some(walk) = hook_walk::start(cx, hook)? {
                     saved[K_WALK..].copy_from_slice(&walk);
                     phase = QUERYING;
@@ -160,7 +160,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             },
             SAVE => {
                 phase = HOOK;
-                let save = cx.known(crate::known_symbols::Known::KillBufferPossiblySave);
+                let save = cx.known_symbol(Known::KillBufferPossiblySave);
                 if live && cx.kill_asks_to_save(buffer)? && cx.fboundp(save) {
                     return hooks_call(cx, saved, SAVE, save, vec![buffer]);
                 }
@@ -169,7 +169,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 phase = RESTORE;
                 if saved[K_ALLOW] == Value::NIL || !live || saved[K_INHIBIT] != Value::NIL { continue; }
                 cx.make_current(buffer);
-                let hook = cx.known(crate::known_symbols::Known::KillBufferHook);
+                let hook = cx.known_symbol(Known::KillBufferHook);
                 if let Some(walk) = hook_walk::start(cx, hook)? {
                     saved[K_WALK..].copy_from_slice(&walk);
                     phase = HOOKING;
@@ -207,7 +207,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                     saved[K_TAIL] = rest;
                     continue;
                 }
-                let f = cx.known(crate::known_symbols::Known::KillBuffer);
+                let f = cx.known_symbol(Known::KillBuffer);
                 return call(saved, INDIRECTS, f, vec![other]);
             }
             // replace_buffer_in_windows (buffer.c:2044), skipped for a
@@ -215,7 +215,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             WINDOWS => {
                 phase = CURRENT;
                 if live && cx.windows_may_name(buffer) {
-                    let f = cx.known(crate::known_symbols::Known::ReplaceBufferInWindows);
+                    let f = cx.known_symbol(Known::ReplaceBufferInWindows);
                     return call(saved, WINDOWS, f, vec![buffer]);
                 }
             }
@@ -227,7 +227,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                     match other_choice(cx, buffer)? {
                         Some(other) => chosen(cx, &mut saved, other),
                         None => {
-                            let f = cx.known(crate::known_symbols::Known::OtherBuffer);
+                            let f = cx.known_symbol(Known::OtherBuffer);
                             return call(saved, CURRENT, f, vec![buffer]);
                         }
                     }
@@ -243,7 +243,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                         Some(other) if other == buffer => return Ok(Step::Done(Value::NIL)),
                         Some(_) => {}
                         None => {
-                            let f = cx.known(crate::known_symbols::Known::OtherBuffer);
+                            let f = cx.known_symbol(Known::OtherBuffer);
                             return call(saved, MINI, f, vec![buffer]);
                         }
                     }
@@ -253,7 +253,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             UNLOCK => {
                 phase = PROCESSES;
                 if live && let Some(truename) = cx.kill_unlocks(buffer)? {
-                    let f = cx.known(crate::known_symbols::Known::UnlockFile);
+                    let f = cx.known_symbol(Known::UnlockFile);
                     return call(saved, UNLOCK, f, vec![truename]);
                 }
             }
@@ -261,7 +261,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             // the process prelude.
             PROCESSES => {
                 phase = FINISH;
-                let f = cx.known(crate::known_symbols::Known::KillBufferProcesses);
+                let f = cx.known_symbol(Known::KillBufferProcesses);
                 if live && cx.buffer_process(buffer) != Value::NIL && cx.fboundp(f) {
                     return call(saved, PROCESSES, f, vec![buffer]);
                 }
@@ -281,7 +281,7 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
 /// must be called.
 fn other_choice(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
     let frame = cx.windows().decode_live_frame(Value::NIL)?;
-    let key = cx.known(crate::known_symbols::Known::BufferPredicate);
+    let key = cx.known_symbol(Known::BufferPredicate);
     if cx.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
     cx.other_buffer_unpredicated(buffer, false)
 }
@@ -350,7 +350,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 defsubr! { name = "other-buffer", gnu = "buffer.c:1758", effect = Global,
 fn other_buffer(cx; optional buffer: Value, visible_ok: Value, frame: Value) -> Step {
     let frame = cx.windows().decode_live_frame(frame)?;
-    let key = cx.known(crate::known_symbols::Known::BufferPredicate);
+    let key = cx.known_symbol(Known::BufferPredicate);
     let pred = cx.windows().stored_frame_parameter(frame, key)?;
     if pred != Value::NIL {
         let order = cx.lifecycle_list();

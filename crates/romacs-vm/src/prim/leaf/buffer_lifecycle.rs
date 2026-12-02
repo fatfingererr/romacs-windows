@@ -2,7 +2,6 @@ use super::*;
 use crate::prim::Out;
 use crate::data::Object;
 
-/// The `replace-buffer-in-windows` window.el defined (`note_window_replacer`).
 impl Vm {
     pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
         match self.object_if(value) {
@@ -88,10 +87,10 @@ impl Leaf<'_> {
     /// GNU calls it at each; window.el's own does nothing for a buffer no
     /// window names but walk the windows.
     pub fn windows_may_name(&mut self, buffer: Value) -> bool {
-        let symbol = self.known(crate::known_symbols::Known::ReplaceBufferInWindows);
+        let symbol = self.known_symbol(Known::ReplaceBufferInWindows);
         let function = self.symbol_function(symbol).unwrap_or(Value::NIL);
         if function == Value::NIL { return false; }
-        let slot = self.vm.known_slot(crate::known_symbols::Known::WindowReplacer);
+        let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         function != self.vm.var(slot)
             || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
     }
@@ -99,7 +98,7 @@ impl Leaf<'_> {
     /// window.el makes it: the function a kill may skip while the cell holds
     /// exactly it, not advice around it.
     pub fn note_window_replacer(&mut self, definition: Value) {
-        let slot = self.vm.known_slot(crate::known_symbols::Known::WindowReplacer);
+        let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         self.vm.set_var(slot, definition);
     }
     /// buffer.c candidate_buffer: B can be `other-buffer''s choice against
@@ -152,7 +151,7 @@ impl Leaf<'_> {
         }
         if buffer != current { return Ok(Some(current)); }
         let frame = self.windows().decode_live_frame(Value::NIL)?;
-        let key = self.known(crate::known_symbols::Known::BufferPredicate);
+        let key = self.known_symbol(Known::BufferPredicate);
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
         self.other_buffer_unpredicated(buffer, false)
     }
@@ -179,7 +178,7 @@ impl Leaf<'_> {
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         if !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) { return Ok(None); }
-        let symbol = self.known(crate::known_symbols::Known::BufferFileTruename);
+        let symbol = self.known_symbol(Known::BufferFileTruename);
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))
     }

@@ -24,17 +24,15 @@ pub struct Idle {
     pub delay: Option<Duration>,
 }
 
-/// One idle pass (`romacs--idle-round`, romacs-vm's command_loop/idle.rs):
-/// file notification events (read_char's special events), process output
-/// and worker (isolate) messages, each every pass so a busy connection
-/// never starves the workers, ripe timers, the idle auto-save (with
-/// AUTO_SAVE), then, on a pass where none of those ran and no message
+/// One idle pass (`Vm::idle_round`, romacs-vm's command_loop/idle.rs, run
+/// from Rust): file notification events (read_char's special events),
+/// process output and worker (isolate) messages, each every pass so a busy
+/// connection never starves the workers, ripe timers, the idle auto-save
+/// (with AUTO_SAVE), then, on a pass where none of those ran and no message
 /// waits to be shown, whether to collect. Each enters Lisp only for the
 /// work it finds.
-const IDLE: &str = "(romacs--idle-round nil)";
-const IDLE_AUTO_SAVE: &str = "(romacs--idle-round t)";
-
-/// With AUTO_SAVE, the idle auto-save (lisp/vm/keyboard.el) is checked
+///
+/// With AUTO_SAVE, the idle auto-save (`romacs--auto-save`) is checked
 /// too, once the command loop's Lisp half is installed, and its delay joins
 /// the timers'. A save that ran is redisplayed, as read_char's is: its
 /// hooks may change buffers. The loop leaves it out while a paint it has
@@ -44,27 +42,21 @@ const IDLE_AUTO_SAVE: &str = "(romacs--idle-round t)";
 /// code it compiled retires too. A key press arriving while it still
 /// marks abandons it (`Vm::collect_garbage_until_key'): the key is read
 /// at once, and the collection waits for the next quiet moment.
-/// The pass is `read_char`'s wait (`Vm::eval_as_wait`): a C-g that ends it,
+/// The pass is `read_char`'s wait (as `Vm::eval_as_wait`'s): a C-g that ends it,
 /// typed as it began or left by a timer (`with-local-quit`), is the next
 /// key read, and the pass counts as having run.
 pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
-    let Some(value) = vm.eval_as_wait(if auto_save { IDLE_AUTO_SAVE } else { IDLE })? else {
+    let Some(round) = vm.idle_round(auto_save)? else {
         return Ok(Idle { ran: true, message: false, delay: None });
     };
-    let (ran, rest) = value.cons_pair()?;
-    let ran = !ran.is_nil();
-    let (message, rest) = rest.cons_pair()?;
-    let message = !message.is_nil();
-    let (micros, rest) = rest.cons_pair()?;
-    let delay = if micros.is_nil() { None } else { Some(Duration::from_micros(micros.as_integer()?.max(0) as u64)) };
-    if !rest.cons_pair()?.0.is_nil() {
+    if round.collect {
         vm.collect_garbage_until_key();
     }
-    // Idle from the form on (`romacs--timer-check-idle'): until a live
+    // Idle from the round on: until a live
     // image is due, the wait wakes when it will be; once it is, the wait
     // begins its pass at the next quiet moment (`live_image::wait`).
-    let delay = sooner(delay, vm.live_image_due().filter(|left| !left.is_zero()));
-    Ok(Idle { ran, message, delay })
+    let delay = sooner(round.delay, vm.live_image_due().filter(|left| !left.is_zero()));
+    Ok(Idle { ran: round.ran, message: round.message, delay })
 }
 
 /// Whether EVENT is input that ends idleness: a key press that is an event

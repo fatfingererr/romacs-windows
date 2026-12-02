@@ -2677,7 +2677,7 @@ impl Vm {
         property: Value,
     ) -> std::result::Result<Value, crate::prim::Fault> {
         use crate::prim::Fault;
-        let slot = self.change_slots().environment;
+        let slot = self.known_slot(Known::OverridingPlistEnvironment);
         let environment = self.change_value(slot)?;
         if let Some(entry) = self.text_property_find(environment, |entry| {
             self.cons_pair(entry).is_ok_and(|(key, _)| key == category)
@@ -2827,7 +2827,7 @@ impl Vm {
         object: Value,
         range: std::ops::Range<ByteOffset>,
     ) -> std::result::Result<(), crate::prim::Fault> {
-        let slot = self.change_slots().read_only;
+        let slot = self.known_slot(Known::BufferReadOnly);
         let read_only = self.change_value(slot)?;
         self.check_text_edit(object, range, read_only)
     }
@@ -2843,7 +2843,7 @@ impl Vm {
         // No character reads either property: the buffer's own state decides.
         let nowhere = self.textget_nowhere(object, &[Key::READ_ONLY, Key::INHIBIT_READ_ONLY]);
         if nowhere && read_only == Value::NIL { return Ok(()); }
-        let slot = self.change_slots().inhibit_read_only;
+        let slot = self.known_slot(Known::InhibitReadOnly);
         let inhibit = self.change_value(slot)?;
         let read_only = read_only != Value::NIL && inhibit == Value::NIL;
         if nowhere {

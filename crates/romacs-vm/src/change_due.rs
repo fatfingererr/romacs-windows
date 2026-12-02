@@ -16,7 +16,7 @@ impl Vm {
 
     /// Whether `inhibit-modification-hooks' is set.
     pub(crate) fn change_inhibited(&mut self) -> Faulty<bool> {
-        let slot = self.change_slots().inhibit_hooks;
+        let slot = self.known_slot(Known::InhibitModificationHooks);
         Ok(self.change_value(slot)? != Value::NIL)
     }
 
@@ -24,20 +24,23 @@ impl Vm {
     /// and set, `saved-region-selection' is nil, and `select-active-regions'
     /// asks for it under `transient-mark-mode' (`only' for a temporary one).
     pub(crate) fn selection_due(&mut self) -> Faulty<bool> {
-        let slots = self.change_slots();
-        if self.change_value(slots.mark_active)? == Value::NIL { return Ok(false); }
+        let mark_active_slot = self.known_slot(Known::MarkActive);
+        let saved_selection_slot = self.known_slot(Known::SavedRegionSelection);
+        let select_regions_slot = self.known_slot(Known::SelectActiveRegions);
+        let transient_mark_slot = self.known_slot(Known::TransientMarkMode);
+        if self.change_value(mark_active_slot)? == Value::NIL { return Ok(false); }
         let buffer = self.buffer_cell();
         let marked = self.buffer_mark_value(buffer)
             .is_some_and(|mark| matches!(self.object_if(mark), Some(Object::Marker(m)) if m.buffer != Value::NIL));
         // A void `saved-region-selection' (no simple.el) asks for none.
-        let saved = self.variable_value(slots.saved_selection).map_err(Fault::Error)?;
+        let saved = self.variable_value(saved_selection_slot).map_err(Fault::Error)?;
         if !marked || saved != Value::NIL { return Ok(false); }
         // GNU's simple.el always sets the extractor; one that is nil saves
         // nothing (no simple.el), as the Lisp bracket did.
         let extract = self.slot("region-extract-function");
         if self.change_value(extract)? == Value::NIL { return Ok(false); }
-        let select = self.change_value(slots.select_regions)?;
-        let transient = self.change_value(slots.transient_mark)?;
+        let select = self.change_value(select_regions_slot)?;
+        let transient = self.change_value(transient_mark_slot)?;
         let only = Value::reference(self.slot("only") + 1, 7);
         Ok(if select == only {
             self.cons_pair(transient).is_ok_and(|(head, _)| head == only)
@@ -51,10 +54,11 @@ impl Vm {
     /// only a local `syntax-ppss-flush-cache' over a nil default, and the
     /// buffer has no overlays.
     pub(crate) fn after_change_deferred(&mut self) -> Faulty<bool> {
-        let slots = self.change_slots();
-        if self.change_value(slots.combine)? == Value::NIL { return Ok(false); }
-        let before = self.change_value(slots.before)?;
-        if before != Value::NIL && !self.only_ppss_flush(before, slots.before)? { return Ok(false); }
+        let combine_slot = self.known_slot(Known::CombineAfterChangeCalls);
+        let before_slot = self.known_slot(Known::BeforeChangeFunctions);
+        if self.change_value(combine_slot)? == Value::NIL { return Ok(false); }
+        let before = self.change_value(before_slot)?;
+        if before != Value::NIL && !self.only_ppss_flush(before, before_slot)? { return Ok(false); }
         let index = self.buffer_index().map_err(Fault::Error)?;
         Ok(!self.buffer_has_overlays(index))
     }
@@ -72,7 +76,7 @@ impl Vm {
     /// Changes deferred under `combine-after-change-calls' wait to be run
     /// (the Lisp half's queue, void before it is installed).
     pub(crate) fn after_changes_pending(&mut self) -> Faulty<bool> {
-        let slot = self.change_slots().combined;
+        let slot = self.known_slot(Known::RomacsCombinedChanges);
         self.changes_pending_in(slot)
     }
 
