@@ -2349,10 +2349,15 @@ pub(crate) fn hosted_rows_end(vm: &mut Vm, window: Value, start: i64, rows: i64)
 }
 
 /// The first position from POS before END where redisplay calls
-/// `fontification-functions` in the current buffer as WINDOW shows it
-/// (`Leaf::fontify_next`).
-pub(crate) fn fontify_next(vm: &mut Vm, window: Value, pos: i64, end: i64) -> std::result::Result<Option<i64>, Fault> {
-    Leaf::new(vm).fontify_next(window, pos, end, false)
+/// `fontification-functions` in the current buffer as WINDOW shows it,
+/// PAST the stretch a call at POS left as it was (`Leaf::fontify_next`).
+pub(crate) fn fontify_next(vm: &mut Vm, window: Value, pos: i64, end: i64, past: bool) -> std::result::Result<Option<i64>, Fault> {
+    Leaf::new(vm).fontify_next(window, pos, end, past)
+}
+
+/// The current buffer's `point-max`.
+pub(crate) fn point_max(vm: &mut Vm) -> std::result::Result<i64, Fault> {
+    Ok(Leaf::new(vm).buffer_shape()?.zv)
 }
 
 /// The effective `text-quoting-style' (Leaf::text_quoting_style).
