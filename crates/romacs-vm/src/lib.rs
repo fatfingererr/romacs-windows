@@ -1445,9 +1445,6 @@ pub struct Vm {
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
-    /// The slots insdel's bracket reads on every change, once resolved.
-    // GC_CLASS(Free)
-    change_slots: Option<insdel::ChangeSlots>,
     /// The slots of the symbols the VM's Rust names (`known::Known`), each
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
@@ -1627,18 +1624,10 @@ pub struct Vm {
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
     unswitchable_waits: u64,
-    /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
-    /// the evaluator's quit polls (quit.rs).
-    // GC_CLASS(Free)
-    quit_slots: [usize; 3],
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
-    /// The symbol slots the process wait reads (prims/process_wait.rs
-    /// `WAIT_SLOT_NAMES').
-    // GC_CLASS(Free)
-    pub(crate) wait_slots: [usize; crate::prim::prims::process_wait::WAIT_SLOTS],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -2020,7 +2009,6 @@ impl Vm {
             json_empty_vector: Value::NIL,
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
-            change_slots: None,
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
@@ -2073,9 +2061,7 @@ impl Vm {
             force_quit_count: 0,
             deferred_escapes: 0,
             unswitchable_waits: 0,
-            quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
-            wait_slots: [0; crate::prim::prims::process_wait::WAIT_SLOTS],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2302,14 +2288,14 @@ impl Vm {
     /// this order: the quit polls', the face primitives', `debug-on-event''s
     /// and the user signals', and the echo guard's public functions.
     fn capture_symbol_slots(&mut self) {
-        self.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| self.slot(name));
+        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
         for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,
                   K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
             self.known_slot(k);
         }
-        self.wait_slots = crate::prim::prims::process_wait::WAIT_SLOT_NAMES.map(|name| self.slot(name));
+        for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
