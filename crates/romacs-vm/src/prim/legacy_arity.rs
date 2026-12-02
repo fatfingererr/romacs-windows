@@ -16,7 +16,6 @@ pub(super) fn arity(primitive: Primitive) -> (usize, Option<usize>) {
         | Length
         | Nreverse
         | CopySequence
-        | SetBuffer
         | GotoChar
         | CharToByte
         | ByteToChar
@@ -119,7 +118,7 @@ pub(super) fn arity(primitive: Primitive) -> (usize, Option<usize>) {
         | SetWindowParameter
         | MakeObsolete
         | SetAdvertisedCallingConvention => (3, Some(3)),
-        CurrentBuffer | Point | PointMin | PointMax | Widen
+        Point | PointMin | PointMax | Widen
         | BufferString | EncodeBufferUtf8 | DecodeBufferUtf8 | CacheStats | CacheClear
         | CacheEntries | MakeMarker | SyntaxTable | StandardSyntaxTable | SelectedWindow
         | SelectedFrame | CurrentGlobalMap | EmacsLispMode | Daemonp
