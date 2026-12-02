@@ -4,7 +4,8 @@
 
 ;;; Commentary:
 
-;; A reply's top-level pipe tables are drawn as grids once it ends.
+;; A reply's top-level pipe tables are drawn as grids as soon as they are
+;; final while it streams (romacs-agent-log-faces.el), the rest once it ends.
 ;; Their source, width state and grid length are in `romacs-agent-log-table'.
 ;; On a width change the windows' spans refit first, then the rest at idle.
 
@@ -32,19 +33,6 @@
 less a margin."
   (max 20 (- (romacs-agent-log-tables--window-width) 2)))
 
-(defun romacs-agent-log-tables--pad-markup (grid)
-  "In GRID, pad hidden inline markup to keep the following cells aligned."
-  (with-temp-buffer
-    (insert grid)
-    (romacs-markdown-hide-markup (point-min) (point-max))
-    (let ((at (point-min)))
-      (while (setq at (text-property-any at (point-max) 'invisible 'romacs-markdown-markup))
-        (let ((end (next-single-property-change at 'invisible nil (point-max))))
-          (while (< at end)
-            (aset grid (- at (point-min)) ?\s)
-            (setq at (1+ at)))))))
-  grid)
-
 (defun romacs-agent-log-tables--grid (source width)
   "Draw SOURCE at WIDTH, keeping the source and (NATURAL . SQUEEZED).
 SQUEEZED is the drawn width when the grid needs more room."
@@ -52,8 +40,7 @@ SQUEEZED is the drawn width when the grid needs more room."
               (grid (car rendered))
               (natural (cdr rendered)))
     (unless (string-suffix-p "\n" source) (setq grid (string-remove-suffix "\n" grid)))
-    (propertize (romacs-agent-log-tables--pad-markup grid)
-                'romacs-agent-log-table (list source (cons natural (and (< width natural) width)) (length grid)))))
+    (propertize grid 'romacs-agent-log-table (list source (cons natural (and (< width natural) width)) (length grid)))))
 
 (defconst romacs-agent-log-tables--drawn
   '(face invisible display fontified composition romacs-agent-log-table)
@@ -85,17 +72,26 @@ its entry and round on the first character, the rest throughout."
               (setq at next))))))
     (length grid)))
 
-(defun romacs-agent-log-tables-draw (start end)
+(defun romacs-agent-log-tables-draw (start end &optional closed)
   "Draw each top-level pipe table of the reply START..END as a grid at
-the chat's width."
+the chat's width, but for one drawn already; with CLOSED, only those
+text follows, as a reply streams.  Return where the last one
+drawn ends, if any."
   (when-let* (((save-excursion (goto-char start) (search-forward "|" end t)))
-              (tables (cl-remove-if-not (lambda (block) (and (eq (car block) 'table) (eql (plist-get (nthcdr 3 block) :depth) 0)))
-                                  (romacs-markdown-blocks start end))))
-    (let ((width (romacs-agent-log-tables--width)))
+              (tables (cl-remove-if-not (lambda (block)
+                                          (and (eq (car block) 'table) (eql (plist-get (nthcdr 3 block) :depth) 0)
+                                               ;; Text after it: the table ended before it.
+                                               (or (not closed)
+                                                   (save-excursion (goto-char (nth 2 block)) (re-search-forward "[^ \t\n]" end t)))))
+                                        (romacs-markdown-blocks start end))))
+    (let ((width (romacs-agent-log-tables--width)) last)
       ;; From the last, so the places of those before stay.
       (pcase-dolist (`(,_ ,beg ,stop . ,_) (reverse tables))
-        (when-let* ((grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width)))
-          (romacs-agent-log-tables--put beg stop grid))))))
+        (when-let* (((not (get-text-property beg 'romacs-agent-log-table)))
+                    (grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width)))
+          (let ((length (romacs-agent-log-tables--put beg stop grid)))
+            (setq last (or last (+ beg length))))))
+      last)))
 
 (defun romacs-agent-log-tables--refit-next (from to width)
   "Check the first table in FROM..TO at WIDTH and return its new end."

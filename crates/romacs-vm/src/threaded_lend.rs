@@ -22,6 +22,13 @@ struct EngineKey;
 // SAFETY: the one key; it reaches only this module's collecting operations.
 unsafe impl Key for EngineKey {}
 
+/// A test's permission, minted as the top level mints one: a test's own
+/// engine runs keep no Value in a Rust local across their calls.
+#[cfg(test)]
+pub(super) fn test_gc<'b>() -> Gc<'static, 'b> {
+    Gc::top(&EngineKey)
+}
+
 // SAFETY: a primitive is an index into the static primitive table.
 unsafe impl Plain for Primitive {}
 
@@ -272,6 +279,14 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
     vm.mutator.rooted_write = rooted;
     out
 }
+/// WAIT at a lend (`Vm::block`): the one way a turn blocks where other turns
+/// may run and the collector with them. Its caller has rooted every Value it
+/// holds and its engine is suspended. The poll's events, one per descriptor,
+/// or its errno.
+pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
+    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+}
+
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
 pub(crate) fn bind_from<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, slot: usize, frame: &RootFrame, i: usize) -> Result<()> {
     m.request(&EngineKey, gc, |vm| rooted_writer(vm, |vm| {

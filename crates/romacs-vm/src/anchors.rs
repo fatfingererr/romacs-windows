@@ -16,6 +16,16 @@ pub struct Anchor {
     slot: u32,
     generation: u32,
 }
+impl Anchor {
+    /// The handle in 62 bits, as a fixnum holds it (`change_hold.rs`): a
+    /// generation fits in 30.
+    pub(crate) fn bits(self) -> u64 {
+        (u64::from(self.generation) << 32) | u64::from(self.slot)
+    }
+    pub(crate) fn from_bits(bits: u64) -> Self {
+        Anchor { slot: bits as u32, generation: (bits >> 32) as u32 }
+    }
+}
 const NIL: u32 = u32::MAX;
 #[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 struct Node {
