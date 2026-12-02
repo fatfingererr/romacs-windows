@@ -196,6 +196,9 @@ impl Reads {
     pub(crate) fn idle(&self) -> bool {
         self.acts.is_empty()
     }
+    pub(crate) fn waiting_for_first_command_key(&self) -> bool {
+        matches!(&self.acts[..], [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::waiting_for_first_command_key))
+    }
     /// Every Value the live reads hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         for act in &mut self.acts {

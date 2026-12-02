@@ -62,7 +62,6 @@ pub(crate) struct WaitRecord {
     pub(crate) debug_events: bool,
     /// The wait of `accept-process-output''s loop, whose Lisp runs the
     /// timers, filters and sentinels around it.
-    #[expect(dead_code, reason = "read by the turn scheduler that parks waits (lane erlang-elisp)")]
     pub(crate) pumps: bool,
 }
 
@@ -91,8 +90,17 @@ impl WaitRecord {
         Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false }
     }
     /// The time left until its deadline (None, for ever).
-    fn left(&self) -> Option<Duration> {
+    pub(super) fn left(&self) -> Option<Duration> {
         self.deadline.map(|end| if end <= past() { Duration::ZERO } else { end.saturating_duration_since(crate::host::monotonic()) })
+    }
+
+    pub(super) fn ready(&self, quit: &QuitSignal, debug: u8) -> std::io::Result<Option<Vec<i16>>> {
+        let quit = match self.quit { Quit::Never => false, Quit::Pressed => quit.pressed(), Quit::Due => quit.due() };
+        if quit || self.debug_events && crate::host::user_signal_waiting(debug) {
+            return Ok(Some(vec![0; self.fds.len()]));
+        }
+        let events = crate::subprocess::poll_now(&self.fds)?;
+        Ok((events.iter().any(|&event| event != 0) || self.left().is_some_and(|left| left.is_zero())).then_some(events))
     }
 }
 
@@ -102,6 +110,7 @@ const BUSY: u32 = 1 << 31;
 const DEADLINE: u32 = 1 << 30;
 pub(super) const INPUT_PENDING: u32 = 1 << 29;
 pub(super) const TURN_EXIT: u32 = 1 << 28;
+const TURN_PARKED: u32 = 1 << 27;
 pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT;
 const PRESSES: u32 = 0xffff;
 
@@ -140,9 +149,24 @@ impl QuitSignal {
     /// The input thread's `C-g': counted, and true, when the evaluator is
     /// busy; false when it waits for input, which then reads the key itself.
     pub fn interrupt(&self) -> bool {
+        self.count_interrupt(BUSY)
+    }
+
+    /// Once the VM has parked turns, read the key in the selected window
+    /// so the command loop can choose the turn to interrupt.
+    pub fn interrupt_from_host(&self) -> bool {
+        self.count_interrupt(BUSY | TURN_PARKED)
+    }
+
+    fn count_interrupt(&self, mask: u32) -> bool {
         self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-            (word & BUSY != 0).then(|| if word & PRESSES == PRESSES { word } else { word + 1 })
+            (word & mask == BUSY).then(|| if word & PRESSES == PRESSES { word } else { word + 1 })
         }).is_ok()
+    }
+
+    pub(super) fn set_turn_parked(&self, parked: bool) {
+        if parked { self.word.fetch_or(TURN_PARKED, Ordering::Release); }
+        else { self.word.fetch_and(!TURN_PARKED, Ordering::Release); }
     }
 
     /// Mark the evaluator busy (it runs Lisp that may quit) or waiting for
@@ -154,7 +178,7 @@ impl QuitSignal {
             self.since.store(clock(), Ordering::Relaxed);
         }
         let previous = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT) })
+            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED) })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
     }

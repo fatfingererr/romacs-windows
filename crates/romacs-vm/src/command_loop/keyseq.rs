@@ -96,6 +96,8 @@ pub(crate) struct KeyseqFrame {
 }
 
 impl KeyseqFrame {
+    pub(super) fn waiting_for_first_command_key(&self) -> bool { self.command && !self.started }
+
     fn new((dont_downcase_last, command, can_return_switch_frame): (bool, bool, bool)) -> Self {
         let scan = Scan::new(Value::NIL);
         Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None,
@@ -415,6 +417,7 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> 
 /// one: false at the end of an executing macro with nothing requeued.
 fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
     let f = frame(vm, depth);
+    if f.state == State::End { return Some(false); }
     if f.n < f.mock {
         let key = f.keybuf[f.n];
         f.key = key;
@@ -467,6 +470,10 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     let kept = m.leaf((depth, read.is_ok() && cleared.is_ok()), |vm, (depth, ok)| {
         if !ok { return false; }
         let key = vm.reads.act(depth).result;
+        if key == Value::NIL && vm.owner_idle_ready() {
+            frame(vm, depth).state = State::End;
+            return false;
+        }
         let delay = (frame(vm, depth).n > 0 || !frame(vm, depth).can_return_switch_frame) && switch_frame_p(vm, key);
         let f = frame(vm, depth);
         f.key = key;

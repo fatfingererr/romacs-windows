@@ -341,11 +341,19 @@ impl Vm {
         self.run_command_step("romacs--run-host-command")
     }
     pub(super) fn run_command_step(&mut self, entry: &'static str) -> Result<CommandOutcome> {
+        let owns_owner = self.owner_turns.owner.is_none();
         let ran = threaded::toplevel(self, entry, run_host_command);
         // An embedder's request ends as `eval_source`'s does: a pending escape
         // retired, a collection due served, then what collections left.
         // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
-        self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone))?;
+        let finished = self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone));
+        let replayed = if finished.is_ok() {
+            // REENTRY(finish_owner_input, clean): the finished command's outcome is owned text
+            self.finish_owner_input()
+        } else { Ok(()) };
+        if owns_owner { self.owner_turns.owner = None; }
+        finished?;
+        replayed?;
         self.finish_turn_exit();
         let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });

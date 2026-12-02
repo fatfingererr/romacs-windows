@@ -199,6 +199,7 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);
+        fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool;
         fn images_behind(&mut self) -> bool;
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;

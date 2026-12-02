@@ -3,7 +3,8 @@ mod gnu_lisp;
 #[path = "support/own_test.rs"]
 mod own_test;
 
-use romacs_vm::{CommandEvent, Vm};
+use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm, WindowEnd};
+use std::time::Duration;
 
 fn text(vm: &mut Vm, form: &str) -> String {
     vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
@@ -92,6 +93,10 @@ fn eval_expression_parks_in_its_real_command_step() {
           (string-to-list "(let ((n 0)) (dotimes (i 200000000) (setq n (1+ n))) (message \"%d\" n))")
           (list 13)))
       (defun s1-after-read () (interactive) (setq s1-events (list this-command)))
+      (push 's1-after-read romacs-busy-buffer-commands)
+      (add-hook 'post-command-hook
+        (lambda () (when (eq this-command 'eval-expression)
+                     (push this-command s1-events))))
       (global-set-key [f8] 's1-after-read))"#);
     queue(&mut vm, &["f8"]);
     let outcome = vm.host_command().unwrap();
@@ -100,7 +105,7 @@ fn eval_expression_parks_in_its_real_command_step() {
     assert_eq!(vm.owner_turn_counts().0, 1, "{:?}", vm.owner_turn_counts());
     assert_eq!(vm.owner_turn_binding_depth(), 0);
     eprintln!("M-: depth={} turns={:?}", vm.owner_turn_binding_depth(), vm.owner_turn_counts());
-    assert_eq!(text(&mut vm, "(list (car values) s1-events)"), "(\"200000000\" (s1-after-read))");
+    assert_eq!(text(&mut vm, "(list (car values) s1-events)"), "(\"200000000\" (eval-expression s1-after-read))");
 }
 
 #[test]
@@ -132,6 +137,7 @@ fn a_long_nested_command_services_input_before_returning_to_its_caller() {
     text(&mut vm, r#"(progn
       (global-set-key [f5] (lambda () (interactive)
         (push 'b-start s1-events)
+        (switch-to-buffer (get-buffer-create "turn-C"))
         (let ((n 0)) (dotimes (i 12000000) (setq n (1+ n))))
         (push 'b-end s1-events)))
       (global-set-key [f6] (lambda () (interactive) (push 'c s1-events))))"#);
@@ -141,4 +147,156 @@ fn a_long_nested_command_services_input_before_returning_to_its_caller() {
       (reverse s1-events))"#).unwrap();
     assert_eq!(result, "(b-start c b-end)");
     assert_eq!(vm.owner_turn_counts().0, 2);
+}
+
+fn pumping_waits() -> Vm {
+    let mut vm = bootstrap();
+    text(&mut vm, r#"(progn
+      (defvar s1-pa (make-process :name "s1-pa" :command '("cat")
+                       :connection-type 'pipe :noquery t :filter #'ignore))
+      (defvar s1-pb (make-process :name "s1-pb" :command '("cat")
+                       :connection-type 'pipe :noquery t :filter #'ignore))
+      (global-set-key [f8] (lambda () (interactive)
+        (push 'b-start s1-events)
+        (accept-process-output s1-pb 1)
+        (push 'b-end s1-events))))"#);
+    vm
+}
+
+#[test]
+fn an_independent_pumping_wait_finishes_above_an_outer_wait() {
+    let mut vm = pumping_waits();
+    queue(&mut vm, &["f8"]);
+    let got = vm.run_owner_form("turn-A", "(progn (accept-process-output s1-pa 10) (reverse s1-events))").unwrap();
+    assert_eq!(got, "(b-start b-end)");
+    assert!(vm.owner_turn_pumping_overlaps() > 0);
+}
+
+#[test]
+fn the_inner_pump_credits_output_to_the_restored_wait() {
+    let mut vm = pumping_waits();
+    text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
+      (process-send-string s1-pa "data\n")
+      (push (accept-process-output s1-pa 1) s1-events)))"#);
+    queue(&mut vm, &["f8"]);
+    let got = vm.run_owner_form("turn-A", "(list (accept-process-output s1-pa 10) s1-events)").unwrap();
+    assert_eq!(got, "(t (t))");
+    assert_eq!(vm.owner_turn_ready_while_buried().0, 1);
+}
+
+#[test]
+fn a_throw_from_the_inner_pump_does_not_reach_the_outer_catch() {
+    let mut vm = pumping_waits();
+    text(&mut vm, r#"(progn
+      (set-process-filter s1-pa (lambda (_process _data)
+        (push 'filter s1-events)
+        (throw 's1-outer 'wrong-turn)))
+      (global-set-key [f8] (lambda () (interactive)
+        (process-send-string s1-pa "data\n")
+        (accept-process-output s1-pa 1)
+        (push 'b-end s1-events))))"#);
+    queue(&mut vm, &["f8"]);
+    let got = vm.run_owner_form("turn-A", "(catch 's1-outer (list (accept-process-output s1-pa 10) (reverse s1-events)))").unwrap();
+    assert_eq!(got, "(t (filter b-end))");
+    assert_eq!(vm.owner_turn_callback_no_catch(), 1);
+}
+
+struct IdleKeyboard(Option<CommandEvent>);
+
+impl HostInput for IdleKeyboard {
+    fn input_pending(&mut self) -> bool { self.0.is_some() }
+
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String> {
+        if let Some(key) = self.0.take() { return Ok(HostEvent::Key(key)); }
+        std::thread::sleep(timeout.unwrap_or(Duration::from_millis(40)));
+        Ok(HostEvent::Timeout)
+    }
+}
+
+#[test]
+fn a_non_pumping_wait_runs_the_keyboard_idle_round_after_a_command() {
+    let mut vm = bootstrap();
+    text(&mut vm, r#"(global-set-key [f8] (lambda () (interactive)
+      (push 'command s1-events)
+      (run-at-time 0.02 nil (lambda () (push 'idle-timer s1-events)))))"#);
+    vm.set_host_input(Some(Box::new(IdleKeyboard(Some(CommandEvent::Named("f8".into()))))));
+    let got = vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1") (reverse s1-events))"#).unwrap();
+    assert_eq!(got, "(command idle-timer)");
+}
+
+fn select_a_and_show_b(vm: &mut Vm) {
+    text(vm, r#"(progn (switch-to-buffer "turn-A")
+       (set-window-buffer (split-window-right) "turn-B")
+       (global-set-key [f9] 'other-window))"#);
+}
+
+#[test]
+fn non_pumping_wait_replays_the_owners_keys_after_the_form_ends() {
+    for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
+        let mut vm = bootstrap();
+        select_a_and_show_b(&mut vm);
+        vm.set_gc_moving(moving);
+        vm.set_gc_verify(verify);
+        vm.set_gc_stress(stress);
+        vm.push_owner_input([CommandEvent::Character('a' as i64), CommandEvent::Character('z' as i64),
+            CommandEvent::Named("f9".into()), CommandEvent::Character('b' as i64)]);
+        let got = vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1")
+            (list (buffer-string) (with-current-buffer "turn-B" (buffer-string))))"#).unwrap();
+        assert_eq!(got, "(\"\" \"b\")");
+        assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), "\"az\"");
+        assert_eq!(text(&mut vm, "(buffer-name (window-buffer (selected-window)))"), "\"turn-B\"");
+    }
+}
+
+#[test]
+fn control_g_in_a_reaches_the_parked_wait() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    vm.push_owner_input([CommandEvent::Character(romacs_vm::QUIT_CHAR)]);
+    let got = vm.run_owner_form("turn-A", r#"(condition-case nil
+        (progn (shell-command "sleep 1") 'completed)
+      (quit 'quit))"#).unwrap();
+    assert_eq!(got, "quit");
+    assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-B" (buffer-string))"#), "\"\"");
+}
+
+#[test]
+fn control_g_reaches_the_owner_after_the_real_eval_minibuffer_closed() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (setq noninteractive nil)
+      (advice-add 'romacs--minibuf-enter-check :around
+        (lambda (original)
+          (let ((executing-kbd-macro (or executing-kbd-macro (and unread-command-events t))))
+            (funcall original))))
+      (setq unread-command-events
+        (append (kbd "M-:")
+          (string-to-list "(condition-case nil (progn (shell-command \"sleep 1\") 'completed) (quit 'owner-quit))")
+          (list 13))))"#);
+    vm.push_owner_input([CommandEvent::Character(romacs_vm::QUIT_CHAR)]);
+    let outcome = vm.host_command().unwrap();
+    assert_eq!(outcome.command.as_deref(), Some("eval-expression"));
+    assert_eq!(text(&mut vm, "(car values)"), "owner-quit");
+}
+
+#[test]
+fn extended_command_reads_while_busy_and_dispatches_afterwards() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (setq noninteractive nil)
+      (advice-add 'romacs--minibuf-enter-check :around
+        (lambda (original)
+          (let ((executing-kbd-macro (or executing-kbd-macro unread-command-events
+                                         unread-post-input-method-events)))
+            (funcall original))))
+      (defun s1-late () (interactive) (insert "late"))
+      (global-set-key [f8] 'execute-extended-command))"#);
+    let reads = "s1-late\r".chars().map(|c| CommandEvent::Character(i64::from(u32::from(c))));
+    vm.push_owner_input(std::iter::once(CommandEvent::Named("f8".into())).chain(reads));
+    assert_eq!(vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1") (buffer-string))"#).unwrap(), "\"\"");
+    assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), "\"late\"");
 }

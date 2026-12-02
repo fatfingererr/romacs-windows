@@ -152,6 +152,7 @@ fn bind_unwatched(vm: &mut Vm) -> Option<Done<()>> {
 /// keyboard.c:1488), and the step's frame with the buffer and its
 /// modification count as the command begins.
 fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
+    vm.owner_idle_read_finished();
     window_buffer_current(vm).map_err(|error| escape(vm, error))?;
     let count = get(vm, Name::NumInputKeys).integer_value().unwrap_or(0) + 1;
     let count = Value::integer(count).map_err(|error| escape(vm, error))?;
@@ -166,6 +167,8 @@ fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
     let remapped = get(vm, Name::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
+    if vm.defer_busy_owner_keys(buffer, command, last) { return Ok(None); }
+    vm.note_command_owner(buffer);
     let tick = modified_tick(vm)?;
     Ok(Some((vm.root_frame(&[command, buffer]), tick)))
 }

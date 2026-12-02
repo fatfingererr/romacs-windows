@@ -953,7 +953,11 @@ CONTEXT through `command-error-function', then the pause."
       (apply function args)
     (condition-case err
         (apply function args)
-      (error (romacs--process-error (if (consp err) err (cons 'error err)) context)))))
+      (error
+       (when (and (eq (car-safe err) 'no-catch)
+                  (fboundp 'romacs--note-owner-callback-no-catch))
+         (romacs--note-owner-callback-no-catch))
+       (romacs--process-error (if (consp err) err (cons 'error err)) context)))))
 
 (defun romacs--read-process-output (proc &optional from-wait)
   "read_process_output: read PROC's channel once and give the text to its

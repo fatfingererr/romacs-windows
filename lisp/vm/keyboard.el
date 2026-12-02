@@ -32,6 +32,16 @@
 (defvar romacs--key-sequence-command nil "keyboard.c read_key_sequence_cmd.")
 (defvar romacs--key-sequence-remapped nil "keyboard.c read_key_sequence_remapped.")
 
+(defconst romacs--busy-buffer-command-defaults
+  '(other-window switch-to-buffer select-window delete-other-windows
+    split-window split-window-below split-window-right split-window-horizontally
+    split-window-vertically mouse-select-window keyboard-quit previous-buffer
+    next-buffer execute-extended-command ignore))
+
+(defvar romacs-busy-buffer-commands romacs--busy-buffer-command-defaults
+  "Commands allowed to run in a buffer with a parked owner turn.
+Other keys wait until the owner turn ends.")
+
 ;; BOOTSTRAP STAND-INS (ledger/divergences VM2-KBD1). The command loop calls
 ;; `command-execute' (simple.el) and `undefined' (subr.el), which a bare VM
 ;; has not loaded. These minimal copies are installed only where nothing is
@@ -68,6 +78,12 @@ that defines GNU's later replaces what is still this.")
   "Non-nil while the command loop reads a command's key sequence, between
 commands: completed background commands may run their callbacks then.")
 
+(defconst romacs--owner-idle-waits t
+  "This idle reader can finish when its parked caller's wait becomes ready.")
+
+(unless (fboundp 'romacs--owner-idle-ready-p)
+  (defalias 'romacs--owner-idle-ready-p #'ignore))
+
 (defun romacs--dispatch-background ()
   "Run completed background commands' callbacks while the command loop
 waits for a command's keys outside any minibuffer read (lisp/vm/process.el
@@ -98,6 +114,7 @@ timer) ends the wait, so the deadline is computed again (host_input.rs)."
   "keyboard.c kbd_buffer_get_event's wait for the host keyboard: the next
 host event, running timers as they fall due, or nil once SECONDS pass or a
 timer queues input in `unread-command-events' (which read_char reads next).
+An idle step ends without input when the parked caller's wait is ready.
 Without SECONDS Emacs is idle meanwhile, so idle timers run too (read_char's
 timer_start_idle and timer_stop_idle), and it collects garbage as the host's
 idle pass does (`romacs--idle-collect'), once what it ran is on screen.
@@ -181,7 +198,7 @@ on.  A VM without the process prelude runs no timers."
                   (let ((inhibit-quit outer-inhibit))
                     (romacs--special-event c))
                   (setq c nil shown nil))
-                (setq waiting (null c)))))))
+                (setq waiting (and (null c) (not (romacs--owner-idle-ready-p)))))))))
       (and timers (null end) (romacs--timer-stop-idle)))
     c))
 

@@ -2649,7 +2649,10 @@ customizing `read-extended-command-predicate'."
     ;; visible in cases such as M-x <cmd> RET and then C-x z (bug#11506).
     (setq real-this-command function)
     (let ((prefix-arg prefixarg))
-      (command-execute function 'record))
+      (if (and (fboundp 'romacs--defer-extended-owner-command)
+               (romacs--defer-extended-owner-command function prefixarg))
+          (setq this-command 'ignore real-this-command 'ignore)
+        (command-execute function 'record)))
     ;; Ensure that we never have two of the suggest-binding timers in
     ;; flight.
     (when execute-extended-command--binding-timer

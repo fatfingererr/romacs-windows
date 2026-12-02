@@ -106,6 +106,11 @@ pub trait HostInput {
     /// one ready ends it with `Process'.  A host that cannot wait on them
     /// ignores them, and process output waits for Lisp's own waits.
     fn watch_processes(&mut self, _fds: &[(std::os::fd::RawFd, i16)]) {}
+    /// Wait for host input, a mailbox wake, FDS or TIMEOUT without taking a key.
+    /// False when the host only supports waiting inside a keyboard read.
+    fn wait_turn_input(&mut self, _timeout: Option<std::time::Duration>, _fds: &[(std::os::fd::RawFd, i16)]) -> bool {
+        false
+    }
     /// Whether the last paint left images to send and was drawn: paint
     /// again before waiting for input.
     fn images_behind(&mut self) -> bool { false }
@@ -622,8 +627,14 @@ fn hand_typing(vm: &mut Vm) {
 /// whether the wait is over, its event in `HostWait::event`.
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, bool)> {
     let deadline = with_waiting(vm, |wait| wait.deadline);
-    let timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-    let fds = vm.process_wait_fds();
+    let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+    let mut fds = vm.process_wait_fds();
+    if let Some(wait) = vm.idle_wait_record() {
+        fds.extend_from_slice(&wait.fds);
+        // Also notice a quit or a descriptor becoming ready on hosts without watches.
+        let left = wait.left().unwrap_or(crate::quit::QUIT_SLICE).min(crate::quit::QUIT_SLICE);
+        timeout = Some(timeout.map_or(left, |timeout| timeout.min(left)));
+    }
     with_waiting(vm, |wait| wait.host.watch_processes(&fds));
     let busy = vm.mutator.quit.busy();
     for _ in 0..vm.mutator.quit.set_busy(false) {

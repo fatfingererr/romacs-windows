@@ -284,7 +284,8 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
 /// holds and its engine is suspended. The poll's events, one per descriptor,
 /// or its errno.
 pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+    // REENTRY(block_at_turn_lend, suspended): the wait carries descriptors and the requester's heap roots stay in its suspended pair
+    m.request(&EngineKey, gc, |vm| vm.block_at_turn_lend(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
 }
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
@@ -417,7 +418,7 @@ pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: 
 
 pub(super) fn nested_input(m: &mut Orch<'_, '_, '_>) -> Result<()> {
     // REENTRY(run_nested_input, suspended): the lend stores this engine's code and live roots in the parked pair
-    m.raw(&EngineKey).code_suspended(|vm| vm.run_nested_input())
+    m.raw(&EngineKey).code_suspended(|vm| vm.run_nested_input(None))
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.

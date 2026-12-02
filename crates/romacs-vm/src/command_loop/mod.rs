@@ -38,12 +38,12 @@ use stream::Act;
 
 impl Vm {
     /// Command variables whose storage does not belong to an input stream.
-    pub(crate) fn turn_command_variables(&mut self) -> [Value; 2] {
-        [get(self, Name::DeactivateMark), get(self, Name::ThisCommandKeysShiftTranslated)]
+    pub(crate) fn turn_command_variables(&mut self) -> [Value; 4] {
+        TURN_COMMAND_VARIABLES.map(|name| get(self, name))
     }
 
-    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 2]) -> crate::Result<()> {
-        for (name, value) in [Name::DeactivateMark, Name::ThisCommandKeysShiftTranslated].into_iter().zip(values) {
+    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 4]) -> crate::Result<()> {
+        for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
             put_raw(self, name, value)?;
         }
         Ok(())
@@ -183,6 +183,8 @@ names! {
     PreCommandHook = "pre-command-hook",
     PostCommandHook = "post-command-hook",
     RomacsReadingCommandKeys = "romacs--reading-command-keys",
+    RomacsCommandLoopLevel = "romacs--command-loop-level",
+    RomacsMinibufferLevel = "romacs--minibuf-level",
     RomacsSafeRunHooks = "romacs--safe-run-hooks",
     Undefined = "undefined",
     UndoAutoAddBoundary = "undo-auto--add-boundary",
@@ -205,6 +207,9 @@ names! {
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
 }
+
+const TURN_COMMAND_VARIABLES: [Name; 4] = [Name::DeactivateMark, Name::ThisCommandKeysShiftTranslated,
+    Name::RomacsCommandLoopLevel, Name::RomacsMinibufferLevel];
 
 /// NAME's symbol slot, every name's captured on first use.
 fn slot_of(vm: &mut Vm, name: Name) -> usize {

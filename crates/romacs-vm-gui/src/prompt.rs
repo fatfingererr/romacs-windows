@@ -406,6 +406,17 @@ impl HostInput for GuiHost {
         self.processes = fds.to_vec();
     }
 
+    fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
+        if self.key_pending() { return true; }
+        use crate::terminal_wait::Wake;
+        match crate::terminal_wait::wait(self.sender.input(), &self.terminal_ready, timeout, fds) {
+            Wake::Input(event) => self.shared.borrow_mut().pending.push_back(event),
+            Wake::Closed => self.shared.borrow_mut().closed = true,
+            Wake::Terminal | Wake::Process | Wake::Timeout => (),
+        }
+        true
+    }
+
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String> {
         // The descriptors this read watches, through every wait it makes.
         let processes = std::mem::take(&mut self.processes);

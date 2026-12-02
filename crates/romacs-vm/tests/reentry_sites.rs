@@ -29,7 +29,8 @@ const ENTRIES: &[&str] = &[
     "compile_walk", "compile_unit", "run_aftermath",
     "call_prepared_source", "call_prepared_source_propagating", "invoke_prepared_with",
     "frame_snapshot", "resize_root_window", "read_source_raw",
-    "catching", "with_nested_turn", "run_nested_input", "run_command_step", "redisplay_nested_input",
+    "catching", "with_nested_turn", "run_nested_input", "run_command_step", "redisplay_nested_input", "block_at_turn_lend",
+    "finish_owner_input", "replay_owner_input",
 ];
 
 const CLASSES: &[&str] = &["suspended", "rooted", "clean", "held", "boundary", "collector"];

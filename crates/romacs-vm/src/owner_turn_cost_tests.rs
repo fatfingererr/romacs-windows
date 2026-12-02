@@ -41,7 +41,7 @@ fn retired_instructions() {
         let (mut vm, owner) = fixture();
         bindings(&mut vm, depth);
         let plain = |vm: &mut Vm| { black_box(vm); };
-        let nested = |vm: &mut Vm| vm.with_nested_turn(owner, plain).unwrap();
+        let nested = |vm: &mut Vm| vm.with_nested_turn(owner, None, plain).unwrap();
         for _ in 0..64 { nested(&mut vm); }
         for round in 0..4 {
             let (base, swap) = if round % 2 == 0 {
@@ -62,19 +62,19 @@ fn retired_instructions() {
         assert_eq!(out.command.as_deref(), Some("turn-meter-command"));
         assert!(out.signal.is_none());
     };
-    for _ in 0..64 { run(&mut vm); vm.with_nested_turn(owner, run).unwrap(); }
+    for _ in 0..64 { run(&mut vm); vm.with_nested_turn(owner, None, run).unwrap(); }
     for round in 0..4 {
         let (base, nested) = if round % 2 == 0 {
-            (count(|| run(&mut vm)), count(|| vm.with_nested_turn(owner, run).unwrap()))
+            (count(|| run(&mut vm)), count(|| vm.with_nested_turn(owner, None, run).unwrap()))
         } else {
-            let nested = count(|| vm.with_nested_turn(owner, run).unwrap());
+            let nested = count(|| vm.with_nested_turn(owner, None, run).unwrap());
             (count(|| run(&mut vm)), nested)
         };
         eprintln!("command-pmu round={round} n={SAMPLES} plain={base} nested={nested}");
     }
     for round in 0..12 {
         vm.owner_turns.spare.clear();
-        let (first, second) = vm.with_nested_turn(owner, |vm| {
+        let (first, second) = vm.with_nested_turn(owner, None, |vm| {
             let start = counter();
             run(vm);
             let middle = counter();

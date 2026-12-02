@@ -120,6 +120,24 @@ fn run_host_command(cx) -> Step { enter(cx, "romacs--host-command", vec![]) }}
 defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effect = Global,
 fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
 
+// Non-nil when the parked caller's wait can end this idle command read.
+defsubr! { name = "romacs--owner-idle-ready-p", gnu = "romacs:keyboard", effect = Global,
+fn owner_idle_ready_p(cx) { Ok(if cx.owner_idle_ready() { Value::TRUE } else { Value::NIL }) }}
+
+// Count a callback's no-catch error when another owner turn is parked.
+defsubr! { name = "romacs--note-owner-callback-no-catch", gnu = "romacs:keyboard", effect = Global,
+fn note_owner_callback_no_catch(cx) {
+    cx.note_owner_callback_no_catch();
+    Ok(Value::NIL)
+}}
+
+// Queue COMMAND and PREFIX after the extended-command prompt in a busy buffer.
+// Return non-nil if the command was deferred.
+defsubr! { name = "romacs--defer-extended-owner-command", gnu = "romacs:keyboard", effect = Global,
+fn defer_extended_owner_command(cx, command: Value, prefix: Value) {
+    Ok(if cx.defer_extended_owner_command(command, prefix) { Value::TRUE } else { Value::NIL })
+}}
+
 // read_char's special events (focus-in, focus-out), for an embedder's loop:
 // `romacs--special-event' of the Lisp half runs the event's binding.
 defsubr! { name = "romacs--run-special-event", gnu = "keyboard.c:3113", effect = Global,
