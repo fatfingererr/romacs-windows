@@ -511,6 +511,8 @@ fn every_five_byte_code_the_comparisons_set_aside_is_refused_loudly() {
         (value != "none").then_some((name, value))
     }).collect();
     assert!(refused.len() >= 8, "the runs make five-byte codes: {}", refused.len());
-    let silent: Vec<_> = refused.iter().filter(|(_, value)| !(value.contains("(error)") && value.contains("#x") && value.contains("position"))).collect();
+    // Output that arrives in several chunks is refused once per chunk:
+    // `(error error ...)'.
+    let silent: Vec<_> = refused.iter().filter(|(_, value)| !(value.contains("(error") && value.contains("#x") && value.contains("position"))).collect();
     assert!(silent.is_empty(), "{} of {} runs with a five-byte code lost it without a word:\n{silent:#?}", silent.len(), refused.len());
 }
