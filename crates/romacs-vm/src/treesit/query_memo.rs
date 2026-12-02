@@ -12,7 +12,10 @@
 //! (`Vm::treesit_queries`), as the compiled queries are its alone: a
 //! worker VM compiles its own. A query keeps its text (`Compiled::text`),
 //! so `romacs--treesit-query-combine` joins its parts' texts without
-//! expanding them again, and its joined text is found here in turn.
+//! expanding them again, and its joined text is found here in turn. A
+//! joined text is made from its compiled parts, not compiled again
+//! (`Compiled::join`): to compile it repeats the parse and analysis of
+//! every part.
 //!
 //! What a query's analysis reads of the grammar alone (`GrammarGraphs`)
 //! is kept here too, scanned once per grammar at the first query that
@@ -32,7 +35,7 @@ pub(crate) type Outcome = Result<Arc<Compiled>, (u32, &'static str)>;
 /// loaded again from another file is another mapping, and so another
 /// address: its queries are its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Grammar {
+pub(crate) struct Grammar {
     address: usize,
     abi: u32,
 }
@@ -66,6 +69,10 @@ pub(crate) struct Memo {
     graphs: HashMap<Grammar, native::GrammarGraphs>,
     len: usize,
     clock: u64,
+    /// The texts `joined` made from their parts, and how many parts each
+    /// had, which the check compares with a compile of their text.
+    #[cfg(feature = "test-hooks")]
+    joins: HashMap<(Grammar, Box<[u8]>), usize>,
 }
 
 impl Memo {
@@ -78,9 +85,30 @@ impl Memo {
         if let Some(outcome) = self.lookup(grammar, source) {
             return outcome;
         }
+        self.compile_fresh(language, grammar, source)
+    }
+    /// TEXT compiled for LANGUAGE, as `compiled` gives it, where TEXT is
+    /// PARTS's texts in order, each followed by a newline: made from PARTS
+    /// when each was compiled for LANGUAGE (`Compiled::join`).
+    pub(crate) fn joined(&mut self, language: &native::Language, parts: &[Arc<Compiled>], text: &[u8]) -> Outcome {
+        let grammar = Grammar::of(language);
+        if let Some(outcome) = self.lookup(grammar, text) {
+            return outcome;
+        }
+        if parts.iter().any(|part| part.grammar != grammar) {
+            return self.compile_fresh(language, grammar, text);
+        }
+        let outcome = Ok(Arc::new(Compiled::join(grammar, parts, text)));
+        self.insert(grammar, text, outcome.clone());
+        #[cfg(feature = "test-hooks")]
+        self.joins.insert((grammar, text.into()), parts.len());
+        outcome
+    }
+    /// SOURCE compiled for LANGUAGE, GRAMMAR, and kept.
+    fn compile_fresh(&mut self, language: &native::Language, grammar: Grammar, source: &[u8]) -> Outcome {
         let graphs = self.graphs.entry(grammar).or_default();
         let outcome = native::Query::new_sharing(language, source, graphs)
-            .map(|query| Arc::new(Compiled::new(query, source)));
+            .map(|query| Arc::new(Compiled::new(grammar, query, source)));
         self.insert(grammar, source, outcome.clone());
         outcome
     }
@@ -127,6 +155,11 @@ pub struct SharedGraphsCheck {
     pub queries: Vec<String>,
     /// Those whose program or error differs without them.
     pub differing: Vec<String>,
+    /// The texts among them the memo made from their compiled parts, each
+    /// with how many parts it had.
+    pub joined: Vec<(String, usize)>,
+    /// Those of `joined` that differ from a compile of their text.
+    pub joined_differing: Vec<String>,
     /// The shared tables' size in bytes (`GrammarGraphs::bytes`).
     pub table_bytes: usize,
 }
@@ -139,7 +172,9 @@ impl Memo {
         for bundled in super::bundled_grammars() {
             let language = native::Language::from_function(bundled.language);
             let grammar = Grammar::of(&language);
-            let (Some(sources), Some(graphs)) = (self.entries.get(&grammar), self.graphs.get_mut(&grammar)) else {
+            // A text joined from parts compiled before the last check has
+            // no tables here yet: the check scans them.
+            let (Some(sources), graphs) = (self.entries.get(&grammar), self.graphs.entry(grammar).or_default()) else {
                 continue;
             };
             let text = |source: &[u8]| String::from_utf8_lossy(source).into_owned();
@@ -147,10 +182,22 @@ impl Memo {
                 .filter(|source| !native::Query::sharing_agrees(&language, source, graphs))
                 .map(text)
                 .collect();
+            let joined: Vec<_> = sources.iter()
+                .filter_map(|(source, entry)| Some((source, entry, *self.joins.get(&(grammar, source.clone()))?)))
+                .collect();
+            let joined_differing = joined.iter()
+                .filter(|(source, entry, _)| {
+                    let compiled = native::Query::new_sharing(&language, source, graphs).map(|query| Compiled::new(grammar, query, source));
+                    entry.outcome.as_deref().ok() != compiled.as_ref().ok()
+                })
+                .map(|(source, ..)| text(source))
+                .collect();
             checks.push(SharedGraphsCheck {
                 grammar: bundled.name,
                 queries: sources.keys().map(Box::as_ref).map(text).collect(),
                 differing,
+                joined: joined.iter().map(|&(source, _, parts)| (text(source), parts)).collect(),
+                joined_differing,
                 table_bytes: graphs.bytes(),
             });
         }
@@ -175,7 +222,7 @@ impl crate::Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::{CAPACITY, Grammar, Memo, native};
+    use super::{CAPACITY, Compiled, Grammar, Memo, native};
     use std::sync::Arc;
 
     /// The C grammar as the loader finds it (`tests/treesit.rs` needs it
@@ -216,6 +263,28 @@ mod tests {
         assert_eq!(memo.compiled(&first, b"(bogus) @n").err(), Some((1, "Node type error at")));
         assert_eq!(memo.compiled(&first, b"(bogus) @n").err(), Some((1, "Node type error at")));
         assert_eq!(memo.len, 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_is_joined_from_parts_of_its_own_grammar_and_kept() {
+        let dir = std::env::temp_dir().join(format!("query-memo-join-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, other) = (c_grammar(None), c_grammar(Some(&dir.join("libtree-sitter-c-copy.so"))));
+        let texts: [&[u8]; 2] = [b"(number_literal) @n", b"(string_literal) @s (#match? @s \"x\")"];
+        let text = b"(number_literal) @n\n(string_literal) @s (#match? @s \"x\")\n";
+        let compiled = Compiled::new(Grammar::of(&first), native::Query::new(&first, text).unwrap(), text);
+        let mut memo = Memo::default();
+        let parts = texts.map(|part| memo.compiled(&first, part).unwrap());
+        let joined = memo.joined(&first, &parts, text).unwrap();
+        assert!(memo.joins.contains_key(&(Grammar::of(&first), text[..].into())), "made from its parts");
+        assert!(*joined == compiled, "as its text compiles");
+        assert!(Arc::ptr_eq(&joined, &memo.compiled(&first, text).unwrap()), "kept under its text");
+        let mut memo = Memo::default();
+        let parts = [memo.compiled(&other, texts[0]).unwrap(), memo.compiled(&first, texts[1]).unwrap()];
+        let joined = memo.joined(&first, &parts, text).unwrap();
+        assert!(memo.joins.is_empty(), "a part of another grammar is not joined");
+        assert!(*joined == compiled, "its text is compiled instead");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

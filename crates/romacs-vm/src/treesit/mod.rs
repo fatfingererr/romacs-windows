@@ -524,19 +524,24 @@ pub(crate) struct Query {
 /// (`treesit_predicates_for_pattern`). Immutable once made, and shared by
 /// every query object compiled from the same text for the same grammar
 /// (`query_memo`).
+#[derive(PartialEq)]
 pub(crate) struct Compiled {
     pub query: native::Query,
     /// The text compiled: a sexp's expansion, or the string.
     pub text: Box<[u8]>,
     pub predicates: Vec<Vec<Predicate>>,
+    /// The grammar it was compiled for.
+    pub grammar: query_memo::Grammar,
 }
 
 /// One predicate: its name, as the query spells it after `#`, and its
 /// arguments.
+#[derive(PartialEq)]
 pub(crate) struct Predicate {
     pub name: Vec<u8>,
     pub args: Vec<Arg>,
 }
+#[derive(PartialEq)]
 pub(crate) enum Arg {
     /// A capture, by its index in the query.
     Capture(u32),
@@ -544,7 +549,7 @@ pub(crate) enum Arg {
 }
 
 impl Compiled {
-    pub(crate) fn new(query: native::Query, text: &[u8]) -> Self {
+    pub(crate) fn new(grammar: query_memo::Grammar, query: native::Query, text: &[u8]) -> Self {
         let predicates = (0..query.pattern_count()).map(|p| {
             let mut out = Vec::new();
             let mut current: Vec<Arg> = Vec::new();
@@ -566,7 +571,17 @@ impl Compiled {
             }
             out
         }).collect();
-        Self { query, text: text.into(), predicates }
+        Self { query, text: text.into(), predicates, grammar }
+    }
+
+    /// What compiling TEXT for GRAMMAR gives, made from PARTS, each
+    /// compiled for GRAMMAR: TEXT is their texts in order, each followed by
+    /// a newline.
+    pub(crate) fn join(grammar: query_memo::Grammar, parts: &[std::sync::Arc<Self>], text: &[u8]) -> Self {
+        debug_assert!(parts.iter().all(|part| part.grammar == grammar));
+        debug_assert_eq!(text.len(), parts.iter().map(|part| part.text.len() + 1).sum::<usize>());
+        let parts: Vec<_> = parts.iter().map(|part| (&part.query, part.text.len())).collect();
+        Self::new(grammar, native::Query::join(text, &parts), text)
     }
 }
 
