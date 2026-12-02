@@ -3,6 +3,7 @@ use super::*;
 
 defsubr! { name = "current-buffer", gnu = "buffer.c:2326", effect = Reads,
 fn current_buffer(cx) {
+    if let Some(v) = cx.in_place(crate::point_reads::current_buffer, Value::NIL) { return Ok(v); }
     cx.current_buffer()
 }}
 

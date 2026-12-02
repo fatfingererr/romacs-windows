@@ -271,6 +271,7 @@ mod syntax_summary;
 mod surface;
 mod tails;
 mod prim;
+mod point_reads;
 
 /// Where escapes deferred to a reach wait (`Vm::defer_escape`), and the
 /// primitive a reach takes its own with.
@@ -530,12 +531,6 @@ enum Primitive {
     Setcar,
     Setcdr,
     Insert,
-    Point,
-    PointMin,
-    PointMax,
-    BufferSize,
-    GotoChar,
-    CharAfter,
     DeleteRegion,
     Substring,
     SearchForward,
@@ -784,12 +779,6 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("setcdr", Primitive::Setcdr),
     // The storage kernel under `insert' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-insert", Primitive::Insert),
-    ("point", Primitive::Point),
-    ("point-min", Primitive::PointMin),
-    ("point-max", Primitive::PointMax),
-    ("buffer-size", Primitive::BufferSize),
-    ("goto-char", Primitive::GotoChar),
-    ("char-after", Primitive::CharAfter),
     // The storage kernel under `delete-region' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-delete-region", Primitive::DeleteRegion),
     ("buffer-substring-no-properties", Primitive::Substring),

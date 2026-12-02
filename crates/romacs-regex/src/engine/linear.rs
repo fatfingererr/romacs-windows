@@ -172,7 +172,7 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
 
 /// Whether `start` reaches itself over epsilon edges, never entering a node
 /// in `avoid`.
-fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u32]>) -> bool {
+pub(crate) fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u32]>) -> bool {
     let mut stack: Vec<usize> = epsilon_successors(bytecode, start).to_vec();
     let mut visited = vec![false; bytecode.len() + 1];
     while let Some(n) = stack.pop() {
@@ -191,13 +191,38 @@ fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u32]>) -> boo
     false
 }
 
-/// Whether any epsilon cycle avoids every op in `loops` (sorted).
-fn any_epsilon_cycle(bytecode: &[u8], loops: &[u32]) -> bool {
+/// Whether any epsilon cycle avoids every op in `avoid` (sorted): one
+/// depth-first walk of the epsilon graph without those ops, a cycle being an
+/// edge back to an op still open on the walk.  An undecodable op answers
+/// true, failing closed.
+pub(crate) fn any_epsilon_cycle(bytecode: &[u8], avoid: &[u32]) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark { New, Open, Done }
+    let kept = |pc: usize| pc < bytecode.len() && avoid.binary_search(&(pc as u32)).is_err();
+    let mut marks = vec![Mark::New; bytecode.len()];
+    let mut walk: Vec<(usize, SmallVec<[usize; 2]>)> = Vec::new();
     let mut pc = 0usize;
     while pc < bytecode.len() {
-        if loops.binary_search(&(pc as u32)).is_err() && on_epsilon_cycle(bytecode, pc, Some(loops))
-        {
-            return true;
+        if marks[pc] == Mark::New && kept(pc) {
+            marks[pc] = Mark::Open;
+            walk.push((pc, epsilon_successors(bytecode, pc)));
+            while let Some((node, next)) = walk.last_mut() {
+                match next.pop() {
+                    None => {
+                        marks[*node] = Mark::Done;
+                        walk.pop();
+                    }
+                    Some(n) if !kept(n) => {}
+                    Some(n) => match marks[n] {
+                        Mark::Open => return true,
+                        Mark::New => {
+                            marks[n] = Mark::Open;
+                            walk.push((n, epsilon_successors(bytecode, n)));
+                        }
+                        Mark::Done => {}
+                    },
+                }
+            }
         }
         match opcode_len(bytecode, pc) {
             Some(len) => pc += len,

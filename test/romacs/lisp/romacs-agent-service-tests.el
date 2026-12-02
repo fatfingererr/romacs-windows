@@ -1722,6 +1722,31 @@ a state root of its own, and a service of its own on `socket'."
           (should (= projections (length notices) 1))
           (should (equal (gethash "reason" (gethash "tool" (car notices))) "updated")))))))
 
+;; As the board's settle does: settled, brought back; an unknown id, unknown.
+(ert-deftest romacs-agent-service-settles-and-brings-back ()
+  (romacs-agent-service-tests--with-stored
+    (romacs-agent-service-start socket)
+    (let* ((romacs-agent-service--commands (make-hash-table :test #'equal))
+           (client (romacs-agent-client-connect socket))
+           (settle (lambda (cid id on)
+                     (let ((answer nil))
+                       (romacs-agent-client-request client "agents/settle" (romacs-agent-rpc-object "cid" cid "id" id "on" on)
+                                                    (lambda (result error) (setq answer (list result error))))
+                       (wait answer)
+                       (car answer))))
+           (key (lambda () (gethash "key" (gethash id (romacs-agent-service--list-rows romacs-agent-service--list))))))
+      (should (wait (romacs-agent-client-revision client)))
+      (let ((reply (funcall settle "c1" id t)))
+        (should (equal (gethash "state" reply) "applied"))
+        (should (eql (romacs-agent-settled-seq (romacs-agent-get id)) romacs-agent--inactive-settlement))
+        (should (equal (funcall key) "settled"))
+        (should (= (gethash "revision" reply) (romacs-agent-service--list-revision romacs-agent-service--list))))
+      (should (equal (gethash "state" (funcall settle "c2" id :false)) "applied"))
+      (should-not (romacs-agent-settled-seq (romacs-agent-get id)))
+      (should-not (equal (funcall key) "settled"))
+      (cl-letf (((symbol-function 'romacs-agent-store-row-session) #'ignore))
+        (should (equal (gethash "state" (funcall settle "c3" "nope" t)) "unknown"))))))
+
 (ert-deftest romacs-agent-service-select-reads-what-is-named ()
   ;; What is not named stays as it runs, on its own account.
   (romacs-agent-service-tests--with

@@ -47,7 +47,7 @@ impl Vm {
         let shown_now = Self::excursion_call(b, WindowBuffer, &[window]);
         let still_shown = Self::excursion_call(b, Eq, &[shown_now, buffer]);
         let changed = b.emit(Op::Unless(still_shown, 0));
-        let restored = Self::excursion_call(b, Point, &[]);
+        let restored = Self::native_call(b, subr("point"), &[]);
         Self::excursion_call(b, SetWindowPoint, &[window, restored]);
         let end = b.code.len();
         for (branch, reg) in [(dead, buffer), (not_shown, was_shown), (dead_window, live), (changed, still_shown)] {

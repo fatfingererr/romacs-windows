@@ -97,10 +97,9 @@ mod control_tests {
     /// buffer, in text or by allocating, so a kernel saves little of a call.
     /// A new row needs a kernel or a place here.
     const GENERIC_BYTE_OPS: &[&str] = &[
-        "current-column", "current-buffer", "widen", "end-of-line", "forward-char", "forward-line",
-        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "set-buffer",
+        "current-column", "widen", "end-of-line", "forward-line", "set-buffer",
         "forward-word", "char-syntax", "nreverse", "skip-chars-forward", "skip-chars-backward", "set",
-        "fset", "substring", "move-marker", "set-marker", "match-beginning", "match-end", "upcase",
+        "fset", "substring", "move-marker", "set-marker", "upcase",
         "downcase", "string=", "string<", "string-equal", "string-lessp", "elt", "rplaca", "rplacd",
         "buffer-substring", "delete-region", "narrow-to-region", "concat", "indent-to-column",
         "indent-to", "cdr-safe", "not",
@@ -2113,6 +2112,22 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
             ("<=", 2) => Some(less_equal),
             (">=", 2) => Some(greater_equal),
             ("nthcdr", 2) => Some(nthcdr),
+            ("current-buffer", 0) => Some(in_place::current_buffer),
+            ("point", 0) => Some(in_place::point),
+            ("point-min", 0) => Some(in_place::point_min),
+            ("point-max", 0) => Some(in_place::point_max),
+            ("buffer-size", 0 | 1) => Some(in_place::buffer_size),
+            ("goto-char", 1) => Some(in_place::goto_char),
+            ("char-after", 0 | 1) => Some(in_place::char_after),
+            ("char-before", 0 | 1) => Some(in_place::char_before),
+            ("following-char", 0) => Some(in_place::following_char),
+            ("preceding-char", 0) => Some(in_place::preceding_char),
+            ("bobp", 0) => Some(in_place::bobp),
+            ("eobp", 0) => Some(in_place::eobp),
+            ("bolp", 0) => Some(in_place::bolp),
+            ("eolp", 0) => Some(in_place::eolp),
+            ("forward-char", 0 | 1) => Some(in_place::forward_char),
+            ("backward-char", 0 | 1) => Some(in_place::backward_char),
             _ => None,
         };
     }
@@ -2150,9 +2165,8 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         (Primitive::SymbolValue, 1) => symbol_value,
         (Primitive::Aref, 2) => sequence_read,
         (Primitive::Length, 1) => length,
-        (Primitive::CharAfter, 0 | 1)
-        | (Primitive::Point | Primitive::PointMin | Primitive::PointMax | Primitive::BufferSize, 0)
-        | (Primitive::GotoChar, 1) => buffer_read,
+        (Primitive::MatchBeginning, 1) => match_beginning,
+        (Primitive::MatchEnd, 1) => match_end,
         _ => return None,
     })
 }
@@ -5376,6 +5390,8 @@ through!(get, |e, x, y| e.vm.get_kernel(x, y));
 through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
 through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
 through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
+through!(match_beginning, |e, x| e.vm.match_limit_kernel(x, false));
+through!(match_end, |e, x| e.vm.match_limit_kernel(x, true));
 through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
 through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
 /// # Safety
@@ -5451,7 +5467,7 @@ unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
 /// `insert_string''s insertion of string S at point in the current
 /// buffer when it runs no Lisp: None for the general call, Some(false) if
 /// its undo record or mark deactivation failed. Kept out of line, as
-/// `buffer_read_value' is, so the handler's dispatch stays a tail call.
+/// the point reads are (`crate::point_reads'), so the handler's dispatch stays a tail call.
 #[inline(never)]
 fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     let t = vm.buffer_cell();
@@ -5558,93 +5574,34 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     }
     Some(length)
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn buffer_read(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = if i.e == 0 { Value::NIL } else { *r.add(i.d) };
-        let Some(value) = buffer_read_value(e.vm, i.value, x) else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
-/// The fast buffer read of `buffer_read' (char-after, goto-char, point,
-/// point-min, point-max, buffer-size) with argument X, or None for the
-/// general call. Kept out of line: its locals would otherwise stay live
-/// across the handler's dispatch to the next instruction, which then
-/// cannot be a tail call, and every loop iteration keeps a native frame.
-#[inline(never)]
-fn buffer_read_value(vm: &mut Vm, target: Value, x: Value) -> Option<Value> {
-    let v = vm.buffer_cell();
-    if v == Value::NIL || !v.tag_is(0) {
-        return None;
-    }
-    let index = v.payload() as usize - 1;
-    let kind = (target.0 >> 3) as usize;
-    if kind == Primitive::GotoChar as usize {
-        return buffer_goto_char(vm, index, x);
-    }
-    let Some(data::Object::Buffer(t)) = vm.objects.get(index) else {
-        return None;
-    };
-    let accessible = t.accessible();
-    let number = if kind == Primitive::CharAfter as usize {
-        if x != Value::NIL
-            && x.tag_is(1)
-            && x.0 as i64 >> 2 >= 1
-            && accessible.start.0 == 0
-            && accessible.end.0 == t.len_bytes()
-        {
-            let ch = t.character_of_char(coordinates::CharOffset((x.0 as i64 >> 2) as usize - 1)).ok()?;
-            return Some(ch.map(|n| Value::fixnum(n as i64).unwrap()).unwrap_or(Value::NIL));
-        }
-        let p = if x == Value::NIL {
-            t.point
-        } else {
-            if !x.tag_is(1) || x.0 as i64 >> 2 < 1 {
-                return None;
+/// The point primitives' threaded kernels: each runs its in-place case
+/// (`crate::point_reads`) on the call's one argument, nil for none, and
+/// calls the leaf for the rest.
+mod in_place {
+    use super::{advance, sealed_call, Eng, Inst, Value};
+    use crate::point_reads;
+    macro_rules! kernel {
+        ($($name:ident),*) => {$(
+            /// # Safety
+            /// R is the running engine's current frame (`Engine::regs`) and PC an
+            /// instruction of the function running in it: the registers and constants
+            /// its operands name lie in that frame and code, as lowering checked.
+            pub(super) unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+                // SAFETY: R and PC as the function's contract (`# Safety`).
+                unsafe {
+                    let i = &*pc;
+                    let x = if i.e == 0 { Value::NIL } else { *r.add(i.d) };
+                    let Some(value) = point_reads::$name(e.vm, x) else {
+                        return sealed_call(e, r, pc);
+                    };
+                    *r.add(i.a) = value;
+                    advance(e, r, pc)
+                }
             }
-            t.byte_of_char(coordinates::CharOffset((x.0 as i64 >> 2) as usize - 1)).ok()?
-        };
-        if accessible.contains(&p) {
-            t.character_at(p).unwrap()
-        } else {
-            None
-        }
-    } else if kind == Primitive::Point as usize {
-        Some((t.char_of_byte(t.point).unwrap().0 + 1) as i64)
-    } else if kind == Primitive::PointMin as usize {
-        Some((t.char_of_byte(accessible.start).unwrap().0 + 1) as i64)
-    } else if kind == Primitive::PointMax as usize {
-        Some((t.char_of_byte(accessible.end).unwrap().0 + 1) as i64)
-    } else {
-        Some(t.len_chars() as i64)
-    };
-    Some(number.map(|n| Value::fixnum(n).unwrap()).unwrap_or(Value::NIL))
-}
-/// The fixnum `goto-char` X of `buffer_read_value`, in the buffer at object
-/// INDEX: its one store, so the only branch that takes the entry `&mut`.
-fn buffer_goto_char(vm: &mut Vm, index: usize, x: Value) -> Option<Value> {
-    // A shared look first: a unibyte buffer falls back unmarked.
-    if !x.tag_is(1) || !matches!(vm.objects.get(index), Some(data::Object::Buffer(_))) {
-        return None;
+        )*};
     }
-    let Some(data::Object::Buffer(t)) = vm.objects.get_entry_mut(index) else {
-        return None;
-    };
-    let accessible = t.accessible();
-    let c = (x.0 as i64 >> 2).saturating_sub(1).max(0) as usize;
-    t.point = t
-        .byte_of_char(coordinates::CharOffset(c.min(t.len_chars())))
-        .unwrap()
-        .clamp(accessible.start, accessible.end);
-    Some(x)
+    kernel!(current_buffer, point, point_min, point_max, buffer_size, goto_char, char_after, char_before,
+        following_char, preceding_char, bobp, eobp, bolp, eolp, forward_char, backward_char);
 }
 /// A type predicate kernel: BODY maps the argument to a bool with no
 /// fallback, as GNU's `Bconsp` and friends do.

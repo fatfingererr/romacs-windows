@@ -951,22 +951,29 @@ impl Vm {
     /// `apply`'s spread): polled every `KERNEL_CHUNK` elements
     /// (`Vm::kernel_poll`, SCOPED from its engine target), nothing yet made
     /// from the elements.
-    pub(super) fn list_values_polled<const SCOPED: bool>(&mut self, mut value: Value) -> Result<Vec<Value>> {
+    pub(super) fn list_values_polled<const SCOPED: bool>(&mut self, value: Value) -> Result<Vec<Value>> {
         let mut values = Vec::new();
+        self.push_list_values::<SCOPED>(value, &mut values)?;
+        Ok(values)
+    }
+    /// As `list_values_polled`, onto the end of VALUES.
+    pub(super) fn push_list_values<const SCOPED: bool>(&mut self, mut value: Value, values: &mut Vec<Value>) -> Result<()> {
         // One compare a step, for the circularity bound and the poll both.
         let limit = self.list_limit();
+        let mut taken = 0;
         let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
         while value != Value::NIL {
             let (car, cdr) = self.cons_pair(value)?;
             values.push(car);
             value = cdr;
-            if values.len() >= check {
-                if values.len() > limit { return Err("circular list".into()); }
+            taken += 1;
+            if taken >= check {
+                if taken > limit { return Err("circular list".into()); }
                 self.kernel_poll::<SCOPED>()?;
                 check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
             }
         }
-        Ok(values)
+        Ok(())
     }
     #[inline(never)]
     /// `apply`'s spread, written at AT, the caller's end: (FUNCTION, AT,
@@ -1198,9 +1205,8 @@ impl Vm {
             }
             Aref | Aset if error == "character index required" => ("characterp", y),
             Aref | Aset => ("fixnump", y),
-            CharAfter | OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
+            OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
             OverlaysIn => ("integer-or-marker-p", if self.scalar_position(x).is_ok() { y } else { x }),
-            BufferSize => ("bufferp", x),
             Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec | Min | Max => {
                 let value = self.mutator.stack[start..start + argc]
                     .iter()

@@ -15,6 +15,9 @@ struct CharacterSet {
     upper: bool,
     lower: bool,
     multibyte: bool,
+    /// The ASCII characters in the set, bit C for character C, when ranges
+    /// alone decide it: no class and no case table.
+    ascii: Option<u128>,
 }
 
 /// re_wctype_parse at CHARS: the class bits of a `[:NAME:]` there and the
@@ -29,11 +32,12 @@ fn iso_class(chars: &[u32]) -> Option<std::result::Result<(u32, usize), Fault>> 
 }
 
 impl CharacterSet {
-    fn parse(string: crate::lstring::OwnedStr) -> std::result::Result<Self, Fault> {
-        let chars: Vec<u32> = string.chars().collect();
+    fn parse(string: crate::lstring::StrView<'_>) -> std::result::Result<Self, Fault> {
+        let mut chars = Vec::with_capacity(string.len());
+        chars.extend(string.chars());
         let negate = chars.first() == Some(&(b'^' as u32));
         let mut at = usize::from(negate);
-        let mut ranges = Vec::new();
+        let mut ranges = Vec::with_capacity(chars.len());
         let (mut classes, mut upper, mut lower) = (0, false, false);
         while at < chars.len() {
             if let Some(class) = iso_class(&chars[at..]) {
@@ -62,7 +66,15 @@ impl CharacterSet {
             }
             if start <= end { ranges.push((start, end)); }
         }
-        Ok(Self { negate, ranges, classes, upper, lower, multibyte: string.is_multibyte() })
+        let ascii = (classes == 0 && !upper && !lower).then(|| {
+            // Bits A..=B of each range under 128, as a mask: bits below B+1
+            // minus bits below A.
+            let below = |n: u32| if n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
+            let bits = ranges.iter().filter(|&&(a, _)| a < 128)
+                .fold(0u128, |bits, &(a, b)| bits | (below(b.saturating_add(1)) & !below(a)));
+            if negate { !bits } else { bits }
+        });
+        Ok(Self { negate, ranges, classes, upper, lower, multibyte: string.is_multibyte(), ascii })
     }
 
     /// SYNTAX is the buffer's table, present when the set has classes; CASE
@@ -91,7 +103,7 @@ impl CharacterSet {
 
 impl Leaf<'_> {
     pub fn skip_characters(&mut self, string: Value, limit: Value, forward: bool) -> super::super::Out {
-        let string = self.string_view(string)?;
+        let set = CharacterSet::parse(self.vm.str_view(string).ok_or(Fault::Wrong("stringp", string))?)?;
         let limit = if limit == Value::NIL { None } else if let Some(n) = self.bigint_value(limit) {
             Some(i64::try_from(&n).unwrap_or(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX }))
         } else {
@@ -101,7 +113,6 @@ impl Leaf<'_> {
                 None => return Err(Fault::Wrong("integer-or-marker-p", limit)),
             })
         };
-        let set = CharacterSet::parse(string)?;
         let source = if set.classes != 0 { Some(self.vm.word_motion_syntax()?) } else { None };
         let tables = if set.upper || set.lower { Some([self.case_table(true)?, self.case_table(false)?]) } else { None };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -123,6 +134,26 @@ impl Leaf<'_> {
                 let limit = if forward { bound.min(at + POLL) } else { bound.max(at.saturating_sub(POLL)) };
                 match &self.vm.objects[index] {
                     data::Object::Buffer(buffer) => {
+                        // A run of ASCII is a byte a character: read where it
+                        // lies, chunk by chunk, up to the first byte the
+                        // set refuses or that starts a wider character.
+                        if let Some(ascii) = set.ascii {
+                            let taken = |b: &u8| *b < 0x80 && ascii >> b & 1 == 1;
+                            let mut byte = buffer.byte_of_char(CharOffset(at)).map_err(Fault::Error)?.0;
+                            while at != limit {
+                                let (run, whole) = if forward {
+                                    let chunk = buffer.chunk_from(byte);
+                                    let chunk = &chunk[..chunk.len().min(limit - at)];
+                                    (chunk.iter().take_while(|b| taken(b)).count(), chunk.len())
+                                } else {
+                                    let (chunk, _) = buffer.chunk_before(byte);
+                                    let chunk = &chunk[chunk.len().saturating_sub(at - limit)..];
+                                    (chunk.iter().rev().take_while(|b| taken(b)).count(), chunk.len())
+                                };
+                                if forward { at += run; byte += run; } else { at -= run; byte -= run; }
+                                if run < whole || whole == 0 { break; }
+                            }
+                        }
                         while at != limit {
                             let character = if forward { at } else { at - 1 };
                             let Some(code) = buffer.character_of_char(CharOffset(character)).map_err(Fault::Error)? else { ended = true; break; };

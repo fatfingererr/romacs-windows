@@ -60,20 +60,28 @@ impl Leaf<'_> {
     /// MATCHED (unibyte when not MULTIBYTE): 0 to leave NEWTEXT as it is,
     /// 1 to upcase it, 2 to upcase its initials.
     fn replace_case_action(&mut self, matched: &[u32], multibyte: bool) -> std::result::Result<u8, Fault> {
-        let defaults: Vec<u8> = matched.iter().map(|&c| {
+        // The word flags of a newline (the word before the match, as GNU
+        // starts it) and then of each matched character, in one reading.
+        let codes: Vec<u32> = std::iter::once(u32::from(b'\n')).chain(matched.iter().copied()).collect();
+        let defaults: Vec<u8> = codes.iter().map(|&c| {
             match romacs_regex::standard_syntax_class_for_code(c) {
                 romacs_regex::SyntaxClass::Word => 1,
                 romacs_regex::SyntaxClass::Symbol => 2,
                 _ => 0,
             }
         }).collect();
-        let words = self.casing_word_flags(matched, &defaults)?;
-        let mut previous_word = self.casing_word_flags(&[u32::from(b'\n')], &[0])?[0];
+        let words = self.casing_word_flags(&codes, &defaults)?;
+        // A unibyte buffer's bytes from 128 up map as raw-byte characters.
+        let codes: Vec<u32> = matched.iter().map(|&code| {
+            if !multibyte && code >= 128 { code + crate::lstring::BYTE8_OFFSET } else { code }
+        }).collect();
+        let codes = codes.as_slice();
+        let (ups, downs) = (self.case_mapping_characters(codes, true)?, self.case_mapping_characters(codes, false)?);
         let (mut lowercase, mut uppercase, mut multiletter, mut nonuppercase_initial) = (false, false, false, false);
-        for (&code, word) in matched.iter().zip(words) {
-            let code = if !multibyte && code >= 128 { code + crate::lstring::BYTE8_OFFSET } else { code };
-            let upper = self.case_mapping_character(code, true)? != code;
-            if !upper && self.case_mapping_character(code, false)? != code {
+        for (i, &code) in codes.iter().enumerate() {
+            let previous_word = words[i];
+            let upper = ups[i] != code;
+            if !upper && downs[i] != code {
                 lowercase = true;
                 if previous_word { multiletter = true; } else { nonuppercase_initial = true; }
             } else if upper {
@@ -82,7 +90,6 @@ impl Leaf<'_> {
             } else if !previous_word {
                 nonuppercase_initial = true;
             }
-            previous_word = word;
         }
         Ok(if !lowercase && multiletter { 1 }
             else if !nonuppercase_initial && multiletter { 2 }

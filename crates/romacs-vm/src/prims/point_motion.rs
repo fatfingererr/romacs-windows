@@ -10,12 +10,14 @@ fn count(n: Value) -> std::result::Result<i64, Fault> {
 
 defsubr! { name = "forward-char", gnu = "cmds.c:69", effect = Global,
 fn forward_char(cx; optional n: Value) {
+    if let Some(v) = cx.in_place(crate::point_reads::forward_char, n) { return Ok(v); }
     cx.move_point_chars(count(n)?)?;
     Ok(Value::NIL)
 }}
 
 defsubr! { name = "backward-char", gnu = "cmds.c:83", effect = Global,
 fn backward_char(cx; optional n: Value) {
+    if let Some(v) = cx.in_place(crate::point_reads::backward_char, n) { return Ok(v); }
     cx.move_point_chars(count(n)?.saturating_neg())?;
     Ok(Value::NIL)
 }}
