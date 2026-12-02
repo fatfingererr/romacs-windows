@@ -54,7 +54,7 @@ Checks and runners for branches and builds.
   `tools/dev-check` runs the rest of what `impact.py` selects.
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
-  Forge reads it from the merged tree and runs them on a `CARGO_INCREMENTAL=0` editor build.
+  `tools/gate` runs them on a `CARGO_INCREMENTAL=0` editor build.
 - `tools/lib/nonincremental_ert.txt` lists ERT cases with instruction or runtime budgets.
   Judge those cases on an editor built with `CARGO_INCREMENTAL=0`.
 - Prefer work (instructions, paints) in live harness verdicts because load stretches wall time.

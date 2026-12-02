@@ -274,7 +274,7 @@ environment. Keep your HOME and Cargo environment. Never enter `nix develop`
 for a toolchain: the flake's dev shell builds WPE WebKit from source, which
 takes every core for hours and starves running sessions. If `cargo` is not on
 PATH, ask the maintainer for the prepared environment. The acceptance gate
-owns its isolated test homes and heavy-job scheduling. Use worktrees when parallel
+owns its isolated test homes and runs one gate per lane group. Use worktrees when parallel
 writers need isolation; ordinary development does not need a lane registry.
 
 Use the configured pinned GNU oracle and mirror. Retain an explicit
@@ -332,10 +332,9 @@ The other commands:
 - Combined verification: `python3 tools/gate focused 'EXPR'`, then
   `python3 tools/gate full` for final acceptance. Inspect `--help` and select
   resource bounds for the current machine. Defaults keep outer VM and display
-  execution serial, with a 34G heavy-job cap. Supply the pinned GNU executable
-  with `--oracle` when the gate's isolated environment needs it. It runs as one
-  heavy `forge run` job, one gate of a lane group at a time (`ROMACS_FORGE`
-  names forge when it is not on PATH).
+  execution serial. Supply the pinned GNU executable
+  with `--oracle` when the gate's isolated environment needs it. One gate of a
+  lane group runs at a time.
   Add `--staged` to verify the index snapshot while preserving unrelated
   unstaged and untracked work. The gate binds evidence to its frozen Git tree;
   a temporary commit or a clean checkout is not needed.

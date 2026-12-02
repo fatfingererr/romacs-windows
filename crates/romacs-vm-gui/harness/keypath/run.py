@@ -23,7 +23,7 @@ from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = (*apps.FIXTURES, "chat", "terminal")
-HOLD = Path.home() / ".local/state/forge/quiet.HOLD"
+HOLD = Path.home() / ".local/state/romacs/quiet.HOLD"
 Opened = namedtuple("Opened", "lab marker app root")
 
 
@@ -365,7 +365,7 @@ def report(data):
              f"Compositor {str(data['compositor'].get('version') or data['compositor']['path']).splitlines()[0]}.",
              f"{data['planned_sessions']} planned app/fixture entries.", ""]
     if data["label"] == "SMOKE":
-        lines += ["SMOKE validates the joins. Timed comparison requires Forge's quiet window.", ""]
+        lines += ["SMOKE validates the joins. Timed comparison requires a quiet window.", ""]
     for app, identity in data["versions"].items():
         version = identity.get("version") or identity.get("error") or identity.get("path")
         lines.append(f"- {app} — {str(version).splitlines()[0]}")

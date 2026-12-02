@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/git-setup, on a fixture repository: the retired merge drivers it
-removes, and the hook that keeps the trunk to the merge queue."""
+removes, and the hook that only moves beta forward and master at a release."""
 import os
 from pathlib import Path
 import shutil
@@ -44,9 +44,8 @@ class GitSetupTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def plain_session(self, *args, land=None):
-        """git ARGS as a session outside the merge queue: the checks run under the
-        queue's own process tree, which the hook lets through, so the command is
-        started orphaned (setsid -f), with ROMACS_LAND only as LAND says."""
+        """git ARGS as a plain session, started orphaned (setsid -f), with
+        ROMACS_LAND only as LAND says."""
         env = {k: v for k, v in os.environ.items() if k != 'ROMACS_LAND'}
         if land is not None:
             env['ROMACS_LAND'] = land
@@ -77,23 +76,28 @@ class GitSetupTests(unittest.TestCase):
             self.assertNotEqual(git(self.root, 'config', '--local', key, check=False).returncode, 0, key)
         run(self.root, sys.executable, 'tools/git-setup')                 # once more: nothing left to remove
 
-    def test_setup_installs_the_hook_that_keeps_the_trunk_to_the_queue(self):
+    def test_setup_installs_the_hook_that_moves_beta_only_forward(self):
         run(self.root, sys.executable, 'tools/git-setup', 'setup')
-        code, said = self.plain_session('update-ref', 'refs/heads/beta', 'HEAD')
+        base = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        self.assertEqual(self.plain_session('update-ref', 'refs/heads/beta', base)[0], 0)  # a new beta
+        git(self.root, 'switch', '-q', '-c', 'work')
+        git(self.root, 'commit', '-q', '--allow-empty', '-m', 'Next')
+        head = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        self.assertEqual(self.plain_session('update-ref', 'refs/heads/beta', head, base)[0], 0)  # forward
+        code, said = self.plain_session('update-ref', 'refs/heads/beta', base, head)  # back, verified
         self.assertNotEqual(code, 0)
-        self.assertIn('moves only through the merge queue', said)
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/lane', 'HEAD')[0], 0)  # any other branch moves
-        self.assertNotEqual(self.plain_session('update-ref', 'refs/heads/beta', 'HEAD', land='0')[0], 0)
-        named = self.plain_session('-c', 'review.note=x pack-refs', 'update-ref', 'refs/heads/beta', 'HEAD')
-        self.assertNotEqual(named[0], 0, 'a value naming pack-refs is not the command')
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/beta', 'HEAD', land='1')[0], 0)
-        self.assertEqual(self.plain_session('pack-refs', '--all')[0], 0)  # storage only: beta is loose here
+        self.assertIn('beta only moves forward', said)
+        code, said = self.plain_session('update-ref', '-d', 'refs/heads/beta')
+        self.assertNotEqual(code, 0)
+        self.assertIn('beta is never deleted', said)
+        self.assertEqual(self.plain_session('update-ref', 'refs/heads/lane', base)[0], 0)  # any other branch moves
+        code, said = self.plain_session('update-ref', 'refs/heads/master', head)
+        self.assertNotEqual(code, 0)
+        self.assertIn('master moves only at a release', said)
+        self.assertEqual(self.plain_session('update-ref', 'refs/heads/master', head, land='1')[0], 0)
+        self.assertEqual(self.plain_session('pack-refs', '--all')[0], 0)  # storage only
         self.assertEqual(self.plain_session('gc', '-q')[0], 0)
-        self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout, git(self.root, 'rev-parse', 'HEAD').stdout)
-        queue = Path(self.tmp.name) / 'romacs-merge'                    # the queue, by its script's name
-        queue.write_text("import subprocess\nsubprocess.run(['git', 'update-ref', '-d', 'refs/heads/beta'], check=True)\n")
-        run(self.root, sys.executable, str(queue))
-        self.assertNotEqual(git(self.root, 'rev-parse', '--verify', '-q', 'beta', check=False).returncode, 0)
+        self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout.strip(), head)
 
 
 if __name__ == '__main__':
