@@ -29,9 +29,9 @@ impl Vm {
         let (mut at, mut moved) = (pt, 0i64);
         loop {
             let want = (lines - moved).min(MOTION_STEP);
-            let Some((reached, went)) = self.rows_motion_step(window, at, want, moved > 0)? else { return Ok(None) };
-            (at, moved) = (reached, moved + went);
-            if went != want || moved == lines { return Ok(Some((at, moved))); }
+            let Some((reached, taken)) = self.rows_motion_step(window, at, want, moved > 0)? else { return Ok(None) };
+            (at, moved) = (reached, moved + taken);
+            if taken != want || moved == lines { return Ok(Some((at, moved))); }
             self.native_poll_text()?;
         }
     }
