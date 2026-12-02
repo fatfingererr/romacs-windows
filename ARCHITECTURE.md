@@ -78,7 +78,7 @@ Each top-level entry, and what it holds:
 - `flake.nix` and `flake.lock`: the toolchain and packages.
 - `Makefile`: the gates and Lisp checks; `.github/`: CI.
 - `.gitattributes`, `.gitignore`, `README.md`, `AGENTS.md`,
-  `ARCHITECTURE.md`, `COPYING`.
+  `ARCHITECTURE.md`, `COPYING`, `NOTICE`.
 
 A new top-level entry is named here; `tools/lib/smells.py` fails while one is
 not.
@@ -91,8 +91,8 @@ not.
 - `romacs-display-protocol`, `romacs-layout-input`, `romacs-layout`,
   `romacs-face`, `romacs-font` and `romacs-regex` hold no evaluator and are
   tested without a VM.
-- GNU's files under `lisp/` and `test/gnu/test/` are byte-identical to
-  the pin, less its declared exclusions; `tools/check-derived` verifies it.
+- `test/gnu/test/` is byte-identical to GNU's test suite at the pin, less
+  its declared exclusions; `tools/check-derived` verifies it.
 - A deliberate difference from GNU is one file in `ledger/divergences/`.
 
 ## Cross-cutting concerns

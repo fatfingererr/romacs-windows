@@ -97,9 +97,9 @@ fn background_due(vm: &mut Vm, (): ()) -> bool {
         && vm.background_processes_ready()
 }
 
-/// `read_char`'s requeued input or the host's: `input-pending-p`.
+/// `read_char`'s requeued input or the host's: `romacs--input-pending-p`.
 fn input_pending(vm: &mut Vm) -> bool {
-    var(vm, Name::UnreadCommandEvents) != Value::NIL || vm.host_input_pending()
+    crate::prim::prims::timer::input_pending(&mut Leaf::new(vm)).unwrap_or(false)
 }
 
 /// `read_char`'s requeued events or the host's pending input.

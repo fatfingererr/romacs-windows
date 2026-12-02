@@ -136,6 +136,12 @@ pub(crate) enum Step {
         protect: &'static Protect,
         saved: Vec<Value>,
     },
+    /// From a continuation only: call `f` with the arguments its activation
+    /// was called with, as they stand, after writing `value` to its saved
+    /// register `register`, and run the same continuation after. Nothing is
+    /// copied: a walk calling each member with the same arguments (a hook)
+    /// changes one register a member.
+    Again { f: Value, register: usize, value: Value },
 }
 /// A protected call's continuations and what it catches, a primitive's
 /// const (`&CONST` is `'static`): `Step::Protected` stays the size of
@@ -1794,6 +1800,8 @@ mod leaf {
         }
         /// The symbol `type-of` answers for T, interned once per VM.
         pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
+        /// The list head H's symbol, interned once per VM.
+        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -2260,6 +2268,7 @@ mod leaf {
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;
+    mod process_output;
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
@@ -2632,8 +2641,9 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
-/// Lisp, read no frame and do not collect. `intern' may make a symbol.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft"];
+/// Lisp, read no frame and do not collect. `intern' may make a symbol;
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
@@ -3049,7 +3059,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

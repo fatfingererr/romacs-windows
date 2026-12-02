@@ -89,36 +89,62 @@ fn ran_whole(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // nil, called whole when a non-cons or a cons headed by `lambda' (GNU's test
 // here is that car, not FUNCTIONP), otherwise walked. A dotted tail ends the
 // walk.
-fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, mut val: Value, hooks: &[Value], mode: Mode) -> Next {
+fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, val: Value, hooks: &[Value], mode: Mode) -> Next {
+    let next = local_next(cx, sym, val)?;
+    follow_local(cx, args, sym, next, hooks, mode)
+}
+
+/// What the local walk does next.
+enum Local {
+    /// Call F, the element of the cons VAL (or its global value, for `t').
+    Call { f: Value, val: Value },
+    /// Walk GLOBAL, the global value `t' at VAL stands for.
+    Global { val: Value, global: Value },
+    /// The list ended: the next hook.
+    Done,
+}
+
+fn local_next(cx: &mut Leaf<'_>, sym: Value, mut val: Value) -> std::result::Result<Local, Fault> {
     while let Some((element, tail)) = cx.pair(val) {
-        if element == Value::TRUE {
-            let global = default_value(cx, sym)?.ok_or_else(|| Fault::VoidVariable(sym))?;
-            if global != Value::NIL {
-                match cx.pair(global) {
-                    Some((head, _)) if head != cx.intern("lambda") => {
-                        return walk_global(cx, args, sym, val, global, hooks, mode);
-                    }
-                    _ => return call_then(cx, global, ran_local, args, &[sym, val], hooks, mode),
-                }
-            }
-        } else {
-            return call_then(cx, element, ran_local, args, &[sym, val], hooks, mode);
+        if element != Value::TRUE {
+            return Ok(Local::Call { f: element, val });
+        }
+        let global = default_value(cx, sym)?.ok_or_else(|| Fault::VoidVariable(sym))?;
+        if global != Value::NIL {
+            return Ok(match cx.pair(global) {
+                Some((head, _)) if head != cx.head_symbol(crate::head_symbols::Head::Lambda) => Local::Global { val, global },
+                _ => Local::Call { f: global, val },
+            });
         }
         val = tail;
     }
-    next_hook(cx, args, hooks, mode)
+    Ok(Local::Done)
+}
+
+fn follow_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, next: Local, hooks: &[Value], mode: Mode) -> Next {
+    match next {
+        Local::Call { f, val } => call_then(cx, f, ran_local, args, &[sym, val], hooks, mode),
+        Local::Global { val, global } => walk_global(cx, args, sym, val, global, hooks, mode),
+        Local::Done => next_hook(cx, args, hooks, mode),
+    }
 }
 
 // GNU reads XCDR (val) only after the call returns, so a hook function that
-// edits the list it is running from changes what runs next.
+// edits the list it is running from changes what runs next. The next member
+// called the same way is called again in place (`Step::Again`): the
+// activation's arguments stand, and only VAL's register changes. A wrapped
+// walk's arguments change with the member, so it calls anew.
 fn ran_local(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     let mode = Mode::from(saved[0]);
     if let Some(value) = mode.stop(result) { return Ok(Step::Done(value)); }
-    let saved = &saved[1..];
-    let (args, rest) = split_args(saved);
+    let (args, rest) = split_args(&saved[1..]);
     let (&[sym, val], hooks) = rest.split_at(2) else { unreachable!("two registers") };
     let tail = cx.pair(val).expect("the saved local tail is a cons").1;
-    walk_local(cx, args, sym, tail, hooks, mode)
+    match local_next(cx, sym, tail)? {
+        // VAL's register: after the mode, the count and the arguments, and SYM.
+        Local::Call { f, val } if mode != Mode::Wrapped => Ok(Step::Again { f, register: args.len() + 3, value: val }),
+        next => follow_local(cx, args, sym, next, hooks, mode),
+    }
 }
 
 // The global list from the cons GLOBAL; a `t' in it is skipped (GNU's guard

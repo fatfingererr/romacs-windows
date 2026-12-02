@@ -348,14 +348,33 @@ pub(crate) fn user_signal(cx: &mut Leaf<'_>) -> Value {
     }
 }
 
-defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Reads,
-fn input_pending_p(cx; optional check_timers: Value) {
-    // requeued_events_pending_p, then the host keyboard's readable events.
-    let _ = check_timers;
-    let unread = cx.intern("unread-command-events");
-    let pending = cx.variable_value(unread)?.unwrap_or(Value::NIL) != Value::NIL || cx.host_input_pending();
-    Ok(if pending { Value::TRUE } else { Value::NIL })
+defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Global,
+fn input_pending_p(cx; optional check_timers: Value) -> Step {
+    // Requeued input first; else, with CHECK-TIMERS, the ripe timers run
+    // (readable_events' READABLE_EVENTS_DO_TIMERS_NOW), then the host's
+    // input is looked at, with what the timers requeued.
+    if check_timers == Value::NIL || pending(cx)? || crate::prim::prims::timer::next_deadline(cx)? != Some(0) {
+        return timers_ran(cx, Value::NIL, &[]);
+    }
+    let check = crate::prim::subr_named("romacs--timer-check").ok_or_else(|| Fault::VoidFunction(cx.intern("romacs--timer-check")))?;
+    Ok(Step::Call { f: check, args: Vec::new(), then: timers_ran, saved: Vec::new() })
 }}
+
+fn timers_ran(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(if pending(cx)? { Value::TRUE } else { Value::NIL }))
+}
+
+defsubr! { name = "romacs--input-pending-p", gnu = "keyboard.c:8052", effect = Reads,
+fn romacs_input_pending_p(cx) {
+    // get_input_pending with no timers: `input-pending-p' as a leaf, for
+    // the command loop's polls, which run no timer.
+    Ok(if pending(cx)? { Value::TRUE } else { Value::NIL })
+}}
+
+/// `requeued_events_pending_p`, then the host keyboard's readable events.
+fn pending(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    crate::prim::prims::timer::input_pending(cx)
+}
 
 // What the display saw of native key repeat since the last call, for the
 // usage log (lisp/session/romacs-usage-log.el): (REPEATS AFTER-PRESS

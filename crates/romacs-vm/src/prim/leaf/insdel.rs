@@ -16,6 +16,13 @@ impl Leaf<'_> {
     pub(crate) fn hold_position(&mut self, position: i64) -> std::result::Result<Option<usize>, Fault> {
         self.vm.hold_position(position).map_err(Fault::Error)
     }
+    /// Hold the current buffer and its point for the next `Step::Call`'s
+    /// activation (`Vm::hold_excursion`).
+    pub(crate) fn hold_excursion(&mut self) -> std::result::Result<(), Fault> {
+        self.vm.hold_excursion().map_err(Fault::Error)
+    }
+    /// Hold the current buffer for the next `Step::Call`'s activation.
+    pub(crate) fn hold_current_buffer(&mut self) { self.vm.hold_current_buffer() }
     pub(crate) fn held_position(&self, at: usize) -> std::result::Result<i64, Fault> {
         self.vm.held_position(at).map_err(Fault::Error)
     }

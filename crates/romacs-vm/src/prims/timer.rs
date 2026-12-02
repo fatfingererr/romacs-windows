@@ -312,7 +312,7 @@ fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 /// `input-pending-p`: requeued input, or the host's.
-fn input_pending(cx: &mut Leaf<'_>) -> Result<bool, Fault> {
+pub(crate) fn input_pending(cx: &mut Leaf<'_>) -> Result<bool, Fault> {
     let unread = cx.timer_value(UNREAD_COMMAND_EVENTS)?.unwrap_or(Value::NIL);
     Ok(unread != Value::NIL || cx.host_input_pending())
 }
@@ -488,6 +488,20 @@ mod tests {
                                  romacs-timer-pass-budget 0.001 unread-command-events (list ?a))");
         assert_eq!(printed(&mut vm, "(list (romacs--timer-check) ran)"), "(0 (slow))");
         assert_eq!(printed(&mut vm, "(progn (setq unread-command-events nil) (list (romacs--timer-check) ran))"), "(nil (later slow))");
+    }
+
+    /// `input-pending-p' with CHECK-TIMERS runs the ripe timers first, and
+    /// sees what they requeue; without it, or with input requeued, none
+    /// runs, as GNU's. `romacs--input-pending-p' never runs one.
+    #[test]
+    fn input_pending_p_with_check_timers_runs_ripe_timers() {
+        let mut vm = timers_vm();
+        printed(&mut vm, "(setq timer-list (list (at -1 (lambda () (push 'ran ran) (push ?k unread-command-events)))))");
+        assert_eq!(printed(&mut vm, "(list (input-pending-p) (romacs--input-pending-p) ran)"), "(nil nil nil)");
+        printed(&mut vm, "(setq unread-command-events (list ?a))");
+        assert_eq!(printed(&mut vm, "(list (input-pending-p t) ran)"), "(t nil)");
+        assert_eq!(printed(&mut vm, "(progn (setq unread-command-events nil) (list (input-pending-p t) ran unread-command-events))"), "(t (ran) (107))");
+        assert_eq!(printed(&mut vm, "(progn (setq unread-command-events nil) (list (input-pending-p t) ran))"), "(nil (ran))");
     }
 
     /// Idle timers run only while idle; starting idleness rearms them
