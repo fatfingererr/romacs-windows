@@ -12,6 +12,11 @@ fn generate_new_buffer_name(cx, name: Value; optional ignore: Value) {
 /// searches: a temporary buffer made inside another (`with-temp-buffer'
 /// in `with-temp-buffer') is named the same in every build.
 fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
+    // The usual case, NAME free, decided on NAME's own text.
+    if let Some(text) = cx.string_ref(name).and_then(|view| view.as_str())
+        && !cx.buffer_name_exists(text) {
+        return Ok(name);
+    }
     let view = cx.string_view(name)?;
     let ignored = if let Ok(text) = cx.symbol_name(ignore) {
         let chars = text.chars().count();

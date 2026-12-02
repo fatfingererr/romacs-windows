@@ -3,8 +3,6 @@ use crate::prim::Out;
 use crate::data::Object;
 
 /// The `replace-buffer-in-windows` window.el defined (`note_window_replacer`).
-const WINDOW_REPLACER: &str = "#:vm2-window-replacer";
-
 impl Vm {
     pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
         match self.object_if(value) {
@@ -93,7 +91,7 @@ impl Leaf<'_> {
         let symbol = self.known(crate::known_symbols::Known::ReplaceBufferInWindows);
         let function = self.symbol_function(symbol).unwrap_or(Value::NIL);
         if function == Value::NIL { return false; }
-        let slot = self.vm.slot(WINDOW_REPLACER);
+        let slot = self.vm.known_slot(crate::known_symbols::Known::WindowReplacer);
         function != self.vm.var(slot)
             || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
     }
@@ -101,7 +99,7 @@ impl Leaf<'_> {
     /// window.el makes it: the function a kill may skip while the cell holds
     /// exactly it, not advice around it.
     pub fn note_window_replacer(&mut self, definition: Value) {
-        let slot = self.vm.slot(WINDOW_REPLACER);
+        let slot = self.vm.known_slot(crate::known_symbols::Known::WindowReplacer);
         self.vm.set_var(slot, definition);
     }
     /// buffer.c candidate_buffer: B can be `other-buffer''s choice against

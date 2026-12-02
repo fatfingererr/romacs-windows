@@ -140,7 +140,7 @@ impl Terminal {
 }
 impl Vm {
     pub(super) fn frame_value_peek(&self) -> Value {
-        self.names.get(SELECTED_FRAME).map_or(Value::UNBOUND, |&i| self.var(i))
+        self.known_slot_peek(crate::known_symbols::Known::SelectedFrame).map_or(Value::UNBOUND, |i| self.var(i))
     }
     /// The top-level frame FRAME is, or is a descendant of.
     pub(super) fn top_frame(&self, frame: Value) -> Value {
@@ -227,10 +227,10 @@ impl Vm {
         })));
         let Object::Terminal(t) = self.object_mut(terminal)? else { unreachable!() };
         t.frame = frame;
-        for name in [SELECTED_FRAME, "#:vm2-last-nonminibuffer-frame"] {
-            let slot = self.slot(name);
-            self.set_var(slot, frame);
-        }
+        let slot = self.known_slot(crate::known_symbols::Known::SelectedFrame);
+        self.set_var(slot, frame);
+        let slot = self.slot("#:vm2-last-nonminibuffer-frame");
+        self.set_var(slot, frame);
         self.set_frames(&[frame]);
         self.window_mut(root)?.frame = frame;
         self.window_mut(minibuffer)?.frame = frame;

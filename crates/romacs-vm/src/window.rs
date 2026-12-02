@@ -605,7 +605,7 @@ impl Vm {
             self.set_buffer_point_for_window(v, new_point)?;
             // Selecting a window selects its frame (window.c select_window).
             let frame = self.window(v)?.frame;
-            let slot = self.slot(crate::frame::SELECTED_FRAME);
+            let slot = self.known_slot(crate::known_symbols::Known::SelectedFrame);
             self.set_var(slot, frame);
             self.frame_mut(frame)?.selected = v;
         }
