@@ -1883,7 +1883,7 @@ fn evaluate(
                     continue;
                 }
                 // A key the command loop would only send to the selected
-                // terminal goes to its pty now (`Vm::terminal_passthrough_key'):
+                // terminal is handled now (`Vm::terminal_passthrough_key'):
                 // the keymaps decide, without the loop's cost per key.
                 if live && matches!(event, InputEvent::Key { pressed: true, .. })
                     && let Some(key) = native::translate(event.clone()) {
@@ -2064,7 +2064,10 @@ fn evaluate(
                 // After any ran, check again before blocking.
                 if idle.ran || idle.message {
                     if idle.message { echo::sync_current_message(&mut vm)?; }
-                    trigger.after_lisp(&mut vm, idle.message, &mut live_presentation, &previous, sender, &host)?;
+                    // What the message changed on screen (its toast, the
+                    // echo area's text) the trigger's check sees; a message
+                    // sent again shows as it was and asks for no cycle.
+                    trigger.after_lisp(&mut vm, false, &mut live_presentation, &previous, sender, &host)?;
                     continue;
                 }
                 // An event the idle pass took from the channel to see it

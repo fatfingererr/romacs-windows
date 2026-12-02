@@ -360,7 +360,7 @@ struct NestingMark {
     handlers: usize,
     backtrace: usize,
     eval_depth: usize,
-    /// The entries the mutator's tally runs (`host::begin`).
+    /// The entries the mutator runs (`Boundaries::entries`).
     entries: u32,
     native_quit: bool,
     macro_record: crate::macro_record::RecordMark,
@@ -528,7 +528,6 @@ pub fn assert_no_retention_growth(
         report.objects.push(s.live_objects);
         report.bytes.push(s.live_bytes);
         // HOST(escape): stdout and stderr are sends another process reads
-        // TODO(#436): a test helper's stderr line, outside an issuance
         eprintln!(
             "retention size={n} collections={} objects={} bytes={} capacity={}",
             s.collections, s.live_objects, s.live_bytes, s.capacity_bytes
@@ -589,7 +588,7 @@ impl Vm {
             handlers: self.mutator.signal_handlers.len(),
             backtrace: self.mutator.backtrace.frames.len(),
             eval_depth: self.mutator.eval_depth,
-            entries: crate::host::entries(&self.mutator.boundaries.tally),
+            entries: self.mutator.entries,
             native_quit: self.mutator.native_quit,
             macro_record: self.macro_record.mark(),
         };
@@ -612,8 +611,7 @@ impl Vm {
         self.mutator.signal_handlers.truncate(mark.handlers);
         self.mutator.backtrace.leave(mark.backtrace);
         self.mutator.eval_depth = mark.eval_depth;
-        self.recover_boundaries();
-        crate::host::restore_entries(&self.mutator.boundaries.tally, mark.entries);
+        self.mutator.entries = mark.entries;
         self.macro_record.restore(&mark.macro_record);
         // Outside any engine, these are all at rest.
         self.mutator_rest.suspended.clear();
@@ -1270,7 +1268,7 @@ impl Vm {
         let dead: Vec<usize> = self.obarray_symbol_names.keys().copied().filter(|slot| !live.contains(slot)).collect();
         for slot in dead {
             let version = self.slots[slot].version.checked_add(1).expect("symbol version exhausted");
-            // The collector's write: past L1's hooks, so no image of a dead slot.
+            // The collector's write.
             let reset = self.slots.collector_slot_mut(slot);
             *reset = Slot::new();
             reset.version = version;
@@ -1387,7 +1385,7 @@ impl Vm {
             .iter_mut()
             .chain(registers.flat_map(|(file, top)| file[..top].iter_mut()))
             .chain(self.mutator.external_roots.iter_mut())
-            .chain(self.terminal_bindings.iter_mut().flat_map(|binding| std::iter::once(&mut binding.buffer).chain(binding.away.iter_mut()).chain(binding.unremapped_maps.iter_mut())))
+            .chain(self.terminal_bindings.iter_mut().flat_map(crate::terminal_host::TerminalBinding::visit_values))
         {
             rewrite(v);
         }
@@ -1636,8 +1634,6 @@ impl Vm {
             // every body still present was marked through its function.
             visit_function_values(f, &mut rewrite);
         }
-        // L1's heap parts, their targets and old values (`heap_part.rs`).
-        self.visit_heap_parts(&mut rewrite);
         for program in std::iter::once(&mut self.mutator_rest.execution).chain(self.mutator_rest.spare_programs.iter_mut()) {
             program.visit_values(&mut |v| rewrite(v));
         }
@@ -2057,9 +2053,6 @@ impl Vm {
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
-        // L1's function images, as a table function, in every collection
-        // (`heap_part.rs`).
-        self.part_function_roots(in_obarray, &mut pending, &mut code_pending);
         // A minor reads what was put since the last collection (`minor`).
         if minor_changed.is_none() {
             for (id, entry) in &self.conditions.entries {
@@ -2168,9 +2161,6 @@ impl Vm {
         let keep = |v: &Value| traced(*v, in_obarray);
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
-        // L1's heap parts hold their targets and old values strongly
-        // (`heap_part.rs`), in every collection.
-        self.visit_heap_parts(&mut |v| if keep(v) { pending.push(*v) });
         for engine in &mut self.mutator_rest.suspended {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
@@ -2182,8 +2172,7 @@ impl Vm {
         } else {
             pending.extend(self.permanent_symbol_names.values().copied());
         }
-        pending.extend(self.terminal_bindings.iter().map(|binding| binding.buffer));
-        pending.extend(self.terminal_bindings.iter().flat_map(|binding| binding.away.iter().chain(&binding.unremapped_maps).copied()));
+        pending.extend(self.terminal_bindings.iter().flat_map(crate::terminal_host::TerminalBinding::values));
         // The order holds its buffers itself: a name slot is a symbol Lisp
         // can set, so it is no root to rely on.
         self.buffer_order.visit_values(&mut |v| pending.push(*v));
@@ -3557,7 +3546,7 @@ impl Vm {
 }
 
 /// Every Value FUNCTION's code, lazy body and pending body hold, to rewrite
-/// or mark: the table's functions, and a heap part's (`heap_part.rs`).
+/// or mark: the table's functions.
 pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(&mut Value)) {
     for op in &mut function.code {
         op.visit_values(&mut |v| f(v));
@@ -3569,3 +3558,7 @@ pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(
         body.values.iter_mut().for_each(f);
     }
 }
+
+#[cfg(test)]
+#[path = "catching_tests.rs"]
+mod catching_tests;

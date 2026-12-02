@@ -231,8 +231,9 @@ impl Vm {
     fn window_root(&mut self, name: &str) -> Value {
         self.window_root_peek(name)
     }
-    /// Whether a window of a shown frame shows BUFFER.
-    pub(super) fn buffer_is_displayed(&self, buffer: Value) -> Result<bool> {
+    /// Whether a window of a shown frame shows BUFFER or shares its text.
+    pub(super) fn buffer_text_is_displayed(&self, buffer: Value) -> Result<bool> {
+        let family = self.text_family(buffer.index(0)? - 1);
         let mut pending = vec![self.window_root_peek(MINI)];
         for frame in self.frames().into_iter().filter(|&f| self.frame_shown(f)) {
             pending.push(self.frame(frame)?.root);
@@ -240,7 +241,9 @@ impl Vm {
         while let Some(value) = pending.pop() {
             let window = self.window(value)?;
             if window.dead { continue; }
-            if window.live() && window.buffer == buffer && window.width > 0 && window.height > 0 {
+            if window.live() && window.width > 0 && window.height > 0
+                && (window.buffer == buffer || (!family.is_empty() && family.contains(&(window.buffer.index(0)? - 1))))
+            {
                 return Ok(true);
             }
             pending.extend(window.children.iter().copied());

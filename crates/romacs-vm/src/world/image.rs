@@ -53,7 +53,7 @@ impl Vm {
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
-            ("boundaries", self.boundaries_at_rest()),
+            ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
@@ -150,10 +150,6 @@ impl Vm {
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
-    // L1's first-store images, which a world must never publish: a builder
-    // settles the heap first (`World::publish_world`). A capture cannot
-    // itself, as it needs the tables dense.
-    vm.require_no_l1_images()?;
     let mut vm = vm.at_rest_for_image()?;
     // A restore makes the image's entries the indices below each table's
     // length (`Vm::make_image_permanent`): a table with a free entry among
@@ -186,7 +182,6 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 /// this build with ENOSPC instead, as any failed write does. On a disk
 /// the holes stay holes.
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
-    crate::host::assert_off_mutator();
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
     if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
@@ -304,8 +299,6 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
     // The at-rest fields are this process's to make, before anything runs.
     // Only the VM, the image's root, has them (`#[snapshot(root)]`).
     root.0.renew();
-    // The tally's scope is this process's: nothing installed it yet.
-    root.0.restore_boundaries();
     // To this process the image is a generation no collection frees, and of
     // which a full reads only what may name the rest.
     root.0.make_image_permanent();
@@ -374,23 +367,6 @@ mod tests {
             vm = vm.at_rest_for_image().expect("a VM at rest").0;
             assert!(vm.generations_settled());
         }
-    }
-
-    /// P0A-9: a capture refuses a VM whose heap parts hold an image, before
-    /// it writes anything: a world must not publish a before-image.
-    #[test]
-    fn a_capture_refuses_an_open_heap_part() {
-        let mut vm = Vm::new();
-        let held = vm.alloc_cons(Value::TRUE, Value::NIL);
-        vm.set_l1(true);
-        vm.conses.set_car(held.index_if(3).expect("a cons"), Value::NIL);
-        let path = std::env::temp_dir().join(format!("romacs-l1-part-{}", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
-        let refused = super::capture(vm, (), &file, [0; 32]).unwrap_err();
-        let written = file.metadata().unwrap().len();
-        let _ = std::fs::remove_file(&path);
-        assert!(refused.contains("l1_parts"), "{refused}");
-        assert_eq!(written, 0, "nothing written");
     }
 
     /// An image's entries are the indices below each table's length, so a

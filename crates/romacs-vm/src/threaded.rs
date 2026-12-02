@@ -176,27 +176,6 @@ mod control_tests {
             && program.free_entries.capacity() <= SPARE_SITES);
     }
 
-    #[test]
-    fn a_legacy_primitive_that_finds_an_escape_undrained_counts_it_late() {
-        // Opus R5-1: the escape is properly issued, its drain forgotten.
-        // The next legacy primitive counts it and does not panic; one that
-        // finds none pending counts nothing.
-        let mut vm = Vm::new();
-        let late = |vm: &Vm| vm.mutator.boundaries.tally.crossings().late_escapes;
-        let p = Primitive::Consp;
-        let run = |vm: &mut Vm| measured_primitive_value(&mut empty_engine(vm), p, 0, 0, Some(|_, _, _, _| Ok(Value::NIL)));
-        let before = late(&vm);
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before);
-        assert_eq!(vm.issue(crate::host::Class::Escape, || Ok::<_, ()>(())), Ok(()));
-        assert_ne!(vm.attention & crate::ATTEND_ESCAPE, 0);
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before + 1);
-        vm.drain_escape();
-        assert_eq!(run(&mut vm), Some(Value::NIL));
-        assert_eq!(late(&vm), before + 1);
-    }
-
     fn empty_engine(vm: &mut Vm) -> Engine<'_> {
         Engine {
             vm,
@@ -494,9 +473,10 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure, or a
+    // Nonzero only for a direct, capture-free, exact-arity closure, a
     // closure a generic call reaches through its symbol, TARGET
-    // (`remember_symbol`).
+    // (`remember_symbol`), or a direct call's primitive whose symbol's cell
+    // holds it (`direct_site_version`).
     world_version: u64,
     target: Value,
     function: usize,
@@ -504,7 +484,8 @@ struct EntryCache {
     /// enter it without asking.
     lowered: bool,
     simple_arity: usize,
-    primitive: Option<PrimitiveCall>,
+    /// A legacy primitive's descriptor, at a site that calls one.
+    primitive: Option<&'static crate::prim_call::CallDesc>,
 }
 
 // A deliberately narrow expression language, not copied IR. Operands contain
@@ -1202,10 +1183,6 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
         (saved_depth, token)
     });
     lend::nested(m, gc, Nested::Form(form), around, |e, (saved_depth, token), result| {
-        // What the run issued after its last Lisp (a form whose compile loads
-        // an autoloaded macro and fails, say) commits before the escape
-        // routes on (SPEC §3.2).
-        e.vm.drain_escape();
         let replacement = e.vm.mutator.propagated_escape.take();
         if let Some(old) = token { e.vm.restore_stack_limits(old); }
         e.vm.mutator.eval_depth = saved_depth;
@@ -1858,15 +1835,11 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
-        // Native re-entry runs Lisp: an escape issued before it (a compile's
-        // report in a load, say) commits first (SPEC §3.2).
-        vm.drain_escape();
-        // Host crossings in the run reach this mutator's tally (L1b §3.2):
-        // a test and a count while its tally is the installed one; a caught
+        // An entry runs: no world is captured (`world_quiescent`). A caught
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
-        let entry = crate::host::begin(&vm.mutator.boundaries.tally);
+        vm.mutator.entries += 1;
         let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
-        crate::host::end(&vm.mutator.boundaries.tally, entry);
+        vm.mutator.entries -= 1;
         result
     };
     vm.mutator.eval_depth = saved;
@@ -3135,6 +3108,16 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             std::ptr::copy(r.add(i.d), new, i.e as usize);
             return enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize);
         }
+        // A primitive site whose symbol's cell has not been written since
+        // (`direct_site_version'): its entry still names the primitive.
+        if entry.world_version != 0 && entry.world_version == e.vm.world_version {
+            if entry.simple_arity == LEAF_ENTRY + i.e as usize {
+                return leaf_call(e, r, pc, entry.target, i.d, i.e as usize);
+            }
+            if entry.simple_arity == PRIMITIVE_ENTRY {
+                return cached_primitive(e, r, pc, entry.target, i.d, i.e as usize);
+            }
+        }
         #[cfg(test)]
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
             e.vm.speculative_misses += 1;
@@ -3381,7 +3364,7 @@ unsafe fn resolve_entry(
             };
             en.inline_bodies[(*pc).site] = None;
             *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
-                world_version: 0,
+                world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                 target,
                 function: leaf as usize,
                 lowered: false,
@@ -3409,15 +3392,14 @@ unsafe fn resolve_entry(
                     | Primitive::FormatModeLine
                     | Primitive::MakeInterpretedClosure
             ) {
-                let call = primitive_target(p);
                 en.inline_bodies[(*pc).site] = None;
                 *en.entries.get_unchecked_mut((*pc).site) = EntryCache {
-                    world_version: 0,
+                    world_version: direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target),
                     target,
                     function: usize::MAX,
                     lowered: false,
-                    simple_arity: usize::MAX,
-                    primitive: Some(call),
+                    simple_arity: PRIMITIVE_ENTRY,
+                    primitive: Some(crate::prim_call::legacy_call(p)),
                 };
                 return cached_primitive(e, r, pc, target, start, argc);
             }
@@ -4018,8 +4000,7 @@ unsafe fn generated_step(
         }
         let step = e.vm.call_generated(target, base + start, argc);
         // The step path's one test (`Vm::attention`): a region attached
-        // under id pressure (`frozen.rs`), poll and collect soon; an issued
-        // escape, commit it before any Lisp (`attend`). A poll the call
+        // under id pressure (`frozen.rs`), poll and collect soon. A poll the call
         // asked for (`Vm::poll_requested') is `leave_native''s, which every
         // way out of the step reaches: its value, a collection, an escape
         // (`route_escape'), or a call step's last continuation.
@@ -4061,15 +4042,12 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
         }
     })
 }
-/// What `Vm::attention` asks of a generated call's return, each reason
-/// apart: a region collection soon (its bit stays until the collection), and
-/// an issued escape's commit before any Lisp runs or any escape routes
-/// (`Vm::drain_escape`, which clears its own).
+/// What `Vm::attention` asks of a generated call's return: a region
+/// collection soon (its bit stays until the collection).
 #[cold]
 #[inline(never)]
 fn attend(e: &mut Engine<'_>) {
     if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
-    e.vm.drain_escape();
 }
 /// THEN's index in the engine's continuations, added there if new.
 fn continuation_index(e: &mut Engine<'_>, then: prim::Then) -> usize {
@@ -4238,8 +4216,6 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
         let saved = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
         let step = e.vm.resume_generated(then, result, &saved);
         drop(saved);
-        // A continuation's issued escape commits before any Lisp runs.
-        e.vm.drain_escape();
         take_step(e, k, pc, step)
     }
 }
@@ -4328,7 +4304,7 @@ unsafe fn t2_dispatch(
             }
             _ => {
                 enter_native(&mut e, r, pc, target, start, argc);
-                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, None) else {
+                let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, crate::prim_call::legacy_call(p)) else {
                     return Value::UNBOUND;
                 };
                 leave_native(&mut e);
@@ -4612,27 +4588,11 @@ fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<
 /// Attribute the whole legacy primitive call on both dispatch paths,
 /// including an error return.
 #[inline]
-fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, cached: Option<PrimitiveCall>) -> Option<Value> {
+fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, desc: &crate::prim_call::CallDesc) -> Option<Value> {
     crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
-    let target = cached.unwrap_or_else(|| primitive_target(p));
-    // Only what this primitive did: an escape already pending is counted
-    // late (`Vm::left_an_escape`).
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    let before = e.vm.attention & crate::ATTEND_ESCAPE;
-    let value = primitive_value(e, p, start, argc, target);
-    #[cfg(any(debug_assertions, feature = "test-hooks"))]
-    if e.vm.left_an_escape(before) { primitive_left_an_escape(p) }
+    let value = primitive_value(e, p, start, argc, desc);
     crate::gap_probe::exit(e.vm);
     value
-}
-
-/// `measured_primitive_value`'s check: legacy primitive P issued an escape and left
-/// it pending, past the drain its own exits owe (SPEC §3.2).
-#[cfg(any(debug_assertions, feature = "test-hooks"))]
-#[cold]
-#[inline(never)]
-fn primitive_left_an_escape(p: Primitive) -> ! {
-    panic!("legacy primitive {} left an issued escape pending", crate::legacy_primitive_name(p))
 }
 
 // The Result out-pointer and diagnostic allocations stay in this non-threaded
@@ -4643,8 +4603,9 @@ fn primitive_value(
     p: Primitive,
     start: usize,
     argc: usize,
-    call: PrimitiveCall,
+    desc: &crate::prim_call::CallDesc,
 ) -> Option<Value> {
+    use crate::prim_call::Adapter;
     // `error` signals a typed condition. It must not travel the internal string
     // channel: `route_escape`'s text fallback classifies VM-raised faults by
     // their wording, so a user's message chose the condition -- `(error "x
@@ -4657,9 +4618,7 @@ fn primitive_value(
     // allocations below: `list_value` only pushes, and collection is request
     // driven, which is the same sequencing `condition_call` and `hash_call` rely
     // on.
-    if (Primitive::ForwardChar as usize..=Primitive::EndOfLine as usize)
-        .contains(&(p as usize))
-    {
+    if desc.adapter == Adapter::Command {
         let mut signal = None;
         let result = e.vm.command_call(p, start, argc, &mut signal);
         if let Some((condition, data)) = signal {
@@ -4673,7 +4632,7 @@ fn primitive_value(
             }
         };
     }
-    if p == Primitive::DisplayError {
+    if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());
             return None;
@@ -4693,26 +4652,19 @@ fn primitive_value(
         e.escape = Some(Escape::Signal(condition, data));
         return None;
     }
-    if matches!(
-        p,
-        Primitive::DefineError | Primitive::ErrorMessage | Primitive::Get | Primitive::Put
-    ) || hash::is_hash_primitive(p)
-        || regexp::is_regexp_primitive(p)
-    {
+    if matches!(desc.adapter, Adapter::Condition | Adapter::Hash | Adapter::Regexp) {
         let mut signal = None;
-        let result = if regexp::is_regexp_primitive(p) {
-            e.vm.regexp_call(p, start, argc, &mut e.error, &mut signal)
-        } else if hash::is_hash_primitive(p) {
-            e.vm.hash_call(p, start, argc, &mut e.error, &mut signal)
-        } else {
-            e.vm.condition_call(p, start, argc, &mut e.error, &mut signal)
+        let result = match desc.adapter {
+            Adapter::Regexp => e.vm.regexp_call(p, start, argc, &mut e.error, &mut signal),
+            Adapter::Hash => e.vm.hash_call(p, start, argc, &mut e.error, &mut signal),
+            _ => e.vm.condition_call(p, start, argc, &mut e.error, &mut signal),
         };
         if let Some((condition, data)) = signal {
             e.escape = Some(Escape::Signal(condition, data));
         }
         return result;
     }
-    match call(e.vm, p, start, argc) {
+    match (desc.kernel)(e.vm, p, start, argc) {
         Ok(value) => Some(value),
         Err(error) => {
             // A `defvar` watcher's own signal travels behind the write's text,
@@ -4737,6 +4689,24 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a legacy primitive's site.
+const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// The world version a primitive site's entry is good for: the current one
+/// where `direct' may trust it (a direct call of a symbol whose own cell holds
+/// TARGET, no macro, no `debug-on-next-call'), else 0, when every call
+/// resolves the symbol again. Any later function-cell write advances the
+/// version (`Vm::define_function'), aliases' and advice's included.
+/// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
+// Out of line: inlined, its `&slot' escapes and `resolve_entry' could no
+// longer tail-call `leaf_call' (`every_dispatch_is_a_jump').
+#[inline(never)]
+fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
+    if direct && vm.slots[slot].function == target && !vm.macros.contains(&slot) && !vm.profiler.next_call {
+        vm.world_version
+    } else {
+        0
+    }
+}
 /// A leaf through its site: no activation unless it fails, as nothing can see
 /// one while it runs. Whatever watches calls keeps the full path. Six
 /// register arguments, for the reason `cached_primitive' gives.
@@ -4755,9 +4725,7 @@ unsafe fn leaf_call(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        if en.native_mark.is_some() || en.apply_mark.is_some() || en.vm.profiler.active
-            || en.vm.mutator.backtrace.observing() || en.vm.tracking.is_some()
-        {
+        if watched(en) {
             return enter_generated(e, r, pc, target, start, argc);
         }
         let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
@@ -4797,7 +4765,6 @@ unsafe fn leaf_failed_step(
         enter_native(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
         let step = e.vm.leaf_step(fault);
-        e.vm.drain_escape();
         take_step(e, r, pc, step)
     }
 }
@@ -4819,6 +4786,14 @@ unsafe fn leaf_failed(
         continue_at(e, to)
     }
 }
+/// Whether something watches calls: a pending `apply' or native frame, a
+/// profiler, a startup observer or tracking. A call it watches records its
+/// activation: `leaf_call' and a `NO_ACTIVATION' primitive take the full path.
+#[inline(always)]
+fn watched(e: &Engine<'_>) -> bool {
+    e.native_mark.is_some() || e.apply_mark.is_some() || e.vm.profiler.active
+        || e.vm.mutator.backtrace.observing() || e.vm.tracking.is_some()
+}
 /// A primitive through the site's entry cache, which holds its call. Six
 /// register arguments: a seventh on the stack would stop every caller from
 /// tail-calling it, so each funcall or apply of a primitive kept a frame.
@@ -4836,11 +4811,28 @@ unsafe fn cached_primitive(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let call = e.entries.get_unchecked((*pc).site).primitive.expect("cached primitive call");
-        enter_native(&mut e, r, pc, target, start, argc);
-        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        let desc = e.entries.get_unchecked((*pc).site).primitive.expect("cached primitive call");
         let p = prim::legacy(target).expect("legacy primitive");
-        let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, Some(call)) else {
+        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
+        // A `NO_ACTIVATION' primitive runs as `leaf_call' runs a leaf: no
+        // frame unless it fails, when it is recorded before its fault is
+        // raised, as if it had been there all along.
+        if desc.flags & crate::prim_call::NO_ACTIVATION != 0 && !watched(&e) {
+            e.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
+            let value = measured_primitive_value(&mut e, p, base + start, argc, desc);
+            e.vm.mutator_rest.site_leaf = (0, 0);
+            let Some(value) = value else {
+                enter_native(&mut e, r, pc, target, start, argc);
+                return Value::UNBOUND;
+            };
+            if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (e.vm.poll_requested() && e.vm.may_collect(1)) {
+                e.budget = 0;
+            }
+            *r.add((*pc).a) = value;
+            return if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) };
+        }
+        enter_native(&mut e, r, pc, target, start, argc);
+        let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
             return Value::UNBOUND;
         };
         leave_native(&mut e);
@@ -5205,10 +5197,6 @@ fn nested_then<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call:
         std::mem::replace(&mut e.vm.mutator.eval_depth, e.depth_base + e.frames.len())
     });
     lend::nested(m, gc, call, (b, saved_depth), move |e, (b, saved_depth), result| {
-        // What the nested run issued after its last Lisp (an implicit
-        // autoload's compile report, say) commits before the retry or the
-        // error's routing (SPEC §3.2).
-        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -5254,11 +5242,7 @@ fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc:
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
-    // `garbage-collect` closes its segment before the mark (L1b §3).
-    let explicit = m.leaf((), |e, ()| {
-        e.vm.boundary(crate::boundary::Kind::Collect);
-        std::mem::replace(&mut e.vm.collection_log.explicit, true)
-    });
+    let explicit = m.leaf((), |e, ()| std::mem::replace(&mut e.vm.collection_log.explicit, true));
     let collected = lend::collect(&mut m, gc.by_ref(), false);
     let runner = m.leaf((pc.a(), collected, explicit), |e, (dest, collected, explicit)| {
         if !collected {
@@ -5338,9 +5322,6 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
     });
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
-        // What the load or eval issued after its last Lisp (a store's prune,
-        // its event) commits before the step goes on (SPEC §3.2).
-        e.vm.drain_escape();
         e.vm.loader.propagate -= 1;
         e.vm.mutator.eval_depth = saved_depth;
         e.fatal_image_failure |= e.vm.mutator.execution_fatal;
@@ -5887,26 +5868,8 @@ unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // A flagged heap stamps what it allocates: out of line, by tail call.
-        if e.vm.conses.flags() != 0 {
-            return cons_flagged(e, r, pc);
-        }
         let i = &*pc;
         *r.add(i.a) = e.vm.alloc_cons_unflagged(*r.add(i.d), *r.add(i.d + 1));
-        advance(e, r, pc)
-    }
-}
-/// `cons` in a flagged heap (`table::L1`).
-/// # Safety
-/// As `cons`.
-#[inline(never)]
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cons_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        *r.add(i.a) = e.vm.alloc_cons(*r.add(i.d), *r.add(i.d + 1));
         advance(e, r, pc)
     }
 }
@@ -5942,27 +5905,8 @@ unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // A flagged heap stamps what it allocates: out of line, by tail call.
-        if e.vm.cells.flags() != 0 {
-            return cell_flagged(e, r, pc);
-        }
         let reg = (*pc).a;
         let index = e.vm.alloc_cell_unflagged(*r.add(reg));
-        *r.add(reg) = Value::reference(index, 5);
-        advance(e, r, pc)
-    }
-}
-/// `cell` in a flagged heap (`table::L1`).
-/// # Safety
-/// As `cell`.
-#[inline(never)]
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cell_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let reg = (*pc).a;
-        let index = e.vm.alloc_cell(*r.add(reg));
         *r.add(reg) = Value::reference(index, 5);
         advance(e, r, pc)
     }

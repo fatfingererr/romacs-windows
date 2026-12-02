@@ -57,6 +57,7 @@ mod layout_host;
 mod display_host;
 mod session_host;
 mod ui;
+mod terminal_edits;
 mod terminal_host;
 mod terminal_keys;
 mod process_jobs;
@@ -85,7 +86,8 @@ pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontE
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
-pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalHost, TerminalInputState, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
+pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
 // seed per map, so a precomputed set of colliding names cannot make their
@@ -156,9 +158,6 @@ mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
-mod stamps;
-mod boundary;
-mod heap_part;
 mod gc_mark;
 mod table;
 mod handle;
@@ -214,6 +213,7 @@ mod threaded;
 
 mod expand;
 mod match_save;
+mod prim_call;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -725,6 +725,14 @@ enum Primitive {
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
 /// A lib.rs primitive's name, for the gap probe (`gap_probe`).
+/// One past the largest legacy primitive's ordinal.
+pub(crate) fn legacy_primitive_count() -> usize {
+    PRIMITIVES.iter().map(|&(_, p)| p as usize + 1).max().unwrap_or(0)
+}
+/// Every legacy primitive.
+pub(crate) fn legacy_primitives() -> impl Iterator<Item = Primitive> {
+    PRIMITIVES.iter().map(|&(_, p)| p)
+}
 pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
     PRIMITIVES.iter().find(|(_, p)| *p == primitive).map_or("(legacy)", |(name, _)| name)
 }
@@ -1381,8 +1389,6 @@ pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 /// `Vm::attention`'s bit: a region attached under id pressure asks for a
 /// collection soon.
 pub(crate) const ATTEND_REGION_COLLECT: u8 = 1;
-/// `Vm::attention`'s bit: an issued escape waits for its commit.
-pub(crate) const ATTEND_ESCAPE: u8 = 2;
 
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
@@ -1452,20 +1458,6 @@ pub struct Vm {
     buffer_resolutions: usize,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
-    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
-    /// only by `Vm::segment_boundary`, never repeating.
-    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
-    // GC_CLASS(Free)
-    segment: u64,
-    /// Whether the write log's barrier is on (`Vm::set_l1`), whatever a
-    /// replay leaves of the heaps' `L1` bits.
-    // Whether L1 is on, whether this mutator replays, and the ordered
-    // receiver's count (stamps.rs): flags and a number.
-    // GC_CLASS(Free)
-    l1: bool,
-    /// Where the heaps' stamps count from (`stamps.rs`): `B = 2(S - base)`.
-    // GC_CLASS(Free)
-    stamp_base: u64,
     /// The rest of that context, which no world image holds: the engines'
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
@@ -1665,9 +1657,7 @@ pub struct Vm {
     /// Why the step path must stop, one bit a reason (`ATTEND_*`): the one
     /// test a generated call's return makes, whatever the reason, as GNU's
     /// pending-signals word. `ATTEND_REGION_COLLECT`: three quarters of the
-    /// region ids are live, collect at the next entry (`frozen.rs`);
-    /// `ATTEND_ESCAPE`: an issued escape waits for its commit
-    /// (`boundary.rs`). Each reason clears only its own bit.
+    /// region ids are live, collect at the next entry (`frozen.rs`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     attention: u8,
@@ -1987,9 +1977,6 @@ impl Vm {
             #[cfg(test)]
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
-            segment: 1,
-            l1: false,
-            stamp_base: 0,
             mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
@@ -2302,7 +2289,6 @@ impl Vm {
         self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::new());
-        self.l1_born_symbol(i);
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
@@ -4009,7 +3995,6 @@ impl Vm {
             }
             line.push(b'\n');
             // HOST(escape): stdout and stderr are sends another process reads
-            // TODO(#436): the legacy #:vm2-message ordinal's stderr write, outside an issuance
             let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &line);
             return Ok(value);
         }
