@@ -80,7 +80,7 @@ fn adapter(p: Primitive) -> Adapter {
 fn flags(p: Primitive) -> u8 {
     use Primitive::*;
     match p {
-        Gethash | Puthash | Remhash | HashTableCount => NO_ACTIVATION,
+        Gethash | Puthash | Remhash | HashTableCount | SymbolValue | Aref | Assq | Get => NO_ACTIVATION,
         _ => 0,
     }
 }

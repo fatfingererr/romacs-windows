@@ -37,7 +37,7 @@ The bars file maps each scenario to a bar per figure.  Costs have ceilings,
 reused rows have a floor, and cursor rows are held exactly.  A measured
 figure with no bar is reported as "no bar yet".  A bar without its
 measurement fails.  --write-bars FILE writes the rows as measured and the
-costs a tenth higher.  It requires branch beta or FORGE_TRUNK_JOB=1.
+costs a tenth higher.  It requires branch beta or ROMACS_TRUNK_JOB=1.
 
 A measurement is refused when the thread has no instruction counter, or
 when fewer than nine tenths of the steps drew a scene frame.
@@ -234,7 +234,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=300, help='seconds per session')
     args = parser.parse_args()
     if args.write_bars and not stages.bar_writer_allowed(HERE):
-        parser.error('--write-bars requires beta or FORGE_TRUNK_JOB=1')
+        parser.error('--write-bars requires beta or ROMACS_TRUNK_JOB=1')
     if args.steps < 1:
         parser.error('--steps: at least one step')
     args.output = args.output.resolve()

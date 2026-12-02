@@ -1385,6 +1385,7 @@ impl Vm {
             .iter_mut()
             .chain(registers.flat_map(|(file, top)| file[..top].iter_mut()))
             .chain(self.mutator.external_roots.iter_mut())
+            .chain(self.mutator.parked_bases.iter_mut().flatten())
             .chain(self.terminal_bindings.iter_mut().flat_map(crate::terminal_host::TerminalBinding::visit_values))
         {
             rewrite(v);
@@ -2161,6 +2162,7 @@ impl Vm {
         let keep = |v: &Value| traced(*v, in_obarray);
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
+        pending.extend(self.mutator.parked_bases.iter().flatten());
         for engine in &mut self.mutator_rest.suspended {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
