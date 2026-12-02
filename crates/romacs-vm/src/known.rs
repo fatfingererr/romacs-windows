@@ -224,6 +224,8 @@ known! {
     KillBufferProcesses = "romacs--kill-buffer-processes",
     BufferPredicate = "buffer-predicate",
     BufferFileTruename = "buffer-file-truename",
+    WindowReplacer = "#:vm2-window-replacer",
+    SelectedFrame = crate::frame::SELECTED_FRAME,
     // What read_char and the idle round read (command_loop/read_char.rs, idle.rs).
     UnreadPostInputMethodEvents = "unread-post-input-method-events",
     UnreadInputMethodEvents = "unread-input-method-events",
@@ -423,6 +425,14 @@ impl Vm {
         let slot = self.known_slots[k as usize];
         debug_assert!(slot != usize::MAX, "{} is resolved at startup", k.name());
         slot
+    }
+    /// K's slot if resolved or made, for a reader that makes nothing.
+    #[inline]
+    pub(crate) fn known_slot_peek(&self, k: Known) -> Option<usize> {
+        match self.known_slots[k as usize] {
+            usize::MAX => self.names.get(k.name()).copied(),
+            slot => Some(slot),
+        }
     }
     /// K's symbol, as `intern` makes it from its slot.
     #[inline]

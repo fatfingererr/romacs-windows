@@ -5467,7 +5467,9 @@ See also `with-temp-file' and `with-output-to-string'."
        (with-current-buffer ,temp-buffer
          (unwind-protect
 	     (progn ,@body)
-           (and (buffer-name ,temp-buffer)
+           ;; Liveness, which GNU asks of `buffer-name': the same answer,
+           ;; without making the name's string.
+           (and (buffer-live-p ,temp-buffer)
                 (kill-buffer ,temp-buffer)))))))
 
 (defmacro with-silent-modifications (&rest body)

@@ -3,6 +3,9 @@
 //! (`local_vars.rs`); never its Lisp-visible plist.
 
 #[cfg(test)]
+#[path = "variable_read_tests.rs"]
+mod variable_read_tests;
+#[cfg(test)]
 mod uninitialized_image_tests {
     use crate::*;
 
@@ -522,9 +525,24 @@ impl Vm {
         if value == Value::UNBOUND { Err("unbound variable".into()) } else { Ok(value) }
     }
 
+    #[inline]
     pub(super) fn variable_value(&mut self, slot: usize) -> Result<Value> {
         #[cfg(test)]
         VARIABLE_READS.with(|reads| reads.set(reads.get() + 1));
+        // A plain global: no alias, no buffer's local, no native storage,
+        // and no tracking (whose redirect is its own), so its slot holds
+        // its value, a `let''s included. The two built-ins made local at
+        // their first lookup go the general way.
+        if let Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) = self.variable_redirects.get(slot)
+            && slot != self.multibyte_slot
+            && !self.lazy_automatic_slot(slot)
+        {
+            return Ok(self.var(slot));
+        }
+        self.variable_value_general(slot)
+    }
+    #[inline(never)]
+    fn variable_value_general(&mut self, slot: usize) -> Result<Value> {
         let base = self.indirect_variable(slot);
         if base == self.multibyte_slot {
             return Ok(if self.buffer_text_p() { Value::TRUE } else { Value::NIL });

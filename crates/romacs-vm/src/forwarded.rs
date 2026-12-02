@@ -1145,10 +1145,11 @@ impl Forwarded {
 /// and a `local_flags` bit each). `None`, or an index past the end, is "not
 /// local here": the buffer sees the default. Beside them, the visited
 /// file's modification time, identity and truename bytes, the mark marker,
-/// the labeled restrictions (`prim/leaf/labeled_restrictions.rs`), and the
-/// buffer's Lisp locals (`local_vars.rs`).
+/// the labeled restrictions (`prim/leaf/labeled_restrictions.rs`), the
+/// buffer's Lisp locals (`local_vars.rs`), and the string `buffer-name`
+/// gives (`Vm::buffer_name_of`).
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars);
+pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars, Option<Value>);
 impl PerBuffer {
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
@@ -1191,6 +1192,8 @@ impl PerBuffer {
     /// Its labeled restrictions, nil when it has none.
     pub(crate) fn labeled_restrictions(&self) -> Value { self.5.unwrap_or(Value::NIL) }
     pub(crate) fn set_labeled_restrictions(&mut self, list: Value) { self.5 = (list != Value::NIL).then_some(list); }
+    pub(crate) fn name_string(&self) -> Option<Value> { self.7 }
+    pub(crate) fn set_name_string(&mut self, name: Value) { self.7 = Some(name); }
     /// buffer-swap-text: exchange the bindings at SLOTS and the mark
     /// marker with OTHER's, as GNU swaps them with the text.
     pub(crate) fn swap_text_slots(&mut self, other: &mut Self, slots: &[u16]) {
@@ -1219,13 +1222,14 @@ impl PerBuffer {
         }
         self.0[i] = Some(value);
     }
-    /// Forget every binding but those at KEPT, and every Lisp local,
-    /// keeping the visit metadata.
+    /// Forget every binding but those at KEPT, every Lisp local and the
+    /// name's string, keeping the visit metadata.
     pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
         for (i, value) in self.0.iter_mut().enumerate() {
             if !kept.contains(&(i as u16)) { *value = None; }
         }
         self.6.clear();
+        self.7 = None;
     }
     /// Forget one binding without disturbing the other values or visit metadata.
     /// Absence is the local flag: removing the value also removes that flag.
@@ -1238,6 +1242,7 @@ impl PerBuffer {
     pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
         if let Some(marker) = &mut self.4 { visit(marker); }
         if let Some(list) = &mut self.5 { visit(list); }
+        if let Some(name) = &mut self.7 { visit(name); }
         self.6.visit_values(visit);
         let skip = skip.map(usize::from);
         for (_, v) in self.0.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
