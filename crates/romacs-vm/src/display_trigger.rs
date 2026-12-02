@@ -21,7 +21,7 @@
 //! frame parameters' and faces' revisions, its windows and child frames,
 //! its status and tab bars) is compared with the frame accepted
 //! (`DisplayAcceptance`) and the frame itself. The status bar alone is
-//! expanded when its key moved (`force-mode-line-update` moves it), and is
+//! expanded when only `force-mode-line-update` moved its key, and is
 //! current while it expands to the bar painted. Anything the walk cannot
 //! vouch for reads as stale: the trigger only ever asks for a cycle.
 use super::status_bar::{BarKey, BarPlan};
@@ -247,17 +247,19 @@ impl Vm {
         let placed = |plan: &BarPlan, bar: &romacs_layout_input::StatusBarSnapshot| plan.place == (bar.x, bar.y, bar.width, bar.height);
         let current = match (&plan, &shown.status_bar) {
             (None, None) => true,
-            (Some(plan), Some(bar)) => placed(plan, bar)
-                && (accepted.bar.as_ref() == Some(&plan.key) || self.status_bar_unchanged(accepted.stamps.frame, bar)?),
+            (Some(plan), Some(bar)) => placed(plan, bar) && match &accepted.bar {
+                Some(key) if *key == plan.key => true,
+                Some(key) if key.moved_by_epoch_only(&plan.key) => self.status_bar_unchanged(accepted.stamps.frame, bar)?,
+                _ => false,
+            },
             _ => false,
         };
         if !current { return Ok(Some("status bar")); }
         Ok((self.tab_bar_snapshot(accepted.stamps.frame)? != shown.tab_bar).then_some("tab bar"))
     }
-    /// Whether the status bar, expanded now under its moved key, is BAR,
-    /// the one the frame on screen painted: what moved the key changed
-    /// nothing it shows (`force-mode-line-update' from a timer, a line the
-    /// same text again). Runs the bar owner's mode-line Lisp, as the cycle
+    /// Whether the status bar, expanded now under a key only its epoch
+    /// moved, is BAR, the one the frame on screen painted:
+    /// `force-mode-line-update' from a timer changed nothing it shows. Runs the bar owner's mode-line Lisp, as the cycle
     /// would, and keeps the expansion for it (`status_bar_snapshot').
     fn status_bar_unchanged(&mut self, frame: u64, bar: &romacs_layout_input::StatusBarSnapshot) -> Result<bool> {
         Ok(self.status_bar_snapshot(frame)?.as_ref() == Some(bar))
