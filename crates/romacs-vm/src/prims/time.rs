@@ -748,7 +748,7 @@ fn ratio_in_bignums(n: u128, d: u128) -> f64 {
     round_ratio(quotient, ((n % &d) << 1usize).cmp(&d), shift)
 }
 
-defsubr! { name = "float-time", gnu = "timefns.c:1307", effect = Global,
+defsubr! { name = "float-time", gnu = "timefns.c:1307", effect = Reads,
 fn float_time(cx; optional time: Value) {
     if cx.is_float(time) {return Ok(time);}
     let s=stamp(cx,time,false)?;

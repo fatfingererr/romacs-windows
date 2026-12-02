@@ -382,8 +382,11 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
         drop(routing);
         prepared.map_err(|why| why.as_str().to_owned())?
     };
+    // Private as a world store is (under /dev/shm, any user may make a
+    // directory): made 0700 where missing, never through a symlink, and in
+    // no directory another user owns or may write.
     // HOST(thread): the writer's thread, which holds no session's Vm, makes the images' directory
-    crate::host::create_dir_all(dir).map_err(|e| format!("live image directory: {e}"))?;
+    drop(crate::host::open_store_dir(dir, true).map_err(|e| format!("live image directory: {e}"))?);
     let path = image_path(dir, generation);
     let temporary = path.with_extension("tmp");
     // HOST(thread): the writer's thread, which holds no session's Vm, makes the image's file
