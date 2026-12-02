@@ -1293,6 +1293,17 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
     let mut raw_seen = false;
     let mut at = 0;
     while at < bytes.len() {
+        // Standard UTF-8 is internal text as it stands: copy a valid run
+        // whole, and decode one character where it stops.
+        let valid = match std::str::from_utf8(&bytes[at..]) {
+            Ok(_) => bytes.len() - at,
+            Err(error) => error.valid_up_to(),
+        };
+        out.extend_from_slice(&bytes[at..at + valid]);
+        at += valid;
+        if at == bytes.len() {
+            break;
+        }
         let decoded = crate::lstring::decode_char(&bytes[at..])
             .filter(|_| bytes[at] < 0x80 || bytes[at] > 0xc1)
             .filter(|&(code, _)| !(0xd800..=0xdfff).contains(&code));
@@ -1308,4 +1319,29 @@ fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
         }
     }
     (out, raw_seen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf_8_decode;
+
+    fn raw(byte: u8) -> Vec<u8> {
+        let mut out = [0; 5];
+        let n = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut out);
+        out[..n].to_vec()
+    }
+
+    /// Valid runs pass whole; each byte that starts no character becomes a
+    /// raw-byte character where it stands, and decoding goes on after it.
+    #[test]
+    fn source_utf_8_keeps_valid_runs_and_makes_raw_bytes() {
+        assert_eq!(utf_8_decode("a\u{e9}\u{1F600}b".as_bytes()), ("a\u{e9}\u{1F600}b".as_bytes().to_vec(), false));
+        let mut want = b"a".to_vec();
+        want.extend(raw(0xff));
+        want.extend("\u{e9}".as_bytes());
+        // A surrogate's and an overlong form's bytes are each raw.
+        for byte in [0xed, 0xa0, 0x80, 0xc0, 0x80] { want.extend(raw(byte)); }
+        want.extend(b"z");
+        assert_eq!(utf_8_decode(b"a\xff\xc3\xa9\xed\xa0\x80\xc0\x80z"), (want, true));
+    }
 }
