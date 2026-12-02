@@ -800,7 +800,7 @@ fn unchanged_windows_redisplay_only_their_cursor_and_mode_line() {
     let mut vm = Vm::new();
     // A collection counts as a change (`ShownKey'): no forced ones.
     vm.set_gc_stress(0);
-    // `romacs--redisplay-fontify', the walk over unfontified text.
+    // `fontify_walk' (fontify.rs), the walk over unfontified text.
     vm.install_lisp_prelude().unwrap();
     vm.set_frame_geometry(800, 600, 24, 12).unwrap();
     run(&mut vm, r#"(progn (setq walks 0 evals 0) (set-buffer (get-buffer-create "shown"))

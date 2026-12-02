@@ -933,6 +933,8 @@ impl Text {
         visit(&mut self.category_table);
     }
 }
+const TAIL_BYTES: usize = 1024;
+
 impl TextBody {
     /// The revision of this text (typing.rs `EditEntry`).
     pub(crate) fn edits_revision(&self) -> u64 {
@@ -951,7 +953,7 @@ impl TextBody {
         let end = self.bytes_len;
         self.invalidate_reads_for(end..end, s);
         self.search.replace(end..end, || Cow::Borrowed(s.as_bytes()));
-        if self.tail.len() + s.len() > 1024 {
+        if self.tail.len() + s.len() > TAIL_BYTES {
             self.flush_tail();
         }
         self.edit_derived(self.chars_len, self.chars_len, chars);
@@ -964,22 +966,25 @@ impl TextBody {
     /// `Text::replace`'s edit of the body: R replaced by S. Returns the
     /// characters changed, deleted and inserted.
     fn replace_body(&mut self, r: &Range<ByteOffset>, s: &str, local: &[u32]) -> usize {
-        self.flush_tail();
+        let removed_bytes = r.end.0 - r.start.0;
+        let bytes = self.bytes_len - removed_bytes + s.len();
+        let prefix = self.bytes_len - self.tail.len();
+        // Keep small text in the tail, or keep it alongside an indexed
+        // prefix. Splitting medium text leaves a single Ropey leaf whose
+        // line and character counts must be rescanned at each lookup.
+        let keep_tail = bytes <= TAIL_BYTES || prefix >= TAIL_BYTES;
+        let in_tail = keep_tail
+            && r.start.0 >= prefix
+            && local.is_empty()
+            && self.tail.len() - removed_bytes + s.len() <= TAIL_BYTES;
+        // A prefix edit can leave the pending append in place. Flush only
+        // when an edit reaches the tail and cannot stay in it.
+        if !keep_tail || (!in_tail && r.end.0 > prefix) {
+            self.flush_tail();
+        }
         self.sync_syntax_properties();
         raw_splice(&mut self.raw, r.start.0..r.end.0, s.len(), local);
         self.search.replace(r.start.0..r.end.0, || internal_of(s, local));
-        // The edit API already validated UTF-8 boundaries; use the rope's native
-        // scalar summaries without perturbing the read-coordinate cursor.
-        let start = CharOffset(if self.is_ascii {
-            r.start.0
-        } else {
-            self.rope.byte_to_char(r.start.0)
-        });
-        let end = CharOffset(if self.is_ascii {
-            r.end.0
-        } else {
-            self.rope.byte_to_char(r.end.0)
-        });
         let property_work = self.properties.replace(r.clone(), s.len());
         #[cfg(test)]
         {
@@ -988,18 +993,42 @@ impl TextBody {
         #[cfg(not(test))]
         let _ = property_work;
         self.invalidate_reads_for(r.start.0..r.end.0, s);
-        if start != end {
-            self.rope.remove(start.0..end.0);
-        }
-        if !s.is_empty() {
-            self.rope.insert(start.0, s);
-        }
-        self.bytes_len = self.rope.len_bytes();
-        let inserted = self.rope.len_chars() + end.0 - start.0 - self.chars_len;
-        self.edit_derived(start.0, end.0, inserted);
-        self.chars_len = self.rope.len_chars();
+
+        let (start, end, inserted) = if in_tail {
+            let from = r.start.0 - prefix;
+            let to = r.end.0 - prefix;
+            let (start, removed) = if self.is_ascii {
+                (r.start.0, removed_bytes)
+            } else {
+                let start = self.chars_len - self.tail_chars + self.tail[..from].chars().count();
+                (start, self.tail[from..to].chars().count())
+            };
+            let inserted = s.chars().count();
+            self.tail.replace_range(from..to, s);
+            self.tail_chars = self.tail_chars - removed + inserted;
+            (start, start + removed, inserted)
+        } else {
+            // The edit API already validated the UTF-8 boundaries. The
+            // indexed byte ranks don't disturb the read-coordinate cursor.
+            let (start, end) = if self.is_ascii {
+                (r.start.0, r.end.0)
+            } else {
+                (self.rope.byte_to_char(r.start.0), self.rope.byte_to_char(r.end.0))
+            };
+            if start != end {
+                self.rope.remove(start..end);
+            }
+            if !s.is_empty() {
+                self.rope.insert(start, s);
+            }
+            let inserted = self.rope.len_chars() + self.tail_chars + (end - start) - self.chars_len;
+            (start, end, inserted)
+        };
+        self.bytes_len = bytes;
+        self.chars_len = self.chars_len - (end - start) + inserted;
         self.is_ascii = self.bytes_len == self.chars_len;
-        end.0 - start.0 + inserted
+        self.edit_derived(start, end, inserted);
+        end - start + inserted
     }
     /// `Text::rewrite_unanchored`'s edit of the body.
     fn rewrite_body(&mut self, r: Range<ByteOffset>, replacement: &str, local: &[u32]) {
@@ -1648,10 +1677,7 @@ impl TextBody {
         let prefix_bytes = self.bytes_len - self.tail.len();
         if b.0 >= prefix_bytes {
             Ok(self.rope.len_lines() - 1
-                + self.tail.as_bytes()[..b.0 - prefix_bytes]
-                    .iter()
-                    .filter(|&&c| c == b'\n')
-                    .count())
+                + newlines_in(&self.tail.as_bytes()[..b.0 - prefix_bytes]))
         } else {
             Ok(self.rope.byte_to_line(b.0))
         }
@@ -1665,14 +1691,9 @@ impl TextBody {
                 .map(ByteOffset)
                 .map_err(|_| "index out of range".into());
         }
-        let at = self
-            .tail
-            .as_bytes()
-            .iter()
-            .enumerate()
-            .filter(|&(_, &c)| c == b'\n')
+        let at = memchr::memchr_iter(b'\n', self.tail.as_bytes())
             .nth(line - prefix_lines - 1)
-            .map(|(b, _)| ByteOffset(self.bytes_len - self.tail.len() + b + 1));
+            .map(|b| ByteOffset(self.bytes_len - self.tail.len() + b + 1));
         at.ok_or_else(|| "index out of range".into())
     }
     pub fn chunks(&self) -> impl Iterator<Item = &str> {
@@ -2359,6 +2380,26 @@ mod tests {
             Err("index out of range".into())
         );
     }
+    #[test]
+    fn editing_prefix_and_tail_keeps_the_tail_until_an_edit_crosses_it() {
+        let mut text = crate::text::Text::new("one\nα\n".as_bytes()).unwrap();
+        let end = ByteOffset(text.len_bytes());
+        text.replace(end..end, "λ\n".as_bytes()).unwrap();
+        text.replace(ByteOffset(0)..ByteOffset(4), b"").unwrap();
+        assert_eq!(text.tail, "λ\n");
+        assert_eq!(text.byte_of_line(1), Ok(ByteOffset(3)));
+
+        text.replace(ByteOffset(3)..ByteOffset(5), "🙂".as_bytes()).unwrap();
+        assert_eq!(text.tail, "🙂\n");
+        assert_eq!(text.char_of_byte(ByteOffset(7)), Ok(CharOffset(3)));
+        assert_eq!(text.byte_of_line(2), Ok(ByteOffset(8)));
+
+        text.replace(ByteOffset(2)..ByteOffset(7), b"/").unwrap();
+        assert!(text.tail.is_empty());
+        assert_eq!(text.as_str(), "α/\n");
+        assert_eq!(text.len_chars(), 3);
+    }
+
     #[test]
     fn bounded_work() {
         contract::bounded_unicode_conversion_work(make)
