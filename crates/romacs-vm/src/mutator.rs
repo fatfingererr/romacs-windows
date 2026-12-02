@@ -320,4 +320,11 @@ pub(crate) struct MutatorRest {
     // A pattern's syntax table goes at every collection (`forget_table_bound_patterns`).
     // GC_CLASS(Cache)
     pub(crate) regexp_cache: regexp::PatternCache,
+    /// The T2 continuations a continuation activation's `K_THEN` names by
+    /// index, for every engine of this mutator (`threaded::take_step`).
+    // GC_CLASS(Free)
+    pub(crate) continuations: crate::step_call::Continuations,
+    /// Emptied `Step::Call` Vecs for the next request (`Leaf::step_vec`).
+    // GC_CLASS(Free)
+    pub(crate) step_vecs: crate::step_call::StepVecs,
 }

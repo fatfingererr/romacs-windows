@@ -113,6 +113,12 @@ call and result, an answer and a result a turn."
               (cl-letf (((symbol-function 'romacs-agent--turns-tail) (lambda (&rest _) (error "Rows asked"))))
                 (should (equal (romacs-agent--journal-tail session 3) scanned))))
             (should (equal (sort (mapcar #'cadr (romacs-agent-turns-search "zebras" 50)) #'<) (number-sequence 2 57 5)))
+            ;; A turn written again replaces its text by its key, each time.
+            (dolist (reply '("giraffes" "okapis"))
+              (romacs-agent-turns--put (list (list id 2 6 0.0 "prompt" reply "" nil "[]" "[]" "[]" nil "completed" nil nil))))
+            (should-not (romacs-agent-turns-search "giraffes" 50))
+            (should (equal (mapcar #'cadr (romacs-agent-turns-search "okapis" 50)) '(2)))
+            (should (equal (sort (mapcar #'cadr (romacs-agent-turns-search "zebras" 50)) #'<) (number-sequence 7 57 5)))
             ;; Turns that came with no editor there (records with no rows):
             ;; caught up from where the rows end, the others not written again.
             (sqlite-execute (romacs-agent-turns--db) "delete from turns where session = ? and first_seq > 42" (list id))
