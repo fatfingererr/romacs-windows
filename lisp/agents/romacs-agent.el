@@ -28,47 +28,75 @@
 (require 'json)
 (require 'romacs-mcp)
 (require 'romacs-agent-record)
+(require 'romacs-agent-driver)
 (require 'romacs-agent-usage)
-(declare-function romacs-agent-show "romacs-agent-ui")
-(declare-function romacs-agent-turns-fold-put "romacs-agent-turns" (id text))
-(declare-function romacs-agent-turns-fold "romacs-agent-turns" (id))
+(declare-function romacs-agent-show "romacs-agent-log")
+(defvar romacs-agent-room-check-interval)
+(defvar romacs-agent-pools)
+(declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
+(declare-function romacs-agent-refresh "romacs-agent-pools" (&optional done))
+(declare-function romacs-agent-room-of "romacs-agent-pools" (provider))
+(declare-function romacs-agent--home-stamp "romacs-agent-pools" (harness config-dir))
+(declare-function romacs-agent--file-stamp "romacs-agent-pools" (file))
+(declare-function romacs-agent--valid-stamp-p "romacs-agent-pools" (stamp))
+(declare-function romacs-agent--time-text "romacs-agent-pools" (time))
+(declare-function romacs-agent--time-of-text "romacs-agent-pools" (text))
+(declare-function romacs-agent-sign-in-refused "romacs-agent-pools" (instance))
+(declare-function romacs-agent-sign-in-refuse "romacs-agent-pools" (instance stamp reason))
+(declare-function romacs-agent-sign-in-holds "romacs-agent-pools" (instance stamp))
+(declare-function romacs-agent-pool "romacs-agent-pools" (harness))
+(declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
+(declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
+(declare-function romacs-agent-events-end "romacs-agent-events" (session))
+(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate))
+(declare-function romacs-agent-events-own "romacs-agent-events" (session))
+(declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events-pager "romacs-agent-events" (session))
+(declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
+(declare-function romacs-agent-events-then "romacs-agent-events" (session then))
+(declare-function romacs-agent-events-waiting-p "romacs-agent-events" (id))
+(declare-function romacs-agent-machines-start "romacs-agent-remote" ())
+(declare-function romacs-agent-store--file "romacs-agent-store" ())
+(declare-function romacs-agent-store-row-session "romacs-agent-store" (id))
+(defvar romacs-agent--kept)
+(defvar romacs-agent--keep-every)
+(defvar romacs-agent--keeping)
+(defvar romacs-agent--fold-parked)
+(declare-function romacs-agent--draft-written "romacs-agent-queue" (id))
+(declare-function romacs-agent--draft-unsure "romacs-agent-queue" (id))
+(declare-function romacs-agent-submit "romacs-agent-queue" (session-id intent callback))
+(declare-function romacs-agent--enqueue-first "romacs-agent-queue" (session item &optional done))
+(declare-function romacs-agent--enqueue "romacs-agent-queue" (session item))
+(declare-function romacs-agent--dequeue "romacs-agent-queue" (session item))
+(declare-function romacs-agent-queue-own-p "romacs-agent-queue" (item))
+(declare-function romacs-agent-queue-hold "romacs-agent-queue" (session item held))
+(declare-function romacs-agent--keepable-p "romacs-agent-queue" (item))
+(declare-function romacs-agent--keep-item "romacs-agent-queue" (session item &optional done))
+(declare-function romacs-agent--unkeep-item "romacs-agent-queue" (session item))
+(declare-function romacs-agent--keep-soon "romacs-agent-kept" (session))
+(declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
+(declare-function romacs-agent--journal-end "romacs-agent-kept" (session))
+(declare-function romacs-agent--journal-after "romacs-agent-kept" (session seq &optional limit))
+(declare-function romacs-agent--load "romacs-agent-kept" (dir))
+(declare-function romacs-agent--folding-p "romacs-agent-fold" (session))
+(declare-function romacs-agent--when-folded "romacs-agent-fold" (sessions then))
+(declare-function romacs-agent--fold-now "romacs-agent-fold" (session))
+(declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
+(declare-function romacs-agent--unloaded-p "romacs-agent-fold" (dir &optional listed marked live))
+(declare-function romacs-agent-restore-soon "romacs-agent-fold" ())
+(declare-function romacs-agent--attach-listening "romacs-agent-fold" (session))
+(declare-function romacs-agent-load-session "romacs-agent-fold" (id))
 
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
   :group 'external)
 
-(defcustom romacs-agent-claude-program "claude"
-  "The Claude Code executable."
-  :type 'string :group 'romacs-agent)
-
-(defcustom romacs-agent-claude-arguments nil
-  "Further arguments for Claude Code, passed through untouched.
-Romacs passes no permission mode of its own: the user's configuration
-decides, and these arguments may say otherwise."
-  :type '(repeat string) :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-program "codex"
-  "The Codex CLI executable."
-  :type 'string :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-service-tier nil
-  "The service tier Codex's turns run on, or nil to leave it to Codex.
-A string is sent with every turn, as `turn/start's serviceTier, and the
-thread keeps it: \"default\" is the standard tier, and a thread resumed
-on another one moves to it at its next turn.  A thread otherwise keeps
-the tier it was made on."
-  :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
-
-(defcustom romacs-agent-codex-arguments nil
-  "Further arguments for `codex app-server', passed through untouched, as
-`romacs-agent-claude-arguments' are for Claude Code."
-  :type '(repeat string) :group 'romacs-agent)
-
 (defcustom romacs-agent-providers '(("claude" . "~/.claude"))
   "The harness instances sessions run under, the first enabled being the
 default.  Each entry is (NAME . CONFIG-DIR), or (NAME . PLIST) of
   :harness HARNESS   default NAME's leading word (\"claude2\" and
-                     \"claude-work\" are Claude Code, \"codex\" is Codex)
+                     \"claude-work\" are Claude Code, \"codex\" is Codex,
+                     \"agy\" is Antigravity)
   :display NAME      default NAME capitalised
   :config-dir DIR    the harness's configuration directory
   :enabled BOOLEAN   nil: not offered, not started; its sessions still resume
@@ -436,6 +464,76 @@ kept, not as the line is written.")
 (defvar romacs-agent--sessions (make-hash-table :test #'equal)
   "Session id to session.")
 
+(defvar romacs-agent--requests (make-hash-table :test #'equal)
+  "A delegating session's id and a client request id, to the session it
+started: a request repeated after a lost reply finds its session.")
+
+(defvar romacs-agent--children (make-hash-table :test #'equal)
+  "A session's id to the sessions delegated from it.")
+
+(defvar romacs-agent-requested-functions nil
+  "Functions called with a parent's id and a client request id for the id
+of the session it started so, when no loaded session is indexed by them:
+one a start left a row (`romacs-agent-store-requested').")
+
+(autoload 'romacs-agent-summary "romacs-agent-summary"
+  "Session ID's state as plain data, what its views read of it.
+
+\(fn ID &optional SOURCE)")
+
+(defun romacs-agent-sessions ()
+  "Every known session, newest first."
+  (sort (hash-table-values romacs-agent--sessions)
+        (lambda (a b) (string> (or (romacs-agent-dir a) "") (or (romacs-agent-dir b) "")))))
+
+(defun romacs-agent-get (id &optional row-only)
+  "The session ID names, loaded from its record the first time it is asked
+for when this process does not have it loaded yet (one a start left a row,
+or has not reached): every caller that names a session by its id gets it.
+With ROW-ONLY, read the store's row for an unloaded session without
+loading its records or attaching.  Nil when none is recorded."
+  (or (gethash id romacs-agent--sessions)
+      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
+
+(defun romacs-agent-loaded (id)
+  "The session ID names when this process has it loaded, else nil: for a
+check of whether a session in hand is the registered one, and for labels
+that should not load a session to be drawn.  `romacs-agent-get' is the
+lookup that finds any session."
+  (gethash id romacs-agent--sessions))
+
+(put 'romacs-agent-loaded 'romacs-lint-hint
+     "only a session already loaded: for identity checks and labels; `romacs-agent-get' finds any session, loading a row")
+
+(defun romacs-agent-children (session)
+  "The sessions SESSION delegated."
+  (cl-remove-if-not (lambda (child) (eq (romacs-agent-loaded (romacs-agent-id child)) child))
+                    (gethash (romacs-agent-id session) romacs-agent--children)))
+
+(defun romacs-agent--index (session)
+  "Record SESSION in parent-child and client-request lookup tables."
+  (let ((options (romacs-agent-options session)))
+    (when-let* ((parent (plist-get options :parent)))
+      (push session (gethash parent romacs-agent--children)))
+    (when (plist-get options :request)
+      (puthash (cons (plist-get options :parent) (plist-get options :request))
+               (romacs-agent-id session) romacs-agent--requests))))
+
+(defun romacs-agent-requested (parent request)
+  "The session PARENT started with client request id REQUEST, or nil;
+loaded if a start left it a row."
+  (when-let* ((id (or (gethash (cons parent request) romacs-agent--requests)
+                      (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
+    (romacs-agent-get id)))
+
+(defun romacs-agent--ensure-attached (id)
+  "Attach session ID to its supervisor if available.
+Return non-nil if there is an attachment connection after the attempt."
+  (when-let* ((session (romacs-agent-loaded id)))
+    (and (not (romacs-agent-cancelled session))
+         (file-exists-p (romacs-agent-host-socket session))
+         (processp (romacs-agent--attach session 0)))))
+
 (defvar romacs-agent--copies (make-hash-table :test #'eq :weakness 'key)
   "Sessions created by `romacs-agent--scratch' for read-only replay.")
 
@@ -469,14 +567,67 @@ to is first known."
             ((and (plist-get options :plan) (not (plist-get options :plan-from)) mode (not (equal mode "plan")))
              (romacs-agent--set-options session (append (list :plan-from mode) options)))))))
 
+(defun romacs-agent-mode-kind-of (harness mode &optional plan)
+  "Canonical mode kind for HARNESS's permission MODE, or `plan' when PLAN."
+  (if plan 'plan
+    (when-let* ((mode mode)
+                (driver (cdr (gethash harness romacs-agent--driver-table))))
+      (if-let* ((kind (plist-get driver :mode-kind)))
+          (funcall kind mode)
+        (let ((modes (plist-get driver :modes)))
+          (and (listp modes) (plist-get (cdr (assoc mode modes)) :kind)))))))
+
 (defun romacs-agent-mode-kind (session)
   "SESSION's permission mode as every harness's is read: `plan' in plan
 mode, else what its driver's :mode-kind makes of the mode its harness
 said, or nil when that is none of them or not known."
-  (if (plist-get (romacs-agent-options session) :plan) 'plan
-    (when-let* ((mode (romacs-agent-permission-mode session))
-                (kind (romacs-agent--harness-get session :mode-kind)))
-      (funcall kind mode))))
+  (romacs-agent-mode-kind-of (romacs-agent-harness session)
+                             (romacs-agent-permission-mode session)
+                             (plist-get (romacs-agent-options session) :plan)))
+
+(defun romacs-agent-modes (session)
+  "The permission modes SESSION's harness offers, each (MODE :kind KIND
+:label LABEL :description DESC)."
+  (let ((modes (romacs-agent--harness-get session :modes)))
+    (if (functionp modes) (funcall modes session) modes)))
+
+(defun romacs-agent--check-mode-relaunch (session mode)
+  "Refuse a mode relaunch of SESSION to MODE while held, selecting, or busy."
+  (when (or (romacs-agent--held-p session) (romacs-agent-pending-selection session))
+    (user-error "Session %s is switching, rolling back, or renewing: switch mode after" (romacs-agent-title session)))
+  (unless (romacs-agent--harness-free-p session)
+    (user-error "Session %s is busy: switch to %s once this turn ends" (romacs-agent-title session) mode)))
+
+(defun romacs-agent-set-mode (session mode)
+  "Switch SESSION to harness permission MODE (one of `romacs-agent-modes').
+Switching to \"plan\" delegates to `romacs-agent-set-plan' so the prior
+mode is kept; any other mode leaves plan mode and asks the driver's
+`:set-mode' to apply it live, relaunch the harness when required, or take
+effect on the next turn."
+  (let* ((modes (romacs-agent-modes session))
+         (entry (and modes (assoc mode modes))))
+    (when (and modes (not entry))
+      (user-error "Mode %s is not offered by %s" mode (romacs-agent-harness session)))
+    (if (equal mode "plan")
+        (romacs-agent-set-plan session t)
+      (let* ((options (romacs-agent-options session))
+             (was-plan (plist-get options :plan))
+             (now (romacs-agent-permission-mode session)))
+        (unless (and (not was-plan) (equal mode now) (equal mode (plist-get options :mode)))
+          (romacs-agent--check-note session)
+          (let* ((setter (romacs-agent--harness-get session :set-mode))
+                 (plan-fn (and was-plan (not setter) (romacs-agent--harness-get session :plan)))
+                 (live (process-live-p (romacs-agent-connection session)))
+                 (action (cond (setter (funcall setter session mode))
+                               (plan-fn (funcall plan-fn session nil mode))))
+                 (relaunch (and live (eq action 'restart))))
+            (when relaunch (romacs-agent--check-mode-relaunch session mode))
+            (romacs-agent--set-options
+             session (append (list :mode mode) (romacs-agent--without options '(:plan :plan-from :mode))))
+            (when (and live (hash-table-p action)) (romacs-agent--line session action))
+            (let ((label (or (and entry (plist-get (cdr entry) :label)) mode)))
+              (romacs-agent--note session (romacs-mcp--object "type" "mode" "mode" mode "label" label)))
+            (when relaunch (romacs-agent--relaunch session))))))))
 
 (defun romacs-agent-set-plan (session on)
   "Put SESSION in its harness's own plan mode when ON, else back in the
@@ -487,7 +638,8 @@ launch."
          (now (romacs-agent-permission-mode session))
          ;; The mode to go back to: never plan itself, unknown till the
          ;; harness says (`mode' events fill it in).
-         (from (or (plist-get options :plan-from) (and now (not (equal now "plan")) now))))
+         (from (or (plist-get options :plan-from) (and now (not (equal now "plan")) now)
+                   (plist-get options :mode))))
     (unless (eq (and (plist-get options :plan) t) (and on t))
       ;; Its note able to go first: never the option changed and its note lost.
       (romacs-agent--check-note session)
@@ -581,14 +733,15 @@ policy but `allow', else one its run asks (`romacs-agent-asks')."
   "What SESSION does now, from its own facts: `waiting' while it says so
 or a live request of it is its user's to answer
 \(`romacs-agent--user-answers-p'), `working' while it starts or runs a
-turn, `failed' when idle after a turn that failed (until the next), else
-`idle'.  A chat's separator says it (`romacs-agent-log--doing')."
+turn (unless parked waiting on background workers), `failed' when idle
+after a turn that failed (until the next), else `idle'.  A chat's
+separator says it (`romacs-agent-log--doing')."
   (let ((state (romacs-agent-state session)))
     (cond ((or (eq state 'waiting-approval)
                (cl-loop for id being the hash-keys of (romacs-agent-approvals session)
                         thereis (romacs-agent--user-answers-p session id)))
            'waiting)
-          ((memq state '(starting running)) 'working)
+          ((and (memq state '(starting running)) (not (romacs-agent--background-waiting-p session))) 'working)
           ((and (eq state 'idle) (romacs-agent-failed session)) 'failed)
           (t 'idle))))
 
@@ -968,6 +1121,13 @@ instances) is derived again when it changes.")
       `bypass' (nothing asked), `auto' (a reviewer answers), `ask',
       `edits' (edits go unasked) or `plan'; nil for none of them
       (`romacs-agent-mode-kind');
+  :modes MODES   optional: list (or function of SESSION) of modes the
+      harness offers, each (MODE :kind KIND :label LABEL :description DESC);
+  :set-mode (SESSION MODE)   optional: pure planner for applying permission
+      MODE to SESSION, returning a wire object to write now, `restart' to
+      relaunch on it, or nil when the next turn carries it
+      (`romacs-agent-set-mode'); must have no side effects before the
+      caller validates and commits the switch;
   :idle-compact-prompt TEXT   optional: a prompt that compacts the
       harness's conversation while its prompt cache is warm;
   :scrub NAMES   variables it sets for the commands it runs (its own
@@ -993,6 +1153,11 @@ instances) is derived again when it changes.")
       conversation;
   :input (SESSION TEXT ID)   the object a persistent harness reads as the
       user's message, ID its request id;
+  :background-waiting (SESSION)   optional: whether SESSION's open turn is
+      parked waiting on background workers
+      (`romacs-agent--background-waiting-p');
+  :clear-background-waiting (SESSION)   optional: clear SESSION's parked
+      background-waiting state immediately when a waiting turn resumes;
   :interrupt (SESSION)   the object interrupting its turn, `signal' (the
       run ends by SIGTERM), or nil when there is no turn to interrupt;
   :respond (SESSION REQUEST-ID ALLOW MESSAGE)   the object answering an
@@ -1118,6 +1283,9 @@ Defining it again replaces it."
       (push cell romacs-agent--drivers)
       (puthash harness cell romacs-agent--driver-table)))
   (cl-incf romacs-agent--driver-generation)
+  (when (boundp 'romacs-agent--sessions)
+    (maphash (lambda (_id s) (when (eq (romacs-agent-harness s) harness) (setf (romacs-agent-driver s) nil)))
+             romacs-agent--sessions))
   harness)
 
 (defun romacs-agent--driver-files (&optional harnesses)
@@ -1126,6 +1294,14 @@ Defining it again replaces it."
                      for file = (plist-get driver :file)
                      when (and file (or (null harnesses) (memq harness harnesses)))
                      collect file)))
+
+(defun romacs-agent--driver-features (&optional harnesses)
+  "Return feature symbols for registered HARNESSES (all when nil)
+that `require' can locate on `load-path'."
+  (seq-uniq (cl-loop for file in (romacs-agent--driver-files harnesses)
+                     for feat = (intern (file-name-base file))
+                     when (and (featurep feat) (locate-library (symbol-name feat)))
+                     collect feat)))
 
 (defun romacs-agent--driver-sources (&optional harnesses)
   "Capture the driver files and search path a reader of HARNESSES needs."
@@ -1964,11 +2140,15 @@ what the turn it goes on from answered; any other its MESSAGES' own
   (when (plist-get request :brief)
     (setf (romacs-agent-brief session) nil))
   ;; The write can return before its echo.  A steer keeps its turn's owner.
-  (unless (romacs-agent--turn-under-way-p session)
-    (setf (romacs-agent-state session) 'running
-          (romacs-agent-answering session) answering
-          (romacs-agent-own-turn session) (plist-get request :own))
-    (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session))))
+  (cond ((not (romacs-agent--turn-under-way-p session))
+         (setf (romacs-agent-state session) 'running
+               (romacs-agent-answering session) answering
+               (romacs-agent-own-turn session) (plist-get request :own))
+         (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session))))
+        ((romacs-agent--background-waiting-p session)
+         (when-let* ((clear (romacs-agent--harness-get session :clear-background-waiting)))
+           (funcall clear session))
+         (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session)))))
   (romacs-agent--after-write "romacs-agent-input-functions"
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions
                                                                session (plist-get request :id)))))
@@ -2315,6 +2495,17 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
       (romacs-agent--note-end session)))
   (setf (romacs-agent-state session) (romacs-agent--ended-state session)))
 
+(defun romacs-agent--apply-mode-refused (session event)
+  "Clear a refused plan or permission mode from SESSION's options when live."
+  (when (romacs-agent--live-p session)
+    (let ((options (romacs-agent-options session)))
+      (pcase (plist-get event :type)
+        ('plan-refused (romacs-agent--set-options session (romacs-agent--without options '(:plan :plan-from))))
+        ('mode-refused
+         (let ((refused (plist-get event :mode)))
+           (when (or (null refused) (equal (plist-get options :mode) refused))
+             (romacs-agent--set-options session (romacs-agent--without options '(:mode))))))))))
+
 (defun romacs-agent--apply-event (session event)
   "Apply a public EVENT to SESSION."
   (pcase (plist-get event :type)
@@ -2355,9 +2546,7 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
     ('mode (romacs-agent--mode-seen session (plist-get event :permission-mode)))
     ('tool (when (and (eq (plist-get event :state) 'started) (not (plist-get event :parent)))
              (setf (romacs-agent-activity session) (plist-get event :name))))
-    ('plan-refused (when (romacs-agent--live-p session)
-                     (romacs-agent--set-options session (romacs-agent--without (romacs-agent-options session)
-                                                                              '(:plan :plan-from)))))
+    ((or 'plan-refused 'mode-refused) (romacs-agent--apply-mode-refused session event))
     ('answered (romacs-agent--apply-answered-event session (plist-get event :request-id)))
     ('rate-limit (when (romacs-agent-caught-up session) (romacs-agent--note-room session event)))
     ('done (romacs-agent--complete-turn session event))
@@ -3803,603 +3992,6 @@ directory removed since it started: it runs again first, elsewhere."
        (not (romacs-agent--turn-under-way-p session))
        (romacs-agent--open-p session nil)))
 
-;;; Room on an instance, and pools of them
-
-(defvar romacs-agent--room (make-hash-table :test #'equal)
-  "An instance's name to what is known of its account's usage limits
-\(`romacs-agent-usage': its windows, when they were checked, whether
-they can be asked now).  Kept on disk (`romacs-agent--room-file') as
-what a restart needs changes (`romacs-agent-usage-gist'): a restarted
-server knows which accounts are spent, and how full each window was.")
-
-(defvar romacs-agent--room-loaded nil
-  "Whether `romacs-agent--room' holds what was kept on disk.")
-
-(defun romacs-agent--room-file ()
-  (expand-file-name "room.eld" (romacs-agent--state-root)))
-
-(defun romacs-agent--room-entry-p (entry)
-  "Whether ENTRY, of the kept room file, is an instance's limits: its name
-and a plist whose :time is a number, its :resets one or none."
-  (and (consp entry) (stringp (car entry)) (proper-list-p (cdr entry))
-       (numberp (plist-get (cdr entry) :time))
-       (let ((resets (plist-get (cdr entry) :resets))) (or (null resets) (numberp resets)))))
-
-(defun romacs-agent--room-kept ()
-  "The limits kept in the room file, (NAME . LIMITS) each, those an older
-Romacs kept in the shape of now (`romacs-agent-usage-upgrade'): what is
-not an entry (`romacs-agent--room-entry-p') is not known, skipped."
-  (let ((kept (ignore-errors (with-temp-buffer (insert-file-contents (romacs-agent--room-file))
-                                               (read (current-buffer))))))
-    (and (proper-list-p kept)
-         (mapcar (lambda (entry) (cons (car entry) (romacs-agent-usage-upgrade (cdr entry))))
-                 (cl-remove-if-not #'romacs-agent--room-entry-p kept)))))
-
-(defun romacs-agent--room-table ()
-  "`romacs-agent--room', its kept limits read once."
-  (unless romacs-agent--room-loaded
-    (setq romacs-agent--room-loaded t)
-    (pcase-dolist (`(,name . ,room) (romacs-agent--room-kept))
-      (unless (gethash name romacs-agent--room) (puthash name room romacs-agent--room)))
-    ;; Kept spent: they may have room by now, asked soon.
-    (romacs-agent--room-watch 10))
-  romacs-agent--room)
-
-(defun romacs-agent--room-get (provider)
-  "What `romacs-agent--room' knows of instance PROVIDER's limits, in the
-shape of now: one an older Romacs left in this editor's table, its Lisp
-loaded again since, too (`romacs-agent-usage-upgrade')."
-  (romacs-agent-usage-upgrade (gethash provider (romacs-agent--room-table))))
-
-(defun romacs-agent--with-lock (file function)
-  "Call FUNCTION holding FILE's lock, a directory FILE.lock made atomically,
-so one process at a time reads, merges and replaces FILE.  Held by
-another, FUNCTION is tried again shortly, never run without the lock and
-never waited for on the command loop; a lock older than 10 s is a crashed
-writer's, taken over."
-  (let ((lock (concat file ".lock")))
-    (if (romacs-agent--take-lock lock)
-        (unwind-protect (funcall function) (ignore-errors (delete-directory lock)))
-      (run-at-time 0.2 nil #'romacs-agent--with-lock file function))))
-
-(defun romacs-agent--take-lock (lock)
-  "Take LOCK, a directory made atomically, its parent made first; one
-older than 10 s is a crashed writer's, taken over.  Whether it was got."
-  (make-directory (file-name-directory lock) t)
-  (let ((made (file-attribute-modification-time (file-attributes lock))))
-    (when (and made (> (float-time (time-since made)) 10)) (ignore-errors (delete-directory lock))))
-  (condition-case nil (progn (make-directory lock) t) (file-already-exists nil)))
-
-(defun romacs-agent--room-merged (mine theirs)
-  "An account's limits MINE (this server's) and THEIRS (another's, read
-from disk) as one: the newer checked, mine when as new."
-  (if (and theirs (or (null mine) (> (plist-get theirs :time) (plist-get mine :time)))) theirs mine))
-
-(defun romacs-agent--keep-room ()
-  "Write `romacs-agent--room' to its file, merged with what another server
-wrote there meanwhile, under its lock: each account's newer limits win."
-  (romacs-agent--with-lock (romacs-agent--room-file) #'romacs-agent--merge-room))
-
-(defun romacs-agent--merge-room ()
-  (let ((file (romacs-agent--room-file)) (rows nil))
-    (pcase-dolist (`(,name . ,room) (romacs-agent--room-kept))
-      (puthash name (romacs-agent--room-merged (romacs-agent-usage-upgrade (gethash name romacs-agent--room)) room)
-               romacs-agent--room))
-    (maphash (lambda (name room) (push (cons name room) rows)) romacs-agent--room)
-    (make-directory (file-name-directory file) t)
-    (let ((temporary (make-temp-file (expand-file-name "room-" (file-name-directory file)) nil ".tmp")))
-      (with-temp-file temporary (prin1 rows (current-buffer)))
-      (rename-file temporary file t))))
-
-(defvar romacs-agent-room-functions nil
-  "Functions called with an instance's name once a report gives it room
-again, after it was at its limit: what waits for its reset goes on.")
-
-(defvar romacs-agent-limits-functions nil
-  "Functions called with an instance's name once what is known of its
-account's limits changes (`romacs-agent-note-room'): a view of them
-draws again.")
-
-(defun romacs-agent--note-room (session event)
-  "Keep EVENT, a `rate-limit' report of SESSION's harness, as its
-instance's (`romacs-agent-note-room')."
-  (romacs-agent-note-room (romacs-agent-provider session) event))
-
-(defun romacs-agent-refuses-account-p (event)
-  "Whether EVENT, a turn's `rate-limit' report, says its account refuses
-requests: rejected at a window of the account's own, one it reports
-\(its :windows), as what is kept of it then has no room
-\(`romacs-agent-room'); not at its overage's, nor a model's own window,
-which refuse only the models they limit."
-  (and (eq (plist-get event :status) 'rejected)
-       (not (string-match-p "overage" (format "%s" (plist-get event :window))))
-       (assoc (plist-get event :window) (plist-get event :windows))
-       t))
-
-(defun romacs-agent-note-room (provider event)
-  "Fold EVENT, a `rate-limit' report of instance PROVIDER's usage, into
-what is known of its limits (`romacs-agent-usage-apply'), unless it is
-older: a replay reports the past too.  An instance it gives room again
-runs `romacs-agent-room-functions'; any change runs
-`romacs-agent-limits-functions'."
-  (let* ((table (romacs-agent--room-table))
-         (known (romacs-agent--room-get provider))
-         (spent (not (romacs-agent-room provider)))
-         (time (or (plist-get event :time) (float-time))))
-    (when-let* ((room (romacs-agent-usage-apply known event time)))
-      (puthash provider room table)
-      (when (or (plist-get event :snapshot)
-                (not (equal (romacs-agent-usage-gist known (float-time)) (romacs-agent-usage-gist room (float-time)))))
-        (romacs-agent--keep-room))
-      ;; Keeping can merge newer limits from disk before waiters wake.
-      (unless (eq spent (not (romacs-agent-room provider)))
-        (romacs-agent--room-watch)
-        (when spent (romacs-agent--run-hook 'romacs-agent-room-functions provider)))
-      (romacs-agent--run-hook 'romacs-agent-limits-functions provider))))
-
-(defun romacs-agent--note-paused (provider why &optional asked)
-  "Mark instance PROVIDER's limits as not askable now, WHY: they stay as
-last checked.  ASKED, when the failed ask began (now by default): limits
-checked since then are not marked."
-  (romacs-agent-note-room provider (list :type 'rate-limit :paused why :time (or asked (float-time)))))
-
-;;; Asking spent accounts again
-
-(defcustom romacs-agent-room-check-interval 600
-  "Seconds between asks of each account at its limit for its usage
-\(`romacs-agent--ask-usage'), while one is: an account whose limit reset
-early, or was lifted, gets room again without a turn on it.  nil never
-asks; the reports turns make are then all that is known."
-  :type '(choice (number :tag "Seconds") (const :tag "Never" nil))
-  :group 'romacs-agent)
-
-(defvar romacs-agent--room-timer nil
-  "The timer asking the spent accounts again (`romacs-agent-check-room').")
-
-(defvar romacs-agent--room-asking (make-hash-table :test #'equal)
-  "The instances whose usage is being asked now, each to t.")
-
-(defun romacs-agent--room-spent-instances ()
-  "The enabled instances at their limit whose usage can be asked."
-  (cl-remove-if-not (lambda (i) (and (plist-get i :enabled) (not (romacs-agent-room (plist-get i :name)))
-                                     (let ((driver (romacs-agent--driver-of (plist-get i :harness))))
-                                       (or (plist-get driver :usage) (plist-get driver :usage-request)))))
-                    (romacs-agent-instances)))
-
-(defun romacs-agent--room-watch (&optional first)
-  "Ask the spent accounts again every `romacs-agent-room-check-interval'
-while there is one (the first time in FIRST seconds, default that
-interval); with none, stop."
-  (let ((due (and romacs-agent-room-check-interval (romacs-agent--room-spent-instances))))
-    (cond ((and due (not romacs-agent--room-timer))
-           (setq romacs-agent--room-timer
-                 (run-at-time (or first romacs-agent-room-check-interval) romacs-agent-room-check-interval
-                              #'romacs-agent-check-room)))
-          ((and (not due) romacs-agent--room-timer)
-           (cancel-timer romacs-agent--room-timer)
-           (setq romacs-agent--room-timer nil)))))
-
-(defun romacs-agent-check-room ()
-  "Ask each account at its limit for its usage now, without a turn
-\(`romacs-agent--ask-usage'), so one with room again draws new work, and
-what waited for its reset goes on."
-  (interactive)
-  (dolist (instance (romacs-agent--room-spent-instances))
-    (let ((name (plist-get instance :name)))
-      (unless (gethash name romacs-agent--room-asking)
-        (puthash name t romacs-agent--room-asking)
-        (romacs-agent--ask-usage instance (lambda (_outcome) (remhash name romacs-agent--room-asking))))))
-  (romacs-agent--room-watch))
-
-;;; Asking an account's usage
-
-(defun romacs-agent--usage-session (name)
-  "A session of instance NAME its harness can be asked its account's
-usage by: attached already (a timer attaches none), its replay over, an
-idle one first; nil with none."
-  (let ((ready (cl-remove-if-not
-                (lambda (s) (and (equal (romacs-agent-provider s) name) (romacs-agent--live-p s)
-                                 (process-live-p (romacs-agent-connection s))
-                                 (romacs-agent--harness-get s :usage-request)))
-                (romacs-agent-sessions))))
-    (or (cl-find 'idle ready :key #'romacs-agent-state) (car ready))))
-
-(defun romacs-agent--ask-session-usage (name)
-  "Ask a session of instance NAME (`romacs-agent--usage-session') for its
-account's usage, by its driver's :usage-request: its answer comes as its
-`rate-limit' report.  The session asked, or nil when none could be."
-  (when-let* ((session (romacs-agent--usage-session name))
-              (line (funcall (romacs-agent--harness-get session :usage-request) session)))
-    (romacs-agent--line session line)
-    session))
-
-(defconst romacs-agent--usage-answer-seconds 30
-  "Seconds a session asked for its account's usage has to answer before
-the account is asked by its harness's :usage instead.")
-
-(defun romacs-agent--ask-harness-usage (instance answer)
-  "Ask INSTANCE's usage by its harness's :usage, kept as its report
-\(`romacs-agent-note-room'), or its limits marked paused with why
-\(`romacs-agent--note-paused'); ANSWER as `romacs-agent--ask-usage'."
-  (let* ((name (plist-get instance :name)) (harness (plist-get instance :harness))
-         (usage (plist-get (romacs-agent--driver-of harness) :usage))
-         (asked (float-time))
-         (failed (lambda (why)
-                   (with-demoted-errors "romacs-agent: marking usage paused: %S" (romacs-agent--note-paused name why asked))
-                   (funcall answer (list :error why)))))
-    (if (not usage)
-        (funcall answer nil)
-      (condition-case err
-          (funcall usage (romacs-agent--home harness (plist-get instance :config-dir))
-                   (lambda (report &optional why)
-                     (if (not report)
-                         (funcall failed (or why "not known"))
-                       (with-demoted-errors "romacs-agent: keeping usage: %S" (romacs-agent-note-room name report))
-                       (funcall answer (list :report report)))))
-        (error (funcall failed (error-message-string err)))))))
-
-(defun romacs-agent--ask-usage (instance answer)
-  "Ask INSTANCE's usage, without a turn: of a session of it when one can
-say, which needs no sign-in of Romacs's, else by its harness's :usage
-\(`romacs-agent--ask-harness-usage').  ANSWER with (:asked SESSION-ID),
-its report to come, the harness asked after all when none came in
-`romacs-agent--usage-answer-seconds' (its session ended, say);
-\(:report EVENT), kept; (:error WHY), its limits then marked paused; or
-nil when its harness cannot say."
-  (let ((name (plist-get instance :name)) (asked (float-time)))
-    (if-let* ((session (condition-case nil (romacs-agent--ask-session-usage name) (error nil))))
-        (progn
-          (run-at-time romacs-agent--usage-answer-seconds nil
-                       (lambda ()
-                         (unless (> (or (plist-get (romacs-agent--room-get name) :time) 0) asked)
-                           (romacs-agent--ask-harness-usage instance #'ignore))))
-          (funcall answer (list :asked (romacs-agent-id session))))
-      (romacs-agent--ask-harness-usage instance answer))))
-
-;;; Asking every account again
-
-(defun romacs-agent--refresh-models (instance answer)
-  "Ask INSTANCE's harness for its models (`romacs-agent--probe-models');
-ANSWER with its outcome, or nil when it cannot be asked now."
-  (let ((answered nil))
-    (cond ((process-live-p (gethash (plist-get instance :name) romacs-agent--models-probes))
-           (funcall answer (list :error "being asked already")))
-          ((or (romacs-agent--probe-models instance (lambda (outcome) (setq answered t) (funcall answer outcome)))
-               answered))
-          (t (funcall answer nil)))))
-
-(defun romacs-agent--refresh-line (result)
-  "RESULT, one account's of `romacs-agent-refresh', as a line."
-  (let ((name (car result)) (usage (plist-get (cdr result) :usage)) (models (plist-get (cdr result) :models)))
-    (format "%s: %s; %s" (propertize name 'face 'bold)
-            (pcase usage
-              (`(:report ,report)
-               (let ((summary (romacs-agent-usage-summary (romacs-agent-usage-apply nil report 0) (float-time))))
-                 (if (plist-get summary :window)
-                     (format "usage %d%% (%s)" (round (* 100 (plist-get summary :used))) (plist-get summary :window))
-                   "usage checked")))
-              (`(:asked ,session) (format "usage asked of session %s" session))
-              (`(:error ,why) (format "usage not known: %s" why))
-              (_ "no usage to ask"))
-            (pcase models
-              (`(:models ,rows) (format "%d models" (length rows)))
-              (`(:error ,why) (format "models not asked: %s" why))
-              (_ "models not asked")))))
-
-(defun romacs-agent--refresh-say (results)
-  (message "%s" (if results (mapconcat #'romacs-agent--refresh-line results "\n") "No agent account is enabled")))
-
-(define-obsolete-function-alias 'romacs-agent-refresh-models #'romacs-agent-refresh "0.0.22")
-
-;;;###autoload
-(defun romacs-agent-refresh (&optional done)
-  "Ask every enabled account, now, what Romacs otherwise learns only from
-its sessions: its usage (`romacs-agent--ask-usage'), and its models, kept
-for the pickers.  For a change Romacs is not told of: a usage limit
-reset or lifted, a new model.  Neither is asked on a timer.
-
-Each harness asks without renewing the account's sign-in (its :usage and
-:models-probe): one whose sign-in is due to renew says so, and its next
-session renews it.  DONE, when given, is called once every answer is
-in, with a list of (NAME :usage OUTCOME :models OUTCOME), an outcome
-being (:report EVENT), (:asked SESSION-ID), (:models ROWS), (:error
-TEXT), or nil when the harness cannot be asked; interactively, each
-account's is said."
-  (interactive (list #'romacs-agent--refresh-say))
-  (let* ((instances (romacs-agent--enabled-instances))
-         (results (mapcar (lambda (i) (list (plist-get i :name) :usage nil :models nil)) instances))
-         ;; One for the asking itself: an answer that comes at once ends nothing.
-         (pending 1)
-         (settle (lambda () (when (and (zerop (cl-decf pending)) done) (funcall done results))))
-         (answer (lambda (name key)
-                   (cl-incf pending)
-                   (let ((once nil))
-                     (lambda (outcome)
-                       (unless once
-                         (setq once t)
-                         (setf (plist-get (cdr (assoc name results)) key) outcome)
-                         (funcall settle)))))))
-    (when (called-interactively-p 'interactive)
-      (message "Asking %d agent accounts..." (length instances)))
-    (dolist (instance instances)
-      (let ((name (plist-get instance :name)))
-        (romacs-agent--ask-usage instance (funcall answer name :usage))
-        (romacs-agent--refresh-models instance (funcall answer name :models))))
-    (funcall settle)
-    results))
-
-(defun romacs-agent-room-of (provider)
-  "What is known of instance PROVIDER's account's limits
-\(`romacs-agent-usage'), with what they say of it now
-\(`romacs-agent-usage-summary': :status, :window, :used, :resets), or nil
-with nothing known.  While its sign-in is refused
-\(`romacs-agent-sign-in-refused'), its :status is `unavailable', with
-the :reason, and no reset brings it back."
-  (let* ((room (romacs-agent--room-get provider))
-         (summary (and room (romacs-agent-usage-summary room (float-time))))
-         (reason (romacs-agent-sign-in-refused provider)))
-    (when (or room reason)
-      (append (if reason (list :status 'unavailable :reason reason :resets nil) summary)
-              (romacs-agent--without summary '(:status :resets))
-              room))))
-
-(defun romacs-agent-room (provider)
-  "Whether instance PROVIDER has room: nothing known of its limits, no
-window of them full (`romacs-agent-usage-summary'), or the last of those
-reset since; none while its sign-in is refused (status `unavailable')."
-  (let ((room (romacs-agent-room-of provider)))
-    (pcase (plist-get room :status)
-      ('unavailable nil)
-      ('rejected (and (plist-get room :resets) (> (float-time) (plist-get room :resets))))
-      (_ t))))
-
-;;; Instances whose sign-in is refused
-
-;; An account whose login was refused is skipped until its user signs in
-;; again or a turn on that login goes through.  Its own file, apart from
-;; its usage (room.eld), read again by each editor as it changes.
-
-(defun romacs-agent--home-stamp (harness config-dir)
-  "HARNESS's credentials stamp of its configuration directory CONFIG-DIR
-\(nil: its default), by its driver's :credentials-stamp: a value that
-changes as its user signs in again; nil when the driver cannot say."
-  (when-let* ((stamp (plist-get (romacs-agent--driver-of harness) :credentials-stamp)))
-    (funcall stamp (romacs-agent--home harness config-dir))))
-
-;; A credentials stamp is (TRUENAME . TIME): the credentials file a
-;; driver names (`romacs-agent--file-stamp'), its links resolved, and its
-;; modification time, exact, as (TICKS . HZ).  Two harnesses' files in one
-;; directory, changed at one moment, are two logins.
-
-(defun romacs-agent--file-stamp (file)
-  "The credentials stamp of FILE, the credentials a driver keeps (its
-`:credentials-stamp'): its truename and exact modification time, or nil
-with none."
-  (let ((truename (file-truename file)))
-    (when-let* ((attributes (file-attributes truename)))
-      (cons truename (time-convert (file-attribute-modification-time attributes) 1000000000)))))
-
-(defun romacs-agent--valid-stamp-p (stamp)
-  "Whether STAMP is a credentials stamp: a truename and a time (TICKS . HZ)."
-  (and (consp stamp) (stringp (car stamp))
-       (consp (cdr stamp)) (integerp (cadr stamp)) (integerp (cddr stamp)) (> (cddr stamp) 0)))
-
-(defun romacs-agent--same-stamp-p (one other)
-  "Whether credentials stamps ONE and OTHER are one login: the same file at
-the same time.  What is no stamp (nil, malformed) is none."
-  (and (romacs-agent--valid-stamp-p one) (romacs-agent--valid-stamp-p other)
-       (equal (car one) (car other)) (time-equal-p (cdr one) (cdr other))))
-
-(defun romacs-agent--time-text (time)
-  "TIME, (TICKS . HZ), as a run note carries it: its nanoseconds since the
-epoch, a decimal integer, exact either side of it (a JSON number rounds)."
-  (number-to-string (car (time-convert time 1000000000))))
-
-(defun romacs-agent--time-of-text (text)
-  "The time TEXT says (`romacs-agent--time-text'), or nil when it says none."
-  (and (stringp text) (string-match-p "\\`-?[0-9]+\\'" text)
-       (cons (string-to-number text) 1000000000)))
-
-(defun romacs-agent--credentials-stamp (instance)
-  "Instance INSTANCE's credentials stamp now, of its configured directory
-\(`romacs-agent--home-stamp')."
-  (when-let* ((configured (romacs-agent--configured instance)))
-    (romacs-agent--home-stamp (plist-get configured :harness) (plist-get configured :config-dir))))
-
-(defun romacs-agent--sign-in-file ()
-  (expand-file-name "sign-in.eld" (romacs-agent--state-root)))
-
-(defvar romacs-agent--sign-in-cache nil
-  "The sign-in file as this editor last read it: (FILE VERSION . ENTRIES),
-VERSION its modification time and inode (each write a new file).")
-
-(defun romacs-agent--sign-in-read (file)
-  "FILE's entries, (INSTANCE STAMP . REASON) each, STAMP a credentials
-stamp (`romacs-agent--valid-stamp-p') and REASON a string: what is not
-one is skipped, so nothing read from the file can signal later."
-  (let ((kept (ignore-errors (with-temp-buffer (insert-file-contents file) (read (current-buffer))))))
-    (and (proper-list-p kept)
-         (cl-remove-if-not (lambda (entry) (and (consp entry) (stringp (car entry)) (consp (cdr entry))
-                                                (romacs-agent--valid-stamp-p (cadr entry)) (stringp (cddr entry))))
-                           kept))))
-
-(defun romacs-agent--sign-in-entries ()
-  "The refused sign-ins, as every editor has written them: the file read
-again whenever it changed since this editor last read it."
-  (let* ((file (romacs-agent--sign-in-file))
-         (attributes (file-attributes file))
-         (version (and attributes (cons (file-attribute-modification-time attributes)
-                                        (file-attribute-inode-number attributes)))))
-    (unless (and (equal (car romacs-agent--sign-in-cache) file) (equal (cadr romacs-agent--sign-in-cache) version))
-      (setq romacs-agent--sign-in-cache (cons file (cons version (and version (romacs-agent--sign-in-read file))))))
-    (cddr romacs-agent--sign-in-cache)))
-
-(defun romacs-agent-sign-in-refused (instance)
-  "Why instance INSTANCE's sign-in is refused, or nil: its login was
-refused, and is the one it has now (its credentials stamp the refused
-one's)."
-  (when-let* ((entry (assoc instance (romacs-agent--sign-in-entries)))
-              ((romacs-agent--same-stamp-p (cadr entry) (romacs-agent--credentials-stamp instance))))
-    (cddr entry)))
-
-(defconst romacs-agent--sign-in-wait 0.2
-  "Seconds a sign-in write waits for another editor's to end.  Each holds
-the lock for one read and one write of a file of a line or two, a few
-milliseconds; waited for on the command loop, it is bounded below what a
-user notices.  Not got by then, the observation is dropped: the next
-launch or turn on that login says it again.")
-
-(defun romacs-agent--sign-in-update (instance function)
-  "Make INSTANCE's entry FUNCTION's of it ((STAMP . REASON), or nil for
-none) in the sign-in file as it is now, holding its lock, waited for at
-most `romacs-agent--sign-in-wait' seconds, the file replaced whole.  The
-lock not got by then, nothing is written."
-  (let* ((file (romacs-agent--sign-in-file)) (lock (concat file ".lock"))
-         (deadline (+ (float-time) romacs-agent--sign-in-wait)) (held nil))
-    (while (and (not (setq held (romacs-agent--take-lock lock))) (< (float-time) deadline))
-      (sleep-for 0.01))
-    (when held
-      (unwind-protect
-          (let* ((entries (romacs-agent--sign-in-read file))
-                 (old (cdr (assoc instance entries)))
-                 (new (funcall function old)))
-            (unless (equal old new)
-              (setq entries (append (and new (list (cons instance new)))
-                                    (cl-remove instance entries :key #'car :test #'equal)))
-              (let ((temporary (make-temp-file (expand-file-name "sign-in-" (file-name-directory file)) nil ".tmp")))
-                (with-temp-file temporary (prin1 entries (current-buffer)))
-                (rename-file temporary file t))
-              (setq romacs-agent--sign-in-cache nil)))
-        (ignore-errors (delete-directory lock))))))
-
-(defun romacs-agent-sign-in-refuse (instance stamp reason)
-  "Instance INSTANCE refused the login of credentials STAMP, for REASON:
-skipped (`romacs-agent-room') while that login is its own.  Kept only
-while it still is, as the lock is held: a login made since says nothing
-of this one's refusal."
-  (romacs-agent--sign-in-update
-   instance (lambda (old)
-              (if (romacs-agent--same-stamp-p stamp (romacs-agent--credentials-stamp instance))
-                  (cons stamp (or reason "sign-in refused"))
-                old))))
-
-(defun romacs-agent-sign-in-holds (instance stamp)
-  "A turn on instance INSTANCE with the login of credentials STAMP went
-through: a refusal of that login is kept no more."
-  (when (assoc instance (romacs-agent--sign-in-entries))
-    (romacs-agent--sign-in-update
-     instance (lambda (old) (unless (romacs-agent--same-stamp-p (car old) stamp) old)))))
-
-(defcustom romacs-agent-pools nil
-  "Each harness's accounts in the order new work draws on them: an alist
-of (HARNESS NAME...), each NAME an instance of `romacs-agent-providers'
-\(T3 Code's among them), where accounts are defined.  A harness not
-listed pools its enabled instances in their order there.  A harness
-where an instance is asked for (the symbol `claude'; \"claude\" in an
-agent's tool call) means its pool: the first account with room
-\(`romacs-agent-pool-pick'); an instance's name pins it."
-  :type '(alist :key-type symbol :value-type (repeat string))
-  :group 'romacs-agent)
-
-(defun romacs-agent-pool (harness)
-  "HARNESS's enabled instances, in its pool's order (`romacs-agent-pools')."
-  (let ((instances (cl-remove-if-not (lambda (i) (and (plist-get i :enabled) (eq (plist-get i :harness) harness)))
-                                     (romacs-agent-instances)))
-        (order (alist-get harness (romacs-agent--here :pools romacs-agent-pools))))
-    (if (null order) instances
-      (delq nil (mapcar (lambda (name) (cl-find name instances :key (lambda (i) (plist-get i :name)) :test #'equal))
-                        order)))))
-
-(defun romacs-agent-pool-name (name)
-  "NAME, a provider an agent's tool call names, as `romacs-agent-start'
-takes it: a harness's name (\"claude\") its pool, the symbol; any other
-an instance's name, as it is."
-  (let ((harness (and (stringp name) (intern-soft name))))
-    (if (and harness (gethash harness romacs-agent--driver-table)) harness name)))
-
-(defun romacs-agent-pool-pick (harness &optional except)
-  "The instance new work of HARNESS draws on: the first of its pool with
-room, but EXCEPT; with none, the one whose limit resets first; nil when
-every one's sign-in is refused (`romacs-agent-sign-in-refused')."
-  (let ((pool (cl-remove except (romacs-agent-pool harness) :key (lambda (i) (plist-get i :name)) :test #'equal)))
-    (or (cl-find-if (lambda (i) (romacs-agent-room (plist-get i :name))) pool)
-        (car (sort (copy-sequence (cl-remove 'unavailable pool
-                                             :key (lambda (i) (plist-get (romacs-agent-room-of (plist-get i :name)) :status))))
-                   (lambda (a b) (< (or (plist-get (romacs-agent-room-of (plist-get a :name)) :resets) most-positive-fixnum)
-                                    (or (plist-get (romacs-agent-room-of (plist-get b :name)) :resets) most-positive-fixnum))))))))
-
-(defun romacs-agent-alternatives (session)
-  "The enabled instances SESSION could go on under, with room
-\(`romacs-agent--alternatives')."
-  (romacs-agent--alternatives (romacs-agent-harness session) (romacs-agent-provider session)))
-
-(defun romacs-agent--alternatives (harness provider)
-  "The enabled instances a session of HARNESS on instance PROVIDER could go
-on under, with room: of its harness first, in its pool's order (the same
-conversation moves), then the others (a handoff), each a plist of
-:provider and :lossless."
-  (cl-loop for i in (append (romacs-agent-pool harness)
-                            (cl-remove-if (lambda (i) (or (not (plist-get i :enabled)) (eq (plist-get i :harness) harness)))
-                                          (romacs-agent-instances)))
-           unless (or (equal (plist-get i :name) provider)
-                      (not (romacs-agent-room (plist-get i :name))))
-           collect (list :provider (plist-get i :name) :lossless (eq (plist-get i :harness) harness))))
-
-(defvar romacs-agent-moved-functions nil
-  "Functions called with a session at its usage limit, the account a
-selection moved it from, the one it runs on, the limit it was at
-\=(`romacs-agent-limited') and KEPT, once the selection is in effect: the
-two accounts are the same when the move did not take effect.  KEPT, nil
-when no continuation was made, is a function of THEN, which it calls
-with the continuation's write once that is kept (`romacs-agent-write').")
-
-(defun romacs-agent--earliest-reset (harness)
-  "When the first of HARNESS's spent accounts gets room again, or nil."
-  (let ((resets (delq nil (mapcar (lambda (i) (plist-get (romacs-agent-room-of (plist-get i :name)) :resets))
-                                  (romacs-agent-pool harness)))))
-    (and resets (apply #'min resets))))
-
-(defun romacs-agent-move-on (session &optional why)
-  "Move SESSION, its conversation as is, to the next account of its pool
-with room (`romacs-agent-alternatives'), from its next turn on, journaling
-the move and WHY (default: asked).  Once it takes effect, a session whose
-last turn stopped at its limit is told to go on there.  Return the
-account; with none, a `user-error' saying when the first resets."
-  (let* ((harness (romacs-agent-harness session))
-         (target (or (plist-get (cl-find-if (lambda (a) (plist-get a :lossless)) (romacs-agent-alternatives session))
-                                :provider)
-                     (let ((resets (romacs-agent--earliest-reset harness)))
-                       (user-error "Every %s account is at its limit%s" harness
-                                   (if resets (format-time-string ": the first resets at %a %H:%M" resets) "")))))
-         (from (romacs-agent-provider session))
-         (room (romacs-agent-room-of from))
-         (wanted (romacs-agent--wanted session)))
-    ;; The same move asked again while it is pending: nothing new.
-    (unless (equal (plist-get wanted :provider) target)
-      (romacs-agent--note session (romacs-mcp--object "type" "handoff" "from" from "to" target "why" (or why "asked")
-                                                      "window" (or (plist-get room :window) :null)
-                                                      "resets" (or (plist-get room :resets) :null)))
-      (romacs-agent-select session (plist-get wanted :model) (plist-get wanted :effort) target))
-    target))
-
-(defun romacs-agent--moved (session from to limited)
-  "SESSION's selection of another account is in effect: it left FROM for
-TO, or stayed (TO is FROM).  LIMITED, the limit its last turn stopped at
-\=(nil: none), is told to `romacs-agent-moved-functions'; moved, the turn
-goes on there first, before anything waiting, as its harness comes back
-\=(`romacs-agent--go-on').  Those are told at once, with when that
-continuation is kept (`romacs-agent--enqueue-kept'), nil when none is made."
-  (when limited
-    (let ((item (romacs-agent--limit-continuation from to (romacs-agent-done-seq session))))
-      (romacs-agent--run-hook
-       'romacs-agent-moved-functions session from to limited
-       (unless (or (equal to from) (not (romacs-agent--goes-on-p session))
-                   ;; Made already, a move a stop cut done again: the same one.
-                   (cl-find (romacs-agent-item-id item) (romacs-agent-queue session)
-                            :key #'romacs-agent-item-id :test #'equal))
-         (prog1 (romacs-agent--enqueue-kept session item)
-           (run-at-time 0 nil #'romacs-agent--go-on session)))))))
-
 (defun romacs-agent--enqueue-kept (session item)
   "Put ITEM first in SESSION's queue; return a function of THEN, which
 calls THEN with the write's answer (`romacs-agent-write') once ITEM is
@@ -4926,6 +4518,15 @@ under way: a new turn waits for its end."
 driver's :steerable says, else any turn may be steered."
   (funcall (or (romacs-agent--harness-get session :steerable) #'always) session))
 
+(defun romacs-agent--background-waiting-p (session)
+  "Whether SESSION's open turn is parked waiting on background workers.
+Its driver's `:background-waiting' predicate says; nil when absent."
+  (when-let* ((session)
+              (driver (or (romacs-agent-driver session)
+                          (cdr (gethash (romacs-agent-harness session) romacs-agent--driver-table))))
+              (pred (plist-get driver :background-waiting)))
+    (and (funcall pred session) t)))
+
 (defun romacs-agent--may-write-p (session item)
   "Whether ITEM may be written to SESSION's harness now: the gate is open
 for it (`romacs-agent--open-p') and it goes as a new turn or a steer
@@ -4959,9 +4560,14 @@ back, never to a harness stopped or ended."
 
 (defun romacs-agent--goes-p (session item)
   "Whether ITEM goes to SESSION's open harness now: a new turn when none
-is under way, else a steer of the turn it was sent into, still running."
+is under way, a waiting message when the open turn is parked on
+background workers (`romacs-agent--background-waiting-p'), else a steer
+of the turn it was sent into, still running."
   (or (romacs-agent--per-turn-p session)
       (not (romacs-agent--turn-under-way-p session))
+      (and (romacs-agent--background-waiting-p session)
+           (romacs-agent--steerable-p session)
+           (not (romacs-agent--cwd-gone-p session)))
       (romacs-agent--steer-p session item)))
 
 (defun romacs-agent--steer-p (session item)
@@ -5351,8 +4957,8 @@ USER: its user wrote it, theirs to change while it waits."
 
 (defconst romacs-agent--option-keys
   '((:model . "model") (:effort . "effort") (:role . "role") (:parent . "parent") (:request . "clientRequestId")
-    (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom") (:fork . "forkedFrom")
-    (:tracked . "tracked"))
+    (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom")
+    (:mode . "mode") (:fork . "forkedFrom") (:tracked . "tracked"))
   "A session's start options and their manifest names.")
 
 (defun romacs-agent--options-object (options)
@@ -5795,563 +5401,6 @@ while it waits.  `user-error' when its harness ended: resume it."
   (romacs-agent--admit session (romacs-agent-item text :images images :messages messages
                                                   :delivered delivered :valid valid :user user)))
 
-;;; Submitting a draft
-
-;; A draft goes to its session by one admission, `romacs-agent--submit-draft',
-;; from this editor's chat (`romacs-agent-submit') or another's through
-;; the service: answered once, never before the call returns, and by its
-;; draft id, so a draft submitted again under its id is sent once while
-;; this editor runs.
-
-(defconst romacs-agent-submit-modes
-  '(("now" . send) ("steer" . steer) ("next" . queue) ("interrupt" . interrupt))
-  "Each mode of the protocol's `agents/send' and the kind of draft it is:
-the kinds `romacs-agent-submit' takes.")
-
-(defconst romacs-agent-submit-refusals
-  '((invalid -32602 "bad-params") (no-session -32010 "unknown-session") (closed -32012 "not-live")
-    (conflict -32019 "draft-conflict") (owner-unavailable -32603 "internal"))
-  "Each reason `romacs-agent-submit' refuses for, with the protocol's error
-code and kind that say it (doc/agent-protocol.org, Errors): the service
-answers a refusal so, and a remote chat reads the reason back.")
-
-(defun romacs-agent-submit-reason (kind)
-  "The refusal reason the protocol's error KIND says: `owner-unavailable'
-for a kind no reason has, as for a send that may not have been taken."
-  (or (car (cl-find kind romacs-agent-submit-refusals :key #'caddr :test #'equal)) 'owner-unavailable))
-
-(defvar romacs-agent--submit-drafts (make-hash-table :test #'equal)
-  "Every draft `romacs-agent--submit-draft' took in this run of the
-editor, by the id of the queue item it is (`romacs-agent--submit-item-id'):
-\(STATE SESSION-ID DIGEST . WAITING).  STATE is `command' for a slash
-command that ran (`romacs-agent-slash-command'), WAITING its answer;
-`pending' while it is
-admitted, WAITING the callbacks of its repeats; `queued' while its
-message waits (`romacs-agent--draft-gone' lets it go should it leave the
-queue unwritten); `written' once it is (`romacs-agent--draft-written').
-A refusal is not kept: it had no effect, so a retry is a fresh attempt.
-Nothing is let go otherwise: kept for the editor's run, not across a
-restart.")
-
-(defun romacs-agent-submit-answer (callback answer)
-  "Call CALLBACK with ANSWER from a timer: after its caller returns."
-  (run-at-time 0 nil callback answer))
-
-(defun romacs-agent-submit-refused (intent reason message)
-  "The answer refusing INTENT for REASON, MESSAGE saying why to its user."
-  (list :draft-id (plist-get intent :draft-id) :status 'refused :reason reason :message message))
-
-(defun romacs-agent--intent-invalid (intent)
-  "Why INTENT is not one `romacs-agent-submit' takes, or nil: its draft id
-a UUID, its kind known (`romacs-agent-submit-modes'), its text a string
-and its attachments paths, and something to send."
-  (let ((kind (plist-get intent :kind)) (text (plist-get intent :text))
-        (attachments (plist-get intent :attachments)))
-    (cond ((not (romacs-agent--uuid-p (plist-get intent :draft-id))) "A draft id is a UUID")
-          ((not (and kind (rassq kind romacs-agent-submit-modes))) (format "No such kind of send: %s" kind))
-          ((not (and (stringp text) (proper-list-p attachments) (cl-every #'stringp attachments)))
-           "A draft is text and the paths it attaches")
-          ((and (string-empty-p text) (null attachments)) "Nothing to send: write a message first"))))
-
-(defun romacs-agent--submit-digest (session-id intent)
-  "What INTENT to SESSION-ID sends, as a hash: its session, text and
-attachments.  Its draft id named with another is another draft
-\(`conflict'); with another kind, the same, its text gone already."
-  (secure-hash 'sha1 (encode-coding-string
-                      (let ((print-length nil) (print-level nil))
-                        (prin1-to-string (list session-id (plist-get intent :text) (plist-get intent :attachments))))
-                      'utf-8)))
-
-(defun romacs-agent--submit-conflict (intent)
-  "The answer refusing INTENT, whose draft id went before with other text."
-  (romacs-agent-submit-refused
-   intent 'conflict "This draft went before, as it was then; this send did not: send again to send it as it is now"))
-
-(defun romacs-agent--submit-item-id (scope draft-id)
-  "The id of the queue item DRAFT-ID becomes for SCOPE: the draft id for
-this editor's chats; for a service peer's, a name-based UUID of SCOPE and
-DRAFT-ID, as a queue is kept by session and item id: two peers naming
-one draft id are two messages."
-  (if (null scope) draft-id
-    (let ((hash (secure-hash 'sha1 (encode-coding-string (concat scope "\0" draft-id) 'utf-8))))
-      (format "%s-%s-5%s-%x%s-%s" (substring hash 0 8) (substring hash 8 12) (substring hash 13 16)
-              (logior 8 (logand (string-to-number (substring hash 16 17) 16) 3))
-              (substring hash 17 20) (substring hash 20 32)))))
-
-(defun romacs-agent--submit-placed (session item-id draft-id)
-  "The answer accepting DRAFT-ID as it is now: with :queued N while its
-message, ITEM-ID, waits in SESSION's queue (nil: none loaded), N its place."
-  (let ((place (and session (cl-position item-id (romacs-agent-queue session) :key #'romacs-agent-item-id :test #'equal))))
-    (append (list :draft-id draft-id :status 'accepted) (and place (list :queued (1+ place))))))
-
-(defun romacs-agent--draft-written (id)
-  "The message of item ID is written: so is the draft it is, if it is one."
-  (when-let* ((draft (and id (gethash id romacs-agent--submit-drafts))))
-    (setcar draft 'written)))
-
-(defun romacs-agent--draft-unsure (id)
-  "The message of item ID may not have gone, its line cut short: the
-draft it is, if it is one, is `unconfirmed', written for a retry, which
-goes no second time."
-  (when-let* ((draft (and id (gethash id romacs-agent--submit-drafts))))
-    (setcar draft 'unconfirmed)))
-
-(defun romacs-agent-submit-unconfirmed (intent)
-  "The answer to INTENT whose message may not have gone: neither accepted
-nor refused, its draft kept, and sent again under its id, not sent."
-  (list :draft-id (plist-get intent :draft-id) :status 'unconfirmed
-        :message "Unconfirmed: cut short as it was sent, it may not have gone; it goes no second time, so edit it to send it again"))
-
-(defun romacs-agent--draft-gone (item)
-  "ITEM left its queue unwritten: the draft it is, queued, goes with it.
-One being admitted is the admission's to keep or let go."
-  (when-let* ((id (romacs-agent-item-id item))
-              (draft (gethash id romacs-agent--submit-drafts))
-              ((eq (car draft) 'queued)))
-    (remhash id romacs-agent--submit-drafts)))
-
-(defun romacs-agent--draft-edited (session item)
-  "ITEM, waiting for SESSION, says what it says now: the draft it is, if
-it is one, is that draft now (`romacs-agent-queue-edit'), so a retry of
-its new text is answered again."
-  (when-let* ((draft (gethash (romacs-agent-item-id item) romacs-agent--submit-drafts)))
-    (setf (nth 2 draft) (romacs-agent--submit-digest
-                         (romacs-agent-id session) (list :text (romacs-agent-item-text item)
-                                                         :attachments (romacs-agent-item-images item))))))
-
-(defun romacs-agent--submit-run (session intent id)
-  "Do what INTENT asks of SESSION, its message the queue item ID: `send'
-and `steer' send now, into the turn under way; `queue' once it ends;
-`interrupt' puts its message first of what waits, then interrupts the
-turn under way, last, and only once its message is admitted, as nothing
-can fail after it.  Nil when that was done; else why not, its message
-back out of the queue unless it was written."
-  (let ((item nil))
-    (condition-case err
-        (let ((interrupt (and (eq (plist-get intent :kind) 'interrupt)
-                              (memq (romacs-agent-state session) '(starting running waiting-approval))
-                              t)))
-          (setq item (romacs-agent-item (plist-get intent :text) :images (plist-get intent :attachments)
-                                        :kind (if (or interrupt (eq (plist-get intent :kind) 'queue)) 'next 'now)
-                                        :user t :id id))
-          (romacs-agent--admit session item interrupt)
-          (when (and interrupt (memq item (romacs-agent-queue session)))
-            (romacs-agent-interrupt session))
-          nil)
-      ((error quit)
-       (unless (memq (car (gethash id romacs-agent--submit-drafts)) '(written unconfirmed))
-         (when item (condition-case nil (romacs-agent--dequeue session item) ((error quit) nil))))
-       (error-message-string err)))))
-
-(defun romacs-agent--submit-settled (session intent id draft failed)
-  "The answer to INTENT, admitted to SESSION as DRAFT, the queue item ID,
-from what is so now, the one way an admission ends: accepted when its
-message is written, or waits in the queue (with its place); unconfirmed
-when its line was cut short (`romacs-agent--sent'); else refused, nothing
-done, DRAFT let go, FAILED saying why."
-  (let ((draft-id (plist-get intent :draft-id)))
-    (cond ((eq (car draft) 'written) (romacs-agent--submit-placed session id draft-id))
-          ((eq (car draft) 'unconfirmed) (romacs-agent-submit-unconfirmed intent))
-          ((cl-find id (romacs-agent-queue session) :key #'romacs-agent-item-id :test #'equal)
-           (setcar draft 'queued)
-           (romacs-agent--submit-placed session id draft-id))
-          (t (when (eq (gethash id romacs-agent--submit-drafts) draft) (remhash id romacs-agent--submit-drafts))
-             (romacs-agent-submit-refused intent 'owner-unavailable
-                                          (or failed "Taken out of its queue as it was admitted: not sent"))))))
-
-(defun romacs-agent--submit-admit (scope session intent digest answer)
-  "Admit INTENT, from SCOPE, to SESSION: one critical section with one
-exit.  Its draft is `pending' from its first step; whatever ends it, a
-signal or a quit included, its answer comes from what is so then
-\(`romacs-agent--submit-settled'), given to ANSWER and to each repeat
-waiting on it, once.  Observers are held while it runs, and after, until
-the outermost admission's answers have gone out (`romacs-agent--held')."
-  (let* ((id (romacs-agent--submit-item-id scope (plist-get intent :draft-id)))
-         (draft (list 'pending (romacs-agent-id session) digest))
-         (failed "The admission was cut short: not sent"))
-    (unless romacs-agent--held (setq romacs-agent--held (list nil nil nil nil)))
-    (unwind-protect
-        (let ((romacs-agent--admitting (1+ romacs-agent--admitting)))
-          (puthash id draft romacs-agent--submit-drafts)
-          (setq failed (romacs-agent--submit-run session intent id)))
-      (let ((inhibit-quit t))
-        (let ((settled (romacs-agent--submit-settled session intent id draft failed))
-              (waiting (reverse (cdddr draft))))
-          (setcdr (cddr draft) nil)
-          (funcall answer settled)
-          (dolist (each waiting) (push (cons each (copy-sequence settled)) (nth 2 romacs-agent--held)))
-          (cl-pushnew session (car romacs-agent--held))
-          (when (zerop romacs-agent--admitting) (romacs-agent--release-later)))))))
-
-(defun romacs-agent--submit-known (draft intent session-id id digest)
-  "What to do with INTENT for SESSION-ID, its item ID and DIGEST, whose
-draft this editor has, DRAFT (`romacs-agent--submit-drafts'): a step of
-`romacs-agent--submit-step'.  Another session's or other text is a
-`conflict'; one being admitted, waited on; one cut short as it was sent,
-unconfirmed again; else accepted again, nothing sent."
-  (cond ((not (and (equal (nth 1 draft) session-id) (equal (nth 2 draft) digest)))
-         (cons 'answer (romacs-agent--submit-conflict intent)))
-        ((eq (car draft) 'pending) (cons 'wait draft))
-        ((eq (car draft) 'unconfirmed) (cons 'answer (romacs-agent-submit-unconfirmed intent)))
-        ;; A slash command ran: its answer again, nothing run twice.
-        ((eq (car draft) 'command) (cons 'answer (nth 3 draft)))
-        (t (cons 'answer (romacs-agent--submit-placed (romacs-agent-loaded session-id) id
-                                                      (plist-get intent :draft-id))))))
-
-(defun romacs-agent--submit-session (session-id intent)
-  "The session SESSION-ID names, loaded if it must be, as (session .
-SESSION); or (answer . REFUSAL) when there is none or it cannot be
-found.  A quit goes on."
-  (condition-case err
-      (if-let* ((session (and (stringp session-id) (romacs-agent-get session-id))))
-          (cons 'session session)
-        (cons 'answer (romacs-agent-submit-refused intent 'no-session (format "No session %s" session-id))))
-    (error (cons 'answer (romacs-agent-submit-refused intent 'owner-unavailable (error-message-string err))))))
-
-(defvar romacs-agent-slash-commands nil
-  "The slash commands a user's draft can be, whatever the session's
-harness: an alist of NAME (a string, without its slash) to (HANDLER
-DOC).  HANDLER is called with the session and the text after the name,
-trimmed, and returns what to tell the user, or signals a `user-error'
-the draft is refused with.  Defined by `romacs-agent-define-slash-command'.")
-
-(defun romacs-agent-define-slash-command (name doc handler)
-  "Make /NAME a slash command of every session (`romacs-agent-slash-commands'):
-DOC says what it does, HANDLER runs it."
-  (setf (alist-get name romacs-agent-slash-commands nil nil #'equal) (list handler doc)))
-
-(defun romacs-agent-slash-command (text)
-  "The slash command TEXT, a draft, is, as (NAME HANDLER . ARGS), or nil:
-a defined name after its slash, then nothing or a space.  Any other text
-starting with a slash (a path, a harness's own command) is a message."
-  (when (string-match "\\`/\\([[:alnum:]-]+\\)\\(?:[[:space:]]+\\(\\(?:.\\|\n\\)*\\)\\)?\\'" text)
-    (when-let* ((name (match-string 1 text))
-                (entry (alist-get name romacs-agent-slash-commands nil nil #'equal)))
-      (cons name (cons (car entry) (string-trim (or (match-string 2 text) "")))))))
-
-(defun romacs-agent--submit-slash (session intent command)
-  "Run COMMAND (`romacs-agent-slash-command') of INTENT's draft for
-SESSION, in place of sending it: the answer accepts the draft, saying
-what was done, or refuses it with the command's error."
-  (pcase-let ((`(,name ,handler . ,args) command))
-    (condition-case err
-        (let ((said (funcall handler session args)))
-          (append (list :draft-id (plist-get intent :draft-id) :status 'accepted :command name)
-                  (and (stringp said) (list :message said))))
-      (user-error (romacs-agent-submit-refused intent 'invalid (error-message-string err))))))
-
-(defun romacs-agent--submit-step (scope session-id intent)
-  "What to do with INTENT, from SCOPE, to the session SESSION-ID names:
-\(answer . ANSWER), answer it; (wait . DRAFT), wait for the answer of
-DRAFT, being admitted; `again', look again, as loading its session took
-its id meanwhile; or (admit SESSION DIGEST), admit it
-\(`romacs-agent--submit-admit').  An ended harness is `closed'."
-  (let* ((invalid (romacs-agent--intent-invalid intent))
-         (id (and (not invalid) (romacs-agent--submit-item-id scope (plist-get intent :draft-id))))
-         (digest (and id (romacs-agent--submit-digest session-id intent)))
-         (draft (and id (gethash id romacs-agent--submit-drafts))))
-    (cond (invalid (cons 'answer (romacs-agent-submit-refused intent 'invalid invalid)))
-          (draft (romacs-agent--submit-known draft intent session-id id digest))
-          (t (pcase (romacs-agent--submit-session session-id intent)
-               (`(answer . ,refused) (cons 'answer refused))
-               (`(session . ,session)
-                (cond ((gethash id romacs-agent--submit-drafts) 'again)
-                      ;; A slash command runs, whatever the harness's state;
-                      ;; accepted, its draft is known as any other's is.
-                      ((when-let* ((command (romacs-agent-slash-command (string-trim (plist-get intent :text)))))
-                         (let ((answer (if (plist-get intent :attachments)
-                                           (romacs-agent-submit-refused intent 'invalid
-                                                                        (format "/%s takes no attachments" (car command)))
-                                         (romacs-agent--submit-slash session intent command))))
-                           (when (eq (plist-get answer :status) 'accepted)
-                             (puthash id (list 'command (romacs-agent-id session) digest answer) romacs-agent--submit-drafts))
-                           (cons 'answer answer))))
-                      ((romacs-agent--ended-p session)
-                       (cons 'answer (romacs-agent-submit-refused intent 'closed (romacs-agent--ended-text session))))
-                      (t (list 'admit session digest)))))))))
-
-(defun romacs-agent--submit-draft (scope session-id intent callback)
-  "Submit INTENT, a user's draft, to the session SESSION-ID names, for
-SCOPE: the service peer that sent it, nil for this editor's chats.
-Return at once; CALLBACK is called once, after, with the answer, as
-`romacs-agent-submit' says, whatever ends this, a quit included.  Every
-draft comes this way, and is known by its item id for the editor's run
-\(`romacs-agent--submit-drafts'): one being admitted makes a repeat wait
-for its answer; one queued or written gets its answer again, nothing
-sent (unconfirmed, one cut short as it was sent); one named for another
-session or with other text, `conflict'.  Its session is found, loaded
-if it must be, before it is admitted (`romacs-agent--submit-admit'); one
-whose harness ended (`romacs-agent--ended-p') is `closed', nothing done
-\(`romacs-agent--submit-step')."
-  (let ((answered nil))
-    (cl-flet ((answer (result)
-                (let ((inhibit-quit t))
-                  (unless answered
-                    (setq answered t)
-                    ;; Held, it goes out with the answers held, before their observers.
-                    (if romacs-agent--held
-                        (push (cons callback result) (nth 2 romacs-agent--held))
-                      (romacs-agent-submit-answer callback result))))))
-      (unwind-protect
-          (pcase (romacs-agent--submit-step scope session-id intent)
-            (`(answer . ,result) (answer result))
-            (`(wait . ,draft)
-             (let ((inhibit-quit t))
-               (setcdr (cddr draft) (cons callback (cdddr draft)))
-               (setq answered t)))
-            ('again
-             (setq answered t)
-             (romacs-agent--submit-draft scope session-id intent callback))
-            (`(admit ,session ,digest) (romacs-agent--submit-admit scope session intent digest #'answer)))
-        (unless answered
-          (answer (romacs-agent-submit-refused intent 'owner-unavailable "The submit was cut short: not sent"))))))
-  nil)
-
-(defun romacs-agent-submit (session-id intent callback)
-  "Submit INTENT, a user's draft, to the session SESSION-ID names, and
-return at once.  INTENT is (:draft-id ID :kind KIND :text TEXT
-:attachments FILES): ID a UUID, which the message is named by in its
-session's queue and records; KIND one of `send', `steer', `queue' or
-`interrupt' (`romacs-agent--submit-run'); FILES, images sent with TEXT;
-TEXT or FILES something to send.  CALLBACK is called once, after this
-returns, with the answer, (:draft-id ID :status STATUS ...): STATUS
-`accepted', with :queued N while it waits, N its place in the queue; or
-`refused', with :reason and :message, and nothing done.  A reason is
-`invalid', `no-session', `closed' (its harness ended: resume it),
-`conflict' (ID was sent before with other text: this text needs an id
-of its own) or `owner-unavailable'; `busy' is kept for an owner that
-refuses for now.  An id accepted before gets its answer again, nothing
-sent; one still being admitted, its answer once it has one.  This holds
-while this editor runs: its answers are not kept across a restart.
-STATUS is `unconfirmed', neither, its draft kept, when its line was cut
-short by a quit as it was written (`romacs-agent--sent'): it goes no
-second time.  A remote chat's source answers it as well when its
-service's answer is not known (`romacs-agent-remote--unconfirmed')."
-  (romacs-agent--submit-draft nil session-id intent callback))
-
-(defvar romacs-agent--queue-quiet nil
-  "Non-nil while a queue is rebuilt whole: its views are told once, after.")
-
-(defun romacs-agent--enqueue-first (session item &optional done)
-  "Put ITEM ahead of what waits for SESSION's harness; DONE as
-`romacs-agent--keep-item' says."
-  (setf (romacs-agent-item-front item) t)
-  (unless (romacs-agent-item-position item)
-    (setf (romacs-agent-item-position item)
-          (if (romacs-agent-queue session) (- (romacs-agent-item-position (car (romacs-agent-queue session))) 1e-3)
-            (float-time))))
-  (push item (romacs-agent-queue session))
-  (cl-incf (romacs-agent-queue-length session))
-  (unless (romacs-agent-queue-tail session) (setf (romacs-agent-queue-tail session) (romacs-agent-queue session)))
-  (romacs-agent--keep-item session item done)
-  (unless romacs-agent--queue-quiet (romacs-agent--changed session)))
-
-(defun romacs-agent--enqueue (session item)
-  (unless (romacs-agent-item-position item)
-    (setf (romacs-agent-item-position item)
-          ;; The time it came, after the last one waiting whatever the clock says.
-          (if (romacs-agent-queue session)
-              (max (float-time) (+ (romacs-agent-item-position (car (romacs-agent-queue-tail session))) 1e-3))
-            (float-time))))
-  (cl-incf (romacs-agent-queue-length session))
-  (let ((cell (list item)))
-    (if (romacs-agent-queue session)
-        (setcdr (romacs-agent-queue-tail session) cell)
-      (setf (romacs-agent-queue session) cell))
-    (setf (romacs-agent-queue-tail session) cell))
-  (romacs-agent--keep-item session item)
-  (unless romacs-agent--queue-quiet (romacs-agent--changed session)))
-
-(defun romacs-agent--dequeue (session item)
-  "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there."
-  (when (memq item (romacs-agent-queue session))
-    (if (eq item (car (romacs-agent-queue session)))
-        ;; The head, as a write takes it: at once.
-        (unless (setf (romacs-agent-queue session) (cdr (romacs-agent-queue session)))
-          (setf (romacs-agent-queue-tail session) nil))
-      (setf (romacs-agent-queue session) (delq item (romacs-agent-queue session))
-            (romacs-agent-queue-tail session) (last (romacs-agent-queue session))))
-    (cl-decf (romacs-agent-queue-length session))
-    (romacs-agent--unkeep-item session item)
-    (romacs-agent--draft-gone item)
-    (unless romacs-agent--queue-quiet (romacs-agent--changed session))
-    t))
-
-;;; The queue as its user changes it
-
-(defun romacs-agent-queue-own-p (item)
-  "Whether ITEM, waiting, is its user's own message, all data, not being
-written: one they may edit, move or drop.  Only one its user wrote in a
-chat (USER) is: another session's message, Romacs's own prompt or a
-message it makes, or one a caller waits on (DELIVERED, VALID), is not."
-  (and (romacs-agent-item-user item) (romacs-agent--keepable-p item)
-       (not (romacs-agent-item-messages item)) (not (romacs-agent-item-own item))
-       (not (memq (romacs-agent-item-held item) '(sending written)))))
-
-(defun romacs-agent--queue-mine (session item)
-  "Whether ITEM waits for SESSION and is its user's to change."
-  (and (memq item (romacs-agent-queue session)) (romacs-agent-queue-own-p item)))
-
-(defun romacs-agent-queue-hold (session item held)
-  "Hold ITEM, waiting for SESSION, while its user edits it (HELD non-nil),
-or let it go: held, it and what waits behind it wait.  Nil when ITEM is
-no longer waiting, or not its user's to change."
-  (when (romacs-agent--queue-mine session item)
-    (setf (romacs-agent-item-held item) held)
-    (unless held (romacs-agent--dispatch-soon session))
-    (romacs-agent--changed session)
-    t))
-
-(defun romacs-agent-queue-edit (session item text)
-  "Make ITEM, waiting for SESSION, say TEXT, in its place, and let it go:
-its kept record too.  Nil when ITEM is no
-longer waiting, or not its user's to change."
-  (when (romacs-agent--queue-mine session item)
-    (setf (romacs-agent-item-text item) text)
-    (romacs-agent--draft-edited session item)
-    ;; Its row as it is now, under the one key all its writes share: a
-    ;; retry of an older write never lands after this one.
-    (when (romacs-agent-item-kept item)
-      (romacs-agent-store-queued-put (romacs-agent-id session) item))
-    (romacs-agent-queue-hold session item nil)))
-
-(defun romacs-agent-queue-drop (session item)
-  "Take ITEM out of SESSION's queue, unsent, its kept record with it.  Nil
-when ITEM is no longer waiting, or not its user's to change."
-  (when (and (romacs-agent--queue-mine session item) (romacs-agent--dequeue session item))
-    (romacs-agent--dispatch-soon session)
-    (romacs-agent--changed session)
-    t))
-
-(defun romacs-agent-queue-move (session item delta)
-  "Move ITEM DELTA places in SESSION's queue (-1 one sooner, 1 one later):
-it and the one there change places, positions and being put first, so
-a load merging kept messages keeps the order chosen; their kept rows
-with them.  Nil when ITEM is no longer waiting, not its
-user's to change, or has no place there."
-  (let* ((queue (romacs-agent-queue session))
-         (at (and (romacs-agent--queue-mine session item) (cl-position item queue)))
-         (to (and at (+ at delta))))
-    (when (and at (<= 0 to) (< to (length queue)))
-      (let* ((other (nth to queue))
-             (position (romacs-agent-item-position item))
-             (front (romacs-agent-item-front item)))
-        ;; The cells stay, their items change places: the tail holds.
-        (setf (nth at queue) other (nth to queue) item
-              (romacs-agent-item-position item) (romacs-agent-item-position other)
-              (romacs-agent-item-position other) position
-              (romacs-agent-item-front item) (romacs-agent-item-front other)
-              (romacs-agent-item-front other) front)
-        ;; The two rows as they are now, each under the one key all its
-        ;; writes share: an older write's retry never lands after these.
-        (dolist (moved (list item other))
-          (when (romacs-agent-item-kept moved)
-            (romacs-agent-store-queued-put (romacs-agent-id session) moved)))
-        (romacs-agent--dispatch-soon session)
-        (romacs-agent--changed session)
-        t))))
-
-(declare-function romacs-agent-events--db "romacs-agent-events" ())
-
-(defun romacs-agent--sent-queued (session ids)
-  "What SESSION's records say of IDS, kept messages of its: (SENT . UNSURE),
-those an input record names (romacsQueued; written as an editor ended,
-its kept row not yet let go) and those whose lookup failed.  Looked for
-as they are written, never by reading its records here: in SQLite by a
-query of its own inputs, in a journal by grep."
-  ;; Its id a UUID: as JSON, itself in quotes.
-  (let* ((key (lambda (id) (format "\"romacsQueued\":\"%s\"" id)))
-         ;; Where its records are; not known, every lookup is unsure.
-         (where (condition-case nil (if (romacs-agent-events-p session) 'store 'journal) (error 'unknown)))
-         ;; Each: t sent, nil not, `unsure' its lookup failed.
-         (look
-          (cond
-           ((eq where 'unknown) (lambda (_) 'unsure))
-           ((eq where 'store)
-            (let ((db (ignore-errors (romacs-agent-events--db))))
-              (lambda (id)
-                (if (null db) 'unsure
-                  (condition-case nil
-                      (and (sqlite-select db "select 1 from events where session = ? and kind = 'in' and instr(record, ?) > 0 limit 1"
-                                          (list (romacs-agent-id session) (funcall key id)))
-                           t)
-                    (error 'unsure))))))
-           ;; No directory: no records, none sent.
-           ((null (romacs-agent-dir session)) #'ignore)
-           (t
-            (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-              (lambda (id)
-                ;; Not there, in a directory it can read: never written.
-                (cond ((file-exists-p journal)
-                       (let ((status (condition-case nil (call-process "grep" nil nil nil "-qF" "-e" (funcall key id) journal)
-                                     (error 2))))
-                         (cond ((eql status 0) t) ((eql status 1) nil) (t 'unsure))))
-                      ((file-accessible-directory-p (romacs-agent-dir session)) nil)
-                      (t 'unsure)))))))
-        (sent nil) (unsure nil))
-    (dolist (id ids)
-      (let ((said (funcall look id)))
-        (cond ((eq said t) (push id sent))
-              ((eq said 'unsure) (push id unsure)))))
-    (cons sent unsure)))
-
-(defun romacs-agent--clear-queue (session)
-  "Take every message out of SESSION's queue, and every one kept for it,
-loaded or not."
-  ;; One being written goes as it is.
-  (dolist (item (romacs-agent-queue session))
-    (unless (eq (romacs-agent-item-held item) 'sending) (romacs-agent--dequeue session item)))
-  (romacs-agent-store-queued-clear (romacs-agent-id session))
-  (romacs-agent-mark (romacs-agent-id session) 'queued nil))
-
-;; What waits in a queue is kept across a restart (romacs#287): the user's
-;; prompts and every other item that is all data.  One with a function
-;; (a tool's delivery, a send's check) has its own keeping, or none
-;; worth having after a restart.
-
-(declare-function romacs-agent-store-queued-put "romacs-agent-store" (id item &optional done))
-(declare-function romacs-agent-store-queued "romacs-agent-store" (id))
-(declare-function romacs-agent-store-queued-reorder "romacs-agent-store" (id items))
-(declare-function romacs-agent-store-queued-delete "romacs-agent-store" (id item-id))
-(declare-function romacs-agent-store--file "romacs-agent-store" ())
-(declare-function romacs-agent-store-queued-clear "romacs-agent-store" (id))
-
-(defun romacs-agent--keepable-p (item)
-  "Whether ITEM is all data, so kept across a restart: not a hold's own
-prompt either, written at once or not at all."
-  (not (or (romacs-agent-item-delivered item) (romacs-agent-item-valid item) (romacs-agent-item-token item))))
-
-(defun romacs-agent--keep-item (session item &optional done)
-  "Keep ITEM, waiting in SESSION's queue, across a restart, in the agents'
-store when there is one (the editor's writer makes it as it starts): its
-session marked first, so a start loads it (`romacs-agent-mark').  DONE,
-when given, is called with the write's answer (`romacs-agent-write') once
-it is kept, at once with (ok nil) when nothing is written.  Its record is
-JSON: one JSON cannot carry (`romacs-agent--encodable-p') is not kept, and
-dispatch lets it go."
-  (if (not (and (romacs-agent--keepable-p item) (not (romacs-agent-item-kept item))
-                (file-exists-p (romacs-agent-store--file)) (romacs-agent--encodable-p item)))
-      (when done (funcall done '(ok nil)))
-    (setf (romacs-agent-item-id item) (or (romacs-agent-item-id item) (romacs-agent--uuid))
-          (romacs-agent-item-kept item) t)
-    (romacs-agent-mark (romacs-agent-id session) 'queued t)
-    (romacs-agent-store-queued-put (romacs-agent-id session) item done)))
-
-(defun romacs-agent--unkeep-item (session item)
-  "ITEM is out of SESSION's queue: so is its record; the session's mark
-goes with its last."
-  (when (romacs-agent-item-kept item)
-    (setf (romacs-agent-item-kept item) nil)
-    (romacs-agent-store-queued-delete (romacs-agent-id session) (romacs-agent-item-id item))
-    ;; Its mark goes with the last row the store keeps, not the last in
-    ;; this queue: rows whose sending was unsure stay for the next load.
-    (unless (or (cl-some #'romacs-agent-item-kept (romacs-agent-queue session))
-                (condition-case nil
-                    (cl-some (lambda (row) (not (equal (romacs-agent-item-id row) (romacs-agent-item-id item))))
-                             (romacs-agent-store-queued (romacs-agent-id session)))
-                  (romacs-agent-store-unread t)))
-      (romacs-agent-mark (romacs-agent-id session) 'queued nil))))
-
 (defun romacs-agent-interrupt (session)
   "Interrupt SESSION's turn; queued messages stay.  A per-turn harness's
 run ends (its supervisor journals the exit): the next message continues
@@ -6624,1616 +5673,6 @@ neither callback runs after it."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event)
 
-;;; A session's state, kept
-
-;; A server restoring a session reads its records only after the state
-;; it kept: what its records had folded the session into, as of one of
-;; them, kept in its rows of the agents' database, one copy a session
-;; (romacs-agent-turns; an earlier build's state.eld is moved in once).  It is written once the editor
-;; is idle after a record ending a turn or a run where its records are the
-;; live ones, and after a restore or an attachment has caught up with the
-;; journal: a record is handled whole before any timer runs, so the state
-;; then is the fold of every record up to its seq.  A
-;; restore takes it back when this build defines the session record as it
-;; was written, and when the journal still holds the record it ends at;
-;; else the whole journal is read, as before there was one.  Its manifest
-;; keeps what is not folded from records, and this process what is its own.
-
-(defconst romacs-agent--unkept
-  '(;; Its manifest's, read from it.  Its harness is kept: the one its
-    ;; records ran under as of the kept seq (`romacs-agent-switch-harness').
-    id provider config-dir cwd dir host-socket unit title title-auto options
-    seen-seq settled-seq imported cancelled pending-selection journal-start
-    ;; This process's own: its connection, its views, what it sends.
-    connection buffer driver queue queue-tail queue-length dispatch caught-up
-    startup-pending models-request requests children-rows children-summary)
-  "The fields of a session its kept state leaves out (`romacs-agent--keep').
-The others are what its journal's records fold into.")
-
-(defconst romacs-agent--kept-version 1
-  "The form of a kept state this build writes and reads.")
-
-(defvar romacs-agent--kept (make-hash-table :test #'eq :weakness 'key)
-  "Each session to the seq its kept state is at, as this process last
-wrote or read it: it is not written again for the same seq.")
-
-(defun romacs-agent--kept-file (session)
-  "Where an earlier build kept SESSION's state: read once, then removed
-\(`romacs-agent--kept-get')."
-  (expand-file-name "state.eld" (romacs-agent-dir session)))
-
-(defun romacs-agent--kept-put (session text)
-  "Keep TEXT as SESSION's state (`romacs-agent--kept-text'), its only copy,
-in its rows (`romacs-agent-turns-fold-put'), by the writer from the
-editor; non-nil when kept or queued to be."
-  ;; One that fails is kept by the writer and made later, unless a later
-  ;; keep of the session supersedes it.
-  (romacs-agent-written-p
-   (romacs-agent-write 'romacs-agent-turns-fold-put (list (romacs-agent-id session) text)
-                       nil (list 'kept (romacs-agent-id session)))))
-
-(defun romacs-agent--kept-get (session)
-  "SESSION's state as kept, as text, or nil.  One an earlier build kept in
-its directory is read from there.  It is moved into its rows, and its
-file removed, only off the editor's main VM (`romacs-agent--kept-moves-p'):
-the editor reads it as it is and writes nothing."
-  (or (romacs-agent-turns-fold (romacs-agent-id session))
-      (let ((file (romacs-agent--kept-file session)))
-        (when (file-readable-p file)
-          ;; Gone since: moved in meanwhile, read from the rows below.
-          (when-let* ((text (ignore-error file-missing
-                              (with-temp-buffer
-                                (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
-                                (buffer-string)))))
-            (when (and (romacs-agent--kept-moves-p) (romacs-agent--kept-put session text)) (delete-file file))
-            text)))
-      ;; Moved in meanwhile, by a process off the editor.
-      (romacs-agent-turns-fold (romacs-agent-id session))))
-
-(defun romacs-agent--kept-moves-p ()
-  "Whether this process moves a kept state from its file into its rows: a
-batch process (the turns' fill) or a worker VM, never the editor's main
-VM, whose start writes no state of the sessions it restores."
-  (or noninteractive (and (fboundp 'isolate-main-p) (not (isolate-main-p)))))
-
-(defun romacs-agent--kept-text (session &optional state)
-  "SESSION's state to keep, as text that reads back as it is; nil when a
-field holds what cannot be read back (a buffer, a process).  STATE, when
-given, is its state as its records left it."
-  (let ((layout (romacs-agent--slot-names 'romacs-agent)))
-    (catch 'unreadable
-      (let ((print-circle t) (print-length nil) (print-level nil)
-            (print-unreadable-function (lambda (_object _escape) (throw 'unreadable nil))))
-        (prin1-to-string
-         (list :version romacs-agent--kept-version :layout layout :seq (romacs-agent-seq session)
-               ;; Folded from its journal (a fork's note), though its options are its manifest's.
-               :forked (plist-get (romacs-agent-options session) :forked)
-               :fields (cl-loop for slot in layout unless (memq slot romacs-agent--unkept)
-                                collect (cons slot (pcase slot
-                                                     ;; As its records left it, not as this
-                                                     ;; process's view of its connection has it.
-                                                     ('state (or state (romacs-agent-state session)))
-                                                     ;; A rollback's hold is this process's own.
-                                                     ('driver-state (romacs-agent--without
-                                                                     (romacs-agent-driver-state session)
-                                                                     '(:rolling-back)))
-                                                     ;; So is a move's wait at a limit.
-                                                     ('limited (romacs-agent--without
-                                                                (romacs-agent-limited session)
-                                                                '(:moving :moving-since)))
-                                                     (_ (cl-struct-slot-value 'romacs-agent slot session)))))))))))
-
-(defvar romacs-agent-kept-functions nil
-  "Called with a session and its state as its records left it (or nil:
-its own) each time its state is kept (`romacs-agent--keep').")
-
-(defun romacs-agent--keep (session &optional state)
-  "Write SESSION's state, as its records have folded it, to its directory:
-only the registered session's (a copy replaying them keeps nothing), and
-not again for the seq it was kept at.  STATE, when given, is its state as
-its records left it (`romacs-agent--keep-soon')."
-  (let ((seq (romacs-agent-seq session)))
-    (when (and (> seq 0) (romacs-agent-dir session) (file-directory-p (romacs-agent-dir session))
-               (eq (romacs-agent-loaded (romacs-agent-id session)) session)
-               (not (eql seq (gethash session romacs-agent--kept))))
-      (when-let* ((text (romacs-agent--kept-text session state)))
-        (if (not (romacs-agent--kept-put session text))
-            ;; Not kept (the database another writer's a while): tried again
-            ;; at the next idle moment, a few times, as of the same record.
-            (when (< (cl-incf (alist-get session romacs-agent--keep-tries 0)) romacs-agent--keep-retries)
-              (romacs-agent--keep-again session seq state))
-          (setf (alist-get session romacs-agent--keep-tries nil t) nil)
-          (puthash session seq romacs-agent--kept)
-          (romacs-agent--run-hook 'romacs-agent-kept-functions session state))))))
-
-(defun romacs-agent--keep-again (session seq state)
-  "Keep SESSION's state at the editor's next idle moment as of record SEQ,
-STATE its state as its records left it: what failed to be kept, unless a
-record since is waiting to be kept in its place."
-  (unless (assq session romacs-agent--keeping)
-    (unless romacs-agent--keeping (run-with-idle-timer 0.5 nil #'romacs-agent--keep-pending))
-    (push (list session seq state) romacs-agent--keeping)))
-
-(defconst romacs-agent--keep-every 1000
-  "Records after which a session's state is kept again within a turn, at
-the editor's next idle moment (`romacs-agent--keep-soon'): a turn's end
-alone left a long turn's records all to replay after a restart
-\(2026-11-21: a lane's turn ran 13,000 records past its kept state).  An
-attachment's replay is this many records, and what came while the editor
-was never idle since; a keep costs milliseconds.")
-
-(defconst romacs-agent--keep-retries 20
-  "How many times a session's state that could not be kept is tried again.")
-
-(defvar romacs-agent--keep-tries nil
-  "Each session whose state could not be kept, to the times it was tried.")
-
-(defvar romacs-agent--keeping nil
-  "The sessions whose state is kept at the editor's next idle moment,
-each (SESSION SEQ STATE): the record it is kept as of, and its state as
-the records left it.")
-
-(defun romacs-agent--keep-soon (session)
-  "Keep SESSION's state once the editor is idle: a write costs a few
-milliseconds, tens for a session with a long history, never in the middle
-of what the user is doing.  Its state is taken now, as its records leave
-it: a server's view of its connection (detached, ended) is laid over it
-after.  A record handled meanwhile takes this one's place."
-  (unless romacs-agent--keeping (run-with-idle-timer 0.5 nil #'romacs-agent--keep-pending))
-  (setq romacs-agent--keeping (cons (list session (romacs-agent-seq session) (romacs-agent-state session))
-                                    (cl-remove session romacs-agent--keeping :key #'car))))
-
-(defun romacs-agent--keep-pending ()
-  "Keep the state of every session waiting to be kept, as of the record it
-waits at."
-  (let ((waiting (nreverse romacs-agent--keeping)))
-    (setq romacs-agent--keeping nil)
-    (pcase-dolist (`(,session ,seq ,state) waiting)
-      (when (eql seq (romacs-agent-seq session)) (romacs-agent--keep session state)))))
-
-(defun romacs-agent--record-line-end (seq)
-  "In the current buffer, bytes of a journal, the end of record SEQ's line
-nearest its end, or nil.  A record's line ends with its seq and time (the
-supervisor writes its keys sorted), or starts with its seq (written in
-their order): either tells which record a line is without parsing it,
-and nothing nested can stand at a line's start or end."
-  (goto-char (point-max))
-  (let ((sorted (format "\"seq\":%d,\"t\":" seq)) (found nil))
-    (while (and (not found) (search-backward sorted nil t))
-      (when (save-excursion (goto-char (match-end 0)) (looking-at "[-+.0-9eE]+}$"))
-        (setq found (line-end-position))))
-    (or found
-        (progn (goto-char (point-max))
-               (and (re-search-backward (format "^{\"seq\":%d," seq) nil t) (line-end-position))))))
-
-(defun romacs-agent--recorded-p (session)
-  "Whether SESSION has any record: a supervisor ran it."
-  (if (romacs-agent-events-p session) (> (romacs-agent-events-end session) 1)
-    (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
-
-(defun romacs-agent--journal-end (session)
-  "The place after SESSION's last record (`romacs-agent--read-journal')."
-  (if (romacs-agent-events-p session) (romacs-agent-events-end session)
-    (or (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session)))) 0)))
-
-(defun romacs-agent--journal-after (session seq &optional limit)
-  "The place after SESSION's record SEQ, or nil when it has none; for a
-journal, with LIMIT, as `romacs-agent--journal-file-after' says.  SQLite
-finds any seq at once: never `beyond'."
-  (if (romacs-agent-events-p session) (romacs-agent-events-after session seq)
-    (romacs-agent--journal-file-after session seq limit)))
-
-(defun romacs-agent--journal-file-after (session seq &optional limit at)
-  "The byte at which SESSION's journal goes on after its record SEQ (with
-AT, the byte it begins at), looked for from the journal's end in growing
-spans; nil when no line there is record SEQ (`romacs-agent--record-line-end').
-With LIMIT, a number of bytes, `beyond' when the journal's last LIMIT bytes
-hold no such line: it is further back, if anywhere."
-  (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (size (file-attribute-size (file-attributes journal)))
-         (span 16384) (found nil))
-    (when size
-      (with-temp-buffer
-        (set-buffer-multibyte nil)
-        (while (not found)
-          (let ((start (max 0 (- size span))))
-            (widen)
-            (erase-buffer)
-            (insert-file-contents-literally journal nil start size)
-            ;; Begun inside a record: its part is no line's start.
-            (when (> start 0)
-              (goto-char (point-min))
-              (narrow-to-region (min (point-max) (1+ (line-end-position))) (point-max)))
-            (setq found (let ((end (romacs-agent--record-line-end seq)))
-                          (cond (end (min size (if at (+ start (line-beginning-position) -1) (+ start end))))
-                                ((= start 0) 'none)
-                                ((and limit (<= start (- size limit))) 'beyond))))
-            (setq span (* 4 span))))))
-    (and (or (integerp found) (eq found 'beyond)) found)))
-
-(defconst romacs-agent--prompt-line-end
-  "\"romacsRequest\":[0-9]+\\(?:,\"[A-Za-z]+\":\"[^\"\\\\]*\"\\)*},\"seq\":[0-9]+,\"t\":[-+.0-9eE]+}$"
-  "How a prompt's record line ends, whatever its harness: the request id
-Romacs sent it under, the `in' object's last key but for plain words
-after it (the supervisor writes keys sorted).  No string in a record can
-hold it, as its quotes would be escaped there.")
-
-(defun romacs-agent--prompt-lines ()
-  "Where the current buffer's prompt lines start, the last first: its
-key's text is looked for as a string, forward (a backward search costs
-many times more over a journal's megabytes), and the line's end
-\(`romacs-agent--prompt-line-end') matched only where it is found."
-  (save-excursion
-    (goto-char (point-min))
-    (let ((starts nil))
-      (while (search-forward "\"romacsRequest\":" nil t)
-        (let ((at (match-beginning 0)))
-          (when (save-excursion (goto-char at) (looking-at-p romacs-agent--prompt-line-end))
-            (let ((start (line-beginning-position)))
-              (when (save-excursion (goto-char start) (looking-at-p "{\"in\":"))
-                (push start starts))))))
-      starts)))
-
-(defconst romacs-agent--turn-free-reach 400
-  "How many records before a prompt are looked at to tell whether a turn
-was under way when it came.")
-
-(defun romacs-agent--turn-free-p (session probe from-start &optional memo base)
-  "Whether the records before point (a line's start in a buffer of
-SESSION's journal, decoded or bytes) leave no turn under way
-\(`romacs-agent--turn-free-records-p'), FROM-START saying the buffer
-starts at the journal's start.  MEMO, a table one scan of the journal
-keeps, holds each record parsed, by the byte of the journal its line
-starts at: point's position byte less one, plus BASE, the byte the
-buffer starts at.  A record is parsed once per scan, however many
-prompts after it are looked at.  Each walk tells it again, in the
-walk's order, since what the harness makes of it depends on what PROBE
-was told before; a driver with only the older callbacks is given it
-parsed anew (`romacs-agent--record-tell').  The walk back ends at the
-first record that tells."
-  (let ((memo (or memo (make-hash-table :test #'eql))) (base (or base 0))
-        (verdict nil) (driver nil) (looked 0))
-    (cl-flet ((driver-at (seq) (or driver (setq driver (romacs-agent--probe-driver session probe seq)))))
-      (save-excursion
-        (while (and (not verdict) (not (bobp)) (< looked romacs-agent--turn-free-reach))
-          (romacs-agent--scan-due)
-          (forward-line -1)
-          (setq looked (1+ looked))
-          (cl-flet ((parse ()
-                      (ignore-errors
-                        (json-parse-string
-                         (let ((line (buffer-substring (point) (line-end-position))))
-                           (if enable-multibyte-characters line (decode-coding-string line 'utf-8)))
-                         :object-type 'hash-table :null-object :null :false-object :false))))
-            (let* ((at (+ base (1- (position-bytes (point)))))
-                   (record (gethash at memo :unread)))
-              (when (eq record :unread)
-                (setq record (puthash at (parse) memo)))
-              (setq verdict (romacs-agent--record-tell probe record #'driver-at #'parse)))))
-        (eq (or verdict (if (and (bobp) from-start) 'free 'busy)) 'free)))))
-
-(defun romacs-agent--record-tell (probe record driver-at &optional fresh)
-  "What RECORD, one before a prompt, tells of a turn under way: `free'
-when it ends a turn or its harness, `busy' when it is another prompt or
-part of a turn, nil when it tells neither.  PROBE, a scratch copy of the
-session (`romacs-agent--scratch'), is what the harness parses it in, by
-the driver DRIVER-AT gives for a seq: the run's, the same for every
-record after the last renewal, since a walk back stops at that renewal.
-FRESH, when given, parses RECORD's line again: a driver's :decode reads
-a record and never changes it, but a driver with only the older
-callbacks may, so it is given a record of its own when RECORD is shared."
-  (when (hash-table-p record)
-    (let ((out (gethash "out" record)) (in (gethash "in" record)))
-      (cond ((gethash "exit" record) 'free)
-            ;; A renewal, a switch to another harness too, begins anew.
-            ((romacs-agent--note-p record "renew") 'free)
-            ;; Another prompt and no end between: this one came into its turn.
-            ((and (hash-table-p in) (gethash "romacsRequest" in)) 'busy)
-            ((hash-table-p out)
-             (let ((types (mapcar (lambda (event) (plist-get event :type))
-                                  (ignore-errors
-                                    (let ((driver (funcall driver-at (gethash "seq" record))))
-                                      (romacs-agent--decode-driver-record
-                                       probe 'out
-                                       (if (and fresh (not (plist-get driver :decode)))
-                                           (gethash "out" (funcall fresh))
-                                         out)
-                                       driver))))))
-               (cond ((memq 'done types) 'free)
-                     ((seq-intersection types '(delta thinking tool message-end approval)) 'busy))))))))
-
-(defun romacs-agent--turn-free-records-p (session probe records all)
-  "Whether RECORDS, those before a prompt in SESSION's records, the latest
-first, leave no turn under way: the last one telling either ends a turn
-or its harness, or none tells and ALL says they are all there are
-\(`romacs-agent--record-tell').  PROBE, a scratch copy of SESSION
-\(`romacs-agent--scratch'), is what the harness parses them in."
-  (let ((verdict nil) (driver nil))
-    (cl-flet ((driver-at (seq) (or driver (setq driver (romacs-agent--probe-driver session probe seq)))))
-      (while (and (not verdict) records)
-        (setq verdict (romacs-agent--record-tell probe (pop records) #'driver-at)))
-      (eq (or verdict (if all 'free 'busy)) 'free))))
-
-(defun romacs-agent--probe-driver (session probe seq)
-  "The driver of the run SESSION's record SEQ is of, PROBE (a copy) made
-to read it: under another harness than the live one, with no conversation
-of the live one's."
-  (let ((harness (romacs-agent--harness-at session seq)))
-    (unless (eq harness (romacs-agent-harness session))
-      (setf (romacs-agent-harness-session probe) nil))
-    (romacs-agent--driver-of harness)))
-
-(defun romacs-agent--journal-span (journal start end)
-  "Put bytes START to END of file JOURNAL in the current buffer, decoded,
-in place of what it held, and return where they start: START, or the
-next character's first byte when START falls inside one, so each
-position's byte is that plus its `position-bytes' less one.  Decoded,
-megabytes read many times faster here than as raw bytes; bytes that do
-not decode as plain UTF-8 lines (a carriage return, a malformed
-sequence) would break that, and are read as raw bytes instead."
-  (widen)
-  (erase-buffer)
-  (set-buffer-multibyte t)
-  (let ((start (if (= start 0) 0
-                 (let ((head (with-temp-buffer
-                               (set-buffer-multibyte nil)
-                               (insert-file-contents-literally journal nil start (min end (+ start 4)))
-                               (buffer-string))))
-                   ;; UTF-8's continuation bytes are #x80 to #xBF.
-                   (+ start (or (cl-position-if-not (lambda (byte) (<= #x80 byte #xbf)) head) (length head))))))
-        (coding-system-for-read 'utf-8-unix))
-    (insert-file-contents journal nil start end)
-    ;; Each byte of the file is one of the buffer's, or it is no map.
-    (unless (= (1- (position-bytes (point-max))) (- end start))
-      (erase-buffer)
-      (set-buffer-multibyte nil)
-      (insert-file-contents-literally journal nil start end))
-    start))
-
-(defconst romacs-agent-journal-tail-bytes (* 3 1024 1024)
-  "How far back from a journal's end its tail is looked for: a chat whose
-last turns go further back starts at the earliest turn within it, so no
-first show reads or replays more; a last turn longer than that is all
-read.")
-
-(defun romacs-agent--journal-tail (session turns &optional end begin budget)
-  "Where to replay SESSION's records from to draw its last TURNS prompts
-between places BEGIN and END: (FROM . PROMPTS), as
-`romacs-agent--journal-file-tail' says (BUDGET its), of whichever holds
-them.  SQLite's records' last turns, when it has rows for them, are where
-its turns' rows say they begin (romacs-agent-turns): no record is read to
-find it.  A journal's tail is read from its end, within BUDGET: its rows
-would only name a seq to search the same bytes for, further back when
-they lag."
-  (if (romacs-agent-events-p session)
-      (or (and (not begin) (romacs-agent--turns-tail session turns budget end))
-          (romacs-agent-events-tail session turns end begin))
-    (romacs-agent--journal-file-tail session turns end begin budget)))
-
-(defun romacs-agent-tail-start (session turns records &optional end)
-  "Where a reader of SESSION's last TURNS turns before place END, its end
-by default, begins: the place of the TURNSth latest turn's start
-\(`romacs-agent--journal-tail'), nil for its start; but no more than
-RECORDS of SQLite's records before END (`romacs-agent-events-p'), within
-a turn longer than that.  A chat begins there, and so does the history
-the agents service reads for one."
-  (let ((from (car (romacs-agent--journal-tail session turns end))))
-    (if-let* (((romacs-agent-events-p session))
-              (end (or end (romacs-agent-events-end session)))
-              ((> (- end (or from 0)) records)))
-        (- end records)
-      from)))
-
-(defun romacs-agent--turns-tail (session turns &optional budget before)
-  "(FROM . TURNS), FROM the place of SESSION's TURNSth latest turn's first
-record, from its turns' rows (those before seq BEFORE when given, of
-SQLite's records); nil when it has fewer rows than that, none earlier
-\(all of it is then drawn), or for a journal when it begins more than
-BUDGET bytes before the journal's end (`romacs-agent-journal-tail-bytes'
-by default; `none', no bound)."
-  ;; Bounded as the journal's own tail is (`none', not at all): looked for
-  ;; only within the bound's bytes.
-  (let ((bound (cond ((eq budget 'none) nil) (budget) (t romacs-agent-journal-tail-bytes))))
-    (when-let* (((fboundp 'romacs-agent-turns-first-seqs))
-                (seqs (romacs-agent-turns-first-seqs session (1+ turns) before))
-                ;; One turn more than drawn: what is before it is earlier turns.
-                ((> (length seqs) turns))
-                (seq (nth (1- turns) seqs))
-                (from (if (romacs-agent-events-p session) seq
-                        (romacs-agent--journal-file-after session seq bound t)))
-                ((integerp from))
-                ((or (romacs-agent-events-p session) (not bound)
-                     (<= (- (romacs-agent--journal-end session) from) bound))))
-      (cons from turns))))
-
-(defvar romacs-agent--scan-deadline nil
-  "A `float-time' a scan of a journal for its last turns must end by, or
-nil: past it the scan throws `romacs-agent--past-deadline'.  Bound by a
-view that must not wait (a chat's preview).")
-
-(defun romacs-agent--scan-due ()
-  "Throw `romacs-agent--past-deadline' when past `romacs-agent--scan-deadline'."
-  (when (and romacs-agent--scan-deadline (> (float-time) romacs-agent--scan-deadline))
-    (throw 'romacs-agent--past-deadline nil)))
-
-(defun romacs-agent--journal-file-tail (session turns &optional end begin budget)
-  "Where to replay SESSION's journal from to draw its last TURNS prompts
-between bytes BEGIN and END (its start and end by default): (FROM .
-PROMPTS), FROM the byte of a prompt that started its turn with none
-under way, at least TURNS back, or nil to replay all of it, PROMPTS
-then the prompts in the bytes read (all of them when those reach its
-start).  Within BUDGET bytes of END (by default
-`romacs-agent-journal-tail-bytes'; `none', no bound, for turns asked
-for by hand): further back, the earliest such prompt within them, fewer
-turns; none within them (one turn longer than that), all of it.
-A prompt's record is told from its line's end
-\(`romacs-agent--prompt-line-end'), looked for from END in growing
-spans, so a long journal is read only as far back as its last turns
-go."
-  (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (end (or end (file-attribute-size (file-attributes journal))))
-         (probe (romacs-agent--scratch session))
-         (begin (or begin 0))
-         (budget (cond ((eq budget 'none) most-positive-fixnum) (budget) (t romacs-agent-journal-tail-bytes)))
-         (span 262144) (found nil)
-         ;; Each record parsed, by its byte: one parse a record, across the spans.
-         (memo (make-hash-table :test #'eql)))
-    (if (not (and end (file-readable-p journal))) (cons nil 0)
-      (with-temp-buffer
-        (while (not found)
-          (let* ((reach (min span budget))
-                 (start (romacs-agent--journal-span journal (max begin (- end reach)) end))
-                 (last (or (= start begin) (>= reach budget)))
-                 (seen 0) (cut nil) (at nil) (earliest nil))
-            ;; Begun inside a record: its part is no line's start.
-            (when (> start begin)
-              (goto-char (point-min))
-              (narrow-to-region (min (point-max) (1+ (line-end-position))) (point-max)))
-            ;; Back to the TURNSth prompt, then on to one that came with
-            ;; no turn under way: a replay from it parses nothing begun
-            ;; before it.  With no prompt before it, it is no cut.
-            (let ((prompts (romacs-agent--prompt-lines)))
-              (while (and prompts (not (and cut (> seen cut))))
-                (romacs-agent--scan-due)
-                (goto-char (pop prompts))
-                (setq seen (1+ seen))
-                (when (and (not cut) (>= seen turns) (romacs-agent--turn-free-p session probe (= start begin) memo start))
-                  (setq cut seen at (+ start (1- (position-bytes (point))))))
-                ;; At the budget, the earliest such prompt within it will do.
-                (when (and last (not cut) (> start begin) (romacs-agent--turn-free-p session probe nil memo start))
-                  (setq earliest (cons (+ start (1- (position-bytes (point)))) seen)))))
-            (setq found (cond ((and cut (> seen cut)) (cons at cut))
-                              ((= start begin) (cons nil seen))
-                              ;; At the budget, the journal goes on before it.
-                              ((and last cut) (cons at cut))
-                              (last (or earliest (cons nil seen)))))
-            (setq span (* 4 span))))
-        found))))
-
-(defun romacs-agent--journal-head (session &optional end)
-  "The place at which SESSION's first prompt starts, or END (its end by
-default) when it has none before: what comes before a session's first
-turn, from SQLite (a seq) or its journal (a byte)."
-  (if (romacs-agent-events-p session) (romacs-agent-events-head session end)
-    (romacs-agent--journal-file-head session end)))
-
-(defun romacs-agent--journal-file-head (session &optional end)
-  "The byte at which SESSION's journal's first prompt starts, or END (its
-end by default) when it has none before: what comes before a session's
-first turn, read from its start in growing spans."
-  (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (end (or end (file-attribute-size (file-attributes journal)) 0))
-         (span 65536) (found nil))
-    (if (not (file-readable-p journal)) end
-      (with-temp-buffer
-        (while (not found)
-          (let ((to (min end span)))
-            (romacs-agent--journal-span journal 0 to)
-            (setq found (or (car (last (romacs-agent--prompt-lines)))
-                            (and (>= to end) 'none))
-                  span (* 4 span))
-            (when (integerp found) (setq found (1- (position-bytes found))))))
-        (if (integerp found) found end)))))
-
-(defun romacs-agent--journal-notes (session type &optional end)
-  "SESSION's notes of TYPE (a string) before place END, oldest first."
-  (if (romacs-agent-events-p session) (romacs-agent-events-notes session type end)
-    (romacs-agent--journal-file-notes session type end)))
-
-(defun romacs-agent--journal-file-notes (session type &optional end)
-  "SESSION's journal's notes of TYPE (a string) before byte END, oldest
-first, each a hash table: their lines are found by the type's text, which
-no string in a record can hold, and only those are parsed."
-  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-        (key (format "\"type\":%s" (json-serialize type))) (notes nil))
-    (when (file-readable-p journal)
-      (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil 0 end))
-        (goto-char (point-min))
-        (while (search-forward key nil t)
-          (let* ((line (buffer-substring (line-beginning-position) (line-end-position)))
-                 (record (ignore-errors (json-parse-string line :object-type 'hash-table
-                                                           :null-object :null :false-object :false)))
-                 (note (and (hash-table-p record) (gethash "note" record))))
-            (when (and (hash-table-p note) (equal (gethash "type" note) type)) (push note notes)))
-          (forward-line 1))))
-    (nreverse notes)))
-
-(defun romacs-agent--read-kept (session)
-  "SESSION's kept state as written, or nil when there is none it can read."
-  (when-let* ((text (romacs-agent--kept-get session)))
-    (ignore-errors (car (read-from-string text)))))
-
-(defun romacs-agent--restore-kept (session &optional limit)
-  "Put SESSION's kept state back, when its journal holds the record it is
-at: the byte its journal goes on from after that record.  Else nil,
-SESSION untouched.  A field this build added since keeps its default: a
-new field only records can give a value must change
-`romacs-agent--kept-version', unless its store row keeps it too and its
-loss at the upgrade is acceptable (`plan-offer': an offer standing then
-is lost, as every offer was across a restart before it was kept).  A
-field this build removed is dropped:
-nothing reads it.  (2026-11-21: a build that removed one refused every
-kept state, and each session's whole history was replayed into the
-editor.)  With LIMIT, `beyond' and SESSION untouched when that record is
-not within the journal's last LIMIT bytes (`romacs-agent--journal-after')."
-  (when-let* ((kept (romacs-agent--read-kept session))
-              ((eql (plist-get kept :version) romacs-agent--kept-version))
-              ((integerp (plist-get kept :seq)))
-              (from (romacs-agent--journal-after session (plist-get kept :seq) limit)))
-    (unless (eq from 'beyond)
-      ;; Each field by its name, where this build has it.
-      (let ((slots (romacs-agent--slot-names 'romacs-agent)))
-        (pcase-dolist (`(,slot . ,value) (plist-get kept :fields))
-          (when (memq slot slots)
-            (aset session (cl-struct-slot-offset 'romacs-agent slot) value)))
-        ;; Its driver is its kept harness's.
-        (setf (romacs-agent-driver session) nil))
-      (when-let* ((forked (plist-get kept :forked)))
-        (setf (romacs-agent-options session) (plist-put (copy-sequence (romacs-agent-options session)) :forked forked)))
-      (puthash session (plist-get kept :seq) romacs-agent--kept)
-      ;; Its fields written in place: no event says so.
-      (romacs-agent--summary-stale (romacs-agent-id session)))
-    from))
-
-;;; A new server
-
-(defun romacs-agent--of-manifest (dir manifest)
-  "The session MANIFEST, DIR's, records, as nothing of its journal is
-folded yet."
-  (romacs-agent--make
-   :id (gethash "id" manifest)
-   ;; Its records from the first are read under the harness they began
-   ;; in; each switch they hold moves it on (`romacs-agent-switch-harness').
-   :harness (intern (or (gethash "startHarness" manifest) (gethash "harness" manifest)))
-   ;; Sessions recorded before instances ran the harness's default.
-   :provider (or (gethash "provider" manifest) (gethash "harness" manifest))
-   :config-dir (gethash "configDir" manifest)
-   :options (romacs-agent--options-of (gethash "options" manifest))
-   :pending-selection (when-let* ((switch (romacs-agent--selection-of (gethash "switch" manifest))))
-                        (append (list :state 'armed) switch))
-   :imported (let ((imported (gethash "imported" manifest)))
-               (and (hash-table-p imported)
-                    (list :path (gethash "path" imported) :size (gethash "size" imported)
-                          :harness (and (stringp (gethash "harness" imported)) (intern (gethash "harness" imported))))))
-   :harness-session (gethash "harnessSession" manifest)
-   :cancelled (file-exists-p (expand-file-name "cancelled" dir))
-   ;; Should attaching fail, the journal is read from its start
-   ;; (from where its kept state ends, once that is back).
-   :journal-start 0
-   :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
-   ;; Earlier records named a session "<dir> <id>": generated.
-   :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
-                 (if (eq auto :absent)
-                     (string-suffix-p (romacs-agent--short (gethash "id" manifest))
-                                      (or (gethash "title" manifest) ""))
-                   (eq auto t)))
-   :dir dir :unit (gethash "unit" manifest)
-   :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
-   :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))
-   :host-socket (romacs-agent--host-socket (gethash "id" manifest)) :state 'detached))
-
-(defun romacs-agent--load (dir)
-  "The session recorded in DIR, attached when its supervisor runs.  A long
-journal past its kept state (or with none this build reads) is folded by
-a worker VM first (`romacs-agent--fold-aside'): the session is known at
-once, and loads on once its kept state is written."
-  (let ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir))))
-    (when (and manifest (not (gethash (gethash "id" manifest) romacs-agent--sessions)))
-      (let ((session (romacs-agent--of-manifest dir manifest)))
-        ;; The plan it offered as its row says it, its kept state's or its
-        ;; records' word over it once read.
-        (setf (romacs-agent-plan-offer session)
-              (and-let* ((row (romacs-agent-store-row-session (romacs-agent-id session))))
-                (romacs-agent-plan-offer row)))
-        (puthash (romacs-agent-id session) session romacs-agent--sessions)
-        (romacs-agent--index session)
-        ;; Its kept state back, its journal is read on from there: by its
-        ;; supervisor's replay from that record, or here.  A read that
-        ;; fails leaves it unknown, not half loaded: the next ask loads it.
-        (condition-case err
-            (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
-                                                                 romacs-agent-fold-bytes))))
-              (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
-                  (romacs-agent--fold-aside session manifest)
-                (when from (setf (romacs-agent-journal-start session) from))
-                (romacs-agent--load-rest session manifest)))
-          ((error quit)
-           (romacs-agent--unpublish session)
-           (signal (car err) (cdr err))))
-        session))))
-
-(defun romacs-agent--unpublish (session)
-  "Forget SESSION, whose load failed: out of the registry and its indexes."
-  (let ((id (romacs-agent-id session)) (options (romacs-agent-options session)))
-    (when (eq (gethash id romacs-agent--sessions) session) (remhash id romacs-agent--sessions))
-    (when-let* ((parent (plist-get options :parent)))
-      (puthash parent (delq session (gethash parent romacs-agent--children)) romacs-agent--children))
-    (when-let* ((request (plist-get options :request))
-                (key (cons (plist-get options :parent) request))
-                ((equal (gethash key romacs-agent--requests) id)))
-      (remhash key romacs-agent--requests))))
-
-(defvar romacs-agent-tools--held)
-
-(defun romacs-agent--holds-p (session)
-  "Whether SESSION holds anything only memory has: a connection, a chat,
-work queued or dispatched, an approval asked, a renewal, a start or a
-switch under way, state not yet kept, or an attach or relaunch going."
-  (or (process-live-p (romacs-agent-connection session))
-      (buffer-live-p (romacs-agent-buffer session))
-      (memq (romacs-agent-state session) '(starting running))
-      (romacs-agent-queue session) (romacs-agent-dispatch session)
-      (> (hash-table-count (romacs-agent-approvals session)) 0)
-      (romacs-agent-renewing session) (romacs-agent-startup-pending session)
-      (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
-      (assq session romacs-agent--keeping) (assq session romacs-agent--keep-tries)
-      (gethash session romacs-agent--reattaching) (gethash session romacs-agent--attempts)
-      (gethash session romacs-agent--relaunching)
-      (and (boundp 'romacs-agent-tools--held) (gethash session romacs-agent-tools--held))
-      (romacs-agent--replay-copy-p session)))
-
-(defun romacs-agent-unload-idle ()
-  "Unload every loaded session a start would leave unloaded
-\(`romacs-agent--to-load') that holds nothing only memory has
-\(`romacs-agent--holds-p'): it is known by its row again, and loads
-when next asked for.  Its state is kept first.  Return how many were
-unloaded."
-  (interactive)
-  (romacs-agent--keep-pending)
-  (let* ((idle (seq-remove #'romacs-agent--holds-p (hash-table-values romacs-agent--sessions)))
-         (load (make-hash-table :test #'equal)))
-    (dolist (dir (romacs-agent--to-load (mapcar #'romacs-agent-dir idle)))
-      (puthash dir t load))
-    (let ((gone (seq-remove (lambda (session) (gethash (romacs-agent-dir session) load)) idle)))
-      (dolist (session gone)
-        (romacs-agent--unpublish session)
-        (remhash (romacs-agent-id session) romacs-agent--summaries))
-      (when (called-interactively-p 'interactive)
-        (message "Unloaded %d idle sessions, %d loaded" (length gone) (hash-table-count romacs-agent--sessions)))
-      (length gone))))
-
-(defun romacs-agent--load-rest (session manifest)
-  "SESSION, made from MANIFEST and its kept state back: attached when its
-supervisor runs, else its journal read on here."
-  (if (romacs-agent--supervisor-listens-p session)
-      (romacs-agent--attach session 0)
-    ;; No supervisor: what the journal says is all there is.
-    (let ((romacs-agent-event-functions nil))
-      (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                  (romacs-agent-journal-start session)))
-    (romacs-agent--keep-soon session)
-    (unless (or (eq (romacs-agent-state session) 'ended)
-                ;; A per-turn harness between turns is idle, not detached.
-                (and (romacs-agent--per-turn-p session) (eq (romacs-agent-state session) 'idle)))
-      ;; No journal: no supervisor ever ran it; stopped here: ended.
-      (setf (romacs-agent-state session)
-            (cond ((romacs-agent-stopped session) (romacs-agent--ended-state session))
-                  ((or (romacs-agent--per-turn-p session) (romacs-agent--recorded-p session))
-                   'detached)
-                  (t 'unstarted)))
-      (romacs-agent--changed session))
-    ;; A cancelled or settled one's goes nowhere.
-    ;; Nor one a journaled renewal, a switch to another harness say, replaces.
-    (when (and (romacs-agent-pending-selection session) (not (romacs-agent-renewing session))
-               (romacs-agent--goes-on-p session))
-      (romacs-agent--settle session)))
-  ;; Replayed already, unless attached (its replay ends `attached').
-  (unless (romacs-agent-connection session) (romacs-agent--seen-caught-up session))
-  (run-hook-with-args 'romacs-agent-loaded-functions session manifest))
-
-;;; A long journal folded aside
-
-(declare-function isolate-spawn "isolate" (function &rest args))
-(declare-function isolate-on-done "isolate" (future callback))
-(declare-function isolate-await "isolate" (future &optional timeout))
-(declare-function isolate-main-p "isolate" ())
-
-(defcustom romacs-agent-fold-bytes 1048576
-  "A recorded session with more than this of its journal to fold, past
-the kept state this build reads or from its start, is folded by a worker
-VM instead of the editor's: tens of megabytes fold for many seconds.  nil
-folds every journal in the editor."
-  :type '(choice (const :tag "Always in the editor" nil) integer)
-  :group 'romacs-agent)
-
-(defcustom romacs-agent-fold-jobs (max 4 (- (num-processors) 4))
-  "How many journals worker VMs fold at once: by default all but four of
-this machine's processors, at least four."
-  :type 'natnum
-  :group 'romacs-agent)
-
-(defvar romacs-agent--folding (make-hash-table :test #'equal)
-  "The id of each session a worker VM folds now or will, to (SESSION .
-MANIFEST).")
-
-(defvar romacs-agent--fold-queue nil
-  "The folds waiting for a worker, each (SESSION . MANIFEST), in order.")
-
-(defvar romacs-agent--fold-running 0
-  "How many fold jobs workers run now.")
-
-(defconst romacs-agent--fold-batch '(8 . 33554432)
-  "How much one fold job takes: (SESSIONS . BYTES), at most SESSIONS and,
-past its first, journals of at most BYTES in all.  Each job costs the
-editor a worker's start and end, a few hundred milliseconds under load.")
-
-(defvar romacs-agent--fold-loading nil
-  "Sessions a worker folded, waiting to load on here, each (SESSION
-MANIFEST FAILURE), FAILURE why its job failed, or nil.")
-
-(defvar romacs-agent--fold-load-timer nil
-  "The timer of the next `romacs-agent--fold-load-step', or nil.")
-
-(defvar romacs-agent--fold-here nil
-  "Non-nil while every journal is folded in this VM: a restore that ends
-at once (`romacs-agent-restore').")
-
-(defun romacs-agent--fold-aside-p (session from)
-  "Whether a worker VM folds SESSION's records from place FROM, where its
-kept state ends (nil: its start): more than `romacs-agent-fold-bytes' of
-them are left to read."
-  (and romacs-agent-fold-bytes (not romacs-agent--fold-here)
-       (fboundp 'isolate-spawn) (isolate-main-p)
-       (if (romacs-agent-events-p session) (romacs-agent-events-over-p session from romacs-agent-fold-bytes)
-         (> (- (or (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-                   0)
-               (or from 0))
-            romacs-agent-fold-bytes))))
-
-(defun romacs-agent--fold-aside (session manifest)
-  "Have a worker VM fold SESSION's journal and write its kept state;
-SESSION, made from MANIFEST, loads on from it once that is done
-\(`romacs-agent--folded').  Until then it is known, unattached, its
-journal unread here."
-  (puthash (romacs-agent-id session) (cons session manifest) romacs-agent--folding)
-  (setq romacs-agent--fold-queue (append romacs-agent--fold-queue (list (cons session manifest))))
-  (romacs-agent--fold-next))
-
-(defun romacs-agent--fold-next ()
-  "Give waiting folds to worker VMs, a batch a job
-\(`romacs-agent--fold-batch'), while fewer than `romacs-agent-fold-jobs'
-run."
-  (while (and romacs-agent--fold-queue (< romacs-agent--fold-running (max 1 romacs-agent-fold-jobs)))
-    (let ((batch nil) (bytes 0) (size nil))
-      ;; A journal past the bound goes alone, as a batch's first.
-      (while (and romacs-agent--fold-queue (< (length batch) (car romacs-agent--fold-batch))
-                  ;; One something waits for goes alone, and first.
-                  (not (and batch (or (gethash (romacs-agent-id (car (car batch))) romacs-agent--fold-waiters)
-                                      (gethash (romacs-agent-id (car (car romacs-agent--fold-queue))) romacs-agent--fold-waiters))))
-                  (setq size (or (file-attribute-size
-                                  (file-attributes (expand-file-name "journal.jsonl"
-                                                                     (romacs-agent-dir (car (car romacs-agent--fold-queue))))))
-                                 0))
-                  (or (null batch) (<= (+ bytes size) (cdr romacs-agent--fold-batch))))
-        (push (pop romacs-agent--fold-queue) batch)
-        (cl-incf bytes size))
-      (setq batch (nreverse batch))
-      (cl-incf romacs-agent--fold-running)
-      (let ((future (condition-case err
-                        (isolate-spawn 'romacs-agent--fold-job (mapcar (lambda (entry) (romacs-agent-dir (car entry))) batch)
-                                       ;; All a fold loads: a worker that loads more is
-                                       ;; ended after its job, which waits for its exit.
-                                       :name "romacs-agent fold" :require '(romacs-agent cl-extra help-mode)
-                                       ;; Every driver: a session's records may be of
-                                       ;; more than one harness (`romacs-agent-switch-harness').
-                                       :bindings (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers)))
-                      (error (list 'error err)))))
-        (if (eq (car-safe future) 'error)
-            (romacs-agent--folded batch future)
-          (isolate-on-done future (lambda (done) (romacs-agent--folded batch done))))))))
-
-(defvar romacs-agent--fold-drivers nil
-  "The driver sources the editor gives a background journal reader.")
-
-(defun romacs-agent--fold-bindings (&optional harnesses)
-  "This editor's values of the agents' options, which a worker's fold reads
-as the editor's own would (an approval policy, its preambles); one no
-worker can be given, a function made here, is left out.  HARNESSES names
-the drivers the worker will use to decode records, when it reads any."
-  (let ((options
-         (cl-loop for (symbol kind) in (get 'romacs-agent 'custom-group)
-                  when (and (eq kind 'custom-variable) (boundp symbol)
-                            (let ((value (symbol-value symbol))) (not (and (functionp value) (not (symbolp value))))))
-                  collect (cons symbol (symbol-value symbol)))))
-    (if harnesses
-        (cons (cons 'romacs-agent--fold-drivers (romacs-agent--driver-sources harnesses)) options)
-      options)))
-
-(defun romacs-agent--fold-job (dirs)
-  "In a worker VM: fold the journals of the sessions recorded in DIRS and
-write their kept states.  The seqs they are kept at, each or nil."
-  (let ((load-path load-path))
-    (romacs-agent--load-driver-sources romacs-agent--fold-drivers)
-    (mapcar #'romacs-agent--fold-one dirs)))
-
-(defun romacs-agent--fold-one (dir)
-  "Fold the journal of the session recorded in DIR and write its kept
-state.  The seq it is kept at, or nil."
-  (when-let* ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
-              (session (romacs-agent--of-manifest dir manifest)))
-    ;; A worker folds one journal after another: nothing of one stays.
-    (let ((romacs-agent--sessions (make-hash-table :test #'equal))
-          (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key))
-          (romacs-agent-event-functions nil))
-      (puthash (romacs-agent-id session) session romacs-agent--sessions)
-      (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                  (romacs-agent--restore-kept session))
-      (romacs-agent--keep session)
-      (gethash session romacs-agent--kept))))
-
-(defun romacs-agent--folded (batch done)
-  "A worker's fold of BATCH, (SESSION . MANIFEST) entries, ended, DONE its
-future (or (error ERR) when none started): its sessions load on here from
-the kept states it wrote, a turn's worth at a time."
-  (cl-decf romacs-agent--fold-running)
-  (let ((failure (if (eq (car-safe done) 'error)
-                     ;; No worker could start: folded here, as with none.
-                     (list 'no-worker (error-message-string (cadr done)))
-                   (condition-case err (progn (isolate-await done) nil) (error (error-message-string err))))))
-    (setq romacs-agent--fold-loading
-          (append romacs-agent--fold-loading (mapcar (lambda (entry) (list (car entry) (cdr entry) failure)) batch))))
-  (romacs-agent--fold-next)
-  (romacs-agent--fold-load-soon))
-
-(defun romacs-agent--fold-load-soon ()
-  "Load on the folded sessions waiting from the command loop, one timer
-for all."
-  (unless romacs-agent--fold-load-timer
-    (setq romacs-agent--fold-load-timer (run-at-time 0 nil #'romacs-agent--fold-load-step))))
-
-(defun romacs-agent--fold-load-step ()
-  "Load on folded sessions, `romacs-agent--restore-turn' seconds of them;
-the rest a turn later.  Run by its timer alone (`romacs-agent--fold-load-soon')."
-  (setq romacs-agent--fold-load-timer nil)
-  (let ((until (+ (float-time) romacs-agent--restore-turn)))
-    (while (when-let* ((entry (pop romacs-agent--fold-loading)))
-             (apply #'romacs-agent--folded-one entry)
-             (< (float-time) until))))
-  (if romacs-agent--fold-loading (romacs-agent--fold-load-soon) (romacs-agent--restore-finish)))
-
-(defconst romacs-agent--fold-retries 2
-  "How many times a fold that kept no state is given to a worker again
-before its session is said unfolded.")
-
-(defvar romacs-agent--fold-tries (make-hash-table :test #'equal)
-  "Each session id whose fold kept no state to the times it was retried.")
-
-(defvar romacs-agent--fold-waiters (make-hash-table :test #'equal)
-  "Each session id a worker folds to the functions waiting for its fold,
-oldest first (`romacs-agent--when-folded').")
-
-(defvar romacs-agent--fold-parked (make-hash-table :test #'equal)
-  "Each session id a worker folds to the messages sent to it meanwhile,
-waiting in its queue for the fold (`romacs-agent-send').")
-
-(defun romacs-agent--folded-one (session manifest failure)
-  "SESSION, made from MANIFEST, folded by a worker (FAILURE, why its job
-failed, or nil): it loads on from the kept state written, and what waits
-for it goes on.  With none kept, it is given to a worker again, a few
-times (`romacs-agent--fold-retries'), then said unfolded: a long journal
-is folded here only when no worker could start (FAILURE `no-worker').
-One that cannot be loaded on is said unfolded too, and what waits for it
-is dropped: nothing goes on from a state its records did not make."
-  ;; One acted on meanwhile was folded here already (`romacs-agent--fold-now').
-  (when (and (eq (car (gethash (romacs-agent-id session) romacs-agent--folding)) session)
-             (eq (gethash (romacs-agent-id session) romacs-agent--sessions) session))
-    (let* ((id (romacs-agent-id session)) (from (romacs-agent--restore-kept session)))
-      (cond
-       ((or from (eq (car-safe failure) 'no-worker))
-        (remhash id romacs-agent--folding)
-        (remhash id romacs-agent--fold-tries)
-        (when from (setf (romacs-agent-journal-start session) from))
-        (if-let* ((unread (condition-case err (progn (romacs-agent--load-rest session manifest) nil)
-                            (error (format "loading it: %s" (error-message-string err))))))
-            (romacs-agent--fold-failed session unread)
-          (romacs-agent--fold-waited session)))
-       ((< (gethash id romacs-agent--fold-tries 0) romacs-agent--fold-retries)
-        (puthash id (1+ (gethash id romacs-agent--fold-tries 0)) romacs-agent--fold-tries)
-        (setq romacs-agent--fold-queue (cons (cons session manifest) romacs-agent--fold-queue))
-        (romacs-agent--fold-next))
-       (t
-        (remhash id romacs-agent--folding)
-        (remhash id romacs-agent--fold-tries)
-        (romacs-agent--fold-failed session failure))))))
-
-(defun romacs-agent--fold-failed (session failure)
-  "SESSION's records were not read (FAILURE why, or nil): what waits for
-its fold is dropped, never called, and SESSION says so."
-  (let* ((id (romacs-agent-id session))
-         (waiting (length (gethash id romacs-agent--fold-waiters))))
-    (remhash id romacs-agent--fold-waiters)
-    ;; Its messages dropped with them, out of its queue, but its
-    ;; user's: accepted, they wait, kept, for a load that reads it.
-    (let ((kept 0))
-      (dolist (item (gethash id romacs-agent--fold-parked))
-        (if (romacs-agent-item-user item) (cl-incf kept) (romacs-agent--dequeue session item)))
-      (remhash id romacs-agent--fold-parked)
-      (romacs-agent--raise session (list :type 'error
-                                         :text (format "Its records could not be read by a worker (%s): %s%s"
-                                                       (or failure "it kept no state")
-                                                       (if (> waiting 0) (format "%d action(s) on it dropped" waiting)
-                                                         "it is left unread")
-                                                       (if (> kept 0)
-                                                           (format "; %d message(s) of its user wait in its queue for a load that reads it" kept)
-                                                         "")))))))
-
-(defun romacs-agent--fold-waited (session)
-  "What waits for SESSION's fold goes on, oldest first; an error in one
-is said on SESSION."
-  (let ((thens (gethash (romacs-agent-id session) romacs-agent--fold-waiters)))
-    (remhash (romacs-agent-id session) romacs-agent--fold-waiters)
-    (dolist (then thens)
-      (condition-case err (funcall then)
-        (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))))
-
-(defun romacs-agent--folding-p (session)
-  "Whether a worker VM folds SESSION still (`romacs-agent--fold-aside')."
-  (eq (car (gethash (romacs-agent-id session) romacs-agent--folding)) session))
-
-(defun romacs-agent--when-folded (sessions then)
-  "Call THEN once no worker VM folds any of SESSIONS (a session or a list)
-any more: at once when none does.  A fold waited for goes first, alone
-in its job.  An action on a session is never made before its fold, nor
-by folding a long journal here."
-  (if-let* ((session (seq-find #'romacs-agent--folding-p (ensure-list sessions))))
-      (let ((id (romacs-agent-id session)))
-        (puthash id (append (gethash id romacs-agent--fold-waiters)
-                            (list (lambda () (romacs-agent--when-folded sessions then))))
-                 romacs-agent--fold-waiters)
-        (when-let* ((entry (assq session romacs-agent--fold-queue)))
-          (setq romacs-agent--fold-queue (cons entry (delq entry romacs-agent--fold-queue)))
-          (romacs-agent--fold-next)))
-    (funcall then)))
-
-(defun romacs-agent--fold-now (session)
-  "SESSION, when a worker folds it still, folded here at once: something
-acts on it at once (a line written, a launch), which its folded state must
-come before.  What the worker answers later is let go.  An action waits
-for the worker instead (`romacs-agent--when-folded'), so this reads on
-only from the state a worker kept, `romacs-agent-fold-bytes' of it at
-most; past that, as a restore that ends at once does
-\(`romacs-agent-restore'), it folds the journal here, and says so in the
-usage log."
-  (when-let* ((entry (gethash (romacs-agent-id session) romacs-agent--folding))
-              ((eq (car entry) session)))
-    (let ((bounded (and (not romacs-agent--fold-here)
-                        (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0) romacs-agent-fold-bytes)))))
-      (remhash (romacs-agent-id session) romacs-agent--folding)
-      (setq romacs-agent--fold-queue (cl-remove session romacs-agent--fold-queue :key #'car)
-            romacs-agent--fold-loading (cl-remove session romacs-agent--fold-loading :key #'car))
-      (if (and (integerp bounded) (not (romacs-agent--fold-aside-p session bounded)))
-          (setf (romacs-agent-journal-start session) bounded)
-        (unless romacs-agent--fold-here
-          (when (fboundp 'romacs-usage-log-note)
-            (romacs-usage-log-note "agent-fold-on-main" :session (romacs-agent-id session))))
-        (when-let* ((from (if (integerp bounded) bounded (romacs-agent--restore-kept session))))
-          (setf (romacs-agent-journal-start session) from)))
-      (romacs-agent--load-rest session (cdr entry))
-      (romacs-agent--fold-waited session)
-      (romacs-agent--restore-finish))))
-
-(defun romacs-agent--fold-all-now ()
-  "Every session a worker folds still, folded here at once."
-  (dolist (entry (hash-table-values romacs-agent--folding)) (romacs-agent--fold-now (car entry))))
-
-;;;###autoload
-(defvar romacs-agent-restored-hook nil
-  "Run after `romacs-agent-restore' has loaded every recorded session.")
-
-(defvar romacs-agent-loaded-functions nil
-  "Functions called with each session a server loads and its manifest (a
-hash table), once it is known: what is kept there besides the session's
-own fields is taken back.")
-
-(defvar romacs-agent--restored nil
-  "The session table (`romacs-agent--sessions') the recorded sessions were
-restored into (`romacs-agent-restore'), once: another table, as a test
-binds, is restored anew.")
-
-(defvar romacs-agent-listed-p nil
-  "When non-nil, a function of a session's directory saying whether a
-listing has it (romacs-agent-store): such a session with no kept state
-and no supervisor running is left unloaded, its journal unread, until it
-is asked for (`romacs-agent-get').")
-
-(defvar romacs-agent-mark-kinds nil
-  "What can wait on a session left unloaded, so a restore loads it: a list
-of (KIND . FUNCTION), FUNCTION of a session's directory and its manifest
-\(a table) saying whether KIND waits on it (a watch kept, a resume due).
-Each is asked of a session's own files only while the marks are not
-known whole (`romacs-agent--marked'); the code that makes or ends one
-says so meanwhile (`romacs-agent-mark').")
-
-;; What waits on a session is marked in one directory, a file a mark, so
-;; a start knows which to load by listing it: never a session's own
-;; directory, however many sessions are recorded.
-
-(defun romacs-agent-mark (id kind on)
-  "Mark that KIND waits on the session ID names, ON, or no longer."
-  (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
-    (if on
-        (unless (file-exists-p file)
-          (make-directory (file-name-directory file) t)
-          (write-region "" nil file nil 'silent))
-      (when (file-exists-p file) (delete-file file)))))
-
-(defun romacs-agent--marked (&optional any)
-  "The ids of the sessions something waits on, as a table, from one
-listing of the marks; nil while they are not known whole, before a
-store's fill has reconciled them (`romacs-agent--marks-reconcile'),
-unless ANY: then those marked so far."
-  (let ((dir (romacs-agent--marks-dir)))
-    (when (if any (file-directory-p dir) (file-exists-p (expand-file-name ".complete" dir)))
-      (let ((table (make-hash-table :test #'equal)))
-        (dolist (file (romacs-agent--mark-files dir))
-          (puthash (file-name-sans-extension file) t table))
-        table))))
-
-(defun romacs-agent--marks-known ()
-  "Every session's marks are known: a start lists them, not reads them."
-  (make-directory (romacs-agent--marks-dir) t)
-  (write-region "" nil (expand-file-name ".complete" (romacs-agent--marks-dir)) nil 'silent))
-
-(defun romacs-agent--waits-on (dir)
-  "The kinds of what waits on the session recorded in DIR, from its own
-files (`romacs-agent-mark-kinds')."
-  (let ((manifest (or (romacs-agent--read-json (expand-file-name "manifest.json" dir)) (make-hash-table))))
-    (cl-loop for (kind . waiting) in romacs-agent-mark-kinds
-             when (funcall waiting dir manifest) collect kind)))
-
-(defun romacs-agent--waiting-p (dir)
-  "Whether anything waits on the session recorded in DIR, from its own files."
-  (and (romacs-agent--waits-on dir) t))
-
-(defun romacs-agent--marks-reconcile ()
-  "Mark every session whose own files say something waits on it, then say
-the marks are known: off the editor, at each start (a store's fill), so
-a fact an older build wrote, or one whose mark a stop cut short, is
-marked.  A mark is never removed here: one too many only loads a session
-nothing waits on, while one removed as its fact is written meanwhile
-would lose it; the code ending a fact removes its mark.  The ids newly
-marked, for the editor to load."
-  (let ((root (romacs-agent--state-root)) (marked (make-hash-table :test #'equal)) (new nil))
-    (when (file-directory-p (romacs-agent--marks-dir))
-      (dolist (file (directory-files (romacs-agent--marks-dir) nil "\\`[0-9a-f]"))
-        (puthash file t marked)))
-    (dolist (dir (and (file-directory-p root) (directory-files root t "\\`[0-9a-f]\\{8\\}-")))
-      (let ((id (file-name-nondirectory dir)) (on (romacs-agent--waits-on dir)))
-        (dolist (kind on)
-          (unless (gethash (format "%s.%s" id kind) marked)
-            (romacs-agent-mark id kind t)
-            (cl-pushnew id new :test #'equal)))))
-    (romacs-agent--marks-known)
-    new))
-
-(defvar romacs-agent-listed-ids nil
-  "When non-nil, a function of no arguments: the ids of the sessions a
-listing has (`romacs-agent-listed-p'), as a table, in one asking.")
-
-(defvar romacs-agent-prefixed-ids nil
-  "When non-nil, a function of an id's short form (`romacs-agent--short'):
-the ids with a row that begin with it.")
-
-(defvar romacs-agent-rows-since nil
-  "When non-nil, a function of a place in the listing (nil for its end now):
-\(IDS . PLACE), the ids of the sessions whose rows were written after the
-place, and the place after them; nil when there is no listing to ask.")
-
-(defun romacs-agent--live-at-start ()
-  "The ids of the sessions whose supervisor's socket is there, from one
-listing of the runtime directory: each socket's directory names an id's
-short form and its digest (`romacs-agent--key'), its ids found among the
-rows that begin so, or, with no such row (its session's row not written
-yet), among the recorded sessions' directories, listed once for all of
-those sockets."
-  (let ((root (romacs-agent--runtime-root)) (ids nil) (unmatched nil))
-    (when (file-directory-p root)
-      (dolist (key (directory-files root nil "-[0-9a-f]\\{8\\}\\'"))
-        (when (file-exists-p (expand-file-name "host.sock" (expand-file-name key root)))
-          (let ((found (seq-filter (lambda (id) (equal (romacs-agent--key id) key))
-                                   (and romacs-agent-prefixed-ids
-                                        (funcall romacs-agent-prefixed-ids (substring key 0 -9))))))
-            (if found (setq ids (append found ids)) (push key unmatched))))))
-    (when (and unmatched (file-directory-p (romacs-agent--state-root)))
-      (let ((keys (make-hash-table :test #'equal)) (shorts (make-hash-table :test #'equal)))
-        (dolist (key unmatched)
-          (puthash key t keys)
-          (puthash (substring key 0 -9) t shorts))
-        ;; A name's digest only when its short form is one of theirs.
-        (dolist (name (directory-files (romacs-agent--state-root) nil "\\`[0-9a-f]\\{8\\}-"))
-          (when (and (gethash (romacs-agent--short name) shorts) (gethash (romacs-agent--key name) keys))
-            (push name ids)))))
-    ids))
-
-(defvar romacs-agent--rows-seen nil
-  "(SESSIONS . PLACE): for the session table SESSIONS, the place in the
-listing its sessions were last looked for up to (`romacs-agent-rows-since').")
-
-(defun romacs-agent--start-quick ()
-  "Whether an editor's start may ask only of the marked and the live
-sessions (`romacs-agent--start-dirs'): its marks known and the listing
-answering; then the listing's place now."
-  (and (not noninteractive)
-       (romacs-agent--marked)
-       romacs-agent-prefixed-ids romacs-agent-rows-since
-       (funcall romacs-agent-rows-since nil)))
-
-(defun romacs-agent--start-choice ()
-  "(DIRS . QUICK): the directories a start asks of
-\(`romacs-agent--start-dirs'), and whether it took the quick way, decided
-once, for `romacs-agent--to-load' to know."
-  (let ((quick (romacs-agent--start-quick)))
-    (cons (romacs-agent--start-dirs quick) (and quick t))))
-
-(defun romacs-agent--start-dirs (quick)
-  "The session directories an editor's start asks whether to load
-\(`romacs-agent--to-load').  Its marks known, only those something waits
-on and those whose supervisor's socket is there: every other one with a
-row is left unloaded, and one with neither a row nor a supervisor is the
-start's fill's to find (`romacs-agent-store--load-missing').  Else every
-session recorded (`romacs-agent--new-session-dirs').  QUICK is
-`romacs-agent--start-quick''s answer."
-  (if-let* ((since quick)
-            (marked (romacs-agent--marked)))
-      (let ((dirs nil))
-        ;; Every session recorded by now chosen among: a view's later look
-        ;; asks only of those whose rows were written since.
-        (setq romacs-agent--rows-seen (cons romacs-agent--sessions (cdr since)))
-        (dolist (id (delete-dups (append (hash-table-keys marked) (romacs-agent--live-at-start))) dirs)
-          (let ((dir (expand-file-name id (romacs-agent--state-root))))
-            (unless (or (gethash id romacs-agent--sessions) (not (file-directory-p dir)))
-              (push dir dirs)))))
-    (romacs-agent--new-session-dirs)))
-
-(defun romacs-agent--recorded-since ()
-  "(DIRS . FEW): the directories of the sessions recorded since this
-session table's last look, not known: those whose rows were written
-since, from the listing, few; at its first look, a start's
-\(`romacs-agent--start-choice')."
-  (let* ((seen (and (eq (car romacs-agent--rows-seen) romacs-agent--sessions) (cdr romacs-agent--rows-seen)))
-         (since (and seen romacs-agent-rows-since (funcall romacs-agent-rows-since seen))))
-    (when since (setq romacs-agent--rows-seen (cons romacs-agent--sessions (cdr since))))
-    (if (not since)
-        ;; Its first look, or no listing: as a start's.
-        (romacs-agent--start-choice)
-      (cons (delq nil (mapcar (lambda (id) (unless (gethash id romacs-agent--sessions)
-                                             (expand-file-name id (romacs-agent--state-root))))
-                              (delete-dups (car since))))
-            t))))
-
-(defun romacs-agent--live-ids (ids)
-  "Those of IDS whose supervisor's socket is there, as a table: from one
-listing of the runtime directory, where each has a directory named by its
-key (`romacs-agent--key'); a socket's path made, and asked of, only for an
-id whose short form one is named by, never every session's."
-  (let ((root (romacs-agent--runtime-root)) (shorts (make-hash-table :test #'equal))
-        (live (make-hash-table :test #'equal)))
-    (when (file-directory-p root)
-      (dolist (key (directory-files root nil "-[0-9a-f]\\{8\\}\\'"))
-        (puthash (substring key 0 -9) t shorts)))
-    (dolist (id ids)
-      (when (and (gethash (romacs-agent--short id) shorts) (file-exists-p (romacs-agent--host-socket id)))
-        (puthash id t live)))
-    live))
-
-(defvar romacs-agent-quiet-p nil
-  "Called with a session's directory: when its row says it wants nothing
-now (idle, nothing asked of the user, no error, nothing owed to its
-parent) and nothing came since its state was kept, the place its records
-were found to end at, or `settled' when explicitly settled; else nil.
-Nil: none is.")
-
-(defun romacs-agent--unloaded-p (dir &optional listed marked live)
-  "Whether the session recorded in DIR is left unloaded at a start: listed,
-nothing waiting on it (`romacs-agent-mark-kinds'), and either no
-supervisor's socket or its row quiet (`romacs-agent-quiet-p').  A quiet
-session whose supervisor runs attaches when first asked for or when its
-supervisor writes more (`romacs-agent--quiet-watch').  An explicitly
-settled session is left until asked for unless it has work marked.
-LISTED, MARKED and LIVE, tables of ids, answer for every session at once
-\(`romacs-agent--to-load'); without them DIR's own files are asked."
-  (let* ((id (file-name-nondirectory dir))
-         (live (if live (gethash id live) (file-exists-p (romacs-agent--host-socket id))))
-         (quiet nil))
-    (and romacs-agent-listed-p
-         (or (and listed (gethash id listed)) (funcall romacs-agent-listed-p dir))
-         (not (if marked (gethash id marked) (romacs-agent--waiting-p dir)))
-         (or (not live)
-             (when (and romacs-agent-quiet-p (setq quiet (funcall romacs-agent-quiet-p dir)))
-               (unless (eq quiet 'settled)
-                 (romacs-agent--quiet-watch dir quiet))
-               t)))))
-
-(defun romacs-agent--to-load (dirs &optional few)
-  "Those of the session directories DIRS a start loads: not left unloaded
-\(`romacs-agent--unloaded-p'), asked of the listing, the marks and the
-runtime directory once for them all, so a start costs the sessions it
-loads, not those recorded.  FEW: DIRS are a quick start's, their rows
-asked of one at a time, never every row."
-  (let* (;; Every row asked at once for many; a row each for few.
-         (listed (and romacs-agent-listed-ids (not few) (> (length dirs) 64) (funcall romacs-agent-listed-ids)))
-         (marked (romacs-agent--marked))
-         (live (romacs-agent--live-ids (mapcar #'file-name-nondirectory dirs)))
-         (load (seq-remove (lambda (dir) (romacs-agent--unloaded-p dir listed marked live)) dirs)))
-    load))
-
-;; A quiet session whose supervisor runs is left a row; what its supervisor
-;; writes meanwhile (a message come in, a task's end, an ask) is seen in its
-;; records, and loads it: attached, it reads them as it would have live.  A
-;; timer looks while any is left, one query for every quiet session in
-;; SQLite (a file's size for one still in a journal), and stops when none
-;; is: the editor at rest does nothing.  (A watch on the database's log was
-;; tried instead: this build delivered it no file-notify event in a batch
-;; process, so the timer is what can be relied on.)
-
-(defvar romacs-agent--quiet (make-hash-table :test #'equal)
-  "The quiet sessions left unloaded whose supervisor runs: id to how far
-their records went then (`romacs-agent--journal-end').")
-
-(defvar romacs-agent--quiet-timer nil "The timer looking at the quiet sessions' records.")
-
-(defconst romacs-agent--quiet-every 2 "Seconds between looks at the quiet sessions' records.")
-
-(declare-function romacs-agent-events-ends "romacs-agent-events" (ids))
-
-(defun romacs-agent--quiet-session (dir)
-  "A session record for DIR, to ask its records about: no state read."
-  (romacs-agent--make :id (file-name-nondirectory dir) :dir dir))
-
-(defun romacs-agent--quiet-watch (dir mark)
-  "Look at the records of the session recorded in DIR, left unloaded with
-its supervisor running, until it is loaded or its supervisor ends: from
-MARK, the place they were found quiet to end at, so a record written
-since is new."
-  (let ((id (file-name-nondirectory dir)))
-    (unless (gethash id romacs-agent--quiet)
-      (puthash id mark romacs-agent--quiet))
-    (unless (timerp romacs-agent--quiet-timer)
-      (setq romacs-agent--quiet-timer
-            (run-with-timer romacs-agent--quiet-every romacs-agent--quiet-every #'romacs-agent--quiet-tick)))))
-
-(defun romacs-agent--quiet-ends ()
-  "How far each quiet session's records go now, id to place: one query
-for those in SQLite, a journal's size for the others."
-  (let ((ends (make-hash-table :test #'equal)) (in-sqlite nil))
-    (maphash (lambda (id _mark)
-               (let ((session (romacs-agent--quiet-session (expand-file-name id (romacs-agent--state-root)))))
-                 (if (romacs-agent-events-p session) (push id in-sqlite)
-                   (puthash id (romacs-agent--journal-end session) ends))))
-             romacs-agent--quiet)
-    (when in-sqlite
-      (pcase-dolist (`(,id . ,end) (romacs-agent-events-ends in-sqlite)) (puthash id end ends)))
-    ends))
-
-(defun romacs-agent--quiet-tick ()
-  "Load each quiet session whose supervisor wrote more since it was left:
-attached, it reads what came.  One loaded otherwise, or whose supervisor
-ended, is no longer looked at; with none left, the timer stops."
-  (let ((ends (romacs-agent--quiet-ends)) (due nil))
-    (maphash (lambda (id mark)
-               ;; Wrote more, or its supervisor ended (it writes its exit,
-               ;; then lets its socket go): loaded, so what came, its exit
-               ;; too, is read.
-               (cond ((gethash id romacs-agent--sessions) (push (cons id nil) due))
-                     ((or (> (or (gethash id ends) mark) mark)
-                          (not (file-exists-p (romacs-agent--host-socket id))))
-                      (push (cons id t) due))))
-             romacs-agent--quiet)
-    (pcase-dolist (`(,id . ,load) due)
-      (remhash id romacs-agent--quiet)
-      (when load
-        (with-demoted-errors "romacs-agent: loading a quiet session: %S" (romacs-agent-load-session id)))))
-  (when (zerop (hash-table-count romacs-agent--quiet)) (romacs-agent--quiet-stop)))
-
-(defun romacs-agent--quiet-stop ()
-  "Nothing is quiet: no timer."
-  (when (timerp romacs-agent--quiet-timer) (cancel-timer romacs-agent--quiet-timer))
-  (setq romacs-agent--quiet-timer nil))
-
-(defun romacs-agent--restore-load (dir)
-  "Load the session recorded in DIR as a restore does: its directory was
-chosen to (`romacs-agent--to-load')."
-  (romacs-agent--load dir))
-
-(defun romacs-agent--load-new (&optional strict)
-  "Load each session recorded since this process knew the others: a
-directory named by no known session's id, its records not read for one
-that is, and none left unloaded (`romacs-agent--unloaded-p').  Non-nil
-when any was loaded.  The store not read yet: none loaded now, a later
-view asks again; STRICT, `romacs-agent-store-unread' says so."
-  (let ((loaded nil))
-    (dolist (dir (condition-case err
-                     (pcase-let ((`(,dirs . ,few) (romacs-agent--recorded-since))) (romacs-agent--to-load dirs few))
-                   (romacs-agent-store-unread (when strict (signal (car err) (cdr err))))))
-      (romacs-agent--load dir)
-      (when (gethash (file-name-nondirectory dir) romacs-agent--sessions) (setq loaded t)))
-    loaded))
-
-(defun romacs-agent-know-sessions ()
-  "Know every recorded session, cheaply after the first time: restored
-\(attached, swept) once in this process, then only those recorded since
-loaded, none attached again.  What a view of the sessions calls as it
-opens."
-  (cond
-   ;; A restore under way: the sessions known so far, the rest as they load
-   ;; (a view refreshes as each changes).
-   (romacs-agent--restoring)
-   ((not (eq romacs-agent--restored romacs-agent--sessions)) (romacs-agent-restore))
-   ;; A session recorded since is known as a restore knows one: its
-   ;; watches, missed wakes and the rest (`romacs-agent-restored-hook').
-   ((let ((romacs-agent--fold-here t)) (romacs-agent--load-new)) (run-hooks 'romacs-agent-restored-hook))))
-
-(declare-function romacs-startup-progress "animate.rs" (stage &optional label state))
-
-(defconst romacs-agent--restore-turn 0.05
-  "Seconds of loading `romacs-agent-restore-soon' does in one turn of the
-command loop, past the turn's first session: short enough that a key
-waits for no step.")
-
-(defvar romacs-agent--restore-pending nil
-  "The session directories `romacs-agent-restore-soon' has still to load.")
-
-(defvar romacs-agent--restore-count 0
-  "How many sessions the running `romacs-agent-restore-soon' loads in all.")
-
-(defvar romacs-agent--restoring nil
-  "Non-nil from a `romacs-agent-restore-soon''s start until its tail.")
-
-(defun romacs-agent--new-session-dirs ()
-  "The directories of the recorded sessions this process does not know yet."
-  (and (file-directory-p (romacs-agent--state-root))
-       (cl-remove-if (lambda (dir) (gethash (file-name-nondirectory dir) romacs-agent--sessions))
-                     (directory-files (romacs-agent--state-root) t "\\`[0-9a-f]\\{8\\}-"))))
-
-(defun romacs-agent-restore ()
-  "Know every recorded session, and attach to those whose supervisor runs.
-A server runs this at its start, so sessions survive it; a restore
-`romacs-agent-restore-soon' began ends here, at once."
-  (let ((pending romacs-agent--restore-pending) (romacs-agent--fold-here t) (unread nil))
-    ;; Its tail tells what loads now, late loads too: once.
-    (setq romacs-agent--restore-pending nil romacs-agent--restoring nil romacs-agent--late-loads nil)
-    (if pending (mapc #'romacs-agent--restore-load pending)
-      (condition-case nil (romacs-agent--load-new t)
-        (romacs-agent-store-unread (setq unread t))))
-    (if unread
-        ;; Not restored: the store read, it goes on (`romacs-agent--restore-later').
-        (romacs-agent--restore-later)
-      (romacs-agent--fold-all-now)
-      (romacs-agent--restore-tail)
-      (when pending (romacs-agent--restore-progress 'done)))))
-
-(declare-function romacs-agent-cost-start "romacs-agent-cost" ())
-
-(defun romacs-agent-restore-soon ()
-  "`romacs-agent-restore' from the command loop, `romacs-agent--restore-turn'
-seconds of it a turn: a server's start answers its socket and shows its
-window first, and the editor answers between turns however many sessions
-are recorded.  Its progress is the `agents' stage of
-`romacs-startup-progress', a session at a time.  A server runs this at its
-start, so sessions survive it."
-  (unless romacs-agent--restore-pending
-    ;; Restoring as the sessions to load are chosen: one with no row yet
-    ;; is listed while a start's fill runs (`romacs-agent-listed-p').
-    (setq romacs-agent--restoring t)
-    (require 'romacs-agent-cost)
-    (romacs-agent-cost-start)
-    (pcase (condition-case err (pcase-let ((`(,dirs . ,quick) (romacs-agent--start-choice)))
-                                 (cons 'chosen (romacs-agent--to-load dirs quick)))
-             ;; Not chosen: no start under way, so the next view's asks again.
-             ;; The store not read yet (the writer making it again for this
-             ;; build) is no rows unknown: chosen once it is, never every
-             ;; session loaded as unlisted.
-             (romacs-agent-store-unread
-              (setq romacs-agent--restoring nil romacs-agent--rows-seen nil)
-              (romacs-agent--restore-later)
-              nil)
-             (error (setq romacs-agent--restoring nil romacs-agent--rows-seen nil)
-                    (signal (car err) (cdr err))))
-      (`(chosen . ,(and dirs (pred consp)))
-       (setq romacs-agent--restore-pending dirs romacs-agent--restore-count (length dirs))
-       (romacs-agent--restore-progress 'running)
-       (run-at-time 0 nil #'romacs-agent--restore-step))
-      ;; Its tail waits for sessions loaded earlier and folded aside still.
-      (`(chosen . ,_) (romacs-agent--restore-finish)))))
-
-(defvar romacs-agent-store-readable-hook)
-
-(defvar romacs-agent--restore-retry nil
-  "The timer trying a start's restore again, held by an unread store.")
-
-(defconst romacs-agent--restore-retry-after 10
-  "Seconds after which a restore an unread store held is tried again.")
-
-(defun romacs-agent--restore-later ()
-  "Restore once the store is read: when its writer says so, or, a read
-that failed for a moment having no writer to answer it, a while later,
-whichever comes first."
-  (add-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
-  (unless (timerp romacs-agent--restore-retry)
-    (setq romacs-agent--restore-retry
-          (run-at-time romacs-agent--restore-retry-after nil #'romacs-agent--restore-when-readable))))
-
-(defun romacs-agent--restore-when-readable ()
-  "The store is read now, or a while has passed: the start's restore it
-held goes on, once, unless one ran meanwhile."
-  (remove-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
-  (when (timerp romacs-agent--restore-retry) (cancel-timer romacs-agent--restore-retry))
-  (setq romacs-agent--restore-retry nil)
-  (unless (or romacs-agent--restoring romacs-agent--restore-pending
-              (eq romacs-agent--restored romacs-agent--sessions))
-    (romacs-agent-restore-soon)))
-
-(defun romacs-agent--restore-step ()
-  "Load the next turn's sessions of a `romacs-agent-restore-soon'; the last
-turn ends it.  A session that fails to load is reported and the others go
-on."
-  (when romacs-agent--restore-pending
-    (let ((until (+ (float-time) romacs-agent--restore-turn)))
-      (while (when-let* ((dir (pop romacs-agent--restore-pending)))
-               (with-demoted-errors "romacs-agent: loading a session: %S" (romacs-agent--restore-load dir))
-               (< (float-time) until))))
-    ;; Said once a turn, not a session at a time.  Sessions loaded later
-    ;; (`romacs-agent-store--load-missing') are no start's progress.
-    (when romacs-agent--restoring (romacs-agent--restore-progress 'running))
-    (if romacs-agent--restore-pending
-        (run-at-time 0 nil #'romacs-agent--restore-step)
-      (romacs-agent--restore-finish))))
-
-(defvar romacs-agent--late-loads nil
-  "Non-nil while sessions found after a start's restore ended load
-\(`romacs-agent-store--load-missing'): known as a restore knows them once
-they have (`romacs-agent-restored-hook').")
-
-(defun romacs-agent--restore-finish ()
-  "A `romacs-agent-restore-soon' with nothing left to load, nor folded
-aside, ends: its tail runs, and its progress says done.  Sessions loaded
-after it ended are known as it knows them: its hook runs again."
-  (when (and romacs-agent--late-loads (not romacs-agent--restoring) (null romacs-agent--restore-pending)
-             ;; Their records read: a worker folding one still calls this.
-             (zerop (hash-table-count romacs-agent--folding)))
-    (setq romacs-agent--late-loads nil)
-    (run-hooks 'romacs-agent-restored-hook))
-  (when romacs-agent--restoring
-    (if (or romacs-agent--restore-pending (> (hash-table-count romacs-agent--folding) 0))
-        (romacs-agent--restore-progress 'running)
-      (setq romacs-agent--restoring nil)
-      (romacs-agent--restore-tail)
-      (romacs-agent--restore-progress 'done))))
-
-(defun romacs-agent--restore-progress (status)
-  "Say where a `romacs-agent-restore-soon' is, its STATUS `running' or `done'."
-  (let ((done (max 0 (- romacs-agent--restore-count (length romacs-agent--restore-pending)
-                        (hash-table-count romacs-agent--folding)))))
-    (romacs-startup-progress 'agents (format "Agent sessions %d/%d" done romacs-agent--restore-count)
-                             (list :status status :done done :of romacs-agent--restore-count))))
-
-(defun romacs-agent-load-session (id)
-  "The session ID names, loaded from its record when this editor does not
-know it yet, without loading every other one; attached when its
-supervisor listens (one a start left a row, quiet: its first use)."
-  (or (gethash id romacs-agent--sessions)
-      (and (stringp id) (string-match-p "\\`[0-9a-f]\\{8\\}-[^/]*\\'" id)
-           (let ((dir (expand-file-name id (romacs-agent--state-root))))
-             (when-let* (((file-directory-p dir)) (session (romacs-agent--load dir)))
-               (romacs-agent--attach-listening session)
-               session)))))
-
-(defun romacs-agent--attach-listening (session)
-  "Attach SESSION when it is detached and its supervisor listens."
-  (when (and (romacs-agent-p session) (eq (romacs-agent-state session) 'detached) (not (romacs-agent-cancelled session))
-             (not (process-live-p (romacs-agent-connection session)))
-             (not (gethash (romacs-agent-id session) romacs-agent--folding))
-             (file-exists-p (romacs-agent-host-socket session)))
-    (remhash session romacs-agent--reattaching)
-    (romacs-agent--attach session 0)))
-
-(defun romacs-agent--restore-tail ()
-  "Every recorded session is known: attach to the supervisors still
-listening, serve their relays, sweep what ended processes left, and say so."
-  ;; Known and detached, its supervisor still listening: attached again.
-  ;; One folded aside attaches once its kept state is back.
-  (dolist (session (hash-table-values romacs-agent--sessions))
-    (romacs-agent--attach-listening session))
-  ;; A session whose supervisor runs may call a tool any moment, a quiet
-  ;; one left a row too: the endpoint listens now, where its relay looks.
-  (when (or (> (hash-table-count romacs-agent--quiet) 0)
-            (cl-some (lambda (session) (file-exists-p (romacs-agent-host-socket session)))
-                     (hash-table-values romacs-agent--sessions)))
-    (romacs-agent--endpoint))
-  (romacs-agent--sweep)
-  (setq romacs-agent--restored romacs-agent--sessions)
-  (run-hooks 'romacs-agent-restored-hook))
-
-(defun romacs-agent-sessions ()
-  "Every known session, newest first."
-  (sort (hash-table-values romacs-agent--sessions)
-        (lambda (a b) (string> (or (romacs-agent-dir a) "") (or (romacs-agent-dir b) "")))))
-
-(defun romacs-agent-get (id &optional row-only)
-  "The session ID names, loaded from its record the first time it is asked
-for when this process does not have it loaded yet (one a start left a row,
-or has not reached): every caller that names a session by its id gets it.
-With ROW-ONLY, read the store's row for an unloaded session without
-loading its records or attaching.  Nil when none is recorded."
-  (or (gethash id romacs-agent--sessions)
-      (if row-only (romacs-agent-store-row-session id) (romacs-agent-load-session id))))
-
-(defun romacs-agent-loaded (id)
-  "The session ID names when this process has it loaded, else nil: for a
-check of whether a session in hand is the registered one, and for labels
-that should not load a session to be drawn.  `romacs-agent-get' is the
-lookup that finds any session."
-  (gethash id romacs-agent--sessions))
-
-(put 'romacs-agent-loaded 'romacs-lint-hint
-     "only a session already loaded: for identity checks and labels; `romacs-agent-get' finds any session, loading a row")
-
-(autoload 'romacs-agent-summary "romacs-agent-summary"
-  "Session ID's state as plain data, what its views read of it.
-
-\(fn ID &optional SOURCE)")
-
-(defvar romacs-agent--requests (make-hash-table :test #'equal)
-  "A delegating session's id and a client request id, to the session it
-started: a request repeated after a lost reply finds its session.")
-
-(defvar romacs-agent--children (make-hash-table :test #'equal)
-  "A session's id to the sessions delegated from it.")
-
-(defun romacs-agent-children (session)
-  "The sessions SESSION delegated."
-  (cl-remove-if-not (lambda (child) (eq (romacs-agent-loaded (romacs-agent-id child)) child))
-                    (gethash (romacs-agent-id session) romacs-agent--children)))
-
-(defun romacs-agent--index (session)
-  (let ((options (romacs-agent-options session)))
-    (when-let* ((parent (plist-get options :parent)))
-      (push session (gethash parent romacs-agent--children)))
-    (when (plist-get options :request)
-      (puthash (cons (plist-get options :parent) (plist-get options :request))
-               (romacs-agent-id session) romacs-agent--requests))))
-
-(defvar romacs-agent-requested-functions nil
-  "Functions called with a parent's id and a client request id for the id
-of the session it started so, when no loaded session is indexed by them:
-one a start left a row (`romacs-agent-store-requested').")
-
-(defun romacs-agent-requested (parent request)
-  "The session PARENT started with client request id REQUEST, or nil;
-loaded if a start left it a row."
-  (when-let* ((id (or (gethash (cons parent request) romacs-agent--requests)
-                      (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
-    (romacs-agent-get id)))
-
-(defun romacs-agent--ensure-attached (id)
-  "Attach session ID to its supervisor if available.
-Return non-nil if there is an attachment connection after the attempt."
-  (when-let* ((session (romacs-agent-loaded id)))
-    (and (not (romacs-agent-cancelled session))
-         (file-exists-p (romacs-agent-host-socket session))
-         (processp (romacs-agent--attach session 0)))))
-
 (romacs-mcp-register-method
  "romacs/hello"
  (lambda (peer params)
@@ -8259,9 +5698,14 @@ Return non-nil if there is an attachment connection after the attempt."
 
 (provide 'romacs-agent)
 
+(require 'romacs-agent-pools)
+(require 'romacs-agent-queue)
+(require 'romacs-agent-kept)
+(require 'romacs-agent-fold)
 ;; The harnesses Romacs runs.
 (require 'romacs-agent-claude)
 (require 'romacs-agent-codex)
+(require 'romacs-agent-agy)
 (require 'romacs-agent-ui)
 (require 'romacs-agent-tools)
 (require 'romacs-agent-limits-view)

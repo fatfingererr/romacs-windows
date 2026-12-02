@@ -427,10 +427,11 @@ a plan only when it is offered to proceed with (`romacs-agent-plan-offer')."
 
 (defun romacs-agent-ui--state-moved-p (session event)
   "Whether SESSION's EVENT may have changed a state its views show.  An
-event whose kind can is, a `changed' one (a write no harness event says)
-only when the state's key differs from the one its views were last told:
-an option or a selection that leaves it as it was redraws no row."
-  (if (eq (plist-get event :type) 'changed)
+event whose kind can is, a `changed' or `handshake' one only when the
+state's key differs from the one its views were last told: an option, a
+driver handshake, or a selection that leaves it as it was redraws no
+row."
+  (if (memq (plist-get event :type) '(changed handshake))
       (romacs-agent-ui--announce session)
     (and (romacs-agent-ui--state-event-p event)
          (progn (romacs-agent-ui--announce session) t))))
@@ -666,6 +667,8 @@ completion went to its parent: not news to the user."
           ;; Cancelled, its failure is the user's own doing.
           ((and (romacs-agent-failed session) (romacs-agent-unseen-p session) (not (romacs-agent-cancelled session)))
            'failed)
+          ((and (memq state '(starting running)) (romacs-agent--background-waiting-p session))
+           (if (romacs-agent-watch-unit session) 'watching 'waiting))
           ((memq state '(starting running)) 'working)
           ((romacs-agent-plan-offer-waits session) 'question)
           ((eq state 'history) 'history)
@@ -808,6 +811,8 @@ nothing more."
 
 (defun romacs-agent-ui--harness-icon (harness)
   (let* ((icon (or (plist-get (cdr (gethash harness romacs-agent--driver-table)) :icon) 'chip-working))
+         ;; Keep the header-line glyph unstyled so it shares the band's default
+         ;; face run; an extra span here costs ~5-8k per idle/tick expansion.
          (icon (if (symbolp icon) (romacs-agent-glyph icon) icon)))
     (if (romacs-agent-ui--drawable-p icon) icon (symbol-name harness))))
 

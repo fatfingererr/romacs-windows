@@ -55,11 +55,14 @@ model-scoped window it names, so the turn's report finds it.")
   "Window ID, USED (a fraction, clamped to 0..1) until RESETS (seconds
 since the epoch, or nil), as (ID . WINDOW).  PROPS may give :minutes,
 known by ID otherwise, :kind, by its length otherwise, :label, by its
-kind otherwise, and :scope."
+kind otherwise, :resets-in (seconds from the report's time when RESETS
+is nil), and :scope."
   (let* ((minutes (or (plist-get props :minutes) (cdr (assoc id romacs-agent-usage--lengths))))
-         (kind (or (plist-get props :kind) (romacs-agent-usage--kind minutes))))
+         (kind (or (plist-get props :kind) (romacs-agent-usage--kind minutes)))
+         (resets-in (plist-get props :resets-in)))
     (cons id (append (list :kind kind :label (or (plist-get props :label) (romacs-agent-usage--label kind id))
                            :used (min 1.0 (max 0.0 (float used))) :resets resets)
+                     (and (null resets) (numberp resets-in) (list :resets-in resets-in))
                      (and minutes (list :minutes minutes))
                      (and (plist-get props :scope) (list :scope (plist-get props :scope)))))))
 
@@ -93,10 +96,20 @@ and keeps what it is; an unknown one is added."
                   windows)
           (seq-remove (lambda (w) (assoc (car w) windows)) reported)))
 
+(defun romacs-agent-usage--resolve (windows time)
+  "Resolve any relative `:resets-in' offsets in WINDOWS against TIME."
+  (mapcar (pcase-lambda (`(,id . ,window))
+            (let ((in (plist-get window :resets-in)))
+              (if (and (numberp in) (numberp time))
+                  (cons id (append (list :resets (or (plist-get window :resets) (+ time in)))
+                                   (romacs-agent-usage--without window '(:resets :resets-in))))
+                (cons id window))))
+          windows))
+
 (defun romacs-agent-usage-apply (known report time)
   "KNOWN limits with REPORT, made at TIME, folded in; nil when it is older
 than KNOWN's check (a replay's) or names no window it can place."
-  (let* ((windows (plist-get report :windows))
+  (let* ((windows (romacs-agent-usage--resolve (plist-get report :windows) time))
          (placed (romacs-agent-usage--placed (plist-get known :windows) windows)))
     (cond
      ((and known (> (or (plist-get known :time) 0) time)) nil)

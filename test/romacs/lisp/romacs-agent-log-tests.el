@@ -63,7 +63,7 @@ them inherits."
     (draw :type 'done :duration 9 :cost 0.12 :time 0)
     (let ((text (romacs-agent-log-tests--transcript)))
       (should (string-match-p "❯ count the lines" text))
-      (should (string-match-p "🤔 I should run wc." text))
+      (should (string-match-p "💭 I should run wc." text))
       (should (string-match-p "wc -l notes.txt" text))
       ;; The output under its call, before what followed the call.
       (should (string-match-p "\\$ wc -l notes.txt · 2 notes.txt\n\nRunning it now." text))
@@ -83,7 +83,7 @@ them inherits."
     (draw :type 'message-end)
     (draw :type 'input :text "next")
     (should (equal (romacs-agent-log-tests--transcript)
-                   "🤔 I think.\n\nPara one.\n\nPara two.\n\n\n▌ ❯ next\n\n"))))
+                   "💭 I think.\n\nPara one.\n\nPara two.\n\n\n▌ ❯ next\n\n"))))
 
 (ert-deftest romacs-agent-log-tool-rows-indent-and-mark-failures ()
   (romacs-agent-log-tests--with
@@ -98,10 +98,10 @@ them inherits."
     (search-forward "$ make")
     (should (memq 'romacs-agent-log-tool (ensure-list (get-text-property (match-beginning 0) 'face))))
     (draw :type 'tool :state 'failed :id "b" :output "Build failed")
-    (should (string-match-p "^  ✘ \\$ make\n    ⎿ Build failed\n  · Wait for subagents\n"
+    (should (string-match-p "^  ✗ \\$ make\n    ⎿ Build failed\n  · Wait for subagents\n"
                             (romacs-agent-log-tests--transcript)))
     (goto-char (point-min))
-    (search-forward "✘ $ make")
+    (search-forward "✗ $ make")
     (should (memq 'romacs-agent-log-tool-failed (ensure-list (get-text-property (match-beginning 0) 'face))))
     (should (= (get-text-property (match-beginning 0) 'romacs-agent-log-seq) 2))
     (should (equal (cdr (get-text-property (match-beginning 0) 'romacs-agent-log-full)) "Build failed"))))
@@ -118,7 +118,7 @@ them inherits."
   (romacs-agent-log-tests--with
     (draw :type 'tool :state 'started :id "w" :name "Wait for subagents")
     (draw :type 'tool :state 'failed :id "w" :input (romacs-agent-log-tests--input "description" "two workers"))
-    (should (string-prefix-p "  ✘ Wait for subagents two workers\n" (romacs-agent-log-tests--transcript)))))
+    (should (string-prefix-p "  ✗ Wait for subagents two workers\n" (romacs-agent-log-tests--transcript)))))
 
 (ert-deftest romacs-agent-log-long-output-says-how-much-more ()
   (romacs-agent-log-tests--with
@@ -180,7 +180,7 @@ them inherits."
     (remhash "b1" (romacs-agent-approvals session))
     (draw :type 'attributed :request-id "b1" :actor '(:kind "user" :client "editor") :decision "deny" :scope "once" :reason "not now")
     (draw :type 'answered :request-id "b1" :behavior "deny")
-    (should (string-match-p "✘ denied by you: not now" (romacs-agent-log-tests--transcript)))
+    (should (string-match-p "✗ denied by you: not now" (romacs-agent-log-tests--transcript)))
     (should-not (string-match-p "not recorded" (romacs-agent-log-tests--transcript)))
     (should-not romacs-agent-log--asks)))
 
@@ -351,9 +351,9 @@ them inherits."
     (draw :type 'answered :request-id "x" :behavior "allow")
     (draw :type 'answered :request-id "y" :behavior "deny")
     (let ((text (romacs-agent-log-tests--transcript)))
-      (should (string-match-p "✔ allowed by Romacs" text))
+      (should (string-match-p "✓ allowed by Romacs" text))
       ;; An answer of before, with no note: said so, never hidden.
-      (should (string-match-p "✘ denied (who: not recorded)" text)))))
+      (should (string-match-p "✗ denied (who: not recorded)" text)))))
 
 (ert-deftest romacs-agent-log-policy-answers-draw-no-warning ()
   (romacs-agent-log-tests--with
@@ -799,7 +799,7 @@ them inherits."
   (should (string-match-p "allowed by you (via phone)"
                           (romacs-agent-log--answer-text '(:kind "user" :client "phone") "allow" "once" nil)))
   (should (string-match-p "denied by the harness" (romacs-agent-log--answer-text '(:kind "harness") "deny" "once" nil)))
-  (should (string-match-p "\\`✔ allowed\\'" (substring-no-properties
+  (should (string-match-p "\\`✓ allowed\\'" (substring-no-properties
                                                (romacs-agent-log--answer-text '(:kind "unknown") "allow" "once" nil))))
   (romacs-agent-log-tests--with
     (puthash "h" t (romacs-agent-approvals session))
@@ -818,7 +818,7 @@ them inherits."
   (let ((answers (make-hash-table :test #'equal)))
     (puthash "Colour?" "Blue" answers)
     (should (equal (substring-no-properties (romacs-agent-log--answer-text '(:kind "unknown") "allow" "once" nil answers))
-                   "✔ answered: Blue")))
+                   "✓ answered: Blue")))
   ;; Policy's answer from another client says which too.
   (should (string-match-p "allowed by Romacs.*(via phone)"
                           (romacs-agent-log--answer-text '(:kind "policy" :client "phone") "allow" "once" nil))))
@@ -971,7 +971,7 @@ them inherits."
       (puthash "Colour?" "Blue" answers)
       (draw :type 'attributed :request-id "q" :actor '(:kind "user" :client "editor") :decision "allow" :scope "once" :answers answers))
     ;; Said who answered, and what; still answerable until the harness has it.
-    (should (string-match-p "✔ answered: Blue" (romacs-agent-log-tests--transcript)))
+    (should (string-match-p "✓ answered: Blue" (romacs-agent-log-tests--transcript)))
     (should-not (string-match-p "allowed by you" (romacs-agent-log-tests--transcript)))
     (should (romacs-agent-log--ask-of "q"))
     (remhash "q" (romacs-agent-approvals session))
@@ -1358,7 +1358,7 @@ them inherits."
       (should-not (string-match-p "a long report\\|{" text))
       (should (string-match-p "◧ n\\.txt  /a · 2 lines\n" text))
       (should-not (string-match-p "⎿ one" text))
-      (should (string-match-p "  ✘ \\$ make\n    ⎿ make: no rule\n" text))
+      (should (string-match-p "  ✗ \\$ make\n    ⎿ make: no rule\n" text))
       (goto-char (point-min))
       (search-forward "make: no rule")
       (should (memq 'romacs-agent-log-denied (ensure-list (get-text-property (match-beginning 0) 'face))))
