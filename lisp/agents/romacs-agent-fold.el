@@ -239,12 +239,9 @@ is dropped: nothing goes on from a state its records did not make."
 
 (defun romacs-agent--fold-failed (session failure)
   "SESSION's records were not read (FAILURE why, or nil): what waits for
-its fold is dropped, never called, and SESSION says so.  With no
-supervisor listening, it reads as `romacs-agent--unsupervised' says, not
-the state its kept state put back."
+its fold is dropped, never called, and SESSION says so."
   (let* ((id (romacs-agent-id session))
          (waiting (length (gethash id romacs-agent--fold-waiters))))
-    (unless (romacs-agent--supervisor-listens-p session) (romacs-agent--unsupervised session))
     (remhash id romacs-agent--fold-waiters)
     ;; Its messages dropped with them, out of its queue, but its
     ;; user's: accepted, they wait, kept, for a load that reads it.

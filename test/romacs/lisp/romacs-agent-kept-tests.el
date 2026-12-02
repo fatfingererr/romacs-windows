@@ -789,6 +789,28 @@ contents, so two equal states print the same."
           (should (= (romacs-agent-seq session) (length records)))
           (should (eq (romacs-agent-state session) 'detached)))))))
 
+(ert-deftest romacs-agent-kept-a-fold-here-that-fails-is-not-left-running ()
+  ;; Folding aside, kept mid-turn, its supervisor gone; acted on, it is
+  ;; folded here (`romacs-agent--fold-now'), and reading on fails: the
+  ;; failure is said, and it reads detached, not the running its kept
+  ;; state put back.
+  (romacs-agent-kept-tests--with
+    (let* ((records (cl-subseq (romacs-agent-kept-tests--claude) 0 11))
+           (head (cl-subseq records 0 7)) (tail (nthcdr 7 records)))
+      (romacs-agent-kept-tests--write dir head)
+      (romacs-agent-kept-tests--load dir)
+      (romacs-agent-kept-tests--write dir tail t)
+      (romacs-agent-kept-tests--with-workers
+        (setq romacs-agent-fold-bytes 10)
+        (clrhash romacs-agent--sessions)
+        (let ((session (romacs-agent--load dir)))
+          (should (romacs-agent--folding-p session))
+          (cl-letf (((symbol-function 'romacs-agent--read-journal) (lambda (&rest _) (error "Store busy"))))
+            (should-error (romacs-agent--fold-now session)))
+          (should-not (romacs-agent--folding-p session))
+          (should (= (romacs-agent-seq session) 7))
+          (should (eq (romacs-agent-state session) 'detached)))))))
+
 (ert-deftest romacs-agent-kept-a-kept-state-far-back-is-not-searched-for-here ()
   ;; Its kept record further back than a fold's worth of bytes: the editor
   ;; does not search the journal for it, the worker does.
