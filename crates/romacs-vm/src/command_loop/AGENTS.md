@@ -49,7 +49,7 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
 
 ## Traps
 - `(t . E)` and `(no-record . E)` are decoded twice: by `read_char` for the
-  queues, and by `romacs--read-host-input` for an event a timer queued during
+  queues, and by `idle.rs`'s `host_input` for an event a timer queued during
   the host wait (beta's rows).
 
 ## Decisions
