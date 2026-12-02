@@ -84,3 +84,64 @@ fn repeated_message_keeps_match_data() {
                   (list (match-data) (with-current-buffer \"*Messages*\" (buffer-string))))";
     assert_eq!(eval(&mut vm, source), "((1 2) \"same [3 times]\\n\")");
 }
+
+#[test]
+fn message_writes_still_notify_variable_watchers() {
+    let mut vm = Vm::new();
+    let source = r#"
+      (progn
+        (message "first")
+        (let ((buffer (get-buffer-create "message caller")))
+          (with-current-buffer buffer
+            (let ((probe
+                   (lambda (variable)
+                     (let ((seen nil)
+                           (watcher nil))
+                       (setq watcher
+                             (lambda (_symbol _value _operation _where)
+                               (setq seen (cons (buffer-name) seen))))
+                       (add-variable-watcher variable watcher)
+                       (unwind-protect
+                           (progn (message "watched") seen)
+                         (remove-variable-watcher variable watcher))))))
+              (list (funcall probe 'buffer-undo-list)
+                    (funcall probe 'deactivate-mark)
+                    (funcall probe 'romacs--message-log-need-newline))))))"#;
+    assert_eq!(eval(&mut vm, source), r#"(("*Messages*") ("message caller") ("message caller"))"#);
+}
+
+#[test]
+fn closing_a_duplicate_part_line_advances_markers_past_its_suffix() {
+    for multibyte in ["t", "nil"] {
+        let mut vm = Vm::new();
+        let source = format!(r#"
+          (progn
+            (with-current-buffer (get-buffer-create "*Messages*")
+              (set-buffer-multibyte {multibyte}))
+            (message "same")
+            (romacs--message-dolog "same" t)
+            (with-current-buffer "*Messages*"
+              (let ((end (copy-marker (point-max))))
+                (message nil)
+                (list (buffer-string) (- (point-max) (marker-position end))))))"#);
+        assert_eq!(eval(&mut vm, &source), r#"("same [2 times]\n" 1)"#, "{multibyte}");
+    }
+}
+
+#[test]
+fn trimming_an_indirect_message_log_updates_the_base_view() {
+    let mut vm = Vm::new();
+    let source = r#"
+      (progn
+        (message "one")
+        (message "two")
+        (with-current-buffer "*Messages*"
+          (goto-char 6)
+          (narrow-to-region 5 7)
+          (let ((message-log-max 2)
+                (messages-buffer-name "indirect message log"))
+            (make-indirect-buffer (current-buffer) messages-buffer-name)
+            (message "three"))
+          (list (buffer-string) (point-min) (point) (point-max))))"#;
+    assert_eq!(eval(&mut vm, source), r#"("tw" 1 2 3)"#);
+}

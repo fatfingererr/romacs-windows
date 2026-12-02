@@ -1,9 +1,75 @@
-//! The byte edits of xdisp.c's message_dolog, after Lisp chose the log buffer.
+//! Buffer selection and byte edits for xdisp.c's message_dolog.
 use super::super::{Fault, Leaf, Result, Value, data::Object};
 use crate::{coordinates::ByteOffset, text::Newlines};
 use std::ops::Range;
 
 impl Leaf<'_> {
+    /// An established log can append a whole message without running its
+    /// Lisp setup. Use that setup for mode initialization, pending part
+    /// lines, or a store that needs to call a variable watcher.
+    pub(crate) fn try_append_whole_message(
+        &mut self,
+        text: Value,
+    ) -> std::result::Result<bool, Fault> {
+        let newline = self.vm.slot("romacs--message-log-need-newline");
+        let deactivate = self.vm.slot("deactivate-mark");
+        let undo = self.vm.slot("buffer-undo-list");
+        if self.vm.variable_value(newline).map_err(Fault::Error)? != Value::NIL
+            || !self.vm.mutator.deferred_writes.is_empty()
+            || [newline, deactivate, undo]
+                .into_iter()
+                .any(|slot| self.vm.variable_trapped(self.vm.indirect_variable(slot)))
+        {
+            return Ok(false);
+        }
+
+        let name = self.vm.slot("messages-buffer-name");
+        let name = self.vm.variable_value(name).map_err(Fault::Error)?;
+        let Some(name) = self.vm.buffer_name_text(name) else {
+            return Ok(false);
+        };
+        let Some(buffer) = self.vm.named_buffer(&name) else {
+            return Ok(false);
+        };
+        let current = self.vm.buffer_cell();
+        if current == Value::NIL {
+            return Ok(false);
+        }
+        let mark = self.vm.variable_value(deactivate).map_err(Fault::Error)?;
+        if mark == Value::UNBOUND {
+            return Ok(false);
+        }
+
+        self.vm.set_buffer_cell(buffer);
+        let appended = self.append_full_log_without_watchers(text, undo);
+        self.vm.set_buffer_cell(current);
+        appended?;
+
+        self.vm
+            .assign_variable(deactivate, mark)
+            .map_err(Fault::Error)?;
+        self.vm
+            .assign_variable(newline, Value::NIL)
+            .map_err(Fault::Error)?;
+        Ok(true)
+    }
+
+    fn append_full_log_without_watchers(
+        &mut self,
+        text: Value,
+        undo: usize,
+    ) -> std::result::Result<(), Fault> {
+        self.vm
+            .assign_variable(undo, Value::TRUE)
+            .map_err(Fault::Error)?;
+        let symbol = self.intern("message-log-max");
+        let limit = self
+            .variable_value(symbol)?
+            .ok_or(Fault::VoidVariable(symbol))?;
+        let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
+        self.append_message_log(text, false, max)
+    }
+
     /// Append without properties or change hooks, preserving point and narrowing.
     pub(crate) fn append_message_log(
         &mut self,
@@ -58,15 +124,24 @@ impl Leaf<'_> {
         end: usize,
     ) -> std::result::Result<(), Fault> {
         let view = self.string_view_from(text, 0)?;
-        let mut bytes = Vec::with_capacity(view.bytes.len() + usize::from(!part));
-        bytes.extend_from_slice(view.bytes);
-        let multibyte = view.multibyte;
+        let unibyte = matches!(self.vm.objects[index], Object::ByteBuffer(_));
+        let extra = usize::from(!part);
+        let mut bytes = if unibyte && view.multibyte {
+            let mut bytes = Vec::with_capacity(view.len() + extra);
+            bytes.extend(view.chars().map(|code| code as u8));
+            bytes
+        } else if !unibyte && !view.multibyte && !view.bytes.is_ascii() {
+            crate::text::octets_to_multibyte(view.bytes)
+        } else {
+            let mut bytes = Vec::with_capacity(view.bytes.len() + extra);
+            bytes.extend_from_slice(view.bytes);
+            bytes
+        };
         if !part {
             bytes.push(b'\n');
         }
-        let text = self.make_string(bytes, multibyte);
         self.set_point_byte(end)?;
-        self.insert_change(text, false, false)?;
+        self.edit_log_bytes(index, end..end, &bytes, false)?;
         if part {
             return Ok(());
         }
@@ -84,11 +159,12 @@ impl Leaf<'_> {
         }
         .map_err(Fault::Error)?;
         if let Some((old, count)) = duplicate {
-            self.delete_message_log(old)?;
+            self.edit_log_bytes(index, old, b"", false)?;
             if count > 1 {
-                let suffix = self.string(&format!(" [{count} times]"));
-                self.set_point_byte(self.message_log_end(index) - 1)?;
-                self.insert_change(suffix, false, true)?;
+                let suffix = format!(" [{count} times]");
+                let at = self.message_log_end(index) - 1;
+                self.set_point_byte(at)?;
+                self.edit_log_bytes(index, at..at, suffix.as_bytes(), true)?;
                 self.set_point_byte(self.message_log_end(index))?;
             }
         }
@@ -114,7 +190,7 @@ impl Leaf<'_> {
                 }
                 _ => unreachable!("buffer_index validates"),
             };
-            self.delete_message_log(0..keep)?;
+            self.edit_log_bytes(index, 0..keep, b"", false)?;
         }
         Ok(())
     }
@@ -127,14 +203,40 @@ impl Leaf<'_> {
         }
     }
 
-    fn delete_message_log(&mut self, r: Range<usize>) -> std::result::Result<(), Fault> {
-        if r.is_empty() {
+    /// The buffer's byte edit, with its normal marker, indirect-buffer,
+    /// overlay and redisplay updates. The message log has undo disabled.
+    fn edit_log_bytes(
+        &mut self,
+        index: usize,
+        r: Range<usize>,
+        text: &[u8],
+        before: bool,
+    ) -> std::result::Result<(), Fault> {
+        if r.is_empty() && text.is_empty() {
             return Ok(());
         }
-        let buffer = self.vm.buffer_cell();
-        let from = self.vm.char_position(buffer, ByteOffset(r.start))?;
-        let to = self.vm.char_position(buffer, ByteOffset(r.end))?;
-        self.delete_change(from, to, false)?;
+        let marks = self.vm.family_record(index);
+        let at = ByteOffset(r.start);
+        let deletion = !r.is_empty();
+        let region = at..ByteOffset(r.end);
+        let (edited, unibyte) = match self.vm.objects.entry_mut(index) {
+            Object::Buffer(b) => (b.replace_with_bias(region, text, before), false),
+            Object::ByteBuffer(b) if before => (b.insert_before_markers(text), true),
+            Object::ByteBuffer(b) => (b.replace(region, text), true),
+            _ => unreachable!("buffer_index validates"),
+        };
+        self.vm.family_fetch(marks);
+        edited.map_err(Fault::Error)?;
+        if deletion {
+            let buffer = self.vm.buffer_cell();
+            if unibyte {
+                self.vm.evaporate_unibyte(buffer, at..at)
+            } else {
+                self.vm.evaporate_overlays_at(buffer, at..at)
+            }
+            .map_err(Fault::Error)?;
+        }
+        self.vm.display_state.version += 1;
         Ok(())
     }
 }
