@@ -19,8 +19,8 @@ VM2 and support tests run beside a disjoint display suite. No editor binary,
 compiled Lisp runtime, bootstrap image or bytecode overlay is provisioned.
 Frozen tracked and untracked inputs are mirrored into a persistent source of
 the lane group's, without touching the worktree or index. The job runs
-here, under its deadline, holding the group's lock, so one gate of a group
-runs at a time. Tests use private HOME/XDG/TMPDIR and
+here, in a systemd scope capped at --mem, under its deadline, holding the
+group's lock, so one gate of a group runs at a time. Tests use private HOME/XDG/TMPDIR and
 no inherited display or session bus. Receipts bind verdict, tree, gate, runner,
 oracle, effective environments and exact nextest test outcomes. Reuse requires
 a complete green receipt, an identical clean tree and identical environment.
@@ -1157,6 +1157,7 @@ def gate_main():
     ap.add_argument('--repeat', type=int, default=1)
     ap.add_argument('--threads', type=int, default=1, help='VM/support workers (default: 1; GNU tests have inner workers)')
     ap.add_argument('--display-threads', type=int, default=1, help='display workers (default: 1)')
+    ap.add_argument('--mem', default='34G', help='the job\'s memory cap (default: 34G)')
     ap.add_argument('--oracle', metavar='PATH')
     ap.add_argument('--require', action='append', default=[], metavar='TEST')
     for hidden in ('--worktree', '--run-dir', '--tree'):
@@ -1202,6 +1203,23 @@ def gate_main():
                                          '--tree', tree, '--group', group, '--expr', expr,
                                          '--threads', str(args.threads), '--display-threads', str(args.display_threads),
                                          '--repeat', str(args.repeat), *required, *oracle, args.mode])
+
+
+def gibibytes(value):
+    """A --mem value (bytes, or a K/M/G/T count) in whole GiB, rounded up."""
+    match = re.fullmatch(r'([1-9][0-9]*)([KMGT]?)', value)
+    if not match:
+        raise SystemExit(f'gate: --mem {value!r}: a positive count of bytes or K/M/G/T')
+    size = int(match[1]) * 1024 ** ' KMGT'.index(match[2] or ' ')
+    return -(-size // 1024 ** 3)
+
+
+def job_command(run_dir, mem, inner_argv):
+    """The frozen gate as the inner gate INNER_ARGV, in a scope of its own
+    capped at MEM (a runaway gate must not take the host), under the
+    deadline."""
+    return ['systemd-run', '--user', '--scope', '--quiet', '-p', f'MemoryMax={gibibytes(mem)}G', '--',
+            'timeout', '--kill-after=60', f'{DEADLINE_MINUTES}m', sys.executable, str(run_dir / 'gate'), *inner_argv]
 
 
 def job_environment(group, args):
@@ -1252,8 +1270,8 @@ def spawn(command, environment):
 
 
 def launch(run_dir, group, args, inner_argv):
-    """Run the frozen gate as the inner gate INNER_ARGV, under the deadline and
-    on the group's queue lock; its exit.  The job runs in a session of its own,
+    """Run the job (`job_command') for the inner gate INNER_ARGV on the
+    group's queue lock; its exit.  The job runs in a session of its own,
     told of every interrupt here (one before it starts: it never starts), so a
     stop reaches it once, whoever sent it."""
     job, pending = [], []
@@ -1266,8 +1284,7 @@ def launch(run_dir, group, args, inner_argv):
             pending.append(number)
     previous = {number: signal.signal(number, forward) for number in CANCEL}
     try:
-        command = ['timeout', '--kill-after=60', f'{DEADLINE_MINUTES}m',
-                   sys.executable, str(run_dir / 'gate'), *inner_argv]
+        command = job_command(run_dir, args.mem, inner_argv)
         with group_queue(group):
             start_sccache()
             if pending:

@@ -332,7 +332,7 @@ The other commands:
 - Combined verification: `python3 tools/gate focused 'EXPR'`, then
   `python3 tools/gate full` for final acceptance. Inspect `--help` and select
   resource bounds for the current machine. Defaults keep outer VM and display
-  execution serial. Supply the pinned GNU executable
+  execution serial, the job capped at 34G (`--mem`). Supply the pinned GNU executable
   with `--oracle` when the gate's isolated environment needs it. One gate of a
   lane group runs at a time.
   Add `--staged` to verify the index snapshot while preserving unrelated

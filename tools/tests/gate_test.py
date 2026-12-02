@@ -27,11 +27,14 @@ def pinned_fixture(test, repo):
 
 
 def inner_job(cmd):
-    """(the frozen gate, the inner gate's arguments) of the job COMMAND,
-    under the deadline."""
-    assert cmd[:3] == ['timeout', '--kill-after=60', f'{gate.DEADLINE_MINUTES}m'], cmd[:3]
-    assert cmd[3] == gate.sys.executable, cmd
-    return cmd[4], cmd[5:]
+    """(the frozen gate, the inner gate's arguments) of the job COMMAND, in its
+    capped scope under the deadline."""
+    scope = cmd[:cmd.index('--') + 1]
+    assert scope[:4] == ['systemd-run', '--user', '--scope', '--quiet'], scope
+    job = cmd[len(scope):]
+    assert job[:3] == ['timeout', '--kill-after=60', f'{gate.DEADLINE_MINUTES}m'], job[:3]
+    assert job[3] == gate.sys.executable, job
+    return job[4], job[5:]
 
 
 def finished(code):
@@ -719,7 +722,7 @@ class GateArguments(unittest.TestCase):
         self.assert_nextest_threads(self.slot_command([]), 1, 1)
 
     def launch_args(self):
-        return argparse.Namespace(threads=1, display_threads=1, jobs=None)
+        return argparse.Namespace(threads=1, display_threads=1, jobs=None, mem='34G')
 
     def test_an_interrupt_reaches_the_job_once_and_its_exit_is_the_gate_s(self):
         ready = self.root / 'ready'
@@ -757,6 +760,14 @@ class GateArguments(unittest.TestCase):
         with mock.patch.object(gate, 'spawn', lambda command, environment: subprocess.Popen(
                  [gate.sys.executable, '-c', script], start_new_session=True)):
             self.assertEqual(gate.launch(run_dir, 'g', self.launch_args(), ['--inner', 'build']), 143)
+
+    def test_the_memory_cap_reaches_the_job_s_scope(self):
+        cap = lambda cmd: next(w for w in cmd if w.startswith('MemoryMax='))
+        self.assertEqual(cap(self.slot_command([])), 'MemoryMax=34G')
+        self.assertEqual(cap(self.slot_command(['--mem', '9G'])), 'MemoryMax=9G')
+        self.assertEqual(cap(self.slot_command(['--mem', '1500M'])), 'MemoryMax=2G')
+        with self.assertRaises(SystemExit):
+            self.slot_command(['--mem', 'lots'])
 
     def test_the_job_runs_the_frozen_gate_under_the_deadline(self):
         run_dir = self.root / 'run'
