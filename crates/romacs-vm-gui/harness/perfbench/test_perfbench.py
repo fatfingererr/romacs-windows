@@ -972,15 +972,18 @@ class Medians(unittest.TestCase):
 
 class Engine(unittest.TestCase):
     def test_a_failed_start_leaves_nothing_running(self):
+        started = []
         class Failing(pb.parity_live.Engine):
             def launch(self, tools):
-                self.processes.append(subprocess.Popen(['sleep', '60']))
+                started.append(subprocess.Popen(['sleep', '60']))
+                self.processes.append(started[-1])
                 raise TimeoutError('no init')
         with tempfile.TemporaryDirectory() as directory:
             engine = Failing('neomacs', [], Path(directory), None, {}, 1)
             with self.assertRaises(TimeoutError):
                 engine.start('tools')
-        self.assertIsNotNone(engine.processes[0].poll())
+        self.assertIsNotNone(started[0].poll())
+        self.assertEqual(engine.processes, [])
 
 
 class Launch(unittest.TestCase):
