@@ -11,6 +11,8 @@ mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
 #[cfg(test)]
+mod change_hold_tests;
+#[cfg(test)]
 mod undo_auto_quiet_tests;
 #[cfg(test)]
 mod file_name_handler_tests;
@@ -163,6 +165,8 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
+mod change_hold;
+mod change_due;
 mod indirect;
 use romacs_brand as brand;
 mod gc;
@@ -1608,6 +1612,9 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
+    /// Blocking waits reached where no other turn could run (`Vm::block`).
+    // GC_CLASS(Free)
+    unswitchable_waits: u64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
     // GC_CLASS(Free)
@@ -1710,6 +1717,9 @@ pub struct Vm {
     inotify: Option<std::os::fd::OwnedFd>,
     // GC_CLASS(Free)
     buffer_slot: usize,
+    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
+    // GC_CLASS(Free)
+    pub(crate) hold_slot: usize,
     // GC_CLASS(Free)
     pub(crate) multibyte_slot: usize,
     // GC_CLASS(Free)
@@ -2043,6 +2053,7 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
+            unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
@@ -2067,6 +2078,7 @@ impl Vm {
             live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
+            hold_slot: 0,
             multibyte_slot: 0,
             truncate_lines_slot: usize::MAX,
             permanent_local_slot: usize::MAX,
@@ -2150,6 +2162,8 @@ impl Vm {
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
         vm.buffer_slot = vm.slot("#:vm2-current-buffer");
+        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
+        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
         vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
@@ -3864,6 +3878,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
+        if slot == self.hold_slot { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());

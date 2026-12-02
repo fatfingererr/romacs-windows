@@ -40,12 +40,60 @@ pub struct QuitSignal {
 /// How long a quittable wait blocks between looks at the press count.
 pub(crate) const QUIT_SLICE: std::time::Duration = std::time::Duration::from_millis(40);
 
-/// Which events the caller can act on when its kernel wait wakes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitFor {
-    Input,
-    Child,
-    ChildStop,
+/// What ends a wait early besides its descriptors and deadline: nothing,
+/// a host's C-g press, or a press or the call's deadline passing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Quit {
+    Never,
+    Pressed,
+    Due,
+}
+
+/// A wait of a turn, as data ([`Vm::block`]): owned and borrowing nothing,
+/// so a scheduler can keep a parked turn's record while other turns run.
+#[derive(Clone, Debug)]
+pub(crate) struct WaitRecord {
+    /// The descriptors waited on, each with its poll events.
+    pub(crate) fds: Vec<(std::os::fd::RawFd, i16)>,
+    /// None waits for ever; one already passed is a zero poll.
+    pub(crate) deadline: Option<std::time::Instant>,
+    pub(crate) quit: Quit,
+    /// A `debug-on-event' signal ends the wait too.
+    pub(crate) debug_events: bool,
+    /// The wait of `accept-process-output''s loop, whose Lisp runs the
+    /// timers, filters and sentinels around it.
+    #[expect(dead_code, reason = "read by the turn scheduler that parks waits (lane erlang-elisp)")]
+    pub(crate) pumps: bool,
+}
+
+/// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
+/// moment already passed, read off no clock.
+pub(crate) fn deadline_after(timeout: Option<Duration>) -> Option<std::time::Instant> {
+    timeout.map(|t| if t.is_zero() { past() } else { crate::host::monotonic() + t })
+}
+
+/// A moment already passed: the first this asked for. Any deadline at or
+/// before it has passed too, so a zero wait's is known without a clock.
+pub(crate) fn past() -> std::time::Instant {
+    static PAST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *PAST.get_or_init(crate::host::monotonic)
+}
+
+impl WaitRecord {
+    /// FDS for at most TIMEOUT, ended by a press or a debug event:
+    /// a process wait's (`romacs--proc-select').
+    pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false }
+    }
+    /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
+    /// ends it, and a debug event too when DEBUG_EVENTS.
+    pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false }
+    }
+    /// The time left until its deadline (None, for ever).
+    fn left(&self) -> Option<Duration> {
+        self.deadline.map(|end| if end <= past() { Duration::ZERO } else { end.saturating_duration_since(crate::host::monotonic()) })
+    }
 }
 
 const BUSY: u32 = 1 << 31;
@@ -609,33 +657,40 @@ impl Vm {
         self.mutator.quit.busy() && flag != Value::NIL && inhibit == Value::NIL
     }
 
-    /// subprocess::poll of FDS for at most TIMEOUT, which a host's C-g, a
-    /// debug event or a worker's interrupt or termination ends early, as
-    /// keyboard input or a signal wakes GNU's select: while a host shares
-    /// the signal or `debug-on-event' names one, the wait goes in slices of
-    /// [`QUIT_SLICE`]; a worker polls its wake pipe beside FDS
-    /// (`worker_wake_fd'), whose wake returns at once with FDS's events as
-    /// they are, for the caller to quit (`worker_quit') or dispatch them. A
-    /// press or debug event returns no events, for the next safepoint.
+    /// subprocess::poll of FDS for at most TIMEOUT, ended by a press or a
+    /// debug event (`WaitRecord::input').
     pub(crate) fn poll_quittable(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<std::time::Duration>)
                                  -> std::io::Result<Vec<i16>> {
-        self.poll_for(fds, timeout, WaitFor::Input)
+        self.block(&WaitRecord::input(fds.to_vec(), timeout))
     }
 
-    /// Wait on FDS and the worker wake pipe. A running child can quit on
-    /// a debugger event; a child being stopped leaves that event for Lisp.
+    /// Every blocking wait of a turn: WAIT's descriptors and the worker wake
+    /// pipe polled until one is ready or its deadline passes, a C-g or debug
+    /// event its quit names ending it early, as keyboard input or a signal
+    /// wakes GNU's select. While a host shares the signal or a debug event
+    /// is armed it goes in slices of [`QUIT_SLICE`]. A worker's wake returns
+    /// at once with the events as they are, for the caller to quit
+    /// (`worker_quit') or dispatch them; a press or debug event returns no
+    /// events, for the caller's next look at the quit. It never signals.
     /// In an owner the wait answers its spawner's pings (`poll_answering`).
-    pub(crate) fn poll_for(&mut self, fds: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>,
-                           events: WaitFor) -> std::io::Result<Vec<i16>> {
-        let active = events != WaitFor::Child || (self.mutator.native_quit && self.native_quit_reached());
-        let debug = if active && events != WaitFor::ChildStop { self.debug_event_mask() } else { 0 };
+    /// A wait that can block, reached where the collector may not run
+    /// (anywhere but a lend, `threaded::block'), is counted
+    /// ([`Vm::unswitchable_waits`]).
+    pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
+        let left = wait.left();
+        if left.is_none_or(|left| !left.is_zero()) && !self.may_collect(0) {
+            self.unswitchable_waits += 1;
+        }
+        let fds = &wait.fds;
+        let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
         // interrupts GNU's select).
-        let shared = active && std::sync::Arc::strong_count(&self.mutator.quit) > 1;
+        let shared = wait.quit != Quit::Never && std::sync::Arc::strong_count(&self.mutator.quit) > 1;
         let quit = self.mutator.quit.clone();
-        let pending = || active && match events {
-            WaitFor::Input => quit.pressed(),
-            WaitFor::Child | WaitFor::ChildStop => quit.due(),
+        let pending = || match wait.quit {
+            Quit::Never => false,
+            Quit::Pressed => quit.pressed(),
+            Quit::Due => quit.due(),
         };
         let wake = self.worker_wake_fd();
         let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
@@ -647,21 +702,26 @@ impl Vm {
             if woken { crate::host::drain_isolate_wake(); }
             Ok((revents, woken))
         };
-        if !shared && debug == 0 && (events == WaitFor::Input || !pending()) {
-            return Ok(poll(self, timeout)?.0);
+        if !shared && debug == 0 && (wait.quit == Quit::Pressed || !pending()) {
+            return Ok(poll(self, left)?.0);
         }
-        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
         loop {
             crate::gap_probe::safepoint(Some(self));
             if pending() || crate::host::user_signal_waiting(debug) {
                 return Ok(vec![0; fds.len()]);
             }
-            let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
+            let left = wait.left();
             let (revents, woken) = poll(self, Some(left.map_or(QUIT_SLICE, |left| left.min(QUIT_SLICE))))?;
             if woken || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left <= QUIT_SLICE) {
                 return Ok(revents);
             }
         }
+    }
+
+    /// How many waits that could block were reached where no other turn
+    /// could run meanwhile: outside a lend, or under a hold.
+    pub fn unswitchable_waits(&self) -> u64 {
+        self.unswitchable_waits
     }
 
     /// `subprocess::poll` of SET for at most TIMEOUT. In an owner it watches

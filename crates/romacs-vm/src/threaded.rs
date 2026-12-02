@@ -15,7 +15,7 @@ pub(super) use signal_handlers::SignalHandler;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -272,8 +272,8 @@ mod control_tests {
         });
         e.controls_base = 1;
         e.escape = Some(Escape::Normal(Value::TRUE));
-        // SAFETY: a test's routing keeps no Value across it.
-        assert!(orchestrate(Eng::lend(&mut e, unsafe { Gc::unchecked() }), (), route_escape, routed).is_none());
+        // A test's routing keeps no Value across it.
+        assert!(orchestrate(Eng::lend(&mut e, lend::test_gc()), (), route_escape, routed).is_none());
         assert_eq!(e.error.as_deref(), Some("invalid image protect depth"));
         assert_eq!(e.controls.len(), 1);
     }
@@ -4058,7 +4058,9 @@ unsafe fn take_step(
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let mut handlers = None;
+        // BOUND: what the step's body bound for the activation its call
+        // opens (`Vm::bind_for_step`); a continuation's are in its own already.
+        let (mut handlers, bound) = (None, std::mem::take(&mut e.vm.mutator.step_bound));
         let (f, args, then, saved) = match step {
             Err(Some((condition, data))) => {
                 e.escape = Some(Escape::Signal(condition, data));
@@ -4148,7 +4150,7 @@ unsafe fn take_step(
             e.controls_base = e.controls.len();
             e.regs = k;
             e.function = K_FUNCTION;
-            e.dynamic = e.vm.mutator.dynamic.len();
+            e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
         let index = e.vm.mutator_rest.continuations.index(then);
         let count = |n: usize| Value::integer(n as i64).expect("register count");
@@ -5570,7 +5572,15 @@ fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     if a.max(b) >= vm.objects.len() {
         return None;
     }
-    // Only an insertion that runs no Lisp skips the general bracket.
+    // Only an insertion that runs no Lisp skips the general bracket; its
+    // text is checked first, as the protocol's twins run when it is admitted.
+    match &vm.objects[a] {
+        data::Object::String(chars) if chars.is_utf8() && chars.properties.is_empty() => {
+            // insert_from_string returns at once for an empty string.
+            if chars.len() == 0 { return Some(true); }
+        }
+        _ => return None,
+    }
     let quiet = vm.quiet_insertion()?;
     let length = quiet_append(vm, a, b)?;
     if vm.quiet_inserted(quiet, length).is_err() {
