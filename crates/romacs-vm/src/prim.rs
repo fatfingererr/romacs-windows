@@ -1821,10 +1821,6 @@ mod leaf {
         pub fn windows(&mut self) -> crate::window::Windows<'_> {
             crate::window::Windows::new(self.vm)
         }
-        /// Fresh symbol slot outside the obarray; never re-enters the VM.
-        pub fn make_symbol(&mut self, name: &str) -> Value {
-            self.vm.uninterned_symbol(name)
-        }
         /// GNU `get_keymap (OBJECT, 0, 0)` (keymap.c:178): OBJECT if it is a
         /// keymap, else the keymap at the end of its function chain, else
         /// None. Autoloaded keymaps are not loaded (DIVERGENCES.md
