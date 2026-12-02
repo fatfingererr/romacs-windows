@@ -1,9 +1,9 @@
 //! keyboard.c `read_char`, with the per-source rules of the Lisp port it
 //! replaces (DESIGN §2.2's table): `unread-post-input-method-events`,
 //! `unread-command-events`, `unread-input-method-events`, the executing
-//! keyboard macro, `unread_switch_frame`, then the host keyboard or the
-//! batch wait, whose Lisp (`romacs--read-host-input`,
-//! `romacs--read-batch-input`) runs timers, processes and special events.
+//! keyboard macro, `unread_switch_frame`, then the host keyboard's wait
+//! (`idle.rs`) or the batch wait's Lisp (`romacs--read-batch-input`), which
+//! run timers, processes and special events.
 //! Then the input method, the record and the command keys. And
 //! `read_filtered_event`, behind `read-event` and `read-char`.
 use super::{Done, M, Store, call, call_bound, signal, step, store, var};
@@ -72,7 +72,7 @@ fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, m
         let (source, packed) = step(m, gc.by_ref(), at, (at, own), take_queued)?;
         let mut taken = Taken::unpack(if source == UNREAD { m.leaf(own, unread_entry) } else { packed });
         if source == HOST {
-            call(m, gc.by_ref(), at, args.seconds, |vm, seconds| Ok(vec![vm.intern("romacs--read-host-input"), seconds_value(vm, seconds)]))?;
+            super::idle::host_input(m, gc.by_ref(), at, args.seconds)?;
             let keyboard_quit;
             (taken, keyboard_quit) = host_event(m, gc.by_ref(), at, own)?;
             quit = keyboard_quit;

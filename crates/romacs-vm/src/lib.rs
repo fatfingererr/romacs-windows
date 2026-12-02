@@ -1690,8 +1690,9 @@ pub struct Vm {
     // roots them itself (buffer_order.rs).
     // GC_CLASS(Root)
     buffer_order: buffer_order::BufferOrder,
-    /// The windows the last window change functions run saw
-    /// (host_input.rs `window_change_signature').
+    /// The numbers of the signature the last window change functions run
+    /// saw (host_input.rs `window_change_signature'); its objects are in a
+    /// slot, which the collector updates.
     // GC_CLASS(Free)
     window_change_seen: Vec<u64>,
     /// The macro cells the open compiles expanded through, by scope

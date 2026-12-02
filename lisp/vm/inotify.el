@@ -9,8 +9,8 @@
 ;; `inotify-rm-watch' and `inotify-valid-p', with GNU's watch list,
 ;; aspects, descriptors and event format, transcribed from src/inotify.c
 ;; over the descriptor primitives of prims/inotify.rs.  The kernel watches;
-;; the instance's descriptor joins the keyboard waits
-;; (`romacs--read-host-char', the GUI's idle loop, and batch `read-event'),
+;; the instance's descriptor joins the keyboard waits (read_char's host
+;; wait and the GUI's idle pass, command_loop/idle.rs, and batch `read-event'),
 ;; and each event runs, as read_char runs a special event, as (file-notify
 ;; EVENT CALLBACK) through `special-event-map', whose `file-notify' binding
 ;; is `file-notify-handle-event'.  The kernel queue stands for GNU's
