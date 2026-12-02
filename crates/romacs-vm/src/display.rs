@@ -749,6 +749,35 @@ struct ShownKey {
     header: Value,
 }
 
+/// The fields of a window's `ShownKey` that cost a read each: the
+/// redisplay trigger compares them before it builds the rest, which reads
+/// every display variable, so a window showing other text is found stale
+/// without them.
+#[derive(Clone, Copy, PartialEq)]
+struct KeyHead {
+    collections: u64,
+    overlays: u64,
+    hosted: bool,
+    buffer: Value,
+    shows: u64,
+    selected_id: u64,
+    selected: Value,
+    modiff: u64,
+    accessible: (usize, usize),
+    start: i64,
+}
+
+impl KeyHead {
+    /// Whether KEY was built with this head.
+    fn heads(&self, key: &ShownKey) -> bool {
+        *self == KeyHead {
+            collections: key.collections, overlays: key.overlays, hosted: key.hosted, buffer: key.buffer,
+            shows: key.shows, selected_id: key.selected_id, selected: key.selected, modiff: key.modiff,
+            accessible: key.accessible, start: key.start,
+        }
+    }
+}
+
 /// The most char tables a key holds the edits of: more read as changed.
 const TABLE_EDITS: usize = 16;
 
@@ -2618,13 +2647,10 @@ impl Vm {
         self.display_state.variable_slots = Some((self.special_changes, slots));
         slots
     }
-    /// What WINDOW's snapshot reads besides point, cursor and mode line.
-    fn shown_key(&mut self, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+    /// WINDOW's `KeyHead`.
+    fn key_head(&mut self, window: Value) -> Result<KeyHead> {
         let w = self.window(window)?;
-        let (buffer, start, x, hscroll, vscroll) = (w.buffer, w.start, w.x, w.hscroll, w.vscroll_px);
-        let (min_hscroll, suspended) = (w.min_hscroll, w.suspend_auto_hscroll);
-        let root = self.frame(self.top_frame(w.frame)).map_or(Value::UNBOUND, |f| f.root);
-        let root = self.window(root).map_or((0, 0), |r| (r.x, r.width));
+        let (buffer, start, shows) = (w.buffer, w.start, w.shows);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
         let modiff = self.buffer_state(buffer)?.modiff;
         let accessible = match self.object(buffer)? {
@@ -2632,6 +2658,45 @@ impl Vm {
             Object::ByteBuffer(b) => (b.restriction.start.0, b.restriction.end.0),
             _ => (0, 0),
         };
+        let selected = self.selected_window_value()?;
+        Ok(KeyHead {
+            collections: self.gc_stats.collections,
+            overlays: self.overlay_store(buffer).map_or(0, |store| store.overlay_revision),
+            hosted: self.display_state.hosted,
+            buffer,
+            shows,
+            selected_id: self.window(selected).map_or(0, |w| w.id),
+            selected,
+            modiff,
+            accessible,
+            start,
+        })
+    }
+    /// Whether window ID's published key was built with HEAD.
+    fn key_headed(&self, id: u64, head: &KeyHead) -> bool {
+        self.display_state.shown.get(&id).is_some_and(|shown| head.heads(&shown.key))
+    }
+    /// What WINDOW's snapshot reads besides point, cursor and mode line.
+    fn shown_key(&mut self, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+        let head = self.key_head(window)?;
+        self.shown_key_from(head, window, width, height)
+    }
+    /// Window ID's key, None as soon as its head differs from the one it
+    /// was published with: the redisplay trigger's read, which then needs
+    /// no display variable.
+    fn shown_key_if_headed(&mut self, id: u64, window: Value, width: u32, height: u32) -> Result<Option<ShownKey>> {
+        let head = self.key_head(window)?;
+        if !self.key_headed(id, &head) { return Ok(None); }
+        self.shown_key_from(head, window, width, height).map(Some)
+    }
+    /// WINDOW's key from its HEAD.
+    fn shown_key_from(&mut self, head: KeyHead, window: Value, width: u32, height: u32) -> Result<ShownKey> {
+        let w = self.window(window)?;
+        let (x, hscroll, vscroll) = (w.x, w.hscroll, w.vscroll_px);
+        let (min_hscroll, suspended) = (w.min_hscroll, w.suspend_auto_hscroll);
+        let root = self.frame(self.top_frame(w.frame)).map_or(Value::UNBOUND, |f| f.root);
+        let root = self.window(root).map_or((0, 0), |r| (r.x, r.width));
+        let buffer = head.buffer;
         let mark = match self.buffer_mark_value(buffer) {
             Some(marker) => self.marker_position_value(marker)?,
             None => Value::NIL,
@@ -2644,14 +2709,14 @@ impl Vm {
         let variables = slots.map(|slot| self.variable_value(slot).unwrap_or(Value::UNBOUND));
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
-        let selected = self.selected_window_value()?;
+        let KeyHead { collections, overlays, hosted, shows, selected_id, selected, modiff, accessible, start, .. } = head;
         Ok(ShownKey {
-            collections: self.gc_stats.collections,
-            overlays: self.overlay_store(buffer).map_or(0, |store| store.overlay_revision),
-            hosted: self.display_state.hosted,
+            collections,
+            overlays,
+            hosted,
             buffer,
-            shows: self.window(window)?.shows,
-            selected_id: self.window(selected).map_or(0, |w| w.id),
+            shows,
+            selected_id,
             selected,
             modiff,
             accessible,

@@ -779,8 +779,7 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            let saved = self.vm.kept_symbol_name(v).or_else(||
-                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot).copied()));
+            let saved = self.vm.kept_symbol_name(v);
             if let Some(view) = saved.and_then(|name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
@@ -1770,8 +1769,6 @@ mod leaf {
         }
         pub fn symbol_name_value(&mut self, symbol: Value) -> super::Out {
             if let Some(name) = self.vm.kept_symbol_name(symbol) { return Ok(name); }
-            if let Ok(slot) = self.symbol_slot(symbol)
-                && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
             let name = self.symbol_name(symbol)?;
             let value = if name.is_ascii() {
                 self.byte_string(name.as_bytes())
@@ -1817,18 +1814,12 @@ mod leaf {
         pub fn make_named_symbol(&mut self, name: Value) -> super::Out {
             let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
             let key = crate::symkey::from_name(view).into_owned();
-            let symbol = self.vm.uninterned_symbol(&key);
-            self.vm.keep_symbol_name(symbol, name);
-            Ok(symbol)
+            Ok(self.vm.uninterned_named(key, name))
         }
         /// The window tree, through window.rs's own surface: reads, writes
         /// and allocation only, never evaluation or collection.
         pub fn windows(&mut self) -> crate::window::Windows<'_> {
             crate::window::Windows::new(self.vm)
-        }
-        /// Fresh symbol slot outside the obarray; never re-enters the VM.
-        pub fn make_symbol(&mut self, name: &str) -> Value {
-            self.vm.uninterned_symbol(name)
         }
         /// GNU `get_keymap (OBJECT, 0, 0)` (keymap.c:178): OBJECT if it is a
         /// keymap, else the keymap at the end of its function chain, else
@@ -2804,21 +2795,14 @@ impl Vm {
         self.arity_check(d, target, argc)?;
         Ok(target.index_if(6).expect("a subr"))
     }
-    /// F on the ARGC values at ARGS, with no activation or `Step': the value,
-    /// or UNBOUND with FAULT set. Copied off the register stack as
-    /// `call_generated' copies, the caller having checked ARGC against
-    /// LEAF_ARGUMENTS.
-    ///
-    /// # Safety
-    /// ARGS must point at ARGC live values.
+    /// F on ARGS, with no activation or `Step': the value, or UNBOUND with
+    /// FAULT set. ARGS are the caller's registers, read in place: no
+    /// collection runs while F does, and Lisp F runs uses a stack set aside
+    /// above them, so nothing writes them meanwhile.
     #[inline(never)]
-    pub(crate) unsafe fn leaf_value(&mut self, f: LeafBody, args: *const Value, argc: usize, fault: &mut Option<Fault>) -> Value {
+    pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        let mut small = [Value::NIL; LEAF_ARGUMENTS];
-        // SAFETY: ARGS points at ARGC live values (`# Safety`); the copy is
-        // bounds-checked, so an ARGC past LEAF_ARGUMENTS panics.
-        small[..argc].copy_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);

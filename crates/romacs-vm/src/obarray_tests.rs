@@ -22,7 +22,7 @@ fn obarray_compiled_call_retains_symbol_slot() {
         vm.closures.push(Closure { function: id, captures: vec![], metadata: vec![], document: Value::NIL });
         let mut roots = [Value::reference(index, 4)];
         vm.collect(&mut roots);
-        assert!(vm.obarray_symbol_names.contains_key(&slot), "compiled custom-symbol operand retains its original slot: {kind}");
+        assert!(vm.own_symbol_names.contains_key(&slot), "compiled custom-symbol operand retains its original slot: {kind}");
         assert_eq!(vm.var(slot), Value::integer(42).unwrap());
     }
 }
@@ -33,7 +33,7 @@ fn obarray_condition_properties_do_not_root_dead_symbols() {
     run(&mut vm, source); vm.collect(&mut []);
     let slots = vm.slots.len();
     for _ in 0..32 { run(&mut vm, source); vm.collect(&mut []); }
-    assert!(vm.obarray_symbol_names.is_empty(), "a custom condition property cannot keep its dead owner alive");
+    assert!(vm.own_symbol_names.is_empty(), "a custom condition property cannot keep its dead owner alive");
     assert_eq!(vm.slots.len(), slots, "condition slots must be reused");
 }
 #[test]
@@ -45,7 +45,7 @@ fn obarray_dead_symbol_reclaimed_with_fully_live_heap() {
     assert!(vm.obarray_unintern(table, symbol));
     let mut roots = [table, name];
     vm.collect(&mut roots);
-    assert!(vm.obarray_symbol_names.is_empty(), "fully live object arena still sweeps dead symbols");
+    assert!(vm.own_symbol_names.is_empty(), "fully live object arena still sweeps dead symbols");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn a_text_property_key_keeps_its_obarray_symbol() {
                   nil");
     vm.collect(&mut []);
     vm.collect(&mut []);
-    let names: std::collections::BTreeSet<&str> = vm.obarray_symbol_names.keys().map(|&slot| vm.symbol_names[slot].as_str()).collect();
+    let names: std::collections::BTreeSet<&str> = vm.own_symbol_names.keys().map(|&slot| vm.symbol_names[slot].as_str()).collect();
     assert!(!names.contains("dropped"), "the dead obarray's unnamed symbol is reclaimed: {names:?}");
     run(&mut vm, "(let ((reuse (obarray-make))) (dotimes (i 100) (intern (format \"reused-%d\" i) reuse)))");
     let keys = run(&mut vm, "(list (symbol-name (car (with-current-buffer tpk-unibyte (text-properties-at 1)))) \
@@ -163,34 +163,39 @@ fn initial_names_are_told_apart_by_bytes_and_characters_as_gnu() {
                                     (unintern u obarray) (intern-soft u) (eq sr (intern-soft raw))))");
     assert_eq!(vm.display(got).unwrap(), "(nil 2 1 t t t t t t t nil nil t nil t)");
 }
-/// A `make-symbol' name nothing else keeps goes with a full collection:
-/// the live heap does not grow with symbols made and dropped.
+/// An uninterned symbol nothing reaches goes with a full collection, its
+/// slot, key and name with it: the live symbols and heap stay flat across
+/// rounds of `make-symbol', gensyms and read `#:' symbols.
 #[test]
-fn a_dropped_make_symbol_name_is_collected() {
+fn a_dropped_uninterned_symbol_is_collected_with_its_name() {
     let mut vm = Vm::new();
     vm.set_gc_verify(true);
-    let live: Vec<usize> = (0..4).map(|_| {
-        run(&mut vm, "(progn (make-symbol (concat \"dropped-\" (make-string 100 ?x))) \
-                             (symbol-name (make-symbol (string-to-unibyte (concat \"\\303\\251\" (make-string 100 ?y))))) \
+    let live: Vec<(usize, usize)> = (0..4).map(|_| {
+        run(&mut vm, "(progn (dotimes (_ 50) \
+                               (put (make-symbol (concat \"dropped-\" (make-string 100 ?x))) 'p (list 1 2)) \
+                               (symbol-name (make-symbol (string-to-unibyte (concat \"\\303\\251\" (make-string 100 ?y))))) \
+                               (read \"#:read-dropped\")) \
                              nil)");
         vm.collect(&mut []);
         vm.collect(&mut []);
-        vm.heap_stats().live_bytes
+        (vm.slots.len() - vm.obarray_free_slots.len(), vm.heap_stats().live_bytes)
     }).collect();
-    assert_eq!(live[1], live[3], "live bytes by round: {live:?}");
+    assert_eq!(live[1], live[3], "live symbols and bytes by round: {live:?}");
 }
-/// A kept `make-symbol' name follows a compaction, and a dropped one is
-/// made again from the symbol's key, unibyte still.
+/// A live uninterned symbol keeps the very string it was made with across
+/// a compaction, as GNU's does: its properties and multibyteness too.
 #[test]
-fn a_make_symbol_name_survives_compaction_or_is_made_again() {
+fn an_uninterned_symbol_keeps_its_own_name_across_compaction() {
     let mut vm = Vm::new();
     vm.set_gc_verify(true);
     run(&mut vm, "(setq names-junk (make-list 20000 nil))");
-    run(&mut vm, "(setq u (string-to-unibyte \"\\303\\251\") s (make-symbol u) \
-                        s2 (make-symbol (string-to-unibyte \"\\303\\252\")) names-junk nil)");
+    run(&mut vm, "(setq names-u (string-to-unibyte \"\\303\\251\") names-s (make-symbol names-u) \
+                        names-m (make-symbol (propertize (string-to-multibyte \"abc\") 'face 'bold)) \
+                        names-junk nil)");
     vm.collect(&mut []);
     vm.collect(&mut []);
-    let got = run(&mut vm, "(list (eq u (symbol-name s)) (multibyte-string-p (symbol-name s2)) \
-                                  (append (symbol-name s2) nil) (string-lessp s s2))");
-    assert_eq!(vm.display(got).unwrap(), "(t nil (195 170) t)");
+    let got = run(&mut vm, "(list (eq names-u (symbol-name names-s)) (multibyte-string-p (symbol-name names-m)) \
+                                  (get-text-property 0 'face (symbol-name names-m)) (string-lessp names-m names-s) \
+                                  (let ((print-gensym t)) (prin1-to-string names-m)))");
+    assert_eq!(vm.display(got).unwrap(), "(t t bold t \"#:abc\")");
 }

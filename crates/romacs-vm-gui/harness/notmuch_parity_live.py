@@ -137,7 +137,7 @@ def launch(engine, base, args):
 
 
 def rewrite(text):
-    text = re.sub(r'<[0-9a-z]+\.fsf@[^>]*>', '<message-id>', text)
+    text = re.sub(r'<[0-9a-z]+\.(?:fsf|romacs)@[^>]*>', '<message-id>', text)
     text = re.sub(r'=-=-?[0-9a-zA-Z=+/_-]*=-=', '<boundary>', text)
     text = re.sub(r'\b\d{10}\.M\d+P\d+\.[^/:\s"]+(:2,[A-Z]*)?', '<maildir-file>', text)
     return text

@@ -944,7 +944,7 @@ impl Vm {
             3 => self.conses.marked(i),
             4 => self.closures.marked(i),
             5 => self.cells.marked(i),
-            7 if v != Value::UNBOUND && !symbols.all && self.obarray_symbol_names.contains_key(&(i - 1)) => symbols.contains(i - 1),
+            7 if v != Value::UNBOUND && !symbols.all && self.own_symbol_names.contains_key(&(i - 1)) => symbols.contains(i - 1),
             _ => true,
         }
     }
@@ -1265,7 +1265,7 @@ impl Vm {
     }
     /// Reset the slots of the obarray symbols LIVE leaves out and free them.
     fn reclaim_obarray_symbols(&mut self, live: &HashSet<usize>) {
-        let dead: Vec<usize> = self.obarray_symbol_names.keys().copied().filter(|slot| !live.contains(slot)).collect();
+        let dead: Vec<usize> = self.own_symbol_names.keys().copied().filter(|slot| !live.contains(slot)).collect();
         for slot in dead {
             let version = self.slots[slot].version.checked_add(1).expect("symbol version exhausted");
             // The collector's write.
@@ -1278,9 +1278,10 @@ impl Vm {
             self.macros.remove(&slot);
             self.conditions.entries.remove(&conditions::SymbolId::new(Value::reference(slot + 1, 7)).unwrap());
             if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
+            self.uninterned_slots.remove(&slot);
             self.obarray_free_slots.push(slot);
         }
-        self.obarray_symbol_names.retain(|slot, _| live.contains(slot));
+        self.own_symbol_names.retain(|slot, _| live.contains(slot));
     }
     /// Release grossly oversized tables and free lists, but retain modest
     /// slack for allocation.
@@ -1417,7 +1418,7 @@ impl Vm {
         let before = self.heap_objects();
         self.clear_collection_caches();
         // Membership by slot, tested for every symbol and slot visited below.
-        let in_obarray = self.slot_set(self.obarray_symbol_names.keys());
+        let in_obarray = self.slot_set(self.own_symbol_names.keys());
         lap.lap(&mut self.gc_times, Phase::Setup);
         let n = gc_mark::threads(self.gc_stress.threads);
         let Some(mut marked) = self.mark_heap(roots, &in_obarray, MarkFor::Collection { until_key }, n, &mut lap) else { return false };
@@ -1472,7 +1473,6 @@ impl Vm {
             }
         }
         self.empty_dead_caches(&obarray_symbols_live, &region_marks, false);
-        self.drop_dead_symbol_names(&obarray_symbols_live, &region_marks);
         let compacting = self.compacts();
         lap.lap(&mut self.gc_times, Phase::Census);
         if !compacting {
@@ -1553,11 +1553,11 @@ impl Vm {
         }
         self.mutator.backtrace.visit_values(&mut |v| rewrite(v));
         self.profiler.visit_values(&mut |v| rewrite(v));
-        for (slot, name) in &mut self.obarray_symbol_names {
+        for (slot, name) in &mut self.own_symbol_names {
             if obarray_symbols_live.contains(*slot) { rewrite(name); }
         }
         self.reclaim_obarray_symbols(&obarray_symbols_live.reached);
-        for name in self.permanent_symbol_names.values_mut().chain(self.uninterned_symbol_names.values_mut()) { rewrite(name); }
+        for name in self.permanent_symbol_names.values_mut() { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
             rewrite(&mut s.function);
@@ -1753,13 +1753,6 @@ impl Vm {
             for i in 0..self.caches.len() { empty_if_dead(self, i); }
         }
         self.caches_filled.clear();
-    }
-    /// After a full's mark: forget the uninterned symbols' names nothing
-    /// else kept, which `symbol-name' then makes again.
-    fn drop_dead_symbol_names(&mut self, symbols: &KeptSymbols, regions: &[bool]) {
-        let mut names = std::mem::take(&mut self.uninterned_symbol_names);
-        names.retain(|_, name| self.survives(symbols, regions, *name));
-        self.uninterned_symbol_names = names;
     }
     /// Under verify, after any collection: no call cache names a freed
     /// entry, which a fill no record saw would leave (`caches_filled`). An
@@ -2042,7 +2035,7 @@ impl Vm {
     /// sweeps. The colours stay in the tables (`Table::marked'); the rest is
     /// returned.
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
-        let in_obarray = self.slot_set(self.obarray_symbol_names.keys());
+        let in_obarray = self.slot_set(self.own_symbol_names.keys());
         let marked = self.mark_heap(roots, &in_obarray, MarkFor::Only { keep_weak }, 1, &mut Lap(None)).expect("no key ends it");
         let Marked { code_marks, state, .. } = marked;
         MarkedSet { code_marks, obarray_symbols_live: state.obarray_symbols_live.reached, region_marks: state.region_marks,
@@ -2066,7 +2059,7 @@ impl Vm {
         if minor_changed.is_none() {
             for (id, entry) in &self.conditions.entries {
                 let custom = id.value().index_if(7).and_then(|n| n.checked_sub(1))
-                    .is_some_and(|slot| self.obarray_symbol_names.contains_key(&slot));
+                    .is_some_and(|slot| self.own_symbol_names.contains_key(&slot));
                 if !custom {
                     for &(key, value) in &entry.properties { pending.extend([key, value]); }
                 }
@@ -2272,7 +2265,7 @@ impl Vm {
         let v = handed.value();
         if v.tag() == 7 {
             let slot = v.payload() as usize - 1;
-            if let Some(&name) = self.obarray_symbol_names.get(&slot) && state.obarray_symbols_live.insert(slot) {
+            if let Some(&name) = self.own_symbol_names.get(&slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
                 pending.extend([name, s.raw_value(), s.function, s.plist]);
                 if let Some(entry) = self.conditions.entries.get(&conditions::SymbolId::new(v).unwrap()) {
