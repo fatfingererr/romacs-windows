@@ -3644,6 +3644,7 @@ dependencies = [
  "romacs-font-materializer",
  "romacs-imaging",
  "romacs-infra",
+ "romacs-logo",
  "romacs-renderer-wgpu",
  "romacs-scene",
  "romacs-test-fonts",

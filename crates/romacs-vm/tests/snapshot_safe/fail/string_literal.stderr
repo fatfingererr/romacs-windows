@@ -59,3 +59,19 @@ help: the trait `Schema` is implemented for `str`
   | unsized_text!(str, std::path::Path, std::ffi::OsStr);
   | ---------------------------------------------------- in this macro invocation
   = note: this error originates in the derive macro `romacs_snapshot::Snapshot` which comes from the expansion of the macro `unsized_text` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `&str: Schema` is not satisfied
+ --> tests/snapshot_safe/fail/string_literal.rs:3:10
+  |
+3 | #[derive(romacs_snapshot::Snapshot)]
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Schema` is not implemented for `&str`
+  |
+help: the trait `Schema` is implemented for `str`
+ --> $WORKSPACE/crates/romacs-snapshot/src/schema/impls.rs
+  |
+  |             impl Schema for $t {
+  |             ^^^^^^^^^^^^^^^^^^
+...
+  | unsized_text!(str, std::path::Path, std::ffi::OsStr);
+  | ---------------------------------------------------- in this macro invocation
+  = note: this error originates in the derive macro `romacs_snapshot::Snapshot` which comes from the expansion of the macro `unsized_text` (in Nightly builds, run with -Z macro-backtrace for more info)

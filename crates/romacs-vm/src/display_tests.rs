@@ -1,4 +1,48 @@
 use super::*;
+
+#[test]
+fn idle_frame_snapshots_read_no_busy_badge_options_or_faces() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.leave_busy();
+    let resolutions = || BUSY_COLOR_RESOLUTIONS.with(std::cell::Cell::get);
+    let before = resolutions();
+    let first = vm.frame_snapshot(640, 480).unwrap();
+    assert_eq!(resolutions(), before + 1, "initial face revision");
+    for _ in 0..3 {
+        let next = vm.frame_snapshot(640, 480).unwrap();
+        assert_eq!(next.chrome.busy_caption, first.chrome.busy_caption);
+        assert_eq!(next.chrome.busy_plate, first.chrome.busy_plate);
+    }
+    assert_eq!(resolutions(), before + 1, "idle snapshots read cached colours");
+    for option in ["romacs-motion-reduced", "romacs-animation"] {
+        assert!(!vm.names.contains_key(option), "the snapshot must not look up {option}");
+    }
+    vm.eval_source_raw(r##"(defface font-lock-comment-face '((t (:foreground "#123456"))) "Comment.")"##).unwrap();
+    assert_eq!(vm.frame_snapshot(640, 480).unwrap().chrome.busy_caption, Some([0x12, 0x34, 0x56]));
+    assert_eq!(resolutions(), before + 2, "face changes refresh the cache once");
+}
+
+#[test]
+fn busy_badge_plate_uses_the_visible_minibuffer_host() {
+    let mut vm = Vm::new();
+    vm.ensure_windows().unwrap();
+    let background = vm.intern("background-color");
+    let ink = vm.eval_source_raw(r##""#293842""##).unwrap();
+    let top = vm.selected_top_frame();
+    let geometry = crate::frame::ChildGeometry { left: 10, top: 10, width: 280, height: 80, border: 0 };
+    let child = vm.allocate_child_frame(top, vm.buffer_cell(), geometry, vec![(background, ink)]).unwrap();
+    let child_id = vm.frame(child).unwrap().id;
+    vm.frame_mut(child).unwrap().visible = true;
+    let fallback = vm.frame_snapshot(640, 480).unwrap().chrome.busy_plate;
+    let child = vm.frame_of_id(child_id).unwrap();
+    vm.host_minibuffer(vm.selected_top_frame(), Some(child)).unwrap();
+    assert_eq!(vm.frame_snapshot(640, 480).unwrap().chrome.busy_plate, Some(([0x29, 0x38, 0x42], 0.0)));
+    let child = vm.frame_of_id(child_id).unwrap();
+    vm.frame_mut(child).unwrap().visible = false;
+    assert_eq!(vm.frame_snapshot(640, 480).unwrap().chrome.busy_plate, fallback);
+}
+
 #[test]
 fn snapshot_survives_source_string_and_property_compaction() {
     let mut vm = Vm::new();
