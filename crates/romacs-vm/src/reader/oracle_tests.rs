@@ -1014,6 +1014,8 @@ fn reader_callback_partials_and_source_survive_compaction() {
             shorthands: false,
             token: Vec::new(),
             items: Vec::new(),
+            literal: Vec::new(),
+            lisp_ran: false,
             at: 0,
             lookahead: None,
             error: None,

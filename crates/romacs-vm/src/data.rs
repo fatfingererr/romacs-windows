@@ -427,6 +427,14 @@ impl LispString {
         self.byte_offset(c)
             .map(|b| crate::lstring::string_char(&self.bytes[b..]).0)
     }
+    /// Character C begins at byte B, as a reader that walked the unchanged
+    /// string there found: kept as the cursor `byte_offset` starts from, so
+    /// the next lookup at C costs nothing.
+    pub(crate) fn note_offset(&self, c: coordinates::CharOffset, b: usize) {
+        if c.0 <= self.chars && b <= self.bytes.len() {
+            self.cursors[0].set((c.0, b));
+        }
+    }
     pub(super) fn byte_offset(&self, c: coordinates::CharOffset) -> Option<usize> {
         let target = c.0;
         if target > self.chars {
@@ -696,6 +704,13 @@ impl Vm {
     /// `string_char_to_byte`), so reads at increasing FROM cost the
     /// characters stepped, not FROM; a unibyte or ASCII text's directly.
     /// Empty past the end; None for no string.
+    /// The string VALUE's character CHARACTER begins at byte BYTE: kept for
+    /// its next offset lookup (`LispString::note_offset`).
+    pub(crate) fn note_string_offset(&self, value: Value, character: usize, byte: usize) {
+        if let Some(Object::String(s) | Object::RawString(s)) = self.object_if(value) {
+            s.note_offset(coordinates::CharOffset(character), byte);
+        }
+    }
     pub(crate) fn str_view_from(&self, value: Value, from: usize) -> Option<crate::lstring::StrView<'_>> {
         let view = self.str_view(value)?;
         if from >= view.chars {

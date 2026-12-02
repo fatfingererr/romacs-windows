@@ -123,9 +123,9 @@ impl Vm {
                 while out.len() < n && at < end {
                     // An ASCII run is taken from the text where it lies; ASCII
                     // is never a raw byte's placeholder, so it is its own code.
-                    let ascii = b.chunk_from(at).iter().take((end - at).min(n - out.len())).take_while(|c| c.is_ascii()).count();
+                    let room = (end - at).min(n - out.len());
+                    let ascii = push_ascii(&mut out, b.chunk_from(at), room);
                     if ascii > 0 {
-                        out.extend(b.chunk_from(at)[..ascii].iter().map(|&c| (u32::from(c), 1)));
                         at += ascii;
                         continue;
                     }
@@ -212,6 +212,19 @@ pub(super) fn string_char(vm: &mut Vm, (root, byte): (usize, usize)) -> Result<(
 pub(super) fn width_u8(width: usize) -> u8 {
     u8::try_from(width).unwrap_or(u8::MAX)
 }
+/// The ASCII run at the start of BYTES, at most N of it, pushed onto OUT as
+/// a chunk holds characters (each its own code, one byte wide), in one
+/// pass: how many.
+fn push_ascii(out: &mut Vec<(u32, u8)>, bytes: &[u8], n: usize) -> usize {
+    let start = out.len();
+    for &c in &bytes[..bytes.len().min(n)] {
+        if !c.is_ascii() {
+            break;
+        }
+        out.push((u32::from(c), 1));
+    }
+    out.len() - start
+}
 /// Up to N characters of the string stream rooted at ROOT from BYTE: each
 /// one's code and width, as `string_char` reads them one at a time.
 pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usize)) -> Result<Vec<(u32, u8)>> {
@@ -222,9 +235,9 @@ pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usiz
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
         // An ASCII run is its own codes, one byte each, in either representation.
-        let ascii = bytes.get(byte..).unwrap_or_default().iter().take(n - out.len()).take_while(|c| c.is_ascii()).count();
+        let room = n - out.len();
+        let ascii = push_ascii(&mut out, bytes.get(byte..).unwrap_or_default(), room);
         if ascii > 0 {
-            out.extend(bytes[byte..byte + ascii].iter().map(|&c| (u32::from(c), 1)));
             byte += ascii;
             continue;
         }
@@ -358,17 +371,17 @@ pub(super) fn atom(vm: &mut Vm, (token, escaped, shorthands): (&str, bool, bool)
 }
 /// The string literal of the characters S: multibyte when UNICODE (GNU
 /// `read_string_literal`: only for a character above 127 that is not a raw byte).
-pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (Vec<u32>, bool)) -> usize {
+pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize {
     let value = if unicode {
         let mut bytes = Vec::new();
-        for c in s {
+        for &c in s {
             let mut encoded = [0; 5];
             let n = crate::lstring::char_string(c, &mut encoded);
             bytes.extend_from_slice(&encoded[..n]);
         }
         vm.make_lisp_string(bytes, true)
     } else {
-        let bytes = s.into_iter().map(|c| if c >= 0x3fff80 { (c - 0x3fff00) as u8 } else { c as u8 }).collect::<Vec<_>>();
+        let bytes = s.iter().map(|&c| if c >= 0x3fff80 { (c - 0x3fff00) as u8 } else { c as u8 }).collect::<Vec<_>>();
         // A unibyte literal with bytes above 127 ("\351") is a byte string;
         // ASCII keeps its string slot.
         if bytes.is_ascii() {
@@ -395,9 +408,10 @@ pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, &[usize], Opt
     };
     keep(vm, value)
 }
-/// `(SYMBOL VALUE)', each rooted: a quote, backquote, comma or `#''.
-pub(super) fn prefixed(vm: &mut Vm, (symbol, value): (usize, usize)) -> usize {
-    let list = vm.list_value(&[vm.mutator.external_roots[symbol], vm.mutator.external_roots[value]]);
+/// `(HEAD VALUE)', VALUE rooted: a quote, backquote, comma or `#''.
+pub(super) fn prefixed(vm: &mut Vm, head: crate::Known, value: usize) -> usize {
+    let head = vm.known_symbol(head);
+    let list = vm.list_value(&[head, vm.mutator.external_roots[value]]);
     keep(vm, list)
 }
 /// GNU lread.c `read_bool_vector`'s object: LENGTH bits from the string rooted
