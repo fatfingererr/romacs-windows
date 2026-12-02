@@ -21,6 +21,10 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str)> {
         ("marker_point_2_nil", "(with-temp-buffer (insert \"abcd\") (goto-char 2) (let ((m (copy-marker 2 nil))) (list (princ \"λЖ\" m) (point) (marker-position m) (buffer-string))))", "(\"λЖ\" 4 4 \"aλЖbcd\")"),
         ("marker_point_2_t", "(with-temp-buffer (insert \"abcd\") (goto-char 2) (let ((m (copy-marker 2 t))) (list (princ \"λЖ\" m) (point) (marker-position m) (buffer-string))))", "(\"λЖ\" 4 4 \"aλЖbcd\")"),
         ("marker_point_4_nil", "(with-temp-buffer (insert \"abcd\") (goto-char 4) (let ((m (copy-marker 2 nil))) (list (princ \"λЖ\" m) (point) (marker-position m) (buffer-string))))", "(\"λЖ\" 6 4 \"aλЖbcd\")"),
+        // print.c: a unibyte string's raw byte is its raw-byte character
+        // to prin1 (print_object), the byte itself to princ (print_string_1).
+        ("raw_bytes_to_callback", "(let (out) (prin1 \"caf\\303\\251\" (lambda (c) (setq out (cons c out)))) (princ \"caf\\303\\251\" (lambda (c) (setq out (cons c out)))) (princ (list \"\\303\") (lambda (c) (setq out (cons c out)))) (nreverse out))", "(34 99 97 102 4194243 4194217 34 99 97 102 195 169 40 195 41)"),
+        ("raw_bytes_to_unibyte", "(with-temp-buffer (set-buffer-multibyte nil) (prin1 \"a\\303\" (current-buffer)) (print \"b\\303\" (current-buffer)) (vconcat (buffer-string)))", "[34 97 195 34 10 34 98 195 34 10]"),
         ("marker_point_4_t", "(with-temp-buffer (insert \"abcd\") (goto-char 4) (let ((m (copy-marker 2 t))) (list (princ \"λЖ\" m) (point) (marker-position m) (buffer-string))))", "(\"λЖ\" 6 4 \"aλЖbcd\")"),
     ]
 }

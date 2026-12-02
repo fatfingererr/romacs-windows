@@ -1,6 +1,7 @@
 mod message_log;
 
 use super::*;
+use crate::eval_data::PrintTarget;
 impl Leaf<'_> {
     pub(crate) fn format_message(&mut self, template: Value, arguments: &[Value]) -> std::result::Result<Value, Fault> {
         self.string_view(template)?;
@@ -62,7 +63,7 @@ impl Leaf<'_> {
     pub(crate) fn print_text(&mut self, object: Value, quoted: bool, overrides: Value, stream: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
         // The text is made before any of it is output: a print stops anywhere.
-        let render = |cx: &mut Self| cx.printing(overrides, stream, |vm, overrides, buffer| vm.print_render_answered(object, quoted, overrides, buffer, answers.clone()));
+        let render = |cx: &mut Self| cx.printing(overrides, stream, |vm, overrides, target| vm.print_render_answered(object, quoted, overrides, target, answers.clone()));
         let text = self.quittable(|cx| match render(cx) {
             Err(Fault::Error(stopped)) if stopped == crate::eval_data::PRINT_STOPPED => { cx.native_poll()?; render(cx) }
             text => text,
@@ -72,14 +73,14 @@ impl Leaf<'_> {
 
     /// The unreadable objects OBJECT's print to STREAM meets, in order.
     pub(crate) fn print_unreadables(&mut self, object: Value, quoted: bool, overrides: Value, stream: Value) -> std::result::Result<Vec<Value>, Fault> {
-        self.printing(overrides, stream, |vm, overrides, buffer| vm.print_unreadables(object, quoted, overrides, buffer))
+        self.printing(overrides, stream, |vm, overrides, target| vm.print_unreadables(object, quoted, overrides, target))
     }
 
     /// `prin1-to-string''s text: printed into a multibyte buffer, as GNU's
     /// ` prin1' buffer is, each unreadable object taking the next of ANSWERS.
     pub(crate) fn print_string(&mut self, object: Value, quoted: bool, overrides: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
-        let render = |cx: &mut Self| cx.vm.print_render_answered(object, quoted, overrides, true, answers.clone()).map_err(Fault::Error);
+        let render = |cx: &mut Self| cx.vm.print_render_answered(object, quoted, overrides, PrintTarget::Buffer, answers.clone()).map_err(Fault::Error);
         let text = self.quittable(|cx| match render(cx) {
             Err(Fault::Error(stopped)) if stopped == crate::eval_data::PRINT_STOPPED => { cx.native_poll()?; render(cx) }
             text => text,
@@ -93,10 +94,10 @@ impl Leaf<'_> {
     }
 
     /// PRINT run with the print's settings for STREAM: its overrides (a
-    /// unibyte buffer escapes multibyte text) and whether it is a multibyte
-    /// buffer, the buffer current meanwhile.
+    /// unibyte buffer escapes multibyte text) and its target, the buffer
+    /// current meanwhile.
     fn printing<T>(&mut self, mut overrides: Value, stream: Value,
-                   print: impl FnOnce(&mut Vm, Value, bool) -> crate::Result<T>) -> std::result::Result<T, Fault> {
+                   print: impl FnOnce(&mut Vm, Value, PrintTarget) -> crate::Result<T>) -> std::result::Result<T, Fault> {
         let buffer = self.print_buffer(stream)?;
         if let Some(buffer) = buffer {
             if self.kind(buffer) == Kind::ByteBuffer {
@@ -109,10 +110,20 @@ impl Leaf<'_> {
         }
         let current = if buffer.is_some() { Some(self.current_buffer()?) } else { None };
         if let Some(buffer) = buffer { self.vm.set_buffer_cell(buffer); }
-        let multibyte = buffer.is_some_and(|buffer| self.kind(buffer) == Kind::Buffer);
-        let result = print(self.vm, overrides, multibyte);
+        let target = self.print_target(stream, buffer);
+        let result = print(self.vm, overrides, target);
         if let Some(current) = current { self.vm.set_buffer_cell(current); }
         result.map_err(Fault::Error)
+    }
+
+    /// STREAM's target, BUFFER being the buffer it prints into.
+    fn print_target(&self, stream: Value, buffer: Option<Value>) -> PrintTarget {
+        match buffer {
+            Some(buffer) if self.kind(buffer) == Kind::Buffer => PrintTarget::Buffer,
+            Some(_) => PrintTarget::Stream,
+            None if stream == Value::TRUE => PrintTarget::Stream,
+            None => PrintTarget::Callback,
+        }
     }
 
     fn print_buffer(&self, stream: Value) -> std::result::Result<Option<Value>, Fault> {
@@ -131,18 +142,25 @@ impl Leaf<'_> {
     }
 
     /// A string prints as itself, unless an earlier print numbered it or
-    /// its raw bytes take octal escapes in a multibyte buffer.
+    /// its raw bytes print otherwise: as octal escapes in a multibyte
+    /// buffer, as raw-byte characters (or escapes) to the stream.
     pub(crate) fn princ_text(&mut self, object: Value, stream: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let continuous = self.intern("print-continuous-numbering");
         let continuous = self.variable_value(continuous)?.is_some_and(|v| v != Value::NIL);
         if continuous || !matches!(self.kind(object), Kind::String | Kind::Bytes) {
             return self.print_text(object, false, Value::NIL, stream, answers);
         }
-        if !self.string_view(object)?.is_multibyte() && self.print_buffer(stream)?.is_some_and(|buffer| self.kind(buffer) == Kind::Buffer) {
-            let text = self.vm.print_plain_string(object).map_err(Fault::Error)?;
-            return Ok(self.vm.printed_value(&text));
-        }
-        Ok(object)
+        let view = self.string_view(object)?;
+        if view.is_multibyte() || view.bytes().is_ascii() { return Ok(object); }
+        let target = match self.print_buffer(stream)? {
+            Some(buffer) if self.kind(buffer) == Kind::Buffer => PrintTarget::Buffer,
+            None if stream == Value::TRUE => PrintTarget::Stream,
+            _ => return Ok(object),
+        };
+        let nonascii = self.intern("print-escape-nonascii");
+        let nonascii = self.variable_value(nonascii)?.is_some_and(|v| v != Value::NIL);
+        let text = self.vm.print_plain_string(object, target, nonascii).map_err(Fault::Error)?;
+        Ok(self.vm.printed_value(&text))
     }
 
     /// Whether printing TEXT to the buffer or marker STREAM runs Lisp.
@@ -225,7 +243,9 @@ impl Leaf<'_> {
         let hooks = self.intern("inhibit-modification-hooks");
         let multibyte = self.buffer_multibyte()?;
         let bytes = if !multibyte && view.is_multibyte() {
-            view.chars().map(|code| u8::try_from(code).map_err(|_| Fault::NotUnicode(text))).collect::<std::result::Result<Vec<_>, _>>()?
+            // A raw-byte character goes in as its byte (CHAR_TO_BYTE8).
+            view.chars().map(|code| u8::try_from(code.checked_sub(crate::lstring::BYTE8_OFFSET).unwrap_or(code))
+                .map_err(|_| Fault::NotUnicode(text))).collect::<std::result::Result<Vec<_>, _>>()?
         } else { view.bytes().to_vec() };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let buffer = self.current_buffer()?;

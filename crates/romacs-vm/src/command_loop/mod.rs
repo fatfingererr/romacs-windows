@@ -21,6 +21,7 @@ use crate::prim::{Fault, ReadCall, land};
 use crate::{Value, Vm, threaded};
 
 pub(crate) mod stream;
+mod dispatch;
 mod keyremap;
 mod keyseq;
 mod read_char;
@@ -189,6 +190,21 @@ names! {
     Undefined = "undefined",
     UndoAutoAddBoundary = "undo-auto--add-boundary",
     RomacsCommandExecute = "romacs--command-execute",
+    CommandExecute = "command-execute",
+    CallInteractively = "call-interactively",
+    RomacsDeleteSelectionBeforeCommand = "romacs-delete-selection-before-command",
+    DeleteSelection = "delete-selection",
+    Disabled = "disabled",
+    ByteObsoleteInfo = "byte-obsolete-info",
+    Autoload = "autoload",
+    DebugOnNextCall = "debug-on-next-call",
+    UndoAutoBoundaries = "undo-auto--boundaries",
+    UndoAutoEnsureBoundary = "undo-auto--ensure-boundary",
+    UndoAutoNeedsBoundaryP = "undo-auto--needs-boundary-p",
+    AddToList = "add-to-list",
+    UndoAutoThisCommandAmalgamating = "undo-auto--this-command-amalgamating",
+    UndoAutoUndoablyChangedBuffers = "undo-auto--undoably-changed-buffers",
+    BufferUndoList = "buffer-undo-list",
     RomacsFinalizeKbdMacroChars = "romacs--finalize-kbd-macro-chars",
     RunHooks = "run-hooks",
     ActivateMarkHook = "activate-mark-hook",
