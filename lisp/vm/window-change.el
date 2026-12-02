@@ -14,7 +14,9 @@
 ;; buffer-locally with the window and then by default with the frame, then
 ;; `window-configuration-change-hook' and `window-state-change-hook'; then
 ;; the state is recorded for the next run, and for `window-old-buffer' and
-;; its siblings.  An owner runs only the buffer-local functions
+;; its siblings.  The diff and the record are native
+;; (`romacs--window-change-plan', `romacs--window-change-record'); this
+;; file runs the calls a change made due.  An owner runs only the buffer-local functions
 ;; (`romacs--window-change-local-only').  GNU records the state in each
 ;; window and flags a frame
 ;; whose windows changed; here the record is a list per frame and a
@@ -36,15 +38,6 @@ buffer-local window change functions run, and not
 
 (defvar romacs--old-selected-window nil "window.c old_selected_window.")
 (defvar romacs--old-selected-frame nil "window.c old_selected_frame.")
-
-(defun romacs--window-change-state (window)
-  (list window (window-buffer window) (window-pixel-width window) (window-pixel-height window)
-        (window-body-width window t) (window-body-height window t)))
-
-(defun romacs--window-change-windows (frame)
-  "FRAME's live windows in GNU's window_sub_list order, the minibuffer's
-last when it is FRAME's own."
-  (window-list frame t (frame-first-window frame)))
 
 (defun romacs--window-change-call (function argument)
   "safe_calln: FUNCTION with ARGUMENT, an error reported, not raised."
@@ -105,61 +98,32 @@ If FRAME is omitted or nil, it defaults to the selected frame."
 
 (defun romacs--run-window-change-functions ()
   "window.c run_window_change_functions, then window_change_record."
+  (unwind-protect
+      (let ((plan (romacs--window-change-plan)))
+        (when plan (romacs--window-change-run plan)))
+    (romacs--window-change-record)))
+
+(defun romacs--window-change-run (plan)
+  "Make PLAN's calls, those `romacs--window-change-plan' found due, in
+order: a window's (local SYMBOL BUFFER WINDOW CHECK-LIVE) runs BUFFER's
+own SYMBOL functions with WINDOW, while it lives when CHECK-LIVE; a
+frame's (frame FRAME BUFFER SIZE SELECTION DELETED) its default ones
+for what changed.  Then `window-state-change-hook', when a frame's state
+changed."
   (let ((inhibit-redisplay t)
-        (selected-frame-change (not (eq (selected-frame) romacs--old-selected-frame)))
         (state-change-hook nil))
-    (unwind-protect
-        (dolist (frame (frame-list))
-          (when (and (frame-live-p frame) (not (frame-parameter frame 'tooltip)))
-            (let* ((recorded (cdr (assq frame romacs--window-change-record)))
-                   (old-selected (car recorded))
-                   (old-states (nth 1 recorded))
-                   (windows (romacs--window-change-windows frame))
-                   (states (mapcar #'romacs--window-change-state windows))
-                   (window-change (or (null recorded) (not (equal states old-states))))
-                   (frame-selected-change (and selected-frame-change
-                                               (or (eq frame romacs--old-selected-frame)
-                                                   (eq frame (selected-frame)))))
-                   (selected-window-change (not (eq old-selected (frame-selected-window frame))))
-                   (buffer-change nil) (size-change nil))
-              (when (or window-change frame-selected-change selected-window-change)
-                (dolist (state states)
-                  (let* ((window (car state))
-                         (buffer (nth 1 state))
-                         (old (assq window old-states))
-                         (window-buffer-change (and window-change (or (null old) (not (eq buffer (nth 1 old))))))
-                         (window-size-change (and window-change
-                                                  (or window-buffer-change
-                                                      (not (equal (nthcdr 2 state) (nthcdr 2 old))))))
-                         (selection (or (and frame-selected-change
-                                             (or (eq window romacs--old-selected-window)
-                                                 (eq window (selected-window))))
-                                        (and selected-window-change
-                                             (or (eq window old-selected)
-                                                 (eq window (frame-selected-window frame)))))))
-                    (setq buffer-change (or buffer-change window-buffer-change)
-                          size-change (or size-change window-size-change))
-                    (save-current-buffer
-                      (when window-buffer-change
-                        (when (and old (buffer-live-p (nth 1 old)))
-                          (romacs--window-change-locally 'window-buffer-change-functions (nth 1 old) window))
-                        (romacs--window-change-locally 'window-buffer-change-functions buffer window))
-                      (when (and window-size-change (window-live-p window))
-                        (romacs--window-change-locally 'window-size-change-functions buffer window))
-                      (when (and selection (window-live-p window))
-                        (romacs--window-change-locally 'window-selection-change-functions buffer window))
-                      (when (and (or window-buffer-change window-size-change selection) (window-live-p window))
-                        (romacs--window-change-locally 'window-state-change-functions buffer window)))))
-                (when (and (frame-live-p frame)
-                           (romacs--window-change-frame
-                            frame buffer-change size-change
-                            (or frame-selected-change selected-window-change)
-                            (< (length states) (length old-states))))
-                  (setq state-change-hook t))))))
-      (when (and state-change-hook (default-value 'window-state-change-hook))
-        (condition-case err (run-hooks 'window-state-change-hook)
-          (error (message "Error in window-state-change-hook: %S" err))))
-      (romacs--window-change-record))))
+    (dolist (call plan)
+      (if (eq (car call) 'local)
+          (let ((window (nth 3 call)))
+            (when (or (null (nth 4 call)) (window-live-p window))
+              (save-current-buffer
+                (romacs--window-change-locally (nth 1 call) (nth 2 call) window))))
+        (when (and (frame-live-p (nth 1 call))
+                   (apply #'romacs--window-change-frame (cdr call)))
+          (setq state-change-hook t))))
+    (when (and state-change-hook (default-value 'window-state-change-hook))
+      (condition-case err (run-hooks 'window-state-change-hook)
+        (error (message "Error in window-state-change-hook: %S" err))))))
 
 (defun romacs--window-change-frame (frame buffer-change size-change selection-change deleted)
   "FRAME's default window change functions for what changed in its
@@ -181,19 +145,6 @@ or went; non-nil when `window-state-change-hook' is due.  In an owner
     (when (or size-change deleted)
       (romacs--run-window-configuration-change-hook frame local-only))
     (and state (not local-only))))
-
-(defun romacs--window-change-record ()
-  "window.c window_change_record: each live frame's selected window and
-its windows' buffers and sizes, and the selected window and frame."
-  (setq romacs--window-change-record
-        (delq nil (mapcar (lambda (frame)
-                            (and (frame-live-p frame)
-                                 (list frame (frame-selected-window frame)
-                                       (mapcar #'romacs--window-change-state
-                                               (romacs--window-change-windows frame)))))
-                          (frame-list)))
-        romacs--old-selected-window (selected-window)
-        romacs--old-selected-frame (selected-frame)))
 
 (defun romacs--window-change-old (window index)
   (let* ((window (or window (selected-window)))
