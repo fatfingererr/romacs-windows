@@ -78,8 +78,15 @@ call fails the owner is `refused', and killed: a zygote refused meanwhile
 \(its preparation failed, say) settles its calls with
 `isolate-zygote-refused' and the reason, a feature absent in it with
 `owner-unprepared'.  `isolate-process-limit' without room for its
-process; `isolate-zygote-refused' when REQUIRE's zygote was refused."
-  (let* ((zygote (gethash require romacs--isolate-zygotes))
+process; `isolate-zygote-refused' when REQUIRE's zygote was refused.
+
+The owner starts with the session as its last live image held it
+\(lisp/vm/live-image.el), not what was set or changed since; from then on
+it sees only what its calls give it, as an Erlang process does.  When
+REQUIRE names a feature the image lacks, it starts from the world, as
+without an image (`romacs--isolate-zygote-key')."
+  (let* ((key (romacs--isolate-zygote-key require))
+         (zygote (gethash key romacs--isolate-zygotes))
          ;; One gone or stale is replaced, and counts until it is reaped.
          (usable (and zygote (memq (aref zygote 3) '(preparing ready))
                       (not (romacs--isolate-gone-p (aref zygote 1)))
@@ -91,8 +98,8 @@ process; `isolate-zygote-refused' when REQUIRE's zygote was refused."
     ;; refused at once.  Owners count against `isolate-process-limit'
     ;; among themselves and the pool's processes, and end no worker for
     ;; room (`romacs--isolate-admission').
-    (unless (and (romacs--isolate-admit-p 'owner require (if usable 1 2))
-                 (setq zygote (romacs--isolate-zygote-for require t)))
+    (unless (and (romacs--isolate-admit-p 'owner key (if usable 1 2))
+                 (setq zygote (romacs--isolate-zygote-for key t)))
       (signal 'isolate-process-limit (list (length romacs--isolates) (isolate--process-limit))))
     (let* ((isolate (romacs--isolate-zygote-child zygote))
            (start (progn (aset isolate 10 'owner)
