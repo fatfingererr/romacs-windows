@@ -610,9 +610,18 @@ scaling_live.py --record profiles a probe's body alone this way."
       (call-process "sh" nil nil nil "-c" (format "printf '%s\\n' > %s" command (shell-quote-argument fifo)))
       (sleep-for 0.1))))
 
-(defun scaling-run (name n)
-  "Run batch probe NAME at size N: print its counted instructions."
+(defvar scaling--offset nil
+  "Conses kept live before a batch probe's setup (`scaling-run').")
+
+(defun scaling-run (name n &optional offset)
+  "Run batch probe NAME at size N: print its counted instructions.
+With OFFSET, first keep that many conses live: the heap a probe sets up
+in then lies elsewhere, which the runner varies to count work, not where
+objects landed."
   (require 'json)
+  (setq scaling--offset (make-list (or offset 0) nil))
+  (let ((tail scaling--offset) (i 0))
+    (while tail (setcar tail (cons i i)) (setq tail (cdr tail) i (1+ i))))
   (let* ((plist (scaling--probe name))
          (it (funcall (plist-get plist :setup) n))
          (body (plist-get plist :body))

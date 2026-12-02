@@ -305,9 +305,6 @@ impl RenderApp {
         self.synchronize_image_residency();
         self.process_pending_images();
         self.refresh_faces_from_frames();
-        self.apply_primary_fallback_visual_cursor_animations();
-        self.frame_windows
-            .apply_top_level_visual_cursor_animations();
     }
 
     /// Advance the displayed frame rate against the frame's own clock.
@@ -441,16 +438,6 @@ impl RenderApp {
         }
         self.faces = faces;
         self.faces_signature = signature;
-    }
-
-    fn apply_primary_fallback_visual_cursor_animations(&mut self) {
-        if let Some(primary_frame) = self
-            .frame_windows
-            .primary_window_mut()
-            .map(|ws| &mut ws.render)
-        {
-            primary_frame.apply_visual_cursor_animations();
-        }
     }
 }
 

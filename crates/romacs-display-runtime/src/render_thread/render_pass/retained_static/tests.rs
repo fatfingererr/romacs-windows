@@ -31,7 +31,6 @@ fn the_retained_front_layer_excludes_filled_boxes() {
     let mut render = super::GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut frame = cursor_frame();
     render.set_current_frame(Some(frame.clone()));

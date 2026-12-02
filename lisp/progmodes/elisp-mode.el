@@ -745,6 +745,9 @@ be used instead.
 \\{emacs-lisp-mode-map}"
   :group 'lisp
   (defvar project-vc-external-roots-function)
+  ;; `lisp-mode-variables' shares its constant tail with every Lisp mode's
+  ;; buffers: change a copy, or `lisp-data-mode' buffers get the props below.
+  (setq font-lock-defaults (copy-tree font-lock-defaults))
   (setcar font-lock-defaults
           '(lisp-el-font-lock-keywords
             lisp-el-font-lock-keywords-1

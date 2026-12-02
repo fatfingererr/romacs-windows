@@ -109,15 +109,10 @@ impl RenderQualityPolicy {
         } else {
             QualityMode::Full
         };
-        let chosen = match mode {
-            QualityMode::Full => requested.clone(),
-            QualityMode::SoftwareCompatibility => software_compat_visual_config(requested),
-        };
-        let effective_visual_config = with_motion(chosen);
         Self {
             profile,
             mode,
-            effective_visual_config,
+            effective_visual_config: requested.clone(),
         }
     }
 
@@ -181,28 +176,6 @@ impl RenderQualityPolicy {
             apply_frame_post: self.frame_post_active(frame_post_installed),
         }
     }
-}
-
-/// CONFIG as the renderer runs it: under reduced motion
-/// (`romacs-motion-reduced', or the desktop's), motionless.
-pub(super) fn with_motion(config: VisualConfig) -> VisualConfig {
-    if config.motion.reduced { motionless(config) } else { config }
-}
-
-/// CONFIG with nothing moving: no glide, no morph.
-/// Every animation's switch is here, so reduced motion and a software
-/// adapter cannot drift apart.
-fn motionless(mut config: VisualConfig) -> VisualConfig {
-    config.cursor_motion.enabled = false;
-    config.cursor_look.morph = std::time::Duration::ZERO;
-    config
-}
-
-fn software_compat_visual_config(requested: &VisualConfig) -> VisualConfig {
-    // A software adapter redraws the whole surface for every frame of a
-    // motion.  Disabling it there is the honest setting, and it also costs
-    // nothing: the compositor builds no motion at all for a disabled spec.
-    motionless(requested.clone())
 }
 
 #[cfg(test)]

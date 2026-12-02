@@ -25,7 +25,6 @@ use super::state::{
 };
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use crate::host_types::GuiFrameGeometryHints;
-use romacs_display_protocol::frame_time::EventTime;
 use romacs_display_protocol::{
     DeviceScale, FrameRect, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent,
     PresentationFramePoint, PresentationId, PresentedHit, PresentedHitError, PresentedHitQuery,
@@ -277,7 +276,7 @@ pub(crate) struct GuiFrameRenderState {
     /// while carrying an empty or stale string.  Each native preedit event
     /// atomically replaces this complete value.
     pub(super) input_method: InputMethodState,
-    /// Text cursor animation state for this frame window.
+    /// The active cursor and the frame's focus as it shows.
     pub(super) cursor: CursorState,
     /// Last known pointer position in native root-surface logical coordinates.
     pub mouse_pos: (f32, f32),
@@ -421,13 +420,11 @@ impl GuiFrameRenderState {
         device: &wgpu::Device,
         scale_factor: f64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self::with_glyph_atlas(
             emacs_frame_id,
             Some(WgpuGlyphAtlas::new_with_scale(device, scale_factor as f32)),
             fps_enabled,
-            at,
         )
     }
 
@@ -441,9 +438,8 @@ impl GuiFrameRenderState {
     pub(super) fn new_without_device(
         emacs_frame_id: u64,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
-        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled, at)
+        Self::with_glyph_atlas(emacs_frame_id, None, fps_enabled)
     }
 
     /// The one construction path shared by the device and device-less
@@ -452,7 +448,6 @@ impl GuiFrameRenderState {
         emacs_frame_id: u64,
         glyph_atlas: Option<WgpuGlyphAtlas>,
         fps_enabled: bool,
-        at: EventTime,
     ) -> Self {
         Self {
             emacs_frame_id,
@@ -480,7 +475,7 @@ impl GuiFrameRenderState {
             child_opacity_src: None,
             applied_frame_alpha: 1.0,
             input_method: InputMethodState::default(),
-            cursor: CursorState::new(at),
+            cursor: CursorState::default(),
             mouse_pos: (0.0, 0.0),
             scroll_input: super::scroll_input::ScrollInput::default(),
             pointer_inside: false,
@@ -976,26 +971,12 @@ impl GuiFrameRenderState {
         self.compositor.dirty && self.compositor.current_frame.is_some()
     }
 
-    /// Whether only the cursor layer needs to reach the screen. Never true at
-    /// the same time as a content repaint is owed: the caller checks
-    /// [`Self::has_presentable_dirty_content`] first and that wins.
-    pub(super) fn has_presentable_cursor_change(&self) -> bool {
-        self.compositor.cursor_dirty && self.compositor.current_frame.is_some()
-    }
-
     pub(super) fn begin_presentable_render(&mut self) {
         self.compositor.dirty = false;
-        self.compositor.cursor_dirty = false;
     }
 
     pub(super) fn set_dirty(&mut self, dirty: bool) {
         self.compositor.dirty = dirty;
-        if dirty {
-            return;
-        }
-        // Starting a frame satisfies the cursor layer too: every render path
-        // draws the cursor.
-        self.compositor.cursor_dirty = false;
     }
 
     pub(super) fn clear_all_chrome_pressed(&mut self) {
@@ -1572,10 +1553,6 @@ impl GuiFrameWindowState {
         self.lifecycle.is_active() && self.render.has_presentable_dirty_content()
     }
 
-    pub(super) fn has_presentable_cursor_change(&self) -> bool {
-        self.lifecycle.is_active() && self.render.has_presentable_cursor_change()
-    }
-
     pub fn window(&self) -> Option<&Arc<dyn Window>> {
         self.lifecycle.window()
     }
@@ -1658,17 +1635,16 @@ impl GuiFrameWindowManager {
         frame: &FrameGlyphBuffer,
     ) -> Option<CursorTarget> {
         frame.active_cursor().map(|cursor| {
-            // Slide toward the exact rect the static cursor is drawn at -- the
-            // shared cursor_draw_rect -- not the grid-approximate cursor
-            // geometry. Under scaled fonts the two diverge and the animated box
-            // would strand itself as a second cursor.
+            // The exact rect the static cursor is drawn at -- the shared
+            // cursor_draw_rect -- not the grid-approximate cursor geometry,
+            // which under scaled fonts differs.
             let (x, y, width, height) = frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
                 cursor.ascent,
                 (cursor.x, cursor.y, cursor.width, cursor.height),
             );
-            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), cursor.style, emacs_frame_id)
+            CursorTarget::new(cursor.window_id.get(), (x, y, width, height), emacs_frame_id)
         })
     }
 
@@ -1722,7 +1698,7 @@ impl GuiFrameWindowManager {
             window_state.replay_pending_native_state(pixels, native.window.as_ref());
             let winit_id = native.window.id();
             let surface_state = native.surface_state();
-            window_state.render.cursor.seed_focus(native.window.has_focus());
+            window_state.render.cursor.set_focused(native.window.has_focus());
             self.primary_winit_id = Some(winit_id);
             window_state.lifecycle = FrameLifecycle::Active {
                 native,
@@ -1935,7 +1911,6 @@ impl GuiFrameWindowManager {
                         device,
                         scale_factor,
                         self.fps_enabled,
-                        romacs_display_protocol::frame_time::observe_platform_now(),
                     );
                     render.set_surface_state(
                         SurfaceState::from_device_size(
@@ -1946,7 +1921,7 @@ impl GuiFrameWindowManager {
                         )
                         .expect("native surface dimensions have finite logical extents"),
                     );
-                    render.cursor.seed_focus(window.has_focus());
+                    render.cursor.set_focused(window.has_focus());
                     self.windows.insert(
                         FrameKey::Adopted(req.emacs_frame_id),
                         GuiFrameWindowState {
@@ -2038,7 +2013,6 @@ impl GuiFrameWindowManager {
             render: GuiFrameRenderState::new_without_device(
                 frame,
                 false,
-                romacs_display_protocol::frame_time::observe_platform_now(),
             ),
         });
         self.adopt_primary_frame_id(frame);
@@ -2176,29 +2150,7 @@ impl GuiFrameWindowManager {
     pub(super) fn mark_active_top_level_visuals_dirty(&mut self) -> bool {
         let mut dirty = false;
         self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.mark_active_visuals_dirty();
-        });
-        dirty
-    }
-
-    pub(super) fn tick_top_level_cursor_animations(
-        &mut self,
-        at: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_cursor_animation(at);
-        });
-        dirty
-    }
-
-    pub(super) fn tick_top_level_cursor_size_animations(
-        &mut self,
-        at: romacs_display_protocol::frame_time::EventTime,
-    ) -> bool {
-        let mut dirty = false;
-        self.for_each_top_level_window_mut(|window_state| {
-            dirty |= window_state.render.tick_cursor_size_animation(at);
+            dirty |= window_state.render.compositor.mark_active_visuals_dirty();
         });
         dirty
     }
@@ -2217,12 +2169,6 @@ impl GuiFrameWindowManager {
             changed |= window_state.show_child_frame(frame_id);
         });
         changed
-    }
-
-    pub(super) fn sync_top_level_cursor_config(&mut self, defaults: &CursorState, dirty: bool) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.sync_cursor_config(defaults, dirty);
-        });
     }
 
     /// Tick child frame counters. The primary removal path is
@@ -2351,12 +2297,6 @@ impl GuiFrameWindowManager {
             window_state.render.compositor.dirty = true;
         }
         complete
-    }
-
-    pub(super) fn apply_top_level_visual_cursor_animations(&mut self) {
-        self.for_each_top_level_window_mut(|window_state| {
-            window_state.render.apply_visual_cursor_animations();
-        });
     }
 
     pub fn count(&self) -> usize {

@@ -181,9 +181,10 @@ impl RenderApp {
     /// granted under a reason of its own rather than rendered unattributed,
     /// unless a scene drawn ahead of this tick already did its work.
     fn grant_unexplained_tick(&mut self, emacs_fid: u64, plan: &mut super::frame_sched::FramePlan) -> bool {
-        let dirty = self.frame_windows.get(emacs_fid).is_some_and(|window_state| {
-            window_state.has_presentable_dirty_content() || window_state.has_presentable_cursor_change()
-        });
+        let dirty = self
+            .frame_windows
+            .get(emacs_fid)
+            .is_some_and(|window_state| window_state.has_presentable_dirty_content());
         let id = super::frame_sched::NativeWindowId(emacs_fid);
         *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
         if !plan.should_present {
@@ -398,7 +399,9 @@ impl RenderApp {
                 self.handle_window_focus_models(emacs_fid, focused);
                 if let Some(window) = self.frame_windows.get_by_winit_mut(window_id) {
                     window.render.compositor.focus_animations(focused);
-                    window.render.cursor.set_focused(focused, romacs_display_protocol::frame_time::observe_platform_now());
+                    if window.render.cursor.set_focused(focused) {
+                        window.render.mark_dirty();
+                    }
                 }
                 if !focused {
                     // Focus left: any modifier-side observation is stale
@@ -690,8 +693,7 @@ impl RenderApp {
                         if let Some(target) = self
                             .frame_windows
                             .primary_window()
-                            .map_or(&self.cursor_defaults, |ws| &ws.render.cursor)
-                            .target_cloned()
+                            .and_then(|ws| ws.render.cursor.target_cloned())
                         {
                             self.update_ime_cursor_area_if_needed(&target);
                         }
@@ -754,8 +756,7 @@ impl RenderApp {
                         if let Some(target) = self
                             .frame_windows
                             .primary_window()
-                            .map_or(&self.cursor_defaults, |ws| &ws.render.cursor)
-                            .target_cloned()
+                            .and_then(|ws| ws.render.cursor.target_cloned())
                         {
                             self.update_ime_cursor_area_if_needed(&target);
                         }

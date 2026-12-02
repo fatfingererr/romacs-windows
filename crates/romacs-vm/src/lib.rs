@@ -213,6 +213,7 @@ mod profiler;
 mod threaded;
 
 mod expand;
+mod match_save;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -1578,6 +1579,10 @@ pub struct Vm {
     /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
+    /// A parse that frame defers runs on a thread, whose landing wakes the
+    /// next (`land_treesit').
+    // GC_CLASS(Free)
+    treesit_running: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -2005,6 +2010,7 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
+            treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],
@@ -2791,6 +2797,9 @@ impl Vm {
         if !matches!(head, Form::Sym(name) if !name.starts_with("#:")) && !matches!(head, Form::Generated(_)) {
             return self.expr_now(b, f);
         }
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             return self.reach_thunk(b, f);
         }
@@ -2979,6 +2988,9 @@ impl Vm {
         }
     }
     fn expr_now(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        if let Some(body) = self.native_save_match_data(f) {
+            return self.save_match_data(b, body);
+        }
         // REENTRY(expand_macro, held): an open compiler builder holds collection
         if let Some(expanded) = self.expand_macro(f)? {
             return self.expr(b, &expanded);

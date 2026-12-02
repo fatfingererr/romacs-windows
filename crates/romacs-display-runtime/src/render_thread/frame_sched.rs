@@ -144,7 +144,6 @@ pub(crate) enum Cadence {
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum DemandReason {
     EditorCommit,
-    CursorAnimation,
     FiniteEffect,
     Video,
     /// Animated shader surfaces visible in a composited frame

@@ -1,9 +1,9 @@
 //! GNU editfns.c Fmessage through xdisp.c message3: log the text to the
 //! `messages-buffer-name' buffer, then show it unless `inhibit-message'.
 //!
-//! The log is message_dolog's Lisp half (lisp/vm/message.el), installed by
-//! one `Step::Call' of `eval' the first time a message is logged, as
-//! insdel.rs installs its own.
+//! The log is message_dolog's Lisp half (lisp/vm/message.el), installed
+//! with the VM's prelude, or in a VM that skipped it by one `Step::Call' of
+//! `eval' the first time a message is logged, as insdel.rs installs its own.
 use super::*;
 use std::io::Write;
 

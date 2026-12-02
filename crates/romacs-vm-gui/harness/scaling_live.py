@@ -27,7 +27,10 @@ N is refused: its exponent would measure the probe's own overhead.  A
 keeps a native frame per form fails it long before it exhausts the stack.
 
 Batch probes run as `BINARY -Q --batch -l probes.el --eval (scaling-run ...)'
-sessions restored from a batch world prepared once, in a store every job
+sessions restored from a batch world prepared once, three a size, each with
+another number of conses kept live before the setup (HEAP_OFFSETS): the
+work counted is their median, so a size's count does not depend on where
+the heap happened to put the probe's objects.  The sessions share a store every job
 shares (OUTPUT/worlds); each job's sessions run in a private
 HOME of its own.  GUI probes (:gui) run as `BINARY -Q --loadup' windows,
 restored from the GUI world prepared in their HOME's own store (a GUI world
@@ -81,6 +84,9 @@ HERE = Path(__file__).resolve().parent
 PROBES = HERE / 'scaling' / 'probes.el'
 MIN_WORK = 1_000_000
 STACK_SLACK = 64 * 1024
+# Conses kept live before a batch probe's setup, one session each: a count
+# is their median (`run_batch_probe').
+HEAP_OFFSETS = (0, 1000, 5000)
 DEFAULT_BUDGET = 1.25
 # The share of an :idle GUI probe's steps a stray paint may set aside.
 IDLE_ODD = 0.1
@@ -314,11 +320,22 @@ def prepare(binary, home, timeout, store=None, gui=True):
         raise Refused(f'--world-build: exit {built.returncode}: {built.stderr.strip()[-600:]}')
 
 
+def median_run(results):
+    """The result of RESULTS whose instruction count is the median (the
+    lower of the middle two of an even number); a result with no count
+    sorts first."""
+    ordered = sorted(results, key=lambda r: r.get('instructions') if r.get('instructions') is not None else -1)
+    return ordered[(len(ordered) - 1) // 2]
+
+
 def run_batch_probe(binary, home, store, probe, timeout):
-    """PROBE's row from batch sessions in HOME at N and K*N, both from STORE's world."""
-    small, large = (batch(binary, home, f"(scaling-run '{probe['name']} {n})", timeout, world=True, store=store)[-1]
-                    for n in (probe['n'], probe['n'] * probe['k']))
-    return verdict(probe, small, large)
+    """PROBE's row from batch sessions in HOME at N and K*N, both from STORE's
+    world: at each size the median of one session per HEAP_OFFSETS, so that
+    where the heap put the probe's objects moves no count."""
+    def at(n):
+        return median_run([batch(binary, home, f"(scaling-run '{probe['name']} {n} {offset})", timeout,
+                                 world=True, store=store)[-1] for offset in HEAP_OFFSETS])
+    return verdict(probe, at(probe['n']), at(probe['n'] * probe['k']))
 
 
 def compositor_env():

@@ -58,17 +58,9 @@ impl Leaf<'_> {
         } else {
             self.vm.record_change_span(index, s1, e2 - s1).map_err(Fault::Error)?;
         }
-        // set_text_properties_1 clears the regions as given (from the
-        // first's start to the second's end when the lengths differ) before
-        // the graft: set_properties records each removed property of each run.
-        let [a1, b1, a2, b2] = args;
-        if e1 - s1 == e2 - s2 {
-            self.record_properties_cleared(index, a1, b1)?;
-            self.record_properties_cleared(index, a2, b2)?;
-        } else {
-            self.record_properties_cleared(index, a1.min(b2), a1.max(b2))?;
-        }
+        self.record_regions_cleared(index, args, span)?;
         let places = self.transpose_places(index, span)?;
+        let pinned = self.transpose_pinned(index, span).map_err(Fault::Error)?;
         let moved = |at: i64| if leave_markers { at } else { transposed(at, span) };
         match self.vm.objects.entry_mut(index) {
             data::Object::Buffer(b) => {
@@ -104,8 +96,21 @@ impl Leaf<'_> {
             _ => return Err(Fault::Error("buffer required".into())),
         }
         self.transpose_place(index, places, moved)?;
+        self.transpose_pins(index, pinned, moved).map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())
+    }
+
+    /// set_text_properties_1 clears the regions ARGS as given (from the
+    /// first's start to the second's end when SPAN's lengths differ) before
+    /// the graft: set_properties records each removed property of each run.
+    fn record_regions_cleared(&mut self, index: usize, [a1, b1, a2, b2]: [i64; 4], [s1, e1, s2, e2]: [i64; 4]) -> std::result::Result<(), Fault> {
+        if e1 - s1 == e2 - s2 {
+            self.record_properties_cleared(index, a1, b1)?;
+            self.record_properties_cleared(index, a2, b2)
+        } else {
+            self.record_properties_cleared(index, a1.min(b2), a1.max(b2))
+        }
     }
 
     /// set_properties' undo records for clearing FROM..TO's properties:
@@ -189,6 +194,41 @@ impl Leaf<'_> {
             if [begv, pt, zv].iter().any(|&c| c >= s1 && c < e2) { places.push(Place::View(other, [begv, pt, zv])); }
         }
         Ok(places)
+    }
+
+    /// The pins of buffer INDEX's text (`match_save.rs`) at their
+    /// characters before the swap: those in the span, None for the rest.
+    fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<Option<i64>>> {
+        let char_at = |byte: u32| -> crate::Result<i64> {
+            Ok(match &self.vm.objects[index] {
+                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte as usize))?.0 as i64 + 1,
+                _ => byte as i64 + 1,
+            })
+        };
+        let pins: Vec<u32> = match &self.vm.objects[index] {
+            data::Object::Buffer(b) => b.anchors.pin_positions().collect(),
+            data::Object::ByteBuffer(b) => b.anchors.pin_positions().collect(),
+            _ => Vec::new(),
+        };
+        pins.into_iter().map(|byte| char_at(byte).map(|at| (at >= s1 && at < e2).then_some(at))).collect()
+    }
+
+    /// PINNED at their characters after the swap, moved by MOVED, as
+    /// GNU's transpose_markers moves the markers in the span.
+    fn transpose_pins(&mut self, index: usize, pinned: Vec<Option<i64>>, moved: impl Fn(i64) -> i64) -> crate::Result<()> {
+        if pinned.iter().all(Option::is_none) { return Ok(()); }
+        let to: Vec<Option<u32>> = pinned.into_iter().map(|at| at.map(|at| match &self.vm.objects[index] {
+            data::Object::Buffer(b) => b.byte_of_char(CharOffset((moved(at) - 1) as usize)).map(|b| b.0 as u32),
+            _ => Ok((moved(at) - 1) as u32),
+        }).transpose()).collect::<crate::Result<_>>()?;
+        let mut to = to.into_iter();
+        let mut next = |pos: u32| to.next().flatten().unwrap_or(pos);
+        match self.vm.objects.entry_mut(index) {
+            data::Object::Buffer(b) => b.anchors.move_pins(&mut next),
+            data::Object::ByteBuffer(b) => b.anchors.move_pins(&mut next),
+            _ => {}
+        }
+        Ok(())
     }
 
     /// PLACES at their characters after the swap: markers and sharing
