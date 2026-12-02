@@ -42,7 +42,7 @@ class ElispRunner(unittest.TestCase):
         self.assertIn('SUMMARY total=3 passed=1 failed=1 errors=1', result.stdout)
 
     def test_a_signal_is_no_verdict_and_a_load_error_is_a_failure(self):
-        # Forge's landing reads 2 as "could not run" and 1 as the change's failure.
+        # A landing check reads 2 as "could not run" and 1 as the change's failure.
         killed = Path(self.temp.name) / 'killed'
         killed.write_text('#!/bin/sh\nkill -9 $$\n')
         killed.chmod(0o755)
