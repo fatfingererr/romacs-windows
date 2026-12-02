@@ -841,7 +841,8 @@ mod leaf {
         /// syntax properties as GNU's string case conversion does.
         pub(crate) fn casing_word_flags(&mut self, codes: &[u32], defaults: &[u8]) -> std::result::Result<Vec<bool>, Fault> {
             use romacs_regex::SyntaxClass;
-            let symbols = if let Some(&slot) = self.vm.names.get("case-symbols-as-words") {
+            let slot = self.vm.case_symbols_slot;
+            let symbols = if slot != usize::MAX {
                 let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
                 value != Value::NIL && value != Value::UNBOUND
             } else { false };
