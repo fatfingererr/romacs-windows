@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Set up a Romacs repository's local Git: once per repository.
 
-Installs the reference-transaction hook (tools/hooks/) that keeps the trunk
-to the merge queue, unless core.hooksPath points Git elsewhere, and removes
+Installs the reference-transaction hook (tools/hooks/) that moves beta only
+forward and master only at a release, unless core.hooksPath points Git elsewhere, and removes
 the merge drivers earlier versions installed for ledgers that are gone. Only
 the repository's own config and hooks change.
 """

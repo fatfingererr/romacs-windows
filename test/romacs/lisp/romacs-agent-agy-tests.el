@@ -106,7 +106,7 @@ journals what its harness writes."
                                   ("agy-work" . "/tmp/agy-work")))
         (romacs-agent-agy-program "agy")
         (romacs-agent-agy-arguments '("--sandbox"))
-        (romacs-agent-extra-mcp-servers '(("forge" :command "/usr/bin/forge" :args ("mcp") :env (("FOO" . "1"))))))
+        (romacs-agent-extra-mcp-servers '(("tracker" :command "/usr/bin/tracker" :args ("mcp") :env (("FOO" . "1"))))))
     (let* ((default-s (romacs-agent--make :id "s1" :harness 'agy :provider "agy" :cwd "/tmp" :dir "/tmp"))
            (custom-s (romacs-agent--make :id "s2" :harness 'agy :provider "agy-work"
                                          :config-dir "/tmp/agy-work" :cwd "/tmp" :dir "/tmp"))
@@ -122,7 +122,7 @@ journals what its harness writes."
       (should (equal (cadr (member "--gemini-dir" argv-custom)) "/tmp/agy-work"))
       (should (= (length servers) 2))
       (should (equal (gethash "name" (aref servers 0)) "romacs"))
-      (should (equal (gethash "name" (aref servers 1)) "forge"))
+      (should (equal (gethash "name" (aref servers 1)) "tracker"))
       (should (equal (gethash "name" (aref (gethash "env" (aref servers 1)) 0)) "FOO"))
       (should (equal (gethash "value" (aref (gethash "env" (aref servers 1)) 0)) "1")))))
 
@@ -702,9 +702,9 @@ journals what its harness writes."
         (romacs-agent--line session prompt)
         (echo)
         (update "sessionUpdate" "tool_call" "toolCallId" "sa-1" "name" "invoke_subagent" "status" "in_progress"
-                "args" (romacs-mcp--object "Role" "Forge Auditor" "TypeName" "research" "Prompt" "Audit forge"))
+                "args" (romacs-mcp--object "Role" "Log Auditor" "TypeName" "research" "Prompt" "Audit logs"))
         (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-1" "name" "invoke_subagent" "status" "completed"
-                "args" (romacs-mcp--object "Role" "Forge Auditor" "TypeName" "research" "Prompt" "Audit forge"))
+                "args" (romacs-mcp--object "Role" "Log Auditor" "TypeName" "research" "Prompt" "Audit logs"))
         (update "sessionUpdate" "tool_call" "toolCallId" "sa-2" "name" "default_api:invoke_subagent" "status" "in_progress"
                 "args" (romacs-mcp--object "TypeName" "self" "Model" "pro" "Workspace" "share"
                                            "Prompt" "Fix impact precision\nMore detail"))
@@ -718,12 +718,12 @@ journals what its harness writes."
               (r2 (gethash "sa-2" (romacs-agent-subagents session))))
           (should (equal (plist-get r1 :state) "running"))
           (should (eq (plist-get r1 :subagent) t))
-          (should (equal (plist-get r1 :title) "Forge Auditor"))
+          (should (equal (plist-get r1 :title) "Log Auditor"))
           (should (equal (plist-get r2 :state) "running"))
           (should (equal (plist-get r2 :title) "Fix impact precision")))
         (let ((lines (romacs-agent-log-activity-lines (hash-table-values (romacs-agent-subagents session)) 80)))
           (should (string-match-p "Subagents (2)" lines))
-          (should (string-match-p "Forge Auditor" lines))
+          (should (string-match-p "Log Auditor" lines))
           (should (string-match-p "Fix impact precision" lines)))
         ;; Ending the prompt cleanly completes all subagents launched in that prompt.
         (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "end_turn"))
@@ -871,11 +871,11 @@ journals what its harness writes."
             (should (equal (romacs-agent-log--doing session) '(idle)))
             (should-not (nth 2 (romacs-agent-log--header-snapshot session))))
           ;; Queued :kind 'next item (e.g. romacs_task_watch notification) dispatches at once.
-          (should (romacs-agent--goes-p session (romacs-agent-item "Forge watch ended" :kind 'next)))
-          (romacs-agent-send-later session "Forge watch ended")
+          (should (romacs-agent--goes-p session (romacs-agent-item "Build watch ended" :kind 'next)))
+          (romacs-agent-send-later session "Build watch ended")
           (let ((written (last-written)))
             (should (equal (gethash "method" written) "session/prompt"))
-            (should (string-match-p "Forge watch ended"
+            (should (string-match-p "Build watch ended"
                                     (romacs-agent--text-of (gethash "prompt" (gethash "params" written))))))
           (should-not (romacs-agent--background-waiting-p session))
           ;; A second queued notification before echo does not double-fire.

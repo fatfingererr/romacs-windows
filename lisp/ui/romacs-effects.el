@@ -27,7 +27,7 @@
   :prefix "romacs-")
 
 (defgroup romacs-cursor nil
-  "The cursor's motion and look.
+  "The cursor's appearance.
 Blinking is GNU's `blink-cursor-mode'."
   :group 'romacs
   :prefix "romacs-cursor-")
@@ -102,7 +102,7 @@ The user's choice is `romacs-motion-follow-desktop' nil, or
 ;;;; Reaching the renderer
 
 (defconst romacs-effects--behavioural
-  '(cursor-look motion)
+  '(cursor-look)
   "The effects whose properties are written out above, one option each.")
 
 (defun romacs-effects--watch (symbol value operation where)

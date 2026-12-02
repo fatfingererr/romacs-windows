@@ -231,7 +231,7 @@ class BarWriters(unittest.TestCase):
                 script.write_bytes((d.HERE / filename).read_bytes())
             beta = root / 'beta'
             subprocess.run(['git', 'init', '-qb', 'beta', str(beta)], check=True)
-            env = {**os.environ, 'PYTHONPATH': str(d.HERE), 'FORGE_TRUNK_JOB': '0',
+            env = {**os.environ, 'PYTHONPATH': str(d.HERE), 'ROMACS_TRUNK_JOB': '0',
                    'GIT_DIR': str(beta / '.git'), 'GIT_WORK_TREE': str(beta)}
             output, bars = root / 'output', root / 'bars.json'
             for script in root.glob('*.py'):
@@ -240,7 +240,7 @@ class BarWriters(unittest.TestCase):
                                              '--output', str(output), '--write-bars', str(bars)],
                                             cwd=d.HERE, env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertIn('--write-bars requires beta or FORGE_TRUNK_JOB=1', result.stderr)
+                    self.assertIn('--write-bars requires beta or ROMACS_TRUNK_JOB=1', result.stderr)
                     self.assertFalse(output.exists())
                     self.assertFalse(bars.exists())
 
@@ -248,9 +248,9 @@ class BarWriters(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             subprocess.run(['git', 'init', '-qb', 'beta', temp], check=True)
-            with patch.dict(os.environ, {'FORGE_TRUNK_JOB': '0'}):
+            with patch.dict(os.environ, {'ROMACS_TRUNK_JOB': '0'}):
                 self.assertTrue(d.bar_writer_allowed(root))
-            with patch.dict(os.environ, {'FORGE_TRUNK_JOB': '1'}):
+            with patch.dict(os.environ, {'ROMACS_TRUNK_JOB': '1'}):
                 self.assertTrue(d.bar_writer_allowed(root / 'not-a-checkout'))
 
 

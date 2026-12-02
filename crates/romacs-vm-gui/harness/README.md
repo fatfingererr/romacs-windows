@@ -612,7 +612,7 @@ paint when they change nothing, or do not when they do, and one whose
 step waits inside its change, running a timer or a redisplay there,
 which would count its waiting as its work. Improvements pass against the
 committed bars. A new metric passes with a `no bar yet` line.
-`--write-bars FILE` requires branch `beta` or `FORGE_TRUNK_JOB=1`.
+`--write-bars FILE` requires branch `beta` or `ROMACS_TRUNK_JOB=1`.
 The nightly jobs run `tools/record-stage-bars display` and
 `tools/record-stage-bars render` with the pinned toolchain, compositor and
 `CARGO_TARGET_DIR`. A successful run publishes new figures and tighter limits.
@@ -805,7 +805,7 @@ PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
 The other app binary flags default to PATH lookups.
 
 ```sh
-forge run --class light --nice 19 --wait --timeout 24 -- \
+nice -n 19 \
   ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
     --romacs "$ROMACS" --runtime "$RUNTIME" \
     --compositor "$out/compositor/bin/labwc" --native "$out/native" \
@@ -886,7 +886,7 @@ shows the letter when its ink differs from the settled mask in at most
 key's settled mask comes from the presents before the next key, when the
 cell settled there (`settled_before_next_key`), so a later key's
 recolouring (`if` turning into a keyword) cannot move it. A caret still
-over part of the cell (a block caret, or one gliding away) hides what it
+over part of the cell hides what it
 covers: a present also shows the letter when the pixels outside that
 present's caret box match within the same tolerance and at least half
 the settled ink lies outside it. `tL_cursor_pixels` counts the cell

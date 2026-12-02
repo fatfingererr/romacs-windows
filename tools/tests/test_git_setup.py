@@ -83,6 +83,9 @@ class GitSetupTests(unittest.TestCase):
         code, said = self.session('update-ref', 'refs/heads/beta', apart, ahead)        # not a fast-forward
         self.assertNotEqual(code, 0)
         self.assertIn('only moves forward', said)
+        code, said = self.session('update-ref', 'refs/heads/beta', base)                # backward, no old value
+        self.assertNotEqual(code, 0)
+        self.assertIn('only moves forward', said)
         code, said = self.session('update-ref', '-d', 'refs/heads/beta')
         self.assertNotEqual(code, 0)
         self.assertIn('never deleted', said)
