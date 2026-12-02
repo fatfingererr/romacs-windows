@@ -207,13 +207,23 @@ This requires either the macOS \"open\" command, or the freedesktop
 (defvar message-send-mail-function)
 (defvar message-sendmail-envelope-from)
 
+(defun report-emacs-bug--where ()
+  "Return the text saying where to report a Romacs bug: `romacs-project-url'."
+  (format "Romacs has no bug mailing list; report bugs at %s"
+          romacs-project-url))
+
+;;;###autoload
+(defun report-emacs-bug-where ()
+  "Say in the echo area where to report a Romacs bug: `romacs-project-url'."
+  (interactive)
+  (message "%s" (report-emacs-bug--where)))
+
 (defun report-emacs-bug--check-address ()
-  "Signal a `user-error' naming `romacs-project-url' when
+  "Signal a `user-error' saying where to report a bug when
 `report-emacs-bug-address' is empty: Romacs has no bug mailing list."
   (when (string-empty-p (or report-emacs-bug-address ""))
-    (user-error "Romacs has no bug mailing list; report bugs at %s \
-\(or set `report-emacs-bug-address')"
-                romacs-project-url)))
+    (user-error "%s (or set `report-emacs-bug-address')"
+                (report-emacs-bug--where))))
 
 ;;;###autoload
 (defun report-emacs-bug (topic &optional _unused)

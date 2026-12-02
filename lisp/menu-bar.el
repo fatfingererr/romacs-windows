@@ -2170,11 +2170,8 @@ key, a click, or a menu-item"))
       '(menu-item "Send Bug Report..." report-emacs-bug
                   :help "Report a bug in Romacs"))
     (define-key menu [emacs-manual-bug]
-      '(menu-item "How to Report a Bug" info-emacs-bug
-                  :help "Read about how to report an Emacs bug"))
-    (define-key menu [emacs-known-problems]
-      '(menu-item "Emacs Known Problems" view-emacs-problems
-                  :help "Read about known problems with Emacs"))
+      '(menu-item "How to Report a Bug" report-emacs-bug-where
+                  :help "Say where to report a Romacs bug"))
     (define-key menu [emacs-news]
       '(menu-item "Emacs News" view-emacs-news
                   :help "New features of this version"))
