@@ -163,6 +163,7 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
+mod type_names;
 mod indirect;
 use romacs_brand as brand;
 mod gc;
@@ -1444,6 +1445,10 @@ pub struct Vm {
     /// on first use (usize::MAX until then).
     // GC_CLASS(Free)
     typing_slots: [usize; insdel::TYPING_COUNT],
+    /// The symbols `type-of` names, each resolved on first use
+    /// (usize::MAX until then).
+    // GC_CLASS(Free)
+    type_slots: [usize; type_names::TYPE_NAME_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1997,6 +2002,7 @@ impl Vm {
             command_point: (0, Value::NIL),
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
+            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
