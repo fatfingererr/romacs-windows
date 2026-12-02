@@ -3016,7 +3016,16 @@ unsafe fn invoke(
                     return leaf_call(e, r, pc, target, start, argc);
                 }
             }
-            match remembered_closure(en.vm, &entry, target) { Some(closure) => closure, None => return resolve_entry(e, r, pc, target, start, argc) }
+            let Some(callee) = remembered_closure(en.vm, &entry, target) else {
+                return resolve_entry(e, r, pc, target, start, argc);
+            };
+            if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, callee, start, argc);
+            }
+            if !callee.tag_is(4) {
+                return resolve_entry(e, r, pc, target, start, argc);
+            }
+            callee
         };
         let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
             return fail(en, "invalid closure reference");
@@ -3281,8 +3290,12 @@ unsafe fn invoke_full(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
-        if target.tag_is(4) && symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
-            remember_symbol(&mut e, (*pc).site, function, target);
+        if symbol_entry(function) && matches!((*pc).op, Op::Call(..)) {
+            if target.tag_is(4) {
+                remember_symbol(&mut e, (*pc).site, function, target);
+            } else if remember_leaf(&mut e, (*pc).site, function, target, argc) {
+                return leaf_call(e, r, pc, target, start, argc);
+            }
         }
         if target == Value::reference(Primitive::Apply as usize, 6) {
             return apply(e, r, pc, start, argc);
@@ -4296,6 +4309,34 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     e.entries[site].target = symbol;
     e.entries[site].world_version = e.vm.world_version;
 }
+/// Remember at the generic call SITE that SYMBOL's function is the leaf
+/// TARGET, which the site may run with ARGC arguments (`prim::site_leaf`), as
+/// `remember_symbol' remembers a closure and on the same terms: a `funcall'
+/// or `mapcar' of a primitive's symbol then calls its leaf without resolving
+/// the symbol again. Whether it did.
+#[inline(never)]
+fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, argc: usize) -> bool {
+    let Some(leaf) = prim::generated(target).and_then(|d| prim::site_leaf(d, argc)) else { return false };
+    let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return false };
+    if e.vm.profiler.next_call
+        || e.vm.slots.get(slot).is_none_or(|cell| cell.function != target)
+        || e.vm.macros.contains(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
+        || site >= e.entries.len()
+    {
+        return false;
+    }
+    e.inline_bodies[site] = None;
+    e.entries[site] = EntryCache {
+        world_version: e.vm.world_version,
+        target: symbol,
+        function: leaf as usize,
+        lowered: false,
+        simple_arity: SYMBOL_LEAF_ENTRY + argc,
+        primitive: None,
+    };
+    true
+}
 /// Follow symbol function indirections; `None` after recording the fault.
 #[inline(never)]
 fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
@@ -4571,6 +4612,9 @@ fn primitive_value(
 /// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
 /// leaf's body is in `function' (`prim::site_leaf').
 const LEAF_ENTRY: usize = usize::MAX / 2;
+/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
+/// leaf (`remember_leaf'), plus its argument count.
+const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
 /// `EntryCache::simple_arity' of a closure with captures, optionals or
