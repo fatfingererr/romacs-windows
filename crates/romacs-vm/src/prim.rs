@@ -717,6 +717,12 @@ mod leaf {
         pub fn is_readable_string(&self, v: Value) -> bool {
             self.vm.str_view(v).is_some()
         }
+        /// String V's text, borrowed: nothing copied, None for a value that
+        /// is no readable string (`is_readable_string`).
+        #[inline(always)]
+        pub(crate) fn string_ref(&self, v: Value) -> Option<crate::lstring::StrView<'_>> {
+            self.vm.str_view(v)
+        }
         pub fn string_view(
             &self,
             v: Value,
@@ -1820,10 +1826,6 @@ mod leaf {
         /// and allocation only, never evaluation or collection.
         pub fn windows(&mut self) -> crate::window::Windows<'_> {
             crate::window::Windows::new(self.vm)
-        }
-        /// Fresh symbol slot outside the obarray; never re-enters the VM.
-        pub fn make_symbol(&mut self, name: &str) -> Value {
-            self.vm.uninterned_symbol(name)
         }
         /// GNU `get_keymap (OBJECT, 0, 0)` (keymap.c:178): OBJECT if it is a
         /// keymap, else the keymap at the end of its function chain, else
