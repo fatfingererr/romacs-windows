@@ -9,9 +9,9 @@ building, and after its first frame prunes a week-old world planted beside
 it. One with ROMACS_WORLD=off boots from source and leaves the store alone.
 A restored launch takes the per-process startup steps a source boot takes:
 started in a subdirectory with a file argument from another, without -Q,
-its startup screen starts in the launch's directory, as GNU's
-fancy-startup-screen starts in `command-line-default-directory', the same
-as a source boot's.  So are its language and coding systems: with LANG
+its startup screen starts in the launch's directory,
+`command-line-default-directory', as GNU's does, the same as a source
+boot's.  So are its language and coding systems: with LANG
 unset, C or en_US.UTF-8 (which the world reads as keyed facts, so a
 changed one has it built again), a restored launch's are a source boot's
 and pinned GNU's (ROMACS_GNU_ORACLE, batch) under that LANG.  Each launch must reach its first frame. The binary's own lines say which:

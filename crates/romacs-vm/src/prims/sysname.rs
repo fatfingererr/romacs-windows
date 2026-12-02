@@ -80,5 +80,13 @@ fn romacs_runtime_epoch(cx) {
     Ok(cx.string(crate::host::RUNTIME_EPOCH))
 }}
 
+// (romacs-version): the Romacs release this executable was built as, the
+// workspace's version (build.rs); `emacs-version' stays GNU's, for packages.
+defsubr! { name = "romacs-version", gnu = "romacs:version", effect = Reads,
+#[expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; a constant cannot fail")]
+fn romacs_version(cx) {
+    Ok(cx.string(env!("ROMACS_VERSION")))
+}}
+
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
 fn byteorder(_cx) { Ok(Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap()) }}
