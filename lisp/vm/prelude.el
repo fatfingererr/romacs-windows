@@ -470,45 +470,6 @@ The signal is logged, after LOG, to *Messages* only, as GNU's add_to_log."
            (message "%s" (format "%s: %S signaled %S" log (cons function args) err)))
          nil))))
 
-;; GNU handle_fontified_prop (xdisp.c): where the text redisplay shows has a
-;; nil `fontified' char property, call `fontification-functions' with that
-;; position, each through dsafe_call1 and with the variable itself bound to
-;; nil.  A buffer-local `t' runs the global functions; a global `t' is
-;; ignored.  The display iterator runs its handlers at the first position
-;; of a hidden stretch too, `fontified' before `invisible', and then steps
-;; over the stretch, so nothing inside it is asked for:
-;; `romacs--fontify-next' finds each position as the iterator reaches it.
-;; Redisplay then reads the property again: a function that left it nil is
-;; not called again in that stretch, so none can loop.
-(defun romacs--redisplay-fontify (window start end)
-  "Run `fontification-functions' over the text WINDOW shows from START to END.
-Redisplay calls this in the buffer of WINDOW."
-  (let ((buffer (current-buffer))
-        (pos (romacs--fontify-next window start end)))
-    (while (and pos fontification-functions (not memory-full))
-      (romacs--run-fontification-functions pos)
-      (setq pos (when (and (buffer-live-p buffer) (window-live-p window))
-                  ;; GNU's fig leaf: back to the displayed buffer, whose text
-                  ;; the functions may have shortened.
-                  (set-buffer buffer)
-                  (setq end (min end (point-max)))
-                  (romacs--fontify-next window pos end t))))))
-
-(defun romacs--run-fontification-functions (pos)
-  (let ((functions fontification-functions)
-        (fontification-functions nil))
-    (if (or (not (consp functions)) (eq (car functions) 'lambda))
-        (romacs--muted-call "Error during redisplay" functions (list pos))
-      (while (consp functions)
-        (if (not (eq (car functions) t))
-            (romacs--muted-call "Error during redisplay" (car functions) (list pos))
-          (let ((globals (default-value 'fontification-functions)))
-            (while (consp globals)
-              (unless (eq (car globals) t)
-                (romacs--muted-call "Error during redisplay" (car globals) (list pos)))
-              (setq globals (cdr globals)))))
-        (setq functions (cdr functions))))))
-
 
 ;;; Evaluating in a frame
 

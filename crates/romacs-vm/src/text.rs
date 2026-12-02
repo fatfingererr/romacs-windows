@@ -534,14 +534,31 @@ fn raw_byte(lead: u8, cont: u8) -> u8 {
 /// copy_text from unibyte to multibyte (insert_from_string, raw-text
 /// decoding): every byte above 127 becomes a raw-byte character.
 pub(crate) fn octets_to_multibyte(octets: &[u8]) -> Vec<u8> {
+    if octets.is_ascii() { return octets.to_vec(); }
     let mut out = Vec::with_capacity(octets.len());
-    for &byte in octets {
-        if byte < 128 { out.push(byte); continue; }
-        let mut encoded = [0; 5];
-        let width = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut encoded);
-        out.extend_from_slice(&encoded[..width]);
-    }
+    append_multibyte_octets(&mut out, octets);
     out
+}
+
+/// Append unibyte octets in GNU multibyte storage. The two forms of a
+/// raw byte have lead bytes C0 and C1, and its low six bits follow.
+pub(crate) fn append_multibyte_octets(out: &mut Vec<u8>, octets: &[u8]) {
+    let start = out.len();
+    out.resize(start + octets.len() * 2, 0);
+    let mut target = &mut out[start..];
+    for &byte in octets {
+        if byte < 128 {
+            let (first, rest) = target.split_first_mut().expect("space for the octet");
+            *first = byte;
+            target = rest;
+        } else {
+            let (pair, rest) = target.split_first_chunk_mut::<2>().expect("space for the raw character");
+            *pair = [0xc0 | ((byte >> 6) & 1), 0x80 | (byte & 0x3f)];
+            target = rest;
+        }
+    }
+    let unused = target.len();
+    out.truncate(out.len() - unused);
 }
 
 /// Unibyte OCTETS as multibyte text: valid UTF-8 sequences of scalars
@@ -1253,8 +1270,29 @@ impl TextBody {
     /// R of the text as a multibyte Lisp string with its properties, raw
     /// bytes kept.
     pub(crate) fn lisp_string(&self, r: Range<ByteOffset>) -> Result<crate::data::LispString> {
-        let mut s = crate::data::LispString::from_bytes(self.internal(r.clone())?.into_owned(), true);
-        s.properties = self.properties.slice(r);
+        use crate::data::LispString;
+        let mut s = if self.is_ascii {
+            self.validate_range(&r)?;
+            let start = r.start.0;
+            let end = r.end.0;
+            let bytes = if let Some(flat) = self.flat.get() {
+                flat.as_bytes()[start..end].to_vec()
+            } else {
+                let mut bytes = Vec::with_capacity(end - start);
+                let mut at = start;
+                while at < end {
+                    let chunk = self.chunk_from(at);
+                    let part = &chunk[..chunk.len().min(end - at)];
+                    bytes.extend_from_slice(part);
+                    at += part.len();
+                }
+                bytes
+            };
+            LispString::from_ascii(bytes, true)
+        } else {
+            LispString::from_bytes(self.internal(r.clone())?.into_owned(), true)
+        };
+        if self.properties.has_intervals() { s.properties = self.properties.slice(r); }
         Ok(s)
     }
     /// R of the text with each placeholder in it replaced by the stand-in of

@@ -31,16 +31,18 @@ fn check(tree: &Tree) -> (usize, usize, u32) {
             right,
             len,
             present,
-            height,
             uniform,
+            ..
         } => {
             let (a, b, h) = check(left);
             let (c, d, j) = check(right);
             assert!(h.abs_diff(j) <= 1, "annotation AVL balance");
             assert_eq!(*uniform, left.is_uniform() && right.is_uniform()
                 && left.edge(true).observed() == right.edge(false).observed(), "branch uniform summary");
-            assert_eq!((*len, *present, *height), (a + c, b + d, 1 + h.max(j)));
-            (*len, *present, *height)
+            let height = tree.height();
+            assert_eq!((*len, *present, height), (a + c, b + d, 1 + h.max(j)));
+            assert_eq!(tree.compact_subtree(), left.compact_subtree() && right.compact_subtree());
+            (*len, *present, height)
         }
     }
 }
@@ -274,10 +276,12 @@ fn a_slice_skips_removed_runs_and_keeps_offsets_on_both_sides_of_a_gap() {
     for i in 0..512 {
         store.put(ByteOffset(i * 2)..ByteOffset(i * 2 + 1), key, Value::TRUE);
     }
+    assert!(store.tree(key).unwrap().compact_subtree());
     for i in 1..511 {
         store.remove(ByteOffset(i * 2)..ByteOffset(i * 2 + 1), key);
     }
     let root = store.tree(key).unwrap();
+    assert!(!root.compact_subtree());
     let mut work = 0;
     assert!(root.copy_range(2, 1022, &mut work).is_none());
     assert!(work <= 2 * root.height() as usize, "walked {work} nodes for an empty range");
@@ -577,8 +581,8 @@ fn grafts_one_after_another_stay_balanced() {
     for start in 0..20_000 {
         p.graft(ByteOffset(start * 4), 4, vec![(face, built(&[(0..3, (start % 3) as i64, 0)]))]);
     }
-    let Tree::Branch { height, .. } = p.tree(face).unwrap() else { panic!("a branch") };
-    assert!(*height <= 24, "height {height}");
+    let height = p.tree(face).unwrap().height();
+    assert!((2..=24).contains(&height), "height {height}");
     check(p.tree(face).unwrap());
 }
 #[test]
