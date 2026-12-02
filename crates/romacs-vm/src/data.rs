@@ -301,7 +301,7 @@ impl LispString {
         &self.bytes
     }
     pub fn is_utf8(&self) -> bool { self.flags & UTF8 != 0 }
-    fn is_ascii(&self) -> bool { self.flags & ASCII != 0 }
+    pub(super) fn is_ascii(&self) -> bool { self.flags & ASCII != 0 }
     pub fn is_multibyte(&self) -> bool {
         self.flags & MULTIBYTE != 0
     }

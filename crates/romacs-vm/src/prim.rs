@@ -871,12 +871,12 @@ mod leaf {
             for &(value, offset) in parts {
                 if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
                     if s.properties.is_empty() { continue; }
-                    if multibyte && !s.is_multibyte() {
+                    if multibyte && !s.is_multibyte() && !s.is_ascii() {
                         crate::buffer::widened_properties_polled(
                             &s.properties, s.bytes(), offset, &mut properties, &mut width,
                         )?;
                     } else {
-                        properties.copy_into(crate::coordinates::ByteOffset(offset), &s.properties);
+                        properties.append_string(crate::coordinates::ByteOffset(offset), &s.properties);
                     }
                 }
             }
