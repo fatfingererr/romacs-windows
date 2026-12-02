@@ -717,6 +717,12 @@ mod leaf {
         pub fn is_readable_string(&self, v: Value) -> bool {
             self.vm.str_view(v).is_some()
         }
+        /// String V's text, borrowed: nothing copied, None for a value that
+        /// is no readable string (`is_readable_string`).
+        #[inline(always)]
+        pub(crate) fn string_ref(&self, v: Value) -> Option<crate::lstring::StrView<'_>> {
+            self.vm.str_view(v)
+        }
         pub fn string_view(
             &self,
             v: Value,
