@@ -2428,8 +2428,10 @@ impl Vm {
     /// size would report.
     pub(crate) fn lay_out_alone(&mut self, snapshot: WindowSnapshot, buffer: Value) -> Result<romacs_layout_input::WindowEnd> {
         let (width, height) = (snapshot.width, snapshot.height);
+        // The alternative families as last observed, unless their conses moved.
+        if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let frame = romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order,
-            font_alternatives: self.font_alternative_state()?, fontsets: self.fontset_state(), width, height,
+            font_alternatives: self.display_state.font_alternatives.clone(), fontsets: self.fontset_state(), width, height,
             background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot }],
             no_font: self.no_font_display() };
         self.host_lay_out(&frame, buffer)?.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
