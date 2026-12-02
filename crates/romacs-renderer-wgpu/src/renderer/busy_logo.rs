@@ -4,7 +4,7 @@ use super::WgpuRenderer;
 use super::layer_media::textured_quad_vertices;
 use crate::vertex::{GlyphVertex, RectVertex};
 use kurbo::Shape as _;
-use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer, Rect};
+use romacs_display_protocol::{Color, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -118,7 +118,55 @@ fn opacity(age: Duration, minimum: f32) -> f32 {
     minimum + (1.0 - minimum) * (1.0 - phase.cos() as f32) * 0.5
 }
 
+fn plate_extension(glyph: &FrameGlyph, plate: Rect, scale: f32) -> Option<Rect> {
+    let FrameGlyph::Char {
+        x,
+        y,
+        width,
+        height,
+        clip_rect,
+        ..
+    } = *glyph
+    else {
+        return None;
+    };
+    let clip = clip_rect.unwrap_or_else(|| Rect::new(x, y, width, height));
+    let left = x.max(clip.x) * scale;
+    let right = (x + width).min(clip.right()) * scale;
+    let top = y.max(clip.y) * scale;
+    let bottom = (y + height).min(clip.bottom()) * scale;
+    if !(left < plate.x && plate.x < right && top < bottom) {
+        return None;
+    }
+    let (left, top, bottom) = (
+        left.floor(),
+        top.floor().max(plate.y),
+        bottom.ceil().min(plate.bottom()),
+    );
+    (top < bottom).then(|| Rect::new(left, top, plate.x - left, bottom - top))
+}
+
 impl WgpuRenderer {
+    fn busy_plate(&self, frame: &FrameGlyphBuffer, mark: Rect, color: &Color) -> Vec<RectVertex> {
+        let plate = Rect::new(mark.x - 2.0, mark.y - 2.0, mark.width + 4.0, mark.height + 4.0);
+        let mut vertices = Vec::new();
+        self.add_rect(
+            &mut vertices,
+            plate.x,
+            plate.y,
+            plate.width,
+            plate.height,
+            color,
+        );
+        // Different rows can have different cell boundaries, even in one pane.
+        for glyph in &frame.glyphs {
+            if let Some(rect) = plate_extension(glyph, plate, self.scale_factor) {
+                self.add_rect(&mut vertices, rect.x, rect.y, rect.width, rect.height, color);
+            }
+        }
+        vertices
+    }
+
     fn busy_logo_texture(
         &mut self,
         outline: &Outline,
@@ -176,15 +224,7 @@ impl WgpuRenderer {
                 vertex
             },
         );
-        let mut backing = Vec::new();
-        self.add_rect(
-            &mut backing,
-            rect.x - 2.0,
-            rect.y - 2.0,
-            rect.width + 4.0,
-            rect.height + 4.0,
-            &background,
-        );
+        let backing = self.busy_plate(frame, rect, &background);
         self.draw_busy_tile(view, screen, &mark, &backing, &texture);
     }
 

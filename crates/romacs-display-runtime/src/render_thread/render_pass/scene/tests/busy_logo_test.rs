@@ -124,3 +124,31 @@ fn busy_logo_preserves_readback_contrast_on_an_opaque_backing() {
         }
     }
 }
+
+#[test]
+fn busy_logo_plate_covers_each_cut_cell_to_its_own_start() {
+    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
+        .expect("GPU required for the busy logo");
+    let mut render = GuiFrameRenderState::new_without_device(42, false);
+    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    frame.char_width = 8.0;
+    frame.background = Color::BLACK;
+    frame.busy_logo_foreground = Some(Color::rgb(0.0, 1.0, 1.0));
+    frame.panes.push(Pane {
+        bounds: Rect::new(4.0, 4.0, 68.0, 44.0),
+        radius: 5.0,
+        edge: None,
+        dim: 0.0,
+    });
+    let start = observe_platform_now();
+    render.overlays.busy_since = Some(start);
+    let sample = FrameSample::new(start, Duration::ZERO);
+    let empty = capture(&mut renderer, &render, &frame, sample);
+    frame.add_char('q', 32.0, 14.0, 8.0, 14.0, 11.0, false);
+    frame.add_char('界', 24.0, 28.0, 16.0, 14.0, 11.0, false);
+    let with_text = capture(&mut renderer, &render, &frame, sample);
+    let alpha = |x, y| with_text[((y * W + x) * 4 + 3) as usize];
+    assert_eq!((alpha(31, 20), alpha(32, 20)), (0, 255));
+    assert_eq!((alpha(23, 36), alpha(24, 36)), (0, 255));
+    assert_eq!(ink(&empty), ink(&with_text));
+}
