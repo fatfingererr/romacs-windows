@@ -69,15 +69,12 @@ buffer.")
 
   "C-a"  #'about-emacs
   "C-c"  #'describe-copying
-  "C-d"  #'view-emacs-debugging
   "C-e"  #'view-external-packages
   "C-f"  #'view-emacs-FAQ
   "C-n"  #'view-emacs-news
   "C-o"  #'describe-distribution
-  "C-p"  #'view-emacs-problems
   "C-q"  #'help-quick-toggle
   "C-s"  #'search-forward-help-for-help
-  "C-t"  #'view-emacs-todo
   "C-w"  #'describe-no-warranty
 
   ;; This does not fit the pattern, but it is natural given the C-\ command.
@@ -450,14 +447,11 @@ Do not call this in the scope of `with-help-window'."
        ("about-emacs" "About Emacs")
        ("view-emacs-FAQ" "Emacs FAQ")
        ("C-n" "News of recent changes")
-       ("view-emacs-problems" "Known problems")
-       ("view-emacs-debugging" "Debugging Emacs")
        ""
        ("describe-copying"
         "Emacs copying permission (GNU General Public License)")
        ("describe-distribution"
         "Where to get Romacs")
-       ("view-emacs-todo" "Emacs TODO")
        ("describe-no-warranty"
         "Information on absence of warranty"))
       ("Internationalization and Coding Systems"

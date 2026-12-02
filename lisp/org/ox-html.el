@@ -1403,8 +1403,8 @@ like that: \"%%\"."
   :type 'string)
 
 (defcustom org-html-creator-string
-  (format "<a href=\"https://www.gnu.org/software/emacs/\">Emacs</a> %s (<a href=\"https://orgmode.org\">Org</a> mode %s)"
-	  emacs-version
+  (format "<a href=\"%s\">Romacs</a> (<a href=\"https://orgmode.org\">Org</a> mode %s)"
+	  romacs-project-url
 	  (if (fboundp 'org-version) (org-version) "unknown version"))
   "Information about the creator of the HTML document.
 This option can also be set on with the CREATOR keyword."

@@ -253,6 +253,16 @@ line's end; return it."
 (display-stages-scenario cursor-move :paints t
   :setup (display-stages--show (scaling--lines-buffer "stages" 20000))
   :body (forward-char 1))
+;; A screen-full scrolled, down then up again (C-v, M-v).
+(display-stages-scenario scroll-page :paints t
+  :setup (with-current-buffer (display-stages--show (scaling--lines-buffer "stages" 20000))
+           (goto-char (point-min)) (forward-line 200) (recenter 0))
+  :body (if (= (% i 2) 0) (scroll-up-command) (scroll-down-command)))
+;; Twenty screen lines down from point, which stays put: the motion alone.
+(display-stages-scenario vertical-motion
+  :setup (with-current-buffer (display-stages--show (scaling--lines-buffer "stages" 20000))
+           (goto-char (point-min)) (forward-line 200))
+  :body (save-excursion (vertical-motion 20)))
 ;; One character typed at point.
 (display-stages-scenario typed :paints t
   :setup (display-stages--show (scaling--lines-buffer "stages" 20000))

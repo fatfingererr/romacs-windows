@@ -10682,6 +10682,8 @@ or penultimate step during initialization.
 
 ;;; Generated autoloads from mail/emacsbug.el
 
+(autoload 'report-emacs-bug-where "emacsbug"
+"Say in the echo area where to report a Romacs bug: `romacs-project-url'." t)
 (autoload 'report-emacs-bug "emacsbug"
 "Report a bug by mail to `report-emacs-bug-address'.
 Prompts for bug subject.  Leaves you in a mail buffer.

@@ -16,10 +16,20 @@
         (should (string-search romacs-project-url (cadr err)))))))
 
 (ert-deftest no-gnu-affiliation-help-keys ()
-  "C-h g and C-h RET are unbound; `describe-gnu-project' names the Romacs home."
-  (should-not (keymap-lookup help-map "g"))
-  (should-not (keymap-lookup help-map "RET"))
-  (should (string-search romacs-project-url (describe-gnu-project))))
+  "Help keys for GNU's pages and documents are unbound; the help commands
+that say where Romacs lives name its home."
+  (dolist (key '("g" "RET" "C-t" "C-p" "C-d"))
+    (should-not (keymap-lookup help-map key)))
+  (should (string-search romacs-project-url (describe-gnu-project)))
+  (should (string-search romacs-project-url (report-emacs-bug-where))))
+
+(ert-deftest no-gnu-affiliation-org-html-creator ()
+  "Org's HTML creator credit names Romacs and keeps Org mode's."
+  (require 'ox-html)
+  (let ((creator (eval (car (get 'org-html-creator-string 'standard-value)) t)))
+    (should (string-search romacs-project-url creator))
+    (should (string-search "Org</a> mode" creator))
+    (should-not (string-search "gnu.org" creator))))
 
 (ert-deftest no-gnu-affiliation-about-text ()
   "The About and startup texts neither link gnu.org's GNU pages nor mention the FSF."

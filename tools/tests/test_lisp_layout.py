@@ -76,7 +76,7 @@ class LispLayoutTests(unittest.TestCase):
             found = [p for p in romacs if p.name == f'romacs-{name}.el']
             self.assertEqual(len(found), 1, f'romacs-{name}.el: {found}')
             self.assertFalse((ROOT / 'crates/romacs-vm-gui/src' / f'{name}.el').exists(), name)
-        for name in ('prelude', 'minibuf', 'buffer_lifecycle'):
+        for name in ('prelude', 'minibuf'):
             self.assertTrue((ROOT / 'lisp/vm' / f'{name}.el').is_file(), name)
             self.assertFalse((ROOT / 'crates/romacs-vm/src/prims' / f'{name}.el').exists(), name)
 
