@@ -220,7 +220,7 @@ impl Vm {
         per_buffer.reset_visit();
         // Its list is its base's (`per_buffer_owner'): a copy of the head
         // would hold the history as it stands now, past any cut.
-        per_buffer.clear_local(self.undo_list_index());
+        per_buffer.clear_local(crate::forwarded::UNDO_LIST_PLACE);
         // Its base's labeled restrictions are its base's (editfns.c keys them by buffer).
         per_buffer.set_labeled_restrictions(Value::NIL);
         let mark = per_buffer.editor_mark();
