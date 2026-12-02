@@ -84,7 +84,9 @@ mod control_tests {
     }
 
     /// The typed handlers' bytes and the branch field took no room: an
-    /// instruction is two 64-byte lines, as the measured build's was.
+    /// instruction is two 64-byte lines, as the measured build's was. Its
+    /// fields fill 120 bytes since the `&rest` wrapper's handler went; the
+    /// alignment keeps the two lines.
     #[test]
     fn inst_is_128_bytes() {
         assert_eq!(std::mem::size_of::<Inst>(), 128);
@@ -449,7 +451,10 @@ mod control_tests {
 /// A raw handler's engine: moved into its dispatch (`crate::brand`).
 pub(super) type Eng<'x, 'a> = crate::brand::Eng<'x, Engine<'a>>;
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
+/// Two whole 64-byte lines: the alignment pads the fields to 128 bytes
+/// (`inst_is_128_bytes`) and starts every instruction on a line.
 #[derive(Clone, Copy)]
+#[repr(align(64))]
 struct Inst {
     handler: Handler,
     a: usize,
