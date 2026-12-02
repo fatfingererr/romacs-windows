@@ -181,7 +181,10 @@ fn the_inner_pump_credits_output_to_the_restored_wait() {
     queue(&mut vm, &["f8"]);
     let got = vm.run_owner_form("turn-A", "(list (accept-process-output s1-pa 10) s1-events)").unwrap();
     assert_eq!(got, "(t (t))");
-    assert_eq!(vm.owner_turn_ready_while_buried().0, 1);
+    let (count, total, longest) = vm.owner_turn_ready_while_buried();
+    assert_eq!(count, 1);
+    assert_eq!(total, longest);
+    eprintln!("buried-ready count={count} total={total:?} longest={longest:?}");
 }
 
 #[test]
@@ -252,14 +255,19 @@ fn non_pumping_wait_replays_the_owners_keys_after_the_form_ends() {
 
 #[test]
 fn control_g_in_a_reaches_the_parked_wait() {
-    let mut vm = bootstrap();
-    select_a_and_show_b(&mut vm);
-    vm.push_owner_input([CommandEvent::Character(romacs_vm::QUIT_CHAR)]);
-    let got = vm.run_owner_form("turn-A", r#"(condition-case nil
-        (progn (shell-command "sleep 1") 'completed)
-      (quit 'quit))"#).unwrap();
-    assert_eq!(got, "quit");
-    assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-B" (buffer-string))"#), "\"\"");
+    for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
+        let mut vm = bootstrap();
+        select_a_and_show_b(&mut vm);
+        vm.set_gc_moving(moving);
+        vm.set_gc_verify(verify);
+        vm.set_gc_stress(stress);
+        vm.push_owner_input([CommandEvent::Character(romacs_vm::QUIT_CHAR)]);
+        let got = vm.run_owner_form("turn-A", r#"(condition-case nil
+            (progn (shell-command "sleep 1") 'completed)
+          (quit 'quit))"#).unwrap();
+        assert_eq!(got, "quit", "{moving} {verify} {stress}");
+        assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-B" (buffer-string))"#), "\"\"");
+    }
 }
 
 #[test]
