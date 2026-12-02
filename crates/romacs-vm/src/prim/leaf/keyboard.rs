@@ -2,6 +2,15 @@
 use super::*;
 
 impl Leaf<'_> {
+    /// The value of the timer variable I (prims/timer.rs), None while void.
+    pub(crate) fn timer_value(&mut self, i: usize) -> std::result::Result<Option<Value>, Fault> {
+        let value = self.vm.variable_value(self.vm.timer_slots[i]).map_err(Fault::Error)?;
+        Ok((value != Value::UNBOUND).then_some(value))
+    }
+    /// The timer symbol I (prims/timer.rs).
+    pub(crate) fn timer_symbol(&self, i: usize) -> Value {
+        Value::reference(self.vm.timer_slots[i] + 1, 7)
+    }
     /// Whether this is its process's own mutator, which takes the
     /// process's OS signals (`Mutator::process_signals`).
     pub(crate) fn process_signals(&self) -> bool {

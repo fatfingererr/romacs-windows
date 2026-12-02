@@ -114,7 +114,7 @@ impl<'a> Encoder<'a> {
         Ok(index)
     }
     fn symbol_index(&mut self, slot: usize) -> usize {
-        if self.vm.generated_slots.contains_key(&slot) || self.vm.obarray_symbol_names.contains_key(&slot) {
+        if self.vm.generated_slots.contains_key(&slot) || self.vm.own_symbol_names.contains_key(&slot) {
             let next = self.uninterned_names.len();
             let index = *self.uninterned.entry(slot).or_insert(next);
             if index == next {

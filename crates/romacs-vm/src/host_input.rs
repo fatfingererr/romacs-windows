@@ -337,6 +337,20 @@ impl Vm {
         crate::compiled_lisp::note_idle(None);
     }
 
+    /// How long until the next `timer.el` timer is due, from the lists as
+    /// they are now: zero when one is ripe, None when none is valid. Idle
+    /// timers count only while Emacs is idle (`romacs--timer-start-idle`).
+    /// What `romacs--timer-delay` answers, for a wait to block until.
+    ///
+    /// # Errors
+    ///
+    /// When a timer list's variable cannot be read.
+    pub fn next_timer_deadline(&mut self) -> Result<Option<std::time::Duration>> {
+        let mut cx = crate::prim::Leaf::new(self);
+        let nanos = crate::prim::prims::timer::next_deadline(&mut cx).map_err(crate::watchers::fault_text)?;
+        Ok(nanos.map(|nanos| std::time::Duration::from_nanos(u64::try_from(nanos.max(0)).unwrap_or(u64::MAX))))
+    }
+
     pub(crate) fn redisplay_inhibited(&mut self) -> Result<bool> {
         let slot = self.slot("inhibit-redisplay");
         Ok(self.variable_value(slot)? != Value::NIL)

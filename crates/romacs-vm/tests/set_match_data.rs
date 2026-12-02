@@ -47,9 +47,9 @@ fn set_match_data_restores_clears_and_checks_inputs() {
 }
 
 #[test]
-fn documented_negative_match_end_extraction_is_safely_rejected() {
+fn negative_match_end_extraction_answers_as_gnu() {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let value = vm.eval_source(r#"(progn (set-match-data '(2 -1)) (list (match-data t) (condition-case e (match-string 0 "abcd") (error e))))"#).unwrap();
-    assert_eq!(value.display().unwrap(), r#"((2 -1) (args-out-of-range "abcd" 2 -1))"#);
+    assert_eq!(value.display().unwrap(), r#"((2 -1) "c")"#);
 }
