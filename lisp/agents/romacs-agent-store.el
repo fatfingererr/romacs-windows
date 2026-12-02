@@ -808,11 +808,17 @@ MOST newest, by the writer."
 
 (defun romacs-agent-store--item-of (id position json)
   "The queued message a row keeps: ID, POSITION and its JSON.  A steer
-comes back as a turn of its own: the turn it steered is no next run's."
+comes back as a turn of its own: the turn it steered is no next run's.
+A message whose text was its item's (a task's send) is kept with text
+\"\" (`romacs-agent--message-json'): it comes back naming none, so its
+item's text goes in its envelope, not an empty body."
   (let ((object (json-parse-string json)))
     (romacs-agent-item (gethash "text" object)
                        :images (append (gethash "images" object) nil)
-                       :messages (mapcar #'romacs-agent--message-of (gethash "messages" object))
+                       :messages (mapcar (lambda (kept)
+                                           (let ((message (romacs-agent--message-of kept)))
+                                             (if (equal (plist-get message :text) "") (plist-put message :text nil) message)))
+                                         (gethash "messages" object))
                        :kind 'next :own (romacs-agent--value (gethash "own" object))
                        :user (eq (gethash "user" object) t)
                        :id id :position position :kept t)))
