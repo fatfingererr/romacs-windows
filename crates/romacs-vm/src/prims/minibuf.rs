@@ -189,16 +189,38 @@ fn minibuffer_innermost_command_loop_p(cx; optional buffer: Value) -> Step {
 defsubr! { name = "minibuffer-prompt", gnu = "minibuf.c:2248", effect = Global,
 fn minibuffer_prompt(cx) -> Step { enter(cx, "romacs--minibuffer-prompt", vec![]) }}
 
-defsubr! { name = "minibuffer-prompt-end", gnu = "minibuf.c:505", effect = Global,
-fn minibuffer_prompt_end(cx) -> Step { enter(cx, "romacs--minibuffer-prompt-end", vec![]) }}
-
-defsubr! { name = "minibuffer-contents", gnu = "minibuf.c:527", effect = Global,
-fn minibuffer_contents(cx) -> Step { enter(cx, "romacs--minibuffer-contents", vec![Value::TRUE]) }}
-
-defsubr! { name = "minibuffer-contents-no-properties", gnu = "minibuf.c:537", effect = Global,
-fn minibuffer_contents_no_properties(cx) -> Step {
-    enter(cx, "romacs--minibuffer-contents", vec![Value::NIL])
+defsubr! { name = "minibuffer-prompt-end", gnu = "minibuf.c:505", effect = Reads,
+fn minibuffer_prompt_end(cx) {
+    Value::integer(prompt_end(cx)?).map_err(Fault::Error)
 }}
+
+/// minibuf.c `Fminibuffer_prompt_end`: in a minibuffer, the end of the
+/// prompt's field; elsewhere, or with no prompt field, `point-min`.
+fn prompt_end(cx: &mut Leaf<'_>) -> std::result::Result<i64, Fault> {
+    let shape = cx.buffer_shape()?;
+    if cx.minibuffer_predicate(Value::NIL, Value::NIL)? == Value::NIL { return Ok(shape.begv); }
+    let beg = Value::integer(shape.begv).map_err(Fault::Error)?;
+    let (_, end) = cx.find_field(beg, false, Value::NIL, Value::NIL, (false, true))?;
+    let field = cx.intern("field");
+    if end == shape.zv && cx.char_property_here(shape.begv, field)? == Value::NIL { return Ok(shape.begv); }
+    Ok(end)
+}
+
+/// The text from the prompt's end to `point-max`, through F.
+fn contents(cx: &mut Leaf<'_>, f: &str) -> Next {
+    let (beg, end) = (prompt_end(cx)?, cx.buffer_shape()?.zv);
+    let args = vec![Value::integer(beg).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?];
+    Ok(Step::Call { f: cx.intern(f), args, then: done, saved: vec![] })
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "a continuation's signature")]
+fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
+
+defsubr! { name = "minibuffer-contents", gnu = "minibuf.c:527", effect = Reads,
+fn minibuffer_contents(cx) -> Step { contents(cx, "buffer-substring") }}
+
+defsubr! { name = "minibuffer-contents-no-properties", gnu = "minibuf.c:537", effect = Reads,
+fn minibuffer_contents_no_properties(cx) -> Step { contents(cx, "buffer-substring-no-properties") }}
 
 // Fread_buffer binds `completion-ignore-case' around the reader, so it is Lisp.
 defsubr! { name = "read-buffer", gnu = "minibuf.c:1522", effect = Global,
@@ -229,3 +251,24 @@ fn internal_complete_buffer(cx, string: Value, predicate: Value, flag: Value) ->
 
 defsubr! { name = "yes-or-no-p", gnu = "fns.c:3612", effect = Global,
 fn yes_or_no_p(cx, prompt: Value) -> Step { enter(cx, "romacs--yes-or-no-p", vec![prompt]) }}
+
+#[cfg(test)]
+mod tests {
+    /// minibuf.c's prompt end: a minibuffer's prompt field ends it; a
+    /// minibuffer with no prompt field, or any other buffer, starts at
+    /// `point-min`. The contents run from there to `point-max`.
+    #[test]
+    fn prompt_end_and_contents_follow_the_prompt_field() {
+        let mut vm = crate::Vm::new();
+        let got = vm.eval_source_raw(r#"(list
+            (with-current-buffer (window-buffer (minibuffer-window))
+              (erase-buffer)
+              (insert (propertize "P: " 'field t 'front-sticky t 'rear-nonsticky t) "abc")
+              (list (minibuffer-prompt-end) (minibuffer-contents) (minibuffer-contents-no-properties)
+                    (progn (erase-buffer) (insert "abc") (minibuffer-prompt-end))))
+            (with-temp-buffer (insert (propertize "P: " 'field t) "xy")
+              (list (minibuffer-prompt-end) (minibuffer-contents) (get-text-property 0 'field (minibuffer-contents))
+                    (get-text-property 0 'field (minibuffer-contents-no-properties)))))"#).unwrap();
+        assert_eq!(vm.display(got).unwrap(), r#"((4 "abc" "abc" 1) (1 "P: xy" t nil))"#);
+    }
+}

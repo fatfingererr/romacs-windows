@@ -1100,7 +1100,7 @@ impl Vm {
         // Copy the complete outgoing object (including annotations) before any
         // allocation. Never retain a borrowed string or a movable object index.
         let object = if string != Value::NIL {
-            let source = self.array_source(string).ok_or(Fault::Wrong("arrayp", string))?;
+            let source = self.array_source(string).ok_or_else(|| Fault::Wrong("arrayp", string))?;
             let size = source.len() as i64;
             let bound = |at: usize| { let at = at as i64; if at < 0 { at + size } else { at } };
             let (start, end) = (bound(a), bound(b));

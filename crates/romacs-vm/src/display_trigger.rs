@@ -218,7 +218,7 @@ impl Vm {
         let point = self.display_state.shown[&id].point;
         if let Some(revisions) = revisions && self.pane_pending(id, &revisions) { return Ok(Some("owner picture")); }
         if self.window_point_value(window)?.as_integer()? != point { return Ok(Some("point")); }
-        let key = self.shown_key(window, width, height)?;
+        let Some(key) = self.shown_key_if_headed(id, window, width, height)? else { return Ok(Some("window")) };
         if self.display_state.shown.get(&id).is_none_or(|shown| shown.key != key) || !self.read_as_published(id) { return Ok(Some("window")); }
         let cursor = self.window_cursor_kinds(window, buffer)?;
         if self.display_state.previous.get(&id).is_none_or(|published| published.cursor != cursor) { return Ok(Some("cursor")); }
@@ -248,8 +248,9 @@ impl Vm {
     /// paints no tab line, so a wanted one changes no picture; whoever
     /// paints tab lines adds them here.
     fn window_wants_band(&mut self, window: Value) -> Result<bool> {
-        let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
-        Ok(header != Value::NIL || self.window_wants_mode_line(window)?)
+        let mode_line = self.window_wants_mode_line(window)?;
+        let header = crate::window::Windows::new(self).header_line_format_beside(window, mode_line).map_err(crate::forwarded::fault_text)?;
+        Ok(header != Value::NIL || mode_line)
     }
     /// Whether the frame's status bar or tab bar would paint differently
     /// from SHOWN's. The bar is expanded again only when what its line

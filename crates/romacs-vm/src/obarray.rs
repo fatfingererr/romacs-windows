@@ -193,10 +193,28 @@ impl Vm {
         }
         self.names.get_bytes(key).map(|&s| Value::reference(s + 1, 7))
     }
-    /// Keep a name on a permanent symbol slot, including across a minor GC.
+    /// Keep NAME as the name of SYMBOL, a symbol no collection reclaims,
+    /// including across a minor GC.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
         self.permanent_symbol_names.insert(symbol.0, name);
         self.names_added.push(name);
+    }
+    /// The name SYMBOL was made with, or `keep_symbol_name' kept.
+    pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
+        let own = symbol.index_if(7).and_then(|n| self.own_symbol_names.get(&(n - 1)));
+        own.or_else(|| self.permanent_symbol_names.get(&symbol.0)).copied()
+    }
+    /// Whether SLOT's symbol is in no obarray of its own (SYMBOL_INTERNED_P
+    /// with the initial obarray asked apart).
+    pub(crate) fn in_no_obarray(&self, slot: usize) -> bool {
+        !self.own_symbol_names.contains_key(&slot) || self.uninterned_slots.contains(&slot)
+    }
+    /// A fresh symbol in no obarray (GNU Fmake_symbol), named NAME, TEXT
+    /// its key: reclaimed, with its name, once nothing reaches it.
+    pub(crate) fn uninterned_named(&mut self, text: String, name: Value) -> Value {
+        let symbol = self.new_own_symbol(text, name);
+        self.uninterned_slots.insert(symbol.payload() as usize - 1);
+        symbol
     }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
@@ -213,11 +231,11 @@ impl Vm {
         }
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
         let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let symbol = self.new_obarray_symbol(text.into_owned(), name);
+        let symbol = self.new_own_symbol(text.into_owned(), name);
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.insert(bytes, chars, symbol); }
         Ok(symbol)
     }
-    fn new_obarray_symbol(&mut self, text: String, name: Value) -> Value {
+    fn new_own_symbol(&mut self, text: String, name: Value) -> Value {
         let id = expand::generated_id();
         let slot = if let Some(slot) = self.obarray_free_slots.pop() {
             self.allocation.consed.reused_symbols += 1;
@@ -231,7 +249,7 @@ impl Vm {
         self.generated_slots.insert(slot, id);
         self.generated_symbols.insert(id, slot);
         self.symbol_names[slot] = text;
-        self.obarray_symbol_names.insert(slot, name);
+        self.own_symbol_names.insert(slot, name);
         self.names_added.push(name);
         Value::reference(slot + 1, 7)
     }

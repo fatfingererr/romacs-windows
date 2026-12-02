@@ -5,20 +5,20 @@
 ;; Author: Lars Magne Ingebrigtsen <larsi@gnus.org>
 ;; Keywords: mail, news
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -5940,7 +5940,7 @@ In posting styles use `(\"Expires\" (make-expires-date 30))'."
 ;; If you ever change this function, make sure the new version
 ;; cannot generate IDs that the old version could.
 ;; You might for example insert a "." somewhere (not next to another dot
-;; or string boundary), or modify the "fsf" string.
+;; or string boundary), or modify the "romacs" string.
 (defun message-unique-id ()
   ;; Don't use fractional seconds from timestamp; they may be unsupported.
   ;; Instead we use this randomly inited counter.
@@ -5969,7 +5969,7 @@ In posting styles use `(\"Expires\" (make-expires-date 30))'."
      ;; Append a given name, because while the generated ID is unique
      ;; to this newsreader, other newsreaders might otherwise generate
      ;; the same ID via another algorithm.
-     ".fsf")))
+     ".romacs")))
 
 (defun message-number-base36 (num len)
   (if (if (< len 0)

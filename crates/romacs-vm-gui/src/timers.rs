@@ -24,27 +24,15 @@ pub struct Idle {
     pub delay: Option<Duration>,
 }
 
-/// One idle pass: file notification events (read_char's special events),
-/// process output and worker (isolate) messages, each every pass so a
-/// busy connection never starves the workers, ripe timers, the idle
-/// auto-save (SAVE),
-/// then, on a pass where none of those ran and no message waits to be
-/// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el).
-macro_rules! idle_form {
-    ($save:literal) => {
-        concat!("(let* ((notified (romacs--file-notify-idle))
-                  (processes (romacs--process-idle)) (isolates (romacs--isolate-idle))
-                  (output (or processes isolates notified)) (check (romacs--timer-check-idle))
-                  (save ", $save, ")
-                  (ran (or output (car check) (eq save t)))
-                  (message (not (eq (current-message) (and (boundp 'romacs--echo-shown) romacs--echo-shown))))
-                  (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))
-                  (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect)))))
-             (list ran message (and delays (ceiling (* (apply #'min delays) 1e6))) (eq collect t)))")
-    };
-}
-const IDLE: &str = idle_form!("nil");
-const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))");
+/// One idle pass (`romacs--idle-round`, romacs-vm's command_loop/idle.rs):
+/// file notification events (read_char's special events), process output
+/// and worker (isolate) messages, each every pass so a busy connection
+/// never starves the workers, ripe timers, the idle auto-save (with
+/// AUTO_SAVE), then, on a pass where none of those ran and no message
+/// waits to be shown, whether to collect. Each enters Lisp only for the
+/// work it finds.
+const IDLE: &str = "(romacs--idle-round nil)";
+const IDLE_AUTO_SAVE: &str = "(romacs--idle-round t)";
 
 /// With AUTO_SAVE, the idle auto-save (lisp/vm/keyboard.el) is checked
 /// too, once the command loop's Lisp half is installed, and its delay joins
@@ -458,11 +446,11 @@ mod tests {
         assert_eq!(printed(&mut vm, "(> (romacs--collection-share) 0.2)"), "t");
         let done: i64 = printed(&mut vm, "(progn (dotimes (_ 20000) (make-list 10 nil)) gcs-done)").parse().unwrap();
         vm.set_host_input(Some(Box::new(Idling(10, Some(romacs_vm::CommandEvent::Character(120))))));
-        assert_eq!(printed(&mut vm, "(list (romacs--read-host-char nil) gcs-done)"), format!("(120 {})", done + 1));
+        assert_eq!(printed(&mut vm, "(list (read-event) gcs-done)"), format!("(120 {})", done + 1));
         // Under the delay, none.
         printed(&mut vm, "(progn (setq romacs-gc-idle-delay 5) (dotimes (_ 20000) (make-list 10 nil)))");
         vm.set_host_input(Some(Box::new(Idling(3, Some(romacs_vm::CommandEvent::Character(121))))));
-        assert_eq!(printed(&mut vm, "(list (romacs--read-host-char nil) gcs-done)"), format!("(121 {})", done + 1));
+        assert_eq!(printed(&mut vm, "(list (read-event) gcs-done)"), format!("(121 {})", done + 1));
     }
 
     /// Work that runs during a command-key wait and schedules a timer,
@@ -718,7 +706,8 @@ mod tests {
         // A C-g during the idle auto-save stops the save, which GNU keeps
         // quittable (fileio.c Fdo_auto_save), and is the next key too.
         vm.eval_source("(defvar saved nil)
-                        (fset 'romacs--idle-auto-save
+                        (setq auto-save-interval 1 romacs--last-auto-save 0 num-nonmacro-input-events 100)
+                        (fset 'romacs--auto-save
                               (lambda () (let ((n 0)) (while (< n 400) (sleep-for 0.005) (setq n (1+ n))))
                                 (setq saved t)))").unwrap();
         let signal = vm.quit_signal();
@@ -733,7 +722,7 @@ mod tests {
         assert!(pass.is_ok(), "the save's quit is no error: {pass:?}");
         assert_eq!(vm.eval_source("saved").unwrap().display().unwrap(), "nil", "the C-g stopped the save");
         assert!(vm.take_quit_key(), "the quit that stopped the save is the next key");
-        vm.eval_source("(fset 'romacs--idle-auto-save #'ignore)").unwrap();
+        vm.eval_source("(fset 'romacs--auto-save #'ignore)").unwrap();
         vm.enter_busy();
         assert!(vm.quit_signal().interrupt(), "the busy pass takes the press");
         let pass = idle(&mut vm, false);

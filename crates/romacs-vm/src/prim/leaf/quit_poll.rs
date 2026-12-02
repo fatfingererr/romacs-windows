@@ -3,8 +3,6 @@
 use crate::{Value, prim::{Fault, Leaf}};
 
 impl Leaf<'_> {
-    pub(crate) fn owner_idle_ready(&self) -> bool { self.vm.owner_idle_ready() }
-
     pub(crate) fn note_owner_callback_no_catch(&mut self) { self.vm.note_owner_callback_no_catch(); }
 
     pub(crate) fn defer_extended_owner_command(&mut self, command: Value, prefix: Value) -> bool {

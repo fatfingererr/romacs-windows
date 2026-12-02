@@ -5,20 +5,20 @@
 ;; Maintainer: emacs-devel@gnu.org
 ;; Package: emacs
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -578,11 +578,9 @@ If the user does not answer after SECONDS seconds, return DEFAULT-VALUE."
       (if (string-match-p "\\`[0-9.]+\\'" string)
 	  (string-to-number string)))))
 
-(defun internal-timer-start-idle ()
-  "Mark all idle-time timers as once again candidates for running."
-  (dolist (timer timer-idle-list)
-    (if (timerp timer) ;; FIXME: Why test?
-        (setf (timer--triggered timer) nil))))
+;; `internal-timer-start-idle' is Romacs's primitive
+;; (crates/romacs-vm/src/prims/timer.rs), which the command loop's idle
+;; start runs without entering Lisp unless it is redefined or advised.
 
 (define-obsolete-function-alias 'disable-timeout #'cancel-timer "30.1")
 

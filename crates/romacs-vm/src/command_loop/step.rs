@@ -220,12 +220,20 @@ fn run<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, state: &RootFrame, tick: i64) 
 
 /// The command itself: the undo boundary, point noted, then
 /// `romacs--command-execute` (keyboard.el), one request for the display's
-/// delete-selection policy and `command-execute`.
+/// delete-selection policy and `command-execute`. Each is run natively
+/// while its Lisp would do no more (`dispatch`), the command then called
+/// through `call-interactively` as `command-execute` calls it.
 fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
-    if m.leaf((), |vm, ()| fboundp_at(vm, Name::UndoAutoAddBoundary)) {
+    if m.leaf((), |vm, ()| fboundp_at(vm, Name::UndoAutoAddBoundary)) && !m.leaf((), |vm, ()| super::dispatch::undo_boundary(vm))? {
         call_named(m, gc.by_ref(), Name::UndoAutoAddBoundary, (), |_, ()| Args::none())?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
+    if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
+        let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
+        let called = call_named(m, gc, Name::CallInteractively, (), |vm, ()| Args::one(get(vm, Name::ThisCommand)));
+        m.leaf(mark, |vm, mark| vm.mutator.backtrace.leave(mark));
+        return called;
+    }
     call_named(m, gc, Name::RomacsCommandExecute, (), |_, ()| Args::none())
 }
 

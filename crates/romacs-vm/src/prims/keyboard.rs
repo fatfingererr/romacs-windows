@@ -121,9 +121,6 @@ defsubr! { name = "romacs--run-transport-command", gnu = "romacs:keyboard", effe
 fn run_transport_command(cx) -> Step { enter(cx, "romacs--transport-command", vec![]) }}
 
 // Non-nil when the parked caller's wait can end this idle command read.
-defsubr! { name = "romacs--owner-idle-ready-p", gnu = "romacs:keyboard", effect = Global,
-fn owner_idle_ready_p(cx) { Ok(if cx.owner_idle_ready() { Value::TRUE } else { Value::NIL }) }}
-
 // Count a callback's no-catch error when another owner turn is parked.
 defsubr! { name = "romacs--note-owner-callback-no-catch", gnu = "romacs:keyboard", effect = Global,
 fn note_owner_callback_no_catch(cx) {
@@ -231,6 +228,18 @@ fn romacs_read_key_sequence(call, dont_downcase_last: Value; optional command: V
     crate::command_loop::read_key_sequence(call)
 }}
 
+// The GUI's idle pass, keyboard.c read_char's checks before it blocks for a
+// command key with no time limit: special events, process output, worker
+// messages, the timers, with AUTO-SAVE the idle auto-save, then whether to
+// collect. Each enters Lisp only for the work it finds. Value: (RAN MESSAGE
+// MICROS COLLECT): whether anything ran, whether a message waits to be
+// shown, the microseconds until the next thing is due (or nil), and whether
+// the host should collect now.
+defsubr! { name = "romacs--idle-round", gnu = "keyboard.c:2830", effect = Global,
+fn romacs_idle_round(call; optional auto_save: Value) -> Reader {
+    crate::command_loop::idle_round(call)
+}}
+
 // keyboard.c read_filtered_event (NO-SWITCH-FRAME, ASCII-REQUIRED, ERROR-NONASCII).
 defsubr! { name = "read-event", gnu = "keyboard.c:10749", effect = Global,
 fn read_event(call; optional prompt: Value, inherit_input_method: Value, seconds: Value) -> Reader {
@@ -335,121 +344,52 @@ fn store_kbd_macro_event(cx, event: Value) -> Step {
 defsubr! { name = "cancel-kbd-macro-events", gnu = "macros.c:210", effect = Global,
 fn cancel_kbd_macro_events(cx) -> Step { enter(cx, "romacs--cancel-kbd-macro-events", vec![]) }}
 
-defsubr! { name = "current-idle-time", gnu = "keyboard.c:4949", effect = Reads,
-fn current_idle_time(cx) {
-    // timer_idleness_start_time is valid only while the command loop waits
-    // idle for a key (`romacs--timer-start-idle'); a running command sees nil.
-    match cx.idle_since() {
-        Some(since) => super::time::lisp_time(cx, since.elapsed().as_nanos() as i128),
-        None => Ok(Value::NIL),
-    }
-}}
-
-/// keyboard.c decode_timer: when TIMER, a timer.el vector, fires, in
-/// nanoseconds since the epoch; None for anything else, or one triggered.
-fn decode_timer(cx: &Leaf<'_>, timer: Value) -> Option<i128> {
-    let fields = cx.vector_values(timer).ok().filter(|v| v.len() == 10)?;
-    if fields[0] != Value::NIL {
-        return None;
-    }
-    // list4_to_timespec: (HIGH LOW USEC PSEC) in picoseconds, floored to ns.
-    let [high, low, usec, psec] = [fields[1], fields[2], fields[3], fields[8]].map(|v| v.integer_value().map(i128::from));
-    let ps = ((high? * 65536 + low?) * 1_000_000 + usec?) * 1_000_000 + psec?;
-    Some(ps.div_euclid(1000))
-}
-
-/// The nanoseconds since the epoch, as `current-time' reads them.
-fn now_nanos() -> i128 {
-    // The host's clock, which a world build pins.
-    match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos() as i128,
-        Err(error) => -(error.duration().as_nanos() as i128),
-    }
-}
-
-/// The valid timer of TIMERS that fires first (the first of equals), and
-/// when. timer.el keeps the lists ordered, so it is GNU's first valid timer;
-/// but the copy timer_check walks keeps a repeating timer that just ran at
-/// its old place with its new time, where GNU's head-only walk lets it hide
-/// the ripe timers behind it until the next wait round.
-fn earliest(cx: &Leaf<'_>, mut timers: Value) -> Option<(Value, i128)> {
-    let mut first: Option<(Value, i128)> = None;
-    while let Some((timer, rest)) = cx.pair(timers) {
-        if let Some(time) = decode_timer(cx, timer)
-            && first.is_none_or(|(_, earliest)| time < earliest)
-        {
-            first = Some((timer, time));
-        }
-        timers = rest;
-    }
-    first
-}
-
-defsubr! { name = "romacs--timer-time", gnu = "keyboard.c:4735", effect = Reads,
-fn timer_time(cx, timer: Value) {
-    // decode_timer, as seconds: when TIMER fires, or nil.
-    Ok(match decode_timer(cx, timer) {
-        Some(nanos) => cx.float(nanos as f64 / 1e9),
-        None => Value::NIL,
-    })
-}}
-
-defsubr! { name = "romacs--timer-next", gnu = "keyboard.c:4763", effect = Reads,
-fn timer_next(cx, timers: Value, idle_timers: Value) {
-    // timer_check_2's choice between the earliest of the ordinary TIMERS
-    // and of the IDLE-TIMERS: the timer to run, a ripe one, else the
-    // seconds until the next becomes ripe, or nil if none is valid. Running it is the Lisp caller's (subprocess.el
-    // `romacs--timer-check-2'). An idle timer's time counts from the start
-    // of idleness, zero when Emacs is not idle.
-    let now = now_nanos();
-    let idleness = cx.idle_since().map_or(0, |since| since.elapsed().as_nanos() as i128);
-    // (TIMER, ripe, distance from its clock) of each list's earliest timer.
-    let head = |list, clock: i128| earliest(cx, list).map(|(timer, time)| (timer, time <= clock, (clock - time).abs()));
-    let chosen = match (head(timers, now), head(idle_timers, idleness)) {
-        (None, None) => return Ok(Value::NIL),
-        (Some(timer), None) | (None, Some(timer)) => timer,
-        (Some(ordinary), Some(idle)) => {
-            let ordinary_first = idle.1 < ordinary.1
-                || (idle.1 == ordinary.1 && if ordinary.1 { idle.2 < ordinary.2 } else { ordinary.2 < idle.2 });
-            if ordinary_first { ordinary } else { idle }
-        }
-    };
-    Ok(match chosen {
-        (timer, true, _) => timer,
-        (_, false, distance) => cx.float(distance as f64 / 1e9),
-    })
-}}
-
-defsubr! { name = "romacs--set-idle", gnu = "keyboard.c:4695", effect = Global,
-fn set_idle(cx, idle: Value) {
-    // The state timer_start_idle (IDLE non-nil) and timer_stop_idle set;
-    // lisp/vm/subprocess.el `romacs--timer-start-idle' is the rest.
-    cx.set_idle_since((idle != Value::NIL).then(crate::host::monotonic));
-    Ok(Value::NIL)
-}}
-
 // kbd_buffer_get_event's USER_SIGNAL_EVENT: a pending SIGUSR1 or SIGUSR2
 // as the event read_char reads next, or nil. One `debug-on-event' names is
 // no event: as GNU's handle_user_signal does, it sets `quit-flag' with
 // `debug-on-quit', so the read returns the quit into the debugger.
 defsubr! { name = "romacs--take-user-signal", gnu = "keyboard.c:8561", effect = Global,
 fn take_user_signal(cx) {
-    if !cx.process_signals() { return Ok(Value::NIL); }
-    match crate::host::take_user_signal() {
-        Some(event) if cx.debugs_on_event(event) => { cx.debug_event(); Ok(Value::NIL) }
-        Some(event) => Ok(cx.intern(event)),
-        None => Ok(Value::NIL),
-    }
+    Ok(user_signal(cx))
 }}
 
-defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Reads,
-fn input_pending_p(cx; optional check_timers: Value) {
-    // requeued_events_pending_p, then the host keyboard's readable events.
-    let _ = check_timers;
-    let unread = cx.intern("unread-command-events");
-    let pending = cx.variable_value(unread)?.unwrap_or(Value::NIL) != Value::NIL || cx.host_input_pending();
-    Ok(if pending { Value::TRUE } else { Value::NIL })
+/// `romacs--take-user-signal`'s answer, for the host wait's rounds too.
+pub(crate) fn user_signal(cx: &mut Leaf<'_>) -> Value {
+    if !cx.process_signals() { return Value::NIL; }
+    match crate::host::take_user_signal() {
+        Some(event) if cx.debugs_on_event(event) => { cx.debug_event(); Value::NIL }
+        Some(event) => cx.intern(event),
+        None => Value::NIL,
+    }
+}
+
+defsubr! { name = "input-pending-p", gnu = "keyboard.c:12076", effect = Global,
+fn input_pending_p(cx; optional check_timers: Value) -> Step {
+    // Requeued input first; else, with CHECK-TIMERS, the ripe timers run
+    // (readable_events' READABLE_EVENTS_DO_TIMERS_NOW), then the host's
+    // input is looked at, with what the timers requeued.
+    if check_timers == Value::NIL || pending(cx)? || crate::prim::prims::timer::next_deadline(cx)? != Some(0) {
+        return timers_ran(cx, Value::NIL, &[]);
+    }
+    let check = crate::prim::subr_named("romacs--timer-check").ok_or_else(|| Fault::VoidFunction(cx.intern("romacs--timer-check")))?;
+    Ok(Step::Call { f: check, args: Vec::new(), then: timers_ran, saved: Vec::new() })
 }}
+
+fn timers_ran(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(if pending(cx)? { Value::TRUE } else { Value::NIL }))
+}
+
+defsubr! { name = "romacs--input-pending-p", gnu = "keyboard.c:8052", effect = Reads,
+fn romacs_input_pending_p(cx) {
+    // get_input_pending with no timers: `input-pending-p' as a leaf, for
+    // the command loop's polls, which run no timer.
+    Ok(if pending(cx)? { Value::TRUE } else { Value::NIL })
+}}
+
+/// `requeued_events_pending_p`, then the host keyboard's readable events.
+fn pending(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    crate::prim::prims::timer::input_pending(cx)
+}
 
 // What the display saw of native key repeat since the last call, for the
 // usage log (lisp/session/romacs-usage-log.el): (REPEATS AFTER-PRESS
@@ -472,41 +412,6 @@ fn set_input_meta_mode(_cx, meta: Value; optional terminal: Value) {
     let _ = (meta, terminal);
     Ok(Value::NIL)
 }}
-#[cfg(test)]
-mod tests {
-    use crate::Vm;
-
-    fn printed(vm: &mut Vm, source: &str) -> String {
-        let value = vm.eval_source_raw(source).unwrap();
-        vm.display(value).unwrap()
-    }
-
-    /// timer_check_2's choice: invalid and triggered timers are skipped, a
-    /// ripe one is returned to run, an ordinary timer and an idle one are
-    /// compared by ripeness and distance, and otherwise the seconds until
-    /// the next one fires.
-    #[test]
-    fn timer_next_chooses_as_timer_check_2() {
-        let mut vm = Vm::new();
-        // A timer.el vector TRIGGERED-P HIGH LOW USEC REPEAT FUNCTION ARGS IDLE PSECS, firing at SECONDS (relative to NOW).
-        vm.eval_source_raw("(defun at (seconds name &optional now) (let* ((s (+ (or now (float-time)) seconds)) (whole (floor s))) (vector nil (/ whole 65536) (% whole 65536) (floor (* 1e6 (- s whole))) nil name nil nil 0 nil)))").unwrap();
-        assert_eq!(printed(&mut vm, "(list (romacs--timer-next nil nil) (romacs--timer-next '(junk [1 2]) nil))"), "(nil nil)");
-        assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list 'junk (at -5 'past) (at 5 'later)) nil) 5)"), "past");
-        assert_eq!(printed(&mut vm, "(let ((ripe (at -5 'triggered))) (aset ripe 0 t) (aref (romacs--timer-next (list ripe (at -1 'next)) nil) 5))"), "next");
-        assert_eq!(printed(&mut vm, "(let ((wait (romacs--timer-next (list (at 30 'later)) nil))) (and (floatp wait) (< 29 wait 30.01)))"), "t");
-        // A repeating timer that ran is re-armed in place in timer_check's
-        // copy of the list; it must not hide the ripe timer behind it.
-        assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list (at 0.4 'rearmed) (at -0.1 'ripe)) nil) 5)"), "ripe");
-        // Not idle: idle timers count from zero idleness, so one due at
-        // 0 s of idleness is ripe and one due at 10 s is not.
-        assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list (at 60 'ordinary)) (list (vector nil 0 0 0 nil 'idle nil t 0 nil))) 5)"), "idle");
-        assert_eq!(printed(&mut vm, "(let ((wait (romacs--timer-next (list (at 60 'ordinary)) (list (vector nil 0 10 0 nil 'idle nil t 0 nil))))) (and (floatp wait) (< 9.9 wait 10.01)))"), "t");
-        // Both ripe: the one ripe longest runs first.
-        assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list (at -1 'ordinary)) (list (vector nil 0 0 0 nil 'idle nil t 0 nil))) 5)"), "ordinary");
-        assert_eq!(printed(&mut vm, "(romacs--timer-time (at 0 'x 1000.5))"), "1000.5");
-        assert_eq!(printed(&mut vm, "(romacs--timer-time [t 0 1 0 nil x nil nil 0 nil])"), "nil");
-    }
-}
 
 // keyboard.c parse_modifiers: parse SYMBOL's name once, caching
 // (BASE MASK) on its `event-symbol-element-mask' and (BASE MODIFIERS...)

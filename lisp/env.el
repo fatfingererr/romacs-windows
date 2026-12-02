@@ -6,20 +6,20 @@
 ;; Keywords: processes, unix
 ;; Package: emacs
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -107,35 +107,22 @@ Use `$$' to insert a single dollar sign."
   "Set VARIABLE to VALUE in ENV, adding empty entries if KEEP-EMPTY.
 Changes ENV by side-effect, and returns its new value."
   (declare (important-return-value t))
-  (let ((pattern (concat "\\`" (regexp-quote variable) "\\(=\\|\\'\\)"))
-	(case-fold-search nil)
-	(scan env)
-	prev found)
-    ;; Handle deletions from the beginning of the list specially.
-    (if (and (null value)
-	     (not keep-empty)
-	     env
-	     (stringp (car env))
-             (string-match-p pattern (car env)))
-	(cdr env)
-      ;; Try to find existing entry for VARIABLE in ENV.
-      (while (and scan (stringp (car scan)))
-        (when (string-match-p pattern (car scan))
-	  (if value
-	      (setcar scan (concat variable "=" value))
-	    (if keep-empty
-		(setcar scan variable)
-	      (setcdr prev (cdr scan))))
-	  (setq found t
-		scan nil))
-	(setq prev scan
-	      scan (cdr scan)))
-      (if (and (not found) (or value keep-empty))
-	  (cons (if value
-		    (concat variable "=" value)
-		  variable)
-		env)
-	env))))
+  ;; Romacs: the entry is found in one native pass (`romacs--env-find'),
+  ;; as the regexp \`VARIABLE\(=\|\'\) matched each entry here.
+  (let ((found (romacs--env-find env variable)))
+    (cond
+     ;; Handle deletions from the beginning of the list specially.
+     ((and found (null (car found)) (null value) (not keep-empty))
+      (cdr env))
+     (found
+      (let ((scan (cdr found)))
+        (cond (value (setcar scan (concat variable "=" value)))
+              (keep-empty (setcar scan variable))
+              (t (setcdr (car found) (cdr scan)))))
+      env)
+     ((or value keep-empty)
+      (cons (if value (concat variable "=" value) variable) env))
+     (t env))))
 
 ;; Fixme: Should the environment be recoded if LC_CTYPE &c is set?
 

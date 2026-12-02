@@ -44,6 +44,12 @@ mod global_read_tests;
 #[cfg(test)]
 #[path = "world_epoch_tests.rs"]
 mod world_epoch_tests;
+#[cfg(test)]
+#[path = "general_entry_tests.rs"]
+mod general_entry_tests;
+#[cfg(test)]
+#[path = "apply_site_tests.rs"]
+mod apply_site_tests;
 // The reading of machine code knows x86-64 alone.
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "threaded_dispatch_tests.rs"]
@@ -471,7 +477,8 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure, a
+    // Nonzero only for a direct call of a closure its symbol's cell holds
+    // (exact-arity and capture-free, or `GENERAL_ENTRY`), a
     // closure a generic call reaches through its symbol, TARGET
     // (`remember_symbol`), or a direct call's primitive whose symbol's cell
     // holds it (`direct_site_version`).
@@ -3054,12 +3061,14 @@ unsafe fn debug_on_exit(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, mark
 fn debugged_exit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
     if debugger_lent(&mut m, gc.by_ref(), &form, Some(pc)) { Continue::Return(pc) } else { Continue::Stop }
 }
+/// The backtrace mark of a native entry of TARGET: the native activation's,
+/// or, APPLY, the one its spread's callee keeps (`apply_mark`).
 #[inline(never)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn enter_native(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
+unsafe fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
     target: Value, start: usize, argc: usize) {
     let mark = if let Some(mark) = e.native_mark.take() {
         e.vm.mutator.backtrace.resolve_pending(target);
@@ -3068,25 +3077,14 @@ unsafe fn enter_native(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst,
         // SAFETY: R and PC as the function's contract (`# Safety`).
         unsafe { trace_call::<false>(e, r, pc, target, start, argc) }
     };
-    e.native_mark = Some(e.apply_mark.take().unwrap_or(mark));
-}
-#[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn enter_apply(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst, start: usize, argc: usize) {
-    let target = Value::reference(Primitive::Apply as usize, 6);
-    let mark = if let Some(mark) = e.native_mark.take() {
-        e.vm.mutator.backtrace.resolve_pending(target);
-        mark
+    if APPLY {
+        // A callee's physical activation owns its whole native apply chain.
+        // This keeps genuine apply operations visible until the final callee
+        // leaves.
+        e.apply_mark.get_or_insert(mark);
     } else {
-        // SAFETY: R and PC as the function's contract (`# Safety`).
-        unsafe { trace_call::<false>(e, r, pc, target, start, argc) }
-    };
-    // A callee's physical activation owns its whole native apply chain. This
-    // keeps genuine apply operations visible until the final callee leaves.
-    e.apply_mark.get_or_insert(mark);
+        e.native_mark = Some(e.apply_mark.take().unwrap_or(mark));
+    }
 }
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -3105,58 +3103,87 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     unsafe {
         let i = &*pc;
         let entry = *e.entries.get_unchecked(i.site);
-        // A call-site safe point: every argument and the caller continuation
-        // still have the generic layout. Check at EVERY speculative body entry;
-        // no purity analysis discharges a check across arbitrary Lisp calls.
-        // Nothing may allocate, collect, or invoke Lisp between here and entry.
-        if entry.world_version != 0
-            && entry.world_version == e.vm.world_version
-            && entry.simple_arity == i.e as usize
-        {
-            #[cfg(test)]
-            {
-                e.vm.speculative_hits += 1;
-            }
-            if !depth_room(&mut e) { return Value::UNBOUND; }
-            let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
-            let end = width + e.vm.functions.get_unchecked(entry.function).regs;
-            let Some(r) = frame_room(&mut e, r, end) else { return fail(&mut e, "register storage overflow"); };
-            if let Some(body) = e.inline_bodies.get_unchecked(i.site)
-                && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
-            {
-                // Poll with the original argument layout, never a copied Value
-                // across collection. Resume rechecks the epoch at this same pc.
-                e.budget -= 1;
-                if e.budget < 0 {
-                    return poll_resume(e, r, pc);
-                }
-                #[cfg(test)]
-                {
-                    e.vm.inline_hits += 1;
-                }
-                *r.add(i.a) = value;
-                return advance(e, r, pc);
-            }
-            let new = r.add(width);
-            std::ptr::copy(r.add(i.d), new, i.e as usize);
-            return enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize);
-        }
-        // A primitive site whose symbol's cell has not been written since
-        // (`direct_site_version'): its entry still names the primitive.
+        // Every entry this site remembers is good while no function cell has
+        // been written since it was filled (`direct_site_version').
         if entry.world_version != 0 && entry.world_version == e.vm.world_version {
-            if entry.simple_arity == LEAF_ENTRY + i.e as usize {
-                return leaf_call(e, r, pc, entry.target, i.d, i.e as usize);
+            let argc = i.e as usize;
+            if entry.simple_arity == argc {
+                return enter_speculated(e, r, pc, entry);
+            }
+            if entry.simple_arity == LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, entry.target, i.d, argc);
             }
             if entry.simple_arity == PRIMITIVE_ENTRY {
-                return cached_primitive(e, r, pc, entry.target, i.d, i.e as usize);
+                return cached_primitive(e, r, pc, entry.target, i.d, argc);
+            }
+            if entry.simple_arity == GENERAL_ENTRY {
+                #[cfg(test)]
+                {
+                    e.vm.general_hits += 1;
+                }
+                // The live cell, traced, never a Value kept in the entry.
+                let target = e.vm.slots.get_unchecked(i.b).function;
+                let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
+                return enter_closure(e, r, pc, target, entry.function, GENERAL_ENTRY, width, i.d, argc);
             }
         }
         #[cfg(test)]
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
             e.vm.speculative_misses += 1;
         }
+        // `apply' has no entry of its own: its site's entry caches the
+        // spread's callee. Its symbol's live cell says it is still `apply'.
+        if e.vm.slots.get_unchecked(i.b).function == Value::reference(Primitive::Apply as usize, 6) {
+            #[cfg(test)]
+            {
+                e.vm.apply_hits += 1;
+            }
+            return apply(e, r, pc, i.d, i.e as usize);
+        }
         // Jump-only deopt: no registers, frames, or control regions changed.
         direct_generic(e, r, pc)
+    }
+}
+/// A direct site's capture-free, exact-arity closure, whose entry is
+/// current: its inline body if it has one, else a frame of the arguments
+/// alone. A call-site safe point: every argument and the caller continuation
+/// still have the generic layout. Check at EVERY speculative body entry; no
+/// purity analysis discharges a check across arbitrary Lisp calls. Nothing
+/// may allocate, collect, or invoke Lisp between here and entry.
+/// # Safety
+/// As `direct`'s; ENTRY is the site's current entry.
+#[inline(always)]
+unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, entry: EntryCache) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let i = &*pc;
+        #[cfg(test)]
+        {
+            e.vm.speculative_hits += 1;
+        }
+        if !depth_room(&mut e) { return Value::UNBOUND; }
+        let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
+        let end = width + e.vm.functions.get_unchecked(entry.function).regs;
+        let Some(r) = frame_room(&mut e, r, end) else { return fail(&mut e, "register storage overflow"); };
+        if let Some(body) = e.inline_bodies.get_unchecked(i.site)
+            && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
+        {
+            // Poll with the original argument layout, never a copied Value
+            // across collection. Resume rechecks the epoch at this same pc.
+            e.budget -= 1;
+            if e.budget < 0 {
+                return poll_resume(e, r, pc);
+            }
+            #[cfg(test)]
+            {
+                e.vm.inline_hits += 1;
+            }
+            *r.add(i.a) = value;
+            return advance(e, r, pc);
+        }
+        let new = r.add(width);
+        std::ptr::copy(r.add(i.d), new, i.e as usize);
+        enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize)
     }
 }
 /// # Safety
@@ -3241,11 +3268,36 @@ unsafe fn invoke(
         if entry.function != function || !entry.lowered {
             return resolve_entry(e, r, pc, target, start, argc);
         }
-        if !depth_room(en) { return Value::UNBOUND; }
         let width = en.vm.functions.get_unchecked(en.function).regs.max(1);
+        enter_closure(e, r, pc, target, function, entry.simple_arity, width, start, argc)
+    }
+}
+/// Enter closure TARGET, whose FUNCTION is lowered, with the ARGC arguments
+/// from register START, its frame WIDTH registers above R: by copying them
+/// alone when SIMPLE_ARITY is ARGC, else by the general path (arity check,
+/// captures, optionals, `&rest').
+/// # Safety
+/// As `invoke`'s; TARGET is a live closure of FUNCTION.
+#[inline(always)]
+#[expect(clippy::too_many_arguments, reason = "the handler ABI: every operand stays in a register")]
+unsafe fn enter_closure(
+    mut e: Eng<'_, '_>,
+    r: *mut Value,
+    pc: *const Inst,
+    target: Value,
+    function: usize,
+    simple_arity: usize,
+    width: usize,
+    start: usize,
+    argc: usize,
+) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let en: &mut Engine<'_> = &mut e;
+        if !depth_room(en) { return Value::UNBOUND; }
         let end = width + en.vm.functions.get_unchecked(function).regs;
         let Some(r) = frame_room(en, r, end) else { return fail(en, "register storage overflow"); };
-        if entry.simple_arity == argc {
+        if simple_arity == argc {
             let new = r.add(width);
             let mark = call_mark(en, r, pc, target, start, argc);
             match argc {
@@ -3261,7 +3313,7 @@ unsafe fn invoke(
         }
         let f = en.vm.functions.get_unchecked(function);
         if argc < f.required || (!f.rest && argc > f.arity) {
-            enter_native(en, r, pc, target, start, argc);
+            enter_native::<false>(en, r, pc, target, start, argc);
             return closure_arity_error(en, function, argc);
         }
         let new = r.add(width);
@@ -3335,19 +3387,9 @@ unsafe fn resolve_entry(
                     return Value::UNBOUND;
                 }
             }
-            let closure = &en.vm.closures[target.payload() as usize];
-            let world_version = if matches!((*pc).op, Op::Direct(..))
-                && closure.captures.is_empty()
-                && en.vm.functions[function].required == en.vm.functions[function].arity
-                && !en.vm.functions[function].rest
-                && en.vm.slots[(*pc).b].function == target
-                && !en.vm.macros.contains(&(*pc).b)
-                && !en.vm.profiler.next_call
-            {
-                en.vm.world_version
-            } else {
-                0
-            };
+            let f = &en.vm.functions[function];
+            let simple_arity = if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY };
+            let world_version = direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target);
             if let Err(error) = lower_function(
                 en.vm,
                 &mut en.code,
@@ -3360,7 +3402,7 @@ unsafe fn resolve_entry(
                 en.error = Some(error);
                 return Value::UNBOUND;
             }
-            en.inline_bodies[(*pc).site] = if world_version != 0 {
+            en.inline_bodies[(*pc).site] = if world_version != 0 && simple_arity != GENERAL_ENTRY {
                 #[cfg(test)]
                 if en.vm.disable_inline {
                     None
@@ -3380,14 +3422,7 @@ unsafe fn resolve_entry(
                 function,
                 lowered: true,
                 primitive: None,
-                simple_arity: {
-                    let f = &en.vm.functions[function];
-                    if f.captures == 0 && !f.rest && f.required == f.arity {
-                        f.arity
-                    } else {
-                        usize::MAX
-                    }
-                },
+                simple_arity,
             };
             return invoke_out(e, r, pc, target, start, argc);
         }
@@ -3567,7 +3602,7 @@ unsafe fn slow_target<'x>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst, fu
         if target == Value::reference(Primitive::Throw as usize, 6)
             || target == Value::reference(Primitive::Signal as usize, 6)
         {
-            enter_native(e, r, pc, target, start, argc);
+            enter_native::<false>(e, r, pc, target, start, argc);
             let signal = target == Value::reference(Primitive::Signal as usize, 6);
             if !(argc == 2 || (signal && argc == 1)) {
                 fail(e, "wrong primitive arity");
@@ -3630,14 +3665,14 @@ unsafe fn lend_target<'x>(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst, (f
         // eval.c:2760/3176/3530: an autoload loads its file, then the call is
         // retried from the original function (`goto retry').
         if target.tag_is(3) && autoload(e, target) {
-            enter_native(e, r, pc, target, start, argc);
+            enter_native::<false>(e, r, pc, target, start, argc);
             debug_assert_eq!(r, e.regs, "a call runs in the current frame");
             // The function first: the call is retried from it (`retry_call`).
             let retry = Box::new((Pc::new(pc), e.vm.root_frame(&[function, target]), (start, argc), t2));
             return Slow::Autoload(retry);
         }
         if lambda_list(e, target) {
-            enter_native(e, r, pc, target, start, argc);
+            enter_native::<false>(e, r, pc, target, start, argc);
             if let Some(failure) = lambda_list_failure(e.vm, target, std::slice::from_raw_parts(r.add(start), argc).to_vec()) {
                 return Slow::Raise(lambda_list_frame(e.vm, failure));
             }
@@ -3656,10 +3691,10 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
     let condition = uncallable_condition(e, target);
     raise(e, condition, &[function])
 }
-/// Cold apply adapter. The spread goes at this caller's end, where the callee's
-/// window starts, so the callee takes it as its arguments; nothing keeps a
-/// pointer into it past the call.
-#[cold]
+/// The apply adapter, a direct site's own (`direct`) or a resolved call's.
+/// The spread goes at this caller's end, where the callee's window starts,
+/// so the callee takes it as its arguments; nothing keeps a pointer into it
+/// past the call.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -3673,7 +3708,7 @@ unsafe fn apply(
 ) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        enter_apply(&mut e, r, pc, start, argc);
+        enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         let at = base + e.vm.functions.get_unchecked(e.function).regs.max(1);
         // Out of line: the Result's error drop would stop the tail dispatch.
@@ -3792,7 +3827,7 @@ unsafe fn enter_frame_marked(
 // (`t2_call`), hand the value and the saved registers to the continuation
 // (`t2_resume`), and return K_RES to the primitive's caller (the ordinary
 // `ret`); a protected call's caught signal lands on the fourth
-// (`t2_caught`), which hands the continuation the condition instead. Saved Values are therefore registers of a live frame: `Vm::collect`
+// (`t2_resume` there), which hands the continuation the condition instead. Saved Values are therefore registers of a live frame: `Vm::collect`
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
@@ -3832,7 +3867,7 @@ const fn k_inst(handler: Handler) -> Inst {
         kernel: direct,
     }
 }
-static K_CODE: [Inst; 4] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_caught)];
+static K_CODE: [Inst; 4] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_resume)];
 /// Where a protected call's caught signal lands (`Step::Protected`).
 const K_CAUGHT: usize = 3;
 /// `K_THEN` holds the continuation's index, and a protected call's
@@ -4030,7 +4065,7 @@ unsafe fn generated_step(
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        enter_native(e, r, pc, target, start, argc);
+        enter_native::<false>(e, r, pc, target, start, argc);
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         // A reading primitive runs Lisp: a lend, which the dispatch makes.
         if matches!(prim::generated(target), Some(prim::PrimDesc { body: prim::Body::Reader(_), .. })) {
@@ -4148,9 +4183,14 @@ unsafe fn take_step(
                 return step_at(e, Pc::new(pc.add(1)));
             }
             Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
-            Ok(prim::Step::Protected { f, args, then, caught, conditions, saved }) => {
-                protected = Some((caught, conditions));
-                (f, args, then, saved)
+            Ok(prim::Step::Protected { f, args, protect, saved }) => {
+                protected = Some(protect);
+                (f, args, protect.then, saved)
+            }
+            // Only a continuation may ask again (`resume_step`).
+            Ok(prim::Step::Again { .. }) => {
+                fail(e, "Step::Again outside a continuation");
+                return Continue::Stop;
             }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
@@ -4203,8 +4243,8 @@ unsafe fn take_step(
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
         let mut index = e.vm.mutator_rest.continuations.index(then);
-        if let Some((caught, _)) = protected {
-            index |= (e.vm.mutator_rest.continuations.index(caught) + 1) << K_CAUGHT_SHIFT;
+        if let Some(protect) = protected {
+            index |= (e.vm.mutator_rest.continuations.index(protect.caught) + 1) << K_CAUGHT_SHIFT;
         }
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
@@ -4226,7 +4266,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some((_, conditions)) = protected { protect(e, conditions); }
+        if let Some(protect) = protected { protect_call(e, protect.catches); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4276,21 +4316,44 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
             heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
             &heap
         };
-        let step = e.vm.resume_generated(then, result, saved);
-        take_step(e, k, &K_CODE[1], step)
+        match e.vm.resume_generated(then, result, saved) {
+            // The same call again, one saved register changed: the argument
+            // registers, which no callee frame overlaps, stand as they are.
+            // Not from a protected activation, whose condition case its
+            // return took away.
+            Ok(prim::Step::Again { f, register, value }) => {
+                if packed >> K_CAUGHT_SHIFT != 0 || register >= n {
+                    fail(e, "Step::Again from a protected activation or past its registers");
+                    return Continue::Stop;
+                }
+                *k.add(K_SAVED + register) = value;
+                *k.add(K_F) = f;
+                *k.add(K_RES) = Value::NIL;
+                // Then call K_F again, as a `Call` continues (`take_step`).
+                e.spread_end = 0;
+                e.budget -= 1;
+                if e.budget < 0 { Continue::Poll(Pc::new(K_CODE.as_ptr())) } else { step_at(e, Pc::new(K_CODE.as_ptr())) }
+            }
+            step => take_step(e, k, &K_CODE[1], step),
+        }
     }
 }
 /// Put the continuation activation now current under a condition case for
-/// CONDITIONS: a signal they catch lands at `K_CAUGHT` with
+/// CATCHES: a signal it catches lands at `K_CAUGHT` with
 /// `(condition . data)` in `K_RES` (`land`).
-fn protect(e: &mut Engine<'_>, conditions: Value) {
+#[inline(never)]
+fn protect_call(e: &mut Engine<'_>, catches: prim::Catches) {
+    let conditions = match catches {
+        prim::Catches::Everything => Value::TRUE,
+        prim::Catches::Errors => e.vm.intern("error"),
+    };
     let registry = e.vm.mutator.signal_handlers.len();
     e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
     e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
         dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
 }
 /// Take the current continuation activation's condition case away
-/// (`protect`), its call having returned.
+/// (`protect_call`), its call having returned.
 fn unprotect(e: &mut Engine<'_>) {
     debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
     if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {
@@ -4311,27 +4374,16 @@ unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         t2_dispatch(e, r, pc, *r.add(K_F), K_SAVED + saved, argc)
     }
 }
-/// `K_CODE[1]`: run the continuation on K_RES and the saved registers.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, _pc: *const Inst) -> Value {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        let to = resume_step(&mut e, r, false);
-        continue_at(e, to)
-    }
-}
+/// `K_CODE[1]`: run the continuation on K_RES and the saved registers;
 /// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
-/// on the caught `(condition . data)`, in K_RES, and the saved registers.
+/// on the caught `(condition . data)` in K_RES, where its signal landed.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`), a continuation
-/// activation whose protected call's signal landed here.
-unsafe fn t2_caught(mut e: Eng<'_, '_>, r: *mut Value, _pc: *const Inst) -> Value {
+/// activation, and PC one of those two instructions.
+unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R as the function's contract (`# Safety`).
     unsafe {
-        let to = resume_step(&mut e, r, true);
+        let to = resume_step(&mut e, r, std::ptr::eq(pc, &K_CODE[K_CAUGHT]));
         continue_at(e, to)
     }
 }
@@ -4358,14 +4410,16 @@ unsafe fn t2_dispatch(
         let Some(target) = t2_resolve(&mut e, target) else {
             return Value::UNBOUND;
         };
+        // A closure is neither an autoload nor a lambda list, `lend_target''s
+        // two cases, both conses.
+        if target.tag_is(4) {
+            return t2_enter_closure(e, r, pc, target, start, argc);
+        }
         match lend_target(&mut e, r, pc, (function, target), (start, argc), true) {
             Slow::Autoload(retry) => return orchestrate(e, retry, autoload_call, continue_at),
             Slow::Lambda(retry) => return orchestrate(e, retry, lambda_call, continue_at),
             Slow::Raise(raised) => return orchestrate(e, raised, lambda_list_raise, continue_at),
             Slow::Done => {}
-        }
-        if target.tag_is(4) {
-            return t2_enter_closure(e, r, pc, target, start, argc);
         }
         if prim::generated(target).is_some() {
             return enter_generated(e, r, pc, target, start, argc);
@@ -4379,7 +4433,7 @@ unsafe fn t2_dispatch(
         let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
         match p {
             Primitive::Apply => {
-                enter_apply(&mut e, r, pc, start, argc);
+                enter_native::<true>(&mut e, r, pc, Value::reference(Primitive::Apply as usize, 6), start, argc);
                 // A continuation's callee starts after its own layout.
                 let at = base + k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
                 let (r, offset) = t2_prepare_apply(&mut e, r, base + start, argc, at);
@@ -4394,7 +4448,7 @@ unsafe fn t2_dispatch(
                 invoke_full(e, r, pc, target, start, argc)
             }
             _ => {
-                enter_native(&mut e, r, pc, target, start, argc);
+                enter_native::<false>(&mut e, r, pc, target, start, argc);
                 let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, crate::prim_call::legacy_call(p)) else {
                     return Value::UNBOUND;
                 };
@@ -4444,7 +4498,7 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
     if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
         || e.vm.macros.contains(&slot)
-        || e.vm.obarray_symbol_names.contains_key(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
     }
@@ -4481,10 +4535,9 @@ fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 /// unchanged), so the caller's registers move.
 #[cold]
 #[inline(never)]
-/// # Safety
 /// R is the running engine's current frame (`Engine::regs`), holding the
 /// registers the caller names.
-unsafe fn t2_prepare_apply(
+fn t2_prepare_apply(
     e: &mut Engine<'_>,
     r: *mut Value,
     start: usize,
@@ -4525,8 +4578,8 @@ unsafe fn t2_prepare_apply(
         }
     }
 }
-/// `invoke`'s general closure entry, with the callee after the activation.
-#[cold]
+/// A continuation's closure call: TARGET forced and lowered if need be, then
+/// entered as `invoke` enters one, its frame after the activation.
 #[inline(never)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -4548,64 +4601,28 @@ unsafe fn t2_enter_closure(
             return fail(en, "invalid closure reference");
         };
         let function = closure.function;
-        if !depth_room(en) { return Value::UNBOUND; }
         // A lazy function's width is a placeholder until it is forced, so the
-        // room is made below, once forcing and lowering have fixed it.
+        // room is made after, once forcing and lowering have fixed it.
         // REENTRY(force_lazy, held): `lend::deferred''s hold, a safe call of the facade
         if en.vm.functions[function].lazy.is_some() && !force_lazy(en, function) {
             return Value::UNBOUND;
         }
-        if let Err(error) = lower_function(
-            en.vm,
-            &mut en.code,
-            &mut en.entries,
-            &mut en.inline_bodies,
-            &mut en.free_entries,
-            function,
-        ) {
+        if en.code.get(function).is_none_or(Code::is_none)
+            && let Err(error) = lower_function(
+                en.vm,
+                &mut en.code,
+                &mut en.entries,
+                &mut en.inline_bodies,
+                &mut en.free_entries,
+                function,
+            )
+        {
             en.fatal_image_failure = true;
             en.error = Some(error);
             return Value::UNBOUND;
         }
         let width = k_width(*r.add(K_SAVED_N), *r.add(K_ARGS_N));
-        let end = width + en.vm.functions[function].regs;
-        let Some(r) = frame_room(en, r, end) else { return fail(en, "register storage overflow"); };
-        let f = &en.vm.functions[function];
-        if argc < f.required || (!f.rest && argc > f.arity) {
-            enter_native(en, r, pc, target, start, argc);
-            return closure_arity_error(en, function, argc);
-        }
-        let new = r.add(width);
-        let dst = new.add(f.captures);
-        let positional = argc.min(f.arity);
-        // As in the cached entry: read every argument, the backtrace's
-        // included, before writing the frame, which overlaps `apply`'s
-        // spread when there is one.
-        let mark = call_mark(en, r, pc, target, start, argc);
-        let f = &en.vm.functions[function];
-        let closure = &en.vm.closures[target.payload() as usize];
-        let rest = if f.rest {
-            let begin = en.rest.values.len();
-            for i in positional..argc {
-                en.rest.values.push(*r.add(start + i));
-            }
-            Some(OpaqueRest {
-                reg: f.captures + f.arity,
-                start: begin,
-                end: en.rest.values.len(),
-            })
-        } else {
-            None
-        };
-        std::ptr::copy(r.add(start), dst, positional);
-        std::ptr::copy_nonoverlapping(closure.captures.as_ptr(), new, closure.captures.len());
-        for i in positional..f.arity {
-            *dst.add(i) = Value::NIL;
-        }
-        if f.rest {
-            *dst.add(f.arity) = Value::NIL;
-        }
-        enter_frame_marked(e, r, pc, new, function, rest, mark)
+        enter_closure(e, r, pc, target, function, GENERAL_ENTRY, width, start, argc)
     }
 }
 // Resolve the ordinary primitive family once per call site. Each cached call
@@ -4782,6 +4799,10 @@ fn primitive_value(
 const LEAF_ENTRY: usize = usize::MAX / 2;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// `EntryCache::simple_arity' of a closure with captures, optionals or
+/// `&rest': at a direct site whose entry is current, `direct' enters the
+/// closure its symbol's cell holds by `enter_closure''s general path.
+const GENERAL_ENTRY: usize = usize::MAX;
 /// The world version a primitive site's entry is good for: the current one
 /// where `direct' may trust it (a direct call of a symbol whose own cell holds
 /// TARGET, no macro, no `debug-on-next-call'), else 0, when every call
@@ -4822,7 +4843,11 @@ unsafe fn leaf_call(
         let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
         crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
-        let value = en.vm.leaf_value(leaf, r.add(start), argc, &mut en.leaf_fault);
+        // SAFETY: the leaf reads its arguments in place: R + START holds ARGC live
+        // registers (`# Safety`), which nothing writes while it runs
+        // (`Vm::leaf_value`).
+        let args = std::slice::from_raw_parts(r.add(start), argc);
+        let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
         crate::gap_probe::exit(en.vm);
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
@@ -4853,7 +4878,7 @@ unsafe fn leaf_failed_step(
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        enter_native(e, r, pc, target, start, argc);
+        enter_native::<false>(e, r, pc, target, start, argc);
         let fault = e.leaf_fault.take().expect("a failed leaf's fault");
         let step = e.vm.leaf_step(fault);
         take_step(e, r, pc, step)
@@ -4913,7 +4938,7 @@ unsafe fn cached_primitive(
             let value = measured_primitive_value(&mut e, p, base + start, argc, desc);
             e.vm.mutator_rest.site_leaf = (0, 0);
             let Some(value) = value else {
-                enter_native(&mut e, r, pc, target, start, argc);
+                enter_native::<false>(&mut e, r, pc, target, start, argc);
                 return Value::UNBOUND;
             };
             if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 || (e.vm.poll_requested() && e.vm.may_collect(1)) {
@@ -4925,7 +4950,7 @@ unsafe fn cached_primitive(
             }
             return drain_at(e, Pc::new(pc.add(1)));
         }
-        enter_native(&mut e, r, pc, target, start, argc);
+        enter_native::<false>(&mut e, r, pc, target, start, argc);
         let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
             return Value::UNBOUND;
         };
@@ -4952,7 +4977,7 @@ unsafe fn primitive(
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
         let en: &mut Engine<'_> = &mut e;
-        enter_native(en, r, pc, target, start, argc);
+        enter_native::<false>(en, r, pc, target, start, argc);
         let base = r.offset_from(en.vm.mutator.stack.as_ptr()) as usize;
         let p = prim::legacy(target).expect("legacy primitive");
         debug_assert!(

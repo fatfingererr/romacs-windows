@@ -864,47 +864,7 @@ TLS session has made of bytes already taken are not counted."
 
 ;;;; Default filter and sentinel
 
-(defun internal-default-process-filter (proc text)
-  "Function used as default process filter.  GNU process.c
-Finternal_default_process_filter: insert TEXT at PROC's mark in its
-buffer, which is left current."
-  (or (processp proc) (signal 'wrong-type-argument (list 'processp proc)))
-  (or (stringp text) (signal 'wrong-type-argument (list 'stringp text)))
-  (let ((buffer (process-buffer proc)))
-    (if (and buffer (buffer-live-p buffer))
-        (let ((mark (process-mark proc))
-              opoint old-read-only old-begv old-zv before)
-          (set-buffer buffer)
-          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
-              (setq text (if (multibyte-string-p text)
-                             (string-as-unibyte text)
-                           (string-to-multibyte text))))
-          ;; A multibyte buffer refuses a five-byte character, which GNU
-          ;; holds: checked before anything changes, the error naming the
-          ;; output's coding system.
-          (if enable-multibyte-characters
-              (let ((unheld (romacs--unheld-text
-                             text (if (marker-buffer mark) (marker-position mark) (point-max)))))
-                (if unheld (error "%s output: %s" (car (process-coding-system proc)) unheld))))
-          (setq opoint (point) old-read-only buffer-read-only
-                old-begv (point-min) old-zv (point-max))
-          (setq buffer-read-only nil)
-          (goto-char (if (marker-buffer mark) mark (point-max)))
-          (setq before (point))
-          (insert-before-markers text)
-          ;; read_process_output_after_insert.
-          (if (and (bufferp (process-buffer proc)) (not (eq (process-buffer proc) (current-buffer))))
-              (set-marker mark (with-current-buffer (process-buffer proc) (point)) (process-buffer proc))
-            (set-marker mark (point) (process-buffer proc)))
-          (let ((delta (- (point) before)))
-            (if (>= opoint before) (setq opoint (+ opoint delta)))
-            (if (> old-begv before) (setq old-begv (+ old-begv delta)))
-            (if (>= old-zv before) (setq old-zv (+ old-zv delta))))
-          (if (or (/= old-begv (point-min)) (/= old-zv (point-max)))
-              (narrow-to-region old-begv old-zv))
-          (setq buffer-read-only old-read-only)
-          (goto-char opoint))))
-  nil)
+;; `internal-default-process-filter' is native (prims/process_filter.rs).
 
 (defun internal-default-process-sentinel (proc msg)
   "Function used as default sentinel for processes.  GNU process.c
@@ -997,16 +957,27 @@ one of `romacs--process-dispatches', with no bound inside it."
 
 (defun romacs--dispose-process-output (proc text)
   "read_and_dispose_of_process_output: call PROC's filter on TEXT with the
-caller's match data preserved.  TEXT is a string, or a framed process's
-list of frames (`set-process-framing')."
-  (let ((filter (process-filter proc))
-        (match-data (match-data)))
-    (let ((inhibit-quit t)
-          (last-nonmenu-event t))
-      (unwind-protect
-          (if (if (stringp text) (> (string-bytes text) 0) text)
-              (romacs--process-dispatch filter (list proc text) "error in process filter: "))
-        (set-match-data match-data t)))))
+caller's match data preserved, as one of `romacs--process-dispatches'.
+TEXT is a string, or a framed process's list of frames
+(`set-process-framing').  An error is reported as `romacs--process-call'
+reports it."
+  (if (if (stringp text) (> (string-bytes text) 0) text)
+      (progn
+        (when romacs--process-dispatches
+          (setq romacs--process-dispatches (1- romacs--process-dispatches)))
+        ;; Not `save-match-data': subr.el defines it after this file.
+        (let ((match-data (match-data)))
+          (unwind-protect
+              (let ((inhibit-quit t)
+                    (last-nonmenu-event t)
+                    (romacs--process-dispatches nil))
+                (if debug-on-error
+                    (funcall (process-filter proc) proc text)
+                  (condition-case err
+                      (funcall (process-filter proc) proc text)
+                    (error (romacs--process-error (if (consp err) err (cons 'error err))
+                                                  "error in process filter: ")))))
+            (set-match-data match-data t))))))
 
 (defun romacs--exec-sentinel (proc reason)
   "exec_sentinel: call PROC's sentinel with REASON."
@@ -1081,36 +1052,13 @@ the processes this one did not."
 
 ;;;; Timers
 
+;; keyboard.c's timer pass, idleness and the next deadline are Rust
+;; (crates/romacs-vm/src/prims/timer.rs): `romacs--timer-check',
+;; `romacs--timer-check-idle', `romacs--timer-delay',
+;; `romacs--timer-start-idle' and `romacs--timer-stop-idle'.  Lisp runs a
+;; ripe timer.
+
 (defvar romacs--timers-run 0 "keyboard.c timers_run: how many timers have run.")
-
-(defun romacs--timer-start-idle ()
-  "keyboard.c timer_start_idle: unless already idle, Emacs is idle from now
-on, and every idle timer may run once more."
-  (unless (current-idle-time)
-    (romacs--set-idle t)
-    ;; timer.el is GNU's preloaded Lisp; a bare VM has no idle timers.
-    (if (fboundp 'internal-timer-start-idle) (internal-timer-start-idle))))
-
-(defun romacs--timer-stop-idle ()
-  "keyboard.c timer_stop_idle."
-  (romacs--set-idle nil))
-
-(defun romacs--timer-check-2 (timers idle-timers)
-  "keyboard.c timer_check_2: of ordinary TIMERS and IDLE-TIMERS, run the
-next valid timer if ripe and return 0, else the seconds until it is, or nil
-if there is none (`romacs--timer-next' chooses).  An idle timer's time
-counts from the start of idleness."
-  (let ((chosen (romacs--timer-next timers idle-timers)))
-    (if (not (vectorp chosen))
-        chosen
-      (let ((old-deactivate-mark deactivate-mark))
-        ;; Triggered, in case its Lisp fails to reschedule it.
-        (aset chosen 0 t)
-        (let ((inhibit-quit t))
-          (funcall 'timer-event-handler chosen))
-        (setq deactivate-mark old-deactivate-mark)
-        (setq romacs--timers-run (1+ romacs--timers-run)))
-      0)))
 
 (defvar romacs-timer-pass-budget 0.008
   "Seconds of timers one pass runs before it lets pending input go first.
@@ -1119,43 +1067,16 @@ network stream queues one per stanza) then holds the key behind it.  Past
 this budget, with input pending, the ripe timers left run on the next pass,
 in order, after the key.  Nil runs them all, as GNU does.")
 
-(defun romacs--timer-check ()
-  "keyboard.c timer_check: run every ripe timer, idle timers only while
-Emacs is idle; the seconds until the next one, or nil.  Copies of the lists
-let a timer add itself again without running twice.  Once the pass has run
-`romacs-timer-pass-budget' and input is pending, it stops and answers 0: the
-ripe timers left stay in the lists for the next pass."
-  (let ((timers (copy-sequence timer-list))
-        (idle-timers (and (current-idle-time) (copy-sequence timer-idle-list)))
-        (start (float-time))
-        (next 0))
-    (while (and (eql next 0)
-                (not (and romacs-timer-pass-budget
-                          (> (- (float-time) start) romacs-timer-pass-budget)
-                          (input-pending-p))))
-      (setq next (romacs--timer-check-2 timers idle-timers)))
-    next))
-
-(defun romacs--timer-delay ()
-  "The seconds until the next valid timer in the current lists falls due,
-0 when one is ripe, or nil if none: what `romacs--timer-check' answers,
-without running a timer, so it counts timers added since that check.  Idle
-timers count only while Emacs is idle, from the start of idleness."
-  (let ((next (romacs--timer-next timer-list (and (current-idle-time) timer-idle-list))))
-    (if (vectorp next) 0 next)))
-
-(defun romacs--timer-check-idle ()
-  "What keyboard.c read_char does before it blocks for a command key with
-no time limit: start idling, then run ripe timers as its wait does.  Return
-\=(RAN . DELAY): whether a timer ran, so the caller redisplays, and the
-seconds until the next timer, or nil."
-  (romacs--timer-start-idle)
-  ;; A wait for input is a safe point: what collections left pending runs
-  ;; here, unless this wait is reached inside a cleanup (VM2-GC-FINALIZER).
-  (romacs--safepoint)
-  (let* ((run romacs--timers-run)
-         (delay (romacs--timer-check)))
-    (cons (/= run romacs--timers-run) delay)))
+(defun romacs--timer-run (timer)
+  "Run the ripe TIMER for `romacs--timer-check', as keyboard.c
+timer_check_2 does: triggered first, in case its Lisp fails to reschedule
+it, with quits held and `deactivate-mark' kept."
+  (let ((old-deactivate-mark deactivate-mark))
+    (aset timer 0 t)
+    (let ((inhibit-quit t))
+      (funcall 'timer-event-handler timer))
+    (setq deactivate-mark old-deactivate-mark)
+    (setq romacs--timers-run (1+ romacs--timers-run))))
 
 ;;;; Waiting
 

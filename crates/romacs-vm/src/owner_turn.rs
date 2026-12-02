@@ -228,7 +228,7 @@ impl Vm {
             let slot = self.slot("romacs--queue-transport");
             self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND))
         };
-        let idle = wait.is_some_and(|wait| !wait.pumps) && !transport && self.host_idle_waits();
+        let idle = wait.is_some_and(|wait| !wait.pumps) && !transport && self.has_host_input();
         while idle || self.nested_input_pending(transport) {
             if wait.is_some_and(|wait| self.turn_wait_ready(wait).is_ok_and(|ready| ready.is_some())) { break; }
             self.owner_turns.last_binding_depth = self.mutator.dynamic.len();
@@ -282,10 +282,6 @@ impl Vm {
 
     fn turn_wait_ready(&self, wait: &WaitRecord) -> std::io::Result<Option<Vec<i16>>> {
         wait.ready(&self.mutator.quit, self.debug_event_mask())
-    }
-
-    fn host_idle_waits(&self) -> bool {
-        self.has_host_input() && self.names.get("romacs--owner-idle-waits").is_some_and(|&slot| self.var(slot) == Value::TRUE)
     }
 
     fn command_reader_has_keys(&self) -> bool {

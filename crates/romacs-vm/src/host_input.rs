@@ -201,19 +201,38 @@ impl Vm {
     }
 
     /// redisplay_internal's run_window_change_functions, which every
-    /// redisplay's frame snapshot runs first (display.rs): the command
-    /// loop's Lisp half (lisp/vm/window-change.el) once it is installed.
-    /// Lisp runs only when the windows differ from what the last run saw,
-    /// so a redisplay that changed no window enters no Lisp.
+    /// redisplay's frame snapshot runs first (display.rs). The diff is
+    /// native (window_change.rs); Lisp (lisp/vm/window-change.el, once it
+    /// is installed) runs only the calls a change made due, then the
+    /// record is taken however they end. The signature gate skips even the
+    /// diff while nothing it covers changed.
     pub(crate) fn run_window_change_functions(&mut self) -> Result<()> {
-        if self.window_change_signature()? == self.window_change_seen { return Ok(()); }
-        let run = "(lambda () (and (fboundp 'romacs--run-window-change-functions)
-                     (condition-case err (romacs--run-window-change-functions)
-                       (error (message \"Error in window change functions: %S\" err)))))";
-        // REENTRY(call_prepared_source_propagating, clean): no arguments; its value is discarded
-        self.call_prepared_source_propagating(run, &[])?;
-        self.window_change_seen = self.window_change_signature()?;
+        if self.window_change_unchanged()? { return Ok(()); }
+        let plan = crate::window::Windows::new(self).window_change_plan().map_err(crate::watchers::fault_text)?;
+        if plan != Value::NIL {
+            let run = "(lambda (plan) (and (fboundp 'romacs--window-change-run)
+                         (unwind-protect
+                             (condition-case err (romacs--window-change-run plan)
+                               (error (message \"Error in window change functions: %S\" err)))
+                           (romacs--window-change-record))))";
+            // REENTRY(call_prepared_source_propagating, clean): PLAN is only the call's argument; its value is discarded
+            self.call_prepared_source_propagating(run, &[plan])?;
+        }
+        let (numbers, objects) = self.window_change_signature()?;
+        let objects = self.allocate_object(crate::data::Object::Vector(objects));
+        let slot = self.window_slot(crate::window::WindowName::ChangeSeen);
+        self.set_var(slot, objects);
+        self.window_change_seen = numbers;
         Ok(())
+    }
+    /// Whether the signature is the one the last run left: its numbers
+    /// equal, and its objects `eq' the ones kept in a slot, which the
+    /// collector updates as it moves them.
+    fn window_change_unchanged(&mut self) -> Result<bool> {
+        let (numbers, objects) = self.window_change_signature()?;
+        if numbers != self.window_change_seen { return Ok(false); }
+        let slot = self.window_slot(crate::window::WindowName::ChangeSeen);
+        Ok(matches!(self.object_if(self.var(slot)), Some(crate::data::Object::Vector(seen)) if *seen == objects))
     }
     /// prepare_menu_bars's call of `pre-redisplay-function', with the windows
     /// to redisplay. Lisp runs only when it would do something: never for
@@ -285,35 +304,39 @@ impl Vm {
     /// What window_change_record keeps, for the run's gate: the selected
     /// frame, and each frame with its selected window and its windows'
     /// buffers, pixel boxes and what their body sizes also depend on (their
-    /// parameters, whether their buffers show a mode or header line, the
-    /// frame's divider widths, the faces' revision and the frame's line and
-    /// column). Its words are heap
-    /// indices, which a collection may reuse, so the count of collections
-    /// is part of it.
-    fn window_change_signature(&mut self) -> Result<Vec<u64>> {
-        let mut out = vec![self.gc_stats.collections, self.frame_value_peek().0, self.display_state.face_revision,
-                           u64::from(self.window_state.line), u64::from(self.window_state.column)];
-        let lines = [self.slot("mode-line-format"), self.slot("header-line-format")];
+    /// parameters and fringes, whether their buffers show a mode or header
+    /// line, the frame's divider widths and status bar, whether a window
+    /// system is open, the faces' revision and the frame's line and
+    /// column). The numbers, then the objects, compared by `eq': a
+    /// collection that moves them leaves the signature as it was.
+    fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
+        let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
+                               u64::from(self.window_system_open())];
+        let mut objects = vec![self.frame_value_peek()];
+        let lines = [self.window_slot(crate::window::WindowName::ModeLineFormat), self.window_slot(crate::window::WindowName::HeaderLineFormat)];
         for frame in self.frames() {
             let Ok(f) = self.frame(frame) else { continue };
-            out.extend([frame.0, f.selected.0, u64::from(f.dividers[0]), u64::from(f.dividers[1])]);
+            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), u64::from(f.status_bar_lines)]);
+            objects.extend([frame, f.selected]);
             let mut pending = vec![f.root, f.minibuffer];
             while let Some(window) = pending.pop() {
                 let Ok(w) = self.window(window) else { continue };
                 let buffer = w.buffer;
-                out.extend([window.0, buffer.0, u64::from(w.x), u64::from(w.y), u64::from(w.width), u64::from(w.height),
-                            u64::from(w.left_margin), u64::from(w.right_margin)]);
-                out.extend(w.parameters.iter().flat_map(|(k, v)| [k.0, v.0]));
+                numbers.extend([u64::from(w.x), u64::from(w.y), u64::from(w.width), u64::from(w.height),
+                                u64::from(w.left_margin), u64::from(w.right_margin), w.parameters.len() as u64]);
+                numbers.extend(self.window_fringe_widths(window).unwrap_or_default().map(u64::from));
+                objects.extend([window, buffer]);
+                objects.extend(w.parameters.iter().flat_map(|&(k, v)| [k, v]));
                 pending.extend(w.children.iter().copied());
                 if buffer != Value::NIL {
                     for slot in lines {
                         let format = self.value_in_buffer(slot, buffer)?;
-                        out.push(u64::from(format != Value::NIL && format != Value::UNBOUND));
+                        numbers.push(u64::from(format != Value::NIL && format != Value::UNBOUND));
                     }
                 }
             }
         }
-        Ok(out)
+        Ok((numbers, objects))
     }
 
     /// A redisplay took TOOK: the first after `romacs--redisplay-since-mark's
@@ -341,6 +364,20 @@ impl Vm {
     pub fn timer_stop_idle(&mut self) {
         self.idle_since = None;
         crate::compiled_lisp::note_idle(None);
+    }
+
+    /// How long until the next `timer.el` timer is due, from the lists as
+    /// they are now: zero when one is ripe, None when none is valid. Idle
+    /// timers count only while Emacs is idle (`romacs--timer-start-idle`).
+    /// What `romacs--timer-delay` answers, for a wait to block until.
+    ///
+    /// # Errors
+    ///
+    /// When a timer list's variable cannot be read.
+    pub fn next_timer_deadline(&mut self) -> Result<Option<std::time::Duration>> {
+        let mut cx = crate::prim::Leaf::new(self);
+        let nanos = crate::prim::prims::timer::next_deadline(&mut cx).map_err(crate::watchers::fault_text)?;
+        Ok(nanos.map(|nanos| std::time::Duration::from_nanos(u64::try_from(nanos.max(0)).unwrap_or(u64::MAX))))
     }
 
     pub(crate) fn redisplay_inhibited(&mut self) -> Result<bool> {
@@ -651,10 +688,10 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<(Option<u64>, u32, u32)>, b
         HostEvent::Resize { width, height } => (Some((frame, width, height)), false),
         // A completed background command ends the wait as a timeout does:
         // Lisp may run its callback between commands
-        // (lisp/vm/keyboard.el `romacs--read-host-char').
+        // (command_loop/idle.rs).
         HostEvent::Background if vm.background_processes_ready() => (None, ended(vm, HostEvent::Timeout)),
         HostEvent::Background => (None, false),
-        // Lisp reads it (lisp/vm/keyboard.el `romacs--read-host-char').
+        // Lisp reads it (command_loop/idle.rs).
         HostEvent::Process => (None, ended(vm, HostEvent::Timeout)),
         event => (None, ended_from(vm, event, frame)),
     })

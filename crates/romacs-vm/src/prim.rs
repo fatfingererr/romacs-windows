@@ -127,17 +127,37 @@ pub(crate) enum Step {
         saved: Vec<Value>,
     },
     /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that CONDITIONS (a handler's condition list, or t)
-    /// catch unwinds to here and runs `caught` with `(condition . data)`
-    /// and `saved`. `then`, after a normal return, runs unprotected.
+    /// signal from `f` that PROTECT catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
+    /// normal return, runs unprotected.
     Protected {
         f: Value,
         args: Vec<Value>,
-        then: Then,
-        caught: Then,
-        conditions: Value,
+        protect: &'static Protect,
         saved: Vec<Value>,
     },
+    /// From a continuation only: call `f` with the arguments its activation
+    /// was called with, as they stand, after writing `value` to its saved
+    /// register `register`, and run the same continuation after. Nothing is
+    /// copied: a walk calling each member with the same arguments (a hook)
+    /// changes one register a member.
+    Again { f: Value, register: usize, value: Value },
+}
+/// A protected call's continuations and what it catches, a primitive's
+/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
+/// `Call`, which every step moves.
+pub(crate) struct Protect {
+    pub(crate) then: Then,
+    pub(crate) caught: Then,
+    pub(crate) catches: Catches,
+}
+/// The conditions a protected call catches.
+#[derive(Clone, Copy)]
+pub(crate) enum Catches {
+    /// t: every signal, quit included (keyboard.c safe_run_hooks).
+    Everything,
+    /// `error' and its children.
+    Errors,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -703,6 +723,12 @@ mod leaf {
         pub fn is_readable_string(&self, v: Value) -> bool {
             self.vm.str_view(v).is_some()
         }
+        /// String V's text, borrowed: nothing copied, None for a value that
+        /// is no readable string (`is_readable_string`).
+        #[inline(always)]
+        pub(crate) fn string_ref(&self, v: Value) -> Option<crate::lstring::StrView<'_>> {
+            self.vm.str_view(v)
+        }
         pub fn string_view(
             &self,
             v: Value,
@@ -765,9 +791,8 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            let saved = self.vm.permanent_symbol_names.get(&v.0).or_else(||
-                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot)));
-            if let Some(view) = saved.and_then(|&name| self.vm.str_view(name)) { return f(view); }
+            let saved = self.vm.kept_symbol_name(v);
+            if let Some(view) = saved.and_then(|name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
         /// Whether the current buffer's text is multibyte (a unibyte buffer
@@ -1755,9 +1780,7 @@ mod leaf {
             self.vm.obarray_next(table, bucket, current)
         }
         pub fn symbol_name_value(&mut self, symbol: Value) -> super::Out {
-            if let Some(&name) = self.vm.permanent_symbol_names.get(&symbol.0) { return Ok(name); }
-            if let Ok(slot) = self.symbol_slot(symbol)
-                && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
+            if let Some(name) = self.vm.kept_symbol_name(symbol) { return Ok(name); }
             let name = self.symbol_name(symbol)?;
             let value = if name.is_ascii() {
                 self.byte_string(name.as_bytes())
@@ -1777,6 +1800,8 @@ mod leaf {
         }
         /// The symbol `type-of` answers for T, interned once per VM.
         pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
+        /// The list head H's symbol, interned once per VM.
+        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -1803,18 +1828,12 @@ mod leaf {
         pub fn make_named_symbol(&mut self, name: Value) -> super::Out {
             let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
             let key = crate::symkey::from_name(view).into_owned();
-            let symbol = self.vm.uninterned_symbol(&key);
-            self.vm.keep_symbol_name(symbol, name);
-            Ok(symbol)
+            Ok(self.vm.uninterned_named(key, name))
         }
         /// The window tree, through window.rs's own surface: reads, writes
         /// and allocation only, never evaluation or collection.
         pub fn windows(&mut self) -> crate::window::Windows<'_> {
             crate::window::Windows::new(self.vm)
-        }
-        /// Fresh symbol slot outside the obarray; never re-enters the VM.
-        pub fn make_symbol(&mut self, name: &str) -> Value {
-            self.vm.uninterned_symbol(name)
         }
         /// GNU `get_keymap (OBJECT, 0, 0)` (keymap.c:178): OBJECT if it is a
         /// keymap, else the keymap at the end of its function chain, else
@@ -2138,11 +2157,11 @@ mod leaf {
         /// GNU `substring': type-check ARRAY, normalize its bounds and
         /// copy the requested elements or characters once.
         pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> super::Out {
-            let source = self.vm.array_source(array).ok_or(Fault::Wrong("arrayp", array))?;
+            let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
             let size = source.len() as i64;
             let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
                 if v == Value::NIL { return Ok(default); }
-                let n = v.integer_value().ok_or(Fault::Wrong("integerp", v))?;
+                let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
                 Ok(if n < 0 { n + size } else { n })
             };
             let start = bound(from, 0)?;
@@ -2249,6 +2268,7 @@ mod leaf {
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     mod process;
+    mod process_output;
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
@@ -2621,8 +2641,9 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
-/// Lisp, read no frame and do not collect. `intern' may make a symbol.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft"];
+/// Lisp, read no frame and do not collect. `intern' may make a symbol;
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
@@ -2790,21 +2811,14 @@ impl Vm {
         self.arity_check(d, target, argc)?;
         Ok(target.index_if(6).expect("a subr"))
     }
-    /// F on the ARGC values at ARGS, with no activation or `Step': the value,
-    /// or UNBOUND with FAULT set. Copied off the register stack as
-    /// `call_generated' copies, the caller having checked ARGC against
-    /// LEAF_ARGUMENTS.
-    ///
-    /// # Safety
-    /// ARGS must point at ARGC live values.
+    /// F on ARGS, with no activation or `Step': the value, or UNBOUND with
+    /// FAULT set. ARGS are the caller's registers, read in place: no
+    /// collection runs while F does, and Lisp F runs uses a stack set aside
+    /// above them, so nothing writes them meanwhile.
     #[inline(never)]
-    pub(crate) unsafe fn leaf_value(&mut self, f: LeafBody, args: *const Value, argc: usize, fault: &mut Option<Fault>) -> Value {
+    pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        let mut small = [Value::NIL; LEAF_ARGUMENTS];
-        // SAFETY: ARGS points at ARGC live values (`# Safety`); the copy is
-        // bounds-checked, so an ARGC past LEAF_ARGUMENTS panics.
-        small[..argc].copy_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
+        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
@@ -3045,7 +3059,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

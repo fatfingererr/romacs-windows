@@ -924,6 +924,21 @@ impl Vm {
                 found.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), position, m.bias == anchors::Bias::Right));
             }
         }
+        // An edit's holds are GNU's temporary markers (`change_hold'), in
+        // the chain while its hooks run and freed after: each in the text
+        // is recorded as a marker in no buffer.
+        let mut held = Vec::new();
+        for anchor in self.held_anchors(&buffers) {
+            if let Some(at) = b.anchors.resolve(anchor) && (a.0 as u32..=z.0 as u32).contains(&at) {
+                held.push((b.anchors.birth(anchor), b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1));
+            }
+        }
+        for (birth, position) in held {
+            let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
+                buffer: Value::NIL, anchor: None, bias: anchors::Bias::Left, last_position: 0,
+            })));
+            found.push((birth, marker, position, false));
+        }
         found.sort_unstable_by_key(|&(birth, ..)| std::cmp::Reverse(birth));
         Ok(found.into_iter().map(|(_, marker, position, insertion)| (marker, position, insertion)).collect())
     }

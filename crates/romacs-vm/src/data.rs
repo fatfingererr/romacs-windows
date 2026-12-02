@@ -388,6 +388,7 @@ impl LispString {
     }
     pub fn is_utf8(&self) -> bool { self.flags & UTF8 != 0 }
     pub(super) fn is_ascii(&self) -> bool { self.flags & ASCII != 0 }
+    #[inline]
     pub fn is_multibyte(&self) -> bool {
         self.flags & MULTIBYTE != 0
     }
@@ -969,18 +970,49 @@ impl Vm {
         // single argument the list's first element is the function.
         // The spread is apply's own walk: polled in the scope it grants at
         // its first chunk, its escape raised by `t2_prepare_apply`.
-        let list = self.mutator.stack[start + argc - 1];
-        let tail = self.list_values_polled::<true>(list)?;
-        let mut values = self.mutator.stack[start..start + argc - 1].to_vec();
-        values.extend(tail);
-        let target = values.first().copied().unwrap_or(Value::NIL);
-        let values = values.get(1..).unwrap_or_default();
-        let need = at + values.len() + crate::threaded::WINDOW;
-        if need > self.mutator.stack.len() {
-            return Ok(Err(need));
+        // Written in place, no Vec: the arguments lie below AT, in the
+        // caller's frame, so nothing written overlaps them.
+        let mut list = self.mutator.stack[start + argc - 1];
+        let target = if argc > 1 {
+            self.mutator.stack[start]
+        } else if list == Value::NIL {
+            return Ok(Ok((Value::NIL, at, 0)));
+        } else {
+            let (car, cdr) = self.cons_pair(list)?;
+            list = cdr;
+            car
+        };
+        let fixed = argc.saturating_sub(2);
+        let room = self.mutator.stack.len().saturating_sub(at + crate::threaded::WINDOW);
+        if fixed <= room {
+            self.mutator.stack.copy_within(start + 1..start + 1 + fixed, at);
         }
-        self.mutator.stack[at..at + values.len()].copy_from_slice(values);
-        Ok(Ok((target, at, values.len())))
+        let count = fixed + self.spread_list(list, at + fixed, room.saturating_sub(fixed))?;
+        if count > room {
+            return Ok(Err(at + count + crate::threaded::WINDOW));
+        }
+        Ok(Ok((target, at, count)))
+    }
+    /// LIST's elements written from register AT while ROOM lasts, and
+    /// counted past it: their count. Polled as `list_values_polled`.
+    fn spread_list(&mut self, mut list: Value, at: usize, room: usize) -> Result<usize> {
+        let limit = self.list_limit();
+        let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
+        let mut count = 0;
+        while list != Value::NIL {
+            let (car, cdr) = self.cons_pair(list)?;
+            if count < room {
+                self.mutator.stack[at + count] = car;
+            }
+            count += 1;
+            list = cdr;
+            if count >= check {
+                if count > limit { return Err("circular list".into()); }
+                self.kernel_poll::<true>()?;
+                check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
+            }
+        }
+        Ok(count)
     }
     #[inline(never)]
     pub(super) fn primitive_condition(
