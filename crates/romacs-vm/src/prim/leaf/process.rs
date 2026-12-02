@@ -412,17 +412,18 @@ impl Leaf<'_> {
         }
     }
 
-    /// One pass of wait_reading_process_output's select: reap, poll for at
-    /// most SECONDS (nil: forever), flush queued writes, and return the
-    /// process whose channel is readable (round robin), (connect PROC ERRNO
-    /// REMOTE LOCAL) for a finished :nowait connection, `writable' when
-    /// SEND_PROC, the process the waiting send writes, can take more, t
-    /// when something else woke the wait or a status changed, or nil on
-    /// timeout.
+    /// One pass of wait_reading_process_output's select, up to its wait:
+    /// reap, and answer at once, or say what to wait on (`process_select_finish'
+    /// then reads the wait). The answer is the process whose channel is
+    /// readable (round robin), (connect PROC ERRNO REMOTE LOCAL) for a
+    /// finished :nowait connection, `writable' when SEND_PROC, the process
+    /// the waiting send writes, can take more, t when something else woke
+    /// the wait or a status changed, or nil on timeout. The wait is on the
+    /// descriptors `select_set' gives, for at most SECONDS (None: forever).
     /// With READ_KBD, as wait_reading_process_output's READ_KBD, the
     /// keyboard's other sources wake it too: queued file notification
     /// events end it with `input', unread, for read_char to handle.
-    pub(crate) fn process_select(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>, read_kbd: bool, send_proc: Value) -> Out {
+    pub(crate) fn process_select_prepare(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>, read_kbd: bool, send_proc: Value) -> Result<Select> {
         // Reaping closes a child's pidfd and stops reading it, so nothing
         // would wake the poll for its status change: hand that change to
         // status_notify before blocking, as GNU's SIGCHLD wakeup does.
@@ -430,13 +431,13 @@ impl Leaf<'_> {
         self.reap_children();
         if self.vm.subprocesses.tick != tick {
             self.vm.subprocesses.activity += 1;
-            return Ok(Value::TRUE);
+            return Ok(Select::Answer(Value::TRUE));
         }
         let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc);
         let keyboard = read_kbd.then(|| self.vm.file_notify_fd()).flatten();
         fds.extend(keyboard.map(|fd| (fd, libc::POLLIN)));
         if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
-            return Ok(self.sym("terminated"));
+            return Ok(Select::Answer(self.sym("terminated")));
         }
         // Records a TLS session already decrypted wake no descriptor
         // (gnutls_record_check_pending in wait_reading_process_output).
@@ -445,7 +446,7 @@ impl Leaf<'_> {
             .collect();
         if !decrypted.is_empty() {
             self.vm.subprocesses.activity += 1;
-            return self.process_select_ready(decrypted, Vec::new());
+            return self.process_select_ready(decrypted, Vec::new()).map(Select::Answer);
         }
         // A C-g this round's timers took into `quit-flag' quits at the
         // next round's top (`romacs--maybe-quit'), after what is ready now
@@ -460,19 +461,35 @@ impl Leaf<'_> {
         if let Some(quit) = self.vm.worker_quit() {
             return Err(quit);
         }
-        let revents = self.vm.poll_quittable(&fds, timeout).map_err(|e| self.file_errno("Failed select", &e))?;
+        Ok(Select::Wait(fds, crate::quit::deadline_after(timeout)))
+    }
+    /// The select's answer once its wait on WAITED (`process_select_prepare')
+    /// returned READY, its events or errno. The descriptors are asked again
+    /// of the processes as they are now: an owner's readiness counts only for
+    /// a descriptor, with its events, that the wait watched and the owner
+    /// still holds, so one closed or reused meanwhile is no news.
+    pub(crate) fn process_select_finish(&mut self, wait_proc: Value, just_this: bool, read_kbd: bool, send_proc: Value,
+                                        waited: &[(RawFd, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
+        let revents = ready.map_err(|errno| self.file_errno("Failed select", &std::io::Error::from_raw_os_error(errno)))?;
         if let Some(quit) = self.vm.worker_quit() {
             return Err(quit);
         }
         if revents.iter().all(|&r| r == 0) {
             return Ok(Value::NIL);
         }
-        if keyboard.is_some() && revents.last().is_some_and(|&r| r != 0) {
+        let keyboard = read_kbd.then(|| self.vm.file_notify_fd()).flatten();
+        if let Some(fd) = keyboard && waited.last() == Some(&(fd, libc::POLLIN)) && revents.last().is_some_and(|&r| r != 0) {
             return Ok(self.sym("input"));
         }
+        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc);
+        let ready: Vec<i16> = if waited.starts_with(&fds) {
+            revents[..fds.len()].to_vec()
+        } else {
+            fds.iter().map(|fd| waited.iter().position(|w| w == fd).map_or(0, |i| revents[i])).collect()
+        };
         self.vm.subprocesses.activity += 1;
         self.reap_children();
-        self.process_select_woken(&revents, &owners)
+        self.process_select_woken(&ready, &owners)
     }
     /// What the poll's REVENTS woke for OWNERS: queued writes flushed, and
     /// process_select's answer.  Output ready is read before the send's
@@ -1461,6 +1478,13 @@ enum Wake {
     /// A non-blocking client's TLS handshake can go on.
     Handshake,
     Child,
+}
+
+/// What a process select's first half leaves (`process_select_prepare`):
+/// its answer, or the descriptors to wait on until a deadline.
+pub(crate) enum Select {
+    Answer(Value),
+    Wait(Vec<(RawFd, i16)>, Option<std::time::Instant>),
 }
 
 /// Where call_process sends a child stream.

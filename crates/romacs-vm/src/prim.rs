@@ -2232,7 +2232,7 @@ mod leaf {
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
-    pub(crate) use process::{CallOutput, Target, strerror};
+    pub(crate) use process::{CallOutput, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
     pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, call_process_wait};
