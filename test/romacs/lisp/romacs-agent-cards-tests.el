@@ -44,14 +44,15 @@
     (let ((romacs-agent-glyphs nil) (romacs-agent-default-provider "claude"))
       (cl-flet ((header () (substring-no-properties
                             (romacs-agent-ui--header-text (romacs-agent-ui--header-inputs session)))))
-        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) "  Working  opus-5-5 high  bypass  44%")))
+        (should (equal (header) (concat (romacs-agent-ui--harness-icon 'claude) " opus-5-5 · high  Working  bypass  44%")))
         (setf (romacs-agent-permission-mode session) "plan")
         (should (string-search "  plan  " (header)))
         ;; Another account of the harness is named only on hover: the harness is what shows.
         (setf (romacs-agent-provider session) "claude2")
         (should-not (string-search "claude2" (header)))
         (let ((text (romacs-agent-ui--header-text (romacs-agent-ui--header-inputs session))))
-          (should (equal (get-text-property (string-search "opus-5-5" text) 'help-echo text) "account claude2")))))))
+          (should (string-prefix-p "Claude Code (claude2): claude-opus-5-5, effort high"
+                                   (get-text-property (string-search "opus-5-5" text) 'help-echo text))))))))
 
 (ert-deftest romacs-agent-history-shows-a-delegation-card ()
   (let ((file (make-temp-file "romacs-cards" nil ".jsonl")) (buffer nil) (romacs-agent-glyphs nil))

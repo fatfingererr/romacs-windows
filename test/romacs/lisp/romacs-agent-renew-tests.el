@@ -417,6 +417,59 @@ instance configured beside it."
       (should (= relaunched 1))
       (should (eq (romacs-agent-harness session) 'codex)))))
 
+(ert-deftest romacs-agent-renew-run-on-routes-by-harness ()
+  ;; One way in for both: its own harness selects, another switches.
+  (romacs-agent-renew-tests--switching
+    (let ((selected nil) (switched nil))
+      (cl-letf (((symbol-function 'romacs-agent-select) (lambda (&rest args) (setq selected args) t))
+                ((symbol-function 'romacs-agent-switch-harness-soon)
+                 (lambda (&rest args) (setq switched args) 'soon)))
+        (should (eq (romacs-agent-run-on session "claude" "m" "high") 'selected))
+        (should (equal selected (list session "m" "high" "claude")))
+        ;; Its harness's pool: its own account stays.
+        (should (eq (romacs-agent-run-on session 'claude "n" nil) 'selected))
+        (should (equal selected (list session "n" nil (romacs-agent-provider session))))
+        ;; None named: its own.
+        (should (eq (romacs-agent-run-on session nil "k" nil) 'selected))
+        (should (equal selected (list session "k" nil (romacs-agent-provider session))))
+        (should-not switched)
+        (should (eq (romacs-agent-run-on session "codex" "c" "low" "go on" #'ignore) 'soon))
+        (should (equal switched (list session "codex" "c" "low" "go on" #'ignore)))
+        (should-error (romacs-agent-run-on session "nowhere" "m" nil) :type 'user-error))
+      ;; Nothing to change: nil.
+      (cl-letf (((symbol-function 'romacs-agent-select) #'ignore))
+        (should-not (romacs-agent-run-on session "claude" "m" "high"))))))
+
+(ert-deftest romacs-agent-renew-switch-soon-shows-while-it-waits ()
+  ;; Waiting for the turn's end, the switch is said to its views.
+  (romacs-agent-renew-tests--switching
+    (setf (romacs-agent-state session) 'running)
+    (let ((changed 0))
+      (cl-letf (((symbol-function 'romacs-agent--changed) (lambda (_) (cl-incf changed))))
+        (should (eq (romacs-agent-switch-harness-soon session "codex" "c" "low") 'soon)))
+      (should (= changed 1))
+      (should (equal (romacs-agent-renew-pending-switch session)
+                     '(:provider "codex" :harness codex :model "c" :effort "low")))
+      (remhash session romacs-agent-renew--wanted))))
+
+(ert-deftest romacs-agent-renew-one-switch-waits ()
+  ;; A selection within its harness and a switch to another replace each
+  ;; other; its harness ending drops a switch; starting, none is taken.
+  (romacs-agent-renew-tests--switching
+    (setf (romacs-agent-state session) 'running
+          (romacs-agent-pending-selection session) (list :state 'armed :model "s" :provider "claude"))
+    (should (eq (romacs-agent-switch-harness-soon session "codex" "c" "low") 'soon))
+    (should-not (romacs-agent-pending-selection session))
+    (cl-letf (((symbol-function 'romacs-agent-select) #'ignore))
+      (should (eq (romacs-agent-run-on session "claude" "m" nil) 'selected)))
+    (should-not (romacs-agent-renew-pending-switch session))
+    (should (eq (romacs-agent-switch-harness-soon session "codex") 'soon))
+    (romacs-agent-renew--at-end session '(:type exit))
+    (should-not (romacs-agent-renew-pending-switch session))
+    (setf (romacs-agent-state session) 'starting)
+    (should-error (romacs-agent-switch-harness-soon session "codex") :type 'user-error)
+    (should-not (romacs-agent-renew-pending-switch session))))
+
 (ert-deftest romacs-agent-renew-switch-survives-the-launch-manifest ()
   ;; The launch writes the whole manifest again: the harness its records
   ;; began in, and an imported transcript's, stay.

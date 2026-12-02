@@ -43,6 +43,7 @@ pub fn re_match(
     point: usize,
 ) -> Option<(usize, MatchRegisters)> {
     clear_matcher_overflow();
+    crate::host::rearm_quit_poll();
     re_match_candidate(pattern, text, pos, stop, syntax, point)
 }
 

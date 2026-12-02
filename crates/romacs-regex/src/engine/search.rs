@@ -419,6 +419,7 @@ fn search_unchecked(
     // that hits the fail-stack limit sets it, aborting the whole scan
     // (GNU re_search_2 propagates re_match_2_internal's -2 immediately).
     clear_matcher_overflow();
+    crate::host::rearm_quit_poll();
     // One scratch for the whole search (see re_match_candidate_in): lease
     // the per-thread one out of its cell for the duration (its Vec capacity
     // moves with it, nothing allocates) and hand it back on every exit; a
@@ -903,7 +904,10 @@ fn search_unchecked(
             let end = start.saturating_sub((-range) as usize);
             if use_fastmap {
                 // A case-folded search scans with its folded table, as forward,
-                // built by the first search long enough to repay it.
+                // built by the first search long enough to repay it; an
+                // unfolded one whose candidates start with 1-3 ASCII bytes
+                // finds them with memrchr (GNU's literal search is Boyer-Moore).
+                let unfolded;
                 let folded = match translate {
                     Some(table)
                         if start <= text_len
@@ -912,9 +916,30 @@ fn search_unchecked(
                     {
                         pattern.folded_scan(table, start - end >= PREFILTER_MIN_BUILD_SPAN)
                     }
+                    None if start <= text_len => {
+                        unfolded = pattern.sparse_ascii_fastmap().map(FoldedScan::Sparse);
+                        unfolded.as_ref()
+                    }
                     _ => None,
                 };
-                if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
+                let literal = if translate.is_none() && start <= text_len { pattern.backward_literal() } else { None };
+                if let Some(finder) = literal {
+                    // A match holds the literal at its start and ends by
+                    // `start`: the literal lies wholly in `end..start`.  Each
+                    // hit is tried from the nearest one down; the next lies
+                    // before this one's start.
+                    let mut upper = start;
+                    loop {
+                        let Some(idx) = finder.rfind(&text[end..upper]) else {
+                            break 'scan None;
+                        };
+                        let cand = end + idx;
+                        if let Some(result) = try_candidate!(cand, start) {
+                            break 'scan Some((cand, result.1));
+                        }
+                        upper = cand + finder.needle().len() - 1;
+                    }
+                } else if let Some(scan @ (FoldedScan::Sparse(_) | FoldedScan::Table(_))) = folded {
                     // Candidates descend from `start` to `end`: GNU's backward
                     // `re_search_2` tests one position per step.  The end of the
                     // text (no byte to test) is tried unconditionally, as the

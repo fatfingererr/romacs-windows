@@ -138,8 +138,14 @@ known! {
     Quit = "quit",
     Error = "error",
     TopLevel = "top-level",
-    // The reader's shorthand table (reader/build.rs).
+    // The reader's shorthand table and the heads its prefixes read as
+    // (reader/build.rs, reader/parse.rs).
     ReadSymbolShorthands = "read-symbol-shorthands",
+    Quote = "quote",
+    Function = "function",
+    Backquote = "`",
+    Comma = ",",
+    CommaAt = ",@",
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
     Keymap = "keymap",
@@ -407,6 +413,22 @@ known! {
     Sigusr1 = "sigusr1",
     CurrentMessage = "current-message",
     MinibufferDepth = "minibuffer-depth",
+    // What every print reads (eval_data.rs `print_options`).
+    FloatOutputFormat = "float-output-format",
+    PrintIntegersAsCharacters = "print-integers-as-characters",
+    PrintCharsetTextProperty = "print-charset-text-property",
+    PrintLength = "print-length",
+    PrintLevel = "print-level",
+    PrintQuoted = "print-quoted",
+    PrintEscapeNewlines = "print-escape-newlines",
+    PrintEscapeNonascii = "print-escape-nonascii",
+    PrintEscapeMultibyte = "print-escape-multibyte",
+    PrintEscapeControlCharacters = "print-escape-control-characters",
+    PrintCircle = "print-circle",
+    PrintGensym = "print-gensym",
+    PrintContinuousNumbering = "print-continuous-numbering",
+    PrintNumberTable = "print-number-table",
+    PrintUnreadableFunction = "print-unreadable-function",
 }
 
 impl Known {

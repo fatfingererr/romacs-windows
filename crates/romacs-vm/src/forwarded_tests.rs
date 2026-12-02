@@ -196,6 +196,7 @@ fn table_entries_are_unique_and_cite_gnu() {
         assert_eq!(Forwarded::lookup(v.name), Some(expected), "{}'s place", v.name);
         assert!(held, "the store does not hold {} at {expected:?}", v.name);
     }
+    assert_eq!(Forwarded::lookup("buffer-undo-list"), Some(Fwd::Buffer(UNDO_LIST_PLACE)));
 }
 
 /// Plain C specials cite their DEFVAR line exactly, never overlap the

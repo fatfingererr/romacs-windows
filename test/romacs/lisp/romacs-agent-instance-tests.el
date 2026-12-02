@@ -327,11 +327,14 @@ conversation is in `one'; `told' collects what a task is told."
         (should (equal (plist-get (romacs-agent-pending-selection session) :provider) "claude2"))
         (should (string-match-p "moves once its running turn ends" (gethash "next" record)))
         (should (equal (cdr (car told)) "go on")))
-      ;; A model alone: in place, on its own instance.
+      ;; A model alone: in place, on its own instance, a harness switch
+      ;; waiting replaced.
+      (puthash session (list :switch "codex" "c" nil nil nil) romacs-agent-renew--wanted)
       (let ((record (romacs-agent-tools--switch (romacs-mcp--object "taskId" romacs-agent-instance-tests--id
                                                                     "model" "sonnet"))))
         (should (equal (plist-get (romacs-agent-pending-selection session) :model) "sonnet"))
         (should (equal (plist-get (romacs-agent-pending-selection session) :provider) "claude"))
+        (should-not (romacs-agent-renew-pending-switch session))
         (should (string-match-p "changes once its running turn ends" (gethash "next" record))))
       ;; Another session's task: refused.
       (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () "other")))

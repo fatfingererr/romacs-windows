@@ -178,6 +178,18 @@ fn a_search_converts_only_the_positions_lisp_gets() {
     assert!(spent.converted <= 2 * 100, "{spent:?}");
 }
 
+/// A match's registers become positions from one conversion: the others
+/// count the characters from it, across the multibyte ones too.
+#[test]
+fn a_match_converts_one_position_for_its_registers() {
+    let mut vm = code_buffer();
+    let (value, spent) = repeated(&mut vm, r#"(progn (goto-char 3) (looking-at "(def\\(un\\) \\(ex\\(ä\\)mple\\)"))"#);
+    assert_eq!(value, "t");
+    assert!(spent.converted <= 100, "{spent:?}");
+    let groups = vm.eval_source_raw("(list (match-beginning 0) (match-end 0) (match-beginning 1) (match-end 1) (match-beginning 2) (match-end 2) (match-beginning 3) (match-end 3))").unwrap();
+    assert_eq!(vm.display(groups).unwrap(), "(3 17 7 9 10 17 12 13)");
+}
+
 #[test]
 fn string_match_reads_its_subject_where_it_lies() {
     let mut vm = code_buffer();
