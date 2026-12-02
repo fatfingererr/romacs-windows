@@ -1192,6 +1192,9 @@ fn fileio_defuns_match_gnu() {
         // An auto-save of a modified visiting buffer, its list, then nothing
         // more to save.
         r#"(let ((auto-save-list-file-name (expand-file-name "list")) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (with-current-buffer b (list (buffer-modified-p) (recent-auto-save-p) buffer-saved-size (file-name-nondirectory buffer-auto-save-file-name))) (do-auto-save t t)) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))"#,
+        // An auto-save list in a missing directory: do_auto_save_make_dir
+        // makes it, private.
+        r#"(let ((auto-save-list-file-name (expand-file-name "lists/list")) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (file-modes "lists")) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))"#,
         // Auto-saving into the visited file is a real save: the buffer is
         // left unmodified and its file unlocked.
         r#"(let ((auto-save-visited-file-name t) (b (find-file-noselect "a"))) (with-current-buffer b (goto-char (point-max)) (insert "more\n") (auto-save-mode 1)) (prog1 (list (do-auto-save t) (with-current-buffer b (list (buffer-modified-p) (recent-auto-save-p) (file-locked-p buffer-file-name) (equal buffer-auto-save-file-name buffer-file-name)))) (kill-buffer b)))"#,

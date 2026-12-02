@@ -6,7 +6,8 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/treesit.rs, the first time a primitive
+;; Evaluated once per VM with its prelude (prims/mod.rs `PRELUDES'), or by
+;; prims/treesit.rs, in a VM without one, the first time a primitive
 ;; needs one of these: the calls GNU's treesit.c makes into Lisp that need
 ;; a handler or a buffer of their own.
 

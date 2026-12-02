@@ -3,7 +3,8 @@
 //! (`treesit-parser-root-node', `treesit-parser-changed-regions') and what
 //! reaches them; a parse's notifiers, `#pred?' and function predicates
 //! cross the traced T2 boundary. The Lisp half (lisp/vm/treesit.el) is
-//! installed the first time a primitive needs it.
+//! installed with the VM's prelude, or else the first time a primitive
+//! needs it.
 use super::*;
 use crate::prim::leaf::treesit::Next as TsNext;
 
