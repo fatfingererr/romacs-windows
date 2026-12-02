@@ -180,7 +180,8 @@ kept; nil leaves it to the harness."
                                      (romacs-agent-ui--default-effort session wanted))))
    romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
-    (unless (romacs-agent-select session (plist-get (romacs-agent--wanted session) :model) effort)
+    ;; One change waits at a time: this one replaces a harness switch (`romacs-agent-run-on').
+    (unless (romacs-agent-run-on session nil (plist-get (romacs-agent--wanted session) :model) effort)
       (message "Effort is already %s" (or effort "the harness's")))))
 
 (defun romacs-agent-menu--effort-for (fields now)
@@ -206,7 +207,7 @@ with a prefix argument, asked for."
           (model (plist-get fields :model)))
      (cons model (romacs-agent-menu--effort-for fields (plist-get (romacs-agent--wanted session) :effort))))
    romacs-agent-log-mode)
-  (unless (romacs-agent-select (romacs-agent-menu--session) model effort)
+  (unless (romacs-agent-run-on (romacs-agent-menu--session) nil model effort)
     (message "Already on %s" (romacs-agent-ui--selection-label (list :model model :effort effort)))))
 
 (defun romacs-agent-menu--model-label ()
