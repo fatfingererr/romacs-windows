@@ -39,22 +39,21 @@ fn message(cx, format_string: Value; rest args) -> Step {
         }
         return Ok(Step::Done(format_string));
     }
-    let mut all = vec![format_string];
+    let mut all = cx.step_vec(&[format_string]);
     all.extend_from_slice(args);
     let format = crate::prim::legacy_value(crate::Primitive::Format).expect("format is registered");
     Ok(Step::Call { f: format, args: all, then: formatted, saved: vec![] })
 }}
 
 fn formatted(cx: &mut Leaf<'_>, text: Value, _: &[Value]) -> Next {
-    if !logging(cx)? { return logged(cx, Value::NIL, &[text]); }
+    if !logging(cx)? || cx.try_append_whole_message(text)? {
+        return logged(cx, Value::NIL, &[text]);
+    }
     if half_missing(cx)? { return install_half(cx, installed, vec![text]); }
     installed(cx, Value::NIL, &[text])
 }
 
 fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if cx.try_append_whole_message(saved[0])? {
-        return logged(cx, Value::NIL, saved);
-    }
     Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0]], then: logged, saved: vec![saved[0]] })
 }
 
