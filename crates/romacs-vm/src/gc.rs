@@ -2076,7 +2076,6 @@ impl Vm {
         let until_key = matches!(r#for, MarkFor::Collection { until_key: true });
         let keep_weak = matches!(r#for, MarkFor::Only { keep_weak: true });
         let keep = |v: &Value| traced(*v, in_obarray);
-        self.undo_list_index();
         let undo_limits = self.undo_view();
         let mut pending = self.mark_roots(roots, in_obarray, matches!(r#for, MarkFor::Minor));
         self.binding_roots(&mut pending);
@@ -2338,12 +2337,12 @@ impl Vm {
             data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::MapKeymapCursor(c) => c.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Buffer(t) => {
-                let weak = (!state.undo_strong && t.owns_undo_list()).then_some(self.undo_list_slot);
+                let weak = (!state.undo_strong && t.owns_undo_list()).then_some(crate::forwarded::UNDO_LIST_PLACE);
                 if weak.is_some() { state.undo_owners.push(i); }
                 t.visit_values_but(state.reading, weak, &mut |v| if keep(v) { pending.push(*v) });
             }
             data::Object::ByteBuffer(t) => {
-                let weak = (!state.undo_strong && t.owns_undo_list()).then_some(self.undo_list_slot);
+                let weak = (!state.undo_strong && t.owns_undo_list()).then_some(crate::forwarded::UNDO_LIST_PLACE);
                 if weak.is_some() { state.undo_owners.push(i); }
                 t.visit_values_but(state.reading, weak, &mut |v| if keep(v) { pending.push(*v) });
             }

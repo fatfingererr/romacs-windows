@@ -868,51 +868,63 @@ impl Vm {
         Ok(self.allocate_object(object))
     }
 
-    /// The markers of buffer INDEX's text at character positions FROM..=TO,
-    /// those of the buffers sharing it too, with their insertion types, the
-    /// last attached first as GNU's marker chain lists them.
-    pub(crate) fn markers_between(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64, bool)>> {
+    /// record_marker_adjustments for the deletion of characters FROM..TO of
+    /// buffer INDEX's text: each marker of the buffers sharing it that the
+    /// deletion moves, with the adjustment reinserting the text would undo,
+    /// the last attached first as GNU's marker chain lists them. A marker at
+    /// FROM that stays, or at TO that advances, moves by nothing and is not
+    /// listed, so only what is listed is gathered.
+    pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
-        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?, b.byte_of_char(CharOffset((to - 1) as usize))?);
-        if !b.anchors.any_between(a.0 as u32, z.0 as u32) {
+        let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0 as u32, b.byte_of_char(CharOffset((to - 1) as usize))?.0 as u32);
+        if !b.anchors.any_between(a, z) {
             return Ok(Vec::new());
         }
-        let family = self.text_family(index);
-        let family = if family.is_empty() { vec![index] } else { family };
-        let buffers: Vec<Value> = family.iter().map(|&i| Value::reference(i + 1, 0)).collect();
-        // A marker that moved between the family's buffers is in both chains.
-        let mut members: Vec<usize> = family.into_iter().flat_map(|i| self.buffer_referrers(i)).collect();
-        members.sort_unstable();
-        members.dedup();
-        let mut found = Vec::new();
+        let (one, shared) = ([index], self.text_family(index));
+        let family: &[usize] = if shared.is_empty() { &one } else { &shared };
+        self.referrers();
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
-        for i in members {
-            let Object::Marker(m) = &self.objects[i] else { continue };
-            if !buffers.contains(&m.buffer) { continue; }
-            let Some(anchor) = m.anchor else { continue };
-            let Some(at) = b.anchors.resolve(anchor) else { continue };
-            if (a.0 as u32..=z.0 as u32).contains(&at) {
-                let position = b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1;
-                found.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), position, m.bias == anchors::Bias::Right));
+        // (birth, marker, byte, advances). A marker that moved between the
+        // family's buffers is in each chain, so each chain gives only its
+        // own buffer's; a chain may still list one twice.
+        let mut moved = Vec::new();
+        for &owner in family {
+            let buffer = Value::reference(owner + 1, 0);
+            for &i in self.referrer_chain(owner) {
+                let Some(Object::Marker(m)) = self.objects.get(i) else { continue };
+                if m.buffer != buffer { continue; }
+                let Some(at) = m.anchor.and_then(|anchor| b.anchors.resolve(anchor).map(|at| (anchor, at))) else { continue };
+                let (anchor, at) = at;
+                let advances = m.bias == anchors::Bias::Right;
+                if at < a || at > z || at == if advances { z } else { a } { continue; }
+                moved.push((b.anchors.birth(anchor), Value::reference(i + 1, 0), at, advances));
             }
         }
         // An edit's holds are GNU's temporary markers (`change_hold'), in
-        // the chain while its hooks run and freed after: each in the text
-        // is recorded as a marker in no buffer.
+        // the chain while its hooks run and freed after: each the deletion
+        // moves is recorded as a marker in no buffer.
         let mut held = Vec::new();
-        for anchor in self.held_anchors(&buffers) {
-            if let Some(at) = b.anchors.resolve(anchor) && (a.0 as u32..=z.0 as u32).contains(&at) {
-                held.push((b.anchors.birth(anchor), b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1));
+        for anchor in self.held_anchors(family) {
+            if let Some(at) = b.anchors.resolve(anchor) && at > a && at <= z {
+                held.push((b.anchors.birth(anchor), at));
             }
         }
-        for (birth, position) in held {
+        for (birth, at) in held {
             let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
                 buffer: Value::NIL, anchor: None, bias: anchors::Bias::Left, last_position: 0,
             })));
-            found.push((birth, marker, position, false));
+            moved.push((birth, marker, at, false));
         }
-        found.sort_unstable_by_key(|&(birth, ..)| std::cmp::Reverse(birth));
-        Ok(found.into_iter().map(|(_, marker, position, insertion)| (marker, position, insertion)).collect())
+        if moved.is_empty() {
+            return Ok(Vec::new());
+        }
+        moved.sort_unstable_by_key(|&(birth, marker, ..)| (std::cmp::Reverse(birth), marker.0));
+        moved.dedup_by_key(|&mut (_, marker, ..)| marker);
+        let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
+        moved.into_iter().map(|(_, marker, at, advances)| {
+            let position = b.char_of_byte(ByteOffset(at as usize))?.0 as i64 + 1;
+            Ok((marker, if advances { to } else { from } - position))
+        }).collect()
     }
 }
 

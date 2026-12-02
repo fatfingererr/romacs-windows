@@ -13,6 +13,19 @@ impl Vm {
 }
 
 impl Leaf<'_> {
+    /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
+    /// current. `*scratch*' is made when it is named and missing, as every
+    /// buffer primitive makes it.
+    pub fn select_buffer(&mut self, buffer_or_name: Value) -> Out {
+        let buffer = match self.vm.buffer_name_text(buffer_or_name) {
+            Some(name) if name == "*scratch*" => self.vm.create_named_buffer(&name, false).map_err(Fault::Error)?,
+            Some(name) => self.vm.named_buffer(&name).ok_or_else(|| Fault::Error(format!("no buffer named {name}")))?,
+            None => buffer_or_name,
+        };
+        self.vm.require_live_buffer(buffer).map_err(Fault::Error)?;
+        self.vm.set_buffer_cell(buffer);
+        Ok(buffer)
+    }
     pub fn minibuffer_predicate(&mut self, buffer: Value, live: Value) -> Out {
         let buffer = if buffer == Value::NIL { self.current_buffer()? }
             else if self.lifecycle_buffer_p(buffer) { buffer }
