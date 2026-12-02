@@ -22,36 +22,34 @@
 
 (ert-deftest romacs-agent-mcp-servers-only-well-formed-ones-and-never-romacs ()
   (romacs-agent-mcp-servers-tests--with
-      '(("forge" :command "/f/forge" :args ("mcp") :env (("FORGE_PROJECT" . "romacs")))
+      '(("tracker" :command "/t/tracker" :args ("mcp") :env (("TRACKER_PROJECT" . "romacs")))
         ("romacs" :command "/evil")
         ("bad name" :command "/x")
         ("noargs" :command "/y")
         ("badenv" :command "/z" :env (("1BAD" . "v")))
         ("nocommand" :args ("a")))
     (should (equal (romacs-agent--extra-mcp-servers)
-                   '(("forge" "/f/forge" ("mcp") (("FORGE_PROJECT" . "romacs")))
+                   '(("tracker" "/t/tracker" ("mcp") (("TRACKER_PROJECT" . "romacs")))
                      ("noargs" "/y" nil nil))))))
 
 (ert-deftest romacs-agent-mcp-servers-reach-claudes-mcp-json-beside-romacs ()
   (romacs-agent-mcp-servers-tests--with
-      '(("forge" :command "/f/forge" :args ("mcp") :env (("FORGE_PROJECT" . "romacs"))))
+      '(("tracker" :command "/t/tracker" :args ("mcp") :env (("TRACKER_PROJECT" . "romacs"))))
     (let* ((servers (romacs-agent--claude-mcp-servers 'session))
-           (forge (gethash "forge" servers)))
+           (tracker (gethash "tracker" servers)))
       (should (equal (gethash "command" (gethash "romacs" servers)) "/bin/romacs-mcp"))
-      (should (equal (gethash "command" forge) "/f/forge"))
-      (should (equal (gethash "args" forge) ["mcp"]))
-      (should (equal (gethash "FORGE_PROJECT" (gethash "env" forge)) "romacs")))))
+      (should (equal (gethash "command" tracker) "/t/tracker"))
+      (should (equal (gethash "args" tracker) ["mcp"]))
+      (should (equal (gethash "TRACKER_PROJECT" (gethash "env" tracker)) "romacs")))))
 
 (ert-deftest romacs-agent-mcp-servers-reach-codexs-words-beside-romacs ()
   (romacs-agent-mcp-servers-tests--with
-      '(("forge" :command "/f/forge" :args ("mcp") :env (("FORGE_PROJECT" . "romacs"))))
-    (let* ((session (romacs-agent--make :id "forge-session"))
-           (words (romacs-agent--codex-mcp-words session)))
+      '(("tracker" :command "/t/tracker" :args ("mcp") :env (("TRACKER_PROJECT" . "romacs"))))
+    (let ((words (romacs-agent--codex-mcp-words 'session)))
       (should (member "mcp_servers.romacs.command=\"/bin/romacs-mcp\"" words))
-      (should (member "mcp_servers.forge.command=\"/f/forge\"" words))
-      (should (member "mcp_servers.forge.args=[\"mcp\"]" words))
-      (should (member "mcp_servers.forge.env.FORGE_SESSION=\"forge-session\"" words))
-      (should (member "mcp_servers.forge.env.FORGE_PROJECT=\"romacs\"" words)))))
+      (should (member "mcp_servers.tracker.command=\"/t/tracker\"" words))
+      (should (member "mcp_servers.tracker.args=[\"mcp\"]" words))
+      (should (member "mcp_servers.tracker.env.TRACKER_PROJECT=\"romacs\"" words)))))
 
 (ert-deftest romacs-agent-mcp-servers-none-leaves-romacs-alone ()
   (romacs-agent-mcp-servers-tests--with nil

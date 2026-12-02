@@ -43,7 +43,7 @@ paths (or its own file), though its package is selected: the answer leaves it
 binary or the runtime tree it reads calls for every standard harness
 (HARNESSES); HARNESS_RULES add others for their paths.
 
-For Forge landing (--landing), whole-package checks cover the changed
+For a landing (--landing), whole-package checks cover the changed
 packages and tree readers only. Matching PATH_GATED tests also run when
 their package is outside that selection. Harnesses follow HARNESS_RULES
 and changes to the harness scripts or their imports. The post-landing suite
@@ -84,7 +84,7 @@ NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
 
 
 def nonincremental_tests(root):
-    """Read the exact Nextest (binary ID, test name) pairs shared with Forge."""
+    """Read the exact Nextest (binary ID, test name) pairs the non-incremental build runs."""
     entries = {}
     path = pathlib.Path(root) / NONINCREMENTAL_TESTS
     for number, line in enumerate(path.read_text().splitlines(), 1):
@@ -426,7 +426,7 @@ def main():
     parser.add_argument('paths', nargs='*')
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     parser.add_argument('--base', default='beta')
-    parser.add_argument('--landing', action='store_true', help='select checks for Forge landing')
+    parser.add_argument('--landing', action='store_true', help='select checks for a landing')
     args = parser.parse_args()
     if args.command == 'nonincremental-tests':
         try:
