@@ -389,6 +389,20 @@ mod model_tests {
 /// gives the text GNU shows for it (`\NNN`).
 const RAW_NAME_BASE: u32 = 0x10ff00;
 
+/// F of the key text of the slot registering the buffer named NAME,
+/// `#:vm2-buffer:NAME`, built in one string the thread reuses (F may build
+/// another).
+fn with_buffer_key<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    thread_local! { static KEY: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) }; }
+    let mut key = KEY.take();
+    key.clear();
+    key.push_str("#:vm2-buffer:");
+    key.push_str(name);
+    let result = f(&key);
+    KEY.set(key);
+    result
+}
+
 pub(crate) fn buffer_name_from_view(view: &lstring::StrView<'_>) -> String {
     if let Some(text) = view.as_str() {
         return text.to_owned();
@@ -610,15 +624,40 @@ impl Vm {
         if self.buffer_state(value)?.live { Ok(()) }
         else { Err("Selecting deleted buffer".into()) }
     }
+    /// The slot registering the buffer named NAME (`#:vm2-buffer:NAME`),
+    /// None when no buffer was ever named so: a lookup makes nothing.
+    pub(crate) fn buffer_name_slot(&self, name: &str) -> Option<usize> {
+        with_buffer_key(name, |key| self.names.get(key).copied())
+    }
+    /// The slot registering the buffer named NAME, made if need be.
+    pub(crate) fn buffer_name_slot_made(&mut self, name: &str) -> usize {
+        with_buffer_key(name, |key| self.slot(key))
+    }
     /// The live buffer named NAME. A lookup makes nothing, as GNU's: a name
     /// no buffer ever had has no slot, and answers None.
     pub(crate) fn named_buffer(&mut self, name: &str) -> Option<Value> {
-        let slot = *self.names.get(&format!("#:vm2-buffer:{name}"))?;
+        let slot = self.buffer_name_slot(name)?;
+        self.buffer_at(slot)
+    }
+    /// The live buffer SLOT registers under its name.
+    fn buffer_at(&self, slot: usize) -> Option<Value> {
         let value = self.var(slot);
-        self.buffer_state(value).ok().filter(|b| b.live && b.name.as_deref() == Some(name)).map(|_| value)
+        let state = match self.object_if(value)? {
+            Object::Buffer(b) => &b.state,
+            Object::ByteBuffer(b) => &b.state,
+            _ => return None,
+        };
+        (state.live && state.name_slot == Some(slot)).then_some(value)
+    }
+    /// Fget_buffer_create: the live buffer named NAME, else a new empty
+    /// one so named, and whether it is new; the name is looked up once.
+    pub(crate) fn get_or_make_buffer(&mut self, name: String) -> Result<(Value, bool)> {
+        if name.is_empty() { return Err("empty buffer name".into()); }
+        let slot = self.buffer_name_slot_made(&name);
+        if let Some(value) = self.buffer_at(slot) { return Ok((value, false)); }
+        Ok((self.register_buffer(Text::empty().into(), name, slot)?, true))
     }
     pub(crate) fn create_named_buffer(&mut self, name: &str, unique: bool) -> Result<Value> {
-        if name.is_empty() { return Err("empty buffer name".into()); }
         let mut actual = name.to_owned();
         let mut suffix = 2;
         while let Some(value) = self.named_buffer(&actual) {
@@ -626,25 +665,32 @@ impl Vm {
             actual = format!("{name}<{suffix}>");
             suffix += 1;
         }
-        let buffer: crate::annotations::AnnotatedBuffer = Text::new(b"")?.into();
-        self.register_buffer(buffer, &actual)
+        self.make_buffer(actual)
+    }
+    /// A new empty buffer named NAME, which no live buffer has.
+    fn make_buffer(&mut self, name: String) -> Result<Value> {
+        if name.is_empty() { return Err("empty buffer name".into()); }
+        let slot = self.buffer_name_slot_made(&name);
+        self.register_buffer(Text::empty().into(), name, slot)
     }
     /// A new live buffer of BUFFER's storage named NAME, which no live
-    /// buffer has: standard case tables, the current buffer's directory, at
-    /// the end of the buffer list.
-    pub(crate) fn register_buffer(&mut self, mut buffer: crate::annotations::AnnotatedBuffer, name: &str) -> Result<Value> {
-        buffer.state.name = Some(name.to_owned());
+    /// buffer has, registered at SLOT (`buffer_name_slot_made`): standard
+    /// case tables, the current buffer's directory, at the end of the
+    /// buffer list.
+    pub(crate) fn register_buffer(&mut self, mut buffer: crate::annotations::AnnotatedBuffer, name: String, slot: usize) -> Result<Value> {
+        let space = name.starts_with(' ');
+        buffer.state.name = Some(name);
+        buffer.state.name_slot = Some(slot);
         buffer.case_tables = self.buffer_standard_case_roots()?;
         let indirect = buffer.base != Value::NIL;
         let directory = self.inherited_directory();
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
         self.set_directory_of(value.index(0)? - 1, directory);
-        let slot = self.slot(&format!("#:vm2-buffer:{name}"));
         self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
-            let undo = if name.starts_with(' ') { Value::TRUE } else { Value::NIL };
+            let undo = if space { Value::TRUE } else { Value::NIL };
             self.set_undo_list_of(value.index(0)? - 1, undo);
         }
         let node = self.buffer_order.push_back(value);
@@ -665,11 +711,13 @@ impl Vm {
     /// place in the buffer list.
     pub(crate) fn rename_buffer_model(&mut self, buffer: Value, name: &str) -> Result<()> {
         let old = self.buffer_state(buffer)?.name.clone().ok_or("buffer has no name")?;
-        let old_slot = self.slot(&format!("#:vm2-buffer:{old}"));
+        let old_slot = self.buffer_name_slot_made(&old);
         if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
-        let slot = self.slot(&format!("#:vm2-buffer:{name}"));
+        let slot = self.buffer_name_slot_made(name);
         self.set_var(slot, buffer);
-        self.buffer_state_mut(buffer)?.name = Some(name.to_owned());
+        let state = self.buffer_state_mut(buffer)?;
+        state.name = Some(name.to_owned());
+        state.name_slot = Some(slot);
         self.display_state.version += 1;
         Ok(())
     }
@@ -787,8 +835,7 @@ impl Vm {
         if !self.buffer_state(value)?.live || self.minibuffer_window_buffer() == Some(value) { return Ok(()); }
         self.kill_indirect_buffers(value)?;
         // A live buffer is registered under its name alone (rename_buffer_model).
-        if let Some(name) = self.buffer_state(value)?.name.clone()
-            && let Some(&slot) = self.names.get(&format!("#:vm2-buffer:{name}"))
+        if let Some(slot) = self.buffer_state(value)?.name_slot
             && self.var(slot) == value
         {
             self.set_var(slot, Value::UNBOUND);
@@ -858,30 +905,21 @@ impl Vm {
             Object::ByteBuffer(b) => &b.per_buffer,
             _ => unreachable!(),
         };
-        let kept: Vec<u16> = ["buffer-file-name", "buffer-file-truename"].into_iter().filter_map(|name| match crate::forwarded::Forwarded::lookup(name) {
-            Some(crate::forwarded::Fwd::Buffer(i)) => Some(i),
-            _ => None,
-        }).collect();
+        let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
         let mut retained = if has_filename { fields.clone() } else { Default::default() };
-        retained.retain_locals(&kept);
-        let mut state = self.buffer_state(value)?.clone();
-        // HOST(pure): the buffer's own state, not a process
-        state.kill();
+        retained.retain_locals(kept);
         self.mutator.resolved_buffer = None;
-        *self.objects.entry_mut(index) = match &self.objects[index] {
-            Object::ByteBuffer(_) => Object::ByteBuffer(Box::new(bytes::ByteBuffer::empty(state, retained))),
-            Object::Buffer(b) => {
-                let mut empty: crate::annotations::AnnotatedBuffer = Text::new(b"")?.into();
-                empty.state = state;
-                empty.per_buffer = retained;
-                // A killed indirect buffer still names its base, as GNU's
-                // keeps `base_buffer`; its own text is this empty one.
-                empty.base = b.base;
-                Object::Buffer(Box::new(empty))
+        match self.objects.entry_mut(index) {
+            Object::ByteBuffer(b) => {
+                let mut state = b.state.clone();
+                // HOST(pure): the buffer's own state, not a process
+                state.kill();
+                **b = bytes::ByteBuffer::empty(state, retained);
             }
+            Object::Buffer(b) => b.kill(retained),
             _ => unreachable!("buffer"),
-        };
+        }
         self.display_state.version += 1;
         Ok(())
     }
