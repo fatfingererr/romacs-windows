@@ -381,13 +381,13 @@ pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (Vec<u32>, bool)) -> usi
 }
 /// The list or, when VECTOR, the vector of the values rooted at VALUES, a
 /// dotted list's tail rooted at TAIL.
-pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, Vec<usize>, Option<usize>)) -> usize {
+pub(super) fn sequence(vm: &mut Vm, (vector, values, tail): (bool, &[usize], Option<usize>)) -> usize {
     let value = if vector {
-        let values = values.into_iter().map(|i| vm.mutator.external_roots[i]).collect();
+        let values = values.iter().map(|&i| vm.mutator.external_roots[i]).collect();
         vm.allocate_object(Object::Vector(values))
     } else {
         let mut list = tail.map_or(Value::NIL, |t| vm.mutator.external_roots[t]);
-        for index in values.into_iter().rev() {
+        for &index in values.iter().rev() {
             let value = vm.mutator.external_roots[index];
             list = vm.alloc_cons(value, list);
         }

@@ -63,6 +63,11 @@ impl Input<'_> {
         })
     }
 }
+/// The key text a token's bytes hold: always UTF-8, as only
+/// `symkey::push_char_bytes` writes them.
+fn key_text(token: &[u8]) -> Result<&str> {
+    std::str::from_utf8(token).map_err(|_| "reader token is not key text".into())
+}
 /// Bytes CODE occupies in GNU internal text.
 fn host_width(code: u32) -> usize {
     crate::lstring::char_string(code, &mut [0; 5])
@@ -78,8 +83,12 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     /// Whether symbols may take a shorthand (`build::shorthands`): read at
     /// the start and again whenever Lisp has run.
     shorthands: bool,
-    /// The symbol token being read, its buffer kept from one to the next.
-    token: String,
+    /// The symbol token being read, as key text's UTF-8 bytes
+    /// (`symkey::push_char_bytes`), its buffer kept from one to the next.
+    token: Vec<u8>,
+    /// The roots of the elements read so far of each open list, innermost
+    /// last: one stack rather than a vector per list.
+    items: Vec<usize>,
     at: usize,
     lookahead: Option<u32>,
     error: Option<String>,
@@ -247,7 +256,46 @@ impl Reader<'_, '_, '_, '_, '_> {
             Input::Function { .. } => {}
         }
     }
+    /// The next character, when host text holds it as ASCII or the chunk
+    /// holds it: taken, the position moved as `get` moves it.
+    #[inline(always)]
+    fn take_held(&mut self) -> Option<u32> {
+        let Self { input, chunk, .. } = self;
+        match input {
+            Input::Host { text, byte } => {
+                let c = *text.get(*byte).filter(|c| c.is_ascii())?;
+                *byte += 1;
+                Some(u32::from(c))
+            }
+            Input::String { byte, character, end, .. } => {
+                if *character >= *end {
+                    return None;
+                }
+                let (c, width) = chunk.next()?;
+                *character += 1;
+                *byte += usize::from(width);
+                Some(c)
+            }
+            Input::Buffer { .. } => {
+                let at = chunk.at?;
+                let (c, width) = chunk.next()?;
+                chunk.at = Some(at + usize::from(width));
+                Some(c)
+            }
+            Input::Function { .. } => None,
+        }
+    }
+    #[inline]
     fn get(&mut self) -> Result<Option<u32>> {
+        match self.take_held() {
+            Some(c) => Ok(Some(c)),
+            None => self.get_slow(),
+        }
+    }
+    /// `get` at the chunk's edge, a host's non-ASCII character, or from a
+    /// function stream.
+    #[inline(never)]
+    fn get_slow(&mut self) -> Result<Option<u32>> {
         match &mut self.input {
             Input::Host { text, byte } => {
                 if *byte >= text.len() {
@@ -349,9 +397,22 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         Ok(())
     }
+    #[inline]
     fn peek(&mut self) -> Option<u32> {
         if self.lookahead.is_none() && !self.eof && self.error.is_none() {
-            match self.get() {
+            match self.take_held() {
+                Some(c) => self.lookahead = Some(c),
+                None => self.peek_slow(),
+            }
+        }
+        self.lookahead
+    }
+    /// `peek` when nothing is held: the lookahead from `get_slow`, or the end
+    /// or error it meets.
+    #[inline(never)]
+    fn peek_slow(&mut self) {
+        {
+            match self.get_slow() {
                 Ok(c) => {
                     self.eof = c.is_none();
                     self.lookahead = c;
@@ -362,8 +423,8 @@ impl Reader<'_, '_, '_, '_, '_> {
                 }
             }
         }
-        self.lookahead
     }
+    #[inline]
     fn next(&mut self) -> Result<u32> {
         let c = match self.peek() {
             Some(c) => c,
@@ -377,7 +438,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         };
         self.lookahead = None;
         self.at += match self.input {
-            Input::Host { .. } => host_width(c),
+            Input::Host { .. } if c >= 128 => host_width(c),
             _ => 1,
         };
         Ok(c)
@@ -414,30 +475,59 @@ impl Reader<'_, '_, '_, '_, '_> {
         c <= 32 || c == 0xa0 || b"\"';#()[]`,".iter().any(|&b| u32::from(b) == c)
     }
     /// A symbol token from FIRST up to a delimiter, backslash escapes
-    /// taken literally; true when any character was escaped.
-    fn symbol_token(&mut self, first: u32) -> Result<(String, bool)> {
+    /// taken literally, left in `self.token`; true when any character was
+    /// escaped.
+    fn symbol_token(&mut self, first: u32) -> Result<bool> {
         // Raw-byte and non-Unicode characters keep their codes (symkey.rs).
         let mut token = std::mem::take(&mut self.token);
         token.clear();
         let mut escaped = first == 92;
-        crate::symkey::push_char(&mut token, if escaped { self.next()? } else { first });
+        crate::symkey::push_char_bytes(&mut token, if escaped { self.next()? } else { first });
         loop {
-            self.run(|c| c != 92 && !Self::delimiter(c), |c| crate::symkey::push_char(&mut token, c));
+            self.run(|c| c != 92 && !Self::delimiter(c), |c| crate::symkey::push_char_bytes(&mut token, c));
             if self.peek() != Some(92) {
                 break;
             }
             self.next()?;
             escaped = true;
-            crate::symkey::push_char(&mut token, self.next()?);
+            crate::symkey::push_char_bytes(&mut token, self.next()?);
         }
-        self.unread_lookahead()?;
+        // A function stream is given the delimiter back at once, as GNU's
+        // read unreads it (its calls are seen). Another stream keeps it as
+        // the lookahead, which the next peek takes and `finish` gives back.
+        if matches!(self.input, Input::Function { .. }) {
+            self.unread_lookahead()?;
+        }
         if self.unibyte && !token.is_ascii() {
-            token = crate::symkey::unibyte_key(&token);
+            token = crate::symkey::unibyte_key(key_text(&token)?).into_bytes();
         }
-        Ok((token, escaped))
+        self.token = token;
+        Ok(escaped)
+    }
+    /// The atom (a symbol or number) starting at FIRST, rooted.
+    fn atom(&mut self, first: u32) -> Result<usize> {
+        let escaped = self.symbol_token(first)?;
+        let name = key_text(&self.token)?;
+        self.m.leaf((name, escaped, self.shorthands), build::atom)
+    }
+    /// Whether C, read at a form's start, begins an atom (`form_inner`'s
+    /// last arm): no other syntax starts with it.
+    fn atom_start(c: u32) -> bool {
+        !Self::delimiter(c) && !matches!(c, 35 | 46 | 63)
     }
     fn delimiter(c: u32) -> bool {
-        c.is_ascii_whitespace() || [40, 41, 91, 93, 34, 59, 39, 96, 44].contains(&c)
+        // Whitespace (9-13, 32) and ( ) [ ] " ; ' ` , as bits.
+        const DELIMITERS: u128 = {
+            let mut bits = 0u128;
+            let codes = [9, 10, 11, 12, 13, 32, 40, 41, 91, 93, 34, 59, 39, 96, 44];
+            let mut i = 0;
+            while i < codes.len() {
+                bits |= 1 << codes[i];
+                i += 1;
+            }
+            bits
+        };
+        c < 128 && DELIMITERS >> c & 1 == 1
     }
     /// lread.c read_char_literal: what may follow `?C'.
     fn char_literal_follows(c: u32) -> bool {
@@ -800,6 +890,14 @@ impl Reader<'_, '_, '_, '_, '_> {
             .map(i64::from)
             .ok_or_else(|| format!("\\N{{{name}}}"))
     }
+    /// Whether a test collects between subforms (`form`), which an atom
+    /// read in place would not.
+    fn collecting(&self) -> bool {
+        #[cfg(test)]
+        return self.collect_subforms;
+        #[cfg(not(test))]
+        false
+    }
     /// The next form, rooted: its index in `external_roots`.
     fn form(&mut self, depth: usize) -> Result<usize> {
         #[cfg(test)]
@@ -826,7 +924,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             40 | 91 => {
                 let vector = opening == 91;
                 let end = if vector { 93 } else { 41 };
-                let mut values = vec![];
+                let base = self.items.len();
                 let mut tail = None;
                 loop {
                     self.space();
@@ -837,7 +935,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                     // lread.c:4134-4140: only an RE_list (a list with an
                     // element) takes the dot; at a list start or in a vector
                     // it reaches `form_inner`'s dot arm and is refused.
-                    if !vector && !values.is_empty() && self.dot_token() {
+                    if !vector && self.items.len() > base && self.dot_token() {
                         self.next()?;
                         // A closer where the tail belongs reaches read0's
                         // `)`/`]` case with RE_list_dot on top: its default
@@ -856,9 +954,22 @@ impl Reader<'_, '_, '_, '_, '_> {
                         break;
                     }
                     if self.steps.tick() { self.poll()?; }
-                    values.push(self.form(depth + 1)?);
+                    // An atom element is read here, without a nested form's
+                    // dispatch (`atom_start`), as `form` would read it.
+                    let item = match self.peek() {
+                        Some(c) if Self::atom_start(c) && depth < 256 && !self.collecting() => {
+                            self.next()?;
+                            let atom = self.atom(c)?;
+                            self.eof = false;
+                            atom
+                        }
+                        _ => self.form(depth + 1)?,
+                    };
+                    self.items.push(item);
                 }
-                Ok(self.m.leaf((vector, values, tail), build::sequence))
+                let list = self.m.leaf((vector, &self.items[base..], tail), build::sequence);
+                self.items.truncate(base);
+                Ok(list)
             }
             41 | 93 => Err(self.syntax(&char::from_u32(opening).unwrap().to_string())),
             // A dot token where no list can take it: top level, a tail
@@ -893,11 +1004,12 @@ impl Reader<'_, '_, '_, '_, '_> {
                 // the empty name.
                 dispatch @ (58 | 95) => {
                     let uninterned = dispatch == 58;
-                    let name = match self.peek() {
-                        Some(c) if !Self::empty_symbol_follows(c) => { let first = self.next()?; self.symbol_token(first)?.0 }
-                        _ => String::new(),
+                    match self.peek() {
+                        Some(c) if !Self::empty_symbol_follows(c) => { let first = self.next()?; self.symbol_token(first)?; }
+                        _ => self.token.clear(),
                     };
-                    Ok(self.m.leaf((name.as_str(), !uninterned), build::symbol))
+                    let name = key_text(&self.token)?;
+                    Ok(self.m.leaf((name, !uninterned), build::symbol))
                 }
                 // #! starts an executable file's first line: skip it.
                 33 => {
@@ -977,12 +1089,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                 // above 127 that is not a raw byte, whatever the source.
                 Ok(self.m.leaf((s, unicode), build::string_literal))
             }
-            first => {
-                let (token, escaped) = self.symbol_token(first)?;
-                let atom = self.m.leaf((token.as_str(), escaped, self.shorthands), build::atom);
-                self.token = token;
-                atom
-            }
+            first => self.atom(first),
         }
     }
 
@@ -1042,7 +1149,8 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
         input,
         unibyte,
         shorthands,
-        token: String::new(),
+        token: Vec::new(),
+        items: Vec::new(),
         at: 0,
         lookahead: None,
         error: None,
@@ -1111,7 +1219,8 @@ mod tests {
                 input: Input::Host { text: source.as_bytes(), byte: 0 },
                 unibyte: false,
                 shorthands: false,
-                token: String::new(),
+                token: Vec::new(),
+                items: Vec::new(),
                 at: 0,
                 lookahead: None,
                 error: None,
