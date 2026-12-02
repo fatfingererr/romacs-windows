@@ -1,0 +1,586 @@
+//! keyboard.c `read_char`'s wait for the host keyboard and the GUI's idle
+//! pass, as one round of checks in Rust: background callbacks, special
+//! events, process output, isolate messages, timers, auto-save and idle
+//! collection. Each check is a read here first; Lisp runs only for the work
+//! it finds (a callback, an event's binding, output, a ripe timer, a save).
+//! The round never blocks: it answers when the next thing is due, and its
+//! caller waits (the host's wait, `romacs--host-event`, or the GUI loop).
+//!
+//! The policy users change stays Lisp-visible: `auto-save-interval`,
+//! `auto-save-timeout`, `romacs-gc-idle-delay`, `romacs-gc-idle-factor` are
+//! read on every round, and `do-auto-save` runs through `romacs--auto-save`.
+use super::{Args, Done, M, Name, bound, escape, fboundp_at, put, symbol, var};
+use crate::brand::Gc;
+use crate::gc::RootFrame;
+use crate::prim::Leaf;
+use crate::{Value, Vm};
+use std::time::{Duration, Instant};
+
+/// What the round's checks before the timers ran.
+#[derive(Clone, Copy)]
+struct Output {
+    /// Background callbacks, special events, process output or isolate
+    /// messages ran.
+    dispatched: bool,
+}
+
+/// The slots of a round's frame: the last call's value, and the event read.
+const VALUE: usize = 0;
+const EVENT: usize = 1;
+
+fn frame(vm: &mut Vm) -> RootFrame {
+    vm.root_frame(&[Value::NIL; 2])
+}
+
+/// NAME called with no arguments, its value in OWN's `VALUE`: with QUIET,
+/// `inhibit-quit` bound to t around it, as `read_char`'s wait runs its Lisp
+/// (a C-g typed meanwhile is the read's key, keyboard.c
+/// `quit_throw_to_read_char`, not a `quit` through the read's caller).
+fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Name, quiet: bool) -> Done<()> {
+    if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
+    let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
+    bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
+}
+
+/// NAME called on what ARGS gives, its value in OWN's `VALUE`.
+fn call_into<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Name, a: A,
+    args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
+    let frame = m.leaf(a, move |vm, a| {
+        let Args { values: [first, second], count } = args(vm, a);
+        let call = [symbol(vm, name), first, second];
+        vm.root_frame(&call[..=count])
+    });
+    super::call_to(m, gc, frame, Some((own, VALUE)))
+}
+
+/// Whether OWN's last call answered non-nil.
+fn answered(m: &mut M<'_, '_>, own: &RootFrame) -> bool {
+    m.leaf(own, |vm, own| vm.rooted(own, VALUE) != Value::NIL)
+}
+
+/// The checks before the timers, in `read_char`'s order; each enters Lisp
+/// only for work it finds. READ is `read_char`'s own wait, which reports a
+/// special event's error and runs background callbacks; the GUI's pass
+/// reports the error as the command loop does (`romacs--file-notify-idle`).
+/// PROCESSES: whether process output is read here.
+fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bool, processes: bool) -> Done<Output> {
+    let mut dispatched = false;
+    if read && m.leaf((), background_due) {
+        call_quiet(m, gc.by_ref(), own, Name::RomacsProcessDispatchReady, read)?;
+        dispatched = true;
+    }
+    let notify = if read { Name::RomacsFileNotifyDispatch } else { Name::RomacsFileNotifyIdle };
+    if m.leaf(read, move |vm, _| fboundp_at(vm, notify)
+        && (var(vm, Name::RomacsSpecialEvents) != Value::NIL || var(vm, Name::RomacsInotifyWatchList) != Value::NIL)) {
+        call_quiet(m, gc.by_ref(), own, notify, read)?;
+        dispatched |= answered(m, own);
+    }
+    if processes && m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsProcessIdle) && Leaf::new(vm).has_processes()) {
+        call_quiet(m, gc.by_ref(), own, Name::RomacsProcessIdle, read)?;
+        dispatched |= answered(m, own);
+    }
+    if m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsIsolateIdle)
+        && (var(vm, Name::RomacsIsolates) != Value::NIL || var(vm, Name::RomacsIsolateWaiting) != Value::NIL)) {
+        call_quiet(m, gc.by_ref(), own, Name::RomacsIsolateIdle, read)?;
+        dispatched |= answered(m, own);
+    }
+    Ok(Output { dispatched })
+}
+
+/// Completed background commands' callbacks run while the command loop
+/// waits for a command's keys outside any minibuffer read
+/// (`lisp/vm/process.el` runs them between commands only).
+fn background_due(vm: &mut Vm, (): ()) -> bool {
+    var(vm, Name::RomacsReadingCommandKeys) != Value::NIL
+        && var(vm, Name::RomacsMinibufLevel).integer_value().unwrap_or(0) == 0
+        && fboundp_at(vm, Name::RomacsProcessDispatchReady)
+        && vm.background_processes_ready()
+}
+
+/// `read_char`'s requeued input or the host's: `input-pending-p`.
+fn input_pending(vm: &mut Vm) -> bool {
+    var(vm, Name::UnreadCommandEvents) != Value::NIL || vm.host_input_pending()
+}
+
+/// `read_char`'s requeued events or the host's pending input.
+fn input_waits(vm: &mut Vm) -> bool {
+    super::read_char::unread_p(vm) || input_pending(vm)
+}
+
+/// The current idle time in seconds, while the command loop idles.
+fn idle_seconds(vm: &Vm) -> Option<f64> {
+    vm.idle_since.map(|since| since.elapsed().as_secs_f64())
+}
+
+/// VALUE, a number, as float seconds; None for anything else.
+#[expect(clippy::cast_precision_loss, reason = "seconds as Lisp compares them")]
+fn seconds(vm: &mut Vm, value: Value) -> Option<f64> {
+    if let Some(n) = value.integer_value() { return Some(n as f64); }
+    let cx = Leaf::new(vm);
+    if cx.is_float(value) { cx.float_value(value).ok() } else { None }
+}
+
+/// A variable holding a number, as float seconds.
+fn number(vm: &mut Vm, name: Name) -> Option<f64> {
+    let value = var(vm, name);
+    seconds(vm, value)
+}
+
+/// keyboard.c `read_char`'s auto-save by event count: more than
+/// `auto-save-interval` input events, and at least 20, since the last.
+fn auto_save_due(vm: &mut Vm) -> bool {
+    let interval = var(vm, Name::AutoSaveInterval).integer_value().unwrap_or(0);
+    let events = var(vm, Name::NumNonmacroInputEvents).integer_value().unwrap_or(0);
+    let last = var(vm, Name::RomacsLastAutoSave).integer_value().unwrap_or(0);
+    interval > 0 && events - last > interval.max(20)
+}
+
+/// keyboard.c `read_char`'s idle auto-save delay: `auto-save-timeout`
+/// seconds, slowed logarithmically by the size of the last buffer read
+/// outside the minibuffer (four quarters up to about 50k), or None when
+/// there is nothing new to save.
+fn auto_save_delay(vm: &mut Vm) -> Done<Option<f64>> {
+    let events = var(vm, Name::NumNonmacroInputEvents).integer_value().unwrap_or(0);
+    let last = var(vm, Name::RomacsLastAutoSave).integer_value().unwrap_or(0);
+    let timeout = var(vm, Name::AutoSaveTimeout).integer_value().filter(|&t| t > 0);
+    let Some(timeout) = timeout else { return Ok(None) };
+    if var(vm, Name::Noninteractive) != Value::NIL || var(vm, Name::ExecutingKbdMacro) != Value::NIL || events <= last {
+        return Ok(None);
+    }
+    // The size of the last buffer outside the minibuffer, which only this
+    // delay reads: noted when the delay is asked for.
+    let minibuffer = Leaf::new(vm).windows().window_minibuffer_p(Value::NIL).map_err(|fault| super::signal(vm, fault))?;
+    if minibuffer == Value::NIL {
+        let shape = Leaf::new(vm).buffer_shape().map_err(|fault| super::signal(vm, fault))?;
+        put(vm, Name::RomacsLastNonMinibufferSize, Value::integer(shape.z - 1).unwrap_or(Value::NIL))?;
+    }
+    let mut size = 1 + (var(vm, Name::RomacsLastNonMinibufferSize).integer_value().unwrap_or(0) >> 8);
+    let mut level = 0;
+    while size > 64 {
+        level += 1;
+        size -= size >> 2;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "seconds, as keyboard.el's integer division gave them")]
+    Ok(Some(((level.max(4) * timeout) / 4) as f64))
+}
+
+/// When the command loop should collect while idle: once idle for
+/// `romacs-gc-idle-delay` seconds with no input pending, and more than
+/// 1/`romacs-gc-idle-factor` of the way to an automatic collection. `IN_LISP`,
+/// a wait inside Lisp, counts only the objects allocated (all a collection
+/// there reclaims). Some(0.0) to collect now, Some(seconds) until then.
+fn collect_due(vm: &mut Vm, in_lisp: bool) -> Option<f64> {
+    let delay = number(vm, Name::RomacsGcIdleDelay)?;
+    let factor = var(vm, Name::RomacsGcIdleFactor).integer_value().filter(|&f| f >= 0)?;
+    let idle = idle_seconds(vm)?;
+    if input_waits(vm) { return None; }
+    let share = if in_lisp {
+        let (allocated, budget) = vm.collection_budget();
+        allocated / budget
+    } else {
+        vm.collection_share()
+    };
+    #[expect(clippy::cast_precision_loss, reason = "a small factor")]
+    let enough = factor as f64 * share > 1.0;
+    enough.then_some((delay - idle).max(0.0))
+}
+
+/// One `timer_check` pass, Lisp entered only for a ripe timer (the pass,
+/// `romacs--timer-check`): whether a timer ran, and the seconds until the
+/// next is due. With START it is `romacs--timer-check-idle`'s: idleness
+/// starts first (`internal-timer-start-idle` called only when redefined or
+/// advised), then a safe point is reached when one has work to do.
+fn timers<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, start: bool, quiet: bool) -> Done<(bool, Option<f64>)> {
+    if start {
+        start_idle(m, gc.by_ref(), own)?;
+        if m.leaf((), |vm, ()| safepoint_due(vm)) {
+            call_into(m, gc.by_ref(), own, Name::RomacsSafepoint, (), |_, ()| Args::none())?;
+        }
+    }
+    let due = m.leaf((), |vm, ()| vm.next_timer_deadline().map(|due| due.map(|left| left.as_secs_f64())).map_err(|error| escape(vm, error)))?;
+    match due {
+        Some(left) if left <= 0.0 => {
+            call_quiet(m, gc, own, Name::RomacsTimerCheck, quiet)?;
+            Ok((true, m.leaf(own, |vm, own| seconds(vm, vm.rooted(own, VALUE)))))
+        }
+        due => Ok((false, due)),
+    }
+}
+
+/// keyboard.c `timer_start_idle`: unless already idle, Emacs is idle from
+/// now on and its idle timers rearmed; a redefined or advised
+/// `internal-timer-start-idle` is called to do that.
+fn start_idle<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()> {
+    let redefined = m.leaf((), |vm, ()| {
+        crate::prim::prims::timer::start_idle(&mut Leaf::new(vm)).map(|f| f.is_some()).map_err(|fault| super::signal(vm, fault))
+    })?;
+    if redefined { call_into(m, gc, own, Name::InternalTimerStartIdle, (), |_, ()| Args::none())?; }
+    Ok(())
+}
+
+/// Whether a safe point has work: a collection due, a collection's
+/// aftermath (finalizers, `post-gc-hook`), a quit or an interrupt, or an
+/// inspection.
+fn safepoint_due(vm: &Vm) -> bool {
+    vm.collection_due() || vm.aftermath_flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
+        || crate::host::inspect_pending()
+}
+
+/// What the GUI's idle pass did (crates/romacs-vm-gui `timers::idle`).
+#[derive(Clone, Copy)]
+pub(super) struct Pass {
+    pub(super) ran: bool,
+    pub(super) message: bool,
+    pub(super) delay: Option<f64>,
+    pub(super) collect: bool,
+}
+
+/// The GUI's idle pass, `read_char`'s checks before it blocks for a key with
+/// no time limit: the dispatches, then the idle form of the timer pass
+/// (`romacs--timer-check-idle`), then with `AUTO_SAVE` the idle auto-save,
+/// then, on a pass where none of those ran and no message waits to be
+/// shown, whether to collect.
+pub(super) fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, auto_save: bool) -> Done<Pass> {
+    let own = m.leaf((), |vm, ()| frame(vm));
+    let outcome = pass_in(m, gc.by_ref(), &own, auto_save);
+    m.leaf(own, Vm::drop_frame);
+    outcome
+}
+
+fn pass_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, auto_save: bool) -> Done<Pass> {
+    let output = dispatch(m, gc.by_ref(), own, false, true)?;
+    let (timers_ran, timer_delay) = timers(m, gc.by_ref(), own, true, false)?;
+    let mut saved = false;
+    let mut save_delay = None;
+    if auto_save && m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsAutoSave)) {
+        match m.leaf((), |vm, ()| idle_save_due(vm))? {
+            Some(left) if left > 0.0 => save_delay = Some(left),
+            Some(_) => {
+                call_into(m, gc.by_ref(), own, Name::RomacsAutoSave, (), |_, ()| Args::none())?;
+                saved = true;
+            }
+            None => {}
+        }
+    }
+    let ran = output.dispatched || timers_ran || saved;
+    let (message, collect) = m.leaf(ran, |vm, ran| {
+        let shown = var(vm, Name::RomacsEchoShown);
+        let message = vm.current_message().unwrap_or(Value::NIL) != shown;
+        let collect = if ran || message { None } else { collect_due(vm, false) };
+        (message, collect)
+    });
+    let delay = [save_delay, timer_delay, collect.filter(|&left| left > 0.0)].into_iter().flatten().reduce(f64::min);
+    Ok(Pass { ran, message, delay, collect: collect == Some(0.0) })
+}
+
+/// `read_char`'s auto-saves before a command's first key, for a host that
+/// waits for that key itself: by event count at once, else once the idle
+/// delay has passed. Some(0.0) to save now, Some(seconds) until it is due,
+/// None when none is.
+fn idle_save_due(vm: &mut Vm) -> Done<Option<f64>> {
+    if input_waits(vm) { return Ok(None); }
+    if auto_save_due(vm) { return Ok(Some(0.0)); }
+    let Some(delay) = auto_save_delay(vm)? else { return Ok(None) };
+    Ok(idle_seconds(vm).map(|idle| (delay - idle).max(0.0)))
+}
+
+/// `read_char`'s host source: its auto-saves for a command's keys (after
+/// `auto-save-interval` events, and while idle), then the host wait for at
+/// most SECONDS, a pointer's host event made a mouse event. An event a timer
+/// or filter queued in `unread-command-events` meanwhile is the wait's own
+/// input, read as the keyboard's (`kbd_buffer_get_event`), unless the wait
+/// was `read_char`'s auto-save `sit_for`, which leaves it requeued. Its
+/// answer in the activation AT's result: (EVENT RECORDED QUIT), RECORDED
+/// when it was queued as (no-record . EVENT) and QUIT when it is the quit
+/// character from the keyboard; nil when the wait ended with none.
+pub(super) fn host_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, seconds: Option<f64>) -> Done<()> {
+    let own = m.leaf((), |vm, ()| frame(vm));
+    let outcome = host_input_in(m, gc.by_ref(), at, &own, seconds);
+    m.leaf(own, Vm::drop_frame);
+    outcome
+}
+
+fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, seconds: Option<f64>) -> Done<()> {
+    let reading = m.leaf((), |vm, ()| var(vm, Name::RomacsReadingCommandKeys) != Value::NIL);
+    if reading && m.leaf((), |vm, ()| auto_save_due(vm) && !input_waits(vm) && fboundp_at(vm, Name::RomacsAutoSave)) {
+        call_into(m, gc.by_ref(), own, Name::RomacsAutoSave, (), |_, ()| Args::none())?;
+    }
+    let sit = if reading && seconds.is_none() { m.leaf((), |vm, ()| auto_save_delay(vm))? } else { None };
+    pointer_input(m, gc.by_ref(), own, seconds, sit)?;
+    super::step(m, gc, at, (at, own, sit.is_some()), |vm, (at, own, sit)| {
+        let mut event = vm.rooted(own, EVENT);
+        let quit = event.integer_value() == Some(7);
+        let mut recorded = false;
+        if event == Value::NIL && !sit
+            && let unread = var(vm, Name::UnreadCommandEvents)
+            && let Some((head, rest)) = Leaf::new(vm).pair(unread) {
+            event = head;
+            if let Some((tag, inner)) = Leaf::new(vm).pair(event) {
+                if tag == Value::TRUE {
+                    event = inner;
+                } else if tag == symbol(vm, Name::NoRecord) {
+                    event = inner;
+                    recorded = true;
+                }
+            }
+            vm.set_rooted(own, EVENT, event);
+            super::store(vm, at, Name::UnreadCommandEvents, rest)?;
+        }
+        let event = vm.rooted(own, EVENT);
+        vm.reads.act(at).result = if event == Value::NIL {
+            Value::NIL
+        } else {
+            vm.list_value(&[event, if recorded { Value::TRUE } else { Value::NIL }, if quit { Value::TRUE } else { Value::NIL }])
+        };
+        Ok(())
+    })
+}
+
+/// The host wait's event in OWN's `EVENT`, a pointer's host event made a
+/// mouse event (`romacs--pointer-event`); one outside every window is no
+/// input, and the wait goes on for what is left of SECONDS.
+fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, sit: Option<f64>) -> Done<()> {
+    let end = seconds.map(|seconds| crate::host::monotonic() + duration(seconds));
+    loop {
+        let left = end.map(|end| end.saturating_duration_since(crate::host::monotonic()).as_secs_f64());
+        host_char(m, gc.by_ref(), own, left, sit)?;
+        let pointer = m.leaf(own, |vm, own| {
+            let event = vm.rooted(own, EVENT);
+            let pointer = Leaf::new(vm).pair(event).is_some_and(|(head, _)| head == symbol(vm, Name::RomacsPointer));
+            // A key ends a run of clicks or turns (button_down_time = 0).
+            if !pointer && event != Value::NIL && var(vm, Name::RomacsPointerLast) != Value::NIL {
+                put(vm, Name::RomacsPointerLast, Value::NIL)?;
+            }
+            Ok(pointer)
+        })?;
+        if !pointer { return Ok(()); }
+        call_into(m, gc.by_ref(), own, Name::RomacsPointerEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+        let event = m.leaf(own, |vm, own| {
+            let event = vm.rooted(own, VALUE);
+            vm.set_rooted(own, EVENT, event);
+            event != Value::NIL
+        });
+        if event { return Ok(()); }
+    }
+}
+
+fn duration(seconds: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds.clamp(0.0, 1e9)).unwrap_or(Duration::ZERO)
+}
+
+/// keyboard.c `kbd_buffer_get_event`'s wait for the host keyboard: the next
+/// host event in OWN's `EVENT`, running timers as they fall due, or nil once
+/// SECONDS pass or a timer queues input. Without SECONDS Emacs is idle
+/// meanwhile, so idle timers run too, and it collects garbage as the
+/// host's idle pass does, once what it ran is on screen. After `AUTO_SAVE`
+/// idle seconds with no input, it auto-saves once and waits on. A VM
+/// without the process prelude runs no timers.
+fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
+    let timers = m.leaf(own, |vm, own| {
+        vm.set_rooted(own, EVENT, Value::NIL);
+        fboundp_at(vm, Name::RomacsTimerRun)
+    });
+    let idle = timers && seconds.is_none();
+    if idle { start_idle(m, gc.by_ref(), own)?; }
+    let outcome = wait(m, gc, own, seconds, auto_save, timers);
+    // keyboard.c `timer_stop_idle`, however the wait ended.
+    if idle { m.leaf((), |vm, ()| Leaf::new(vm).set_idle_since(None)); }
+    outcome
+}
+
+fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()> {
+    timers(m, gc, own, false, true).map(|_| ())
+}
+
+/// The rounds of `host_char`, `inhibit-quit` bound to t.
+fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>, timers: bool) -> Done<()> {
+    let start = crate::host::monotonic();
+    let end = seconds.map(|seconds| start + duration(seconds));
+    let mut save_at: Option<Instant> = auto_save.map(|seconds| start + duration(seconds));
+    // The timers' run count when the host last redisplayed for this wait.
+    let mut shown: Option<i64> = None;
+    let mut collect_ok = true;
+    loop {
+        // Each round, as wait_reading_process_output's: completed background
+        // commands' callbacks, special events, the processes' ready output,
+        // the workers' messages, then one timer_check pass, which runs each
+        // ripe timer at most once.
+        let output = dispatch(m, gc.by_ref(), own, true, timers)?;
+        if timers { timers_pass(m, gc.by_ref(), own)?; }
+        if let Some(at) = save_at
+            && crate::host::monotonic() >= at
+            && !m.leaf((), |vm, ()| input_waits(vm)) {
+            save_at = None;
+            shown = None;
+            call_quiet(m, gc.by_ref(), own, Name::RomacsAutoSave, true)?;
+        }
+        let now = crate::host::monotonic();
+        let left = end.map(|end| end.saturating_duration_since(now));
+        if m.leaf((), |vm, ()| super::read_char::unread_p(vm)) || left.is_some_and(|left| left.is_zero()) {
+            return Ok(());
+        }
+        // Requeued input and the time limit come first, then the deadline,
+        // from the timers as they are now: one a callback or timer added and
+        // ripe already gives 0 and another round, so a timer that keeps
+        // rescheduling itself never starves the keyboard or the limit.
+        let (ran, delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
+            let ran = if timers { var(vm, Name::RomacsTimersRun).integer_value().unwrap_or(0) } else { 0 };
+            let delay = if timers { vm.next_timer_deadline().ok().flatten().map(|d| d.as_secs_f64()) } else { None };
+            let collect = if may_collect { collect_due(vm, true) } else { None };
+            (ran, delay, collect)
+        });
+        let current = shown == Some(ran) && !output.dispatched;
+        let mut delay = delay;
+        if let Some(at) = save_at {
+            let to_save = at.saturating_duration_since(now).as_secs_f64();
+            delay = Some(delay.map_or(to_save, |delay| delay.min(to_save)));
+        }
+        match collect {
+            Some(left) if left > 0.0 => delay = Some(delay.map_or(left, |delay| delay.min(left))),
+            Some(_) if !current => delay = Some(0.0),
+            _ => {}
+        }
+        // A collection held or abandoned for a key is not tried again in
+        // this wait.
+        if collect == Some(0.0) && current {
+            call_quiet(m, gc.by_ref(), own, Name::RomacsCollectIdle, true)?;
+            if !answered(m, own) { collect_ok = false; }
+        }
+        let limit = match (delay, left) {
+            (Some(delay), Some(left)) => Some(delay.min(left.as_secs_f64())),
+            (delay, left) => delay.or(left.map(|left| left.as_secs_f64())),
+        };
+        event(m, gc.by_ref(), own, limit, current)?;
+        shown = Some(ran);
+        // read_char: an event `special-event-map' binds runs its binding at
+        // once and is never input; the read goes on, and redisplays first
+        // what the binding changed. It quits as the read's caller does, as
+        // GNU runs it outside the wait.
+        if m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) {
+            call_into(m, gc.by_ref(), own, Name::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+            m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
+            shown = None;
+        }
+        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL) { return Ok(()); }
+    }
+}
+
+/// One host event into OWN's `EVENT`: a user signal (SIGUSR1, SIGUSR2)
+/// first, as `kbd_buffer_get_event`'s; then a C-g left as `quit-flag` (a
+/// timer's `with-local-quit`), the read's key; else the host's, waiting at
+/// most LIMIT seconds, DISPLAY when the screen is to be redisplayed first.
+/// A signal `debug-on-event` names sets `quit-flag` and clears
+/// `inhibit-quit` (`Vm::debug_event`): that one is no key, but quits into
+/// the debugger in the host's wait, which quits as the read's caller does.
+fn event<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, limit: Option<f64>, current: bool) -> Done<()> {
+    let taken = m.leaf(own, |vm, own| {
+        let flagged = var(vm, Name::QuitFlag) == Value::TRUE;
+        let mut event = crate::prim::prims::keyboard::user_signal(&mut Leaf::new(vm));
+        let debugging = !flagged && var(vm, Name::QuitFlag) == Value::TRUE;
+        if event == Value::NIL && flagged && !debugging {
+            put(vm, Name::QuitFlag, Value::NIL)?;
+            event = Value::integer(7).unwrap_or(Value::NIL);
+        }
+        vm.set_rooted(own, EVENT, event);
+        Ok(event != Value::NIL)
+    })?;
+    if taken { return Ok(()); }
+    call_into(m, gc, own, Name::RomacsHostEvent, (limit, current), |vm, (limit, current)| {
+        let seconds = limit.map_or(Value::NIL, |limit| Leaf::new(vm).float(limit));
+        Args::two(seconds, if current { Value::TRUE } else { Value::NIL })
+    })?;
+    m.leaf(own, |vm, own| {
+        let event = vm.rooted(own, VALUE);
+        vm.set_rooted(own, EVENT, event);
+    });
+    Ok(())
+}
+
+/// Whether EVENT is one `special-event-map` binds: a symbol or an event
+/// list whose head the map binds.
+fn special(vm: &mut Vm, event: Value) -> bool {
+    let head = match Leaf::new(vm).pair(event) {
+        Some((head, _)) => head,
+        None if event != Value::NIL && event.integer_value().is_none() && Leaf::new(vm).kind(event) == crate::prim::Kind::Symbol => event,
+        None => return false,
+    };
+    let map = var(vm, Name::SpecialEventMap);
+    // A binding only a menu filter could tell is none: no such map is made.
+    vm.lookup_one_event(map, head, false, false).is_ok_and(|binding| binding != Value::NIL)
+}
+
+
+/// `romacs--idle-round`: the GUI's idle pass (`pass`), with the idle
+/// auto-save when its first argument is non-nil. Value: (RAN MESSAGE
+/// MICROS COLLECT), MICROS the microseconds until the next thing is due
+/// or nil, COLLECT non-nil when the host should collect now.
+pub(crate) fn idle_round(call: crate::prim::ReadCall<'_, '_, '_, '_>) -> bool {
+    let place = super::place(&call);
+    let crate::prim::ReadCall { m, gc, out, .. } = call;
+    let auto_save = m.leaf(place, |vm, place| super::arg(vm, place, 0) != Value::NIL);
+    let outcome = pass(m, gc, auto_save).map(|p| (p.ran, p.message, p.delay, p.collect));
+    m.leaf((out, outcome), |vm, (out, outcome)| {
+        let value = outcome.map(|(ran, message, delay, collect)| {
+            let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
+            #[expect(clippy::cast_possible_truncation, reason = "microseconds of a delay, saturated")]
+            let micros = delay.map_or(Value::NIL, |delay| Value::integer((delay * 1e6).ceil() as i64).unwrap_or(Value::NIL));
+            vm.list_value(&[flag(ran), flag(message), micros, flag(collect)])
+        });
+        super::landed(vm, out, value)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    fn shown(vm: &mut Vm, source: &str) -> String {
+        let value = vm.eval_source_raw(source).unwrap();
+        vm.display(value).unwrap()
+    }
+
+    /// A VM whose round callees log their calls to `calls`, in `timer.el`s
+    /// place a handler that calls a timer's function, and `ripe`, a maker of
+    /// timers due a second ago.
+    fn logging_vm() -> Vm {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        shown(&mut vm, "(progn (defvar timer-list nil) (defvar timer-idle-list nil) (defvar calls nil) (defvar ran nil)
+            (defun timer-event-handler (timer) (apply (aref timer 5) (aref timer 6)))
+            (defun ripe (function)
+              (let* ((s (1- (float-time))) (whole (floor s)))
+                (vector nil (/ whole 65536) (% whole 65536) 0 nil function nil nil 0 nil)))
+            (dolist (f '(romacs--auto-save romacs--collect-idle romacs--process-idle romacs--isolate-idle
+                         romacs--file-notify-idle romacs--safepoint))
+              (fset f `(lambda (&rest _) (push ',f calls) nil)))
+            nil)");
+        vm
+    }
+
+    /// A round with nothing due enters no Lisp and answers that nothing ran;
+    /// a ripe timer runs and the round says so.
+    #[test]
+    fn a_round_with_nothing_due_enters_no_lisp() {
+        let mut vm = logging_vm();
+        assert_eq!(shown(&mut vm, "(list (car (romacs--idle-round nil)) calls)"), "(nil nil)");
+        assert_eq!(shown(&mut vm, "(progn (setq timer-list (list (ripe (lambda () (push 'timer ran)))))
+                                          (list (car (romacs--idle-round nil)) ran calls))"),
+            "(t (timer) nil)");
+    }
+
+    /// The round run as a nested step while an outer call is parked inside
+    /// Lisp: its timer runs, and that timer's own round runs the next one,
+    /// each answering for itself, the inner timer left triggered.
+    #[test]
+    fn a_round_runs_nested_in_a_parked_call() {
+        let mut vm = logging_vm();
+        let got = shown(&mut vm, "(progn
+            (setq timer-list (list (ripe (lambda ()
+                                           (push 'outer ran)
+                                           (setq timer-list (list (ripe (lambda () (push 'inner ran)))))
+                                           (push (car (romacs--idle-round nil)) ran)))))
+            (let ((round (romacs--idle-round nil)))
+              (list (car round) (reverse ran) (mapcar (lambda (timer) (aref timer 0)) timer-list) calls)))");
+        assert_eq!(got, "(t (outer inner t) (t) nil)");
+    }
+}

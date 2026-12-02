@@ -339,7 +339,7 @@ fn timer_start_idle(cx) -> Step {
 /// from now on, and every idle timer may run once more. `timer.el`'s
 /// `internal-timer-start-idle` is this file's primitive, done here; a
 /// redefinition or advice of it is answered, for the caller to call.
-fn start_idle(cx: &mut Leaf<'_>) -> Result<Option<Value>, Fault> {
+pub(crate) fn start_idle(cx: &mut Leaf<'_>) -> Result<Option<Value>, Fault> {
     if cx.idle_since().is_some() { return Ok(None); }
     cx.set_idle_since(Some(crate::host::monotonic()));
     let f = cx.timer_symbol(INTERNAL_TIMER_START_IDLE);

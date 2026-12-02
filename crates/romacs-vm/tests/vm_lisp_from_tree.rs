@@ -42,7 +42,7 @@ fn a_vm_runs_the_lisp_its_tree_holds_now() {
         let ran = vm.eval_source("(list (boundp 'romacs-test-tree-prelude)
                                     (boundp 'romacs-test-tree-half)
                                     (fboundp 'romacs--after-change)
-                                    (fboundp 'romacs--read-host-char))")
+                                    (fboundp 'romacs--host-event))")
             .unwrap().display().unwrap();
         assert_eq!(ran, "(t t t t)", "the VM ran another lisp/vm/ than its tree's");
         return;
