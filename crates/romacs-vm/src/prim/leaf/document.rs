@@ -117,7 +117,7 @@ impl Leaf<'_> {
         let path = self.string_text(path)?;
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let query = self.doc_query(query)?;
-        let answer = self.wait("document", || crate::document_host::query(&path, password.as_deref(), query));
+        let answer = crate::document_host::query(&path, password.as_deref(), query);
         let answer = answer.map_err(|message| {
             let condition = self.intern("document-error");
             let data = self.make_string(message.clone().into_bytes(), !message.is_ascii());

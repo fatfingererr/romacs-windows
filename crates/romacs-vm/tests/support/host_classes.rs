@@ -401,9 +401,3 @@ fn give_up() {
         ("unclassed", "process `std::process::exit(1);`"),
     ]));
 }
-";
-    assert_eq!(census_of("src/lib.rs", source), pairs(&[
-        ("unclassed", "process `let _ = child.wait();`"),
-        ("unclassed", "process `let _ = kvm.wait();`"),
-    ]));
-}
