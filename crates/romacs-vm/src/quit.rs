@@ -669,12 +669,12 @@ impl Vm {
     /// on; any other frame stays queued for its turn (ownership design O1
     /// §2.7), so a turn blocked in a wait is never wedged.
     fn poll_answering(&mut self, set: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>) -> std::io::Result<Vec<i16>> {
-        let Some(control) = self.owner_control_fd() else { return self.wait("poll", || crate::subprocess::poll(set, timeout)) };
+        let Some(control) = self.owner_control_fd() else { return crate::subprocess::poll(set, timeout) };
         let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
         let watched: Vec<_> = set.iter().copied().chain([(control, libc::POLLIN)]).collect();
         loop {
             let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-            let mut revents = self.wait("poll", || crate::subprocess::poll(&watched, left))?;
+            let mut revents = crate::subprocess::poll(&watched, left)?;
             let control_ready = revents.pop().is_some_and(|r| r != 0);
             if !control_ready || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left.is_zero()) {
                 if control_ready { self.owner_answer_pings(); }

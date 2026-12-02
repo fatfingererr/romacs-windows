@@ -417,9 +417,6 @@ fn cursor_glyph_slot_rect(
     frame_glyphs: &FrameGlyphBuffer,
     cursor: &WindowCursor,
 ) -> (f32, f32, f32, f32) {
-    // Single source of truth for cursor placement (display-protocol). The
-    // animation target and per-window cursors resolve through the same call,
-    // so they cannot drift from where the cursor is statically drawn.
     frame_glyphs.cursor_draw_rect(
         cursor.slot_id,
         cursor.style,
@@ -1426,15 +1423,14 @@ impl WgpuRenderer {
         // Rendering order for correct z-layering (inverse video cursor):
         //   1. Non-overlay backgrounds (window bg, stretches, char bg)
         //   2. Cursor bg rect (inverse video background for filled box cursor)
-        //   3. Animated cursor trail (behind text, for filled box cursor motion)
-        //   4. Non-overlay text (with cursor_fg swap for char at cursor position)
-        //   5. Overlay backgrounds (mode-line/echo bg)
-        //   6. Overlay text (mode-line/echo text)
-        //   7. Inline media (images, videos, xwidgets)
-        //   8. Front cursors (bar, hbar, hollow) and borders
+        //   3. Non-overlay text (with cursor_fg swap for char at cursor position)
+        //   4. Overlay backgrounds (mode-line/echo bg)
+        //   5. Overlay text (mode-line/echo text)
+        //   6. Inline media (images, videos, xwidgets)
+        //   7. Front cursors (bar, hbar, hollow) and borders
         //
-        // Filled box cursor (style 0) is split across steps 2-4 for inverse video.
-        // Bar/hbar/hollow cursors are drawn on top of text in step 8.
+        // Filled box cursor (style 0) is split across steps 2-3 for inverse video.
+        // Bar/hbar/hollow cursors are drawn on top of text in step 7.
 
         log_frame_glyph_debug_scan(frame_glyphs);
 

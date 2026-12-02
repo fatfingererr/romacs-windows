@@ -17,7 +17,7 @@ fn romacs_test_block(cx, seconds: Integer, ready: Value) {
 
 // (romacs--test-request-collection): ask for a region collection, as regions
 // under id pressure do: the step's exit finds it in `Vm::attention`
-// (src/boundary_tests.rs).
+// (src/catching_tests.rs).
 defsubr! { name = "romacs--test-request-collection", gnu = "romacs:test", effect = Global,
 fn romacs_test_request_collection(cx) {
     cx.request_region_collect();

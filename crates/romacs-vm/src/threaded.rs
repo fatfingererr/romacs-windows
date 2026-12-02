@@ -1829,11 +1829,11 @@ fn execute_args_on(vm: &mut Vm, function: usize, args: &[Value], floor: usize, o
         vm.mutator.propagated_eval_depth = Some(vm.mutator.eval_depth);
         Err("Lisp nesting exceeds `max-lisp-eval-depth'".into())
     } else {
-        // An entry runs: no world is captured (`boundaries_at_rest`). A caught
+        // An entry runs: no world is captured (`world_quiescent`). A caught
         // panic's count is `Vm::catching`'s to put back, as `eval_depth` is.
-        vm.mutator.boundaries.entries += 1;
+        vm.mutator.entries += 1;
         let result = vm.outside_quit_scope(|vm| execute_args_inner(vm, function, args, floor, once));
-        vm.mutator.boundaries.entries -= 1;
+        vm.mutator.entries -= 1;
         result
     };
     vm.mutator.eval_depth = saved;
@@ -5241,11 +5241,7 @@ fn collect_explicit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc:
     if !drain_writes(&mut m, gc.by_ref()) {
         return Continue::Stop;
     }
-    // `garbage-collect` closes its segment before the mark.
-    let explicit = m.leaf((), |e, ()| {
-        e.vm.boundary(crate::boundary::Kind::Collect);
-        std::mem::replace(&mut e.vm.collection_log.explicit, true)
-    });
+    let explicit = m.leaf((), |e, ()| std::mem::replace(&mut e.vm.collection_log.explicit, true));
     let collected = lend::collect(&mut m, gc.by_ref(), false);
     let runner = m.leaf((pc.a(), collected, explicit), |e, (dest, collected, explicit)| {
         if !collected {
@@ -5871,26 +5867,8 @@ unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // A flagged heap stamps what it allocates: out of line, by tail call.
-        if e.vm.conses.flags() != 0 {
-            return cons_flagged(e, r, pc);
-        }
         let i = &*pc;
         *r.add(i.a) = e.vm.alloc_cons_unflagged(*r.add(i.d), *r.add(i.d + 1));
-        advance(e, r, pc)
-    }
-}
-/// `cons` in a flagged heap (`table::L1`).
-/// # Safety
-/// As `cons`.
-#[inline(never)]
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cons_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        *r.add(i.a) = e.vm.alloc_cons(*r.add(i.d), *r.add(i.d + 1));
         advance(e, r, pc)
     }
 }
@@ -5926,27 +5904,8 @@ unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        // A flagged heap stamps what it allocates: out of line, by tail call.
-        if e.vm.cells.flags() != 0 {
-            return cell_flagged(e, r, pc);
-        }
         let reg = (*pc).a;
         let index = e.vm.alloc_cell_unflagged(*r.add(reg));
-        *r.add(reg) = Value::reference(index, 5);
-        advance(e, r, pc)
-    }
-}
-/// `cell` in a flagged heap (`table::L1`).
-/// # Safety
-/// As `cell`.
-#[inline(never)]
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cell_flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let reg = (*pc).a;
-        let index = e.vm.alloc_cell(*r.add(reg));
         *r.add(reg) = Value::reference(index, 5);
         advance(e, r, pc)
     }
