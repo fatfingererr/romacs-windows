@@ -25,6 +25,13 @@ fn a_throw_passes_through_to_its_catch() {
 }
 
 #[test]
+fn a_throw_passes_through_t_to_its_catch() {
+    let mut vm = Vm::new();
+    let source = "(catch 'tag (romacs--t2-protected t (list (lambda () (throw 'tag 'thrown)) (lambda () 'never))))";
+    assert_eq!(eval(&mut vm, source), Ok("thrown".into()));
+}
+
+#[test]
 fn the_continuation_after_a_normal_return_runs_unprotected() {
     let mut vm = Vm::new();
     // A member returning `signal-in-then' makes the continuation signal.

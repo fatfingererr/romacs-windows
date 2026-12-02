@@ -3,8 +3,10 @@
 //! narrowing after a pipe process's output, with point before, at and after
 //! the mark, a narrowed or read-only buffer, multibyte output, a mark with no buffer
 //! and a dead buffer; and a filter that signals, waits again, kills its
-//! buffer, or changes match data or `deactivate-mark'. Both sessions print
-//! one line a case; the test compares them.
+//! buffer, or changes match data or `deactivate-mark'; and the waits:
+//! `accept-process-output''s answer, timeout and argument errors, timers
+//! with JUST-THIS-ONE t or an integer, and a sentinel run by a wait. Both
+//! sessions print one line a case; the test compares them.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;
@@ -53,6 +55,20 @@ const CASES: &str = r###"(po-run (po-out) #'ignore)
 (let ((deactivate-mark 'keep)) (po-run (po-out) #'ignore (lambda (_p _s) (setq deactivate-mark t))) deactivate-mark)
 (with-temp-buffer (rename-buffer "caller2" t) (po-run (po-out) #'ignore) (buffer-name))
 (progn (setq po-errors nil) (list (po-run (po-out) (lambda (p b) (with-current-buffer b (add-hook 'after-change-functions (lambda (s e l) (push (list s e l) po-errors)) nil t)))) (reverse po-errors)))
+(let ((r (po-run (po-out "caf\\303\\251\\n") (lambda (p b) (with-current-buffer b (set-buffer-multibyte nil)))))) (cons (string-to-list (car r)) (cdr r)))
+(let ((r (po-run (po-out "caf\\351\\n") (lambda (p b) (set-process-coding-system p 'binary 'binary))))) (cons (string-to-list (car r)) (cdr r)))
+(let ((p (make-process :name "w" :command '("sleep" "5") :noquery t))) (prog1 (accept-process-output p 0) (delete-process p)))
+(let* ((b (generate-new-buffer "w")) (p (make-process :name "w" :buffer b :command '("printf" "abc") :noquery t))) (list (accept-process-output p 2) (with-current-buffer b (buffer-substring 1 4))))
+(let ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (s (float-time))) (prog1 (list (accept-process-output p 0.1) (< (- (float-time) s) 1.0) (>= (- (float-time) s) 0.09)) (delete-process p)))
+(let ((p (make-process :name "w" :command '("sleep" "5") :noquery t))) (prog1 (accept-process-output p 0 50) (delete-process p)))
+(accept-process-output nil 0.05)
+(accept-process-output 'x)
+(accept-process-output nil 1.5 10)
+(accept-process-output nil "a")
+(accept-process-output nil 1 'a)
+(let ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil)) (run-at-time 0 nil (lambda () (setq ran 'ran))) (prog1 (list (accept-process-output p 0.05 nil t) ran) (delete-process p)))
+(let* ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil) (timer (run-at-time 0 nil (lambda () (setq ran 'ran))))) (prog1 (list (accept-process-output p 0.05 nil 1) ran) (cancel-timer timer) (delete-process p)))
+(let* ((log nil) (p (make-process :name "w" :command '("true") :noquery t :sentinel (lambda (_p m) (push m log))))) (while (process-live-p p) (accept-process-output p 0.05)) (accept-process-output nil 0 10) log)
 "###;
 
 fn probe() -> String {
