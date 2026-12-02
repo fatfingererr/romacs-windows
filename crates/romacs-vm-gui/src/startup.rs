@@ -731,7 +731,9 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
 ];
 
 /// Romacs's editing commands and the libraries they visit and fontify
-/// with, which each `--loadup` process loads after its startup steps.
+/// with, among the session's definitions, so a world holds them as its
+/// own: the command loop's native dispatch asks that of
+/// `romacs-delete-selection-before-command` (command_loop/dispatch.rs).
 const EDITING_LISP: [&str; 5] = ["romacs-find-file.el", "romacs-editing.el", "progmodes/romacs-project.el",
                                  "romacs-fontify.el", "romacs-treesit.el"];
 
@@ -882,8 +884,8 @@ pub fn first_noted_from_world(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
-/// Romacs's layers after the chain that only define ([`SESSION_DEFINITIONS`]).
-/// They read and set nothing of the process, so a world holds them with the
+/// Romacs's layers after the chain that only define ([`SESSION_DEFINITIONS`]),
+/// and its editing commands ([`EDITING_LISP`]). They read and set nothing of the process, so a world holds them with the
 /// chain (world.rs); a source boot takes them after it. Dired is GNU's
 /// dired.el here: the workspace's browser would shadow its autoloads and
 /// its `defvar` of `dired-mode-map` would keep GNU's keys out.
@@ -897,6 +899,10 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
             for path in paths { load_lisp(vm, &own_lisp(dir), path)?; }
         }
     }
+    for path in EDITING_LISP { load_lisp(vm, &own_lisp(dir), path)?; }
+    // A chain that stopped short leaves GNU editing functions romacs-editing.el
+    // calls undefined: each comes from the GNU file in the tree that defines it.
+    define_gnu_editing(vm, dir)?;
     mark_phase("session-definitions");
     Ok(())
 }
@@ -928,11 +934,6 @@ pub fn start_session(vm: &mut Vm, launch: Launch, loadup: crate::loadup::Loadup,
         vm.eval_source(GNU_SESSION_STEPS)?;
         return Ok(Started { launch, loadup: Some(loadup), bindings: vec![], gnu_mode_line, files: vec![] });
     }
-    for path in EDITING_LISP { load_lisp(vm, &own_lisp(dir), path)?; }
-    // A chain that stopped short leaves GNU editing functions romacs-editing.el
-    // calls undefined: each comes from the GNU file in the tree that defines it.
-    define_gnu_editing(vm, dir)?;
-    mark_phase("find-file+editing");
     let bindings = bind_journey_keys(vm, true)?;
     mark_phase("journey-keys");
     Ok(Started { launch, loadup: Some(loadup), bindings, gnu_mode_line, files: vec![] })
