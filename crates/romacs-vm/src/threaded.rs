@@ -100,7 +100,7 @@ mod control_tests {
         "current-column", "current-buffer", "widen", "end-of-line", "forward-char", "forward-line",
         "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "set-buffer",
         "forward-word", "char-syntax", "nreverse", "skip-chars-forward", "skip-chars-backward", "set",
-        "fset", "substring", "move-marker", "set-marker", "match-beginning", "match-end", "upcase",
+        "fset", "substring", "move-marker", "set-marker", "upcase",
         "downcase", "string=", "string<", "string-equal", "string-lessp", "elt", "rplaca", "rplacd",
         "buffer-substring", "delete-region", "narrow-to-region", "concat", "indent-to-column",
         "indent-to", "cdr-safe", "not",
@@ -2150,6 +2150,8 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         (Primitive::SymbolValue, 1) => symbol_value,
         (Primitive::Aref, 2) => sequence_read,
         (Primitive::Length, 1) => length,
+        (Primitive::MatchBeginning, 1) => match_beginning,
+        (Primitive::MatchEnd, 1) => match_end,
         (Primitive::CharAfter, 0 | 1)
         | (Primitive::Point | Primitive::PointMin | Primitive::PointMax | Primitive::BufferSize, 0)
         | (Primitive::GotoChar, 1) => buffer_read,
@@ -5360,6 +5362,8 @@ through!(get, |e, x, y| e.vm.get_kernel(x, y));
 through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
 through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
 through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
+through!(match_beginning, |e, x| e.vm.match_limit_kernel(x, false));
+through!(match_end, |e, x| e.vm.match_limit_kernel(x, true));
 through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
 through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
 /// # Safety

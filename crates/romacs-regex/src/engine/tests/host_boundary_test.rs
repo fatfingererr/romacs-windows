@@ -50,6 +50,34 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
     host::set_quit_probe(previous);
 }
 
+thread_local! {
+    static PROBES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A quit that comes after a search's first poll still stops it: the
+/// matcher reads the probe one failure in a few, not only at the first.
+/// `a*a*a*ab` fails at every start in the run of `a`s ended by `c`, many
+/// times over, before it matches the closing `ab`.
+#[test]
+fn a_quit_after_the_first_poll_aborts_a_backtracking_search() {
+    let compiled = regex_compile("a*a*a*ab", false, false).unwrap();
+    let text = format!("{}cab", "a".repeat(20));
+    let run = || {
+        with_backtracker_forced(|| {
+            dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
+                re_search(&compiled, text.as_bytes(), 0, text.len() as isize, &DefaultSyntaxLookup, 0).map(|(at, _)| at)
+            })
+        })
+    };
+    let previous = host::set_quit_probe(None);
+    assert_eq!(run(), Some(21), "no probe: the match completes");
+    PROBES.with(|n| n.set(0));
+    host::set_quit_probe(Some(|| PROBES.with(|n| { n.set(n.get() + 1); n.get() > 1 })));
+    assert_eq!(run(), None, "a quit pending from the second probe aborts the search");
+    assert!(PROBES.with(Cell::get) >= 2, "the probe was read again");
+    host::set_quit_probe(previous);
+}
+
 /// A lookup over a mutable host table: `x` is a word constituent or not,
 /// and the tick moves on every change, as `table_write_tick` requires.
 struct TickedLookup {
