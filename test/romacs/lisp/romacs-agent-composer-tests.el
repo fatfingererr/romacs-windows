@@ -25,7 +25,7 @@
   (should-not (romacs-agent-composer--draft-pill "   \n  "))
   (let ((pill (romacs-agent-composer--draft-pill "hello world")))
     (should (string-match-p "draft (11 chars)" pill))
-    (should (string-match-p (regexp-quote (romacs-mark-string 'romacs-mark)) pill)))
+    (should (string-match-p (regexp-quote (romacs-agent-composer--mark 'romacs-agent-composer-pill-mark)) pill)))
   ;; Header shows clean Romacs R mark alone when idle/default, mode/status when relevant, no crescent or "compose".
   (let ((s-plan (romacs-agent--make :id "c1" :harness 'agy :state 'idle :options '(:mode "plan")))
         (s-ask (romacs-agent--make :id "c2" :harness 'agy :state 'idle :options '(:mode "default")))
@@ -287,12 +287,6 @@
         (should-not (string-match-p "queue" h-clear)))
       (should (string-match-p "/compact" (romacs-agent-composer--draft-pill 8 m-compact)))
       (should (string-match-p "/clear" (romacs-agent-composer--draft-pill 6 m-clear)))))
-  ;; Every animation frame sequence keeps constant column width so pill text never jitters.
-  (dolist (name '("compact" "clear"))
-    (let* ((frames (plist-get (romacs-agent-composer-slash-spec name) :frames))
-           (widths (mapcar #'string-width (append frames nil))))
-      (should (> (length widths) 1))
-      (should (= (length (cl-remove-duplicates widths)) 1))))
   ;; FX pill rendering across active, done (with context % drop), failed, and deferred phases.
   (let* ((fx-run (list :name "compact" :phase 'active :start 10.0 :before-pct 74))
          (fx-ok (list :name "compact" :phase 'done :start 10.0 :before-pct 74 :after-pct 18))
@@ -303,10 +297,10 @@
     (should (eq (romacs-agent-composer--fx-rim fx-ok) 'romacs-agent-glyph-ok))
     (should (eq (romacs-agent-composer--fx-rim fx-fail) 'romacs-agent-glyph-fail))
     (should (eq (romacs-agent-composer--fx-rim fx-clr) 'romacs-working-waiting))
-    (should (string-match-p "compacting context…  74%" (romacs-agent-composer--fx-pill fx-run 10.0)))
+    (should (string-match-p "compacting context…  74%" (romacs-agent-composer--fx-pill fx-run)))
     (should (string-match-p "context compacted · 74% → 18%" (romacs-agent-composer--fx-pill fx-ok)))
     (should (string-match-p "compaction failed" (romacs-agent-composer--fx-pill fx-fail)))
-    (should (string-match-p "clears after this turn…" (romacs-agent-composer--fx-pill fx-clr 10.0)))
+    (should (string-match-p "clears after this turn…" (romacs-agent-composer--fx-pill fx-clr)))
     (should (string-match-p "fresh conversation" (romacs-agent-composer--fx-pill fx-clr-ok)))))
 
 (ert-deftest romacs-agent-composer-slash-overlay-and-event-lifecycle ()
