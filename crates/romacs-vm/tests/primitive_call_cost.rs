@@ -45,6 +45,17 @@ fn per_call_in(vm: &mut Vm, wrap: &str, body: &str) -> f64 {
     with - without
 }
 
+/// An ordinary symbol's value requires one redirect and one cell read.
+#[test]
+fn symbol_value_reads_a_plain_cell_in_place() {
+    let _alone = alone();
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    eval(&mut vm, "(defvar call-cost-value 17)");
+    let cost = per_call(&mut vm, "(symbol-value 'call-cost-value)");
+    assert!(cost < 110.0, "symbol-value costs {cost:.0} instructions a call");
+}
+
 /// The bitwise primitives fold fixnums in machine words, as GNU's
 /// `arith_driver` does; a bignum per operand cost several hundred
 /// instructions a call.
