@@ -28,6 +28,11 @@ use romacs_face::{
 };
 use romacs_layout_input::{BandStretches, Face, FaceHandle, FaceRun, StatusBarSnapshot, Stretch, StretchWidth, TextSlice, WindowSnapshot};
 
+#[cfg(test)]
+thread_local! {
+    static BUSY_COLOR_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The faces a snapshot publishes: `default' first, then what has been
 /// shown, realised from the lface vectors the first time something asks
 /// (`Vm::named'). A handle means one face for the table's life, and a face
@@ -282,6 +287,9 @@ pub(super) struct DisplayState {
     retired: Vec<u64>,
     /// The faces shown so far, until a face changes.
     face_table: Option<TableRef>,
+    /// Comment ink and glass background, cached until the theme faces change.
+    #[snapshot(fresh)]
+    busy_badge_colors: Option<[[u8; 3]; 2]>,
     /// Face tables realized through a buffer's `face-remapping-alist', the
     /// latest first: the face revision, the alist's value, the values of
     /// the window parameters its `:filtered' faces test, and the table.
@@ -411,6 +419,7 @@ pub(crate) struct LayoutRefusal { pub class: String, pub mode: String, pub n: u6
 impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
+        self.busy_badge_colors = None;
         let caches: Vec<TableRef> = self.face_table.take().into_iter()
             .chain(self.remapped.drain(..).map(|(.., table)| table))
             .chain(self.terminal_tables.drain().map(|(_, table)| table))
@@ -578,6 +587,7 @@ impl DisplayState {
             tables: Default::default(),
             retired: vec![],
             face_table: None,
+            busy_badge_colors: None,
             remapped: vec![],
             terminal_tables: Default::default(),
             table_ids: 0,
@@ -1140,13 +1150,17 @@ impl Vm {
         }
         let status_bar = self.status_bar_shown(self.frame_of_id(frame)?, status_bar);
         let windows = windows.into_iter().map(place).collect();
-        let children = self.child_frame_snapshots(frame);
+        let mut echo_plate = None;
+        let children = self.child_frame_snapshots(frame, &mut echo_plate);
         // Child windows measured with their own sizes; the frame's stand.
         self.display_state.width = width;
         self.display_state.height = height;
         let background_alpha = self.frame_background_alpha(self.frame_of_id(frame)?)?;
         let tab_bar = self.tab_bar_snapshot(frame)?;
-        let chrome = self.pane_chrome(self.frame_of_id(frame)?)?;
+        let mut chrome = self.pane_chrome(self.frame_of_id(frame)?)?;
+        let [caption, glass] = self.busy_badge_colors()?;
+        chrome.busy_caption = Some(caption);
+        chrome.busy_plate = echo_plate.or(Some((glass, chrome.style.layer_radius)));
         let no_font = self.no_font_display();
         Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, status_bar, no_font })
     }
@@ -1185,7 +1199,7 @@ impl Vm {
         let selected = self.status_bar_owner(frame)?.0;
         let selected = self.window(selected)?.id;
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
-        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer , style})
+        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer, style, ..Default::default() })
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {
@@ -1265,10 +1279,9 @@ impl Vm {
     /// lowest first: a visible frame whose ancestors are visible, placed in
     /// TOP. Frames are named by their ids: a window's redisplay runs Lisp,
     /// which may collect and move them, or delete one.
-    fn child_frame_snapshots(&mut self, top: u64) -> Result<Vec<romacs_layout_input::ChildFrameSnapshot>> {
+    fn child_frame_snapshots(&mut self, top: u64, echo_plate: &mut Option<([u8; 3], f32)>) -> Result<Vec<romacs_layout_input::ChildFrameSnapshot>> {
         let root = self.frame_of_id(top)?;
         let style = self.frame_style(root)?;
-        let by_style = self.intern("t");
         let place = |(x, y, snapshot)| romacs_layout_input::PlacedWindowSnapshot { x, y, snapshot };
         let ids: Vec<u64> = self.child_frames_bottom_up(root).into_iter().filter_map(|f| self.frame(f).ok().map(|f| f.id)).collect();
         let mut children = vec![];
@@ -1286,7 +1299,7 @@ impl Vm {
             // A number is the layer's own; `t' is the style's, whichever is
             // in force now.
             let radius = match self.frame_parameter_of(frame, "romacs-layer-radius")? {
-                Some(value) if value == by_style => style.layer_radius as u32,
+                Some(Value::TRUE) => style.layer_radius as u32,
                 value => value.and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
             };
             // A glass layer (one with rounded corners) takes its colours
@@ -1320,6 +1333,7 @@ impl Vm {
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
+                *echo_plate = Some((background, radius as f32));
                 let mini = self.window(self.mini_window())?.id;
                 let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
                 windows.extend(self.snapshot_leaves(vec![mini])?.into_iter().map(|(wx, wy, snapshot)| place((local(wx, x), local(wy, y), snapshot))));
@@ -1517,6 +1531,19 @@ impl Vm {
             None => { fresh = self.face_table_for(0, &romacs_face::Remap::empty(), false)?; &fresh }
         };
         Ok(table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
+    }
+
+    /// Once per face change, realize the badge's colours apart from the
+    /// window face table, so text snapshots need not carry its faces.
+    fn busy_badge_colors(&mut self) -> Result<[[u8; 3]; 2]> {
+        if let Some(colors) = self.display_state.busy_badge_colors { return Ok(colors); }
+        #[cfg(test)]
+        BUSY_COLOR_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+        let table = self.face_table_for(0, &romacs_face::Remap::empty(), false)?;
+        let face = |name| table.face(self.named(&table, name).unwrap_or(FaceHandle(0)));
+        let colors = [face("font-lock-comment-face").foreground, face("romacs-layer-glass").background];
+        self.display_state.busy_badge_colors = Some(colors);
+        Ok(colors)
     }
 
     /// Commit scalar display mutations only after the frozen frame has painted.

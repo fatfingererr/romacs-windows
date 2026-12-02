@@ -294,6 +294,17 @@ mod leaf {
         vm: &'a mut Vm,
     }
     #[allow(dead_code)]
+    /// The encoding facts and annotations a concat source already holds.
+    pub(crate) struct ConcatPart<'a> {
+        pub(crate) bytes: &'a [u8],
+        pub(crate) chars: usize,
+        pub(crate) multibyte: bool,
+        // False for an octet vector whose bytes have no stored ASCII flag.
+        pub(crate) ascii: bool,
+        pub(crate) utf8: bool,
+        pub(crate) properties: Option<&'a crate::properties::Properties>,
+    }
+
     impl<'a> Leaf<'a> {
         pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
@@ -859,41 +870,29 @@ mod leaf {
             let whole = bytes.get(..width)?;
             whole[1..].iter().all(|b| b & 0xc0 == 0x80).then(|| crate::lstring::string_char(whole))
         }
-        pub fn concat_result(&mut self, bytes: Vec<u8>, multibyte: bool, parts: &[(Value, usize)]) -> super::Out {
-            let properties = match self.concat_properties::<true>(parts, multibyte) {
-                Ok(properties) => properties,
-                Err(crate::quit::Stopped) => {
-                    self.quittable(Self::native_poll)?;
-                    self.concat_properties::<false>(parts, multibyte).unwrap_or_else(|_| unreachable!())
-                }
-            };
-            let mut string = if bytes.len() <= crate::quit::KERNEL_CHUNK {
-                data::LispString::from_bytes(bytes, multibyte)
-            } else {
-                data::LispString::from_bytes_polled(bytes, multibyte, || self.quittable(Self::native_poll))?
-            };
-            string.properties = properties;
-            Ok(self.vm.allocate_object(string.into_concat_object()))
+        pub(crate) fn concat_part(&self, value: Value) -> Option<ConcatPart<'_>> {
+            match self.vm.object_if(value) {
+                Some(data::Object::String(s) | data::Object::RawString(s)) => Some(ConcatPart {
+                    bytes: s.bytes(), chars: s.len(), multibyte: s.is_multibyte(),
+                    ascii: s.is_ascii(), utf8: s.is_utf8(), properties: Some(&s.properties),
+                }),
+                Some(data::Object::Bytes(bytes)) => Some(ConcatPart {
+                    bytes, chars: bytes.len(), multibyte: false, ascii: false, utf8: false, properties: None,
+                }),
+                None => self.vm.str_view(value).map(|view| ConcatPart {
+                    bytes: view.bytes(), chars: view.len(), multibyte: view.is_multibyte(),
+                    ascii: !view.is_multibyte(), utf8: true, properties: None,
+                }),
+                _ => None,
+            }
+        }
+        pub(crate) fn concat_stop_due(&self) -> bool {
+            self.vm.own_stop_due()
+        }
+        pub(crate) fn concat_result(&mut self, string: data::LispString) -> Value {
+            self.vm.allocate_object(string.into_concat_object())
         }
 
-        pub(super) fn concat_properties<const POLL: bool>(&self, parts: &[(Value, usize)], multibyte: bool)
-            -> std::result::Result<crate::properties::Properties, crate::quit::Stopped> {
-            let mut properties = crate::properties::Properties::new();
-            let mut width = crate::buffer::widened_widths(|| POLL && self.vm.own_stop_due());
-            for &(value, offset) in parts {
-                if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
-                    if s.properties.is_empty() { continue; }
-                    if multibyte && !s.is_multibyte() && !s.is_ascii() {
-                        crate::buffer::widened_properties_polled(
-                            &s.properties, s.bytes(), offset, &mut properties, &mut width,
-                        )?;
-                    } else {
-                        properties.append_string(crate::coordinates::ByteOffset(offset), &s.properties);
-                    }
-                }
-            }
-            Ok(properties)
-        }
         pub fn concat_ascii(&mut self, args: &[Value]) -> Option<Value> {
             self.concat_ascii_joined::<false>(args, None).unwrap_or_else(|_| unreachable!())
         }
@@ -902,11 +901,30 @@ mod leaf {
         pub fn concat_ascii_joined<const POLL: bool>(&mut self, args: &[Value], separator: Option<Value>)
             -> std::result::Result<Option<Value>, Fault> {
             use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
-            // ASCII validation scans a whole part or separator before the
-            // copy polls. Whole-call costs reached 0.803 s/GB for concat-list
-            // and 2.63 s/GB for concat's unpolled ASCII path.
-            let ascii = |view: &crate::lstring::StrView<'_>| (view.is_multibyte() && view.len() == view.bytes().len()) || view.bytes().is_ascii();
-            let append = |bytes: &mut Vec<u8>, text: &[u8]| {
+            use crate::coordinates::ByteOffset;
+            use crate::properties::Properties;
+            let part = |value| self.concat_part(value).filter(|part| part.ascii)
+                .map(|part| (part.bytes, part.properties));
+            let separator = match separator {
+                Some(value) => {
+                    let Some(separator) = part(value) else { return Ok(None); };
+                    separator
+                }
+                None => (&[][..], None),
+            };
+            let mut size = separator.0.len().saturating_mul(args.len().saturating_sub(1));
+            for (index, &arg) in args.iter().enumerate() {
+                if POLL && index != 0 && index.is_multiple_of(POLL_STEPS as usize) && self.vm.own_stop_due() {
+                    self.quittable(Self::native_poll)?;
+                    return Ok(None);
+                }
+                let Some((text, _)) = part(arg) else { return Ok(None); };
+                size = size.saturating_add(text.len());
+            }
+            let mut bytes = Vec::with_capacity(size);
+            let mut properties = Properties::new();
+            let mut append = |(text, props): (&[u8], Option<&Properties>)| {
+                if let Some(props) = props { properties.append_string(ByteOffset(bytes.len()), props); }
                 if POLL && text.len() > KERNEL_CHUNK {
                     for (index, chunk) in text.chunks(KERNEL_CHUNK).enumerate() {
                         if index != 0 && self.vm.own_stop_due() { return false; }
@@ -917,37 +935,18 @@ mod leaf {
                 }
                 true
             };
-            let mut parts = Vec::with_capacity(2 * args.len());
-            let mut bytes = Vec::new();
-            let copied = 'join: {
-                let separator = match separator {
-                    Some(value) => {
-                        let Some(view) = self.vm.str_view(value).filter(|view| ascii(view)) else { return Ok(None) };
-                        Some((value, view.bytes()))
-                    }
-                    None => None,
-                };
-                for (index, &arg) in args.iter().enumerate() {
-                    if POLL && index != 0 && index.is_multiple_of(POLL_STEPS as usize) && self.vm.own_stop_due() {
-                        break 'join false;
-                    }
-                    if let (Some((value, text)), true) = (separator, index > 0) {
-                        parts.push((value, bytes.len()));
-                        if !append(&mut bytes, text) { break 'join false; }
-                    }
-                    let Some(view) = self.vm.str_view(arg).filter(|view| ascii(view)) else { return Ok(None) };
-                    parts.push((arg, bytes.len()));
-                    if !append(&mut bytes, view.bytes()) { break 'join false; }
+            for (index, &arg) in args.iter().enumerate() {
+                if index > 0 && ((POLL && index.is_multiple_of(POLL_STEPS as usize) && self.vm.own_stop_due())
+                    || !append(separator))
+                    || !append(part(arg).expect("validated ASCII argument"))
+                {
+                    self.quittable(Self::native_poll)?;
+                    return Ok(None);
                 }
-                true
-            };
-            if !copied {
-                self.quittable(Self::native_poll)?;
-                return Ok(None);
             }
             let mut string = data::LispString::from_ascii(bytes, false);
-            string.properties = self.concat_properties::<false>(&parts, false).unwrap_or_else(|_| unreachable!());
-            Ok(Some(self.vm.allocate_object(data::string_object(string))))
+            string.properties = properties;
+            Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
@@ -2136,45 +2135,31 @@ mod leaf {
         pub fn symbol_limit(&self) -> usize {
             self.vm.slots.len()
         }
-        /// Characters FROM..TO of STRING as a fresh string of the same
-        /// multibyteness, carrying STRING's text properties for that range
-        /// (GNU fns.c Fsubstring: make_specified_string + copy_text_properties).
-        /// The caller has validated the range against the character length.
-        pub fn string_slice(&mut self, string: Value, from: usize, to: usize) -> std::result::Result<Value, Fault> {
-            let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("arrayp", string))?;
-            let multibyte = view.is_multibyte();
-            let lisp = match self.vm.object_if(string) {
-                Some(data::Object::String(s) | data::Object::RawString(s)) => Some(s),
-                _ => None,
+        /// GNU `substring': type-check ARRAY, normalize its bounds and
+        /// copy the requested elements or characters once.
+        pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> super::Out {
+            let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
+            let size = source.len() as i64;
+            let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
+                if v == Value::NIL { return Ok(default); }
+                let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
+                Ok(if n < 0 { n + size } else { n })
             };
-            let byte = |c: usize| {
-                if !multibyte || view.len() == view.bytes().len() {
-                    return c;
-                }
-                // A Lisp string's cursors find it from the last position
-                // asked, as GNU's string_char_to_byte cache does.
-                if let Some(b) = lisp.and_then(|s| s.byte_offset(coordinates::CharOffset(c))) {
-                    return b;
-                }
-                let mut byte = 0;
-                for _ in 0..c {
-                    byte += crate::lstring::string_char(&view.bytes()[byte..]).1;
-                }
-                byte
-            };
-            let range = coordinates::ByteOffset(byte(from))..coordinates::ByteOffset(byte(to));
-            let bytes = view.bytes()[range.start.0..range.end.0].to_vec();
-            if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) {
-                let mut slice = data::LispString::from_bytes(bytes, multibyte);
-                slice.properties = s.properties.slice(range);
-                let object = if slice.is_utf8() {
-                    data::Object::String(Box::new(slice))
-                } else {
-                    data::Object::RawString(Box::new(slice))
-                };
-                return Ok(self.vm.allocate_object(object));
+            let start = bound(from, 0)?;
+            let end = bound(to, size)?;
+            if !(0 <= start && start <= end && end <= size) {
+                return Err(Fault::Range3(array, from, to));
             }
-            Ok(self.vm.make_lisp_string(bytes, multibyte))
+            let result = source.copy(start as usize..end as usize);
+            Ok(self.vm.allocate_object(result))
+        }
+        /// A copy of STRING's already-validated character range.
+        pub(crate) fn string_slice(&mut self, string: Value, from: usize, to: usize) -> super::Out {
+            let Some(source @ (data::ArraySource::String(_) | data::ArraySource::Plain(_))) = self.vm.array_source(string) else {
+                return Err(Fault::Wrong("arrayp", string));
+            };
+            let result = source.copy(from..to);
+            Ok(self.vm.allocate_object(result))
         }
         /// The current buffer's text from character position START to END as
         /// one run of bytes in GNU's internal form, and whether the buffer is

@@ -8,6 +8,14 @@
 //! registers), so the collector may move what it holds.
 use super::Decoded;
 use crate::{Result, Value, Vm};
+use crate::command_loop::{Name, symbol};
+
+#[cfg(test)]
+thread_local! {
+    /// The walks this thread has begun (`walk_keys`), for tests that count a
+    /// key's lookups.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Where a walk stopped.
 #[derive(Clone, Copy)]
@@ -135,6 +143,8 @@ impl Vm {
         self.walk_keys(map, Keys::Lisp(key), length, defaults)
     }
     fn walk_keys(&mut self, map: Value, keys: Keys, length: usize, defaults: bool) -> Result<(KeyWalk, Walked)> {
+        #[cfg(test)]
+        WALKS.with(|walks| walks.set(walks.get() + 1));
         let mut walk = KeyWalk::new(self, keys, length, defaults);
         // lookup_key_1: a cons is searched as it is, so a list of keymaps
         // acts as their composition; nil is an empty keymap.
@@ -199,7 +209,7 @@ impl Vm {
 impl KeyWalk {
     fn new(vm: &mut Vm, keys: Keys, length: usize, defaults: bool) -> Self {
         Self { keys, length, next: 0, byte: None, meta: None, event: Value::NIL, defaults, frames: Vec::new(), pending: Pending::None,
-               keymap: vm.keymap_symbol("keymap"), limit: vm.list_limit() }
+               keymap: symbol(vm, Name::Keymap), limit: vm.list_limit() }
     }
     /// The walk as values for its driver to root, its prefixes as lists.
     pub(crate) fn values(&self, vm: &mut Vm) -> Vec<Value> {
@@ -236,7 +246,7 @@ impl KeyWalk {
         let byte = (header[8] != Value::NIL && Vm::image_string(header[0])).then(|| counted(header[8]));
         Ok(Self { keys: Keys::Lisp(header[0]), length: counted(header[1]), next: counted(header[2]), byte, meta,
                   event: header[5], defaults: header[6] != Value::NIL, frames, pending: PENDINGS[counted(header[7]).min(2)],
-                  keymap: vm.keymap_symbol("keymap"), limit: vm.list_limit() })
+                  keymap: symbol(vm, Name::Keymap), limit: vm.list_limit() })
     }
 
     fn run(&mut self, vm: &mut Vm) -> Result<Walked> {

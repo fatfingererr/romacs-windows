@@ -407,6 +407,7 @@ impl HostInput for GuiHost {
     }
 
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String> {
+        self.sender.evaluator_idle();
         // The descriptors this read watches, through every wait it makes.
         let processes = std::mem::take(&mut self.processes);
         // A paint drawn while the prompt waited woke the wait as background

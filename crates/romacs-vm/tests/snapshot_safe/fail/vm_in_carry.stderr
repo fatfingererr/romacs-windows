@@ -17,7 +17,7 @@ error[E0277]: the trait bound `Vm: SnapshotSafe` is not satisfied
 note: required by a bound in `capture`
  --> src/world/image.rs
   |
-  | pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Re...
+  | pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result...
   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `capture`
 
 error[E0277]: the trait bound `Vm: SnapshotSafe` is not satisfied
@@ -42,5 +42,5 @@ error[E0277]: the trait bound `Vm: SnapshotSafe` is not satisfied
 note: required by a bound in `capture`
  --> src/world/image.rs
   |
-  | pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, mut carry: T, file: &std::fs::File, key: [u8; 32]) -> Re...
+  | pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result...
   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `capture`

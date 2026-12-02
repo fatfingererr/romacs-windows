@@ -12,6 +12,8 @@ mod frame_submission;
 mod root_picture_reset;
 #[path = "window_switch_test.rs"]
 mod window_switch;
+#[path = "busy_logo_test.rs"]
+mod busy_logo;
 
 use romacs_display_protocol::types::DisplayFrameId;
 

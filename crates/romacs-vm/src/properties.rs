@@ -5,6 +5,7 @@ use crate::{Value, coordinates::ByteOffset};
 use std::{collections::BTreeMap, ops::Range};
 type Link = Option<Box<Tree>>;
 const LEAF: usize = 32;
+const COMPACT_SUBTREE: u32 = 1 << 31;
 
 /// A property's key: its symbol, compared by identity as GNU's `EQ`
 /// compares plist keys, so an uninterned symbol is its own key.
@@ -140,6 +141,8 @@ enum Tree {
         right: Box<Tree>,
         len: usize,
         present: usize,
+        // COMPACT_SUBTREE says every leaf has a present run. An older image
+        // has only the height, so copies conservatively take the pruning path.
         height: u32,
         uniform: bool,
     },
@@ -183,14 +186,27 @@ impl Tree {
     fn height(&self) -> u32 {
         match self {
             Self::Leaf(..) => 1,
-            Self::Branch { height, .. } => *height,
+            Self::Branch { height, .. } => *height & !COMPACT_SUBTREE,
+        }
+    }
+    fn compact_subtree(&self) -> bool {
+        match self {
+            Self::Leaf(_, _, present, _) => *present != 0,
+            Self::Branch { height, .. } => *height & COMPACT_SUBTREE != 0,
+        }
+    }
+    fn packed_height(height: u32, left: &Self, right: &Self) -> u32 {
+        if left.compact_subtree() && right.compact_subtree() {
+            height | COMPACT_SUBTREE
+        } else {
+            height
         }
     }
     fn node(left: Box<Self>, right: Box<Self>) -> Self {
         Self::Branch {
             len: left.len() + right.len(),
             present: left.present() + right.present(),
-            height: 1 + left.height().max(right.height()),
+            height: Self::packed_height(1 + left.height().max(right.height()), &left, &right),
             uniform: Self::joined_uniform(&left, &right),
             left,
             right,
@@ -212,15 +228,16 @@ impl Tree {
     fn settle(&mut self, grew: bool) -> bool {
         let Self::Branch { left, right, height, uniform, .. } = self else { return false };
         *uniform = Self::joined_uniform(left, right);
+        let before = *height & !COMPACT_SUBTREE;
         if !grew {
+            *height = Self::packed_height(before, left, right);
             return false;
         }
-        let before = *height;
         if left.height().abs_diff(right.height()) > 1 {
             let Self::Branch { left, right, .. } = std::mem::replace(self, Self::Leaf(Vec::new(), 0, 0, true)) else { unreachable!() };
             *self = *Self::balance(left, right);
         } else {
-            *height = 1 + left.height().max(right.height());
+            *height = Self::packed_height(1 + left.height().max(right.height()), left, right);
         }
         self.height() != before
     }
@@ -589,7 +606,7 @@ impl Tree {
                 len,
                 present,
                 uniform,
-                ..
+                height,
             } => {
                 let boundary = left.len();
                 let changed = if end <= boundary {
@@ -603,6 +620,7 @@ impl Tree {
                     *len = left.len() + right.len();
                     *present = left.present() + right.present();
                     *uniform = Self::joined_uniform(left, right);
+                    *height = Self::packed_height(*height & !COMPACT_SUBTREE, left, right);
                 }
                 changed
             }
@@ -840,17 +858,15 @@ impl Tree {
         let present = self.present();
         if present == 0 { return (None, false); }
         *work += 1;
-        if present == self.len() { return (Some(Box::new(self.clone())), true); }
+        if self.compact_subtree() || present == self.len() { return (Some(Box::new(self.clone())), true); }
         match self {
             Self::Leaf(..) => (Some(Box::new(self.clone())), true),
-            Self::Branch { left, right, len, present, height, uniform } => {
+            Self::Branch { left, right, .. } => {
                 let (before, before_whole) = left.copy_present(work);
                 let (after, after_whole) = right.copy_present(work);
                 match (before, after) {
                     (Some(left), Some(right)) if before_whole && after_whole => {
-                        (Some(Box::new(Self::Branch {
-                            left, right, len: *len, present: *present, height: *height, uniform: *uniform,
-                        })), true)
+                        (Some(Self::branch(left, right)), true)
                     }
                     (before, Some(after)) => (Some(Self::join_at(before, after, left.len(), work)), false),
                     (before, None) => (before, false),
@@ -1562,6 +1578,19 @@ impl Properties {
             let joined = Tree::join_at(left, copied, at.0, &mut work);
             self.layers.insert(key, joined);
         }
+    }
+    /// Append the already mapped runs of one widened concat operand. Replay
+    /// their property order into layers without a tree edit for each run.
+    pub(crate) fn append_widened_runs(&mut self, at: ByteOffset, len: usize, runs: Vec<(Range<ByteOffset>, Vec<(Key, Value)>)>) {
+        let mut layers = BTreeMap::<Key, Runs>::new();
+        let mut rank = 0;
+        for (range, values) in runs {
+            for (key, value) in values {
+                layers.entry(key).or_default().put(range.start.0..range.end.0, value, rank);
+                rank += 1;
+            }
+        }
+        self.graft(at, len, layers.into_iter().collect());
     }
     /// Graft present runs into an already inserted span. Sorted source stamps
     /// preserve per-position key order; Values are copied by identity.
