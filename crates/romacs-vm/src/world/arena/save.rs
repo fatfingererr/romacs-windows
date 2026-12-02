@@ -197,25 +197,6 @@ fn drop_pages(from: usize, to: usize) {
     }
 }
 
-/// Whether AT lies in the open save arena.
-pub(super) fn in_save(at: usize) -> bool {
-    SAVE_ARENA.holds(at)
-}
-
-/// The save arena's census (`Census`), and the bytes its memory file
-/// holds: None when no pass holds it.
-#[must_use]
-pub fn save_census() -> Option<(Census, u64)> {
-    if ROUTE.load(Ordering::Acquire) & SAVING == 0 {
-        return None;
-    }
-    let census = census_of::<Saving>(&[&SAVE_ARENA])?;
-    let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // HOST(rustix::file, pure): the bytes the save arena's memory file holds
-    let held = backing.as_ref().and_then(|fd| rustix::fs::fstat(fd).ok()).map_or(0, |stat| stat.st_blocks as u64 * 512);
-    SAVE_ARENA.get().map(|_| (census, held))
-}
-
 /// Write the save arena to FILE as an image with FIELDS (its length is set
 /// here), as `write_image` writes a builder's: free blocks zeroed, holes
 /// where no page was touched. Nothing allocates in the arena meanwhile, its

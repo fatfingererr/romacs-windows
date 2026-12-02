@@ -52,7 +52,7 @@ and writes it to `romacs-live-image-directory' from another thread.")
 
 (defun romacs--live-image-last ()
   "The session's last live image, as `romacs--live-image-state' says it
-under :last: its :file, :at, :generation, :key and :pass; nil before the
+under :last: its :file, :at, :generation and :pass; nil before the
 first.  Its features are noted in `romacs--live-image-features': those of
 the pass asked for last, as no pass is asked for while one runs."
   (let ((last (plist-get (romacs--live-image-state) :last)))

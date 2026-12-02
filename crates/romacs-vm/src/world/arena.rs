@@ -62,7 +62,7 @@ mod loaded;
 mod map;
 mod save;
 mod write;
-pub use save::{Routing, close_save, open_save, save_census, write_save};
+pub use save::{Routing, close_save, open_save, write_save};
 pub use write::write_image;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -770,12 +770,6 @@ fn release(heap: &Heap<'_>, at: usize, len: usize) {
         let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
         // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
         let _ = rustix::fs::fallocate(backing, punch, offset, len as u64);
-    } else if save::in_save(at) {
-        // UNSAFE(madvise on memory this module maps has no safe wrapper: rustix's is unsafe)
-        // SAFETY: the LEN bytes from AT are free pages of the save arena, a
-        // shared mapping of its memory file, which nothing reads: REMOVE
-        // frees the file's pages too.
-        unsafe { libc::madvise(at as *mut libc::c_void, len, libc::MADV_REMOVE) };
     } else {
         // UNSAFE(madvise on memory this module maps has no safe wrapper: rustix's is unsafe)
         // SAFETY: the LEN bytes from AT are free pages of the arena
@@ -1094,7 +1088,7 @@ pub struct Census {
 /// It walks every free list under the allocator's lock.
 #[must_use]
 pub fn census() -> Option<Census> {
-    census_of::<Main>(&[&IMAGE_ARENA, &FIRST_ARENA])
+    census_of(&[&IMAGE_ARENA, &FIRST_ARENA])
 }
 
 /// The census of the image this process mapped alone, as it was published
@@ -1104,17 +1098,17 @@ pub fn image_census() -> Option<Census> {
     if restore_outcome() != Restore::Mapped {
         return None;
     }
-    census_of::<Main>(&[&IMAGE_ARENA])
+    census_of(&[&IMAGE_ARENA])
 }
 
-/// The census of the arenas ARENAS hold, each under the lock L.
-fn census_of<L: Lock>(arenas: &[&Slot]) -> Option<Census> {
+/// The census of the arenas ARENAS hold.
+fn census_of(arenas: &[&Slot]) -> Option<Census> {
     if !started() {
         return None;
     }
     let mut c = Census { classes: vec![(0, 0); CLASSES], ..Census::default() };
     for arena in arenas.iter().filter_map(|slot| slot.published()) {
-        count(&LockedOn::<L>::take().view(arena), &mut c);
+        count(&Locked::take().view(arena), &mut c);
     }
     for (class, row) in c.classes.iter_mut().enumerate() {
         row.0 = class_size(class);

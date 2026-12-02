@@ -7,9 +7,9 @@
 //! never written, and the copy's allocations come from the save arena
 //! (`arena::Routing`), so it shares nothing with the live heap. If anything
 //! ran between two steps (Lisp, or a collection, or an allocation through
-//! the funnels), the pass is abandoned and its arena dropped whole; the
+//! the funnels), the pass is abandoned and its arena emptied whole; the
 //! next one starts over. A completed copy is written by a thread of its
-//! own, which owns it from then on, and the arena is dropped once it is
+//! own, which owns it from then on, and the arena is emptied once it is
 //! written. A worker of the image sees the session as it was when the
 //! pass began: what was written since, it does not.
 use super::arena;
@@ -40,21 +40,17 @@ pub struct Written {
     /// When it was written.
     pub at: std::time::SystemTime,
     pub generation: u32,
-    pub key: [u8; 32],
-    pub bytes: usize,
     pub pass: Report,
 }
 
 /// How a pass went: its steps, their CPU time on the VM's thread in
-/// microseconds (median, 99th percentile and most), its length, the
-/// shared allocations it copied once, and how long its writer took.
+/// microseconds (median, 99th percentile and most), and the shared
+/// allocations it copied once.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub steps: usize,
     pub cpu: [u32; 3],
-    pub elapsed: Duration,
     pub shared: usize,
-    pub written: Duration,
 }
 
 /// The live image a session asks for (`romacs--live-image-start`): where
@@ -74,7 +70,6 @@ struct Pass {
     generation: u32,
     /// The features loaded when it began (`Saver::features`).
     features: u64,
-    started: std::time::Instant,
     /// Each step's CPU time, in microseconds.
     cpu: Vec<u32>,
 }
@@ -139,8 +134,8 @@ impl Saver {
     /// Begin a pass, the VM being GUARD now, its copier with room for SHARED
     /// shared allocations; abandoned at once when no save arena could be
     /// opened, which a later pass tries again. Its beginning, from BEGAN
-    /// (wall and CPU time) on, is its first step.
-    fn begin(&mut self, guard: Guard, shared: usize, began: (std::time::Instant, Duration)) {
+    /// (this thread's CPU time) on, is its first step.
+    fn begin(&mut self, guard: Guard, shared: usize, began: Duration) {
         if let Err(why) = arena::open_save() {
             self.abandon(&why);
             return;
@@ -151,7 +146,7 @@ impl Saver {
         };
         self.passes = self.passes.saturating_add(1);
         let pass = Pass { copier: ManuallyDrop::new(copier), partial: ManuallyDrop::new(Partial::default()), guard,
-                          generation: self.passes, features: self.features, started: began.0, cpu: vec![cpu_since(began.1)] };
+                          generation: self.passes, features: self.features, cpu: vec![cpu_since(began)] };
         self.pass = Some(pass);
     }
 
@@ -224,14 +219,14 @@ impl Saver {
     /// frees.
     fn finish(&mut self, copy: Vm, cpu: Duration) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
-        let Pass { copier, partial, generation, features, started, cpu: mut steps, .. } = pass;
+        let Pass { copier, partial, generation, features, cpu: mut steps, .. } = pass;
         let shared = copier.shared_count();
         let copy = {
             let _routing = arena::Routing::begin();
             Copy { vm: Box::new(copy), copier: ManuallyDrop::into_inner(copier), partial: ManuallyDrop::into_inner(partial) }
         };
         steps.push(cpu_since(cpu));
-        let report = Report { steps: steps.len(), cpu: quantiles(steps), elapsed: started.elapsed(), shared, written: Duration::ZERO };
+        let report = Report { steps: steps.len(), cpu: quantiles(steps), shared };
         // The image before the last: the last stays while a worker may still
         // be starting from it.
         let replaced = self.previous.clone();
@@ -351,29 +346,25 @@ impl Drop for Closing {
 /// image REPLACED: settled in the arena, written to a temporary file that
 /// is synced and renamed into place. The arena is emptied either way. With
 /// SWEEP, the images directory is swept first (`sweep_dead`).
-fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, mut report: Report) -> Result<Written, String> {
+fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
     let closing = Closing;
     crate::host::assert_off_mutator();
     if sweep {
         sweep_dead(&asked.dir);
     }
-    // HOST(Instant::now, pure): the writer's start, for the pass's report
-    let start = std::time::Instant::now();
-    let key = live_key(&asked.world, generation);
-    let written = write_copy(copy, &asked.dir, generation, key);
+    let written = write_copy(copy, &asked.dir, generation, live_key(&asked.world, generation));
     drop(closing);
-    let (path, bytes) = written?;
+    let path = written?;
     if let Some(replaced) = replaced.filter(|replaced| *replaced != path) {
         // HOST(thread): the writer's thread, which holds no session's Vm, removes the image it replaces
         let _ = crate::host::remove_file(replaced);
     }
-    report.written = start.elapsed();
     // HOST(SystemTime::now, pure): when the image was written, for its report
-    Ok(Written { path, at: std::time::SystemTime::now(), generation, key, bytes, pass: report })
+    Ok(Written { path, at: std::time::SystemTime::now(), generation, pass })
 }
 
-/// COPY written as the image KEY to DIR, at GENERATION: its path and length.
-fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<(PathBuf, usize), String> {
+/// COPY written as the image KEY to DIR, at GENERATION: its path.
+fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32]) -> Result<PathBuf, String> {
     crate::host::assert_off_mutator();
     let Copy { vm, copier, partial } = copy;
     // The pass's bookkeeping is the arena's: freed into it, with the copies
@@ -397,14 +388,14 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
     // UNSAFE(write_save's root is a promise only this caller can keep)
     // SAFETY: FIELDS' root is the box `prepare_live` leaked in the arena for
     // this image, which the image owns from here and its restore takes back.
-    let bytes = unsafe { arena::write_save(&file, fields) }.map_err(|e| format!("live image: {e}"))?;
+    unsafe { arena::write_save(&file, fields) }.map_err(|e| format!("live image: {e}"))?;
     // HOST(thread, escape): the writer's thread, which holds no session's Vm, forces the image's writes to disk before it is renamed into place
     file.sync_all().map_err(|e| format!("live image: {e}"))?;
     // HOST(thread): the writer's thread, which holds no session's Vm, puts the image in place
     crate::host::rename(&temporary, &path).map_err(|e| format!("live image: {e}"))?;
     // HOST(thread): the writer's thread, which holds no session's Vm, makes the rename durable
     let _ = crate::host::sync_dir(dir);
-    Ok((path, bytes))
+    Ok(path)
 }
 
 impl Vm {
@@ -433,13 +424,12 @@ impl Vm {
         self.live_image.last.as_ref().map(|last| last.generation)
     }
 
-    /// Now, by the wall clock and this thread's CPU clock: where a pass's
-    /// first step starts, taken before Lisp asks for it so that the ask is
-    /// counted in it (`live_image_begin`).
+    /// This thread's CPU time now: where a pass's first step starts, taken
+    /// before Lisp asks for it so that the ask is counted in it
+    /// (`live_image_begin`).
     #[must_use]
-    pub fn live_image_clock() -> (std::time::Instant, Duration) {
-        // HOST(Instant::now, pure): a pass's beginning, for its report
-        (std::time::Instant::now(), thread_cpu())
+    pub fn live_image_clock() -> Duration {
+        thread_cpu()
     }
 
     /// Note a feature loaded (`provide`): the next live image is due.
@@ -453,7 +443,7 @@ impl Vm {
     /// collection. Its first step counts from BEGAN (`live_image_clock`),
     /// taken before the ask. Whether a pass is under way: the command
     /// loop's quiet moment then steps it (romacs-vm-gui's `live_image`).
-    pub fn live_image_begin(&mut self, began: (std::time::Instant, Duration)) -> bool {
+    pub fn live_image_begin(&mut self, began: Duration) -> bool {
         let mut saver = std::mem::take(&mut self.live_image);
         saver.poll_writer();
         if saver.wants_start() {

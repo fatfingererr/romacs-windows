@@ -74,18 +74,14 @@ impl Leaf<'_> {
         Ok(plist(self, &[("asked", flag(asked)), ("running", flag(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
     }
 
-    /// WRITTEN as a plist: its file, time, generation, key, length and pass.
+    /// WRITTEN as a plist: its file, time, generation and pass.
     fn written_plist(&mut self, written: &crate::world::save::Written) -> Value {
         let pass = &written.pass;
         let [p50, p99, max] = pass.cpu.map(|us| count(u64::from(us)));
-        let pass = plist(self, &[("steps", count(pass.steps as u64)), ("cpu-p50-us", p50), ("cpu-p99-us", p99), ("cpu-max-us", max),
-            ("elapsed-ms", count(pass.elapsed.as_millis() as u64)), ("write-ms", count(pass.written.as_millis() as u64))]);
+        let pass = plist(self, &[("steps", count(pass.steps as u64)), ("cpu-p50-us", p50), ("cpu-p99-us", p99), ("cpu-max-us", max)]);
         let file = self.string(&written.path.to_string_lossy());
-        let key: String = written.key.iter().map(|b| format!("{b:02x}")).collect();
-        let key = self.string(&key);
         let at = written.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
         let at = self.float(at);
-        plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("key", key),
-            ("bytes", count(written.bytes as u64)), ("pass", pass)])
+        plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("pass", pass)])
     }
 }
