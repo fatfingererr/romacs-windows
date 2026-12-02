@@ -851,7 +851,9 @@ impl Vm {
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
         // interrupts GNU's select).
-        let shared = wait.quit != Quit::Never && std::sync::Arc::strong_count(&self.mutator.quit) > 1;
+        let signal = &self.mutator.quit;
+        let shared = wait.quit != Quit::Never
+            && (std::sync::Arc::strong_count(signal) > 1 || std::sync::Arc::weak_count(signal) != 0);
         let quit = self.mutator.quit.clone();
         let pending = || match wait.quit {
             Quit::Never => false,
