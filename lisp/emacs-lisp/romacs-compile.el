@@ -43,6 +43,9 @@ Bytecomp's `byte-compile-function-environment' for them: the latest
 compile-time definition, held here and never installed.")
 (defvar romacs-compile--not-inlined nil
   "Inline-eligible functions called without a definition to inline.")
+(defvar romacs-compile--sources nil
+  "This file's inline-eligible lambdas that calls may open-code: (NAME . LAMBDA).
+Preprocessed, as `romacs-compile--defalias' got them.")
 
 (defun romacs-compile--lexenv ()
   "The lexical environment compile-time `eval' uses, as bytecomp's."
@@ -99,6 +102,7 @@ Return nil, or why the file is not compiled."
           romacs-compile--ordinal 0
           romacs-compile--line (cons (with-current-buffer buffer (point-min)) 1)
           romacs-compile--functions nil
+          romacs-compile--sources nil
           romacs-compile--not-inlined nil
           byte-compile-current-file file
           ;; What `byte-compile-file' binds: cc-mode's `c-get-current-file'
@@ -258,8 +262,45 @@ is recorded as t, as `byte-compile-file-form-defalias' records it
      (push (cons name (eval fun (romacs-compile--lexenv))) byte-compile-macro-environment))
     ((or `(function (lambda . ,_)) `(quote (lambda . ,_)))
      (when (romacs-compile--eligible-p name)
-       (push (cons name (eval definition (romacs-compile--lexenv))) romacs-compile--functions)))
+       (push (cons name (eval definition (romacs-compile--lexenv))) romacs-compile--functions)
+       (push (cons name (romacs-compile--openable (cadr definition))) romacs-compile--sources)))
     (_ (push (cons name t) romacs-compile--functions))))
+
+(defun romacs-compile--openable (lambda)
+  "LAMBDA without its declarations, when its calls may be open-coded, else nil.
+GNU inlines a defsubst's compiled body (`byte-compile-unfold-bcf'),
+whose free variables mean what they meant at its definition.  A `let'
+of its source means the same only when every free variable is special:
+a lexical variable of the caller's could capture another.  An
+interactive body is not open-coded either."
+  (pcase-let* ((`(,args . ,rest) (cdr-safe lambda))
+               (`(,decls . ,body) (macroexp-parse-body rest)))
+    (when (and lexical-binding (listp args)
+               (not (assq 'interactive decls)))
+      (let* ((plain `(lambda ,args ,@body))
+             (free (condition-case nil
+                       (car (cconv-fv `(function ,plain)
+                                      (romacs-compile--symbols body) nil))
+                     (error t))))
+        (and (listp free)
+             (seq-every-p (lambda (var)
+                            (or (special-variable-p var)
+                                (memq var byte-compile-bound-variables)))
+                          free)
+             plain)))))
+
+(defun romacs-compile--symbols (form)
+  "The variable-like symbols FORM mentions anywhere: candidates for `cconv-fv'."
+  (let ((found nil) (todo (list form)))
+    (while todo
+      (let ((x (pop todo)))
+        (while (consp x)
+          (push (car x) todo)
+          (setq x (cdr x)))
+        (when (and x (symbolp x) (not (eq x t)) (not (keywordp x))
+                   (not (memq x found)))
+          (push x found))))
+    found))
 
 (defun romacs-compile--eligible-p (name)
   "Whether calls to NAME are inlined: `defsubst' marked it."
@@ -280,11 +321,38 @@ loaded."
            (and (romacs-compile--eligible-p fn) (romacs-compile--definition fn)))
           ((functionp fn) fn))))
 
+(defun romacs-compile--open-code (name args)
+  "The call (NAME ARGS...) open-coded as a `let' of NAME's body, or nil.
+Only for NAME's latest definition in this file, when it was openable
+\(`romacs-compile--openable'), ARGS fit its arity and no argument is
+dynamically bound (`macroexp--unfold-lambda' then gives the call back)."
+  (let ((local (assq name romacs-compile--functions))
+        (lambda (cdr (assq name romacs-compile--sources))))
+    (when (and lambda local (not (eq (cdr local) t))
+               (romacs-compile--arity-p (cadr lambda) (length args)))
+      (let ((form (macroexp--unfold-lambda (cons lambda args))))
+        (unless (eq (car-safe form) lambda) form)))))
+
+(defun romacs-compile--arity-p (formals count)
+  "Whether a lambda with FORMALS accepts COUNT arguments."
+  (let ((required 0) (optional 0) (rest nil) (state 'required))
+    (dolist (formal formals)
+      (pcase formal
+        ('&optional (setq state 'optional))
+        ('&rest (setq state 'rest))
+        (_ (pcase state
+             ('required (setq required (1+ required)))
+             ('optional (setq optional (1+ optional)))
+             (_ (setq rest t))))))
+    (and (<= required count) (or rest (<= count (+ required optional))))))
+
 (defun romacs-compile--inline (form)
-  "FORM, expanded, with calls to inline functions made to a frozen copy.
-Each call (F ARGS...) becomes (funcall \\='DEF ARGS...), DEF being F's
-current definition as `romacs-compile--definition' finds it, and every
-lambda gets GNU's compiled docstring (bytecomp.el:3115)."
+  "FORM, expanded, with calls to inline functions open-coded or made to a frozen copy.
+A call (F ARGS...) of a defsubst this file defined becomes a `let' of
+its body (`romacs-compile--open-code'); any other becomes
+\(funcall \\='DEF ARGS...), DEF being F's current definition as
+`romacs-compile--definition' finds it.  Every lambda gets GNU's
+compiled docstring (bytecomp.el:3115)."
   (cond
    ((not (consp form)) form)
    ((memq (car form) '(quote interactive)) form)
@@ -319,7 +387,8 @@ lambda gets GNU's compiled docstring (bytecomp.el:3115)."
                (romacs-compile--eligible-p head))
           (let ((fn (romacs-compile--definition head)))
             (if fn
-                `(funcall ',fn ,@args)
+                (or (romacs-compile--open-code head args)
+                    `(funcall ',fn ,@args))
               (unless (or (memq head romacs-compile--not-inlined)
                           (eq (cdr (assq head romacs-compile--functions)) t))
                 (push head romacs-compile--not-inlined))
