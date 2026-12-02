@@ -634,7 +634,7 @@ impl Vm {
         let subrs = graph.subrs.iter().map(|name| prim::subr_named(name).ok_or_else(|| format!("unknown-subr {name}")))
             .collect::<Result<Vec<_>>>()?;
         let slots = Arc::new(slots);
-        let table = Symbols { names: &slots, uninterned: &slots };
+        let table = Symbols { names: &slots, uninterned: &slots, specials: None };
         let (functions, refs, lazies) = self.code_functions(&graph, bytes, table, &anonymous)?;
         validate(&graph, &functions, &refs, &lazies)?;
         let (_, resolve) = function_codec::install(self, functions, refs, graph.caches, bytes, &slots, |vm, ids| {
