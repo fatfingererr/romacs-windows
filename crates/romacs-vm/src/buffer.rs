@@ -342,7 +342,8 @@ mod model_tests {
             "(with-temp-buffer (insert \"x\") (eobp) (eobp)) (eobp) (eobp)");
         assert!(resolved <= 4, "one resolution per buffer made current, not per call: {resolved}");
         vm.collect(&mut []);
-        let (resolved, _) = resolutions_and_conversions(&mut vm, "(eobp) (eobp)");
+        // The point reads read the buffer cell in place (`crate::point_reads`).
+        let (resolved, _) = resolutions_and_conversions(&mut vm, "(line-end-position) (line-end-position)");
         assert_eq!(resolved, 1, "a collection may move the buffer: resolved again, once");
         let killed = vm.eval_source("(let ((k (current-buffer))) (kill-buffer k) (list (buffer-live-p (current-buffer)) (eq (current-buffer) k) (eobp)))")
             .and_then(crate::Local::display);
@@ -1056,7 +1057,6 @@ impl Vm {
                 p,
                 Primitive::Insert
                     | Primitive::DeleteRegion
-                    | Primitive::GotoChar
                     | Primitive::Narrow
                     | Primitive::Widen
             )
@@ -1073,23 +1073,11 @@ impl Vm {
         if (p as usize) >= SetMultibyte as usize {
             return self.edge_primitive(p, start, n);
         }
-        // editfns.c Fbuffer_size: a given BUFFER's whole text.
-        if p == BufferSize && n == 1 && self.mutator.stack[start] != Value::NIL {
-            return match self.object_if(self.mutator.stack[start]) {
-                Some(Object::Buffer(t)) => Value::integer(t.len_chars() as i64),
-                Some(Object::ByteBuffer(b)) => Value::integer(b.bytes.len() as i64),
-                _ => Err("buffer required".into()),
-            };
-        }
         let args = self.buffer_primitive_args(p, start, n)?;
         let valid = match p {
             DeleteRegion | Substring | Narrow => n == 2,
-            GotoChar | CharToByte | ByteToChar => n == 1,
-            Point | PointMin | PointMax | Widen => {
-                n == 0
-            }
-            BufferSize => n <= 1,
-            CharAfter => n <= 1,
+            CharToByte | ByteToChar => n == 1,
+            Widen => n == 0,
             Insert => true,
             GetProperty => (2..=3).contains(&n),
             _ => false,
@@ -1139,21 +1127,6 @@ impl Vm {
             vec![]
         };
         let key = if p == GetProperty { Some(Key::of(args[1]).ok_or("symbol required")?) } else { None };
-        // Fchar_after: a marker's byte position, from the marker's own
-        // buffer, is read against this buffer's accessible region.
-        let char_after_marker = if p == CharAfter && n > 0 {
-            match self.object_if(args[0]) {
-                Some(Object::Marker(marker)) => {
-                    let anchor = marker.anchor.ok_or("Marker does not point anywhere")?;
-                    let owner = self.marker_anchors(marker.buffer).map_err(|_| "Marker does not point anywhere")?;
-                    Some(ByteOffset(owner.resolve(anchor).ok_or("Marker does not point anywhere")? as usize))
-                }
-                Some(Object::Bignum(_)) => return Ok(Value::NIL),
-                _ => None,
-            }
-        } else {
-            None
-        };
         let marks = if matches!(p, Insert | DeleteRegion) { self.family_record(index) } else { None };
         let Object::Buffer(t) = self.objects.entry_mut(index) else {
             unreachable!()
@@ -1169,39 +1142,6 @@ impl Vm {
             Ok(r)
         };
         match p {
-            Point => Value::integer((t.char_of_byte(t.point)?.0 + 1) as i64),
-            PointMin => Value::integer((t.char_of_byte(accessible.start)?.0 + 1) as i64),
-            PointMax => Value::integer((t.char_of_byte(accessible.end)?.0 + 1) as i64),
-            BufferSize => Value::integer(t.len_chars() as i64),
-            GotoChar => {
-                let c = args[0].as_integer()?.saturating_sub(1).max(0) as usize;
-                t.point = t
-                    .byte_of_char(CharOffset(c.min(t.len_chars())))?
-                    .clamp(accessible.start, accessible.end);
-                Ok(self.mutator.stack[start])
-            }
-            CharAfter => {
-                let b = if let Some(b) = char_after_marker {
-                    b
-                } else if n == 0 || args[0] == Value::NIL {
-                    t.point
-                } else {
-                    let c = args[0].as_integer()?;
-                    if c < 1 {
-                        return Ok(Value::NIL);
-                    }
-                    let Ok(b) = t.byte_of_char(CharOffset((c - 1) as usize)) else {
-                        return Ok(Value::NIL);
-                    };
-                    b
-                };
-                if !accessible.contains(&b) {
-                    return Ok(Value::NIL);
-                }
-                t.character_at(b)?
-                    .map(Value::integer)
-                    .unwrap_or(Ok(Value::NIL))
-            }
             Insert => {
                 let at = t.point;
                 let edited = t.replace(at..at, &inserted);
@@ -1278,7 +1218,7 @@ impl Vm {
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
         use Primitive::*;
         let positions: &[usize] = match p {
-            GotoChar | CharToByte | GetProperty => &[0],
+            CharToByte | GetProperty => &[0],
             DeleteRegion | Substring | Narrow => &[0, 1],
             _ => &[],
         };
@@ -1607,31 +1547,6 @@ impl Vm {
             Ok(range)
         };
         match p {
-            Point => Value::integer((b.point.0 + 1) as i64),
-            PointMin => Value::integer((r.start.0 + 1) as i64),
-            PointMax => Value::integer((r.end.0 + 1) as i64),
-            BufferSize => Value::integer(b.bytes.len() as i64),
-            GotoChar => {
-                b.point = ByteOffset(args[0].as_integer()?.saturating_sub(1).max(0) as usize)
-                    .clamp(r.start, r.end);
-                Ok(self.mutator.stack[start])
-            }
-            CharAfter => {
-                let at = if n == 0 || args[0] == Value::NIL {
-                    b.point
-                } else {
-                    let i = args[0].as_integer()?;
-                    if i < 1 {
-                        return Ok(Value::NIL);
-                    }
-                    ByteOffset((i - 1) as usize)
-                };
-                if r.contains(&at) {
-                    Value::integer(b.bytes[at.0] as i64)
-                } else {
-                    Ok(Value::NIL)
-                }
-            }
             Insert | InsertFileBytes => {
                 let at = b.point;
                 b.replace(at..at, &inserted)?;

@@ -223,6 +223,7 @@ other first message closes it."
     ("agents/answer" . romacs-agent-service--answer-request)
     ("agents/interrupt" . romacs-agent-service--interrupt)
     ("agents/select" . romacs-agent-service--select)
+    ("agents/settle" . romacs-agent-service--settle)
     ("agents/start" . romacs-agent-service--start)
     ("agents/projects.list" . romacs-agent-service--projects-list)
     ("agents/providers.list" . romacs-agent-service--providers-list))
@@ -1104,6 +1105,24 @@ unchanged when it runs on that already."
                                           (list nil (romacs-agent-renew--told session "Switch"))))
                       ('nil "unchanged") ('soon "queued") (_ "written")))
          (user-error (romacs-agent-service--fail -32602 "bad-params" (error-message-string err))))))))
+
+(defun romacs-agent-service--settle (rpc params)
+  "`agents/settle': settle session ID when ON is true, else bring it back,
+loaded or not, as the board does (`romacs-agent-settle-recorded').  Its
+state: applied, or unknown when there is no such session; and the
+list's revision once its row is made again."
+  (romacs-agent-service--command
+   rpc "agents/settle" params
+   (lambda ()
+     (let ((id (gethash "id" params)) (on (gethash "on" params)))
+       (unless (and (stringp id) (memq on '(t :false)))
+         (romacs-agent-service--fail -32602 "bad-params" "Settle takes an id and on, true or false"))
+       (let ((applied (romacs-agent-settle-recorded id (eq on :false))))
+         (when applied
+           (push id romacs-agent-service--dirty)
+           (romacs-agent-service--refresh))
+         (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
+                                  "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
 
 (defun romacs-agent-service--asked-by (session handle)
   "The harness's id of what SESSION waits on that HANDLE (a table) names,

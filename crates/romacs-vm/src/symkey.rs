@@ -48,13 +48,29 @@ pub(crate) fn from_name(name: crate::lstring::StrView<'_>) -> std::borrow::Cow<'
 
 /// Append internal character CODE to KEY.
 pub(crate) fn push_char(key: &mut String, code: u32) {
+    key_chars(code, |c| key.push(c));
+}
+
+/// Append internal character CODE to KEY, key text held as its UTF-8 bytes
+/// (the reader's token): ASCII is one byte pushed.
+#[inline]
+pub(crate) fn push_char_bytes(key: &mut Vec<u8>, code: u32) {
+    if code < 0x80 {
+        key.push(code as u8);
+    } else {
+        key_chars(code, |c| key.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()));
+    }
+}
+
+/// The key characters that stand for internal character CODE, given to PUT.
+fn key_chars(code: u32, mut put: impl FnMut(char)) {
     match char::from_u32(code) {
-        Some(ESC) => { key.push(ESC); key.push(ESC); }
-        Some(c) => key.push(c),
+        Some(ESC) => { put(ESC); put(ESC); }
+        Some(c) => put(c),
         None => {
-            key.push(ESC);
-            key.push(char::from_u32(PLANE15 + (code >> 11)).unwrap());
-            key.push(char::from_u32(PLANE15 + (code & 0x7ff)).unwrap());
+            put(ESC);
+            put(char::from_u32(PLANE15 + (code >> 11)).unwrap());
+            put(char::from_u32(PLANE15 + (code & 0x7ff)).unwrap());
         }
     }
 }
