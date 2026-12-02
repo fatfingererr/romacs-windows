@@ -54,79 +54,10 @@ oldest lines are deleted."
           (set-buffer (get-buffer-create messages-buffer-name))
           (if (fboundp 'messages-buffer-mode) (messages-buffer-mode))))
       (setq buffer-undo-list t)
-      (let* ((inhibit-read-only t)
-             (inhibit-modification-hooks t)
-             (z (1+ (buffer-size)))
-             (point-at-end (= (point) z))
-             (zv-at-end (= (point-max) z))
-             (begv (copy-marker (point-min)))
-             (zv (copy-marker (point-max)))
-             (opoint (copy-marker (point))))
-        (widen)
-        (goto-char (point-max))
-        (insert (substring-no-properties text))
-        (if (not part)
-            (progn
-              (insert "\n")
-              (forward-line -1)
-              (let ((this-bol (point)))
-                (if (> this-bol (point-min))
-                    (let* ((prev-bol (progn (forward-line -1) (point)))
-                           (dups (romacs--message-log-duplicate prev-bol this-bol)))
-                      (if (> dups 0)
-                          (progn
-                            (delete-region prev-bol this-bol)
-                            (if (> dups 1)
-                                (progn
-                                  (goto-char (1- (point-max)))
-                                  (insert-before-markers (format " [%d times]" dups)))))))))
-              (if (and (integerp message-log-max) (>= message-log-max 0))
-                  (progn
-                    (goto-char (point-max))
-                    (forward-line (- message-log-max))
-                    (delete-region (point-min) (point))))))
-        (if (or (> begv (point-min)) (not zv-at-end))
-            (narrow-to-region begv (if zv-at-end (point-max) zv)))
-        (goto-char (if point-at-end (point-max) opoint))
-        (set-marker begv nil)
-        (set-marker zv nil)
-        (set-marker opoint nil)))
+      (romacs--message-log-append text part message-log-max))
     (setq deactivate-mark deactivate)
     (setq romacs--message-log-need-newline (and part t))
     nil))
-
-(defun romacs--message-log-duplicate (prev-bol this-bol)
-  "Compare the last line, at THIS-BOL, with the previous one at PREV-BOL.
-Return 0 if they differ, 1 if the last should just replace the previous
-one (it extends a \"...\" prefix), or N > 1 if it should replace it with
-\" [N times]\" appended."
-  (let ((len (- (point-max) 1 this-bol))
-        (i 0) (seen-dots nil) (result nil))
-    (while (and (not result) (< i len))
-      (if (and (>= i 3)
-               (eq (char-after (+ prev-bol i -3)) ?.)
-               (eq (char-after (+ prev-bol i -2)) ?.)
-               (eq (char-after (+ prev-bol i -1)) ?.))
-          (setq seen-dots t))
-      (if (not (eq (char-after (+ prev-bol i)) (char-after (+ this-bol i))))
-          (setq result (if seen-dots 1 0)))
-      (setq i (1+ i)))
-    (or result
-        (let ((p (+ prev-bol len)))
-          (cond
-           ((eq (char-after p) ?\n) 2)
-           ((and (eq (char-after p) ?\s) (eq (char-after (1+ p)) ?\[))
-            ;; strtoimax, then exactly " times]\n".  The caller's match
-            ;; data survives, as GNU's C parse never touches it.
-            (let ((rest (buffer-substring-no-properties (+ p 2) (point-max)))
-                  (saved (match-data)))
-              (unwind-protect
-                  (if (string-match "\\`[ \t\n\v\f\r]*\\([-+]?[0-9]+\\) times]\n" rest)
-                      (let ((n (string-to-number (substring rest (match-beginning 1) (match-end 1)))))
-                        (if (and (integerp n) (> n 0)) (1+ n) 0))
-                    0)
-                (set-match-data saved t))))
-           (t 0))))))
 
 )
 ;;; message.el ends here

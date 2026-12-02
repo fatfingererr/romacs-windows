@@ -1708,6 +1708,12 @@ mod leaf {
             Ok(self.vm.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(bits, false)))))
         }
         pub fn resolve_obarray(&mut self, value: Value) -> super::Out { self.vm.resolve_obarray(value) }
+        /// `Vm::initial_name_lookup': NAME in the initial obarray, when
+        /// OBARRAY names it and NAME is a string.
+        #[inline]
+        pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+            self.vm.initial_name_lookup(name, obarray)
+        }
         pub fn intern_in(&mut self, table: Value, name: Value) -> super::Out { self.vm.obarray_intern(table, name) }
         /// The Lisp name NAME looks a symbol up by: a string itself, or a
         /// symbol's `symbol-name' (decoded from its key, symkey.rs).
@@ -1720,7 +1726,7 @@ mod leaf {
             let symbol = self.kind(name) == Kind::Symbol;
             let text = self.lookup_name(name)?;
             let view = self.vm.str_view(text).expect("lookup name is a string");
-            let found = self.vm.obarray_lookup_value(table, view.bytes, view.chars);
+            let found = self.vm.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte);
             Ok(found.filter(|&v| !symbol || v == name).unwrap_or(Value::NIL))
         }
         pub fn unintern_in(&mut self, table: Value, name: Value) -> super::Out {
@@ -1729,7 +1735,7 @@ mod leaf {
             if found == Value::NIL {
                 let text = self.lookup_name(name)?;
                 let is_nil = self.vm.str_view(text).is_some_and(|view| view.bytes == b"nil");
-                if !is_nil || self.vm.obarray_lookup_value(table, b"nil", 3) != Some(Value::NIL) { return Ok(Value::NIL); }
+                if !is_nil || self.vm.obarray_lookup_value(table, b"nil", 3, false) != Some(Value::NIL) { return Ok(Value::NIL); }
             }
             Ok(if self.vm.obarray_unintern(table, found) { Value::TRUE } else { Value::NIL })
         }
@@ -2191,6 +2197,8 @@ mod leaf {
     mod frozen;
     mod records;
     pub(crate) use records::Source;
+    mod eieio_slots;
+    pub(crate) use eieio_slots::SlotLayout;
     mod isolate;
     mod owner_window;
     mod keeper;
@@ -2238,9 +2246,10 @@ mod leaf {
     mod process_framing;
     mod call_process_wait;
     mod gnutls;
-    pub(crate) use process::{CallOutput, Target, strerror};
+    pub(crate) use process::{CallOutput, Select, Target, strerror};
+    pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
-    pub(crate) use call_process_wait::ChildEnd;
+    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, call_process_wait};
     mod random;
     mod labeled_restrictions;
     mod hash_walk;

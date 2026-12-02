@@ -131,10 +131,46 @@ const CASES: &str = r###"
 
 #[test]
 fn json_matches_pinned_gnu() {
+    let expressions: Vec<&str> = CASES.lines().filter(|line| !line.is_empty()).collect();
+    compare_with_pinned_gnu(&expressions);
+}
+
+#[test]
+fn json_defaults_survive_uninterning() {
+    // Keep the obarray changes in a separate oracle process.
+    compare_with_pinned_gnu(&[r#"
+        (let ((old-null (intern ":null"))
+              (old-false (intern ":false")))
+          (unintern ":null" nil)
+          (unintern ":false" nil)
+          (let ((scalar (list (intern-soft ":null") (json-parse-string "0")
+                              (intern-soft ":null") (intern-soft ":false"))))
+            (unintern ":null" nil)
+            (unintern ":false" nil)
+            (let* ((null (json-parse-string "null"))
+                   (false (json-parse-string "false"))
+                   (parsed (list null false (eq null old-null) (eq false old-false)
+                                 (eq (condition-case nil (symbol-value null) (void-variable nil)) null)
+                                 (eq (condition-case nil (symbol-value false) (void-variable nil)) false)
+                                 (intern-soft ":null") (intern-soft ":false"))))
+              (unintern ":null" nil)
+              (unintern ":false" nil)
+              (let ((serialized (list (json-serialize 0) (intern-soft ":null")
+                                      (intern-soft ":false")
+                                      (condition-case err
+                                          (json-serialize (vector old-null old-false))
+                                        (wrong-type-argument err)))))
+                (list scalar parsed serialized
+                      (intern-soft ":null") (intern-soft ":false")
+                      (eq (intern ":null") (json-parse-string "null"))
+                      (eq (intern ":false") (json-parse-string "false")))))))
+    "#]);
+}
+
+fn compare_with_pinned_gnu(expressions: &[&str]) {
     let mut failures = Vec::new();
     // As character codes: serialized text is unibyte UTF-8.
     let source = |expression: &str| format!("(append (prin1-to-string (condition-case e {expression} (error (list 'signal e)))) nil)");
-    let expressions: Vec<&str> = CASES.lines().filter(|line| !line.is_empty()).collect();
     let answers = gnu_batch::outputs(&expressions.iter().map(|e| format!("(prin1 {})", source(e))).collect::<Vec<_>>());
     for (expression, expected) in expressions.iter().zip(answers) {
         let source = source(expression);
