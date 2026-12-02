@@ -314,7 +314,7 @@ impl Vm {
         let redirect = self.variable_redirects.get(slot).copied().flatten();
         match redirect {
             Some(VariableRedirect::Forwarded(Fwd::Tracked(_))) => {}
-            Some(VariableRedirect::Plain | VariableRedirect::Forwarded(_)) => {
+            Some(VariableRedirect::Plain | VariableRedirect::PlainWritable | VariableRedirect::Forwarded(_)) => {
                 // HOST(dynamic:saved): reads the bound variable, not the saved value
                 let older = (0..self.mutator.dynamic.len()).filter(|&at| self.mutator.dynamic[at].0 == slot).collect();
                 self.tracking_mut().cells.insert(slot, Cell { root, redirect, older });
@@ -347,6 +347,21 @@ fn access_name(access: Access) -> &'static str {
 }
 
 impl Vm {
+    /// Reclassify the plain write path after a watcher change, including the
+    /// redirect a world build will put back when tracking ends.
+    pub(super) fn refresh_plain_write_redirect(&mut self, slot: usize) {
+        use VariableRedirect::{Plain, PlainWritable};
+        let redirect = self.plain_write_redirect(slot);
+        if let Some(live @ Some(Plain | PlainWritable)) = self.variable_redirects.get_mut(slot) {
+            *live = Some(redirect);
+        }
+        if let Some(cell) = self.tracking.as_mut().and_then(|tracking| tracking.cells.get_mut(&slot))
+            && matches!(cell.redirect, Some(Plain | PlainWritable))
+        {
+            cell.redirect = Some(redirect);
+        }
+    }
+
     fn tracked_cell(&self, slot: usize) -> Option<&Cell> {
         self.tracking.as_ref()?.cells.get(&slot)
     }

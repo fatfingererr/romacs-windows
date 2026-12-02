@@ -208,6 +208,7 @@ mod intervals;
 mod properties;
 pub mod text;
 mod backtrace;
+mod binding_exchange;
 mod inspect;
 mod profiler;
 mod threaded;
@@ -1328,7 +1329,10 @@ enum Localness {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 enum VariableRedirect {
+    /// A slot value whose assignment still needs the general checks.
     Plain,
+    /// A plain variable that may be assigned directly to its slot.
+    PlainWritable,
     /// GNU `SYMBOL_LOCALIZED`: buffers may hold local values of it, each in
     /// its own store. Set-only: never cleared once published.
     Localized,
