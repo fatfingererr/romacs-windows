@@ -171,10 +171,11 @@ GROUP_GRACE = 5
 
 
 def group_alive(pgid):
-    """Whether the process group PGID has a member left."""
+    """Whether the process group PGID has a member left that is ours: one
+    another user owns (EPERM) is not this harness's to signal."""
     try:
         os.killpg(pgid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -244,7 +245,9 @@ class Engine:
         """Start the compositor and the editor; a failure leaves neither running."""
         try:
             return self.launch(tools)
-        except Exception:
+        except BaseException:
+            # Ctrl-C and SIGTERM too: the editor's own process group no
+            # longer receives the terminal's SIGINT.
             self.stop()
             raise
 
@@ -409,11 +412,14 @@ class Engine:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
     def stop(self):
-        """End what the engine started: the editor's process group whole
-        (`stop_group'), the compositor and the keyboard each alone."""
-        for process in reversed(self.processes):
+        """End what the engine started, last first: the editor's process
+        group whole (`stop_group'), the compositor and the keyboard each
+        alone. Each is forgotten once stopped, so a second stop does nothing."""
+        while self.processes:
+            process = self.processes.pop()
             if process is getattr(self, 'process', None):
                 stop_group(process)
+                self.process = None
             else:
                 stop(process)
 

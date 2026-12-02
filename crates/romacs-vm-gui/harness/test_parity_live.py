@@ -4,6 +4,7 @@ import signal
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import layout_journey_live
@@ -80,6 +81,21 @@ class StopTests(unittest.TestCase):
         finally:
             if parity_live.group_alive(wrapper.pid):
                 os.killpg(wrapper.pid, signal.SIGKILL)
+
+    def test_a_second_stop_does_nothing(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = parity_live.Engine('romacs', [], Path(root), None, {}, 1)
+            engine.process = subprocess.Popen(['sleep', '60'], start_new_session=True)
+            engine.processes = [subprocess.Popen(['sleep', '60']), engine.process]
+            stopped = list(engine.processes)
+            engine.stop()
+            self.assertEqual((engine.processes, engine.process), ([], None))
+            self.assertTrue(all(process.returncode is not None for process in stopped))
+            engine.stop()
+
+    def test_a_group_another_user_owns_is_not_alive_to_us(self):
+        with mock.patch.object(parity_live.os, 'killpg', side_effect=PermissionError):
+            self.assertFalse(parity_live.group_alive(12345))
 
     def test_only_the_editor_is_stopped_by_group(self):
         with tempfile.TemporaryDirectory() as root:
