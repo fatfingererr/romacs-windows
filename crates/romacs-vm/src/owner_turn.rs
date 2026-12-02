@@ -12,7 +12,7 @@ pub(super) struct Turns {
     queued: Vec<crate::CommandEvent>,
     unswitchable: std::collections::BTreeMap<&'static str, usize>,
     switches: usize,
-    exit: Option<i32>,
+    stop: Option<SessionStop>,
     input_signal: Option<std::sync::Arc<crate::QuitSignal>>,
     last_binding_depth: usize,
     pumping_overlaps: u64,
@@ -21,6 +21,12 @@ pub(super) struct Turns {
     ready_while_buried: u64,
     buried_total: std::time::Duration,
     buried_max: std::time::Duration,
+}
+
+#[derive(Clone, Copy)]
+enum SessionStop {
+    Exit(i32),
+    Closed,
 }
 
 pub(super) struct ParkedTurn {
@@ -126,6 +132,7 @@ impl Vm {
         };
         self.record_buried_wait(&parked);
         self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
+        self.clear_native_quit_route();
         self.mutator = parked.mutator;
         let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
         self.owner_turns.spare.push(rest);
@@ -245,11 +252,11 @@ impl Vm {
                 self.set_echo_area_message(Some(&error));
                 break;
             }
-            if self.owner_turns.exit.is_some() { break; }
+            if self.owner_turns.stop.is_some() { break; }
         }
         self.turn_input_signal().clear_input();
         self.owner_turns.since = None;
-        if self.owner_turns.exit.is_none() && self.nested_input_pending(transport) {
+        if self.owner_turns.stop.is_none() && self.nested_input_pending(transport) {
             self.turn_input_signal().note_input();
         }
         Ok(())
@@ -266,7 +273,10 @@ impl Vm {
             *self.owner_turns.unswitchable.entry(reason).or_default() += 1;
             // The inline path already counts the cases the collector also refuses.
             if self.may_collect(0) { self.unswitchable_waits += 1; }
-            return self.block(wait);
+            let routed = self.begin_native_quit_route();
+            let ready = self.block(wait);
+            self.end_native_quit_route(routed);
+            return ready;
         }
         if let Some(events) = self.turn_wait_ready(wait)? { return Ok(events); }
         if wait.pumps && self.owner_turns.queued.is_empty() && !self.host_key_pending() {
@@ -286,6 +296,7 @@ impl Vm {
     }
 
     fn turn_wait_ready(&self, wait: &WaitRecord) -> std::io::Result<Option<Vec<i16>>> {
+        if self.session_stopping_at_wait() { return Ok(Some(vec![0; wait.fds.len()])); }
         wait.ready(&self.mutator.quit, self.debug_event_mask())
     }
 
@@ -364,7 +375,7 @@ impl Vm {
 
     /// Replay complete sequences at the command boundary, in their owner's buffer.
     pub(super) fn finish_owner_input(&mut self) -> Result<()> {
-        if self.owner_turns.deferred_keys.is_empty() || self.owner_turns.exit.is_some() { return Ok(()); }
+        if self.owner_turns.deferred_keys.is_empty() || self.owner_turns.stop.is_some() { return Ok(()); }
         let keys = std::mem::take(&mut self.owner_turns.deferred_keys);
         let owner = self.owner_turns.owner.unwrap_or(self.command_point.1);
         if !self.live_buffer_value(owner) { return Ok(()); }
@@ -473,27 +484,56 @@ impl Vm {
         let entry = if transport { "romacs--run-transport-command" } else { "romacs--run-host-command" };
         // REENTRY(run_command_step, clean): input is queued and the result is owned text
         self.run_command_step(entry)?;
-        if self.owner_turns.exit.is_none() {
+        if self.owner_turns.stop.is_none() {
             // REENTRY(redisplay_nested_input, clean): the step's result is owned text and has already been consumed
             self.redisplay_nested_input()?;
         }
         Ok(())
     }
 
-    pub(crate) fn defer_turn_exit(&mut self, code: i32) -> bool {
+    pub(crate) fn session_stopping_at_wait(&self) -> bool {
+        self.owner_turns.stop.is_some() && !self.mutator.quit_unwinding && !self.aftermath_held()
+    }
+
+    fn record_session_stop(&mut self, stop: SessionStop) -> bool {
         if self.owner_turns.parked.is_empty() { return false; }
-        self.owner_turns.exit = Some(code);
+        self.owner_turns.stop.get_or_insert(stop);
         self.turn_input_signal().note_turn_exit();
+        true
+    }
+
+    pub(crate) fn note_owner_terminal_closed(&mut self) {
+        self.record_session_stop(SessionStop::Closed);
+    }
+
+    pub(crate) fn defer_turn_exit(&mut self, code: i32) -> bool {
+        if !self.record_session_stop(SessionStop::Exit(code)) { return false; }
         let quit = self.intern("quit");
         self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(quit, Value::NIL));
         true
     }
 
     pub(super) fn finish_turn_exit(&mut self) {
-        if self.owner_turns.parked.is_empty() && let Some(code) = self.owner_turns.exit.take() {
-            let _ = self.end_session(code);
-        }
+        if !self.owner_turns.parked.is_empty() { return; }
+        let Some(stop) = self.owner_turns.stop.take() else { return };
+        self.turn_input_signal().clear_turn_exit();
+        if let SessionStop::Exit(code) = stop { let _ = self.end_session(code); }
     }
+
+    pub(crate) fn begin_native_quit_route(&mut self) -> bool {
+        if self.owner_turns.parked.is_empty() { return false; }
+        let owner = self.owner_turns.owner.unwrap_or(self.command_point.1);
+        let selected = self.selected_window_value().and_then(|window| self.window(window));
+        if !selected.is_ok_and(|window| window.buffer == owner) { return false; }
+        self.turn_input_signal().route_native_quit(&self.mutator.quit)
+    }
+
+    pub(crate) fn end_native_quit_route(&self, routed: bool) {
+        if routed { self.clear_native_quit_route(); }
+    }
+
+    fn clear_native_quit_route(&self) { self.turn_input_signal().clear_native_quit(); }
+
 }
 
 impl ParkedTurn {

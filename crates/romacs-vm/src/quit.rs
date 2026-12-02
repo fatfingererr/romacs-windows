@@ -45,6 +45,9 @@ pub struct QuitSignal {
     // CELL(Plain)
     #[snapshot(fresh)]
     nested_owners: std::sync::Mutex<Vec<u64>>,
+    // CELL(Plain)
+    #[snapshot(fresh)]
+    native_quit: std::sync::Mutex<Option<std::sync::Arc<Self>>>,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -146,6 +149,7 @@ impl QuitSignal {
     pub(super) fn note_input(&self) { self.word.fetch_or(INPUT_PENDING, Ordering::Release); }
     pub(super) fn clear_input(&self) { self.word.fetch_and(!INPUT_PENDING, Ordering::Relaxed); }
     pub(super) fn note_turn_exit(&self) { self.word.fetch_or(TURN_EXIT, Ordering::Relaxed); }
+    pub(super) fn clear_turn_exit(&self) { self.word.fetch_and(!TURN_EXIT, Ordering::Relaxed); }
 
     #[inline(always)]
     pub(super) fn poll_word(&self) -> u32 {
@@ -156,7 +160,7 @@ impl QuitSignal {
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default() }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(), native_quit: Default::default() }
     }
 
     pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
@@ -191,7 +195,19 @@ impl QuitSignal {
     /// Once the VM has parked turns, read the key in the selected window
     /// so the command loop can choose the turn to interrupt.
     pub fn interrupt_from_host(&self) -> bool {
-        self.count_interrupt(BUSY | TURN_PARKED)
+        if self.count_interrupt(BUSY | TURN_PARKED) { return true; }
+        self.native_quit.lock().is_ok_and(|quit| quit.as_ref().is_some_and(|active| active.interrupt()))
+    }
+
+    pub(super) fn route_native_quit(&self, active: &std::sync::Arc<Self>) -> bool {
+        let Ok(mut route) = self.native_quit.lock() else { return false; };
+        if route.is_some() || std::ptr::eq(self, active.as_ref()) { return false; }
+        *route = Some(active.clone());
+        true
+    }
+
+    pub(super) fn clear_native_quit(&self) {
+        if let Ok(mut route) = self.native_quit.lock() { *route = None; }
     }
 
     fn count_interrupt(&self, mask: u32) -> bool {
@@ -463,6 +479,10 @@ impl Vm {
     /// to the stop. Report a spent call budget so its owner bounds cleanup.
     pub(crate) fn native_poll_child(&mut self) -> (Option<crate::prim::Fault>, bool) {
         if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
+        if self.session_stopping_at_wait() {
+            self.mutator.quit_unwinding = true;
+            return (Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL)), true);
+        }
         if !self.mutator.native_quit || !self.native_quit_reached() { return (None, false); }
         crate::gap_probe::safepoint(Some(self));
         if !self.quit_poll_due() && !crate::host::user_signal_waiting(self.debug_event_mask()) {
@@ -783,6 +803,7 @@ impl Vm {
     /// (anywhere but a lend, `threaded::block'), is counted
     /// ([`Vm::unswitchable_waits`]).
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
+        if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
         if left.is_none_or(|left| !left.is_zero()) && !self.may_collect(0) {
             self.unswitchable_waits += 1;

@@ -242,6 +242,121 @@ fn a_keyboard_macro_waits_before_taking_its_next_event() {
         r#"(((1 1)) "x")"#);
 }
 
+#[test]
+fn session_exit_cancels_the_parked_silent_child() {
+    const MARKER: &str = "ROMACS_NESTED_SILENT_MARKER";
+    if let Some(marker) = std::env::var_os(MARKER) {
+        let mut vm = bootstrap();
+        vm.set_session_host(Some(Box::new(|code| std::process::exit(code))));
+        text(&mut vm, "(global-set-key [f8] (lambda () (interactive) (kill-emacs 47)))");
+        queue(&mut vm, &["f8"]);
+        let form = format!(r#"(unwind-protect
+          (call-process "sh" nil nil nil "-c" "sleep 2; printf ran > \"$1\"" "romacs-test" {:?})
+          (princ "outer cleanup ran"))"#, marker.to_string_lossy());
+        panic!("the session host did not exit: {:?}", vm.run_owner_form("turn-A", &form));
+    }
+    let marker = std::env::temp_dir().join(format!("romacs-s1-silent-{}", std::process::id()));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), "session_exit_cancels_the_parked_silent_child"), "--nocapture"])
+        .env(MARKER, &marker)
+        .output().unwrap();
+    let ran = marker.exists();
+    if ran { std::fs::remove_file(marker).unwrap(); }
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert_eq!(child.status.code(), Some(47), "{stdout}\n{stderr}");
+    assert!(stdout.contains("outer cleanup ran"), "{stdout}\n{stderr}");
+    assert!(!ran, "the restored caller let its silent child return normally");
+}
+
+struct ClosingKeyboard;
+
+impl HostInput for ClosingKeyboard {
+    fn input_pending(&mut self) -> bool { true }
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+    fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
+        std::thread::sleep(Duration::from_millis(10));
+        Ok(HostEvent::Closed)
+    }
+}
+
+#[test]
+fn last_window_closing_cancels_the_parked_silent_child() {
+    let mut vm = bootstrap();
+    let marker = std::env::temp_dir().join(format!("romacs-s1-closed-{}", std::process::id()));
+    vm.set_host_input(Some(Box::new(ClosingKeyboard)));
+    let form = format!(r#"(call-process "sh" nil nil nil "-c" "sleep 2; printf ran > \"$1\"" "romacs-test" {:?})"#,
+        marker.to_string_lossy());
+    let got = vm.run_owner_form("turn-A", &form);
+    let ran = marker.exists();
+    if ran { std::fs::remove_file(marker).unwrap(); }
+    assert!(!ran, "the restored caller let its child return after the window closed: {got:?}");
+}
+
+struct QuitDuringChild {
+    stage: u8,
+    ready: std::path::PathBuf,
+}
+
+impl HostInput for QuitDuringChild {
+    fn input_pending(&mut self) -> bool { self.stage == 0 || self.stage == 1 && self.ready.exists() }
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String> {
+        match self.stage {
+            0 => {
+                self.stage = 1;
+                Ok(HostEvent::Key(CommandEvent::Named("f8".into())))
+            }
+            1 if self.ready.exists() => {
+                self.stage = 2;
+                Ok(HostEvent::Key(CommandEvent::Character(romacs_vm::QUIT_CHAR)))
+            }
+            _ => {
+                std::thread::sleep(timeout.unwrap_or(Duration::from_millis(10)).min(Duration::from_millis(10)));
+                Ok(HostEvent::Timeout)
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_control_g_reaches_the_nested_child_stop() {
+    let mut vm = bootstrap();
+    let signal = vm.quit_signal();
+    vm.share_quit_signal(signal.clone());
+    let seed = std::process::id();
+    let [ready, stopping, committed] = ["ready", "stopping", "committed"].map(|part| {
+        std::env::temp_dir().join(format!("romacs-s1-quit-{seed}-{part}"))
+    });
+    text(&mut vm, &format!(r#"(global-set-key [f8] (lambda () (interactive)
+      (condition-case nil
+          (call-process "sh" nil nil nil "-c"
+            "trap 'printf int > \"$2\"' INT; printf go > \"$1\"; i=0; while [ \"$i\" -lt 100 ]; do i=$((i + 1)); sleep .025; done; printf ran > \"$3\""
+            "romacs-test" {:?} {:?} {:?})
+        (quit (push 'b-quit s1-events)))))"#,
+        ready.to_string_lossy(), stopping.to_string_lossy(), committed.to_string_lossy()));
+    vm.set_host_input(Some(Box::new(QuitDuringChild { stage: 0, ready: ready.clone() })));
+    let press = std::thread::spawn({
+        let stopping = stopping.clone();
+        move || {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while !stopping.exists() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stopping.exists() && signal.interrupt_from_host()
+        }
+    });
+    let got = vm.run_owner_form("turn-A", r#"(progn (call-process "sleep" nil nil nil "4") s1-events)"#);
+    let delivered = press.join().unwrap();
+    let child_returned = committed.exists();
+    for path in [ready, stopping, committed] {
+        if path.exists() { std::fs::remove_file(path).unwrap(); }
+    }
+    assert!(delivered, "the host did not route the second C-g to the stopping child: {got:?}");
+    assert!(!child_returned, "the nested child reached its normal exit");
+    assert_eq!(got.unwrap(), "(b-quit)");
+}
+
 // A child cannot exit normally before a nested command or filter releases it.
 fn run_held_child(vm: &mut Vm, observation: &str) -> String {
     vm.run_owner_form("turn-A", &format!(r#"

@@ -88,10 +88,13 @@ pub(crate) fn call_process_wait<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, 
             Err((signalled, grace)) => {
                 // The outcome is landed: a further interrupt the stop takes
                 // leaves its unwinding as the outcome made it.
-                let unwinding = m.leaf((), |vm, ()| vm.mutator.quit_unwinding);
+                let (unwinding, routed) = m.leaf((), |vm, ()| (vm.mutator.quit_unwinding, vm.begin_native_quit_route()));
                 let end = call_process_stop(m, gc.by_ref(), pid, pidfd.as_ref(), grace.then_some(CANCEL_GRACE));
                 debug_assert!(end == ChildEnd::Reaped || m.leaf(pid, |vm, pid| vm.subprocesses.owns(pid)), "a handed-off child has one owner");
-                m.leaf(unwinding, |vm, unwinding| vm.mutator.quit_unwinding = unwinding);
+                m.leaf((unwinding, routed), |vm, (unwinding, routed)| {
+                    vm.end_native_quit_route(routed);
+                    vm.mutator.quit_unwinding = unwinding;
+                });
                 return signalled;
             }
         };
