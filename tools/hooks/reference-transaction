@@ -25,7 +25,8 @@ while read -r old new ref; do
       exit 1 ;;
     refs/heads/beta)
       case "$new" in $zero|"") echo "romacs: beta is never deleted." >&2; exit 1 ;; esac
-      case "$old" in $zero|"") continue ;; esac
+      # No expected value given: judge against beta as it is now.
+      case "$old" in $zero|"") old=$(git rev-parse -q --verify refs/heads/beta) || continue ;; esac
       [ "$old" = "$new" ] && continue
       git merge-base --is-ancestor "$old" "$new" 2>/dev/null || {
         echo "romacs: beta only moves forward; merge beta into your branch and retry." >&2

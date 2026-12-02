@@ -274,7 +274,7 @@ environment. Keep your HOME and Cargo environment. Never enter `nix develop`
 for a toolchain: the flake's dev shell builds WPE WebKit from source, which
 takes every core for hours and starves running sessions. If `cargo` is not on
 PATH, ask the maintainer for the prepared environment. The acceptance gate
-owns its isolated test homes and heavy-job scheduling. Use worktrees when parallel
+owns its isolated test homes and runs one gate per lane group. Use worktrees when parallel
 writers need isolation; ordinary development does not need a lane registry.
 
 Use the configured pinned GNU oracle and mirror. Retain an explicit
@@ -332,10 +332,9 @@ The other commands:
 - Combined verification: `python3 tools/gate focused 'EXPR'`, then
   `python3 tools/gate full` for final acceptance. Inspect `--help` and select
   resource bounds for the current machine. Defaults keep outer VM and display
-  execution serial, with a 34G heavy-job cap. Supply the pinned GNU executable
-  with `--oracle` when the gate's isolated environment needs it. It runs as one
-  heavy `forge run` job, one gate of a lane group at a time (`ROMACS_FORGE`
-  names forge when it is not on PATH).
+  execution serial, the job capped at 34G (`--mem`). Supply the pinned GNU executable
+  with `--oracle` when the gate's isolated environment needs it. One gate of a
+  lane group runs at a time.
   Add `--staged` to verify the index snapshot while preserving unrelated
   unstaged and untracked work. The gate binds evidence to its frozen Git tree;
   a temporary commit or a clean checkout is not needed.
@@ -390,17 +389,15 @@ standalone Cargo execution without it.
 
 - `beta` is the development branch. `master` holds releases only: a release
   fast-forwards it to a fully checked `beta` commit and tags it.
-- Never commit to, merge into or reset `beta` or `master`. A local
-  reference-transaction hook refuses it (`tools/hooks/`, installed by
-  `tools/git-setup`).
+- Never commit to `beta`, and never move `master` outside a release. A local
+  reference-transaction hook allows only forward moves of `beta`
+  (`tools/hooks/`, installed by `tools/git-setup`).
 - Work on your own branch in its own worktree, started from `beta`, and merge
   `beta` in as it moves.
-- Before submitting, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
+- Before landing, run `python3 tools/dev-check` (the MCP tool `romacs_dev_check`
   in a Romacs session): the merge forecast with `beta`, tracked generated files,
   the lint of the Lisp the branch touches, and the Rust tests the change can reach
   (`tools/lib/impact.py`), each finding with its fix.
-- A branch lands through the merge queue: signed commits, the full check, then
-  a submitted request. The queue merges requests onto `beta` in order and
-  reruns what each merge changes.
-- A session without the queue's tools leaves its branch committed and checked,
-  and reports the branch name.
+- To land, with signed commits: merge `beta` into the branch, run the dev-check,
+  fix what fails, then move `beta` forward to the branch with `git update-ref`
+  (giving `beta`'s old commit, so a moved `beta` refuses).

@@ -36,6 +36,11 @@ pub(crate) struct Mutator {
     // and a slot holding another value resolves afresh (buffer.rs).
     // GC_CLASS(Cache)
     pub(crate) resolved_buffer: Option<(Value, usize)>,
+    /// While this mutator's turn is parked (`Vm::park_bindings`): the
+    /// current buffer and match buffer outside its bindings, written back
+    /// when it resumes.
+    // GC_CLASS(Root)
+    pub(crate) parked_bases: Option<[Value; 2]>,
     /// A storage kernel runs inside insdel's bracket, which checked read-only.
     // GC_CLASS(Free)
     pub(crate) change_prepared: bool,
@@ -233,6 +238,7 @@ impl Mutator {
             regexp: Default::default(),
             match_saves: Default::default(),
             resolved_buffer: Default::default(),
+            parked_bases: None,
             change_prepared: Default::default(),
             compile_depth: Default::default(),
             pending_specials: Default::default(),
@@ -314,4 +320,11 @@ pub(crate) struct MutatorRest {
     // A pattern's syntax table goes at every collection (`forget_table_bound_patterns`).
     // GC_CLASS(Cache)
     pub(crate) regexp_cache: regexp::PatternCache,
+    /// The T2 continuations a continuation activation's `K_THEN` names by
+    /// index, for every engine of this mutator (`threaded::take_step`).
+    // GC_CLASS(Free)
+    pub(crate) continuations: crate::step_call::Continuations,
+    /// Emptied `Step::Call` Vecs for the next request (`Leaf::step_vec`).
+    // GC_CLASS(Free)
+    pub(crate) step_vecs: crate::step_call::StepVecs,
 }

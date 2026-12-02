@@ -887,7 +887,7 @@ class Markdown(unittest.TestCase):
 
 
 def installation(prefix, commit='c' * 40):
-    """PREFIX laid out as forge installs a build: bin/ and share/romacs,
+    """PREFIX laid out as an install lays out a build: bin/ and share/romacs,
     and links to both at its root, as `current' names them."""
     share = prefix / 'share/romacs'
     for tree in ('lisp', 'etc', 'assets/fonts'):

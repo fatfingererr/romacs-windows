@@ -726,12 +726,30 @@ Argument FN is the function calling this verifier."
         exp nil 'compile-only name))
       (_ exp))))
 
+(defconst eieio--slot-layout
+  (vector (cl-struct-slot-offset 'cl--class 'index-table)
+          (cl-struct-slot-offset 'cl--class 'slots)
+          (cl-struct-slot-offset 'cl-slot-descriptor 'type)
+          (cl-struct-slot-offset 'cl-slot-descriptor 'props)
+          eieio--unbound 'cl--class 'eieio--class 'cl-structure-class :read-only)
+  "Romacs: what `romacs--eieio-slot-ref' and `romacs--eieio-slot-set' read.
+The struct offsets, the unbound marker and the symbols they compare
+against.  Either answers this vector itself for a case it leaves to
+`eieio--oref' or `eieio--oset'.")
+
 (defun eieio-oref (obj slot)
   "Return the value in OBJ at SLOT in the object vector."
   (declare (compiler-macro eieio--check-slot-name)
            ;; FIXME: Make it a gv-expander such that the hash-table lookup is
            ;; only performed once when used in `push' and friends?
            (gv-setter eieio-oset))
+  ;; Romacs: a bound instance slot is read natively; everything else
+  ;; takes GNU's code, `eieio--oref'.
+  (let ((value (romacs--eieio-slot-ref obj slot eieio--slot-layout)))
+    (if (eq value eieio--slot-layout) (eieio--oref obj slot) value)))
+
+(defun eieio--oref (obj slot)
+  "GNU's `eieio-oref': OBJ's SLOT, every case."
   (cl-check-type slot symbol)
   (cond
    ((cl-typep obj '(or eieio-object cl-structure-object))
@@ -802,6 +820,13 @@ Fills in CLASS's SLOT with its default value."
   "Do the work for the macro `oset'.
 Fills in OBJ's SLOT with VALUE."
   (declare (compiler-macro eieio--check-slot-name))
+  ;; Romacs: an instance slot of type t that is not read-only is written
+  ;; natively; everything else takes GNU's code, `eieio--oset'.
+  (let ((done (romacs--eieio-slot-set obj slot value eieio--slot-layout)))
+    (if (eq done eieio--slot-layout) (eieio--oset obj slot value) done)))
+
+(defun eieio--oset (obj slot value)
+  "GNU's `eieio-oset': fill in OBJ's SLOT with VALUE, every case."
   (cl-check-type slot symbol)
   (cond
    ((cl-typep obj '(or eieio-object cl-structure-object))

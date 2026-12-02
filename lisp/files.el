@@ -8453,6 +8453,80 @@ Valid wildcards are `*', `?', `[abc]' and `[a-z]'."
     (if (let ((case-fold-search nil)) (looking-at "//DIRED-OPTIONS//"))
 	(delete-region (point) (progn (forward-line 1) (point))))))
 
+(defvar files--dired-readin-buffer nil
+  "Destination of a Dired read-in inside its combined change.")
+
+(declare-function romacs--decode-dired-listing "dired_listing.rs" (raw coding))
+(declare-function romacs--written-p "symbol.rs" (symbol))
+
+(defun files--capture-dired-listing-p (file options coding)
+  (and (eq files--dired-readin-buffer (current-buffer))
+       (fboundp 'romacs--decode-dired-listing)
+       enable-multibyte-characters
+       (eq coding 'utf-8-unix)
+       (member "--dired" options)
+       (zerop (buffer-size))
+       (not (or before-change-functions after-change-functions
+                inherit-process-coding-system
+                (file-remote-p default-directory)
+                (file-remote-p file)
+                (overlays-in (point-min) (point-max))
+                (romacs--written-p 'call-process)
+                (romacs--written-p 'insert-directory-clean)
+                (romacs--written-p 'decode-coding-region)
+                (romacs--written-p 'put-text-property)))))
+
+(defun files--insert-dired-output (args errfile coding)
+  "Insert ls output for ARGS and return non-nil if decoded with CODING.
+Send stderr to ERRFILE.  On quit, insert the raw stdout received so far."
+  (let ((destination (current-buffer))
+        (capture (generate-new-buffer " *dired stdout*" t))
+        (pending t))
+    (unwind-protect
+        (progn
+          (with-current-buffer capture (set-buffer-multibyte t))
+          (let* ((status (let ((inhibit-modification-hooks t))
+                           (apply #'call-process insert-directory-program
+                                  nil (list capture errfile) nil args)))
+                 (raw (with-current-buffer capture (buffer-string)))
+                 (decoded (and (eql status 0)
+                               (zerop (file-attribute-size (file-attributes errfile)))
+                               (romacs--decode-dired-listing raw coding))))
+            (setq pending nil)
+            (insert (or decoded raw))
+            (and decoded t)))
+      (unwind-protect
+          (when (and pending (buffer-live-p destination) (buffer-live-p capture)
+                     (with-current-buffer capture (not (zerop (buffer-size)))))
+            (let ((inhibit-quit t))
+              (with-current-buffer destination
+                (insert-buffer-substring capture))))
+        (kill-buffer capture)))))
+
+(defun files--decode-directory-listing (beg switches)
+  (insert-directory-clean beg switches)
+  (let ((coding (or coding-system-for-read
+                    file-name-coding-system
+                    default-file-name-coding-system
+                    'undecided)))
+    (when (and enable-multibyte-characters
+               (not (memq (coding-system-base coding) '(raw-text no-conversion))))
+      (when (eq (coding-system-base coding) 'undecided)
+        (setq coding (detect-coding-region beg (point) t)))
+      (unless (eq (coding-system-base coding) 'undecided)
+        (save-restriction
+          (let ((coding-no-eol (coding-system-change-eol-conversion coding 'unix)))
+            (narrow-to-region beg (point))
+            (goto-char (point-min))
+            (while (not (eobp))
+              (let* ((pos (point))
+                     (filename (get-text-property pos 'dired-filename)))
+                (goto-char (next-single-property-change pos 'dired-filename nil (point-max)))
+                ;; Preserve a literal CR in a file name.
+                (decode-coding-region pos (point) (if filename coding-no-eol coding))
+                (when filename
+                  (put-text-property pos (point) 'dired-filename t))))))))))
+
 ;; insert-directory
 ;; - must insert _exactly_one_line_ describing FILE if WILDCARD and
 ;;   FULL-DIRECTORY-P is nil.
@@ -8506,7 +8580,12 @@ normally equivalent short `-D' option is just passed on to
       (ls-lisp--insert-directory file switches wildcard full-directory-p))
      (t
       (let ((beg (point))
-            (errfile (make-temp-file "lserr")))
+            (errfile (make-temp-file "lserr"))
+            (coding (or coding-system-for-read
+                        file-name-coding-system
+                        default-file-name-coding-system
+                        'undecided))
+            decoded)
 
 	;; Read the actual directory using `insert-directory-program'.
 	(let* (;; We at first read by no-conversion, then after
@@ -8576,17 +8655,15 @@ normally equivalent short `-D' option is just passed on to
                      (t (append switches '("-d"))))))
 	    (if (string-match "\\`~" file)
 		(setq file (expand-file-name file)))
-	    (apply #'call-process
-		   insert-directory-program nil (list t errfile) nil
-		   (append
-		    (if (listp switches) switches
-		      (unless (equal switches "")
-			;; Split the switches at any spaces so we can
-			;; pass separate options as separate args.
-			(split-string-and-unquote switches)))
-		    ;; Avoid lossage if FILE starts with `-'.
-		    '("--")
-		    (list file)))))
+            (let* ((options (if (listp switches) switches
+                              (unless (equal switches "")
+                                (split-string-and-unquote switches))))
+                   ;; Avoid lossage if FILE starts with `-'.
+                   (args (append options (list "--" file))))
+              (if (and full-directory-p
+                       (files--capture-dired-listing-p file options coding))
+                  (setq decoded (files--insert-dired-output args errfile coding))
+                (apply #'call-process insert-directory-program nil (list t errfile) nil args)))))
 
         ;; If `ls' emits an error message, copy it to a buffer that will
         ;; be displayed when a Dired invocation results in the `ls'
@@ -8607,39 +8684,9 @@ normally equivalent short `-D' option is just passed on to
         (setq dired--ls-error-file errfile)
         (delete-file errfile)
 
-        (insert-directory-clean beg switches)
-	;; Now decode what read if necessary.
-	(let ((coding (or coding-system-for-read
-			  file-name-coding-system
-			  default-file-name-coding-system
-			  'undecided))
-	      coding-no-eol
-	      val pos)
-	  (when (and enable-multibyte-characters
-		     (not (memq (coding-system-base coding)
-				'(raw-text no-conversion))))
-	    ;; If no coding system is specified or detection is
-	    ;; requested, detect the coding.
-	    (if (eq (coding-system-base coding) 'undecided)
-		(setq coding (detect-coding-region beg (point) t)))
-	    (if (not (eq (coding-system-base coding) 'undecided))
-		(save-restriction
-		  (setq coding-no-eol
-			(coding-system-change-eol-conversion coding 'unix))
-		  (narrow-to-region beg (point))
-		  (goto-char (point-min))
-		  (while (not (eobp))
-		    (setq pos (point)
-			  val (get-text-property (point) 'dired-filename))
-		    (goto-char (next-single-property-change
-				(point) 'dired-filename nil (point-max)))
-		    ;; Force no eol conversion on a file name, so
-		    ;; that CR is preserved.
-		    (decode-coding-region pos (point)
-					  (if val coding-no-eol coding))
-		    (if val
-			(put-text-property pos (point)
-					   'dired-filename t))))))))))))
+        (if decoded
+            (progn (setq last-coding-system-used coding) nil)
+          (files--decode-directory-listing beg switches)))))))
 
 (defun insert-directory-safely (file switches
 				     &optional wildcard full-directory-p)

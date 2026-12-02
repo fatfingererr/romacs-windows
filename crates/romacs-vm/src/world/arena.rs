@@ -60,6 +60,11 @@ pub use loaded::{executable_base, find_library, libraries, Library};
 use loaded::executable;
 mod loaded;
 mod map;
+mod save;
+mod write;
+pub(crate) use save::{Routing, close_save, open_save, write_save};
+pub use write::write_image;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
@@ -155,9 +160,22 @@ static MAP_STEP: AtomicU8 = AtomicU8::new(0);
 static MAP_ERRNO: AtomicI32 = AtomicI32::new(0);
 static MAP_RESERVED: AtomicBool = AtomicBool::new(false);
 const STEPS: [&str; 6] = ["", "no arena", "adopted already", "address-space limit", "image", "rest of the range"];
-/// Set once an image is adopted: new blocks come from the production
-/// allocator (`PLATFORM`) from then on, and the arenas only take back their own.
-static ADOPTED: AtomicBool = AtomicBool::new(false);
+/// Where a block comes from and goes back to, which every allocation and
+/// free reads once: `ADOPTED` once an image is adopted, when new blocks
+/// come from the production allocator (`PLATFORM`) and the arenas only take
+/// back their own; `SAVING` while a save arena is open (`save`), whose
+/// blocks only then are asked for and taken back. Off a pass, a process
+/// that adopted an image tells its route by one comparison, as it did
+/// before the save arena.
+static ROUTE: AtomicU8 = AtomicU8::new(0);
+const ADOPTED: u8 = 1;
+const SAVING: u8 = 2;
+
+/// Whether this process adopted an image (`ROUTE`).
+#[inline]
+fn adopted() -> bool {
+    ROUTE.load(Ordering::Acquire) & ADOPTED != 0
+}
 /// A restored process's allocator for every block outside the arenas.
 const PLATFORM: romacs_allocator::PlatformAllocator = romacs_allocator::PLATFORM_ALLOCATOR;
 /// Whether the file heap this process asked for started (`start_heap_file`); unset when it asked for none.
@@ -251,19 +269,40 @@ pub enum Restore {
 
 pub struct Arena;
 
-/// The allocator's lock, held while this lives. One spin lock serializes
-/// the allocator; whoever holds it may view an arena's state (`heap`).
-struct Locked(());
+/// The lock an arena's state is under: the allocator's (`Main`), or the
+/// save arena's own (`save::Saving`). A type, so that taking either is a
+/// static's address, as the one lock's was.
+trait Lock {
+    fn lock() -> &'static AtomicBool;
+}
 
-impl Locked {
+/// The allocator's lock, over every arena but the save arena.
+struct Main;
+
+impl Lock for Main {
+    #[inline]
+    fn lock() -> &'static AtomicBool {
+        &LOCK
+    }
+}
+
+/// An allocator's lock L, held while this lives. One spin lock serializes
+/// the allocator's arenas, and the save arena has one of its own (`save`):
+/// whoever holds an arena's may view its state (`heap`).
+struct LockedOn<L: Lock>(std::marker::PhantomData<L>);
+
+/// The allocator's lock, held while this lives.
+type Locked = LockedOn<Main>;
+
+impl<L: Lock> LockedOn<L> {
     #[inline]
     fn take() -> Self {
         let mut spins = 0u32;
-        while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        while L::lock().compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spins += 1;
             if spins < 64 { std::hint::spin_loop() } else { std::thread::yield_now() }
         }
-        Locked(())
+        LockedOn(std::marker::PhantomData)
     }
 
     /// The arena SLOT holds, once published (`view`).
@@ -289,10 +328,10 @@ impl Locked {
     }
 }
 
-impl Drop for Locked {
+impl<L: Lock> Drop for LockedOn<L> {
     #[inline]
     fn drop(&mut self) {
-        LOCK.store(false, Ordering::Release);
+        L::lock().store(false, Ordering::Release);
     }
 }
 
@@ -301,7 +340,7 @@ impl Drop for Locked {
 /// alone, so a lock another thread held at the fork would stay held there.
 /// FORK allocates nothing.
 pub fn across_fork<T>(fork: impl FnOnce() -> T) -> T {
-    let locked = Locked::take();
+    let locked = (Locked::take(), LockedOn::<save::Saving>::take());
     let forked = fork();
     drop(locked);
     forked
@@ -810,6 +849,16 @@ pub fn map_failure() -> Option<(&'static str, i32, bool)> {
 }
 
 
+/// The key of the image FILE names, read from its header before anything of
+/// it is mapped: None when it is no image of this format.
+pub fn image_key(file: &std::fs::File) -> Option<[u8; 32]> {
+    let mut bytes = [0u8; size_of::<Header>()];
+    // HOST(pure): reads an image or arena file, a regular file
+    let read = rustix::io::pread(file.as_fd(), &mut bytes, 0).ok()?;
+    let image: Header = bytemuck::pod_read_unaligned(bytes.get(..read).filter(|read| read.len() == bytes.len())?);
+    (image.magic == MAGIC).then_some(image.image.key)
+}
+
 /// FD's image mapped where it was made, as `adopt` says; None when another
 /// thread adopted one first, whose outcome stays said.
 fn map_image_fd(fd: BorrowedFd<'_>) -> Option<Restore> {
@@ -867,7 +916,7 @@ fn map_image_fd(fd: BorrowedFd<'_>) -> Option<Restore> {
         // This process's reservation, not the builder's.
         heap.reserve = reserve;
     }
-    ADOPTED.store(true, Ordering::Release);
+    ROUTE.fetch_or(ADOPTED, Ordering::Release);
     drop(locked);
     GUARD.store(guard_executable(image.image.executable) as u8, Ordering::Release);
     start_heap_file(reserve);
@@ -951,7 +1000,7 @@ pub fn restore_outcome() -> Restore {
 /// builder's, the only heap `write_image` will write. What goes into it goes
 /// into the world, so nothing that depends on the moment belongs there.
 pub fn heap_is_image() -> bool {
-    BACKING.get().is_some() && !ADOPTED.load(Ordering::Acquire)
+    BACKING.get().is_some() && !adopted()
 }
 
 /// Whether the arena is a shared mapping (a builder's, `backing_file`): a
@@ -970,23 +1019,16 @@ pub fn may_reserve() -> bool {
     matches!(address_space_limit(), Ok(None))
 }
 
-/// Give the system the whole pages between FROM and TO bytes past BASE, the
-/// spare capacity of a reserved table, whose contents are unused: the
-/// pages come back zeroed, or, in the file heap (`start_heap_file`), as
-/// the heap's file last held them.
-///
-/// # Safety
-/// Those bytes are within one allocation the caller owns, and nothing reads
-/// or holds them.
-// UNSAFE(only the caller knows the pages are its own and unused)
-pub(crate) unsafe fn release_spare(base: *mut u8, from: usize, to: usize) {
-    let start = (base as usize + from).next_multiple_of(PAGE);
-    let end = (base as usize + to) / PAGE * PAGE;
+/// Give the system the whole pages in this exclusively borrowed spare
+/// capacity. The pages come back zeroed, or as the arena file last held them.
+pub(crate) fn release_spare<T>(spare: &mut [std::mem::MaybeUninit<T>]) {
+    let base = spare.as_mut_ptr().cast::<u8>();
+    let start = base.addr().next_multiple_of(PAGE);
+    let end = (base.addr() + std::mem::size_of_val(spare)) / PAGE * PAGE;
     if end > start {
         // UNSAFE(madvise on memory has no safe wrapper: rustix's is unsafe)
-        // SAFETY: this function's contract: these whole pages lie in the
-        // caller's allocation, and nothing reads or holds them.
-        unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED) };
+        // SAFETY: the aligned range lies in the exclusive spare slice.
+        unsafe { libc::madvise(base.with_addr(start).cast(), end - start, libc::MADV_DONTNEED) };
     }
 }
 
@@ -1058,13 +1100,9 @@ fn census_of(arenas: &[&Slot]) -> Option<Census> {
         return None;
     }
     let mut c = Census { classes: vec![(0, 0); CLASSES], ..Census::default() };
-    let mut locked = Locked::take();
-    for arena in arenas {
-        if let Some(heap) = locked.heap(arena) {
-            count(&heap, &mut c);
-        }
+    for arena in arenas.iter().filter_map(|slot| slot.published()) {
+        count(&Locked::take().view(arena), &mut c);
     }
-    drop(locked);
     for (class, row) in c.classes.iter_mut().enumerate() {
         row.0 = class_size(class);
     }
@@ -1108,7 +1146,7 @@ pub fn trim() {
     if !started() {
         return;
     }
-    if ADOPTED.load(Ordering::Acquire) {
+    if adopted() {
         romacs_allocator::release_free();
     }
     let mut locked = Locked::take();
@@ -1138,133 +1176,6 @@ pub fn mapped_image() -> Option<ImageFields> {
     Locked::take().heap(&IMAGE_ARENA).map(|heap| heap.image)
 }
 
-/// Write the arena to FILE as an image with FIELDS (its length is set
-/// here), with holes where the arena never touched a page. The caller
-/// allocates nothing meanwhile on any thread: the allocator is locked
-/// throughout. Only a builder writes images: its arena is a shared mapping
-/// of a backing file.
-///
-/// The image is the backing file's bytes, copied by the kernel. Nothing
-/// here loads heap memory as Rust values: the heap holds padding and
-/// unused capacity no Rust value initialized, and reading those bytes,
-/// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
-/// or pread into a buffer this function owns, moves it. The allocator's
-/// own loads here are of words it stored: the free-list links and run
-/// heads `scrub` follows.
-///
-/// # Safety
-/// FIELDS.root must be the address of a live allocation the image's reader
-/// takes ownership of.
-// UNSAFE(only the caller knows what FIELDS.root holds, which the reader takes)
-pub unsafe fn write_image(file: &std::fs::File, mut fields: ImageFields) -> std::io::Result<usize> {
-    if !active() {
-        return Err(std::io::Error::other("the arena is not this process's heap"));
-    }
-    let Some(backing) = BACKING.get().filter(|_| IMAGE_ARENA.get().is_none()) else {
-        return Err(std::io::Error::other("only a builder's file-backed arena can be written as an image"));
-    };
-    let mut locked = Locked::take();
-    let Some(mut heap) = locked.heap(&FIRST_ARENA) else {
-        return Err(std::io::Error::other("the arena is not this process's heap"));
-    };
-    scrub(&mut heap);
-    fields.len = heap.top - heap.base;
-    let saved = heap.image;
-    heap.image = fields;
-    let result = copy_extents(backing.as_fd(), file.as_fd(), fields.len);
-    heap.image = saved;
-    drop(locked);
-    result.map(|()| fields.len)
-}
-
-/// Zero what free blocks still hold, but for their links, and give free
-/// runs' pages back: freed bytes are no part of a world, and a released
-/// page is a hole in its file.
-fn scrub(heap: &mut Heap<'_>) {
-    for class in 0..CLASSES {
-        let size = class_size(class);
-        let mut at = heap.free[class];
-        while at != 0 {
-            heap.zero(at + 8, size - 8);
-            at = heap.word(at);
-        }
-    }
-    for b in 0..BINS {
-        let mut at = heap.runs[b];
-        while at != 0 {
-            let run = heap.run(at);
-            heap.zero(at + RUN_HEAD, PAGE - RUN_HEAD);
-            if run.pages > 1 {
-                release(heap, at + PAGE, (run.pages - 1) * PAGE);
-                heap.set_run(at, Run { released: true, ..run });
-            }
-            at = run.next;
-        }
-    }
-}
-
-/// Copy the data extents of FROM's first LEN bytes to the same offsets
-/// of TO, and make TO LEN bytes long: its holes stay holes.
-fn copy_extents(from: BorrowedFd<'_>, to: BorrowedFd<'_>, len: usize) -> std::io::Result<()> {
-    let len = len as u64;
-    let mut at = 0u64;
-    while at < len {
-        let data = match rustix::fs::seek(from, rustix::fs::SeekFrom::Data(at)) {
-            Ok(data) => data,
-            Err(rustix::io::Errno::NXIO) => break,
-            Err(error) => return Err(error.into()),
-        };
-        if data >= len {
-            break;
-        }
-        let end = rustix::fs::seek(from, rustix::fs::SeekFrom::Hole(data))?.min(len);
-        copy_range(from, to, data, end)?;
-        at = end;
-    }
-    // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-    // opened through host
-    Ok(rustix::fs::ftruncate(to, len)?)
-}
-
-/// Bytes START..END of FROM to the same offsets of TO: by the kernel, or
-/// through a buffer of this module's where it cannot copy between them.
-/// The caller holds the allocator's lock, so nothing here may allocate.
-fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) -> std::io::Result<()> {
-    static BUFFER: std::sync::Mutex<[u8; 1 << 20]> = std::sync::Mutex::new([0; 1 << 20]);
-    let ended = || std::io::Error::other("the backing file ended early");
-    let mut at = start;
-    while at < end {
-        let (mut input, mut output) = (at, at);
-        let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-        // opened through host
-        match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
-            Ok(0) => return Err(ended()),
-            Ok(n) => {
-                at += n as u64;
-                continue;
-            }
-            Err(rustix::io::Errno::XDEV | rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP) => {}
-            Err(error) => return Err(error.into()),
-        }
-        let mut buffer = BUFFER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let want = buffer.len().min(want);
-        // HOST(pure): reads an image or arena file, a regular file
-        let read = rustix::io::pread(from, &mut buffer[..want], at)?;
-        if read == 0 {
-            return Err(ended());
-        }
-        let mut done = 0;
-        while done < read {
-            // HOST(thread, escape): writes the image file, in a world capture, which consumes its VM: no turn follows
-            done += rustix::io::pwrite(to, &buffer[done..read], at + done as u64)?;
-        }
-        at += read as u64;
-    }
-    Ok(())
-}
-
 /// A block for LAYOUT from the current arena, 0 when it is spent, with the
 /// zero mark as it was: memory at or above it was never handed out.
 #[inline(always)]
@@ -1272,6 +1183,13 @@ fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) ->
 fn allocate(layout: Layout) -> (usize, usize) {
     let mut locked = Locked::take();
     let Some(arena) = current_arena() else { return (0, 0) };
+    allocate_with(&mut locked, arena, layout)
+}
+
+/// A block for LAYOUT from ARENA, as `allocate`, under its lock LOCKED.
+#[inline(always)]
+#[expect(clippy::inline_always, reason = "every allocation runs it, as `allocate`")]
+fn allocate_with<L: Lock>(locked: &mut LockedOn<L>, arena: Published, layout: Layout) -> (usize, usize) {
     let mut heap = locked.view(arena);
     let zero = heap.zero;
     let at = match class_of(layout.size(), layout.align()) {
@@ -1288,7 +1206,7 @@ fn allocate(layout: Layout) -> (usize, usize) {
 /// for nothing, a copy of the file's page each owner of it pays.
 #[inline]
 fn adopted_image(arena: Published) -> bool {
-    ADOPTED.load(Ordering::Acquire) && IMAGE_ARENA.published().is_some_and(|image| image.base == arena.base)
+    adopted() && IMAGE_ARENA.published().is_some_and(|image| image.base == arena.base)
 }
 
 /// The whole kernel pages within the LEN bytes at AT, of the adopted image
@@ -1298,13 +1216,13 @@ fn adopted_image(arena: Published) -> bool {
 /// rounding to the arena's page would drop a live neighbour's changes. The
 /// rest of the block stays as it is: nothing reads it, and no free list
 /// holds it.
-fn release_within(arena: Published, at: usize, len: usize) {
+fn release_within<L: Lock>(arena: Published, at: usize, len: usize) {
     // HOST(rustix::query, pure): the kernel's page size, the unit a discard drops; read from the
     // auxiliary vector, it allocates nothing, and no Lisp value depends on it
     let page = rustix::param::page_size().max(PAGE);
     let (start, end) = (at.next_multiple_of(page), (at + len) / page * page);
     if end > start {
-        let mut locked = Locked::take();
+        let mut locked = LockedOn::<L>::take();
         release(&locked.view(arena), start, end - start);
     }
 }
@@ -1312,8 +1230,8 @@ fn release_within(arena: Published, at: usize, len: usize) {
 /// Give the block at AT, of LAYOUT, back to ARENA, the arena it lies in.
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "every allocation runs it: plain #[inline] cost 0.95% more instructions:u on a boot from source, 17.65 G against 17.49 G")]
-fn free(arena: Published, at: usize, layout: Layout) {
-    let mut locked = Locked::take();
+fn free<L: Lock>(arena: Published, at: usize, layout: Layout) {
+    let mut locked = LockedOn::<L>::take();
     let mut heap = locked.view(arena);
     match class_of(layout.size(), layout.align()) {
         Some(class) => give_small(&mut heap, at, class),
@@ -1323,8 +1241,8 @@ fn free(arena: Published, at: usize, layout: Layout) {
 
 /// Resize the page run at AT, of OLD pages, in ARENA to NEW pages where it
 /// lies: shrunk in place, or grown at the top. Whether it was.
-fn resize_run(arena: Published, at: usize, old: usize, new: usize) -> bool {
-    let mut locked = Locked::take();
+fn resize_run<L: Lock>(arena: Published, at: usize, old: usize, new: usize) -> bool {
+    let mut locked = LockedOn::<L>::take();
     let mut heap = locked.view(arena);
     if new <= old {
         if new < old {
@@ -1333,7 +1251,7 @@ fn resize_run(arena: Published, at: usize, old: usize, new: usize) -> bool {
         return true;
     }
     if at + old * PAGE == heap.top && heap.top + (new - old) * PAGE <= heap.base + heap.reserve
-        && !ADOPTED.load(Ordering::Relaxed)
+        && ROUTE.load(Ordering::Relaxed) & ADOPTED == 0
     {
         heap.top += (new - old) * PAGE;
         grew(&mut heap);
@@ -1351,10 +1269,23 @@ unsafe impl GlobalAlloc for Arena {
     // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
     // SAFETY: the caller's contract is GlobalAlloc::alloc's.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ADOPTED.load(Ordering::Relaxed) {
+        // Off a pass, an adopted process's one comparison, as before the
+        // save arena; a process without an image's, two.
+        let route = ROUTE.load(Ordering::Relaxed);
+        if route == ADOPTED {
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
             // SAFETY: LAYOUT is the caller's, passed on unchanged.
             return unsafe { PLATFORM.alloc(layout) };
+        }
+        if route != 0 {
+            if save::routed() {
+                return save::allocate_saved(layout, false);
+            }
+            if route & ADOPTED != 0 {
+                // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+                // SAFETY: LAYOUT is the caller's, passed on unchanged.
+                return unsafe { PLATFORM.alloc(layout) };
+            }
         }
         if state() != ARENA {
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
@@ -1367,10 +1298,23 @@ unsafe impl GlobalAlloc for Arena {
     // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
     // SAFETY: the caller's contract is GlobalAlloc::alloc_zeroed's.
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if ADOPTED.load(Ordering::Relaxed) {
+        // Off a pass, an adopted process's one comparison, as before the
+        // save arena; a process without an image's, two.
+        let route = ROUTE.load(Ordering::Relaxed);
+        if route == ADOPTED {
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
             // SAFETY: LAYOUT is the caller's, passed on unchanged.
             return unsafe { PLATFORM.alloc_zeroed(layout) };
+        }
+        if route != 0 {
+            if save::routed() {
+                return save::allocate_saved(layout, true);
+            }
+            if route & ADOPTED != 0 {
+                // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+                // SAFETY: LAYOUT is the caller's, passed on unchanged.
+                return unsafe { PLATFORM.alloc_zeroed(layout) };
+            }
         }
         if state() != ARENA {
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
@@ -1394,17 +1338,29 @@ unsafe impl GlobalAlloc for Arena {
         let Some(arena) = owner(at) else {
             // A block outside the arenas is the production allocator's in a
             // process that adopted an image (every earlier block is an
-            // arena's), else the system's (an arena that never started).
+            // arena's), else the save arena's while one is open, else the
+            // system's (an arena that never started). Off a pass, an
+            // adopted process's one comparison.
+            let route = ROUTE.load(Ordering::Acquire);
+            if route != ADOPTED {
+                if route & SAVING != 0 && let Some(saved) = save::holding(at as usize) {
+                    free::<save::Saving>(saved, at as usize, layout);
+                    return;
+                }
+                if route & ADOPTED == 0 {
+                    // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+                    // SAFETY: AT and LAYOUT are the caller's, passed to the allocator that made the block.
+                    return unsafe { System.dealloc(at, layout) };
+                }
+            }
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
             // SAFETY: AT and LAYOUT are the caller's, passed to the allocator that made the block.
-            return unsafe {
-                if ADOPTED.load(Ordering::Acquire) { PLATFORM.dealloc(at, layout) } else { System.dealloc(at, layout) }
-            };
+            return unsafe { PLATFORM.dealloc(at, layout) };
         };
         // Before the scrub: an adopted image's block is never handed out
         // again, so a scrub would only write its pages.
         if adopted_image(arena) {
-            release_within(arena, at as usize, layout.size());
+            release_within::<Main>(arena, at as usize, layout.size());
             return;
         }
         if SCRUB.load(Ordering::Relaxed) {
@@ -1412,25 +1368,54 @@ unsafe impl GlobalAlloc for Arena {
             // SAFETY: by dealloc's contract, AT holds LAYOUT.size() bytes the caller gives up.
             unsafe { std::ptr::write_bytes(at, 0, layout.size()) };
         }
-        free(arena, at as usize, layout);
+        free::<Main>(arena, at as usize, layout);
     }
 
     // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
     // SAFETY: the caller's contract is GlobalAlloc::realloc's.
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let Some(arena) = owner(at) else {
+            // As `dealloc` tells whose a block is.
+            let route = ROUTE.load(Ordering::Acquire);
+            if route != ADOPTED {
+                if route & SAVING != 0 && let Some(saved) = save::holding(at as usize) {
+                    // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+                    // SAFETY: the arguments are the caller's, for a block of the save arena.
+                    return unsafe { self.realloc_in::<save::Saving>(saved, at, layout, new_size) };
+                }
+                if route & ADOPTED == 0 {
+                    // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+                    // SAFETY: the arguments are the caller's, passed to the allocator that made the block.
+                    return unsafe { System.realloc(at, layout, new_size) };
+                }
+            }
             // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
             // SAFETY: the arguments are the caller's, passed to the allocator that made the block.
-            return unsafe {
-                if ADOPTED.load(Ordering::Acquire) { PLATFORM.realloc(at, layout, new_size) } else { System.realloc(at, layout, new_size) }
-            };
+            return unsafe { PLATFORM.realloc(at, layout, new_size) };
         };
+        // UNSAFE(GlobalAlloc's methods are unsafe fns by the trait)
+        // SAFETY: the arguments are the caller's, for a block of ARENA.
+        unsafe { self.realloc_in::<Main>(arena, at, layout, new_size) }
+    }
+}
+
+impl Arena {
+    /// `realloc` of the block AT, of LAYOUT, in ARENA, whose lock is L:
+    /// in place where it can be, else moved.
+    ///
+    /// # Safety
+    /// As `GlobalAlloc::realloc`'s, AT a block of ARENA.
+    #[inline(always)]
+    #[expect(clippy::inline_always, reason = "every reallocation runs it, as `realloc` did its body")]
+    // UNSAFE(GlobalAlloc::realloc's body, for either lock: its caller's contract is realloc's)
+    // SAFETY: the caller keeps realloc's contract for a block of ARENA.
+    unsafe fn realloc_in<L: Lock>(&self, arena: Published, at: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let align = layout.align();
         // An adopted image's block shrinks in place, its tail's whole pages
         // given back unscrubbed: the tail is never handed out again
         // (`adopted_image`).
         if new_size <= layout.size() && adopted_image(arena) {
-            release_within(arena, at as usize + new_size, layout.size() - new_size);
+            release_within::<L>(arena, at as usize + new_size, layout.size() - new_size);
             return at;
         }
         if SCRUB.load(Ordering::Relaxed) && new_size < layout.size() {
@@ -1441,7 +1426,7 @@ unsafe impl GlobalAlloc for Arena {
         }
         match (class_of(layout.size(), align), class_of(new_size, align)) {
             (Some(old), Some(new)) if old == new => return at,
-            (None, None) if align <= PAGE && resize_run(arena, at as usize, pages(layout.size()), pages(new_size)) => return at,
+            (None, None) if align <= PAGE && resize_run::<L>(arena, at as usize, pages(layout.size()), pages(new_size)) => return at,
             _ => {}
         }
         let Ok(new_layout) = Layout::from_size_align(new_size, align) else { return std::ptr::null_mut() };
