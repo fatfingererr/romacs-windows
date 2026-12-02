@@ -62,7 +62,11 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
 fn begin(vm: &mut Vm) -> bool {
     match vm.eval_as_wait("(romacs--live-image-ask)") {
         Ok(Some(_)) => vm.live_image_begin(),
-        Ok(None) => false,
+        // A key ended the ask, which may have asked: nothing stays asked.
+        Ok(None) => {
+            vm.live_image_abandon("input arrived");
+            false
+        }
         Err(why) => {
             vm.live_image_abandon(&why);
             false

@@ -89,10 +89,14 @@ world."
   "In a worker restored from a live image: drop what the session's
 process held and this one does not, once.  Its timers, which would run
 here again; its exit hooks, which would save the session's files and stop
-its servers from here; its workers and owners; its file watches; and its
-agent service, whose sockets are the session's.  Its processes left the
-process list as the image was restored, no sentinel run (`Vm::live_reinit')."
+its servers from here; its buffers' auto-save files, which `kill-emacs'
+or `do-auto-save' here would write over with the image's text; its
+workers and owners; its file watches; and its agent service, whose
+sockets are the session's.  Its processes left the process list as the
+image was restored, no sentinel run (`Vm::live_reinit')."
   (setq timer-list nil timer-idle-list nil kill-emacs-hook nil)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (setq buffer-auto-save-file-name nil)))
   (setq romacs--isolates nil romacs--isolate-inbox nil romacs--isolate-waiting nil
         romacs--isolate-deferred nil romacs--isolate-forks nil)
   (clrhash romacs--isolate-zygotes)

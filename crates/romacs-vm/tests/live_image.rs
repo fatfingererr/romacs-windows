@@ -54,6 +54,8 @@ fn session(marks: &Path) -> Vm {
                                    (setq live-sleeper (make-process :name \"live-sleeper\" :command '(\"sleep\" \"60\")
                                       :sentinel (lambda (_p _e) (write-region \"ran\" nil {sentinel:?}))))
                                    (setq kill-emacs-hook (list (lambda () (write-region \"ran\" nil {exit:?})))) t)"));
+    eval(&mut vm, &format!("(with-current-buffer (get-buffer-create \"live\") (setq buffer-auto-save-file-name {:?}))",
+                           marks.join("auto-save").to_str().unwrap()));
     eval(&mut vm, "(progn (setq live-list (list 1 2 \"three\") live-vector (make-vector 3 'x) live-table (make-hash-table :test 'equal))
                    (puthash \"key\" live-list live-table)
                    (fset 'live-function (let ((n 41)) (lambda () (setq n (1+ n)))))
@@ -119,7 +121,8 @@ fn adopt(image: &Json) {
     // The session's processes are gone without a sentinel, and its exit
     // hooks with them: a worker's end runs none of the session's.
     let ended = eval(&mut vm, "(progn (romacs--live-image-adopted) (run-hooks 'kill-emacs-hook)
-                               (list (process-list) (process-status live-sleeper) kill-emacs-hook))");
+                               (list (process-list) (process-status live-sleeper) kill-emacs-hook
+                                     (with-current-buffer \"live\" buffer-auto-save-file-name)))");
     let held = eval(&mut vm, "(list live-list (gethash \"key\" live-table) live-vector (funcall 'live-function)
                               (with-current-buffer \"live\" (buffer-string)) (romacs--written-p 'live-list))");
     // And it runs: what it makes now is its own.
@@ -164,7 +167,7 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert_eq!(adopted["counts"], json!(before), "the image holds every kind as the VM did");
     assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" t)");
     assert_eq!(adopted["fresh"], "((y y y) 43)");
-    assert_eq!(adopted["ended"], "(nil signal nil)", "no process, no exit hook of the session's in its worker");
+    assert_eq!(adopted["ended"], "(nil signal nil nil)", "no process, exit hook or auto-save file of the session's in its worker");
     assert!(!dir.join("sentinel").exists() && !dir.join("exit").exists(), "no sentinel or exit hook ran");
     assert_eq!(eval(&mut vm, "(process-status live-sleeper)"), "run", "the session's process lives on");
     // Something runs between two steps: the pass is abandoned, and the VM
