@@ -15,10 +15,15 @@ pub mod owner_display;
 pub mod presentation;
 pub mod startup;
 pub mod stderr;
+mod terminal_commands;
 pub mod terminal_helper;
 pub mod terminal_proto;
+mod terminal_projection;
+mod terminal_publication;
+mod terminal_rows;
 pub mod terminal_service;
 pub mod terminal_wait;
+pub mod live_image;
 pub mod watchdog;
 #[cfg(test)]
 #[path = "../tests/support/home.rs"]

@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{command, echo, fonts, grammars, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
+use romacs_vm_gui::{command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, startup, terminal_service, terminal_wait};
 mod latency;
 mod title;
 mod trigger;
@@ -972,10 +972,11 @@ fn run() -> Result<Option<exit::Exit>, String> {
         let sender = std::sync::Arc::new(sender);
         let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
-        // session's first frame (loading.rs); a server shows it in the
-        // window a client asked for at its start.
+        // session's first frame (loading.rs), in the font the session's
+        // default face will have; a server shows it in the window a client
+        // asked for at its start.
         let loading = if live && (!serving || serve_frame) {
-            let started = loading::start(sender.clone(), width, height, loading::profile_path());
+            let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
             romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": started.is_ok(),
                                                                "error": started.as_ref().err()}));
             // A first frame that failed may still have been submitted.
@@ -1882,7 +1883,7 @@ fn evaluate(
                     continue;
                 }
                 // A key the command loop would only send to the selected
-                // terminal goes to its pty now (`Vm::terminal_passthrough_key'):
+                // terminal is handled now (`Vm::terminal_passthrough_key'):
                 // the keymaps decide, without the loop's cost per key.
                 if live && matches!(event, InputEvent::Key { pressed: true, .. })
                     && let Some(key) = native::translate(event.clone()) {
@@ -2063,7 +2064,10 @@ fn evaluate(
                 // After any ran, check again before blocking.
                 if idle.ran || idle.message {
                     if idle.message { echo::sync_current_message(&mut vm)?; }
-                    trigger.after_lisp(&mut vm, idle.message, &mut live_presentation, &previous, sender, &host)?;
+                    // What the message changed on screen (its toast, the
+                    // echo area's text) the trigger's check sees; a message
+                    // sent again shows as it was and asks for no cycle.
+                    trigger.after_lisp(&mut vm, false, &mut live_presentation, &previous, sender, &host)?;
                     continue;
                 }
                 // An event the idle pass took from the channel to see it
@@ -2079,7 +2083,8 @@ fn evaluate(
                 // quit key runs into the debugger.
                 vm.take_debug_event();
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
-                match terminal_wait::wait(sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
+                // A live image's pass steps here first, while nothing else is due.
+                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay), &processes) {
                     terminal_wait::Wake::Input(event) => queue(&host).push_back(event),
                     terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
                     terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
@@ -2242,6 +2247,8 @@ fn service_native(vm: &mut Vm) -> Result<Native, String> {
 
 /// END, once the session's processes and window are shut down.
 fn shutdown_editor(vm: &mut Vm, sender: &PaintSender, end: exit::Exit) -> Result<exit::Exit, String> {
+    // A clean end: the session's live images go with it.
+    vm.live_image_forget();
     vm.shutdown_background_processes()?;
     sender.shutdown()?;
     Ok(end)

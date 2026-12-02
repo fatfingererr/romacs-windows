@@ -161,7 +161,6 @@ impl ImageRegion {
             return Err("image key must be 64 lowercase hexadecimal digits".into());
         }
         let manifest =
-            // TODO(#436): the code-image store read by path, unpaired, until the shared-read slice
             // HOST(std::fs, block): the code-image store, reached only through the vm2 adapter's --image,
             // --code-image and --cache-store; world builds refuse images (M1); a read by path, which
             // a FIFO there would block
@@ -181,7 +180,6 @@ impl ImageRegion {
         if bytes == 0 || hashes.len() != pages || !partial.is_empty() {
             return Err("invalid page manifest length".into());
         }
-        // TODO(#436): the code-image store opened by path, unpaired, until the shared-read slice
         // HOST(File::open, block): the code-image store, reached only through the vm2 adapter's --image,
         // --code-image and --cache-store; world builds refuse images (M1); an open by path, which
         // a FIFO there would block
@@ -379,16 +377,9 @@ impl ImageBuilder {
         bytes
     }
     /// Publish a new immutable inode atomically. Never overwrite an existing
-    /// key. The store is content-addressed, so its writes are DESIGN §2.3's
-    /// `cache` disposition (`host::kept`): no boundary.
+    /// key.
     pub fn publish(&self, store: &Path, source_digest: [u8; 32]) -> Result<String> {
-        crate::host::kept(crate::host::Class::Cache, || self.publish_kept(store, source_digest))
-    }
-
-    /// `publish`'s work, inside the store's `cache` scope.
-    fn publish_kept(&self, store: &Path, source_digest: [u8; 32]) -> Result<String> {
         use std::io::Write;
-        crate::host::assert_wrapped(crate::host::Class::Escape);
         let bytes = self.encode(source_digest);
         let mut manifest = MANIFEST.to_vec();
         manifest.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
@@ -396,7 +387,7 @@ impl ImageBuilder {
             manifest.extend_from_slice(&Sha256::digest(page));
         }
         let key = content_key(&manifest);
-        // HOST(via publish): the store's entry runs it in host::kept(Cache)
+        // HOST(via publish): reached from the store's entry
         // HOST(std::fs, acquisition): the code-image store, reached only through the vm2 adapter's --image,
         // --code-image and --cache-store; world builds refuse images (M1)
         std::fs::create_dir_all(store).map_err(|e| e.to_string())?;
@@ -407,7 +398,7 @@ impl ImageBuilder {
             // HOST(std::process::id, pure): the code-image store, reached only through the vm2 adapter's
             // --image, --code-image and --cache-store; world builds refuse images (M1)
             let temporary = store.join(format!(".{name}-{}", std::process::id()));
-            // HOST(via publish): the store's entry runs it in host::kept(Cache)
+            // HOST(via publish): reached from the store's entry
             // HOST(OpenOptions, std::fs, acquisition): the code-image store, reached only through the vm2
             // adapter's --image, --code-image and --cache-store; world builds refuse images (M1)
             let mut file = std::fs::OpenOptions::new()
@@ -416,23 +407,22 @@ impl ImageBuilder {
                 .open(&temporary)
                 .map_err(|e| e.to_string())?;
             let result = (|| {
-                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(via publish): reached from the store's entry
                 // HOST(escape): writes the code-image store's new file
                 file.write_all(bytes).map_err(|e| e.to_string())?;
-                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(via publish): reached from the store's entry
                 // HOST(escape): forces the code-image store's writes to disk: no inverse
                 file.sync_all().map_err(|e| e.to_string())?;
-                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(via publish): reached from the store's entry
                 // HOST(escape): makes the code-image store's new file read-only: metadata others see
                 file.set_permissions(std::fs::Permissions::from_mode(0o444))
                     .map_err(|e| e.to_string())?;
-                // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                // HOST(via publish): reached from the store's entry
                 // HOST(std::fs, acquisition): the code-image store, reached only through the vm2 adapter's
                 // --image, --code-image and --cache-store; world builds refuse images (M1)
                 match std::fs::hard_link(&temporary, store.join(&name)) {
                     Ok(()) => (),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        // TODO(#436): the code-image store read by path, unpaired, until the shared-read slice
                         // HOST(std::fs, block): the code-image store, reached only through the vm2
                         // adapter's --image, --code-image and --cache-store; world builds refuse
                         // images (M1); a read by path, which a FIFO there would block
@@ -442,18 +432,17 @@ impl ImageBuilder {
                     }
                     Err(e) => return Err(e.to_string()),
                 }
-                // TODO(#436): the code-image store opened by path, unpaired, until the shared-read slice
                 // HOST(File::open, block): the code-image store, reached only through the vm2 adapter's
                 // --image, --code-image and --cache-store; world builds refuse images (M1); a fresh
                 // open by path, which a FIFO put at that name would block
                 File::open(store)
-                    // HOST(via publish): the store's entry runs it in host::kept(Cache)
+                    // HOST(via publish): reached from the store's entry
                     // HOST(escape): forces the code-image store's writes to disk: no inverse
                     .and_then(|d| d.sync_all())
                     .map_err(|e| e.to_string())?;
                 Ok(())
             })();
-            // HOST(via publish): the store's entry runs it in host::kept(Cache)
+            // HOST(via publish): reached from the store's entry
             // HOST(std::fs, escape): the code-image store, reached only through the vm2 adapter's --image,
             // --code-image and --cache-store; world builds refuse images (M1)
             let cleanup = std::fs::remove_file(temporary).map_err(|e| e.to_string());
@@ -496,6 +485,13 @@ impl Vm {
             Some(pair) => Ok(pair),
             None => self.cons_pair_past_table(v),
         }
+    }
+    /// `cons_pair`, where anything but a cons is no error: a walk to a
+    /// list's end builds no refusal (a `Result`'s error is a String).
+    #[inline(always)]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        if !v.tag_is(3) { return None; }
+        self.cons_pair(v).ok()
     }
     /// `cons_pair` of anything but a private cons: an image or frozen cons,
     /// or the refusal.

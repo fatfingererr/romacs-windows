@@ -209,10 +209,10 @@ class HonestRatchet(unittest.TestCase):
         g = data['gnu_suite']
         self.assertEqual(g['reduced_harness'], pr.REDUCED_LABEL)
         self.assertIn('NOT GNU ert.el', g['reduced_harness'])
-        for forge in ({'harness': 'romacs-mini-ert'}, {'is_gnu_ert': False}, {'passed': 2}, {'of': 7}):
+        for fake in ({'harness': 'romacs-mini-ert'}, {'is_gnu_ert': False}, {'passed': 2}, {'of': 7}):
             bad = copy.deepcopy(data)
-            bad['gnu_suite']['real_ert'].update(forge)
-            self.assertTrue(pr.consistency(bad), f'a mislabelled real-ERT field was accepted: {forge}')
+            bad['gnu_suite']['real_ert'].update(fake)
+            self.assertTrue(pr.consistency(bad), f'a mislabelled real-ERT field was accepted: {fake}')
         bad = copy.deepcopy(data)
         del bad['gnu_suite']['real_ert']
         self.assertTrue(pr.consistency(bad), 'a schema-2 ratchet without its real-ERT number was accepted')

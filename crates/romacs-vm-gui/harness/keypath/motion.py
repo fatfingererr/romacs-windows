@@ -1,0 +1,186 @@
+"""Cursor motion: a key to the first present showing the caret at its destination.
+
+C-f and C-n in the Emacsen, Right and Down in Zed and the terminals, whose
+raw `cat` echoes the arrow's CSI so the terminal moves its own cursor. The
+destination is where the caret settles after the key; the endpoint is the
+first present that shows it there, decided from pixels as the letter
+endpoint is."""
+from dataclasses import dataclass, replace
+import time
+
+from lab import CONTROL, HEIGHT
+from score import Box, carets_apart, crop, cursor, frame_slots, ink
+from trials import (around, at_origin, frame_evidence, frame_problem, held_trial, near, return_caret,
+                    settle, tap_end, target_time)
+
+EMACSEN = ("gnu", "romacs")
+# evdev codes
+F, B, N, P, LEFT, RIGHT, UP, DOWN_ARROW = 33, 48, 49, 25, 105, 106, 103, 108
+# Shorter than a held letter: about seven steps, so a caret moving down
+# from the middle of the window stays clear of every app's scroll margin.
+HELD_MOTION_NS = 510_000_000
+
+
+@dataclass(frozen=True)
+class Motion:
+    axis: int  # 0: one cell along the row; 1: one row down
+    key: tuple  # (evdev code, modifiers) in the Emacsen
+    back: tuple
+    arrow: tuple  # the same motion in the other apps
+    arrow_back: tuple
+
+    def keys(self, app):
+        """The key that makes this motion in APP, and the one that undoes it."""
+        return (self.key, self.back) if app in EMACSEN else (self.arrow, self.arrow_back)
+
+
+MOTIONS = {
+    "forward": Motion(0, (F, CONTROL), (B, CONTROL), (RIGHT, 0), (LEFT, 0)),
+    "down": Motion(1, (N, CONTROL), (P, CONTROL), (DOWN_ARROW, 0), (UP, 0)),
+}
+PHASES = ("forward", "forward-held", "down", "down-held")
+DOWN = ("down", "down-held")
+
+
+def region(marker, motion, held) -> Box:
+    """The readback region a motion's caret moves in: the letter row for
+    forward motion, else a narrow column of rows below the caret, as many
+    as a held key's repeats reach, each up to half again the origin row's
+    height (a heading row is taller)."""
+    if motion.axis == 0:
+        return marker.roi
+    x, y, _, height = marker.caret
+    left, top = max(0, x - 4*marker.pitch), max(0, y - 8)
+    rows = 11 if held else 4
+    return left, top, 12*marker.pitch, min(HEIGHT - top, rows*height*3//2 + 16)
+
+
+def moved_problem(origin: Box, destination: Box, axis: int, pitch: int) -> str | None:
+    """Why DESTINATION is not one motion from ORIGIN, or None. A caret moving
+    down may change column (a shorter line pulls it left), never row
+    forward."""
+    if near(destination, origin):
+        return "caret stayed at its origin until the settle deadline"
+    if axis == 0:
+        if abs(destination[1] - origin[1]) > 1 or abs(destination[0] - origin[0] - pitch) > 2:
+            return "caret did not move one cell forward on its row"
+    elif not 0 < destination[1] - origin[1] <= 3*origin[3]:
+        return "caret did not move one row down"
+    return None
+
+
+def row_ink(frame, destination: Box, pitch: int) -> bool:
+    """Whether the destination row shows ink right of the caret: a wrapped
+    line's continuation, where the next line itself is blank."""
+    x, y, _, height = destination
+    left, _, width, _ = frame.roi
+    span = min(6*pitch, left + width - (x + pitch))
+    cells = crop(frame, (x + pitch, y, span, height)) if span > 0 else None
+    return bool(cells and any(ink(cells)))
+
+
+def origin_problem(frames, t0: int, origin: Box) -> str | None:
+    """Why the last present before T0 does not show the caret at ORIGIN."""
+    before = [f for f in frames if f.ns < t0]
+    if not before or before[-1].pixels is None:
+        return "missing pixels before the key"
+    if not near(cursor(before[-1]), origin):
+        return "caret not at its origin before the key"
+    return None
+
+
+def arrival(frames, t0: int, origin: Box, axis: int, pitch: int):
+    """Score one motion key pressed at T0 from FRAMES: the caret must stand
+    at ORIGIN before it and settle one motion away; `tL_ns` is the first
+    present at or after T0 that shows it there."""
+    after = [f for f in frames if f.ns >= t0]
+    record = dict(t0_ns=t0, origin=origin, destination=None, tC_ns=None, tL_ns=None)
+    if problem := origin_problem(frames, t0, origin):
+        return record | dict(reason=problem)
+    carets = [cursor(f) for f in after]
+    if len(carets) < 2 or carets[-1] is None or carets[-1] != carets[-2]:
+        return record | dict(reason="caret did not settle")
+    destination = record["destination"] = carets[-1]
+    # A caret may change size on the way (a taller heading line), never count.
+    if carets_apart(after[-1]):
+        return record | dict(reason="more than one caret drawn")
+    if problem := moved_problem(origin, destination, axis, pitch):
+        return record | dict(reason=problem)
+    for frame, caret in zip(after, carets):
+        if frame.pixels is None:
+            return record | dict(reason="missing pixels before the caret's arrival")
+        if near(caret, destination):
+            break
+    stamps = [f.ns for f in after]
+    slots = frame_slots(stamps, t0, frame.ns)
+    reason = None if slots["second_possible_ns"] else "fewer than two possible presents after key down"
+    return (record | dict(tC_ns=frame.ns, tL_ns=frame.ns, reason=reason,
+                          destination_row_ink=row_ink(after[-1], destination, pitch)) | slots)
+
+
+def row_height(moves, origin: Box) -> int:
+    """A row's height among MOVES down: the smallest move when it is one row
+    (under one and a half caret heights), else the caret's height, which is
+    the row's in every app measured, for repeats all shown at one present."""
+    smallest = min((delta for _, delta, _ in moves), default=origin[3])
+    return smallest if smallest < 1.5 * origin[3] else origin[3]
+
+
+def held_steps(frames, t0: int, origin: Box, axis: int, pitch: int):
+    """The steps a held motion key's repeats took from ORIGIN, each with the
+    first present showing it, and why the sequence is unusable, or None.
+    Moves shown together count as steps at one present, as letters shown
+    together do, and every step of a move after a present without pixels
+    is refused. A row down is `row_height`."""
+    if problem := origin_problem(frames, t0, origin):
+        return [], problem
+    moves, at, gap = [], origin, False
+    for frame in (f for f in frames if f.ns >= t0):
+        caret = cursor(frame)
+        if frame.pixels is None:
+            gap = True
+            continue
+        if caret is None or abs(caret[axis] - at[axis]) <= 1:
+            continue
+        if caret[axis] < at[axis] or axis == 0 and abs(caret[1] - origin[1]) > 1:
+            return [], "caret moved against the held key"
+        if axis == 1 and caret[1] - at[1] < origin[3] // 2:
+            return [], "caret moved by part of a row: the view scrolled"
+        moves.append((frame.ns, caret[axis] - at[axis], gap))
+        at, gap = caret, False
+    unit = pitch if axis == 0 else row_height(moves, origin)
+    steps = []
+    for ns, delta, missed in moves:
+        steps.extend(dict(tL_ns=ns, reason="missing pixels before this step" if missed else None)
+                     for _ in range(max(1, round(delta / unit))))
+    return steps, None
+
+
+def tap_trial(lab, view, app, key, motion, target):
+    event = lab.keys.presses([key], target)[0]
+    t0 = event["sent_ns"]
+    stop = tap_end(lab, view, t0, lambda caret: not near(caret, view.caret))
+    frames = around(settle(lab, view, t0 - 70_000_000, stop, app), t0, stop)
+    record = arrival(frames, t0, view.caret, motion.axis, view.pitch)
+    cutoff = max(record["tL_ns"] or stop, record.get("second_possible_ns") or 0)
+    record["reason"] = record["reason"] or frame_problem([f for f in frames if f.ns <= cutoff])
+    return record | dict(injection=event, end_ns=stop, presents=frame_evidence(frames))
+
+
+def phase(lab, marker, app, root, spec, row, seed):
+    """Drive the motion workload ROW: taps of one motion key, or one held."""
+    held = row.endswith("-held")
+    motion = MOTIONS[row.removesuffix("-held")]
+    key, back = motion.keys(spec.app)
+    view = replace(marker, roi=region(marker, motion, held))
+    lab.capture(view.roi)
+    for _ in range(1 if held else 20 if spec.smoke else 120):
+        at_origin(lab, view, app)
+        target = target_time(seed, spec.refresh)
+        if held:
+            yield held_trial(lab, view, app, target, key, HELD_MOTION_NS,
+                             lambda frames, t0: held_steps(frames, t0, view.caret, motion.axis, view.pitch), "steps")
+        else:
+            yield tap_trial(lab, view, app, key, motion, target)
+        lab.tape.discard_before(time.monotonic_ns())
+        return_caret(lab, view, app, root, spec, back, motion.axis)

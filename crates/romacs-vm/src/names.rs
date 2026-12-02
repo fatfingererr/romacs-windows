@@ -49,13 +49,18 @@ impl Hasher for KeyHasher {
 /// `symkey::ESC` in UTF-8.
 const ESC_BYTES: [u8; 3] = [0xEF, 0xB7, 0x90];
 
-/// The key of a Lisp name given as BYTES of CHARS characters: its internal
-/// multibyte bytes. A multibyte or all-ASCII name is its own bytes; a
+/// The key of a Lisp name given as BYTES of CHARS characters, MULTIBYTE
+/// or not: its internal multibyte bytes. A multibyte or all-ASCII name is
+/// its own bytes, a multibyte one known by its flag with no scan; a
 /// unibyte name with a byte above 127 names raw-byte characters, as GNU's
 /// `oblookup` tells it apart by its character count, so the unibyte bytes
 /// C3 A9 (two characters) are not the multibyte "é" (one).
-pub(crate) fn key_of(bytes: &[u8], chars: usize) -> Cow<'_, [u8]> {
-    if chars < bytes.len() || bytes.is_ascii() { Cow::Borrowed(bytes) } else { Cow::Owned(crate::text::octets_to_multibyte(bytes)) }
+pub(crate) fn key_of(bytes: &[u8], chars: usize, multibyte: bool) -> Cow<'_, [u8]> {
+    if multibyte || chars < bytes.len() || bytes.is_ascii() {
+        Cow::Borrowed(bytes)
+    } else {
+        Cow::Owned(crate::text::octets_to_multibyte(bytes))
+    }
 }
 
 /// The key of a name given as key text (`symkey`): its own bytes when it is
@@ -149,9 +154,10 @@ mod tests {
         let mut names = Names::default();
         names.insert("car", 1);
         names.insert("é", 2);
-        assert_eq!(names.get_bytes(&key_of(b"car", 3)), Some(&1), "ASCII, unibyte or multibyte, is one name");
-        assert_eq!(names.get_bytes(&key_of("é".as_bytes(), 1)), Some(&2), "multibyte é is its UTF-8");
-        assert_eq!(names.get_bytes(&key_of(&[0xC3, 0xA9], 2)), None, "unibyte C3 A9 is two raw bytes, not é");
+        assert_eq!(names.get_bytes(&key_of(b"car", 3, false)), Some(&1), "ASCII, unibyte or multibyte, is one name");
+        assert_eq!(names.get_bytes(&key_of(b"car", 3, true)), Some(&1), "multibyte ASCII, by its flag, is the same name");
+        assert_eq!(names.get_bytes(&key_of("é".as_bytes(), 1, true)), Some(&2), "multibyte é is its UTF-8");
+        assert_eq!(names.get_bytes(&key_of(&[0xC3, 0xA9], 2, false)), None, "unibyte C3 A9 is two raw bytes, not é");
         assert_eq!(names.get("é"), Some(&2));
         names.remove("é");
         assert_eq!((names.get("é"), names.len()), (None, 1));

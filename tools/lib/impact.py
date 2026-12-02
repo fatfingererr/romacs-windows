@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What a change can reach: the Rust tests, live harnesses and Lisp it calls for.
 
-  python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [PATH...]
-  python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [PATH...]
+  python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [--landing] [PATH...]
+  python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [--landing] [PATH...]
   python3 -B tools/lib/impact.py nonincremental-tests [--root ROOT]
 
 The one map from changed paths to what must run, for the small gate, the
@@ -42,6 +42,13 @@ paths (or its own file), though its package is selected: the answer leaves it
 (`leave`), unless everything runs. A change that reaches romacs-vm-gui's
 binary or the runtime tree it reads calls for every standard harness
 (HARNESSES); HARNESS_RULES add others for their paths.
+
+For a landing (--landing), whole-package checks cover the changed
+packages and tree readers only. Matching PATH_GATED tests also run when
+their package is outside that selection. Harnesses follow HARNESS_RULES
+and changes to the harness scripts or their imports. The post-landing suite
+covers dependent packages and the standard harnesses. Unmapped paths still
+return everything for the caller to handle.
 """
 import argparse
 import json
@@ -77,7 +84,7 @@ NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
 
 
 def nonincremental_tests(root):
-    """Read the exact Nextest (binary ID, test name) pairs shared with Forge."""
+    """Read the exact Nextest (binary ID, test name) pairs the non-incremental build runs."""
     entries = {}
     path = pathlib.Path(root) / NONINCREMENTAL_TESTS
     for number, line in enumerate(path.read_text().splitlines(), 1):
@@ -256,7 +263,7 @@ def harness_users(changed, root):
     return users.union(STAGE_HARNESSES) if users.intersection(STAGE_HARNESSES) else users
 
 
-def select(paths, root, metadata):
+def select(paths, root, metadata, landing=False):
     """What a change to PATHS (relative to ROOT) can reach. A dict:
     everything (bool) and reasons; packages and files ({name: why}: every
     test of a package, the tests of a file `PACKAGE::FILE`); harnesses
@@ -269,7 +276,7 @@ def select(paths, root, metadata):
     packages, files, harnesses, reasons, lisp = {}, {}, {}, [], []
 
     def whole(package, why):
-        for name in sorted(reach[package]):
+        for name in (package,) if landing else sorted(reach[package]):
             packages.setdefault(name, why if name == package else f'depends on {package} ({why})')
 
     def owner(path):
@@ -335,11 +342,17 @@ def select(paths, root, metadata):
         return {'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
                 'harnesses': {name: 'everything runs' for name in HARNESSES} | harnesses,
                 'packages_to_build': sorted(dirs), 'leave': []}
-    # A gated test its package would run, which no path calls for.
-    leave = sorted(test for test, rx in PATH_GATED.items()
-                   if test.split('::')[0] in packages and test not in files
-                   and not any(rx.match(path) for path in paths))
-    if EDITOR in packages:
+    leave = []
+    for test, rx in sorted(PATH_GATED.items()):
+        whole_package = test.split('::')[0] in packages
+        if test in files or not (whole_package or landing):
+            continue
+        matching = next((path for path in paths if rx.match(path)), None)
+        if whole_package and matching is None:
+            leave.append(test)
+        elif not whole_package and matching is not None:
+            files[test] = f'gated by {matching}'
+    if not landing and EDITOR in packages:
         for name in HARNESSES:
             harnesses.setdefault(name, f'{EDITOR}: {packages[EDITOR]}')
     rules = [test_file(binary) for binary in STRUCTURAL] + [rule for crate, rule in sorted(CRATE_RULES.items())
@@ -355,7 +368,7 @@ def select(paths, root, metadata):
 
 
 def runs(answer, root, leave=()):
-    """ANSWER (select's) as one run a package: [(package, cargo target flags,
+    """ANSWER (select's, including landing) as one run a package: [(package, cargo target flags,
     nextest filter)], for a caller that runs each package alone; None when
     everything runs. A package's filter keeps the terms that name it. LEAVE
     are test files, `PACKAGE::FILE` (as SLOW_RULES), that no run takes, though
@@ -413,6 +426,7 @@ def main():
     parser.add_argument('paths', nargs='*')
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     parser.add_argument('--base', default='beta')
+    parser.add_argument('--landing', action='store_true', help='select checks for a landing')
     args = parser.parse_args()
     if args.command == 'nonincremental-tests':
         try:
@@ -421,7 +435,7 @@ def main():
             parser.exit(1, f'{error}\n')
         return 0
     paths = args.paths or changed(args.root, args.base)
-    answer = select(paths, args.root, metadata_of(args.root))
+    answer = select(paths, args.root, metadata_of(args.root), landing=args.landing)
     print(json.dumps(answer if args.command == 'select' else runs(answer, args.root), indent=1))
     return 0
 

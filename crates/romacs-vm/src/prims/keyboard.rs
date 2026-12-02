@@ -8,14 +8,15 @@
 //! hooks, `command-execute`, input methods, filters). The shells around
 //! them (the host's command, `command_loop_2`, the recursive edit) and
 //! keyboard macros are lisp/vm/keyboard.el, the "Lisp half": each of those
-//! entry points below enters it with one `Step::Call`, installing it on
-//! first use so a bare `Vm::new()` stays bare. This command's keys
+//! entry points below enters it with one `Step::Call`. The VM's prelude
+//! installs it; a bare `Vm::new()` that skipped the prelude installs it on
+//! first use. This command's keys
 //! (`this-command-keys` and its siblings) are the input stream's. The Rust
 //! half also keeps `recent-keys` recording and `ding`.
 use super::*;
 
-/// The Lisp half, evaluated once per VM on first use from the runtime
-/// tree, with minibuf.c's (prims/minibuf.rs), whose recursive edit is this
+/// The Lisp half, evaluated once per VM from the runtime tree, with the
+/// prelude or else on first use, with minibuf.c's (prims/minibuf.rs), whose recursive edit is this
 /// command loop. window.c's change functions, which the loop's redisplays
 /// run, are the prelude's (prims/mod.rs `PRELUDES`): a session that reads
 /// no key has them too, as GNU's are C.
@@ -49,7 +50,8 @@ fn half_form(cx: &mut Leaf<'_>) -> std::result::Result<Value, Fault> {
     Ok(cx.cons(progn, forms))
 }
 
-/// The Lisp half as one form, for the key reader to evaluate on first use.
+/// The Lisp half as one form, for the key reader to evaluate on first use
+/// in a VM that skipped the prelude.
 pub(crate) fn lisp_half_form(vm: &mut crate::Vm) -> std::result::Result<Value, Fault> {
     half_form(&mut Leaf::new(vm))
 }
@@ -262,7 +264,6 @@ fn ding(cx; optional arg: Value) -> Step {
     if cx.variable_value(noninteractive)?.unwrap_or(Value::NIL) != Value::NIL {
         use std::io::Write;
         // HOST(escape): `ding`'s BEL on stdout: a send
-        // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
         std::io::stdout().write_all(b"\x07").map_err(|e| Fault::Error(e.to_string()))?;
         return Ok(Step::Done(Value::NIL));
     }

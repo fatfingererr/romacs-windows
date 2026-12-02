@@ -58,7 +58,6 @@ impl Jobs {
     pub(crate) fn wake(&self) -> Option<Wake> { self.wake.clone() }
 
     pub fn start(&mut self, request: Request) -> Result<u64, String> {
-        crate::host::assert_wrapped(crate::host::Class::Escape);
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
         }
@@ -80,7 +79,7 @@ impl Jobs {
         let id = self.next_id.checked_add(1).ok_or("CLI job IDs exhausted")?;
         // Made on the submitting thread, whose host mode refuses it in a
         // world build: the worker's is its own.
-        // HOST(via process_start): `romacs--process-start` issues the job's start (Vm::issue)
+        // HOST(via process_start): `romacs--process-start` starts the job
         let command = crate::host::command(&request.argv[0]).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
@@ -233,7 +232,6 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         }
     }
 
-    crate::host::assert_off_mutator();
     let mut output = Output {
         status: None,
         stdout: Vec::new(),

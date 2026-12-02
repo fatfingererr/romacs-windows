@@ -41,6 +41,17 @@ class ElispRunner(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('SUMMARY total=3 passed=1 failed=1 errors=1', result.stdout)
 
+    def test_a_signal_is_no_verdict_and_a_load_error_is_a_failure(self):
+        # A landing check reads 2 as "could not run" and 1 as the change's failure.
+        killed = Path(self.temp.name) / 'killed'
+        killed.write_text('#!/bin/sh\nkill -9 $$\n')
+        killed.chmod(0o755)
+        result = self.run_tests(binary=killed)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('killed by signal 9', result.stderr)
+        self.fixture.write_text(';;; -*- lexical-binding: t -*-\n(error "load boom")\n')
+        self.assertEqual(self.run_tests().returncode, 1)
+
     def test_empty_unknown_and_invalid_selectors_fail(self):
         for option, selector in [('--match', 'absent'), ('--test', 'absent'), ('--match', '[')]:
             result = self.run_tests(option, selector)

@@ -3,9 +3,9 @@
 //! display as a visual configuration, a refused value warns and leaves the
 //! display as it was, and each option starts at the renderer's default.
 use romacs_vm_gui::{fonts, startup};
-use romacs_display_protocol::VisualConfig;
+use romacs_display_protocol::{CursorLookStyle, VisualConfig};
 use romacs_vm::Vm;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
 
@@ -34,23 +34,23 @@ fn options_reach_the_display_however_they_are_set() {
     assert_eq!(sent.borrow().len(), 0);
     assert_eq!(printed(&mut vm, "(get-buffer \"*Warnings*\")"), "nil");
 
-    assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-motion-enabled nil) (plist-get (romacs-effect-get 'cursor-motion) :enabled))"), "nil");
-    assert!(!last(&sent).cursor_motion.enabled, "setq turns the glide off");
-    printed(&mut vm, "(setopt romacs-cursor-motion-enabled t)");
-    assert!(last(&sent).cursor_motion.enabled);
+    assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-look-style 'plain) (plist-get (romacs-effect-get 'cursor-look) :style))"), "plain");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Plain, "setq draws GNU's cursor");
+    printed(&mut vm, "(setopt romacs-cursor-look-style 'soft)");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 
-    assert_eq!(printed(&mut vm, "(let ((romacs-cursor-motion-duration 0.3)) (plist-get (romacs-effect-get 'cursor-motion) :duration))"), "0.3");
-    assert_eq!(last(&sent).cursor_motion.duration, Duration::from_millis(100), "let's exit restores it");
+    assert_eq!(printed(&mut vm, "(let ((romacs-cursor-look-glow-reach 9.0)) (plist-get (romacs-effect-get 'cursor-look) :glow-reach))"), "9.0");
+    assert_eq!(last(&sent).cursor_look.glow_reach, 6.0, "let's exit restores it");
 
     let count = sent.borrow().len();
-    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-motion-style 'bogus) (user-error (cadr e)))
-      romacs-cursor-motion-style (plist-get (romacs-effect-get 'cursor-motion) :style))");
-    assert!(refused.contains("romacs-cursor-motion-style") && refused.contains("unknown variant `bogus`")
-            && refused.ends_with(" neovide neovide)"), "{refused}");
+    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-look-style 'bogus) (user-error (cadr e)))
+      romacs-cursor-look-style (plist-get (romacs-effect-get 'cursor-look) :style))");
+    assert!(refused.contains("romacs-cursor-look-style") && refused.contains("unknown variant `bogus`")
+            && refused.ends_with(" soft soft)"), "{refused}");
     assert_eq!(sent.borrow().len(), count, "a refused value sends nothing");
     // A binding over the variable unwinds to the value the renderer shows.
-    printed(&mut vm, "(let ((romacs-cursor-motion-style 'exponential)) t)");
-    assert_eq!(last(&sent).cursor_motion.style, romacs_display_protocol::CursorAnimStyle::Neovide);
+    printed(&mut vm, "(let ((romacs-cursor-look-style 'plain)) t)");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn the_cursor_is_one_bar_and_a_block_where_text_does_not_go_in_is_opt_in() {
 /// user chose it already.
 #[test]
 fn reduced_motion_follows_the_desktop_unless_the_user_chose() {
-    let (mut vm, sent) = session();
+    let (mut vm, _) = session();
     let follow = |vm: &mut Vm, desktop: &str, chosen: &str| printed(vm, &format!("(progn
       (setq romacs-motion-reduced nil) (put 'romacs-motion-reduced 'customized-value {chosen})
       (cl-letf (((symbol-function 'romacs-motion--desktop-reduced-p) (lambda () {desktop})))
@@ -107,7 +107,6 @@ fn reduced_motion_follows_the_desktop_unless_the_user_chose() {
       romacs-motion-reduced)"));
     assert_eq!(follow(&mut vm, "nil", "nil"), "nil");
     assert_eq!(follow(&mut vm, "t", "nil"), "t");
-    assert!(sent.borrow().last().unwrap().motion.reduced, "it reaches the renderer");
     assert_eq!(follow(&mut vm, "t", "'(nil)"), "nil", "the user's own choice stands");
     printed(&mut vm, "(setq romacs-motion-follow-desktop nil)");
     assert_eq!(follow(&mut vm, "t", "nil"), "nil", "an init file's nil stands with following off");

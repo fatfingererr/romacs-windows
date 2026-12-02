@@ -277,7 +277,7 @@ impl Vm {
     pub(super) fn apply_undo_edits(&mut self, edits: Vec<UndoEdit>) {
         for edit in edits {
             match edit {
-                // The collector's writes: past L1's hooks (`heap_part.rs`).
+                // The collector's writes.
                 UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
                 UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
                 UndoEdit::Compacted(buffer) => self.collector_note_undo_compacted(buffer),
@@ -292,7 +292,7 @@ impl Vm {
         state.compact = state.modiff;
     }
     /// As `note_undo_compacted`, for the collector (`apply_undo_edits`) and
-    /// the buffer at entry BUFFER: past L1's hooks, its card and `DIRTY` alone.
+    /// the buffer at entry BUFFER: its card and `DIRTY` alone.
     fn collector_note_undo_compacted(&mut self, buffer: usize) {
         let state = match self.objects.collector_entry_mut(buffer) {
             data::Object::Buffer(b) => &mut b.state,

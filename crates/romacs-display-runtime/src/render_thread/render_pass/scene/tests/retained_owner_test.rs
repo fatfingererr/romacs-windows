@@ -16,7 +16,7 @@ fn setup() -> (WgpuRenderer, GuiFrameRenderState, FrameGlyphBuffer) {
     assert_eq!(std::env::var("ROMACS_GPU_BUDGET_MB").as_deref(), Ok("1"));
     let renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real Vulkan GPU required");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
+        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let root = pane_frame();
     render.set_current_frame(Some(root.clone()));
     (renderer, render, root)
@@ -120,7 +120,6 @@ fn present(
         destination,
         root,
         false,
-        None,
         &style,
         false,
     )

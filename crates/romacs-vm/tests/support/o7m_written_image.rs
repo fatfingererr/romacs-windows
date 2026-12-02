@@ -90,13 +90,6 @@ restored_case!(
     }
 );
 
-// P0A-11: with L1 on, a write takes the flagged handout, which marks the
-// symbol written as the unflagged one does.
-restored_case!(setq_with_l1_on_sets_written, "(defvar o7m-bit-probe 42)", |vm| {
-    assert_eq!(observed(vm, "(romacs--l1 t t)").as_deref(), Ok("t"));
-    check_write(vm, "o7m-bit-probe", "(setq o7m-bit-probe 7)", "o7m-bit-probe", "7");
-});
-
 restored_case!(makunbound_sets_written, "(defvar o7m-bit-probe 42)", |vm| {
     assert_eq!(observed(vm, "o7m-bit-probe").as_deref(), Ok("42"));
     check_write(

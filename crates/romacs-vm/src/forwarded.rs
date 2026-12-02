@@ -1420,7 +1420,7 @@ impl Vm {
                 self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
             }
             Init::SystemName => prim::prims::sysname::initial_value(self),
-            Init::SourceDirectory => match self.wait("source-directory", crate::host::source_directory).and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
+            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
                 Some(text) => self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii()),
                 None => Value::NIL,
             },
@@ -1578,8 +1578,8 @@ impl Vm {
         let buffer = self.per_buffer_owner(buffer, i);
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, value); }
     }
-    /// As `set_undo_list_of`, for the collector (`apply_undo_edits`): past
-    /// L1's hooks, the buffer's card and `DIRTY` alone.
+    /// As `set_undo_list_of`, for the collector (`apply_undo_edits`): the
+    /// buffer's card and `DIRTY` alone.
     pub(crate) fn collector_set_undo_list_of(&mut self, buffer: usize, value: Value) {
         let i = self.undo_list_index();
         let buffer = self.per_buffer_owner(buffer, i);

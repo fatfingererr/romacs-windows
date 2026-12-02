@@ -612,7 +612,7 @@ paint when they change nothing, or do not when they do, and one whose
 step waits inside its change, running a timer or a redisplay there,
 which would count its waiting as its work. Improvements pass against the
 committed bars. A new metric passes with a `no bar yet` line.
-`--write-bars FILE` requires branch `beta` or `FORGE_TRUNK_JOB=1`.
+`--write-bars FILE` requires branch `beta` or `ROMACS_TRUNK_JOB=1`.
 The nightly jobs run `tools/record-stage-bars display` and
 `tools/record-stage-bars render` with the pinned toolchain, compositor and
 `CARGO_TARGET_DIR`. A successful run publishes new figures and tighter limits.
@@ -805,30 +805,41 @@ PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
 The other app binary flags default to PATH lookups.
 
 ```sh
-forge run --class light --nice 19 --wait --timeout 24 -- \
+nice -n 19 \
   ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
     --romacs "$ROMACS" --runtime "$RUNTIME" \
     --compositor "$out/compositor/bin/labwc" --native "$out/native" \
     --output "$out" --refresh 120
 ```
 
-Use `--app` and `--fixture` repeatedly to select a smaller run. A full
-refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
+Use `--app` and `--fixture` repeatedly to select a smaller run, and
+`--workloads letters` or `--workloads motion` to drive only those rows;
+a session with none of the selected rows (wrap for letters, chat for
+motion) is not planned. A full
+refresh run lists 33 app/fixture entries. It can launch up to 28 sessions
 after known unsupported combinations. A Markdown row is n/a in an
-Emacs whose visit of the file gives no Markdown mode. Each session runs single, sentence, and held
-workloads. Smoke uses 20 single presses and one 10 keys/s sentence.
-Timed uses 120 single presses and 12 sentences. Calibration types and
+Emacs whose visit of the file gives no Markdown mode. Each session runs
+single, sentence, and held letter workloads, then the motion workloads
+forward, forward-held, down and down-held. The composer runs letters
+only. The wrap fixture runs down and down-held only. Its line is long
+enough for every held step, starts at column 0 with one blank cell
+before its text, and is followed by a blank line. An app that indents a
+continuation row to the line's leading blanks, as Zed does, so keeps the
+caret's column. Smoke uses 20 single presses,
+20 presses of each motion key and one 10 keys/s sentence. Timed uses
+120 of each and 12 sentences. Calibration types and
 deletes five real keys before scoring. Both Emacsen then finish the
 initial parse and fontification in the insertion buffer and the harness
 waits for a stable blank starting cell. Both run modes use one held press.
 The driver verifies that the Wayland seat advertises 30 Hz repeat after
 300 ms. The report includes the observed gap to the first repeated
-letter and the steady repeat interval. Run `timed
---quiet-window` separately for `--refresh 120` and `--refresh 240` only
-during an authorized Forge quiet window while
-`~/.local/state/forge/quiet.HOLD` exists. Allow a separate window budget
-for each refresh. Timed refuses unverified compositor cadence. Smoke
-labels every report and permits a loaded host.
+letter and the steady repeat interval. Run `timed` separately for
+`--refresh 120` and `--refresh 240`, once the host is quiet: wait for
+the 1-minute load average to stay below 4. Each session records the
+1-minute load at its start and end in its rows' detail, and a timed
+session above 8 at either is marked SMOKE there. Timed refuses
+unverified compositor cadence. Smoke labels every report and permits a
+loaded host.
 
 The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
 heartbeat keeps output presents observable when the client is idle.
@@ -838,6 +849,32 @@ the heartbeat. This is a headless compositor endpoint. The report gives
 cadence before app launch with only the heartbeat active, after
 calibration with region readback, and during each workload. It records
 the app's graphics information when its logs expose it.
+
+A motion row presses C-f or C-n in the Emacsen and Right or Down in Zed
+and the terminals. The terminals' raw `cat` echoes an arrow's CSI, so
+the terminal moves its own cursor. The destination is where the caret
+settles after the key. `tL` is the first present at or after the key
+that shows the caret there. The key is refused when the caret was not
+at its origin before it, when a present before its arrival has no
+pixels, when it moved other than one cell forward on its row or one
+row down, or when its present shows two carets (more than two empty columns or rows
+inside the magenta box). A move down may change column, because a
+shorter line pulls the caret left, and the caret's size, because a
+heading row is taller. Between keys the caret returns to its origin with C-b,
+C-p, Left or Up, or the terminal's out-of-band reset. The down rows read
+a narrow column of rows below the caret, and the held one reaches as
+many rows as its repeats, each up to half again the origin row's
+height. The wrap row says how many keys landed on a
+continuation row: ink right of the caret on a row whose line is blank.
+A held motion row counts each step as a held letter row counts letters.
+Its key is held 510 ms, for about seven steps, shorter than a held
+letter, so a caret moving down from the middle of the window stays clear
+of every app's scroll margin. A step down shorter than half a row is
+refused as a scrolled view. The held letter row and every motion row
+return the caret one key at a time, each shown before the next, so a
+late letter or step cannot leave the next workload off its origin. The
+keyboard helper announces Shift and Control, and an older build is
+refused: rebuild it with `build-native.sh`.
 
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present that shows that cell's settled ink mask. Ink
@@ -849,7 +886,7 @@ shows the letter when its ink differs from the settled mask in at most
 key's settled mask comes from the presents before the next key, when the
 cell settled there (`settled_before_next_key`), so a later key's
 recolouring (`if` turning into a keyword) cannot move it. A caret still
-over part of the cell (a block caret, or one gliding away) hides what it
+over part of the cell hides what it
 covers: a present also shows the letter when the pixels outside that
 present's caret box match within the same tolerance and at least half
 the settled ink lies outside it. `tL_cursor_pixels` counts the cell

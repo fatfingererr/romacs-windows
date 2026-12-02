@@ -62,15 +62,12 @@ impl Leaf<'_> {
         let name = std::ffi::CString::new(self.file_name_bytes(file)?)
             .map_err(|_| Fault::Wrong("filenamep", file))?;
         if self.vm.inotify.is_none() {
-            let fd = self.issue(crate::host::Class::Acquisition, crate::host::inotify_init)
+            let fd = crate::host::inotify_init()
                 .map_err(|e| self.file_notify_error("File watching is not available", &e, Value::NIL))?;
             self.vm.inotify = Some(fd);
         }
-        let added = self.issue_with(crate::host::Class::Acquisition, |cx| {
-            let fd = cx.vm.inotify.as_ref().expect("made above").as_fd();
-            crate::host::inotify_add_watch(fd, &name, mask)
-        });
-        match added {
+        let fd = self.vm.inotify.as_ref().expect("made above").as_fd();
+        match crate::host::inotify_add_watch(fd, &name, mask) {
             Ok(wd) => Ok(Value::integer(i64::from(wd)).expect("a watch descriptor is a fixnum")),
             Err(e) => Err(self.file_notify_error("Could not add watch for file", &e, file)),
         }
@@ -78,11 +75,8 @@ impl Leaf<'_> {
 
     /// inotify_rm_watch of WD.
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
-        if self.vm.inotify.is_none() { return Ok(Value::NIL) }
-        let removed = self.issue_with(crate::host::Class::Escape, |cx| {
-            cx.vm.inotify.as_ref().map_or(Ok(()), |fd| crate::host::inotify_rm_watch(fd.as_fd(), wd as i32))
-        });
-        match removed {
+        let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
+        match crate::host::inotify_rm_watch(fd.as_fd(), wd as i32) {
             Ok(()) => Ok(Value::TRUE),
             Err(e) => {
                 let wd = Value::integer(wd).map_err(Fault::Error)?;
@@ -97,8 +91,6 @@ impl Leaf<'_> {
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
         let bytes = crate::host::inotify_read(fd.as_fd())
             .map_err(|e| self.file_notify_error("Error while reading file system events", &e, Value::NIL))?;
-        // Events consumed are a take, settled once queued (`romacs--file-notify-dispatch`).
-        if !bytes.is_empty() { self.vm.note_take(); }
         let mut events = Vec::new();
         for record in records(&bytes) {
             // DECODE_FILE under a UTF-8 `file-name-coding-system'.

@@ -1,4 +1,4 @@
-#+title: The Elisp loop: edit, load live, test, submit
+#+title: The Elisp loop: edit, load live, test, land
 
 Lisp is the fast way to add a feature to Romacs and try it. A change to a
 library reaches the running session in seconds, keeps the session's
@@ -13,9 +13,8 @@ This file is that loop, step by step, and what each step does underneath.
    a file). The session loads what the worktree has that it lacks.
 3. Use the feature. Edit again and update again as often as you like.
 4. =M-x romacs-live-test= runs the suites of the libraries you loaded,
-   from the worktree, as the merge queue runs them.
-5. Commit, then =forge submit= the branch. A change of runtime Lisp,
-   its suites and documents only lands on the light track, in minutes.
+   from the worktree, as =tools/dev-check= runs them.
+5. Commit, then land the branch on =beta= (see [[*Landing][Landing]]).
 6. =M-x romacs-session-reset= when you want the installed build back with
    none of it.
 
@@ -133,14 +132,14 @@ from the tree the last update came from, with that tree's own runner,
 process of its own with a private HOME, in parallel, from a batch world
 the runner prepares once and keeps. The runner's lines fill
 =*romacs-live-tests*= as they come. Nothing runs in the session, and a
-pass here is a pass of the merge queue's Lisp check, which runs the same
+pass here is a pass of the dev-check's Lisp check, which runs the same
 runner on the same suites.
 
 * Landing
 
-A branch whose every change is runtime Lisp, Lisp suites or documents
-lands on forge's light track: lint, the suites the change reaches and the
-live harnesses, with no Rust build, in minutes. Keep a Lisp change in a
-branch of its own to keep it there. A change that also adds an MCP tool
-goes with its entry in the agent harness's tool tour, in one request on
-the full track: a tool the tour does not call fails the harness.
+Merge =beta= into the branch, run =romacs_dev_check= (or
+=tools/dev-check=), fix what fails, then publish with
+=git update-ref refs/heads/beta NEW OLD=; the ref hook allows only
+forward moves of =beta=. A change that adds an MCP tool goes with its
+entry in the agent harness's tool tour, in the same commit: a tool the
+tour does not call fails the harness.

@@ -231,8 +231,9 @@ impl Vm {
     fn window_root(&mut self, name: &str) -> Value {
         self.window_root_peek(name)
     }
-    /// Whether a window of a shown frame shows BUFFER.
-    pub(super) fn buffer_is_displayed(&self, buffer: Value) -> Result<bool> {
+    /// Whether a window of a shown frame shows BUFFER or shares its text.
+    pub(super) fn buffer_text_is_displayed(&self, buffer: Value) -> Result<bool> {
+        let family = self.text_family(buffer.index(0)? - 1);
         let mut pending = vec![self.window_root_peek(MINI)];
         for frame in self.frames().into_iter().filter(|&f| self.frame_shown(f)) {
             pending.push(self.frame(frame)?.root);
@@ -240,7 +241,9 @@ impl Vm {
         while let Some(value) = pending.pop() {
             let window = self.window(value)?;
             if window.dead { continue; }
-            if window.live() && window.buffer == buffer && window.width > 0 && window.height > 0 {
+            if window.live() && window.width > 0 && window.height > 0
+                && (window.buffer == buffer || (!family.is_empty() && family.contains(&(window.buffer.index(0)? - 1))))
+            {
                 return Ok(true);
             }
             pending.extend(window.children.iter().copied());
@@ -1013,7 +1016,8 @@ impl Vm {
         self.resize_root_window(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
         self.set_top_frame_geometry(root, width, height, self.window_state.line, self.window_state.column)?;
-        let ids = self.frame_window_ids(root)?;
+        let mut ids = vec![];
+        self.frame_window_ids(root, &mut ids)?;
         let mini = self.frame(root)?.minibuffer;
         let own = self.owns_minibuffer(root)?;
         // Redisplay sizes the mini-window to its display before laying out.
@@ -1134,14 +1138,14 @@ impl Vm {
     /// The ids of the windows top-level frame ROOT's snapshot shows of its
     /// own, in its order: its leaves, then its mini-window unless a child
     /// frame hosts it (shown with its host's windows) or another frame's
-    /// is borrowed.
-    pub(super) fn frame_window_ids(&mut self, root: Value) -> Result<Vec<u64>> {
-        let mut ids = vec![];
-        self.window_leaf_ids(self.frame(root)?.root, &mut ids)?;
+    /// is borrowed. IDS gets them, emptied first.
+    pub(super) fn frame_window_ids(&mut self, root: Value, ids: &mut Vec<u64>) -> Result<()> {
+        ids.clear();
+        self.window_leaf_ids(self.frame(root)?.root, ids)?;
         if self.minibuffer_host(root).is_none() && self.owns_minibuffer(root)? {
             ids.push(self.window(self.frame(root)?.minibuffer)?.id);
         }
-        Ok(ids)
+        Ok(())
     }
     /// The leaf ids of window V's subtree, in tree order.
     pub(super) fn leaf_ids(&self, v: Value) -> Result<Vec<u64>> {
@@ -1213,7 +1217,8 @@ impl Vm {
             _ => normal.as_integer().ok().map(|n| n as f64),
         })
     }
-    fn window_leaf_ids(&self, v: Value, out: &mut Vec<u64>) -> Result<()> {
+    /// The leaf ids of window V's subtree, in tree order, onto OUT.
+    pub(super) fn window_leaf_ids(&self, v: Value, out: &mut Vec<u64>) -> Result<()> {
         let w = self.window(v)?;
         if w.live() {
             out.push(w.id);

@@ -6,7 +6,7 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/insdel.rs, the first time a text change
+;; Evaluated with the prelude, or by prims/insdel.rs the first time a change
 ;; needs it.  The changes themselves are native (insdel.c), and so are the
 ;; protocols around insertion and deletion (prims/change.rs), which call
 ;; here only for the file lock, a watched `inhibit-modification-hooks'

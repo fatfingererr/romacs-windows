@@ -353,7 +353,8 @@ fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         return insert_family(cx, 1 | SELF_INSERT, &[c]);
     }
     if half_missing(cx)? { return install_half(cx, self_insert_char, saved.to_vec()); }
-    Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args: vec![c, fixnum(1)], then: self_inserted, saved: vec![] })
+    let args = cx.step_vec(&[c, fixnum(1)]);
+    Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args, then: self_inserted, saved: Vec::new() })
 }
 
 /// Fself_insert_command after internal_self_insert's value: 2 ends the
@@ -418,7 +419,7 @@ fn overlay_change_hooks(cx, beg: Value, end: Value) {
 defsubr! { name = "replace-region-contents", gnu = "editfns.c:1922", effect = Global,
 fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional max_secs: Value, max_costs: Value, inherit: Value) -> Step {
     let (from, to) = cx.validate_region(beg, end)?;
-    let saved = vec![fixnum(from), fixnum(to), source, max_secs, max_costs, inherit];
+    let saved = cx.step_vec(&[fixnum(from), fixnum(to), source, max_secs, max_costs, inherit]);
     if half_missing(cx)? { return install_half(cx, replace_region, saved); }
     replace_region(cx, Value::NIL, &saved)
 }}
@@ -453,8 +454,9 @@ fn prepare_change(cx, beg: Value, end: Value) -> Step {
     if half_missing(cx)? { return install_half(cx, prepare_installed, vec![beg, end]); }
     let buffer = cx.current_buffer()?;
     let hooks = list(cx, &prepared.modification_hooks);
-    let args = vec![buffer, beg, end, hooks, flag(prepared.undoable), Value::NIL];
-    Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: change_prepared, saved: vec![flag(prepared.inhibited)] })
+    let args = cx.step_vec(&[buffer, beg, end, hooks, flag(prepared.undoable), Value::NIL]);
+    let saved = cx.step_vec(&[flag(prepared.inhibited)]);
+    Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: change_prepared, saved })
 }}
 
 fn prepare_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -488,7 +490,7 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> St
     if !prepared.before { return replace_edit(cx, start, &saved, Value::NIL); }
     let buffer = cx.current_buffer()?;
     let hooks = list(cx, &prepared.modification_hooks);
-    let args = vec![buffer, from, to, hooks, flag(prepared.undoable), from];
+    let args = cx.step_vec(&[buffer, from, to, hooks, flag(prepared.undoable), from]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: replace_prepared, saved })
 }}
 
@@ -521,7 +523,7 @@ fn replace_edit(cx: &mut Leaf<'_>, from: i64, saved: &[Value], overlays: Value) 
         return Ok(Step::Done(Value::NIL));
     }
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(from), fixnum(from + inserted), fixnum(to - from), behind, in_front, overlays];
+    let args = cx.step_vec(&[buffer, fixnum(from), fixnum(from + inserted), fixnum(to - from), behind, in_front, overlays]);
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![] })
 }
 

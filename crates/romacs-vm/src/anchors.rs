@@ -36,6 +36,14 @@ struct Node {
     lazy: u32, // pending wrapping add for descendants (not self)
     flags: u32,
 }
+/// A position held under an id beside the tree, moved by its edits as a
+/// left-biased anchor is: cheaper to make and drop than an anchor, for the
+/// few a `save-match-data' holds while its body runs (`match_save.rs`).
+#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
+struct Pin {
+    id: u64,
+    pos: u32,
+}
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub struct AnchorTree {
     n: Vec<Node>,
@@ -47,6 +55,8 @@ pub struct AnchorTree {
     /// relocation never touches it: GNU's marker chain order.
     births: Vec<u64>,
     born: u64,
+    /// Pins, those of one id together, in the order they were made.
+    pins: Vec<Pin>,
 }
 #[inline]
 fn prio(i: u32) -> u32 {
@@ -209,6 +219,55 @@ impl AnchorTree {
             extent,
             births: Vec::new(),
             born: 0,
+            pins: Vec::new(),
+        }
+    }
+    /// Hold POS under ID, beside the pins made before it.
+    pub(crate) fn pin(&mut self, id: u64, pos: u32) {
+        self.pins.push(Pin { id, pos });
+    }
+    /// Append the positions held under ID to OUT, in the order they were
+    /// pinned, and drop them. False when none is held under ID.
+    pub(crate) fn take_pins(&mut self, id: u64, out: &mut Vec<u32>) -> bool {
+        let Some(last) = self.pins.iter().rposition(|p| p.id == id) else { return false };
+        let first = self.pins[..last].iter().rposition(|p| p.id != id).map_or(0, |at| at + 1);
+        out.extend(self.pins[first..=last].iter().map(|p| p.pos));
+        self.pins.drain(first..=last);
+        true
+    }
+    /// The pinned positions, in the order `move_pins' visits them.
+    pub(crate) fn pin_positions(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pins.iter().map(|p| p.pos)
+    }
+    /// Whether any position is pinned.
+    pub(crate) fn has_pins(&self) -> bool {
+        !self.pins.is_empty()
+    }
+    /// Move each pin to where TO says its position went, as an edit made
+    /// outside `insert` and `delete` moves the markers (`transpose-regions`,
+    /// a multibyte conversion's character boundaries).
+    pub(crate) fn move_pins(&mut self, mut to: impl FnMut(u32) -> u32) {
+        for pin in &mut self.pins {
+            pin.pos = to(pin.pos);
+        }
+    }
+    /// The pins after an insertion of LEN at POS, as `insert` moves a
+    /// left-biased anchor.
+    fn insert_pins(&mut self, pos: u32, len: u32, before_markers: bool) {
+        for pin in &mut self.pins {
+            if pin.pos > pos || (pin.pos == pos && before_markers) {
+                pin.pos += len;
+            }
+        }
+    }
+    /// The pins after a deletion of A..B: inside it they go to A.
+    fn delete_pins(&mut self, a: u32, b: u32) {
+        for pin in &mut self.pins {
+            if pin.pos > b {
+                pin.pos -= b - a;
+            } else if pin.pos > a {
+                pin.pos = a;
+            }
         }
     }
     pub fn len(&self) -> usize {
@@ -290,7 +349,8 @@ impl AnchorTree {
         }
         find(self, self.root, 0, (pos, bias == Bias::Right), &predicate)
     }
-    /// Whether any anchor lies at a position in A..=B.
+    /// Whether any anchor lies at a position in A..=B. Pins are no
+    /// markers: they are not asked about here.
     pub fn any_between(&self, a: u32, b: u32) -> bool {
         fn any(t: &AnchorTree, i: u32, offset: u32, a: u32, b: u32) -> bool {
             if i == NIL {
@@ -411,6 +471,7 @@ impl AnchorTree {
         if pos > self.extent {
             return false;
         }
+        self.insert_pins(pos, len, before_markers);
         if self.is_empty() {
             self.extent = extent;
             return true;
@@ -430,6 +491,7 @@ impl AnchorTree {
         if a == b {
             return true;
         }
+        self.delete_pins(a, b);
         if self.is_empty() {
             self.extent -= b - a;
             return true;

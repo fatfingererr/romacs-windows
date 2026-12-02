@@ -14,26 +14,30 @@ import time
 
 import apps
 import lisp_share
+import motion
 import shipped
 from lab import Lab, marker_text, private_env, spawn, wait
-from receipts import join, sentence_trains
+from receipts import join, repeats, sentence_trains
 from score import held_summary, latency_summary, refresh_summary
 from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = (*apps.FIXTURES, "chat", "terminal")
-HOLD = Path.home() / ".local/state/forge/quiet.HOLD"
+# A timed session that starts or ends with the 1-minute load average above
+# this is labelled SMOKE: its latencies are not a quiet host's.
+SMOKE_LOAD = 8
 Opened = namedtuple("Opened", "lab marker app root")
 
 
 def args_for(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("smoke", "timed"))
-    parser.add_argument("--quiet-window", action="store_true")
     parser.add_argument("--refresh", type=int, choices=(120, 240), default=120)
     parser.add_argument("--seed", type=int, default=741)
     parser.add_argument("--app", choices=apps.APPS, action="append")
     parser.add_argument("--fixture", choices=FIXTURES, action="append")
+    parser.add_argument("--workloads", choices=("all", "letters", "motion"), default="all",
+                        help="the letter rows, the motion rows, or both")
     parser.add_argument("--romacs", default=os.environ.get("ROMACS_KEYPATH_BINARY"))
     parser.add_argument("--lisp-share", metavar="BINARY_FP",
                         help="profile the sentence in separate untimed Romacs sessions")
@@ -55,8 +59,6 @@ def args_for(argv=None):
     args = parser.parse_args(argv)
     if args.lisp_share_classifier and not args.lisp_share:
         parser.error("--lisp-share-classifier requires --lisp-share")
-    if args.mode == "timed" and not (args.quiet_window and HOLD.is_file()):
-        parser.error(f"timed requires --quiet-window and {HOLD}")
     args.bwrap = apps.lookup("bwrap")
     if not args.bwrap:
         parser.error("bubblewrap is required to isolate app instances")
@@ -75,8 +77,9 @@ def args_for(argv=None):
 def plan(args):
     for fixture in args.fixture or FIXTURES:
         for app in args.app or apps.APPS:
-            if (fixture == "terminal") == (app in apps.TERMINALS):
-                yield Row(app, fixture, args.refresh, args.mode == "smoke")
+            row = Row(app, fixture, args.refresh, args.mode == "smoke")
+            if (fixture == "terminal") == (app in apps.TERMINALS) and workloads(row, args.workloads):
+                yield row
 
 
 def readiness(spec, root, app):
@@ -91,14 +94,25 @@ def readiness(spec, root, app):
     return None
 
 
+def workloads(spec, selection="all"):
+    """The workloads a session drives: letters, then cursor motion, except
+    in the composer (letters only) and on the wrapped line (motion down);
+    only those SELECTION keeps ("letters", "motion" or "all")."""
+    if spec.fixture == "wrap":
+        rows = motion.DOWN
+    else:
+        rows = PHASES if spec.fixture == "chat" else PHASES + motion.PHASES
+    keep = {"all": PHASES + motion.PHASES, "letters": PHASES, "motion": motion.PHASES}[selection]
+    return tuple(name for name in rows if name in keep)
+
+
 def drive(result, lab, marker, app, app_root, spec, args):
     seed = Random(args.seed)
-    for name in PHASES:
-        if not spec.smoke and not HOLD.is_file():
-            return "refused", "quiet.HOLD disappeared during the timed window"
+    for name in result["workloads"]:
         keys = result["phases"][name] = []
         try:
-            keys.extend(phase(lab, marker, app, app_root, spec, name, seed))
+            driver = phase if name in PHASES else motion.phase
+            keys.extend(driver(lab, marker, app, app_root, spec, name, seed))
         except (RuntimeError, OSError, ValueError) as exc:
             result["errors"][name] = str(exc)
             if not keys:
@@ -118,8 +132,6 @@ def drive(result, lab, marker, app, app_root, spec, args):
             break
         if not (spec.smoke or observed["verified"]):
             result["errors"][name] = "compositor cadence drifted during workload"
-    if not spec.smoke and not HOLD.is_file():
-        return "refused", "quiet.HOLD disappeared during the timed window"
     return None
 
 
@@ -178,7 +190,9 @@ def session(result, root, spec, args, binary):
 
 def run_session(run, spec, args, binary):
     root = run / f"{spec.app}-{spec.fixture}"
-    result = dict(app=spec.app, fixture=spec.fixture, label=args.mode.upper(), phases={}, errors={}, phase_refresh={})
+    result = dict(app=spec.app, fixture=spec.fixture, label=args.mode.upper(), phases={}, errors={}, phase_refresh={},
+                  workloads=list(workloads(spec, args.workloads)))
+    result["load"] = [os.getloadavg()[0]]
     status = apps.row_availability(spec.app, spec.fixture)
     if not status and not binary:
         status = "refused", "app executable unavailable"
@@ -197,7 +211,10 @@ def run_session(run, spec, args, binary):
             tape.unlink()
     if status:
         result["status"], result["reason"] = status
-    result["key_accounting"] = {name: refusals(result, name) for name in PHASES}
+    result["load"].append(os.getloadavg()[0])
+    if max(result["load"]) > SMOKE_LOAD:
+        result["label"] = "SMOKE"
+    result["key_accounting"] = {name: refusals(result, name) for name in result["workloads"]}
     return result
 
 
@@ -250,8 +267,8 @@ def display(value, fraction=False):
 
 def refusals(result, name):
     keys = result["phases"].get(name, [])
-    physical = keys[0] if name == "held" and keys else None
-    samples = (physical["letters"] or keys) if physical else keys
+    physical = keys[0] if name.endswith("held") and keys else None
+    samples = (repeats(physical) or keys) if physical else keys
     bad = Counter(key["reason"] for key in samples if key.get("reason"))
     n = sum(bad.values())
     reason = (result.get("reason") or result["errors"].get(name)
@@ -269,7 +286,10 @@ def phase_report(result, name):
     summary = latency_summary([key for key in keys if not key.get("reason")])
     if name == "sentence" and keys:
         details.append(placement(keys))
-    if name == "held" and keys:
+    if name == "down" and result["fixture"] == "wrap" and keys:
+        inked = sum(bool(key.get("destination_row_ink")) for key in keys)
+        details.append(f"{inked}/{len(keys)} landed on a continuation row")
+    if name.endswith("held") and keys:
         held = keys[0]["held"]
         details.append("p50/p95/max ms " + "/".join(display(held[k]) for k in ("p50_ms", "p95_ms", "max_ms"))
                        + f", CV {display(held['cv'])}")
@@ -281,6 +301,9 @@ def phase_report(result, name):
         details.append(problem)
     if name == "sentence" and (cadence := result.get("sentence_input")):
         details.append(f"physical key gap p50/max {display(cadence['p50_ms'])}/{display(cadence['max_ms'])} ms")
+    if load := result.get("load"):
+        details.append(f"1-min load {display(load[0])}→{display(load[-1])}"
+                       + (f" (SMOKE: above {SMOKE_LOAD})" if max(load) > SMOKE_LOAD else ""))
     drawn = f"{summary['drawn_n']} / {display(summary['drawn_p50_ms'])} / {display(summary['drawn_p99_ms'])}"
     return [result["app"], result["fixture"], name, counts["status"], str(summary["n"]),
             f"{counts['refused']}/{counts['attempted']}",
@@ -338,11 +361,16 @@ def report(data):
              "Presentation timestamps are from the private headless compositor.",
              f"Output 1280×900 at scale 1, requested {data['refresh']} Hz. Font Iosevka 12 pt / 16 px.",
              "Each app runs as shipped, except for the lines under \"As shipped, except\".",
+             ("Motion rows press C-f or C-n in the Emacsen and Right or Down elsewhere; "
+              "their endpoint is the first present showing the caret at its destination."),
              f"Host load averages before {data['load_before']} and after {data['load_after']}.",
              f"Compositor {str(data['compositor'].get('version') or data['compositor']['path']).splitlines()[0]}.",
              f"{data['planned_sessions']} planned app/fixture entries.", ""]
     if data["label"] == "SMOKE":
-        lines += ["SMOKE validates the joins. Timed comparison requires Forge's quiet window.", ""]
+        lines += ["SMOKE validates the joins: its counts are not a timed run's.", ""]
+    else:
+        lines += [f"A timed session whose 1-minute load was above {SMOKE_LOAD} at its start or end "
+                  "is marked SMOKE in its rows' detail.", ""]
     for app, identity in data["versions"].items():
         version = identity.get("version") or identity.get("error") or identity.get("path")
         lines.append(f"- {app} — {str(version).splitlines()[0]}")
@@ -363,7 +391,7 @@ def report(data):
     lines += ["", "| App | Fixture | Workload | Status | n | Refused / attempted | First | Within two | p50 ms | p99 ms | Romacs drawn n / p50 / p99 ms | Detail |",
               "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"]
     for result in data["sessions"]:
-        for name in PHASES:
+        for name in result["workloads"]:
             row = phase_report(result, name)
             if cadence := result.get("phase_refresh", {}).get(name):
                 row[-1] += f" · presents {display(cadence['mean_hz'])} Hz mean"
@@ -410,7 +438,7 @@ def main():
     if args.lisp_share:
         profiles(run, data, specs, args, env)
     pixel_refused = any(phase_report(row, name)[3] == "refused"
-                        for row in data["sessions"] for name in PHASES)
+                        for row in data["sessions"] for name in row["workloads"])
     profile_refused = any(row["status"] == "refused" for row in data.get("lisp_share", {}).get("sessions", []))
     return int(pixel_refused or profile_refused)
 

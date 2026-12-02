@@ -36,7 +36,6 @@ fn render_showing_two_surfaces(presentation: PresentationId) -> GuiFrameRenderSt
     let mut render = GuiFrameRenderState::new_without_device(
         FRAME,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(frame_with_two_surfaces(presentation)));
     render

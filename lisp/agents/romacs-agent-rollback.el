@@ -100,8 +100,7 @@ REQUEST's own record: (REQUESTS . RECORD)."
 
 (defun romacs-agent--prompt-text (session record)
   "The text of RECORD, a prompt SESSION's harness was written."
-  (plist-get (cl-find 'input (funcall (or (romacs-agent--harness-get session :input-events) #'ignore)
-                                      session (gethash "in" record))
+  (plist-get (cl-find 'input (romacs-agent--decode-driver-record session 'in (gethash "in" record))
                       :key (lambda (e) (plist-get e :type)))
              :text))
 

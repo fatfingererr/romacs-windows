@@ -1,8 +1,8 @@
 # tools
-Checks and runners for branches and the merge queue.
+Checks and runners for branches and builds.
 
 ## Boundary
-- A check lives here as a command a person, a lane and the queue run alike; its
+- A check lives here as a command a person, a lane and a build run alike; its
   rules and lists live in `tools/lib/`, each with its tests in `tools/tests/`.
 - `tools/lib/impact.py` is the one map from changed paths to what must run: the
   Rust tests (whole packages, single test files), the live harnesses, the
@@ -32,8 +32,8 @@ Checks and runners for branches and the merge queue.
   `;; romacs-test: editor (cause)` needs the editor's startup: `--core`'s
   default set skips it, and naming it to `--core` is an error.
 - What `impact.py` cannot place runs everything, and it says which path did.
-  Within a crate's sources it selects the whole crate and its dependents: a
-  module-level guess can miss a test.
+  Within a crate's sources it selects the whole crate: a module-level guess
+  can miss a test. The default also selects dependent crates.
 
 ## Tests
 - `python3 tools/check-derived` runs the test files under `tools/tests/` that
@@ -50,11 +50,11 @@ Checks and runners for branches and the merge queue.
   newer mtimes only): give each its own target, or touch both tests dirs first.
 
 ## Decisions
-- The structural rules that run the compiler (`SLOW_RULES`) are the queue's:
+- The structural rules that run the compiler (`SLOW_RULES`) are `tools/gate`'s:
   `tools/dev-check` runs the rest of what `impact.py` selects.
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
-  Forge reads it from the merged tree and runs them on a `CARGO_INCREMENTAL=0` editor build.
+  `tools/gate` runs them on a `CARGO_INCREMENTAL=0` editor build.
 - `tools/lib/nonincremental_ert.txt` lists ERT cases with instruction or runtime budgets.
   Judge those cases on an editor built with `CARGO_INCREMENTAL=0`.
 - Prefer work (instructions, paints) in live harness verdicts because load stretches wall time.

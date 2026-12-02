@@ -155,7 +155,7 @@ def start_failed(args, base, name, serve=(), breaks=('bootstrap',), world=False)
     engine = Engine('romacs', [args.romacs, '--loadup', *serve], root, None, env, args.timeout)
     try:
         engine.spawn(args.tools)
-    except Exception:
+    except BaseException:
         engine.stop()
         raise
     return engine, root / 'engine.log', None
@@ -271,7 +271,7 @@ def start_world_failed(args, base, name):
     engine = Engine('romacs', [args.romacs, '--loadup'], root, None, env, args.timeout)
     try:
         engine.spawn(args.tools)
-    except Exception:
+    except BaseException:
         engine.stop()
         raise
     return engine, root / 'engine.log', None

@@ -18,7 +18,7 @@ pub struct Idle {
     pub ran: bool,
     /// The echo area holds a message the display has not shown: one the
     /// timers left, here or in a wait elsewhere (`romacs--echo-shown',
-    /// echo.rs).
+    /// echo.rs), the same text sent again too: its toast may be gone.
     pub message: bool,
     /// How long to block before the next timer is due; None when none is.
     pub delay: Option<Duration>,
@@ -72,6 +72,10 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
     if !rest.cons_pair()?.0.is_nil() {
         vm.collect_garbage_until_key();
     }
+    // Idle from the form on (`romacs--timer-check-idle'): until a live
+    // image is due, the wait wakes when it will be; once it is, the wait
+    // begins its pass at the next quiet moment (`live_image::wait`).
+    let delay = sooner(delay, vm.live_image_due().filter(|left| !left.is_zero()));
     Ok(Idle { ran, message, delay })
 }
 
@@ -114,6 +118,16 @@ mod tests {
         // The idle collection has its own test below.
         printed(&mut vm, "(setq timer-list nil timer-idle-list nil probe nil romacs-gc-idle-delay nil) (message nil)");
         assert_eq!(idle(&mut vm, true).unwrap(), Idle { ran: false, message: false, delay: None });
+        vm.timer_stop_idle();
+        // A session restored from a world wakes when its live image's delay
+        // has passed, with no timer to wake it (`live_image::wait` begins
+        // its pass then); one from no world never does.
+        printed(&mut vm, "(setq isolate-world '(\"store\" . \"key\") romacs-live-image-idle-delay 30)");
+        let live = idle(&mut vm, true).unwrap();
+        assert!(!live.ran && live.delay.is_some_and(|d| d > Duration::from_secs(20) && d <= Duration::from_secs(30)), "{live:?}");
+        printed(&mut vm, "(setq isolate-world nil)");
+        vm.timer_stop_idle();
+        assert_eq!(idle(&mut vm, true).unwrap().delay, None, "no world, no live image");
         vm.timer_stop_idle();
         // Ordinary timers: the ripe one runs once; the next delay is the far one's.
         printed(&mut vm, "(run-with-timer 0 nil (lambda () (push 'ordinary probe)))
@@ -320,6 +334,29 @@ mod tests {
     /// the host outside any request.
     /// A collection at a command's end, after `romacs--command-loop-top'
     /// cleared the running command, still names it.
+    /// A timer that sends the shown message again, the same text in a new
+    /// string ("Compilation finished" from a sentinel, eldoc's idle refresh),
+    /// has it shown again: the toast that showed it may have expired.
+    #[test]
+    fn a_timer_sending_the_shown_message_again_has_it_shown() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(resent_body).unwrap().join().unwrap();
+    }
+    fn resent_body() {
+        let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot { echo_area: true, ..crate::test_world::Boot::GNU_ONLY });
+        crate::test_home::private_home(&mut vm, "timers-resent");
+        crate::startup::resume_loadup(&mut vm, crate::startup::Launch::GnuOnly, loadup).unwrap();
+        let printed = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
+        printed(&mut vm, "(setq timer-list nil timer-idle-list nil romacs-gc-idle-delay nil heard nil) (message \"%s\" \"Compilation finished\")");
+        crate::echo::show_current_message(&mut vm).unwrap();
+        printed(&mut vm, "(setq romacs-echo-area-functions (list (lambda (text) (push text heard))))");
+        vm.timer_stop_idle();
+        printed(&mut vm, "(run-with-timer 0 nil (lambda () (message \"%s\" (format \"%s\" \"Compilation finished\"))))");
+        let again = idle(&mut vm, false).unwrap();
+        assert!(again.ran && again.message, "{again:?}");
+        crate::echo::sync_current_message(&mut vm).unwrap();
+        assert_eq!(printed(&mut vm, "(prog1 heard (setq romacs-echo-area-functions nil))"), "(\"Compilation finished\")");
+    }
+
     #[test]
     fn a_collection_at_a_commands_end_names_the_command() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(command_end_body).unwrap().join().unwrap();

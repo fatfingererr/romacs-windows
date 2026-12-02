@@ -334,11 +334,6 @@ the thunks that notify and report it."
 (defun romacs--isolate-effect (isolate event effect out)
   "Carry out EFFECT of EVENT on ISOLATE, into OUT (`romacs--isolate-apply')."
   (let ((id (romacs--isolate-id isolate)) (kind (car effect)))
-    ;; What the transition recorded so far is the frame's record: the
-    ;; frame that led to it settles before any signal, post or wait leaves
-    ;; the process (L1b §3.3); its callbacks settle it in any case
-    ;; (`romacs--isolate-notify').
-    (when (memq kind '(signal post kill-wait hup)) (romacs--settle-take))
     (cond ((eq kind 'signal)
            (condition-case nil (romacs--isolate-signal id (nth 1 effect)) (error nil)))
           ((eq kind 'end) (romacs--isolate-end-mark isolate (nth 1 effect)))
@@ -430,9 +425,12 @@ worker checked for its end."
 (defun romacs--isolate-forget-world (reason world)
   "Forget WORLD, which a worker could not adopt for REASON, when
 `isolate-world' still names it: later workers boot from source
-\(`romacs--isolate-boot-arguments'), none of them refused again."
-  (when (equal isolate-world world)
-    (setq isolate-world nil romacs--isolate-world-refusal (list reason world))))
+\(`romacs--isolate-boot-arguments'), none of them refused again.  A live
+image, WORLD (live . GENERATION), is no world: that generation is not
+adopted again (`romacs--live-image-refused'), and the world stays."
+  (cond ((eq (car-safe world) 'live) (setq romacs--live-image-refused (cdr world)))
+        ((equal isolate-world world)
+         (setq isolate-world nil romacs--isolate-world-refusal (list reason world)))))
 
 (defun romacs--isolate-end-mark (isolate signal)
   "ISOLATE ends by itself from now, SIGNAL (nil, 15, 9) the last sent it:

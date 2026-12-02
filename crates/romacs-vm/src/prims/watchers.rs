@@ -80,8 +80,11 @@ fn get_variable_watchers(cx, symbol: Value) {
 }}
 
 defsubr! { name = "set-buffer-redisplay", gnu = "xdisp.c:922", effect = Global,
-fn set_buffer_redisplay(cx, _symbol: Value, _newval: Value, _op: Value, _place: Value) {
-    // bset_redisplay: the next redisplay republishes the current buffer.
-    cx.request_redisplay();
+fn set_buffer_redisplay(cx, _symbol: Value, _newval: Value, _op: Value, place: Value) {
+    // bset_redisplay: the next redisplay republishes the buffer. A value
+    // local to a buffer (WHERE) republishes the windows showing it, none
+    // for a buffer no window shows (eldoc's documentation buffer); a
+    // default value, every window.
+    if place == Value::NIL { cx.request_redisplay(); } else { cx.windows().force_window_update(place)?; }
     Ok(Value::NIL)
 }}

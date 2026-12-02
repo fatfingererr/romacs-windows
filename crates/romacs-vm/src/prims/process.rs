@@ -347,7 +347,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
         let name = cx.symbol_name(sigcode)?;
         crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
     };
-    let result = if cx.issue(crate::host::Class::Escape, || crate::host::kill(pid as i32, signo)).is_ok() { 0 } else { -1 };
+    let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
     Ok(Value::integer(result).map_err(Fault::Error)?)
 }}
 
@@ -689,7 +689,7 @@ fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Va
     let numeric = if hint == Value::NIL { false }
         else if hint == cx.intern("numeric") { true }
         else { return Err(Fault::Error("Unsupported hints value".into())) };
-    match cx.wait("network-lookup-address-info", || crate::host::lookup_addresses(&text, family, numeric)) {
+    match crate::host::lookup_addresses(&text, family, numeric) {
         Ok(addresses) => {
             let items: Vec<Value> = addresses.into_iter().map(|a| address_vector(cx, a)).collect();
             Ok(Step::Done(cx.coding_list(&items)))

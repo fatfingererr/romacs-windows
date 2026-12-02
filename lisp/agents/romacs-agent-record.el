@@ -93,9 +93,11 @@ event carries them: plists of :path :kind (image, file or capture) :alt
 STEER is non-nil when the journal already records a turn under way."
   (let ((request (gethash "romacsRequest" input))
         (messages (romacs-agent--messages-of (gethash "romacsMessages" input)))
-        (own (romacs-agent--value (gethash "romacsOwn" input))))
+        (own (romacs-agent--value (gethash "romacsOwn" input)))
+        (queued (romacs-agent--value (gethash "romacsQueued" input))))
     (when (or request messages)
       (append (and request (list :request request))
+              (and (stringp queued) (list :queued queued))
               (and messages (list :messages messages))
               (and own (list :own own))
               (and steer (list :steer t))))))
@@ -166,12 +168,20 @@ STEER is non-nil when the journal already records a turn under way."
 
 (defun romacs-agent--record-note-events (note)
   "Translate the journal NOTE to events in order."
-  (if (equal (gethash "type" note) "plan")
-      (let ((on (eq (gethash "on" note) t)))
-        (list (list :type 'plan-switch :on on)
-              (list :type 'status :text (if on "plan mode" "plan mode off"))))
-    (when-let* ((event (romacs-agent--record-note-event note)))
-      (list event))))
+  (pcase (gethash "type" note)
+    ("plan"
+     (let ((on (eq (gethash "on" note) t)))
+       (list (list :type 'plan-switch :on on)
+             (list :type 'status :text (if on "plan mode" "plan mode off")))))
+    ("mode"
+     (let ((mode (gethash "mode" note))
+           (label (gethash "label" note)))
+       (list (list :type 'plan-switch :on (equal mode "plan"))
+             (list :type 'mode :permission-mode mode)
+             (list :type 'status :text (format "mode: %s" (or label mode))))))
+    (_
+     (when-let* ((event (romacs-agent--record-note-event note)))
+       (list event)))))
 
 (provide 'romacs-agent-record)
 ;;; romacs-agent-record.el ends here

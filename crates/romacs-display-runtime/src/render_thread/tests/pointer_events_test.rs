@@ -39,7 +39,6 @@ fn native_titlebar_is_not_a_menu_hit_and_popup_anchor_stays_frame_local() {
     let mut render = GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(frame));
     let SurfaceState::Drawable(surface) =

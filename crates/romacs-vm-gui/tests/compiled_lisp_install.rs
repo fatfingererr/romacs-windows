@@ -1,4 +1,4 @@
-//! An installer's `--compile-lisp-tree`, as forge's install runs it: the
+//! An installer's `--compile-lisp-tree`, as an install runs it: the
 //! executable in an installation's `bin/` with its fresh compiled-Lisp
 //! store beside it, the runtime tree in `share/romacs` (a copy of the
 //! checkout's lisp/ and etc/, as an installation has), and the installer's
@@ -66,7 +66,7 @@ fn an_installers_tree_compile_keys_by_the_world_its_first_compile_built() {
         let copied = Command::new("cp").args(["-a", "--reflink=auto"]).arg(checkout.join(dir)).arg(&share).status().unwrap();
         assert!(copied.success(), "copying {dir}");
     }
-    // forge's `isolated_environment`: this process's environment without
+    // An install's isolated environment: this process's environment without
     // its ROMACS_ variables, a user's LOGNAME and USER.
     let user = |command: &mut Command| {
         command.current_dir(&root)
@@ -132,7 +132,7 @@ fn an_installers_tree_compile_keys_by_the_world_its_first_compile_built() {
             .map(|log| log.lines().filter(|line| line.ends_with(name)).count()).sum()
     };
     let (theme, dired) = ("/etc/themes/romacs-theme-rum.el", "/lisp/dired-x.el");
-    // The installation's top directory as forge's install lays it out:
+    // The installation's top directory as an install lays it out:
     // lisp/, gnu-lisp and etc/ linking share/romacs's, the tree and Lisp
     // directory a launcher names.
     for (link, dir) in [("lisp", "lisp"), ("gnu-lisp", "lisp"), ("etc", "etc")] {

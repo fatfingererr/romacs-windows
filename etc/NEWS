@@ -59,6 +59,28 @@ It is loaded after init hooks only when no theme is enabled.  Set
 or to another theme name to choose a different fallback.  Batch sessions
 keep their unthemed defaults.
 
+---
+** Romacs wraps long lines at words by default.
+Every buffer whose mode does not truncate its lines wraps them at the
+window's edge, at word boundaries: text, Markdown, Org, mail, agent
+chats and code, in side-by-side windows too.  'global-visual-line-mode'
+is on, so 'C-a', 'C-e' and 'C-k' act on the rows shown.  Tables and
+lists keep truncating: buffers whose mode truncates (ibuffer,
+'tabulated-list-mode', completion candidates), Org column view, Picture
+mode, terminals, and the modes in the new option
+'romacs-wrap-excluded-modes' (the Org agenda, Dired, Hexl, DocView,
+Image-Dired thumbnails and '*Completions*').  'toggle-truncate-lines'
+still switches one buffer, and 'turn-on-visual-line-mode' is unchanged.
+For GNU's behavior, put
+
+    (global-visual-line-mode -1)
+    (setq-default word-wrap nil
+                  truncate-partial-width-windows 50)
+    (setq org-startup-truncated t)
+
+in your init file, or '(romacs-defaults-mode -1)' for all of GNU's
+defaults.
+
 ** In compatible terminals, 'xterm-mouse-mode' is turned on by default.
 For these terminals the mouse will work by default.  A compatible
 terminal is one that supports Emacs setting and getting the OS selection

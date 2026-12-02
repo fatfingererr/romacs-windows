@@ -1,8 +1,8 @@
 #!/bin/sh
-# Only the merge queue (romacs-merge) and a release move the development and
-# release branches; a release sets ROMACS_LAND=1.  Any other session works on
-# its own branch in its own worktree and lands it through the merge queue.
-# `tools/git-setup` installs this hook.
+# Any session lands on beta itself: merge beta into its branch, check, then
+# move beta forward (git update-ref refs/heads/beta NEW OLD).  beta only moves
+# forward and is never deleted.  master moves only at a release, which sets
+# ROMACS_LAND=1.  `tools/git-setup` installs this hook.
 [ "$1" = prepared ] || exit 0
 [ "${ROMACS_LAND:-}" = 1 ] && exit 0
 # Packing refs (git pack-refs, run by gc and maintenance) moves a ref between
@@ -17,21 +17,20 @@ command=$(xargs -0 sh -c 'shift
     esac
   done' git < /proc/$PPID/cmdline 2>/dev/null)
 [ "$command" = pack-refs ] && exit 0
-# The merge queue itself: an ancestor running python with romacs-merge as its
-# script.  A command line merely naming it elsewhere does not count.
-pid=$PPID
-for _ in 1 2 3 4 5 6; do
-  set -- $(tr '\0' '\n' < /proc/$pid/cmdline 2>/dev/null | head -2)
-  case "${1##*/}" in
-    python*) [ "${2##*/}" = romacs-merge ] && exit 0 ;;
-  esac
-  pid=$(awk '{print $4}' /proc/$pid/stat 2>/dev/null); [ -n "$pid" ] && [ "$pid" -gt 1 ] || break
-done
+zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   case "$ref" in
-    refs/heads/beta|refs/heads/master|refs/heads/work/daily-driver)
-      echo "romacs: $ref moves only through the merge queue (a branch in its own worktree, checked, then submitted); master only at a release." >&2
+    refs/heads/master)
+      echo "romacs: master moves only at a release (ROMACS_LAND=1)." >&2
       exit 1 ;;
+    refs/heads/beta)
+      case "$new" in $zero|"") echo "romacs: beta is never deleted." >&2; exit 1 ;; esac
+      # No expected value given: judge against beta as it is now.
+      case "$old" in $zero|"") old=$(git rev-parse -q --verify refs/heads/beta) || continue ;; esac
+      [ "$old" = "$new" ] && continue
+      git merge-base --is-ancestor "$old" "$new" 2>/dev/null || {
+        echo "romacs: beta only moves forward; merge beta into your branch and retry." >&2
+        exit 1; } ;;
   esac
 done
 exit 0
