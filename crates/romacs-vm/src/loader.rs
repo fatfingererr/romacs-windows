@@ -918,14 +918,15 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
             break;
         };
         ordinal += 1;
-        let form_source = String::from_utf8_lossy(&source[at + begin..at + used]);
+        // The form's text, for a build's site and an error: copied only then.
+        let form_source = || String::from_utf8_lossy(&source[at + begin..at + used]);
         let form = form?;
         line += source[counted..at + begin].iter().filter(|b| **b == b'\n').count();
         counted = at + begin;
         let step = m.leaf((step_file, ordinal, at + begin, line), |vm, (file, ordinal, byte, line)| vm.loader.enter_step(file, ordinal, byte, line));
         let site = crate::host::enter_site(|| crate::host::Site {
             file: path.to_string_lossy().into_owned(), line,
-            head: form_source.trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
+            head: form_source().trim_start().lines().next().unwrap_or("").chars().take(80).collect(),
         });
         let evaluated = eval_toplevel(m, gc.by_ref(), &form, 0, out);
         let evaluated = m.leaf((evaluated, &form), |vm, (evaluated, form)| vm.world_form_finished(evaluated, form));
@@ -933,6 +934,7 @@ fn eval_file_forms<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, 
         match evaluated {
             Ok(()) => m.leaf((step, path, line), Vm::form_done),
             Err(e) => {
+                let form_source = form_source();
                 m.leaf((step, e.clone(), form_source.to_string()), |vm, (step, error, source)| vm.loader.step_failed(step, error, source));
                 return Err(format!(
                     "{}: line {} form {}: {}: {e}",
