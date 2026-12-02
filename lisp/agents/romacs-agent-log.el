@@ -342,6 +342,10 @@ composer shows first; nil when it shows the draft.")
 made on its first send, kept until it is accepted, so a retry is the same draft.")
 (defvar-local romacs-agent-log--sending nil
   "The draft id of the draft being sent, until its answer comes; nil when none is.")
+(defvar-local romacs-agent-log--drawn-ahead nil
+  "The prompts drawn as they were accepted, their records not come yet,
+\(DRAFT-ID START . END), START and END markers around each: drawn then,
+not again, its record's seq and turn put on it (`romacs-agent-log--prompt').")
 (defvar-local romacs-agent-log--draft-kept nil
   "The composer's text as M-p first found it, given back past the newest.")
 (defvar-local romacs-agent-log--filled nil
@@ -1426,10 +1430,19 @@ words: the messages Romacs delivered, else what its text says it is."
 
 (defun romacs-agent-log--prompt (event)
   "Draw input EVENT: the user's message, opening a round, or what came
-from elsewhere, opening one of its own."
+from elsewhere, opening one of its own.  One drawn as it was
+sent (`romacs-agent-log--drawn-ahead') is not drawn again."
   (if-let* ((incomings (romacs-agent-log--incomings event)))
       (dolist (incoming incomings) (romacs-agent-log-rounds-incoming event incoming))
-    (romacs-agent-log--prompt-own event)))
+    (if-let* ((ahead (assoc (plist-get event :queued) romacs-agent-log--drawn-ahead)))
+        (pcase-let ((`(,_ ,start . ,end) ahead))
+          (setq romacs-agent-log--drawn-ahead (delq ahead romacs-agent-log--drawn-ahead))
+          (romacs-agent-log--writing
+            (when-let* ((seq (plist-get event :seq))) (put-text-property start end 'romacs-agent-log-seq seq))
+            (when-let* ((request (plist-get event :request))) (put-text-property start end 'romacs-agent-log-turn request)))
+          (set-marker start nil)
+          (set-marker end nil))
+      (romacs-agent-log--prompt-own event))))
 
 (defun romacs-agent-log--prompt-own (event)
   "Draw input EVENT, the user's own message, the images it links under it."
@@ -2029,11 +2042,12 @@ drew forgotten, its markers let go, its composer kept."
     (set-marker (romacs-agent-log-ask-start ask) nil)
     (set-marker (romacs-agent-log-ask-end ask) nil))
   (dolist (owed romacs-agent-log--ended-asks) (set-marker (romacs-agent-log-owed-at owed) nil))
+  (pcase-dolist (`(,_ ,start . ,end) romacs-agent-log--drawn-ahead) (set-marker start nil) (set-marker end nil))
   (romacs-agent-log--writing
     (delete-region (point-min) romacs-agent-log--end))
   (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
         romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
-        romacs-agent-log--prompts nil romacs-agent-log--seq 0
+        romacs-agent-log--prompts nil romacs-agent-log--seq 0 romacs-agent-log--drawn-ahead nil
         romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil
         romacs-agent-log--thinking-overrides nil))
 
@@ -2305,20 +2319,37 @@ send unanswered, `romacs-agent-remote--unconfirmed'), and how it goes."
   (romacs-agent-log--lock nil)
   (romacs-agent-log--separator t))
 
-(defun romacs-agent-log--draft-answered (chat answer &optional slash-name)
+(defun romacs-agent-log--draw-sent (answer slash-name steer)
+  "Draw the draft ANSWER accepted as written, at once: its record, which
+names its draft id, comes once its supervisor keeps it, and is not drawn
+again.  Not one waiting in the queue (its row shows it), a slash command
+\(SLASH-NAME), a followed chat's (its item has another id) or a per-turn
+harness's (its prompt's record names no item).  STEER: sent into a
+turn under way."
+  (let ((session romacs-agent-log--session))
+    (unless (or (plist-get answer :queued) (plist-get answer :command) slash-name
+                (not (romacs-agent-log--commands-p)) (romacs-agent--per-turn-p session))
+      (let ((start (copy-marker romacs-agent-log--end)))
+        (romacs-agent-log--prompt-own (list :text (romacs-agent-log--draft) :steer steer))
+        (push (cons (plist-get answer :draft-id) (cons start (copy-marker romacs-agent-log--end)))
+              romacs-agent-log--drawn-ahead)))))
+
+(defun romacs-agent-log--draft-answered (chat answer &optional slash-name steer)
   "CHAT's draft has ANSWER (`romacs-agent-submit'), when it is still the
 one CHAT sends: writable again, and emptied once accepted, else kept,
 the refusal or its being unconfirmed said (`romacs-agent-log--not-sent').
 It keeps its id, so a retry is the same draft, but
 for a `conflict': its id's earlier text was sent, so this text takes a
-new one.  SLASH-NAME names a recognized slash command sent directly."
+new one.  SLASH-NAME names a recognized slash command sent directly;
+STEER, that it was sent into a turn under way."
   (when (buffer-live-p chat)
     (with-current-buffer chat
       (when (and romacs-agent-log--sending (equal romacs-agent-log--sending (plist-get answer :draft-id)))
         (romacs-agent-log--sending-ended)
         (when (eq (plist-get answer :reason) 'conflict) (setq romacs-agent-log--draft-id nil))
         (if (eq (plist-get answer :status) 'accepted)
-            (progn (romacs-agent-log--sent)
+            (progn (romacs-agent-log--draw-sent answer slash-name steer)
+                   (romacs-agent-log--sent)
                    (when-let* ((cmd (or (plist-get answer :command) slash-name))
                                ((romacs-agent-composer-slash-spec cmd)))
                      (let ((said (plist-get answer :message)))
@@ -2347,7 +2378,8 @@ queued message the composer holds to edit goes back in its place instead
                    (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
                                                  (list :draft-id romacs-agent-log--draft-id :kind kind :text text
                                                        :attachments nil)
-                                                 (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name)))
+                                                 (let ((steer (romacs-agent-log--running-p)))
+                                                   (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name steer))))
                           (setq asked t))
                  (unless asked (romacs-agent-log--sending-ended))))))))
 
