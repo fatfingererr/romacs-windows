@@ -779,9 +779,9 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            let saved = self.vm.permanent_symbol_names.get(&v.0).or_else(||
-                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot)));
-            if let Some(view) = saved.and_then(|&name| self.vm.str_view(name)) { return f(view); }
+            let saved = self.vm.kept_symbol_name(v).or_else(||
+                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot).copied()));
+            if let Some(view) = saved.and_then(|name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
         /// Whether the current buffer's text is multibyte (a unibyte buffer
@@ -1769,7 +1769,7 @@ mod leaf {
             self.vm.obarray_next(table, bucket, current)
         }
         pub fn symbol_name_value(&mut self, symbol: Value) -> super::Out {
-            if let Some(&name) = self.vm.permanent_symbol_names.get(&symbol.0) { return Ok(name); }
+            if let Some(name) = self.vm.kept_symbol_name(symbol) { return Ok(name); }
             if let Ok(slot) = self.symbol_slot(symbol)
                 && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
             let name = self.symbol_name(symbol)?;

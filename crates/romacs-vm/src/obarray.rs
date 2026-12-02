@@ -193,10 +193,16 @@ impl Vm {
         }
         self.names.get_bytes(key).map(|&s| Value::reference(s + 1, 7))
     }
-    /// Keep a name on a permanent symbol slot, including across a minor GC.
+    /// Keep NAME as SYMBOL's name, including across a minor GC: for good
+    /// on an interned symbol, while the string lives on any other.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
-        self.permanent_symbol_names.insert(symbol.0, name);
+        let interned = symbol.index_if(7).is_some_and(|n| self.in_initial_obarray(n - 1));
+        if interned { &mut self.permanent_symbol_names } else { &mut self.uninterned_symbol_names }.insert(symbol.0, name);
         self.names_added.push(name);
+    }
+    /// The name `keep_symbol_name' kept for SYMBOL.
+    pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
+        self.permanent_symbol_names.get(&symbol.0).or_else(|| self.uninterned_symbol_names.get(&symbol.0)).copied()
     }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
