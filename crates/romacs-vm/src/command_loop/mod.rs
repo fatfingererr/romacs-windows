@@ -33,6 +33,7 @@ mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
 pub(crate) use idle::idle_round;
+pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
 pub(crate) use step::{command_loop_step, reset};
 pub(crate) use turn::command_loop_prologue;
@@ -156,7 +157,7 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
 /// call, as `Name`s: their slots are captured once per VM, on the loop's
 /// first use (`Reads::slots`), so a key looks no name up.
 macro_rules! names {
-    ($($(#[$doc:meta])* $id:ident = $name:literal,)*) => {
+    ($($(#[$doc:meta])* $id:ident = $name:expr,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub(crate) enum Name { $($id,)* }
         /// How many names the loop captures.
@@ -241,6 +242,11 @@ names! {
     LastNonmenuEvent = "last-nonmenu-event",
     QuitFlag = "quit-flag",
     UnreadCommandEvents = "unread-command-events",
+    UnreadPostInputMethodEvents = "unread-post-input-method-events",
+    UnreadInputMethodEvents = "unread-input-method-events",
+    UnreadSwitchFrame = crate::frame::UNREAD_SWITCH_FRAME,
+    EchoAreaMessage = crate::prim::ECHO_AREA_MESSAGE,
+    ProcessAlist = crate::subprocess::PROCESS_ALIST,
     InhibitRecordChar = "inhibit--record-char",
     RomacsKbdMacroEvents = "romacs--kbd-macro-events",
     RomacsKeyReadFunctions = "romacs--key-read-functions",
@@ -261,7 +267,6 @@ names! {
     OverridingLocalMap = "overriding-local-map",
     // The idle round's (idle.rs).
     NoRecord = "no-record",
-    InhibitQuit = "inhibit-quit",
     AutoSaveInterval = "auto-save-interval",
     AutoSaveTimeout = "auto-save-timeout",
     NumNonmacroInputEvents = "num-nonmacro-input-events",
@@ -293,6 +298,23 @@ names! {
     RomacsPointer = "romacs-pointer",
     RomacsPointerEvent = "romacs--pointer-event",
     RomacsPointerLast = "romacs--pointer-last",
+    AsciiCharacter = "ascii-character",
+    EventSymbolElementMask = "event-symbol-element-mask",
+    ExecutingKbdMacroIndex = "executing-kbd-macro-index",
+    HelpEcho = "help-echo",
+    InhibitInteraction = "inhibit-interaction",
+    InhibitQuit = "inhibit-quit",
+    InhibitedInteraction = "inhibited-interaction",
+    InputMethodFunction = "input-method-function",
+    InputMethodPreviousMessage = "input-method-previous-message",
+    InputMethodUseEchoArea = "input-method-use-echo-area",
+    KeyboardTranslateTable = "keyboard-translate-table",
+    LastInputEvent = "last-input-event",
+    RomacsClearEcho = "romacs--clear-echo",
+    List = "list",
+    RomacsHostInput = "romacs--host-input",
+    RomacsReadBatchInput = "romacs--read-batch-input",
+    RomacsStoreKbdMacroChar = "romacs--store-kbd-macro-char",
 }
 
 /// NAME's symbol slot, every name's captured on first use.
