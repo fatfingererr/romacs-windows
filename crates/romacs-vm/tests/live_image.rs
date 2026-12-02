@@ -180,9 +180,16 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert_eq!(counts(&vm), ran, "the VM is as it was after an abandoned pass");
     assert!(!vm.live_image_copying(), "no pass runs after an abandoned one");
     // Input abandons a pass at once, its arena emptied by a thread of its
-    // own, which the next pass waits for.
+    // own, which the next pass waits for. Meanwhile one save arena a
+    // process: another VM's pass is refused while this one's holds it.
     ask(&mut vm, &dir);
     assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Copying);
+    let mut other = Vm::new();
+    eval(&mut other, &format!("(romacs--live-image-start {:?} {:?})", dir.to_str().unwrap(), hex(&WORLD)));
+    assert!(!other.live_image_begin(Vm::live_image_clock()), "a second pass in one process is refused");
+    assert!(eval(&mut other, "(plist-get (romacs--live-image-state) :why)").contains("another pass holds the save arena"));
+    drop(other);
+    assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Copying, "the first pass goes on");
     vm.live_image_abandon("input arrived");
     assert!(!vm.live_image_copying(), "an abandoned pass ends at once");
     // The next image holds the new value; the one before stays while a

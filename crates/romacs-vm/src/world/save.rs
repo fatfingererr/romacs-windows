@@ -318,13 +318,16 @@ fn sweep_dead(dir: &std::path::Path) {
 }
 
 /// The PID a live image's file NAME names, `live-PID.GENERATION.rwi` or
-/// `.tmp`; None for any other name.
+/// `.tmp`, each number decimal digits alone, and the PID one a process may
+/// have (above 0, within an i32); None for any other name. A session names
+/// its images by its own PID (`image_path`).
 fn image_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("live-")?;
     let rest = rest.strip_suffix(".rwi").or_else(|| rest.strip_suffix(".tmp"))?;
     let (pid, generation) = rest.split_once('.')?;
-    generation.parse::<u32>().ok()?;
-    pid.parse().ok()
+    let digits = |text: &str| (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse::<u32>().ok()).flatten();
+    digits(generation)?;
+    digits(pid).filter(|&pid| pid > 0 && i32::try_from(pid).is_ok())
 }
 
 /// The file of this session's live image at GENERATION in DIR.
@@ -350,6 +353,9 @@ impl Drop for Closing {
 /// (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
     let closing = Closing;
+    // Declared after the guard, so a panic drops the copy, whose blocks are
+    // the arena's, before the arena is given back.
+    let copy = copy;
     // Off a busy machine's CPUs while the session's threads want them: a
     // profile on a saturated host saw the session's threads wait on the run
     // queue behind the writer.
