@@ -138,6 +138,8 @@ known! {
     Quit = "quit",
     Error = "error",
     TopLevel = "top-level",
+    // The reader's shorthand table (reader/build.rs).
+    ReadSymbolShorthands = "read-symbol-shorthands",
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
     Keymap = "keymap",
