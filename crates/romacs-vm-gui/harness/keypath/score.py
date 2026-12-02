@@ -45,16 +45,41 @@ def ink(cell: bytes) -> bytes:
                  and not caret_light(cell[i:i+3]) for i in range(0, len(cell), 4))
 
 
+def caret_pixels(frame: Frame) -> list[tuple[int, int]]:
+    """The (x, y) of each magenta caret pixel in FRAME's region."""
+    width = frame.roi[2]
+    return [(index % width, index // width) for match in MAGENTA.finditer(frame.pixels)
+            if match.start() % 4 == 0 for index in [match.start() // 4]]
+
+
 def cursor(frame: Frame) -> Box | None:
     if frame.pixels is None:
         return None
-    left, top, width, _ = frame.roi
-    hits = [(index % width, index // width) for match in MAGENTA.finditer(frame.pixels)
-            if match.start() % 4 == 0 for index in [match.start() // 4]]
+    left, top, _, _ = frame.roi
+    hits = caret_pixels(frame)
     if not hits:
         return None
     xs, ys = zip(*hits)
     return left + min(xs), top + min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+
+# The widest empty run of columns or rows one caret can show inside its
+# box: a glyph's stroke drawn over a block caret in the background colour.
+CARET_GAP = 2
+
+
+def widest_gap(values) -> int:
+    """The longest run of integers missing between VALUES' least and greatest."""
+    ordered = sorted(set(values))
+    return max((b - a - 1 for a, b in zip(ordered, ordered[1:])), default=0)
+
+
+def carets_apart(frame: Frame) -> bool:
+    """Whether FRAME's magenta pixels leave more than CARET_GAP whole columns
+    or rows empty inside their box: two carets, not one of whatever size or
+    shape, nor one a glyph is drawn over."""
+    hits = caret_pixels(frame) if frame.pixels is not None else []
+    return bool(hits) and max(widest_gap(x for x, _ in hits), widest_gap(y for _, y in hits)) > CARET_GAP
 
 
 def crop(frame: Frame, cell: Box) -> bytes | None:

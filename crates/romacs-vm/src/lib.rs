@@ -214,6 +214,7 @@ mod threaded;
 
 mod expand;
 mod match_save;
+mod prim_call;
 mod save_excursion;
 mod closure_key;
 mod numbers;
@@ -725,6 +726,14 @@ enum Primitive {
 /// The file declaring [`PRIMITIVES`], relative to the source tree.
 pub(crate) const PRIMITIVES_FILE: &str = file!();
 /// A lib.rs primitive's name, for the gap probe (`gap_probe`).
+/// One past the largest legacy primitive's ordinal.
+pub(crate) fn legacy_primitive_count() -> usize {
+    PRIMITIVES.iter().map(|&(_, p)| p as usize + 1).max().unwrap_or(0)
+}
+/// Every legacy primitive.
+pub(crate) fn legacy_primitives() -> impl Iterator<Item = Primitive> {
+    PRIMITIVES.iter().map(|&(_, p)| p)
+}
 pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
     PRIMITIVES.iter().find(|(_, p)| *p == primitive).map_or("(legacy)", |(name, _)| name)
 }

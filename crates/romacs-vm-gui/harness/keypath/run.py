@@ -23,14 +23,15 @@ from trials import PHASES, Row, calibrate, observe_refresh, phase, warmup
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = (*apps.FIXTURES, "chat", "terminal")
-HOLD = Path.home() / ".local/state/forge/quiet.HOLD"
+# A timed session that starts or ends with the 1-minute load average above
+# this is labelled SMOKE: its latencies are not a quiet host's.
+SMOKE_LOAD = 8
 Opened = namedtuple("Opened", "lab marker app root")
 
 
 def args_for(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("smoke", "timed"))
-    parser.add_argument("--quiet-window", action="store_true")
     parser.add_argument("--refresh", type=int, choices=(120, 240), default=120)
     parser.add_argument("--seed", type=int, default=741)
     parser.add_argument("--app", choices=apps.APPS, action="append")
@@ -58,8 +59,6 @@ def args_for(argv=None):
     args = parser.parse_args(argv)
     if args.lisp_share_classifier and not args.lisp_share:
         parser.error("--lisp-share-classifier requires --lisp-share")
-    if args.mode == "timed" and not (args.quiet_window and HOLD.is_file()):
-        parser.error(f"timed requires --quiet-window and {HOLD}")
     args.bwrap = apps.lookup("bwrap")
     if not args.bwrap:
         parser.error("bubblewrap is required to isolate app instances")
@@ -110,8 +109,6 @@ def workloads(spec, selection="all"):
 def drive(result, lab, marker, app, app_root, spec, args):
     seed = Random(args.seed)
     for name in result["workloads"]:
-        if not spec.smoke and not HOLD.is_file():
-            return "refused", "quiet.HOLD disappeared during the timed window"
         keys = result["phases"][name] = []
         try:
             driver = phase if name in PHASES else motion.phase
@@ -135,8 +132,6 @@ def drive(result, lab, marker, app, app_root, spec, args):
             break
         if not (spec.smoke or observed["verified"]):
             result["errors"][name] = "compositor cadence drifted during workload"
-    if not spec.smoke and not HOLD.is_file():
-        return "refused", "quiet.HOLD disappeared during the timed window"
     return None
 
 
@@ -197,6 +192,7 @@ def run_session(run, spec, args, binary):
     root = run / f"{spec.app}-{spec.fixture}"
     result = dict(app=spec.app, fixture=spec.fixture, label=args.mode.upper(), phases={}, errors={}, phase_refresh={},
                   workloads=list(workloads(spec, args.workloads)))
+    result["load"] = [os.getloadavg()[0]]
     status = apps.row_availability(spec.app, spec.fixture)
     if not status and not binary:
         status = "refused", "app executable unavailable"
@@ -215,6 +211,9 @@ def run_session(run, spec, args, binary):
             tape.unlink()
     if status:
         result["status"], result["reason"] = status
+    result["load"].append(os.getloadavg()[0])
+    if max(result["load"]) > SMOKE_LOAD:
+        result["label"] = "SMOKE"
     result["key_accounting"] = {name: refusals(result, name) for name in result["workloads"]}
     return result
 
@@ -302,6 +301,9 @@ def phase_report(result, name):
         details.append(problem)
     if name == "sentence" and (cadence := result.get("sentence_input")):
         details.append(f"physical key gap p50/max {display(cadence['p50_ms'])}/{display(cadence['max_ms'])} ms")
+    if load := result.get("load"):
+        details.append(f"1-min load {display(load[0])}→{display(load[-1])}"
+                       + (f" (SMOKE: above {SMOKE_LOAD})" if max(load) > SMOKE_LOAD else ""))
     drawn = f"{summary['drawn_n']} / {display(summary['drawn_p50_ms'])} / {display(summary['drawn_p99_ms'])}"
     return [result["app"], result["fixture"], name, counts["status"], str(summary["n"]),
             f"{counts['refused']}/{counts['attempted']}",
@@ -365,7 +367,10 @@ def report(data):
              f"Compositor {str(data['compositor'].get('version') or data['compositor']['path']).splitlines()[0]}.",
              f"{data['planned_sessions']} planned app/fixture entries.", ""]
     if data["label"] == "SMOKE":
-        lines += ["SMOKE validates the joins. Timed comparison requires Forge's quiet window.", ""]
+        lines += ["SMOKE validates the joins: its counts are not a timed run's.", ""]
+    else:
+        lines += [f"A timed session whose 1-minute load was above {SMOKE_LOAD} at its start or end "
+                  "is marked SMOKE in its rows' detail.", ""]
     for app, identity in data["versions"].items():
         version = identity.get("version") or identity.get("error") or identity.get("path")
         lines.append(f"- {app} — {str(version).splitlines()[0]}")

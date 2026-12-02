@@ -53,7 +53,7 @@
   (let ((at romacs-agent-log--end) (rows nil))
     (while (setq at (text-property-not-all at romacs-agent-log--input 'romacs-agent-log-queued nil))
       (let ((end (or (next-single-property-change at 'romacs-agent-log-queued nil romacs-agent-log--input) romacs-agent-log--input)))
-        (push (replace-regexp-in-string "\\`[ »<]*[0-9]+ +" "" (string-trim (buffer-substring-no-properties at end))) rows)
+        (push (replace-regexp-in-string "\\`[ »«]*[0-9]+ +" "" (string-trim (buffer-substring-no-properties at end))) rows)
         (setq at end)))
     (nreverse rows)))
 
