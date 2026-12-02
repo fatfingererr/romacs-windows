@@ -386,6 +386,7 @@ pub(super) struct DisplayState {
     pub(crate) read_unknown: bool,
     /// The redisplay trigger's lists, kept empty between checks so a
     /// check allocates nothing (`Vm::display_stale`).
+    #[snapshot(fresh)]
     trigger: display_trigger::TriggerLists,
     /// It read a string's characters and properties (`Vm::note_string').
     pub(crate) read_strings: bool,
