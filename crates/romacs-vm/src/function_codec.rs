@@ -205,8 +205,9 @@ fn write_environment(refs: &mut impl CodeRefs, out: &mut Writer, layout: Option<
     out.byte(1);
     out.byte(u8::from(layout.bare_context));
     out.n(layout.specials.len());
-    for name in &layout.specials {
-        out.n(refs.name(name));
+    for &slot in layout.specials.iter() {
+        let name = refs.vm().symbol_names[slot].clone();
+        out.n(refs.name(&name));
     }
     out.n(layout.slots.len());
     for slot in &layout.slots {
@@ -428,10 +429,9 @@ fn read_environment(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) 
     }
     let bare_context = r.byte()? != 0;
     let special_count = r.count()?;
-    let specials = (0..special_count).map(|_| {
-        let slot = *symbols.names.get(r.n()?).ok_or("bad local special")?;
-        Ok(vm.symbol_names[slot].clone())
-    }).collect::<Result<Vec<_>>>()?;
+    let specials = (0..special_count)
+        .map(|_| symbols.names.get(r.n()?).copied().ok_or_else(|| "bad local special".into()))
+        .collect::<Result<std::sync::Arc<[usize]>>>()?;
     if r.count()? != captures {
         return Err("capture layout does not match the body".into());
     }

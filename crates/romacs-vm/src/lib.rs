@@ -2599,10 +2599,11 @@ impl Vm {
                 .collect();
         }
         let macros = self.function_record();
+        let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
         let id = self.install_function(Function {
             capture_mutations,
             mapped_code: None,
-            environment: Some(self.capture_layout(&names, outer, local_specials, Some(&b.code))),
+            environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next),
             regs: b.next,
             captures: names.len(),
@@ -2702,6 +2703,7 @@ impl Vm {
             interpreting: self.mutator.interpreting_source,
         };
         let macros = self.lazy_record();
+        let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let id = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -2713,7 +2715,7 @@ impl Vm {
             rest,
             sites: vec![],
             dynamic: Some(self.mutator.dynamic_scope),
-            environment: Some(self.capture_layout(&names, &b.env, &b.local_specials, None)),
+            environment: Some(environment),
             lazy: Some(Arc::new(lazy)),
             pending: None,
             params: Some(args.to_vec()),
