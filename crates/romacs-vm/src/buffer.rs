@@ -628,14 +628,19 @@ impl Vm {
             _ => Err("buffer required".into()),
         }
     }
-    /// A native buffer identity, stable across GC and changes to its text.
-    pub(super) fn busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
+    /// The published owner identity, as read by the display.
+    pub(super) fn busy_buffer_id(&self, buffer: Value) -> Option<u64> {
+        let id = self.buffer_state(buffer).ok()?.display_id;
+        (id != 0).then_some(id)
+    }
+
+    /// Publish an identity on the first parked turn in BUFFER.
+    pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
+        if let Some(id) = self.busy_buffer_id(buffer) { return Some(id); }
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let state = self.buffer_state_mut(buffer).ok()?;
-        if state.display_id == 0 {
-            state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
-        }
+        state.display_id = NEXT.fetch_add(1, Ordering::Relaxed);
         Some(state.display_id)
     }
 

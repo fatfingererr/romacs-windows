@@ -138,6 +138,14 @@ fn clock_at(now: EventTime) -> u64 {
     u64::try_from(now.saturating_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BUSY_OWNER_STORES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn busy_owner_stores() -> u64 { BUSY_OWNER_STORES.get() }
+
 impl QuitSignal {
     /// A physical key was published to the live input queue.
     pub fn note_busy_input(&self) {
@@ -164,6 +172,8 @@ impl QuitSignal {
     }
 
     pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
+        #[cfg(test)]
+        BUSY_OWNER_STORES.set(BUSY_OWNER_STORES.get() + 1);
         if depth == 0 {
             self.busy_owner.store(owner, Ordering::Release);
         } else if let Ok(mut owners) = self.nested_owners.lock() {
