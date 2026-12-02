@@ -227,8 +227,6 @@ impl Backtrace {
         }
     }
 }
-/// The variable a disabled binding binds (`Vm::backtrace_disable_binding`).
-const INERT_BINDING: &str = "#:vm2-inert-binding";
 /// One step of `backtrace-eval`'s unrewind, in the order the stack made
 /// them: a dynamic binding at a depth, or an excursion record.
 #[derive(Clone, Copy)]
@@ -304,7 +302,7 @@ impl Vm {
     }
     /// Whether the binding at AT is of a buffer's Lisp local (GNU
     /// `SPECPDL_LET_LOCAL` of a variable without per-buffer native storage).
-    fn backtrace_lisp_local(&self, at: usize) -> bool {
+    pub(super) fn backtrace_lisp_local(&self, at: usize) -> bool {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         let (slot, _, _, kind) = self.mutator.dynamic[at];
         kind == Let::Local && !matches!(self.forwarding_ref(slot), Some(forwarded::Fwd::Buffer(_)))
@@ -378,7 +376,7 @@ impl Vm {
         let end = self.mutator.backtrace.frames[index + 1].dynamic;
         let bindings = self.mutator.backtrace.binding_range(start, end).to_vec();
         let mut values = Vec::with_capacity(bindings.len());
-        let inert = self.intern(INERT_BINDING);
+        let inert = self.intern(crate::binding_exchange::INERT_BINDING);
         for (at, symbol) in bindings {
             if symbol == inert || !self.backtrace_binding_live(at) {
                 continue;
@@ -393,7 +391,7 @@ impl Vm {
         Ok(values)
     }
     /// The current value of the binding of SLOT that OWNER and DEFAULT name.
-    fn backtrace_live_value(&mut self, slot: usize, owner: Value, default: bool) -> Result<Value> {
+    pub(super) fn backtrace_live_value(&mut self, slot: usize, owner: Value, default: bool) -> Result<Value> {
         let fwd = self.localized_forwarded(slot).or_else(|| self.forwarding_ref(slot));
         match fwd {
             Some(forwarded::Fwd::Buffer(i)) if !default => {
@@ -537,59 +535,8 @@ impl Vm {
     }
     fn backtrace_swap_step(&mut self, step: Unrewind) -> Result<()> {
         match step {
-            Unrewind::Binding(at) => self.backtrace_swap_binding(at),
+            Unrewind::Binding(at) => self.exchange_binding(at),
             Unrewind::Excursion(k) => self.backtrace_swap_excursion(k),
-        }
-    }
-    /// One binding: the variable takes the value the binding saved, and the
-    /// binding saves the one it had. A buffer's local binding is swapped
-    /// while the buffer has one, made again since or not (GNU
-    /// `local-variable-p`); one it has lost can be neither undone nor redone,
-    /// so it becomes a binding of nothing (GNU SPECPDL_NOP).
-    fn backtrace_swap_binding(&mut self, at: usize) -> Result<()> {
-        // HOST(dynamic:saved): backtrace-eval's unrewind swaps the saved value with the current one
-        // (eval.c specpdl_unrewind); not done while a world is built, so no tracking sees it
-        let (slot, saved, owner, kind) = self.mutator.dynamic[at];
-        let default = kind == Let::Default;
-        let symbol = self.mutator.backtrace.binding_symbol(at);
-        let base = symbol.and_then(|symbol| symbol.index_if(7)).map(|index| index - 1);
-        let lisp_local = self.backtrace_lisp_local(at);
-        let present = if lisp_local { self.owner_local(slot, owner).is_some() } else {
-            match self.forwarding_ref(slot) {
-                Some(forwarded::Fwd::Buffer(i)) if !default => self.live_buffer_value(owner)
-                    && owner.index_if(0).is_some_and(|index| self.per_buffer_local_p(index - 1, i)),
-                _ => true,
-            }
-        };
-        if !present {
-            self.backtrace_disable_binding(at);
-            return Ok(());
-        }
-        let current = match self.owner_local(slot, owner).filter(|_| lisp_local) {
-            Some(local) => self.local_value(local),
-            None => self.backtrace_live_value(slot, owner, default)?,
-        };
-        let frame = self.root_frame(&[current]);
-        let restored = self.restore_binding(slot, base, saved, owner, kind);
-        let [current] = self.release_frame(frame);
-        restored?;
-        // HOST(dynamic:saved): backtrace-eval's unrewind swaps the saved value with the current one
-        // (eval.c specpdl_unrewind); not done while a world is built, so no tracking sees it
-        self.mutator.dynamic[at].1 = current;
-        Ok(())
-    }
-    /// The binding at AT binds nothing from now on: unbinding it, or
-    /// swapping it again, changes no variable and tells no watcher. Its
-    /// named-binding record stays in place, naming the inert variable,
-    /// which no locals list shows.
-    fn backtrace_disable_binding(&mut self, at: usize) {
-        let nothing = self.intern(INERT_BINDING);
-        let slot = nothing.index_if(7).expect("inert binding symbol") - 1;
-        // HOST(dynamic:saved): backtrace-eval's unrewind makes a binding whose buffer lost its
-        // local inert (eval.c SPECPDL_NOP); not done while a world is built, so no tracking sees it
-        self.mutator.dynamic[at] = (slot, Value::NIL, Value::NIL, Let::Plain);
-        if let Ok(i) = self.mutator.backtrace.bindings.binary_search_by_key(&at, |(depth, _)| *depth) {
-            self.mutator.backtrace.bindings[i].1 = nothing;
         }
     }
     /// The selected window when it shows the current buffer, else nil (GNU
