@@ -8,7 +8,7 @@ impl Leaf<'_> {
     }
     pub(crate) fn filelock_login_name(&mut self) -> Vec<u8> {
         let uid = crate::host::euid();
-        self.vm.wait("login name", || crate::host::user_by_uid(uid, 16384)).map_or_else(|_| b"unknown".to_vec(), |entry| entry.name.unwrap_or_default())
+        crate::host::user_by_uid(uid, 16384).map_or_else(|_| b"unknown".to_vec(), |entry| entry.name.unwrap_or_default())
     }
     pub(crate) fn filelock_create_nonce(&mut self, path: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
         let parent = path.parent().unwrap_or(std::path::Path::new("."));

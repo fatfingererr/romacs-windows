@@ -712,11 +712,7 @@ fn spelled(api: &Api, needle: &[u8], prefix: bool, text: &[u8], i: usize) -> boo
     let exempt = (!api.unless_after.is_empty() && before.ends_with(api.unless_after.as_bytes()))
         || (!api.unless_before.is_empty() && text[end..].starts_with(api.unless_before.as_bytes()))
         || (api.unless_pure && pure_items(&text[end..]));
-    // `Vm::wait` (L1b §3.1), a VM's wait pair, not a child's or a
-    // condition's: it names its wait first, or is reached through a `vm`.
-    let through_vm = before.strip_suffix(b"vm").is_some_and(|b| !b.last().is_some_and(|&c| ident(c)));
-    let vm_wait = needle == b".wait(" && (text[end..].starts_with(b"\"") || through_vm);
-    left && right && !exempt && !vm_wait
+    left && right && !exempt
 }
 
 /// Whether REST starts with a pure `fs` item, or a `{…}` group of them.

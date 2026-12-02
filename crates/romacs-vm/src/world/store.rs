@@ -1238,8 +1238,6 @@ impl World {
         let mut manifest = self.manifest(trace, trace["uncaptured"].clone(), events);
         vm.world_lift();
         vm.world_normalize();
-        // No L1 image reaches the world (`image::capture` refuses one).
-        vm.settle_l1_for_export()?;
         // Dense, as `image::capture` requires.
         // REENTRY(collect_compacting, collector): a build's end: no engine runs, and the VM is all the image holds
         vm.collect_compacting();

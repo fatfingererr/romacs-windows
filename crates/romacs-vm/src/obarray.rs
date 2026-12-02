@@ -180,15 +180,11 @@ impl Vm {
             let id = expand::generated_id();
             let slot = if let Some(slot) = self.obarray_free_slots.pop() {
                 self.allocation.consed.reused_symbols += 1;
-                // Born, as a pushed slot is, before anything writes it: no
-                // image of the dead symbol it was (P22).
-                self.slots.reborn(slot);
                 slot
             } else {
                 let slot = self.slots.len();
                 self.slots.push(Slot::new()); self.symbol_names.push(String::new()); slot
             };
-            self.l1_born_symbol(slot);
             self.generated_slots.insert(slot, id);
             self.generated_symbols.insert(id, slot);
             let symbol = Value::reference(slot + 1, 7);
