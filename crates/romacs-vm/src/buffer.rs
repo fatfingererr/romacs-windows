@@ -599,8 +599,12 @@ impl Vm {
     /// copied with its store (an indirect buffer's), or one since changed.
     pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Result<Value> {
         let index = buffer.index(0)? - 1;
-        let Some(name) = self.buffer_state(buffer)?.name.as_deref() else { return Ok(Value::NIL) };
-        let kept = self.per_buffer(index).and_then(forwarded::PerBuffer::name_string);
+        let (name, kept) = match self.object(buffer)? {
+            Object::Buffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
+            Object::ByteBuffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
+            _ => return Err("buffer required".into()),
+        };
+        let Some(name) = name else { return Ok(Value::NIL) };
         if let Some(kept) = kept && self.str_view(kept).is_some_and(|view| view.bytes == &*buffer_name_bytes(name)) {
             return Ok(kept);
         }
@@ -793,6 +797,11 @@ impl Vm {
             for (i, object) in objects.iter().enumerate() { referrers.list(i, object); }
             referrers
         })
+    }
+    /// The chain of the buffer at object INDEX as it stands, members that
+    /// left it and repeats included, once `referrers` has made the chains.
+    pub(crate) fn referrer_chain(&self, index: usize) -> &[usize] {
+        self.referrers.as_ref().and_then(|r| r.chains.get(&index)).map_or(&[], |c| &c.members)
     }
     /// The markers and overlays the buffer at object INDEX may hold, each
     /// once, in heap order.
@@ -1075,8 +1084,8 @@ impl Vm {
         let args = self.buffer_primitive_args(p, start, n)?;
         let valid = match p {
             DeleteRegion | Substring | Narrow => n == 2,
-            SetBuffer | GotoChar | CharToByte | ByteToChar => n == 1,
-            CurrentBuffer | Point | PointMin | PointMax | Widen => {
+            GotoChar | CharToByte | ByteToChar => n == 1,
+            Point | PointMin | PointMax | Widen => {
                 n == 0
             }
             BufferSize => n <= 1,
@@ -1087,16 +1096,6 @@ impl Vm {
         };
         if !valid {
             return Err("wrong primitive arity".into());
-        }
-        if p == SetBuffer {
-            let mut v = args[0];
-            if let Some(name) = self.buffer_name_text(v) {
-                v = if name == "*scratch*" { self.create_named_buffer(&name, false)? }
-                    else { self.named_buffer(&name).ok_or_else(|| format!("no buffer named {name}"))? };
-            }
-            self.require_live_buffer(v)?;
-            self.set_buffer_cell(v);
-            return Ok(v);
         }
         let object = if p == GetProperty && n == 3 {
             args[n - 1]
@@ -1119,9 +1118,6 @@ impl Vm {
         } else {
             self.buffer_index()?
         };
-        if p == CurrentBuffer {
-            return Ok(self.buffer_cell());
-        }
         // A labeled restriction bounds narrowing and widening
         // (prim/leaf/labeled_restrictions.rs).
         let (p, n, args) = if matches!(p, Narrow | Widen) {
