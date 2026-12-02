@@ -5,7 +5,7 @@
 //! the main frame's glyph handling.
 //!
 //! Handles: Char (with overstrike, composed, decorations), Stretch (with stipple),
-//! Background, Border, Cursor (all styles with animation), ScrollBar (with rounded
+//! Background, Border, Cursor (all styles), ScrollBar (with rounded
 //! thumbs), Image, Video, WebKit.
 
 use super::super::glyph_atlas::{

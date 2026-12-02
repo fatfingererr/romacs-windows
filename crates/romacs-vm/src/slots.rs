@@ -10,10 +10,7 @@
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
 //! values are, not which, and marks nothing. Mutable slot access also sets
 //! the symbol's written-since-restore bit, which outlives collections.
-use crate::heap_part::{Image, SlotImage};
-use crate::stamps::Stamps;
 use crate::Value;
-use crate::table::{L1, RECORDS};
 
 /// Slots to a card.
 const CARD: usize = 64;
@@ -82,7 +79,7 @@ impl crate::Vm {
         self.slots[slot].value
     }
     /// Store VALUE in SLOT's value cell, through the slot's write handout
-    /// (its card, its written bit, L1's image). Every write enters here.
+    /// (its card, its written bit). Every write enters here.
     #[inline(always)]
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
         self.slots[slot].value = value;
@@ -118,11 +115,6 @@ pub(crate) struct Slots {
     /// One byte for each `CARD` slots: nonzero when one of them may have
     /// been written since the last collection.
     cards: Vec<u8>,
-    /// This heap's flag byte (`table::L1`): any bit set sends a write to the
-    /// slow path, out of line.
-    flags: u8,
-    /// L1's stamp of each slot while `L1` is set (`stamps.rs`).
-    stamps: Stamps,
 }
 
 impl std::ops::Deref for Slots {
@@ -142,9 +134,6 @@ impl std::ops::Index<usize> for Slots {
 impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
-        if self.flags != 0 {
-            return self.index_mut_flagged(i);
-        }
         self.write_handout(i)
     }
 }
@@ -157,27 +146,6 @@ impl<'a> IntoIterator for &'a Slots {
 }
 
 impl Slots {
-    /// The slow path of a write to slot I of a flagged heap, before the write.
-    #[cold]
-    #[inline(never)]
-    fn flagged_write(&mut self, i: usize) {
-        if self.flags & RECORDS == L1 && self.stamps.first(i) {
-            let slot = &self.list[i];
-            let image = SlotImage {
-                value: slot.value, function: slot.function, plist: slot.plist, localness: slot.localness,
-                declared_special: slot.declared_special,
-            };
-            self.stamps.take(i, Image::Sym(Box::new(image)));
-        }
-    }
-    /// `index_mut` in a flagged heap, out of line: the hook, then the slot,
-    /// returned, so the inlined write has nothing to take back from a call.
-    #[cold]
-    #[inline(never)]
-    fn index_mut_flagged(&mut self, i: usize) -> &mut Slot {
-        self.flagged_write(i);
-        self.write_handout(i)
-    }
     /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
     /// the barrier's hooks.
     pub(crate) fn collector_slot_mut(&mut self, i: usize) -> &mut Slot {
@@ -185,7 +153,7 @@ impl Slots {
     }
     /// Slot I, about to be written: its card set and its symbol marked
     /// written since the world's restore (`romacs--written-p`). Every
-    /// handout of a writable slot ends here, flagged or not.
+    /// handout of a writable slot ends here.
     #[inline(always)]
     fn write_handout(&mut self, i: usize) -> &mut Slot {
         let slot = &mut self.list[i];
@@ -193,22 +161,6 @@ impl Slots {
         self.cards[i / CARD] = 1;
         slot.written_since_restore = true;
         slot
-    }
-    /// Slot I, free, is taken for a new symbol (the obarray's free slots):
-    /// born, as a pushed one is, so no image is taken of what it held.
-    pub(crate) fn reborn(&mut self, i: usize) {
-        if self.flags & L1 != 0 {
-            self.stamps.born_at(i);
-        }
-    }
-    /// Whether this heap's part holds no first-store image.
-    pub(crate) fn part_is_empty(&self) -> bool {
-        self.stamps.part_is_empty()
-    }
-    /// L1's stamps (`stamps.rs`), for tests.
-    #[cfg(test)]
-    pub(crate) fn stamps(&self) -> &Stamps {
-        &self.stamps
     }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {
@@ -218,7 +170,6 @@ impl Slots {
         }
         self.cards[i / CARD] = 1;
         self.list.push(slot);
-        if self.flags & L1 != 0 { self.stamps.pushed(); }
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.list.reserve(additional);
@@ -228,7 +179,6 @@ impl Slots {
     pub(crate) fn clear(&mut self) {
         self.list.clear();
         self.cards.clear();
-        self.stamps.truncate(0);
     }
     /// The ranges of slots that may have been written since the last
     /// collection, a card each.
@@ -258,18 +208,5 @@ impl Slots {
     /// nothing.
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
-    }
-}
-
-impl crate::stamps::Heap for Slots {
-    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
-        (&mut self.flags, &mut self.stamps, self.list.len())
-    }
-    /// A slot never moves: its symbol is marked, never rewritten.
-    fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
-        for (i, image) in self.stamps.part_mut() {
-            f(&mut Value::reference(*i + 1, 7));
-            image.visit_values(&mut |v| f(v));
-        }
     }
 }

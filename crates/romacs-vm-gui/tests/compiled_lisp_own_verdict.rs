@@ -3,7 +3,7 @@
 //! load of FILE reads source instead of compiling FILE in a compile process
 //! of its own (FILE is on its compile's chain), so the store holds no
 //! artifact of FILE the explicit compile then finds held, its diagnostic
-//! left in the store's compile log. Run as Forge's compile stage runs it:
+//! left in the store's compile log. Run as an install's compile stage runs it:
 //! a private HOME, an empty store, no `--world-store`.
 use std::path::{Path, PathBuf};
 use std::process::Command;

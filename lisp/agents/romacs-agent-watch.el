@@ -35,14 +35,9 @@
   (save-match-data
     (let* ((case-fold-search nil)
            (name (string-remove-suffix ".service" unit))
-           (job (cond
-                 ((string-match "\\`forge-watch-[0-9]\\{8\\}T[0-9]\\{6\\}-\\(.+\\)-[[:xdigit:]]\\{8\\}-[[:xdigit:]]+\\'" name)
-                  (concat "landing of " (match-string 1 name)))
-                 ((string-match-p "\\(?:\\`\\|-\\)dev-?check\\(?:-\\|\\'\\)" name) "dev-check")
-                 ((and (string-match "\\`forge-\\(?:queued-\\)?\\([^-]+\\)-\\(.+\\)\\'" name)
-                       (not (member (match-string 1 name) '("watch" "queued"))))
-                  (subst-char-in-string ?- ?\s (match-string 2 name)))
-                 (t "a job")))
+           (job (if (string-match-p "\\(?:\\`\\|-\\)dev-?check\\(?:-\\|\\'\\)" name)
+                    "dev-check"
+                  "a job"))
            (label (concat "waiting: " job)))
       (propertize label 'help-echo (concat label " · " unit)))))
 

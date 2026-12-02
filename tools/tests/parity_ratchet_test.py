@@ -188,7 +188,7 @@ class Record(unittest.TestCase):
             root.mkdir()
             floor = root / pr.RATCHET_NAME
             result = io.StringIO()
-            with (patch.dict(os.environ, FORGE_TRUNK_JOB='0', HOME=str(home),
+            with (patch.dict(os.environ, ROMACS_TRUNK_JOB='0', HOME=str(home),
                              ROMACS_GATE_SCRATCH=str(home / 'ng')),
                   patch.object(pr, 'git', return_value='topic\n'),
                   patch.object(pr, 'contamination', return_value=[]),
@@ -196,7 +196,7 @@ class Record(unittest.TestCase):
                   contextlib.redirect_stderr(result)):
                 status = pr.main(['record', '--root', str(root), '--out', str(floor)])
             self.assertEqual(status, pr.EXIT_INVALID)
-            self.assertIn('requires beta or FORGE_TRUNK_JOB=1', result.getvalue())
+            self.assertIn('requires beta or ROMACS_TRUNK_JOB=1', result.getvalue())
             artifacts = list((home / '.cache/romacs/parity-proofs').glob('record-*.json'))
             self.assertEqual(len(artifacts), 1)
             self.assertEqual(json.loads(artifacts[0].read_text())['status'], pr.EXIT_INVALID)
