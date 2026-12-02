@@ -167,6 +167,8 @@ pub(crate) enum DemandReason {
     Redisplay,
     /// A box border drawn in an animated style.
     AnimatedBorder,
+    /// Showing, pulsing or clearing the evaluator's busy mark.
+    BusyLogo,
 }
 
 impl DemandReason {
@@ -761,6 +763,10 @@ impl FrameCoordinator {
         let ws = self.window(id);
         ws.scheduled.retain(|s| s.reason != reason);
         ws.max_rate_anchor.retain(|anchor| anchor.reason != reason);
+    }
+
+    pub(crate) fn has_deadline(&self, id: NativeWindowId, reason: DemandReason) -> bool {
+        self.windows.get(&id).is_some_and(|window| window.scheduled.iter().any(|demand| demand.reason == reason))
     }
 
     /// Consume demand for one tick and decide the work.

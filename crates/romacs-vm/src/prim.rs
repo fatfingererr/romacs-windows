@@ -127,17 +127,31 @@ pub(crate) enum Step {
         saved: Vec<Value>,
     },
     /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that CONDITIONS (a handler's condition list, or t)
-    /// catch unwinds to here and runs `caught` with `(condition . data)`
-    /// and `saved`. `then`, after a normal return, runs unprotected.
+    /// signal from `f` that PROTECT catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
+    /// normal return, runs unprotected.
     Protected {
         f: Value,
         args: Vec<Value>,
-        then: Then,
-        caught: Then,
-        conditions: Value,
+        protect: &'static Protect,
         saved: Vec<Value>,
     },
+}
+/// A protected call's continuations and what it catches, a primitive's
+/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
+/// `Call`, which every step moves.
+pub(crate) struct Protect {
+    pub(crate) then: Then,
+    pub(crate) caught: Then,
+    pub(crate) catches: Catches,
+}
+/// The conditions a protected call catches.
+#[derive(Clone, Copy)]
+pub(crate) enum Catches {
+    /// t: every signal, quit included (keyboard.c safe_run_hooks).
+    Everything,
+    /// `error' and its children.
+    Errors,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -765,9 +779,9 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            let saved = self.vm.permanent_symbol_names.get(&v.0).or_else(||
-                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot)));
-            if let Some(view) = saved.and_then(|&name| self.vm.str_view(name)) { return f(view); }
+            let saved = self.vm.kept_symbol_name(v).or_else(||
+                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot).copied()));
+            if let Some(view) = saved.and_then(|name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
         /// Whether the current buffer's text is multibyte (a unibyte buffer
@@ -1755,7 +1769,7 @@ mod leaf {
             self.vm.obarray_next(table, bucket, current)
         }
         pub fn symbol_name_value(&mut self, symbol: Value) -> super::Out {
-            if let Some(&name) = self.vm.permanent_symbol_names.get(&symbol.0) { return Ok(name); }
+            if let Some(name) = self.vm.kept_symbol_name(symbol) { return Ok(name); }
             if let Ok(slot) = self.symbol_slot(symbol)
                 && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
             let name = self.symbol_name(symbol)?;
@@ -2138,11 +2152,11 @@ mod leaf {
         /// GNU `substring': type-check ARRAY, normalize its bounds and
         /// copy the requested elements or characters once.
         pub(crate) fn substring(&mut self, array: Value, from: Value, to: Value) -> super::Out {
-            let source = self.vm.array_source(array).ok_or(Fault::Wrong("arrayp", array))?;
+            let source = self.vm.array_source(array).ok_or_else(|| Fault::Wrong("arrayp", array))?;
             let size = source.len() as i64;
             let bound = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
                 if v == Value::NIL { return Ok(default); }
-                let n = v.integer_value().ok_or(Fault::Wrong("integerp", v))?;
+                let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
                 Ok(if n < 0 { n + size } else { n })
             };
             let start = bound(from, 0)?;

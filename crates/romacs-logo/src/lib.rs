@@ -121,6 +121,12 @@ pub fn mark_paths() -> Vec<(u32, &'static str)> {
     path_data(MARK).into_iter().filter_map(|(fill, d)| Some((fill?, d))).collect()
 }
 
+/// The single-colour status icon's outline in its original SVG coordinates.
+pub fn status_icon_path() -> Option<&'static str> {
+    let svg = include_str!("../../../assets/icons/romacs.svg");
+    path_data(svg).first().map(|&(_, path)| path)
+}
+
 /// The wordmark's SVG paths' `d`, in the wordmark's own units.
 pub fn wordmark_paths() -> Vec<&'static str> {
     path_data(WORDMARK).into_iter().map(|(_, d)| d).collect()

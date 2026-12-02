@@ -1480,6 +1480,10 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     inline_hits: usize,
+    /// Calls a direct site made of a general closure it remembered (`GENERAL_ENTRY`).
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    general_hits: usize,
     #[cfg(test)]
     // GC_CLASS(Free)
     disable_inline: bool,
@@ -1848,10 +1852,16 @@ pub struct Vm {
     // Read for the symbols marked, which own-obarray ones are only if reached.
     // GC_CLASS(Rescanned)
     obarray_symbol_names: HashMap<usize, Value>,
+    // The names interned symbols were made with: kept as long as they are.
     // GC_CLASS(Root)
     permanent_symbol_names: HashMap<u64, Value>,
+    // The names other symbols were made with (`make-symbol'), kept while
+    // something else keeps the string: such a symbol's slot outlives it,
+    // and a dropped name is made again from its key.
+    // GC_CLASS(Cache)
+    uninterned_symbol_names: HashMap<u64, Value>,
     /// The symbol names made since the last collection, the only ones a
-    /// minor can find young: those `permanent_symbol_names` took, and those
+    /// minor can find young: those `keep_symbol_name` took, and those
     /// of symbols of obarrays of their own (`obarray_symbol_names`).
     #[snapshot(at_rest)]
     // What that map took since the last collection: a minor's roots for it,
@@ -2031,6 +2041,8 @@ impl Vm {
             #[cfg(test)]
             inline_hits: 0,
             #[cfg(test)]
+            general_hits: 0,
+            #[cfg(test)]
             disable_inline: false,
             #[cfg(test)]
             speculative_misses: 0,
@@ -2124,6 +2136,7 @@ impl Vm {
             symbol_names: vec![],
             obarray_symbol_names: HashMap::default(),
             permanent_symbol_names: HashMap::default(),
+            uninterned_symbol_names: HashMap::default(),
             native_case_roots: std::array::from_fn(|_| std::sync::Weak::new()),
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),

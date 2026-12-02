@@ -163,3 +163,34 @@ fn initial_names_are_told_apart_by_bytes_and_characters_as_gnu() {
                                     (unintern u obarray) (intern-soft u) (eq sr (intern-soft raw))))");
     assert_eq!(vm.display(got).unwrap(), "(nil 2 1 t t t t t t t nil nil t nil t)");
 }
+/// A `make-symbol' name nothing else keeps goes with a full collection:
+/// the live heap does not grow with symbols made and dropped.
+#[test]
+fn a_dropped_make_symbol_name_is_collected() {
+    let mut vm = Vm::new();
+    vm.set_gc_verify(true);
+    let live: Vec<usize> = (0..4).map(|_| {
+        run(&mut vm, "(progn (make-symbol (concat \"dropped-\" (make-string 100 ?x))) \
+                             (symbol-name (make-symbol (string-to-unibyte (concat \"\\303\\251\" (make-string 100 ?y))))) \
+                             nil)");
+        vm.collect(&mut []);
+        vm.collect(&mut []);
+        vm.heap_stats().live_bytes
+    }).collect();
+    assert_eq!(live[1], live[3], "live bytes by round: {live:?}");
+}
+/// A kept `make-symbol' name follows a compaction, and a dropped one is
+/// made again from the symbol's key, unibyte still.
+#[test]
+fn a_make_symbol_name_survives_compaction_or_is_made_again() {
+    let mut vm = Vm::new();
+    vm.set_gc_verify(true);
+    run(&mut vm, "(setq names-junk (make-list 20000 nil))");
+    run(&mut vm, "(setq u (string-to-unibyte \"\\303\\251\") s (make-symbol u) \
+                        s2 (make-symbol (string-to-unibyte \"\\303\\252\")) names-junk nil)");
+    vm.collect(&mut []);
+    vm.collect(&mut []);
+    let got = run(&mut vm, "(list (eq u (symbol-name s)) (multibyte-string-p (symbol-name s2)) \
+                                  (append (symbol-name s2) nil) (string-lessp s s2))");
+    assert_eq!(vm.display(got).unwrap(), "(t nil (195 170) t)");
+}

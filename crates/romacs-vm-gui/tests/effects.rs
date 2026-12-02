@@ -69,6 +69,23 @@ fn every_option_starts_at_the_renderers_default() {
     assert_eq!(differing, "nil");
 }
 
+#[test]
+fn busy_badge_motion_is_published_when_either_option_changes() {
+    let (mut vm, sent) = session();
+    assert!(sent.borrow().is_empty());
+    let motion = |sent: &Rc<RefCell<Vec<VisualConfig>>>| {
+        sent.borrow().last().is_some_and(|config| config.motion.reduced)
+    };
+    assert_eq!(printed(&mut vm, "(setq romacs-motion-reduced t)"), "t");
+    assert!(motion(&sent));
+    assert_eq!(printed(&mut vm, "(setq romacs-animation 'reduced romacs-motion-reduced nil)"), "nil");
+    assert!(motion(&sent));
+    assert_eq!(printed(&mut vm, "(setq romacs-animation t)"), "t");
+    assert!(!motion(&sent));
+    assert_eq!(printed(&mut vm, "(let ((romacs-animation nil)) (plist-get (romacs-effect-get 'motion) :reduced))"), "t");
+    assert!(!motion(&sent), "unbinding restores the preference");
+}
+
 /// `romacs-cursor-shape-mode': the bar in every buffer by default; with
 /// `romacs-cursor-view-type' set, a read-only or special buffer gets that
 /// instead, set as a buffer's mode or read-only state changes. A cursor

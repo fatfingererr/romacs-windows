@@ -236,6 +236,8 @@ impl LayoutEngine {
         let mut frame = last.frame.clone();
         stamp(&mut frame, presentation)?;
         frame.background_alpha = snapshot.background_alpha;
+        frame.busy_logo_foreground = snapshot.chrome.focus.map(color);
+        frame.busy_plate = snapshot.chrome.busy_plate.map(|(ink, radius)| (color(ink), radius));
         hide_cursors_off(&mut frame, snapshot);
         Ok((frame, last.ends.clone()))
     }
@@ -344,6 +346,7 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
     let first = snapshot.windows.first().ok_or("empty frame")?;
     let mut frame = new_frame(snapshot.width, snapshot.height, presentation)?;
     frame.background = color(first.snapshot.faces.first().ok_or("missing face")?.background);
+    frame.busy_caption = snapshot.chrome.busy_caption.map(|ink| (color(ink), FaceId::of_default()));
     let mut ends = Vec::with_capacity(snapshot.windows.len());
     store.cache.begin();
     for placed in placed_windows(snapshot) {
@@ -352,12 +355,29 @@ fn layout_frame_inner(snapshot: &FrameSnapshot, presentation: u64, cursor: Optio
         // line) only while it is the selected window, i.e. a prompt is active.
         let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
         let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
+        let echo_face = (placed.snapshot.id == snapshot.chrome.minibuffer)
+            .then(|| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
         ends.push(store.window(&placed.snapshot, Some(&mut frame), (px::of(placed.x), px::of(placed.y)), cursor, &snapshot.no_font)?);
+        if let (Some(ink), Some(face)) = (snapshot.chrome.busy_caption, echo_face.map(FaceId::new))
+            && frame.faces.contains_key(&face)
+        {
+            frame.busy_caption = Some((color(ink), face));
+        }
     }
     store.cache.finish();
     let bars = Bars::of(&frame);
     paint_bars(&mut frame, snapshot, &mut store.resolver)?;
+    frame.busy_logo_text_area = busy_logo_text_area(snapshot, &ends);
     Ok(((frame, bars), ends))
+}
+
+fn busy_logo_text_area(snapshot: &FrameSnapshot, ends: &[WindowEnd]) -> Option<Rect> {
+    let (placed, end) = snapshot.windows.iter().zip(ends)
+        .filter(|(placed, _)| placed.snapshot.id != snapshot.chrome.minibuffer)
+        .max_by_key(|(placed, _)| {
+            (placed.y + placed.snapshot.height, placed.x + placed.snapshot.width)
+        })?;
+    Some(Rect::new(placed.x as f32, end.origin_y, placed.snapshot.width as f32, end.body_height))
 }
 
 /// SNAPSHOT's tab bar, status bar and panes over its windows in FRAME.

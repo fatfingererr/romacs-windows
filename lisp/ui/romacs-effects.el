@@ -68,6 +68,21 @@ desktop's own setting at startup when it asks for less motion."
   :type 'boolean
   :group 'romacs)
 
+(defvar romacs-animation)
+
+(defun romacs-effects--publish-motion (reduced animation)
+  "Publish the motion allowed by REDUCED and ANIMATION to the display."
+  (romacs--effect-set 'motion :reduced (or (not (null reduced)) (not (eq animation t)))))
+
+(defun romacs-effects--motion-changed (symbol value operation where)
+  "Publish global motion when SYMBOL receives VALUE under OPERATION in WHERE."
+  (when (and (null where) (memq operation '(set let unlet makunbound)))
+    (romacs-effects--publish-motion
+     (if (eq symbol 'romacs-motion-reduced) value (bound-and-true-p romacs-motion-reduced))
+     (if (eq symbol 'romacs-animation)
+         (if (eq operation 'makunbound) t value)
+       (if (boundp 'romacs-animation) romacs-animation t)))))
+
 ;;;; The desktop's motion
 
 (defun romacs-motion--desktop-reduced-p ()
@@ -135,6 +150,11 @@ would leave an option that silently does nothing; this reports it instead."
           (add-variable-watcher symbol #'romacs-effects--watch))))))
 
 (romacs-effects--connect)
+(when (memq 'motion (romacs-effect-names))
+  (romacs-effects--publish-motion (bound-and-true-p romacs-motion-reduced)
+                                 (if (boundp 'romacs-animation) romacs-animation t))
+  (dolist (option '(romacs-motion-reduced romacs-animation))
+    (add-variable-watcher option #'romacs-effects--motion-changed)))
 
 (provide 'romacs-effects)
 
