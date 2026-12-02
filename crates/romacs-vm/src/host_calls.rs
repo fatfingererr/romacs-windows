@@ -155,8 +155,8 @@ macro_rules! counted {
 
 impl LayoutHost for Counted<Box<dyn LayoutHost>> {
     counted! { "layout";
-        fn measure(&mut self, input: &MeasureInput) -> Result<Measured, String>;
-        fn lay_out(&mut self, frame: &FrameSnapshot) -> Result<Vec<WindowEnd>, String>;
+        fn measure(&mut self, input: &MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<Measured, String>;
+        fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<WindowEnd>, String>;
     }
 }
 

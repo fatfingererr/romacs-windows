@@ -5,7 +5,7 @@
 //! rows are wrapped from, so two lines that are equal here lay out alike
 //! in one context, whichever window, snapshot or face table they came in.
 use crate::faces::{Faces, Realized, Shows, Table};
-use romacs_font::FontResolver;
+use crate::faces::Fonts;
 use romacs_layout_input::cluster::{cluster_end, is_composition_joiner};
 use romacs_layout_input::{InlineImage, StretchWidth, WindowSnapshot};
 use std::hash::{Hash, Hasher};
@@ -128,13 +128,13 @@ pub(crate) struct LineView {
 
 impl LineView {
     /// The slot table index INDEX has in this line, given one if new.
-    fn slot(&mut self, index: u32, table: &mut Table, faces: &mut Faces, resolver: &mut FontResolver) -> Result<u16, String> {
+    fn slot(&mut self, index: u32, table: &mut Table, faces: &mut Faces, fonts: &mut dyn Fonts) -> Result<u16, String> {
         let at = index as usize;
         if self.slot_of.len() <= at { self.slot_of.resize(at + 1, 0); }
         if let Some(slot) = self.slot_of[at].checked_sub(1) { return Ok(slot); }
         let slot = u16::try_from(self.indexes.len()).ok().filter(|&slot| slot < u16::MAX).ok_or("too many faces in one line")?;
         self.slot_of[at] = slot + 1;
-        self.faces.push(table.get(index as usize, faces, resolver)?);
+        self.faces.push(table.get(index as usize, faces, fonts)?);
         self.indexes.push(index);
         Ok(slot)
     }
@@ -281,7 +281,7 @@ impl<'a> Lines<'a> {
 
     /// Read the next line into VIEW, its faces realised through TABLE;
     /// false after the line the text ends in.
-    pub(crate) fn next(&mut self, view: &mut LineView, table: &mut Table, faces: &mut Faces, resolver: &mut FontResolver) -> Result<bool, String> {
+    pub(crate) fn next(&mut self, view: &mut LineView, table: &mut Table, faces: &mut Faces, fonts: &mut dyn Fonts) -> Result<bool, String> {
         if self.done { return Ok(false); }
         let snapshot = self.snapshot;
         let text = &snapshot.text;
@@ -306,12 +306,12 @@ impl<'a> Lines<'a> {
         view.indexes.clear();
         view.stretches.clear();
         view.images.clear();
-        view.slot(0, table, faces, resolver)?;
+        view.slot(0, table, faces, fonts)?;
         view.newline = newline.map(|_| 0);
         while let Some(run) = text.face_runs.get(self.run).filter(|run| run.bytes.start < reach) {
             let (from, to) = (run.bytes.start.max(start), run.bytes.end.min(reach));
             if from < to {
-                let slot = view.slot(run.face.0, table, faces, resolver)?;
+                let slot = view.slot(run.face.0, table, faces, fonts)?;
                 if newline.is_some_and(|at| to > at) { view.newline = Some(slot); }
                 let (from, to) = (from - start, to.min(end) - start);
                 match view.runs.last_mut() {
@@ -337,7 +337,7 @@ impl<'a> Lines<'a> {
             None => text.extends.last().filter(|e| e.byte as usize == bytes.len()),
         };
         view.extend = match extend {
-            Some(extend) => Some(view.slot(extend.face.0, table, faces, resolver)?),
+            Some(extend) => Some(view.slot(extend.face.0, table, faces, fonts)?),
             None => None,
         };
         // Past the newline, the lists' entries on it belong to no line.

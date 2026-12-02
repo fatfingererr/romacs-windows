@@ -15,11 +15,11 @@ mod gui_probe;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
 impl romacs_vm::LayoutHost for Engine {
-    fn measure(&mut self, input: &romacs_layout_input::MeasureInput) -> Result<romacs_layout_input::Measured, String> {
-        self.0.borrow_mut().measure(input)
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        self.0.borrow_mut().measure(input, columns)
     }
-    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        self.0.borrow_mut().lay_out(frame)
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        self.0.borrow_mut().lay_out(frame, columns)
     }
 }
 
@@ -332,24 +332,34 @@ fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
 
 /// A newline the display table removes leaves no element, yet what follows
 /// it is delivered differently from what precedes it: after U+0301, U+FE0F
-/// joins it at no width, and alone it shows as a thin space. A zero-width
-/// line prefix takes the motion to character cells, where one column
-/// decides the row. Moving up counts such a line by a walk to point.
+/// joins it at no width, and alone it shows as a thin space. Moving up from
+/// the line's end goes over the rows paint shows it in (VM2-VMOTION1): one
+/// row for the shorter lines, two from 99 x's on, and a zero-width line
+/// prefix changes neither.
 #[test]
 fn a_newline_the_display_table_removes_is_no_row_boundary() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
-        (set-char-table-range glyphless-char-display #xFE0F 'thin-space)
-        (mapcar (lambda (w)
-                  (switch-to-buffer (get-buffer-create (format \"seam-%d\" w)))
-                  (insert \"\\u0301\\n\\ufe0f\" (make-string w ?x))
-                  (setq buffer-display-table (make-display-table)
-                        truncate-lines nil word-wrap nil line-prefix \"\\u0301\")
-                  (aset buffer-display-table ?\\n [])
-                  (goto-char (point-max))
-                  (list (vertical-motion -2) (point)))
-                '(97 98 99 100 101 102)))").and_then(|v| v.display());
-    assert_eq!(found.as_deref(), Ok("((0 1) (0 1) (0 1) (0 1) (0 1) (-1 1))"));
+    let mut found = vec![];
+    for w in 97..=102 {
+        let moved = s.vm.eval_source(&format!("(progn
+            (set-char-table-range glyphless-char-display #xFE0F 'thin-space)
+            (switch-to-buffer (get-buffer-create \"seam-{w}\"))
+            (insert \"\\u0301\\n\\ufe0f\" (make-string {w} ?x))
+            (setq buffer-display-table (make-display-table)
+                  truncate-lines nil word-wrap nil line-prefix \"\\u0301\")
+            (aset buffer-display-table ?\\n [])
+            (set-window-start nil 1)
+            (goto-char (point-max))
+            (save-excursion (list (vertical-motion -2) (point))))")).and_then(|v| v.display()).unwrap();
+        let snapshot = s.vm.frame_snapshot(s.width, s.height).unwrap();
+        let id = s.vm.selected_window_id().unwrap();
+        let (_, ends) = s.engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+        let shown = snapshot.windows.iter().position(|p| p.snapshot.id == id).map(|i| ends[i].rows.len());
+        found.push((moved, shown));
+    }
+    let expected = [("(0 1)", 1), ("(0 1)", 1), ("(-1 1)", 2), ("(-1 1)", 2), ("(-1 1)", 2), ("(-1 1)", 2)];
+    let expected: Vec<_> = expected.iter().map(|&(moved, rows)| (moved.to_owned(), Some(rows))).collect();
+    assert_eq!(found, expected);
 }
 
 #[test]

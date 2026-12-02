@@ -177,7 +177,7 @@ fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {
 /// window against its layout whole.
 fn both(engine: &mut LayoutEngine, frame: &FrameSnapshot, presentation: u64) {
     let selected = frame.windows[0].snapshot.id;
-    engine.lay_out(frame).unwrap();
+    engine.lay_out(frame, &romacs_layout_input::OneColumn).unwrap();
     engine.layout_frame(frame, presentation, Some((selected, Color::from_pixel(0x00ff_ffff)))).unwrap();
 }
 
@@ -346,7 +346,7 @@ fn faces_of_new_colours_stay_bounded() {
     for step in 0..(crate::MAX_FACES as u32 + 50) {
         let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
         window.faces[1].foreground = [r, g, b];
-        engine.lay_out(&frame(vec![window.clone()])).unwrap();
+        engine.lay_out(&frame(vec![window.clone()]), &romacs_layout_input::OneColumn).unwrap();
     }
     assert!(engine.store.faces.len() <= crate::MAX_FACES + 1, "{}", engine.store.faces.len());
 }

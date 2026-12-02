@@ -330,7 +330,7 @@ fn an_icon_in_text_paints_and_measures_one_column() {
     let measured = romacs_layout::LayoutEngine::new().unwrap().measure(&romacs_layout_input::MeasureInput {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(),
         faces: snapshot.faces.clone(), text: snapshot.text.clone(),
-    }).unwrap();
+    }, &romacs_layout_input::OneColumn).unwrap();
     let advances: Vec<u32> = measured.glyphs.iter().map(|g| g.0).collect();
     assert_eq!(advances, widths.iter().map(|w| w.1.round() as u32).collect::<Vec<_>>());
 }

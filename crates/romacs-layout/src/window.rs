@@ -14,7 +14,7 @@ use crate::{CursorRect, Metrics, px};
 use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
 use std::ops::Not;
-use romacs_font::FontResolver;
+use crate::faces::Fonts;
 use romacs_layout_input::{FaceHandle, LineWrap, PointPlace, Row, TextSlice, WindowEnd, WindowSnapshot};
 
 /// What a layout works with beside its snapshot: the lines kept, the
@@ -22,7 +22,7 @@ use romacs_layout_input::{FaceHandle, LineWrap, PointPlace, Row, TextSlice, Wind
 pub(crate) struct Kept<'a> {
     pub(crate) cache: &'a mut Cache,
     pub(crate) faces: &'a mut Faces,
-    pub(crate) resolver: &'a mut FontResolver,
+    pub(crate) fonts: &'a mut dyn Fonts,
 }
 
 /// One line of a window's text in a pass: its entry's key, its bytes in
@@ -61,7 +61,7 @@ impl<'a> Pass<'a> {
     /// Line N from the window start's line, read now if not yet.
     fn line(&mut self, n: usize, kept: &mut Kept) -> Result<Option<Seen>, String> {
         while self.seen.len() <= n {
-            if !self.lines.next(&mut self.view, &mut self.table, kept.faces, kept.resolver)? { return Ok(None); }
+            if !self.lines.next(&mut self.view, &mut self.table, kept.faces, kept.fonts)? { return Ok(None); }
             let seen = see(&self.view, self.snapshot, &mut self.slots, kept);
             self.seen.push(seen);
         }
@@ -120,14 +120,14 @@ impl<'a> Pass<'a> {
     /// The metrics of the face at INDEX as the window realises it: zeros
     /// for a face it shows no character in and does not keep.
     fn metrics(&mut self, index: usize, kept: &mut Kept) -> Result<Metrics, String> {
-        Ok(self.table.get(index, kept.faces, kept.resolver)?.metrics)
+        Ok(self.table.get(index, kept.faces, kept.fonts)?.metrics)
     }
 }
 
 /// Read the next line of LINES into VIEW when it starts before FROM.
 fn above_start(lines: &mut Lines, view: &mut LineView, from: usize, table: &mut Table, kept: &mut Kept) -> Result<bool, String> {
     if lines.at() >= from { return Ok(false); }
-    lines.next(view, table, kept.faces, kept.resolver)
+    lines.next(view, table, kept.faces, kept.fonts)
 }
 
 /// VIEW's line as a pass keeps it, its slots' indexes added to SLOTS.
@@ -258,11 +258,11 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         Some(frame) => {
             let shown = pass.shown(kept)?.to_vec();
             let keep: Vec<bool> = (0..snapshot.faces.len()).map(|index| pass.keeps(index)).collect();
-            Some(faces::publish(&mut pass.table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.resolver)?)
+            Some(faces::publish(&mut pass.table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.fonts)?)
         }
         None => None,
     };
-    let default = pass.table.get(0, kept.faces, kept.resolver)?;
+    let default = pass.table.get(0, kept.faces, kept.fonts)?;
     let metrics0 = default.metrics;
     if face_base == 0 && paint == Paint::Whole && let Some(frame) = frame.as_deref_mut() { frame.char_height = metrics0.1; frame.char_width = metrics0.2; }
     // A band is as tall as its tallest face.
@@ -293,11 +293,11 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     let [truncation, continuation] = snapshot.chrome.line_glyphs;
     let special = if truncate { truncation.unwrap_or('$') } else { continuation.unwrap_or('\\') };
     let glyphs_mark = snapshot.chrome.right_fringe == 0;
-    let last_x = px::of(snapshot.width) - if glyphs_mark { default.advance(special, kept.faces, kept.resolver) } else { 0.0 };
+    let last_x = px::of(snapshot.width) - if glyphs_mark { default.advance(special, kept.faces, kept.fonts) } else { 0.0 };
     // A scrolled row's left truncation glyph, without a left fringe
     // (insert_left_trunc_glyphs): it hides the glyphs it covers.
     let left_glyph = truncation.unwrap_or('$');
-    let dollar = if snapshot.chrome.left_fringe == 0 { default.advance(left_glyph, kept.faces, kept.resolver) } else { 0.0 };
+    let dollar = if snapshot.chrome.left_fringe == 0 { default.advance(left_glyph, kept.faces, kept.fonts) } else { 0.0 };
     // Each line shows from its first visible x (GNU's first_visible_x):
     // point's line from the hscroll of point's row.
     let point_line = text[..snapshot.point_byte].rfind('\n').map_or(0, |at| at + 1);
@@ -318,7 +318,7 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     for placed in &view.placed {
         let slots = pass.slots(&placed.seen);
         let origin = (ox - placed.shift, oy + placed.y);
-        if let Some(ops) = &placed.row.ops { emit(frame, ops, origin, slots, ids, &kept.cache.line(placed.seen.key), kept.resolver); }
+        if let Some(ops) = &placed.row.ops { emit(frame, ops, origin, slots, ids, &kept.cache.line(placed.seen.key), kept.fonts); }
         if placed.left_mark {
             crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base))?;
         }
@@ -431,7 +431,7 @@ impl Ids {
 
 /// Paint OPS, a row's glyphs, in FRAME with the row's origin at ORIGIN,
 /// its line LINE's slots at the table indexes SLOTS.
-fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, resolver: &mut FontResolver) {
+fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, fonts: &mut dyn Fonts) {
     let fill = |fill: Fill| match fill {
         Fill::Background(slot) => line.faces[slot as usize].background,
         Fill::Foreground(slot) => line.faces[slot as usize].foreground,
@@ -448,7 +448,7 @@ fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &
             }
             Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges } => {
                 let id = ids.of(Ink::Face(*slot), slots);
-                crate::publish_selected_glyph(frame, resolver, id, text);
+                if let Some(resolver) = fonts.resolver() { crate::publish_selected_glyph(frame, resolver, id, text); }
                 frame.add_composed_char(text, *ch, ex + x, ey, *width, *height, *ascent, false);
                 if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, .. }) = frame.glyphs.last_mut() {
                     (*face_id, *box_vertical_edges) = (id, *edges);
@@ -544,19 +544,19 @@ impl Shown {
     /// Walk the line: WITH is given the walk.
     fn walk<T>(&self, kept: &mut Kept, with: impl FnOnce(&mut Walk) -> T) -> T {
         let line = kept.cache.line(self.seen.key);
-        let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, resolver: kept.resolver };
+        let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, fonts: kept.fonts };
         with(&mut walk)
     }
 
     /// The line's own row INDEX at Y: as kept when all of it is in view,
     /// else walked for this place; none past the line's last row.
     fn kept(&self, kept: &mut Kept, index: usize, y: f32) -> Option<Got> {
-        let row = kept.cache.row(self.seen.key, self.layout, index, false, kept.faces, kept.resolver)?;
+        let row = kept.cache.row(self.seen.key, self.layout, index, false, kept.faces, kept.fonts)?;
         let next = if row.continued { Next::Kept(index + 1) } else { Next::Done };
         // A row clipped at the text area's top may lose glyphs and settle
         // otherwise: it is walked for its place.
         if self.body > 0.0 && y >= 0.0 {
-            let row = if self.paint { kept.cache.row(self.seen.key, self.layout, index, true, kept.faces, kept.resolver)? } else { row };
+            let row = if self.paint { kept.cache.row(self.seen.key, self.layout, index, true, kept.faces, kept.fonts)? } else { row };
             let pointed = self.on(&row).and_then(|point| self.probe(kept, &row.restart, point));
             return Some(Got { row, pointed, next });
         }
@@ -592,7 +592,7 @@ impl Shown {
     /// one of them starts there in that state.
     fn after(&self, kept: &mut Kept, next: Option<Restart>) -> Next {
         let Some(next) = next else { return Next::Done };
-        match kept.cache.find(self.seen.key, self.layout, &next, kept.faces, kept.resolver) {
+        match kept.cache.find(self.seen.key, self.layout, &next, kept.faces, kept.fonts) {
             Some(index) => Next::Kept(index),
             None => Next::Loose(next),
         }
@@ -615,7 +615,7 @@ impl Shown {
     /// still read.
     fn place_at(&self, kept: &mut Kept, next: Next) -> Option<PointPlace> {
         let restart = match next {
-            Next::Kept(index) => kept.cache.row(self.seen.key, self.layout, index, false, kept.faces, kept.resolver)?.restart,
+            Next::Kept(index) => kept.cache.row(self.seen.key, self.layout, index, false, kept.faces, kept.fonts)?.restart,
             Next::Loose(restart) => restart,
             Next::Done => return None,
         };
@@ -638,14 +638,14 @@ struct Start {
 #[expect(clippy::float_cmp, reason = "layout coordinates are whole pixels, compared as the frame-at-once loop compared them")]
 fn start_inside(shown: &Shown, kept: &mut Kept, at: usize, top: f32) -> Start {
     let (key, layout) = (shown.seen.key, shown.layout);
-    let index = kept.cache.locate(key, layout, at, kept.faces, kept.resolver);
-    let row = kept.cache.row(key, layout, index, false, kept.faces, kept.resolver).expect("a line has the row that holds its byte");
+    let index = kept.cache.locate(key, layout, at, kept.faces, kept.fonts);
+    let row = kept.cache.row(key, layout, index, false, kept.faces, kept.fonts).expect("a line has the row that holds its byte");
     let (mixed, raw_above) = kept.cache.above(key, layout, index);
     // The usual start: where a row of the line begins after a row with
     // some width, no glyph of another font's metrics above it (or a row
     // settled whatever is above).
     if row.restart.at == at && index > 0 {
-        let held = kept.cache.row(key, layout, index - 1, false, kept.faces, kept.resolver).expect("the row above");
+        let held = kept.cache.row(key, layout, index - 1, false, kept.faces, kept.fonts).expect("the row above");
         if held.pen != held.x0 {
             if !mixed || row.settled.is_some() {
                 let got = shown.kept(kept, index, top).expect("the row");
@@ -657,7 +657,7 @@ fn start_inside(shown: &Shown, kept: &mut Kept, at: usize, top: f32) -> Start {
         }
     }
     // The state at the start, read off the row that holds it.
-    let held = if row.restart.at == at && index > 0 { kept.cache.row(key, layout, index - 1, false, kept.faces, kept.resolver).expect("the row above") } else { row };
+    let held = if row.restart.at == at && index > 0 { kept.cache.row(key, layout, index - 1, false, kept.faces, kept.fonts).expect("the row above") } else { row };
     let seeded = if row_is_above(&held, at) { kept.cache.above(key, layout, index - 1).0 } else { mixed };
     let standing = shown.walk(kept, |walk| {
         let from = walk.standing(&held.restart, seeded);

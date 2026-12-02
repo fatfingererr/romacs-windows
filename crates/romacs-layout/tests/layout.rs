@@ -319,7 +319,7 @@ fn measuring_counts_a_box_run_s_edges() {
     let text = TextSlice { utf8: "xaby".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 1..3, face: FaceHandle(1) }] };
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let mut measure = |faces: Vec<Face>| engine.measure(&MeasureInput {
-        font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces, text: text.clone(), no_font: Default::default() }).unwrap();
+        font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), faces, text: text.clone(), no_font: Default::default() }, &romacs_layout_input::OneColumn).unwrap();
     let (boxed, unboxed) = (measure(snapshot.faces.clone()), measure(plain));
     let advance = |m: &romacs_layout_input::Measured, i: usize| m.glyphs[i].0;
     assert_eq!((advance(&boxed, 0), advance(&boxed, 1), advance(&boxed, 2), advance(&boxed, 3)),

@@ -291,7 +291,7 @@ impl Leaf<'_> {
     /// The windows argument `pre-redisplay-function' takes now, if a host
     /// lays the frame out and it has anything to do.
     pub(crate) fn pre_redisplay_call(&mut self) -> std::result::Result<Option<Value>, Fault> {
-        if !self.vm.has_layout_host() { return Ok(None); }
+        if !self.vm.redisplays() { return Ok(None); }
         self.vm.pre_redisplay_call().map_err(Fault::Error)
     }
 
@@ -305,7 +305,7 @@ impl Leaf<'_> {
     /// layout will show, so `window-end' without UPDATE (isearch's
     /// `window-group-end') answers the new display too.
     pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<(), Fault> {
-        if !self.vm.has_layout_host() { return Ok(()); }
+        if !self.vm.redisplays() { return Ok(()); }
         self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
         for w in self.vm.leaf_windows().map_err(Fault::Error)? {
             let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
@@ -370,22 +370,11 @@ impl Leaf<'_> {
             }
             _ => return Err(unsupported("in a unibyte buffer")),
         };
-        // window_column_x: COLS canonical columns in pixels, rounded.
-        let goal = |leaf: &mut Self, area: &TextArea| -> std::result::Result<Option<i64>, Fault> {
-            let Some((cols, value)) = cols else { return Ok(None) };
-            let x = cols * area.column as f64 + 0.5;
-            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&x) {
-                let condition = leaf.intern("args-out-of-range");
-                return Err(Fault::Signal(condition, leaf.vm.list_value(&[area.window, value])));
-            }
-            // The goal counts from after the line number, and in a
-            // horizontally scrolled window adds to the scrolled
-            // columns (first_x + to_x).
-            let lnum = if area.hosted { leaf.line_number_widths(area)?.1 } else { 0 };
-            Ok(Some(x as i64 + lnum + area.first_visible * area.column))
-        };
+        if cols.is_none() && let Some(moved) = self.motion_over_rows(area.window, buffer, pt, lines)? {
+            return Value::integer(moved).map_err(Fault::Error);
+        }
         let motion = |leaf: &mut Self, area: &TextArea| -> std::result::Result<(i64, i64), Fault> {
-            let x = goal(leaf, area)?;
+            let x = leaf.motion_goal(area, cols)?;
             let cx = leaf.iterator_context(area, zv, pt)?;
             let view = Self::view(area, buffer, begv, zv, cx.lnum);
             let source = Source::new(leaf, view, begv)?;
@@ -418,31 +407,48 @@ impl Leaf<'_> {
         Value::integer(vpos).map_err(Fault::Error)
     }
 
+    /// The x `vertical-motion` aims for in AREA's rows given COLS, its
+    /// canonical columns and the value they came from: GNU's
+    /// `window_column_x`, COLS in pixels rounded, counted from after the line
+    /// number and, in a horizontally scrolled window, added to the scrolled
+    /// columns (`first_x + to_x`). None without COLS.
+    fn motion_goal(&mut self, area: &TextArea, cols: Option<(f64, Value)>) -> std::result::Result<Option<i64>, Fault> {
+        let Some((cols, value)) = cols else { return Ok(None) };
+        let x = cols * area.column as f64 + 0.5;
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&x) {
+            let condition = self.intern("args-out-of-range");
+            return Err(Fault::Signal(condition, self.vm.list_value(&[area.window, value])));
+        }
+        let lnum = if area.hosted { self.line_number_widths(area)?.1 } else { 0 };
+        Ok(Some(x as i64 + lnum + area.first_visible * area.column))
+    }
+
+    /// Vertical motion over paint's rows (`Vm::rows_vertical_motion`) from
+    /// position PT of BUFFER, which WINDOW shows: point moved and the rows
+    /// moved; None with no layout host or where WINDOW shows another buffer.
+    fn motion_over_rows(&mut self, window: Value, buffer: Value, pt: i64, lines: i64) -> std::result::Result<Option<i64>, Fault> {
+        if !self.vm.has_layout_host() || self.vm.window(window).map_err(Fault::Error)?.buffer != buffer { return Ok(None); }
+        let pt = usize::try_from(pt - 1).unwrap_or(0);
+        let pt = self.vm.shown_text(buffer).map_err(Fault::Error)?.byte_of_char(crate::coordinates::CharOffset(pt)).map_err(Fault::Error)?.0;
+        let Some((byte, moved)) = self.vm.rows_vertical_motion(window, pt, lines).map_err(Fault::Error)? else { return Ok(None) };
+        let at = self.vm.shown_text(buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
+        self.goto_char_position(i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1))?;
+        Ok(Some(moved))
+    }
+
     /// The start of the buffer line LINES lines from PT's, within the
     /// accessible text (its end past the last line), and the lines moved:
-    /// vertical motion where every buffer line is one screen line.
+    /// vertical motion where every buffer line is one screen line
+    /// (`Vm::line_motion`).
     fn buffer_line_motion(&mut self, pt: i64, lines: i64) -> std::result::Result<(i64, i64), Fault> {
-        let Ok(b) = self.vm.shown_text(self.vm.buffer_cell()) else {
+        let buffer = self.vm.buffer_cell();
+        let Ok(b) = self.vm.shown_text(buffer) else {
             return Err(unsupported("in a unibyte buffer"));
         };
-        let r = b.accessible();
-        let text = &b.as_str()[r.start.0..r.end.0];
-        let at = b.byte_of_char(crate::coordinates::CharOffset((pt - 1).max(0) as usize)).map_err(Fault::Error)?.0.clamp(r.start.0, r.end.0) - r.start.0;
-        let mut start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let mut moved = 0;
-        while moved < lines {
-            // Past the last line break, the end of the text (vmotion
-            // stops at ZV).
-            let Some(i) = text[start..].find('\n') else { start = text.len(); break };
-            start += i + 1;
-            moved += 1;
-        }
-        while moved > lines && start > 0 {
-            start = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
-            moved -= 1;
-        }
-        let pos = b.char_of_byte(crate::coordinates::ByteOffset(r.start.0 + start)).map_err(Fault::Error)?.0 as i64 + 1;
-        Ok((pos, moved))
+        let at = b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(pt - 1).unwrap_or(0))).map_err(Fault::Error)?.0;
+        let (byte, moved) = self.vm.line_motion(buffer, at, lines).map_err(Fault::Error)?;
+        let at = self.vm.shown_text(buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
+        Ok((i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1), moved))
     }
 
     /// Fline_pixel_height (xdisp.c:1545): the height of the screen line
@@ -452,6 +458,9 @@ impl Leaf<'_> {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         let area = self.windows().text_area(window, "line-pixel-height")?;
         let buffer = area.buffer;
+        if let Some(height) = self.vm.rows_line_height(window).map_err(Fault::Error)? {
+            return Value::integer(i64::from(height)).map_err(Fault::Error);
+        }
         let height = self.with_buffer(buffer, |leaf| {
             let (begv, zv, pt) = match leaf.vm.shown_text(buffer).ok() {
                 Some(b) => {

@@ -411,6 +411,27 @@ pub(super) struct DisplayState {
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
 const _: fn() = || { fn send<T: Send>() {} send::<DisplayState>(); };
 
+/// A row a row question answers (`Vm::rows_of_span`): the buffer byte it
+/// starts at, its height, and the first byte it shows.
+pub(crate) type SpanRow = (usize, f32, usize);
+
+/// What a row question lays out of a window (`Vm::lay_out_rows`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Span {
+    /// What it paints: its text from its start, as tall as its text area,
+    /// scrolled as it is, with the bands it paints now.
+    Window,
+    /// Its buffer's lines from byte FROM, a line start or the window's
+    /// start inside one, through the end of byte TO's line, in a window as
+    /// wide and tall enough for them all, with no bands.
+    Lines(usize, usize),
+    /// As `Lines`, but its text ends at byte TO, inside a line or not: a
+    /// long line costs what the question reads of it. Its end's place is
+    /// the window end's point, so that whether a truncated row was cut
+    /// before the end shows.
+    Upto(usize, usize),
+}
+
 /// A refusal of the hosted measurement a displayed window answered by
 /// approximation instead: its CLASS (the refusal's message), the major
 /// MODE of the buffer asked about, and how many times.
@@ -2173,8 +2194,9 @@ impl Vm {
         let id = self.window(window)?.id;
         if let Some((known, laid)) = self.display_state.laid.get(&id) && *known == key { return Ok(Some(laid.body_height)); }
         if !self.may_lay_out(window)? { return Ok(None); }
-        let snapshot = self.alone_snapshot(window, None)?;
-        Ok(Some(self.lay_out_alone(snapshot)?.body_height))
+        let snapshot = self.alone_snapshot(window, None, None)?;
+        let buffer = self.window(window)?.buffer;
+        Ok(Some(self.lay_out_alone(snapshot, buffer)?.body_height))
     }
     /// Whether the end recorded for WINDOW still holds (GNU's Fwindow_end
     /// asks `window_end_valid', `clip_changed' and `window_outdated'):
@@ -2197,17 +2219,40 @@ impl Vm {
         self.window_mut(window)?.end_valid = true;
         Ok(())
     }
-    /// WINDOW laid out from its start as `window_layout' lays it out, every
-    /// row, and the text it showed; not recorded. None until a host lays
-    /// frames out (GNU's initial frame counts lines), or for a mini-window
-    /// not painted in these faces: its paint splices overlay strings in and
+    /// The one entry for row questions: WINDOW's SPAN laid out alone as
+    /// painting lays it out, and the text it showed; not recorded. None
+    /// with no layout host, and for `Span::Window` until a host lays frames
+    /// out (GNU's initial frame counts lines) or for a mini-window not
+    /// painted in these faces: its paint splices overlay strings in and
     /// resizes it.
+    pub(crate) fn lay_out_rows(&mut self, window: Value, span: Span) -> Result<Option<(romacs_layout_input::WindowEnd, ShownText)>> {
+        if !self.has_layout_host() { return Ok(None); }
+        let buffer = self.window(window)?.buffer;
+        let (shown, height) = match span {
+            Span::Window => {
+                if !self.may_lay_out(window)? { return Ok(None); }
+                let (_, height) = self.window_body_size(window)?;
+                (self.window_text(window, height, None)?, None)
+            }
+            Span::Lines(from, to) | Span::Upto(from, to) => {
+                let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
+                let zv = b.accessible().end.0;
+                let to = match span {
+                    Span::Lines(..) if to < zv => b.newline_after(to, zv).map_or(zv, |newline| newline + 1),
+                    _ => to.min(zv),
+                };
+                let mut shown = self.window_text(window, 0, Some(from..to))?;
+                if matches!(span, Span::Upto(..)) { shown.point_byte = shown.text.utf8.len(); }
+                // Taller than all of them: rows of the default face's line or more.
+                (shown, Some(1 << 24))
+            }
+        };
+        let snapshot = self.alone_snapshot(window, Some(&shown), height)?;
+        Ok(Some((self.lay_out_alone(snapshot, buffer)?, shown)))
+    }
+    /// `lay_out_rows` of WINDOW as it paints itself.
     pub(crate) fn lay_out_window(&mut self, window: Value) -> Result<Option<(romacs_layout_input::WindowEnd, ShownText)>> {
-        if !self.may_lay_out(window)? { return Ok(None); }
-        let (_, height) = self.window_body_size(window)?;
-        let shown = self.window_text(window, height, None)?;
-        let snapshot = self.alone_snapshot(window, Some(&shown))?;
-        Ok(Some((self.lay_out_alone(snapshot)?, shown)))
+        self.lay_out_rows(window, Span::Window)
     }
     /// Whether `lay_out_window` lays WINDOW out.
     fn may_lay_out(&mut self, window: Value) -> Result<bool> {
@@ -2217,15 +2262,17 @@ impl Vm {
             && self.display_state.shown.get(&id).is_some_and(|shown| shown.key.faces == self.display_state.face_revision);
         Ok(self.display_state.hosted && self.has_layout_host() && (!mini || painted()))
     }
-    /// WINDOW's snapshot for laying it out alone as painting will: its size,
-    /// wrap and fringes, the bands it paints now (`painted_band`), and SHOWN,
-    /// the text it shows, else none.
-    fn alone_snapshot(&mut self, window: Value, shown: Option<&ShownText>) -> Result<WindowSnapshot> {
-        let (width, height) = self.window_body_size(window)?;
+    /// WINDOW's snapshot for laying it out alone as painting will: its
+    /// width, wrap and fringes, and SHOWN, the text it shows, else none; its
+    /// height, vertical scroll and the bands it paints now (`painted_band`),
+    /// or with HEIGHT given that tall, unscrolled and with no bands.
+    fn alone_snapshot(&mut self, window: Value, shown: Option<&ShownText>, height: Option<u32>) -> Result<WindowSnapshot> {
+        let (width, body) = self.window_body_size(window)?;
         let w = self.window(window)?;
-        let (id, buffer, vscroll) = (w.id, w.buffer, w.vscroll_px);
-        let (mode_line, mode_line_face, mode_stretches) = self.painted_band(window, false)?;
-        let (header_line, header_line_face, header_stretches) = self.painted_band(window, true)?;
+        let (id, buffer) = (w.id, w.buffer);
+        let (bands, height, vscroll) = match height { Some(height) => (false, height, 0), None => (true, body, w.vscroll_px) };
+        let (mode_line, mode_line_face, mode_stretches) = if bands { self.painted_band(window, false)? } else { (None, FaceHandle(0), vec![]) };
+        let (header_line, header_line_face, header_stretches) = if bands { self.painted_band(window, true)? } else { (None, FaceHandle(0), vec![]) };
         let (tab_width, wrap) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?);
         // Laying rows out reads the fringes' widths, not their bitmaps.
         let table = self.window_faces(window)?;
@@ -2351,8 +2398,13 @@ impl Vm {
     /// buffer newline just after it, where GNU's motion by lines puts it,
     /// even where invisible text follows; its first shown byte is past that
     /// text, where motion by pixels puts it.
-    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<(usize, f32, usize)>>> {
-        let Some((end, shown)) = self.lay_out_lines(window, from, to)? else { return Ok(None) };
+    pub(crate) fn rows_between(&mut self, window: Value, from: usize, to: usize) -> Result<Option<Vec<SpanRow>>> {
+        Ok(self.rows_of_span(window, Span::Lines(from, to))?.map(|(rows, _)| rows))
+    }
+    /// `rows_between` of SPAN, a span of lines, and the window end's point.
+    pub(crate) fn rows_of_span(&mut self, window: Value, span: Span) -> Result<Option<(Vec<SpanRow>, Option<romacs_layout_input::PointPlace>)>> {
+        let (Span::Lines(from, _) | Span::Upto(from, _)) = span else { return Ok(None) };
+        let Some((end, shown)) = self.lay_out_rows(window, span)? else { return Ok(None) };
         let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
         let shown_text = shown.text.utf8.as_bytes();
         let start = |at: usize| match at.checked_sub(1).filter(|&i| shown_text.get(i) == Some(&b'\n')).map(|i| shown.buffer_byte(i)) {
@@ -2360,7 +2412,7 @@ impl Vm {
             None if at == 0 => from,
             _ => shown.buffer_byte(at),
         };
-        Ok(Some(end.rows.iter().map(|row| (start(row.start), row.height, shown.buffer_byte(row.start))).collect()))
+        Ok(Some((end.rows.iter().map(|row| (start(row.start), row.height, shown.buffer_byte(row.start))).collect(), end.point)))
     }
     /// Where point shows on its line in WINDOW, laid out as painting lays
     /// it out (GNU's cursor on its row, which hscroll_window_tree reads).
@@ -2370,41 +2422,17 @@ impl Vm {
         let begv = b.accessible().start.0;
         let line = crate::window::line_start(b, begv, point_byte);
         // A window's first redisplay places point too.
-        Ok(self.lay_out_lines(window, line, point_byte)?.and_then(|(end, _)| end.point))
+        Ok(self.lay_out_rows(window, Span::Lines(line, point_byte))?.and_then(|(end, _)| end.point))
     }
-    /// WINDOW's lines from the one holding buffer byte FROM through TO's,
-    /// laid out as painting lays them out in a window as wide as WINDOW and
-    /// tall enough for them all, and the text they showed. None with no
-    /// layout host.
-    fn lay_out_lines(&mut self, window: Value, from: usize, to: usize) -> Result<Option<(romacs_layout_input::WindowEnd, ShownText)>> {
-        let id = self.window(window)?.id;
-        if !self.has_layout_host() { return Ok(None); }
-        let (width, _) = self.window_body_size(window)?;
-        let buffer = self.window(window)?.buffer;
-        let (tab_width, wrap) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?);
-        let Ok(b) = self.shown_text(self.window(window)?.buffer) else { return Ok(None) };
-        let zv = b.accessible().end.0;
-        let to = if to < zv { b.newline_after(to, zv).map_or(zv, |newline| newline + 1) } else { zv };
-        let shown = self.window_text(window, 0, Some(from..to))?;
-        // Taller than all of them: rows of the default face's line or more.
-        let height = 1 << 24;
-        let table = self.window_faces(window)?;
-        let chrome = self.window_chrome(window, &table, false)?;
-        let snapshot = WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), id, width, height, start_byte: shown.start_byte, point_byte: shown.point_byte, buffer_version: 0,
-            text: shown.text.clone(), mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-            vscroll_px: 0, hscroll: self.window_hscroll_px(window, buffer)?, faces: shown.faces.published(self.face_table(&shown.table)), tab_width, wrap, cursor_off: false, cursor: Default::default(), stretches: shown.stretches.clone(), images: shown.images.clone(),
-            wrap_flips: shown.wrap_flips.clone(), line_numbers: shown.line_numbers.clone(), chrome };
-        let end = self.lay_out_alone(snapshot)?;
-        Ok(Some((end, shown)))
-    }
-    /// What painting SNAPSHOT alone in a frame of its size would report.
-    pub(crate) fn lay_out_alone(&mut self, snapshot: WindowSnapshot) -> Result<romacs_layout_input::WindowEnd> {
+    /// What painting SNAPSHOT, which shows BUFFER, alone in a frame of its
+    /// size would report.
+    pub(crate) fn lay_out_alone(&mut self, snapshot: WindowSnapshot, buffer: Value) -> Result<romacs_layout_input::WindowEnd> {
         let (width, height) = (snapshot.width, snapshot.height);
         let frame = romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order,
             font_alternatives: self.font_alternative_state()?, fontsets: self.fontset_state(), width, height,
             background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot { x: 0, y: 0, snapshot }],
             no_font: self.no_font_display() };
-        self.host_lay_out(&frame)?.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
+        self.host_lay_out(&frame, buffer)?.into_iter().next().ok_or_else(|| "layout host laid out no window".into())
     }
     /// The least height a painted row can have: the default face's row
     /// height as the host realizes it, which every row reaches (the frame's
@@ -2980,7 +3008,7 @@ impl Vm {
     /// highlights the window the match scrolled into view. Only once a host
     /// lays the frame out; nothing is painted.
     pub(crate) fn redisplay_point_visibility_now(&mut self) -> Result<()> {
-        if !self.has_layout_host() { return Ok(()); }
+        if !self.redisplays() { return Ok(()); }
         let root = self.slot("#:vm2-redisplay-window");
         let saved = self.slot("#:vm2-redisplay-saved-buffer");
         self.set_var(saved, self.buffer_cell());
@@ -4367,7 +4395,7 @@ fn byte_ahead(text: &crate::text::TextBody, byte: usize, ahead: usize) -> usize 
 }
 
 /// The bytes of the UTF-8 character LEAD starts.
-fn utf8_width(lead: u8) -> usize {
+pub(crate) fn utf8_width(lead: u8) -> usize {
     match lead { 0x00..0x80 => 1, 0xc0..0xe0 => 2, 0xe0..0xf0 => 3, _ => 4 }
 }
 

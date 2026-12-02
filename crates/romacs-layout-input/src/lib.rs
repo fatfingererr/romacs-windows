@@ -72,6 +72,23 @@ impl FontAlternativeState {
     }
 }
 
+/// How many columns a character takes where a layout counts character
+/// cells (a batch session's frame): the VM's width rule
+/// (`char-width-table`), asked during one layout, and a KEY that changes
+/// whenever the rule does, for what a layout keeps of it.
+pub trait Columns {
+    fn key(&self) -> u64;
+    fn columns(&self, ch: char) -> u32;
+}
+
+/// Every character one column: what a layout in fonts is given, which
+/// counts no cells.
+pub struct OneColumn;
+impl Columns for OneColumn {
+    fn key(&self) -> u64 { 0 }
+    fn columns(&self, _: char) -> u32 { 1 }
+}
+
 /// One owned publication for the complete singleton frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameSnapshot {
