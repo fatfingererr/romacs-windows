@@ -14,7 +14,7 @@ use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::Leaf;
 use crate::{Value, Vm};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What the round's checks before the timers ran.
 #[derive(Clone, Copy)]
@@ -396,7 +396,7 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
 fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>, timers: bool) -> Done<()> {
     let start = crate::host::monotonic();
     let end = seconds.map(|seconds| start + duration(seconds));
-    let mut save_at: Option<Instant> = auto_save.map(|seconds| start + duration(seconds));
+    let mut save_at = auto_save.map(|seconds| start + duration(seconds));
     // The timers' run count when the host last redisplayed for this wait.
     let mut shown: Option<i64> = None;
     let mut collect_ok = true;

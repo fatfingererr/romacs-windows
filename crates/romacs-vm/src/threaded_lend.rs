@@ -246,12 +246,8 @@ pub(crate) fn call_source<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc
 pub(crate) fn redisplay<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, b: B,
     then: impl FnOnce(&mut Vm, B, (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>)) -> R + Copy + 'static) -> R {
     m.request(&EngineKey, gc, |vm| {
-        let native = vm.ensure_windows().and_then(|()| vm.top_geometry(vm.selected_top_frame()));
-        let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
-        let started = crate::host::monotonic();
-        vm.redisplay_begin();
-        // REENTRY(frame_snapshot, clean): the size is plain, read before; the requester holds no Value and takes the frame, plain data, at once
-        (started, vm.frame_snapshot(width, height))
+        // REENTRY(freeze_host_frame, clean): the requester holds no Value and takes the owned snapshot at once.
+        vm.freeze_host_frame()
     }, b, then)
 }
 /// The top-level frame whose id is FRAME (None, the selected frame's)

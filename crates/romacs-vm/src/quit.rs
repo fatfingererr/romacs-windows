@@ -36,7 +36,6 @@ pub struct QuitSignal {
     /// wrote it reads it: a host shares its own signal
     /// (`Vm::share_quit_signal`) before it runs a command.
     since: AtomicU64,
-    // CELL(Plain)
     #[snapshot(fresh)]
     busy_owner: AtomicU64,
     // CELL(Plain)

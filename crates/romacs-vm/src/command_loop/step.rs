@@ -228,7 +228,7 @@ fn command<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>) -> Done<()> {
         call_named(m, gc.by_ref(), Name::UndoAutoAddBoundary, (), |_, ()| Args::none())?;
     }
     m.leaf((), |vm, ()| vm.note_command_point().map_err(|error| escape(vm, error)))?;
-    if m.leaf((), |vm, ()| super::dispatch::execute(vm))? {
+    if m.leaf((), |vm, ()| super::dispatch::prepare_command_execute(vm))? {
         let mark = m.leaf((), |vm, ()| super::dispatch::enter_command_execute(vm));
         let called = call_named(m, gc, Name::CallInteractively, (), |vm, ()| Args::one(get(vm, Name::ThisCommand)));
         m.leaf(mark, |vm, mark| vm.mutator.backtrace.leave(mark));

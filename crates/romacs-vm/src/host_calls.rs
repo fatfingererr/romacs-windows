@@ -65,6 +65,7 @@ const SIDES: &[(&str, Side)] = &[
     // input channel, paint channel, rendered state, clipboard, adapter,
     // window or pointer.
     ("input.input_pending", Through), ("input.key_pending", Through), ("input.redisplay", Through), ("input.next_event", Through),
+    ("input.wait_turn_input", Through),
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),

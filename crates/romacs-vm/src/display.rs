@@ -1133,6 +1133,16 @@ impl Vm {
         let top = if start <= window_start { -lines } else { lines };
         Ok((top, -top < rows as i32 && top < window_rows as i32))
     }
+    /// The selected top-level frame at the start of a host redisplay.
+    pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
+        let native = self.ensure_windows().and_then(|()| self.top_geometry(self.selected_top_frame()));
+        let (width, height) = native.map_or((0, 0), |native| (native.width, native.height));
+        let started = crate::host::monotonic();
+        self.redisplay_begin();
+        // REENTRY(frame_snapshot, clean): the dimensions and snapshot are plain data.
+        (started, self.frame_snapshot(width, height))
+    }
+
     /// Freeze every live leaf and the inactive minibuffer of the selected
     /// frame's top-level frame, WIDTH by HEIGHT; no heap handles escape.
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {

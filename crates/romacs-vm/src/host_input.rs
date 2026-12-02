@@ -185,11 +185,11 @@ impl Vm {
     /// a keyboard read, with the host still attached.
     pub(super) fn redisplay_nested_input(&mut self) -> Result<()> {
         if !self.has_host_input() || self.redisplay_inhibited()? { return Ok(()); }
-        threaded::toplevel(self, (), |mut m, gc, ()| threaded::redisplay(&mut m, gc, (), |vm, (), (started, frame)| {
-            paint_with(vm, started, frame, |vm, frame| {
-                vm.with_host_input(|host| host.redisplay(frame)).unwrap_or_else(|| Ok(Vec::new()))
-            })
-        }))
+        // REENTRY(freeze_host_frame, clean): the caller's turn is parked and the host takes an owned snapshot.
+        let (started, frame) = self.freeze_host_frame();
+        paint_with(self, started, frame, |vm, frame| {
+            vm.with_host_input(|host| host.redisplay(frame)).unwrap_or_else(|| Ok(Vec::new()))
+        })
     }
 
     /// Attach (Some) or detach (None) the host keyboard. While attached,
