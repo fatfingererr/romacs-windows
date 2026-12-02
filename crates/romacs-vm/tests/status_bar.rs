@@ -779,14 +779,14 @@ fn a_face_the_bars_own_lisp_changes_paints_once_it_ran() {
     assert_eq!(tab_face(&mut vm), [3, 3, 3], "the next frame");
 }
 
-/// `force-mode-line-update' moves the bar's key: the redisplay trigger
-/// expands the bar again, and a bar that shows the same leaves the frame
-/// current, so a timer that calls it (eldoc's, which-func's) runs no cycle.
-/// A changed line, `(force-mode-line-update t)' or a new `mode-line-format',
-/// is stale and shows on the next frame. A window's header line is its own
-/// band, which the trigger never expands: stale as before.
+/// `force-mode-line-update' without ALL updates the current buffer's mode
+/// line only, as GNU's: in a buffer no window shows (eldoc's documentation
+/// buffer, from its idle timer) the bar's key stays and the frame on screen
+/// stays current, with no expansion. In the bar owner's buffer, or with
+/// ALL, the bar is stale and the next frame shows what changed; so does a
+/// new `mode-line-format'. A window's header line is its own band: stale.
 #[test]
-fn a_mode_line_update_that_changes_nothing_shown_leaves_the_frame_current() {
+fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     let mut vm = session();
     eval(&mut vm, "(setq mode-line-format '(\"line \" (:eval (or bar-word \"one\")))) (defvar bar-word nil)");
     let publish = |vm: &mut Vm| {
@@ -800,19 +800,14 @@ fn a_mode_line_update_that_changes_nothing_shown_leaves_the_frame_current() {
     };
     let (shown, accepted) = publish(&mut vm);
     assert_eq!(vm.display_stale(&shown, &accepted).unwrap(), romacs_vm::Staleness::Current);
-    // Without ALL, a buffer no window shows (eldoc's documentation buffer)
-    // updates no mode line, as GNU's marks only that buffer's: the bar is
-    // not even expanded again.
     let evals = vm.mode_line_evals();
     let hidden = "(with-current-buffer (get-buffer-create \" *doc*\") (setq bar-word \"hidden\") (force-mode-line-update))";
     assert_eq!(stale(&mut vm, hidden, &shown, &accepted), romacs_vm::Staleness::Current);
     assert_eq!(vm.mode_line_evals(), evals, "no expansion");
-    eval(&mut vm, "(setq bar-word nil)");
-    for form in ["(force-mode-line-update)", "(force-mode-line-update t)", "(force-mode-line-update) (force-mode-line-update)"] {
-        assert_eq!(stale(&mut vm, form, &shown, &accepted), romacs_vm::Staleness::Current, "{form}");
+    for form in ["(setq bar-word \"two\") (force-mode-line-update)", "(with-current-buffer \" *doc*\" (force-mode-line-update t))"] {
+        let (shown, accepted) = publish(&mut vm);
+        assert_eq!(stale(&mut vm, form, &shown, &accepted), romacs_vm::Staleness::Outdated("status bar"), "{form}");
     }
-    let changed = stale(&mut vm, "(setq bar-word \"two\") (force-mode-line-update t)", &shown, &accepted);
-    assert_eq!(changed, romacs_vm::Staleness::Outdated("status bar"));
     assert!(bar(&mut vm).text.utf8.contains("line two"), "the next frame shows it");
     let (shown, accepted) = publish(&mut vm);
     // A new format is stale by its watcher's invalidation first.

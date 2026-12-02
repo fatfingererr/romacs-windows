@@ -16,14 +16,6 @@ pub(crate) struct BarKey {
     line: LineKey,
 }
 
-impl BarKey {
-    /// Whether OTHER is this but for the mode-line epoch: only
-    /// `force-mode-line-update' moved it, which may leave the line the same.
-    pub(crate) fn moved_by_epoch_only(&self, other: &BarKey) -> bool {
-        BarKey { epoch: other.epoch, ..self.clone() } == *other
-    }
-}
-
 /// What the owner's line depends on (`Vm::line_key').
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct LineKey {

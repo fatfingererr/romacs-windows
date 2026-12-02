@@ -12,7 +12,7 @@
 //! its last snapshot left (`Shown`: its `ShownKey`, point and owner
 //! picture) and compares it with the window now, as reuse does
 //! (`Vm::reuse_shown`): scalars and ids, no text, no glyphs. The trigger
-//! expands no window's band: a window that wants one of its own (a mode line, a
+//! expands no band: a window that wants one of its own (a mode line, a
 //! header line) is stale and cycles, as before K2; with the
 //! status bar, which holds the mode line, an ordinary window has none. A
 //! window that wants none is current only while its last publication
@@ -20,9 +20,7 @@
 //! invalidations, which `force-window-update` and font changes advance, the
 //! frame parameters' and faces' revisions, its windows and child frames,
 //! its status and tab bars) is compared with the frame accepted
-//! (`DisplayAcceptance`) and the frame itself. The status bar alone is
-//! expanded when only `force-mode-line-update` moved its key, and is
-//! current while it expands to the bar painted. Anything the walk cannot
+//! (`DisplayAcceptance`) and the frame itself. Anything the walk cannot
 //! vouch for reads as stale: the trigger only ever asks for a cycle.
 use super::status_bar::{BarKey, BarPlan};
 use crate::*;
@@ -141,7 +139,7 @@ impl Vm {
     }
     /// The frame's stamps and windows, then every window's record, then
     /// the bars. A window that paints a band of its own is left to the
-    /// cycle: the trigger expands no window's band.
+    /// cycle: the trigger expands no band.
     fn stale_shown(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Option<&'static str>> {
         if let Some(why) = self.frame_stamps()?.differs(&accepted.stamps) { return Ok(Some(why)); }
         let root = self.frame_of_id(accepted.stamps.frame)?;
@@ -247,22 +245,11 @@ impl Vm {
         let placed = |plan: &BarPlan, bar: &romacs_layout_input::StatusBarSnapshot| plan.place == (bar.x, bar.y, bar.width, bar.height);
         let current = match (&plan, &shown.status_bar) {
             (None, None) => true,
-            (Some(plan), Some(bar)) => placed(plan, bar) && match &accepted.bar {
-                Some(key) if *key == plan.key => true,
-                Some(key) if key.moved_by_epoch_only(&plan.key) => self.status_bar_unchanged(accepted.stamps.frame, bar)?,
-                _ => false,
-            },
+            (Some(plan), Some(bar)) => accepted.bar.as_ref() == Some(&plan.key) && placed(plan, bar),
             _ => false,
         };
         if !current { return Ok(Some("status bar")); }
         Ok((self.tab_bar_snapshot(accepted.stamps.frame)? != shown.tab_bar).then_some("tab bar"))
-    }
-    /// Whether the status bar, expanded now under a key only its epoch
-    /// moved, is BAR, the one the frame on screen painted:
-    /// `force-mode-line-update' from a timer changed nothing it shows. Runs the bar owner's mode-line Lisp, as the cycle
-    /// would, and keeps the expansion for it (`status_bar_snapshot').
-    fn status_bar_unchanged(&mut self, frame: u64, bar: &romacs_layout_input::StatusBarSnapshot) -> Result<bool> {
-        Ok(self.status_bar_snapshot(frame)?.as_ref() == Some(bar))
     }
 }
 
