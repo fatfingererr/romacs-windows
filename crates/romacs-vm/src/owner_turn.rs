@@ -1,5 +1,5 @@
 //! A nested command uses its caller's native lend and a fresh execution pair.
-use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::InputStream}, known::Known, loader::LoadActive,
+use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::CommandKeys}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
 
 #[derive(Default)]
@@ -29,10 +29,10 @@ pub(super) struct ParkedTurn {
     bindings: ParkedBindings,
     loader: LoadActive,
     macros: MacroActive,
-    input: InputStream,
+    input: CommandKeys,
     typing: Vec<crate::typing::Active>,
     command_point: (i64, Value),
-    command_variables: [Value; 4],
+    command_variables: [Value; 8],
     owner: Option<Value>,
     current: Value,
     quit_flag: Value,
@@ -75,7 +75,7 @@ impl Vm {
         }
     }
 
-    fn park_turn(&mut self, bindings: ParkedBindings, owner: Value, current: Value, command_variables: [Value; 4], wait: Option<&WaitRecord>) {
+    fn park_turn(&mut self, bindings: ParkedBindings, owner: Value, current: Value, command_variables: [Value; 8], wait: Option<&WaitRecord>) {
         let mut next = Mutator::new();
         let debug_events = self.debug_event_mask();
         next.process_signals = false;
@@ -86,8 +86,8 @@ impl Vm {
         }
         self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
-        let mut input = InputStream::default();
-        self.store_stream(Store::Exchange(&mut input));
+        let mut input = CommandKeys::default();
+        self.store_stream(Store::ExchangeKeys(&mut input));
         let parked = ParkedTurn {
             mutator: std::mem::replace(&mut self.mutator, next),
             rest: std::mem::replace(&mut self.mutator_rest, nested),
@@ -114,7 +114,7 @@ impl Vm {
         self.set_var(self.buffer_slot, owner);
         self.set_var(self.known_captured(Known::QuitFlag), Value::NIL);
         let zero = Value::integer(0).unwrap_or(Value::NIL);
-        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero]);
+        let reset = self.restore_turn_command_variables([Value::NIL, Value::NIL, zero, zero, Value::NIL, Value::NIL, Value::NIL, Value::NIL]);
         debug_assert!(reset.is_ok(), "a fresh turn's command context accepts its defaults");
         let slot = self.slot("#:vm2-match-buffer");
         self.set_var(slot, Value::NIL);
@@ -134,7 +134,7 @@ impl Vm {
         }
         self.loader.restore_active(parked.loader);
         self.macro_record.restore_active(parked.macros);
-        self.store_stream(Store::Exchange(&mut parked.input));
+        self.store_stream(Store::ExchangeKeys(&mut parked.input));
         self.typing.restore_active(parked.typing);
         self.command_point = parked.command_point;
         self.owner_turns.owner = parked.owner;

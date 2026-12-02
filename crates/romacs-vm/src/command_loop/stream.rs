@@ -55,6 +55,20 @@ impl InputStream {
     }
 }
 
+/// The keys of one in-flight command, kept with that command across lends.
+#[derive(Default)]
+pub(crate) struct CommandKeys {
+    keys: Vec<Value>,
+    single_key_start: usize,
+    raw_keys: Vec<Value>,
+}
+
+impl CommandKeys {
+    pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        self.keys.iter_mut().chain(&mut self.raw_keys).for_each(visit);
+    }
+}
+
 /// A write to a stream: the one door its fields have.
 pub(crate) enum Store<'a> {
     /// Context cell I becomes the value.
@@ -69,8 +83,8 @@ pub(crate) enum Store<'a> {
     SingleStart(usize),
     /// The raw keys of the read that ended.
     RawKeys(&'a [Value]),
-    /// Exchange the entire command context at an owner turn's lend.
-    Exchange(&'a mut InputStream),
+    /// Exchange an in-flight command's keys at an owner turn's lend.
+    ExchangeKeys(&'a mut CommandKeys),
 }
 
 /// The streams (GNU's `all_kboards`), reached through `Vm::streams` and
@@ -130,7 +144,11 @@ impl Streams {
             Store::TruncateKeys(n) => stream.keys.truncate(n),
             Store::SingleStart(n) => stream.single_key_start = n,
             Store::RawKeys(keys) => stream.raw_keys = keys.to_vec(),
-            Store::Exchange(state) => std::mem::swap(stream, state),
+            Store::ExchangeKeys(state) => {
+                std::mem::swap(&mut stream.keys, &mut state.keys);
+                std::mem::swap(&mut stream.single_key_start, &mut state.single_key_start);
+                std::mem::swap(&mut stream.raw_keys, &mut state.raw_keys);
+            },
         }
     }
     /// Every Value the streams hold, for the collector to mark and rewrite.

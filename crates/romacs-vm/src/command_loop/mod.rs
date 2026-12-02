@@ -42,12 +42,12 @@ pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
 impl Vm {
-    /// Command variables whose storage does not belong to an input stream.
-    pub(crate) fn turn_command_variables(&mut self) -> [Value; 4] {
+    /// The in-flight command variables parked with its keys.
+    pub(crate) fn turn_command_variables(&mut self) -> [Value; 8] {
         TURN_COMMAND_VARIABLES.map(|name| get(self, name))
     }
 
-    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 4]) -> crate::Result<()> {
+    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 8]) -> crate::Result<()> {
         for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
             put_raw(self, name, value)?;
         }
@@ -167,8 +167,9 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
     }
 }
 
-const TURN_COMMAND_VARIABLES: [Known; 4] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
-    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel];
+const TURN_COMMAND_VARIABLES: [Known; 8] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
+    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
+    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg];
 
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access

@@ -218,6 +218,16 @@ impl HostInput for IdleKeyboard {
     }
 }
 
+#[test]
+fn consecutive_nested_commands_keep_prefix_and_kill_history() {
+    let mut vm = bootstrap();
+    text(&mut vm, r#"(progn (insert "killed\nretained\n") (goto-char (point-min)) (setq kill-ring nil))"#);
+    vm.push_owner_input([21, 52, 120, 11, 11, 25].map(CommandEvent::Character));
+    vm.run_owner_form("turn-A", r#"(call-process "sleep" nil nil nil "0.12")"#).unwrap();
+    assert_eq!(text(&mut vm, r#"(list (with-current-buffer "turn-B" (buffer-string)) kill-ring)"#),
+        r#"("xxxxkilled\nretained\n" ("killed\n"))"#);
+}
+
 // A child cannot exit normally before a nested command or filter releases it.
 fn run_held_child(vm: &mut Vm, observation: &str) -> String {
     vm.run_owner_form("turn-A", &format!(r#"
