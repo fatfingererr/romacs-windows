@@ -4,8 +4,6 @@ use super::*;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 pub(super) fn full_plan() -> crate::render_thread::render_quality::RenderFeaturePlan {
     crate::render_thread::render_quality::RenderFeaturePlan {
-        compose_offscreen: true,
-        accept_derived_effects: true,
         apply_frame_post: false,
     }
 }
@@ -18,8 +16,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         return;
     }
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required");
-    let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
     root.set_frame_identity(
@@ -36,11 +33,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     );
     root.background = Color::BLACK;
     root.background_alpha = 1.0;
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     let child = picture(43, 42, 64.0);
     assert!(render.compositor.child_frames.update_frame(child.clone()));
     let mut sibling = picture(44, 42, 16.0);
@@ -58,7 +51,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         1.0,
     );
     assert!(render.compositor.child_frames.update_frame(sibling.clone()));
-    seed_pending_layout(&mut render, &root, origin);
     let surface = mapping(&root, W, H).surface();
     let mut controls = crate::thread_comm::FrameOpacityState::default();
     controls.accept(42, [0.5; 2], 0.0);
@@ -85,7 +77,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         retained.view(),
         &root,
         false,
-        None,
         &style,
         false,
     )
@@ -108,7 +99,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     let pressure = renderer
         .acquire_snapshot(SnapshotSize::new(512, 496).unwrap())
         .unwrap();
-    let interaction = format!("{:?}", render.compositor.interaction);
     let current = render.compositor.current_frame.clone();
     let generation = render.compositor.current_scene_generation;
     // Both native root and child really need the one available slot: typed retry.
@@ -144,11 +134,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
             "reuse the returned owner slot under unchanged pressure"
         );
         assert_eq!(render.compositor.current_frame, current);
-        assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
-        assert!(
-            render.compositor.layout.wants_frames(),
-            "preflight cannot settle undrawn motion"
-        );
         assert_eq!(render.compositor.child_frames.frames[&43].frame, child);
         assert_eq!(render.compositor.child_frames.frames[&44].frame, sibling);
         assert_eq!(pixels(&renderer, &out), before, "preflight cannot draw");
@@ -161,7 +146,6 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
             &view,
             &root,
             false,
-            None,
             &style,
             false,
         )

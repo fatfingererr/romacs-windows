@@ -431,74 +431,8 @@ fn test_transform_translate_zero() {
 }
 
 // ---------------------------------------------------------------
-// CursorAnimStyle tests
-// ---------------------------------------------------------------
-
-#[test]
-fn test_cursor_anim_style_from_u8() {
-    let styles = [
-        (0, CursorAnimStyle::Exponential),
-        (1, CursorAnimStyle::CriticallyDampedSpring),
-        (2, CursorAnimStyle::EaseOutQuad),
-        (3, CursorAnimStyle::EaseOutCubic),
-        (4, CursorAnimStyle::EaseOutExpo),
-        (5, CursorAnimStyle::EaseInOutCubic),
-        (6, CursorAnimStyle::Linear),
-        (7, CursorAnimStyle::Neovide),
-    ];
-    for (raw, style) in styles {
-        assert_eq!(CursorAnimStyle::from_u8(raw), style);
-        assert_eq!(CursorAnimStyle::from(raw), style);
-        let encoded: u8 = style.into();
-        assert_eq!(encoded, raw);
-    }
-}
-
-#[test]
-fn test_cursor_anim_style_unknown_defaults_to_exponential() {
-    for raw in 8..=u8::MAX {
-        assert_eq!(CursorAnimStyle::from_u8(raw), CursorAnimStyle::Exponential);
-        assert_eq!(CursorAnimStyle::from(raw), CursorAnimStyle::Exponential);
-    }
-}
-
-// ---------------------------------------------------------------
 // Easing function tests
 // ---------------------------------------------------------------
-
-#[test]
-fn test_ease_out_quad_endpoints() {
-    assert!((ease_out_quad(0.0)).abs() < 1e-6);
-    assert!((ease_out_quad(1.0) - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_ease_out_quad_monotonic() {
-    let mut prev = ease_out_quad(0.0);
-    for i in 1..=100 {
-        let t = i as f32 / 100.0;
-        let val = ease_out_quad(t);
-        assert!(val >= prev, "ease_out_quad not monotonic at t={}", t);
-        prev = val;
-    }
-}
-
-#[test]
-fn test_ease_out_cubic_endpoints() {
-    assert!((ease_out_cubic(0.0)).abs() < 1e-6);
-    assert!((ease_out_cubic(1.0) - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_ease_out_cubic_monotonic() {
-    let mut prev = ease_out_cubic(0.0);
-    for i in 1..=100 {
-        let t = i as f32 / 100.0;
-        let val = ease_out_cubic(t);
-        assert!(val >= prev, "ease_out_cubic not monotonic at t={}", t);
-        prev = val;
-    }
-}
 
 #[test]
 fn test_ease_out_expo_endpoints() {
@@ -514,37 +448,6 @@ fn test_ease_out_expo_monotonic() {
         let val = ease_out_expo(t);
         assert!(val >= prev, "ease_out_expo not monotonic at t={}", t);
         prev = val;
-    }
-}
-
-#[test]
-fn test_ease_in_out_cubic_endpoints() {
-    assert!((ease_in_out_cubic(0.0)).abs() < 1e-6);
-    assert!((ease_in_out_cubic(1.0) - 1.0).abs() < 1e-6);
-}
-
-#[test]
-fn test_ease_in_out_cubic_midpoint() {
-    // At t=0.5, should be 0.5 (symmetric S-curve)
-    assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
-}
-
-#[test]
-fn test_ease_in_out_cubic_monotonic() {
-    let mut prev = ease_in_out_cubic(0.0);
-    for i in 1..=100 {
-        let t = i as f32 / 100.0;
-        let val = ease_in_out_cubic(t);
-        assert!(val >= prev, "ease_in_out_cubic not monotonic at t={}", t);
-        prev = val;
-    }
-}
-
-#[test]
-fn test_ease_linear_is_identity() {
-    for i in 0..=100 {
-        let t = i as f32 / 100.0;
-        assert!((ease_linear(t) - t).abs() < 1e-6);
     }
 }
 

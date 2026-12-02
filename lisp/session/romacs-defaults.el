@@ -7,7 +7,8 @@
 ;; where GNU leaves them off, so that a new user needs no configuration
 ;; and no package for them: paired delimiters, minibuffer history, recent
 ;; files and places kept across sessions, key hints, a cursor that does not
-;; blink, buffers that follow their files, relative line numbers in
+;; blink, long lines wrapped at words in every buffer but tables and lists,
+;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
 ;; grammars Romacs ships, backups and auto-saves kept out of the
 ;; directories being edited and no lock files written there, VC logs of the whole history, which
@@ -70,6 +71,11 @@
 (defvar auth-sources '("~/.authinfo" "~/.authinfo.gpg" "~/.netrc"))
 (put 'auth-sources 'standard-value '('("~/.authinfo" "~/.authinfo.gpg" "~/.netrc")))
 (with-eval-after-load 'auth-source (require 'auth-source-pass))
+;; org.el stays out of the world as well; its option is declared likewise.
+(defvar org-startup-truncated t
+  "Non-nil means entering Org mode sets `truncate-lines' (org.el's option).")
+(put 'org-startup-truncated 'standard-value '(t))
+(put 'org-startup-truncated 'custom-type 'boolean)
 (require 'romacs-omarchy)
 
 (defconst romacs-defaults--session-options '(savehist-file save-place-file recentf-save-file)
@@ -90,8 +96,18 @@
     (recentf-mode t)
     (global-auto-revert-mode t idle)
     (column-number-mode t)
-    ;; A steady cursor: the renderer animates its motion, and a blink
-    ;; would flash it away mid-glide.
+    ;; Long lines wrap at the window's edge, at word boundaries, in every
+    ;; buffer, in side-by-side windows too: prose, mail, Org, agents and
+    ;; code.  Editing commands act on the rows shown (`visual-line-mode').
+    ;; A buffer that truncates its own lines (tables, lists, completion,
+    ;; popups) or whose mode is in `romacs-wrap-excluded-modes' keeps
+    ;; truncating (`romacs-wrap--turn-on'), and `toggle-truncate-lines'
+    ;; still switches one buffer.
+    (word-wrap t)
+    (truncate-partial-width-windows nil)
+    (org-startup-truncated nil)
+    (global-visual-line-mode t)
+    ;; A steady cursor, never blinked away while the eye looks for it.
     (blink-cursor-mode nil)
     ;; The bar cursor in every buffer (romacs-cursor.el).
     ,@(and (fboundp 'romacs-cursor-shape-mode) '((romacs-cursor-shape-mode t)))
@@ -290,6 +306,10 @@ on before the user's init, unless started with -Q."
 (with-eval-after-load 'vc
   ;; Its defcustom gave the option GNU's standard value again.
   (when romacs-defaults-mode (put 'vc-log-show-limit 'standard-value '(0))))
+
+(with-eval-after-load 'org
+  ;; Likewise.
+  (when romacs-defaults-mode (put 'org-startup-truncated 'standard-value '(nil))))
 
 (defun romacs-defaults-start (quick)
   "Start this session's defaults; the GUI calls this before the user's init.

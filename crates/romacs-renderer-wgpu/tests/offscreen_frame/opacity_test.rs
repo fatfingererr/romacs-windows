@@ -3,53 +3,6 @@
 #[path = "../support/child_result.rs"]
 mod child_result;
 
-#[test]
-fn pane_previous_patches_interpolate_complete_colored_pictures() {
-    use romacs_renderer_wgpu::{PaneBlit, PaneSource};
-    let mut h = try_harness().expect("GPU required for pane opacity regression");
-    let mut old_frame = picture();
-    old_frame.background = Color::GREEN;
-    let mut new_frame = old_frame.clone();
-    new_frame.background = Color::BLUE;
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = h.renderer.acquire_snapshot(size).unwrap();
-    let new = h.renderer.acquire_snapshot(size).unwrap();
-    render(&mut h, &old_frame, old.view());
-    render(&mut h, &new_frame, new.view());
-    let mut outside = None;
-    for weight in [0.0, 0.5, 1.0] {
-        h.renderer.render_pane_layout(
-            new.bind_group(),
-            Some(old.bind_group()),
-            &h.view,
-            (W as f32, H as f32),
-            &[PaneBlit {
-                bounds: romacs_display_protocol::types::Rect::new(8.0, 8.0, 80.0, 48.0),
-                content_origin: (8.0, 8.0),
-                source: PaneSource::Previous,
-                opacity: weight,
-            }],
-        );
-        let pixels = read_back(&h);
-        let bg = px(&pixels, 70, 45);
-        eprintln!("pane Previous {weight}: {bg:?}");
-        assert!((127..=129).contains(&bg[3]), "pane weight {weight}: {bg:?}");
-        let color = Color::new(0.0, 0.5 * weight, 0.5 * (1.0 - weight), 0.5).linear_to_srgb();
-        assert!(bg[1].abs_diff((color.g * 255.0).round() as u8) <= 2);
-        assert!(bg[2].abs_diff((color.b * 255.0).round() as u8) <= 2);
-        assert!(
-            opaque_text(&pixels) > 0,
-            "pane foreground remains opaque at {weight}"
-        );
-        let sample = px(&pixels, 2, 2);
-        assert_eq!(
-            sample,
-            *outside.get_or_insert(sample),
-            "outside patch unchanged"
-        );
-    }
-}
-
 use super::*;
 
 use romacs_renderer_wgpu::{
@@ -115,7 +68,6 @@ fn native_inset_clear_matches_completed_content_opacity() {
                 &mut h.atlas,
                 mapping_for(&frame, cw, ch),
                 false,
-                None,
                 None,
                 None,
             );
@@ -189,7 +141,6 @@ fn render(h: &mut Harness, frame: &FrameGlyphBuffer, view: &wgpu::TextureView) {
         false,
         None,
         None,
-        None,
     );
 }
 
@@ -250,7 +201,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                 false,
                 None,
                 None,
-                None,
             );
             h.renderer
                 .render_child_frame(
@@ -264,7 +214,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                     W,
                     H,
                     false,
-                    None,
                     radius,
                     false,
                     0,
@@ -272,7 +221,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                     0.0,
                     None,
                     alpha,
-                    1.0,
                 )
                 .expect("child picture admitted");
             let pixels = read_back(&h);
@@ -300,7 +248,6 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             W,
             H,
             false,
-            None,
             radius,
             false,
             0,
@@ -308,7 +255,6 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             0.0,
             None,
             alpha,
-            1.0,
         )
         .expect("child picture admitted");
 }
@@ -453,14 +399,12 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
             W,
             H,
             false,
-            None,
             0.0,
             false,
             0,
             0.0,
             0.0,
             None,
-            1.0,
             1.0,
         )
     };

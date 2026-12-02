@@ -318,10 +318,11 @@ python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --list   # every 
   evaluates native compilation with, and their geometric mean and median.
   The published tables, from a whole run, hold the three `lisp` members.
 
-Instructions (`instructions:u`, every thread of the process) are the main
-figure, wall time the median of `--runs` (default 3) beside them, each with
-the Romacs/GNU ratio and the change of Romacs's figure since the newest earlier
-saved run that has the row.  Each run is saved as `results.json` and `table.md` under
+Instructions (`instructions:u`, every thread of the process; in GUI rows
+every thread but llvmpipe's) are the main figure, wall time the median of
+`--runs` (default 3) beside them, each with the Romacs/GNU ratio and the
+change of Romacs's figure since the newest earlier saved run that has the row.
+Each run is saved as `results.json` and `table.md` under
 `OUT/<commit>/<UTC time>/` (OUT `~/.cache/romacs/perf-bench`, or
 `$ROMACS_PERFBENCH_OUT`), with each runner's time.
 
@@ -343,6 +344,14 @@ How rows count:
   interpreter, per whole iteration less a run that only loads the file.  elisp-benchmarks members load GNU's
   `.elc` and, when GNU has native compilation, its `.eln` (a third column),
   and Romacs's store; the compiled package is kept between runs.
+* Launch rows start each engine on headless labwc and time it from spawn to
+  the first idle moment after startup, where it exits.  Instructions are
+  every thread's but llvmpipe's, as in per-key rows.  GNU runs under `perf
+  stat` alone, counted exactly.  Romacs and neomacs, which render through GL,
+  also run under `perf record -c`, and what it samples in llvmpipe's threads
+  comes off `perf stat`'s whole count, since `perf stat` cannot tell a
+  command's threads apart.  Samples fall short of a count and the recorder
+  adds wall time, so their figures err high, never low.
 * Per-key rows run in one GUI session per engine on headless labwc, as the
   parity harnesses run both.  Instructions are the whole process's over the
   keys less its idle rate, every thread but llvmpipe's (Mesa's software GL
@@ -803,12 +812,22 @@ forge run --class light --nice 19 --wait --timeout 24 -- \
     --output "$out" --refresh 120
 ```
 
-Use `--app` and `--fixture` repeatedly to select a smaller run. A full
-refresh run lists 30 app/fixture entries. It can launch up to 25 sessions
+Use `--app` and `--fixture` repeatedly to select a smaller run, and
+`--workloads letters` or `--workloads motion` to drive only those rows;
+a session with none of the selected rows (wrap for letters, chat for
+motion) is not planned. A full
+refresh run lists 33 app/fixture entries. It can launch up to 28 sessions
 after known unsupported combinations. A Markdown row is n/a in an
-Emacs whose visit of the file gives no Markdown mode. Each session runs single, sentence, and held
-workloads. Smoke uses 20 single presses and one 10 keys/s sentence.
-Timed uses 120 single presses and 12 sentences. Calibration types and
+Emacs whose visit of the file gives no Markdown mode. Each session runs
+single, sentence, and held letter workloads, then the motion workloads
+forward, forward-held, down and down-held. The composer runs letters
+only. The wrap fixture runs down and down-held only. Its line is long
+enough for every held step, starts at column 0 with one blank cell
+before its text, and is followed by a blank line. An app that indents a
+continuation row to the line's leading blanks, as Zed does, so keeps the
+caret's column. Smoke uses 20 single presses,
+20 presses of each motion key and one 10 keys/s sentence. Timed uses
+120 of each and 12 sentences. Calibration types and
 deletes five real keys before scoring. Both Emacsen then finish the
 initial parse and fontification in the insertion buffer and the harness
 waits for a stable blank starting cell. Both run modes use one held press.
@@ -829,6 +848,29 @@ the heartbeat. This is a headless compositor endpoint. The report gives
 cadence before app launch with only the heartbeat active, after
 calibration with region readback, and during each workload. It records
 the app's graphics information when its logs expose it.
+
+A motion row presses C-f or C-n in the Emacsen and Right or Down in Zed
+and the terminals. The terminals' raw `cat` echoes an arrow's CSI, so
+the terminal moves its own cursor. The destination is where the caret
+settles after the key. `tL` is the first present at or after the key
+that shows the caret there. The key is refused when the caret was not
+at its origin before it, when a present before its arrival has no
+pixels, or when it moved other than one cell forward on its row or one
+row down. A move down may change column, because a shorter line pulls
+the caret left. Between keys the caret returns to its origin with C-b,
+C-p, Left or Up, or the terminal's out-of-band reset. The down rows read
+a narrow column of rows below the caret, and the held one reaches as
+many rows as its repeats. The wrap row says how many keys landed on a
+continuation row: ink right of the caret on a row whose line is blank.
+A held motion row counts each step as a held letter row counts letters.
+Its key is held 510 ms, for about seven steps, shorter than a held
+letter, so a caret moving down from the middle of the window stays clear
+of every app's scroll margin. A step down shorter than half a row is
+refused as a scrolled view. The held letter row and every motion row
+return the caret one key at a time, each shown before the next, so a
+late letter or step cannot leave the next workload off its origin. The
+keyboard helper announces Shift and Control, and an older build is
+refused: rebuild it with `build-native.sh`.
 
 For each tap, `tC` is the first byte change in the original caret cell.
 `tL` is the first present that shows that cell's settled ink mask. Ink

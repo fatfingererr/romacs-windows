@@ -349,7 +349,7 @@ fn target(
 /// Run `body` inside OutOfMemory and Validation error scopes; any captured
 /// error becomes `Err("{what}: {error}")`. The scopes are pushed and popped
 /// around `body` with no early return between them.
-fn scoped<T>(device: &wgpu::Device, what: &str, body: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn scoped<T>(device: &wgpu::Device, what: &str, body: impl FnOnce() -> T) -> Result<T, String> {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let value = body();
@@ -1016,7 +1016,7 @@ fn pick_weights(triangle: [[f64; 3]; 3], request: &PickRequest) -> Option<[f64; 
 /// The clear colour for an Emacs (sRGB) `background`: the target is an
 /// `*Srgb` format, so the clear value is linear and the GPU encodes it back
 /// to the caller's bytes (like the shader's decode of the bone colour).
-fn clear_color(background: [f32; 4]) -> wgpu::Color {
+pub(crate) fn clear_color(background: [f32; 4]) -> wgpu::Color {
     let [r, g, b, a] = background;
     let c = romacs_display_protocol::types::Color { r, g, b, a }.srgb_to_linear();
     wgpu::Color {

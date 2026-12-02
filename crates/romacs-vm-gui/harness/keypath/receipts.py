@@ -73,8 +73,13 @@ def terminal_draws(path):
     return {stamp: records[0] for stamp, records in feedback.items() if len(records) == 1}
 
 
+def repeats(key):
+    """A held key's records, one for each letter or motion step it repeated."""
+    return key.get("letters", key.get("steps"))
+
+
 def terminal_receipts(ingress, key, draws):
-    letters = key.get("letters", [key])
+    letters = repeats(key) or [key]
     targets = ([draws.get(letter["tL_ns"]) if not letter.get("reason") else None for letter in letters]
                if len(ingress) == len(letters) else [None] * len(ingress))
     receipts = []
@@ -137,7 +142,7 @@ def join(path, phases, surface=None):
                 continue
             key["receipts"] = (terminal_receipts(times, key, feedback) if surface else
                                [draw_receipt(t, matched.get(t), draws) for t in times])
-            if not times or name != "held" and len(times) != 1:
+            if not times or not name.endswith("held") and len(times) != 1:
                 key["receipt_problem"] = f"unexpected number of Romacs native ingress stamps: {len(times)}"
             elif any(r["key_to_drawn_ns"] is None for r in key["receipts"]):
                 key["receipt_problem"] = reason or "one or more native keys lack a drawn settlement"

@@ -1052,8 +1052,26 @@ def unit(args, base):
 ELSEWHERE = ['romacs_restart_request', 'romacs_restart', 'romacs_attach', 'romacs_dev_check']
 
 
+def tour_pdf():
+    """A PDF of one page that says `A kidney page'."""
+    content = b'BT /F1 24 Tf 72 700 Td (A kidney page) Tj ET'
+    objects = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+               b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R'
+               b' /Resources << /Font << /F1 5 0 R >> >> >>',
+               b'<< /Length %d >>\nstream\n%s\nendstream' % (len(content), content),
+               b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    out, offsets = b'%PDF-1.4\n', []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b'%d 0 obj\n%s\nendobj\n' % (number, body)
+    table = b''.join(b'%010d 00000 n \n' % offset for offset in offsets)
+    return out + (b'xref\n0 %d\n0000000000 65535 f \n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+                  % (len(objects) + 1, table, len(objects) + 1, len(out)))
+
+
 def tour(work, delegate_target):
     page = str(work / 'tour.txt')
+    (work / 'tour.pdf').write_bytes(tour_pdf())
     return [
         ('romacs_identity', {}, lambda t: '"instance"' in t),
         ('romacs_eval', {'code': '(+ 1 2)'}, lambda t: t.strip() == '3'),
@@ -1063,6 +1081,15 @@ def tour(work, delegate_target):
         ('romacs_buffer_edit', {'name': 'notes', 'edits': [{'start': 1, 'end': 6, 'text': 'ALPHA'}]}, lambda t: '"tick"' in t),
         ('romacs_visit', {'path': page}, lambda t: '"tour.txt"' in t),
         ('romacs_file_write', {'path': page, 'text': 'written by the tour\n', 'save': True}, lambda t: '"saved":true' in t),
+        ('document_open', {'file': str(work / 'tour.pdf'), 'page': 1, 'mark': 'kidney'}, lambda t: '"marked":1' in t),
+        ('document_view', {}, lambda t: '"tour.pdf"' in t or 'tour.pdf' in t),
+        ('document_read', {'file': str(work / 'tour.pdf'), 'pages': '1'}, lambda t: 'kidney' in t),
+        ('document_page_image', {'file': str(work / 'tour.pdf'), 'page': 1}, lambda t: '"path"' in t),
+        ('document_search', {'file': str(work / 'tour.pdf'), 'text': 'kidney'}, lambda t: '"snippet"' in t),
+        ('document_outline', {'file': str(work / 'tour.pdf')}, lambda t: '"headings"' in t),
+        ('document_note', {'file': str(work / 'tour.pdf'), 'page': 1, 'quote': 'kidney', 'note': 'toured'}, lambda t: '"found":true' in t),
+        ('document_notes', {'file': str(work / 'tour.pdf')}, lambda t: 'toured' in t),
+        ('document_mark', {'file': str(work / 'tour.pdf')}, lambda t: '"page"' in t),
         ('romacs_observe', {'maxRows': 5}, lambda t: len(t) > 2),
         ('romacs_send_keys', {'keys': 'C-f'}, lambda t: True),
         ('romacs_wait_idle', {'timeout': 5}, lambda t: True),
@@ -2595,12 +2622,19 @@ def mcp_tour(args, base):
             note = a.work / 'note.txt'
             note.write_text('one\n')
             (a.work / 'tour-live.el').write_text(TOUR_LIVE)
+            book = a.work / 'tour.pdf'
+            book.write_bytes(tour_pdf())
             plan = {
                 'romacs_identity': {}, 'romacs_help': {}, 'romacs_observe': {},
                 'romacs_eval': {'code': '(+ 1 2)'},
                 'romacs_buffer_list': {'offset': 0, 'limit': 8}, 'romacs_buffer_read': {'name': '*tour*', 'start': 1, 'maxChars': 10},
                 'romacs_buffer_edit': {'name': '*tour*', 'expectedTick': tick, 'edits': [{'start': 1, 'end': 2, 'text': 'X'}]},
                 'romacs_visit': {'path': str(note)},
+                **{name: {'file': str(book), **arguments} for name, arguments in {
+                    'document_open': {'page': 1}, 'document_read': {}, 'document_page_image': {}, 'document_outline': {},
+                    'document_search': {'text': 'kidney'}, 'document_note': {'note': 'toured'}, 'document_notes': {},
+                    'document_mark': {}}.items()},
+                'document_view': {},
                 'romacs_file_write': {'path': str(note), 'text': 'two\n', 'save': True},
                 'romacs_send_keys': {'keys': 'C-a'}, 'romacs_wait_idle': {'timeout': 5},
                 'romacs_call_outcome': {'id': 'no-such-call'},

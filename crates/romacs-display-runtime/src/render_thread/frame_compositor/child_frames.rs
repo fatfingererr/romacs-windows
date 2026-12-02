@@ -2,14 +2,11 @@
 //!
 //! These methods own `FrameCompositor::hidden_child_frames`, which is why they
 //! live inside this module rather than in `frame_windows`.
-//!
-//! A layer's glow rise starts here and nowhere else: on a fresh install.
 
 use std::collections::HashSet;
 
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
-use romacs_display_protocol::frame_time::observe_platform_now;
 
 impl GuiFrameRenderState {
     pub(in crate::render_thread) fn remove_child_frame(&mut self, frame_id: u64) -> bool {
@@ -104,7 +101,6 @@ impl GuiFrameRenderState {
             );
             return false;
         }
-        let is_fresh_install = !self.compositor.child_frames.frames.contains_key(&frame_id);
         let previous_presentation = self
             .compositor
             .child_frames
@@ -115,16 +111,6 @@ impl GuiFrameRenderState {
         let changed = self.compositor.child_frames.update_frame(frame);
         if changed {
             self.compositor.dirty = true;
-            // A fresh install is when a layer's glow rises. Content
-            // refreshes (a completion popup's, while typing) carry the rise
-            // on instead of restarting it.
-            if is_fresh_install {
-                self.compositor.child_frames.begin_glow_rise(
-                    frame_id,
-                    self.compositor.layer_glow_rise,
-                    observe_platform_now(),
-                );
-            }
             if let Some(previous) = previous_presentation
                 && previous != next_presentation
                 && self.pointer_appearance.retire(previous)

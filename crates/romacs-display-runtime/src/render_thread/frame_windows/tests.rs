@@ -1,6 +1,6 @@
 use super::*;
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, DisplaySlotId, FrameGlyphBuffer, WindowCursor,
+    CursorStyle, FrameGlyphBuffer,
 };
 use crate::host_types::GuiFrameGeometryHints;
 use crate::render_thread::cursor::CursorTarget;
@@ -67,10 +67,9 @@ fn child_focus_opacity_invalidates_retained_scene_without_new_payload() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let root = make_frame(0x42, 0);
-    render.set_current_frame(Some(root), Default::default(), Default::default());
+    render.set_current_frame(Some(root));
     let mut child = FrameGlyphBuffer::with_size(96.0, 64.0);
     child.set_frame_identity(
         romacs_display_protocol::DisplayFrameId::new(0x43),
@@ -151,7 +150,6 @@ fn gnu_frame_alpha_focus_and_nil_retains_last_native_opacity() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut controls = crate::thread_comm::FrameOpacityState::default();
     controls.accept(0x42, [0.8, 0.4], 0.2);
@@ -195,7 +193,6 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let initial_surface =
         SurfaceState::from_device_size(1162, 1194, DeviceScale::new(1.75).unwrap()).unwrap();
@@ -204,7 +201,7 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
 
     let mut stale = FrameGlyphBuffer::with_size(664.0, 682.0);
     stale.presentation_id = PresentationId::new(5);
-    render.set_current_frame(Some(stale), Default::default(), Default::default());
+    render.set_current_frame(Some(stale));
     let initial = render.present_mapping().unwrap();
     assert_eq!(initial.presentation(), PresentationId::new(5));
     assert_eq!(initial.surface_logical_size().width(), 664.0);
@@ -222,7 +219,7 @@ fn root_present_mapping_refreshes_on_surface_and_presentation_edges() {
 
     let mut fresh = FrameGlyphBuffer::with_size(1974.8572, 1214.2858);
     fresh.presentation_id = PresentationId::new(6);
-    render.set_current_frame(Some(fresh), Default::default(), Default::default());
+    render.set_current_frame(Some(fresh));
     let fresh_on_maximized = render.present_mapping().unwrap();
     assert_eq!(fresh_on_maximized.presentation(), PresentationId::new(6));
     assert!((fresh_on_maximized.visible_content_rect().unwrap().width() - 1974.8572).abs() < 0.001);
@@ -233,11 +230,10 @@ fn suspended_surface_cannot_retain_a_drawable_present_mapping() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
     frame.presentation_id = PresentationId::new(7);
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
+    render.set_current_frame(Some(frame));
     render.set_surface_state(
         SurfaceState::from_device_size(800, 600, DeviceScale::new(1.0).unwrap()).unwrap(),
     );
@@ -266,14 +262,9 @@ fn zero_size_observation_stays_suspended_after_scale_refresh() {
         render: GuiFrameRenderState::new_without_device(
             42,
             false,
-            romacs_display_protocol::frame_time::observe_platform_now(),
         ),
     };
-    window.render.set_current_frame(
-        Some(FrameGlyphBuffer::with_size(800.0, 600.0)),
-        Default::default(),
-        Default::default(),
-    );
+    window.render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 600.0)));
     assert!(matches!(
         window.observe_surface_size(800, 600),
         SurfaceState::Drawable(_)
@@ -407,65 +398,6 @@ fn secondary_frame_cursor_target_uses_top_level_frame_identity() {
 }
 
 #[test]
-fn secondary_frame_cursor_state_clears_when_no_target_remains() {
-    let mut state = crate::render_thread::cursor::CursorState::new(
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    state.set_target(
-        crate::render_thread::cursor::CursorTarget::new(7, (10.0, 20.0, 8.0, 16.0), CursorStyle::Bar(2.0), 0x42),
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-
-    state.clear_target();
-
-    assert!(state.target_cloned().is_none());
-    assert!(!state.is_animating());
-}
-
-#[test]
-fn frame_render_state_syncs_visual_cursor_config_from_defaults() {
-    let Some(device) = make_test_device() else {
-        return;
-    };
-    let mut render = GuiFrameRenderState::new(
-        0x42,
-        &device,
-        1.0,
-        false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    render.compositor.visual_cursors.insert(7, {
-        let mut cursor = crate::render_thread::cursor::CursorState::new(
-            romacs_display_protocol::frame_time::observe_platform_now(),
-        );
-        cursor.set_target(
-            CursorTarget::new(7, (1.0, 2.0, 3.0, 4.0), CursorStyle::Bar(1.0), 0x42),
-            romacs_display_protocol::frame_time::observe_platform_now(),
-        );
-        cursor
-    });
-    let mut defaults = crate::render_thread::cursor::CursorState::new(
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    defaults.anim_enabled = false;
-    defaults.trail_size = 17.0;
-    defaults.size_transition_enabled = false;
-
-    render.sync_cursor_config(&defaults, true);
-
-    let visual = render
-        .compositor
-        .visual_cursors
-        .get(&7)
-        .expect("visual cursor");
-    assert!(!render.cursor.anim_enabled);
-    assert!(!visual.anim_enabled);
-    assert_eq!(visual.trail_size, 17.0);
-    assert!(!visual.size_transition_enabled);
-    assert!(render.compositor.dirty);
-}
-
-#[test]
 fn dirty_render_state_without_current_frame_is_not_presentable() {
     let Some(device) = make_test_device() else {
         return;
@@ -475,7 +407,6 @@ fn dirty_render_state_without_current_frame_is_not_presentable() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.mark_dirty();
@@ -497,14 +428,9 @@ fn dirty_render_state_with_current_frame_is_presentable() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     render.mark_dirty();
 
     assert!(render.has_presentable_dirty_content());
@@ -520,14 +446,9 @@ fn beginning_presentable_render_consumes_dirty_content() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     render.mark_dirty();
 
     render.begin_presentable_render();
@@ -541,56 +462,6 @@ fn beginning_presentable_render_consumes_dirty_content() {
 }
 
 #[test]
-fn frame_render_state_applies_visual_cursor_animation_rects() {
-    let Some(device) = make_test_device() else {
-        return;
-    };
-    let mut render = GuiFrameRenderState::new(
-        0x42,
-        &device,
-        1.0,
-        false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    let mut frame = make_frame(0x42, 0);
-    frame.window_cursors.push(WindowCursor {
-        window_id: romacs_display_protocol::types::DisplayWindowId::new(-7),
-        slot_id: DisplaySlotId::ZERO,
-        x: 1.0,
-        y: 2.0,
-        width: 3.0,
-        height: 4.0,
-        style: CursorStyle::Hollow,
-        color: Color::WHITE,
-        cursor_fg: Color::BLACK,
-        ascent: 0.0,
-        active: false,
-    });
-    render.compositor.current_frame = Some(std::sync::Arc::new(frame));
-    let mut visual = crate::render_thread::cursor::CursorState::new(
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    visual.set_target(
-        CursorTarget::new(-7, (11.0, 12.0, 13.0, 14.0), CursorStyle::Hollow, 0x42),
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    render.compositor.visual_cursors.insert(-7, visual);
-
-    render.apply_visual_cursor_animations();
-
-    let cursor = &render
-        .compositor
-        .current_frame
-        .as_ref()
-        .unwrap()
-        .window_cursors[0];
-    assert_eq!(cursor.x, 11.0);
-    assert_eq!(cursor.y, 12.0);
-    assert_eq!(cursor.width, 13.0);
-    assert_eq!(cursor.height, 14.0);
-}
-
-#[test]
 fn frame_render_state_remove_child_frame_marks_dirty_when_removed() {
     let Some(device) = make_test_device() else {
         return;
@@ -600,13 +471,8 @@ fn frame_render_state_remove_child_frame_marks_dirty_when_removed() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     let mut child = make_frame(0x99, 0x42);
     set_parent_offset(&mut child, 10.0, 20.0);
     render.compositor.child_frames.update_frame(child);
@@ -627,11 +493,10 @@ fn displayed_presentations_include_root_and_children_for_atomic_retirement() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(7);
-    render.set_current_frame(Some(root), Default::default(), Default::default());
+    render.set_current_frame(Some(root));
     let mut child = make_frame(0x99, 0x42);
     child.presentation_id = romacs_display_protocol::frame_chrome::PresentationId::new(8);
     render.compositor.child_frames.update_frame(child);
@@ -652,12 +517,11 @@ fn presented_pointer_hit_selects_the_displayed_root_or_child_map_in_local_coordi
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = PresentationId::new(21);
     install_pointer_region(&mut root, None, true);
-    render.set_current_frame(Some(root), Default::default(), Default::default());
+    render.set_current_frame(Some(root));
 
     let mut child = make_frame(0x99, 0x42);
     child.presentation_id = PresentationId::new(22);
@@ -703,11 +567,10 @@ fn replacing_a_frame_clears_pointer_appearance_from_the_retired_presentation() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut old = make_frame(0x42, 0);
     old.presentation_id = PresentationId::new(7);
-    render.set_current_frame(Some(old), Default::default(), Default::default());
+    render.set_current_frame(Some(old));
     render
         .pointer_appearance
         .hover(Some(PresentedAppearanceKey::new(
@@ -720,11 +583,7 @@ fn replacing_a_frame_clears_pointer_appearance_from_the_retired_presentation() {
 
     let mut replacement = make_frame(0x42, 0);
     replacement.presentation_id = PresentationId::new(8);
-    render.set_current_frame(
-        Some(replacement),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(replacement));
 
     assert_eq!(render.pointer_appearance.active(), None);
     assert_eq!(render.pointer_appearance.pressed(), None);
@@ -743,11 +602,10 @@ fn replacing_or_removing_a_child_clears_only_its_pointer_appearance() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut root = make_frame(0x42, 0);
     root.presentation_id = PresentationId::new(7);
-    render.set_current_frame(Some(root), Default::default(), Default::default());
+    render.set_current_frame(Some(root));
     let mut child = make_frame(0x99, 0x42);
     child.presentation_id = PresentationId::new(17);
     assert!(render.update_child_frame(child));
@@ -760,11 +618,7 @@ fn replacing_or_removing_a_child_clears_only_its_pointer_appearance() {
 
     let mut root_replacement = make_frame(0x42, 0);
     root_replacement.presentation_id = PresentationId::new(8);
-    render.set_current_frame(
-        Some(root_replacement),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root_replacement));
     assert_eq!(
         render.pointer_appearance.active().unwrap().presentation(),
         PresentationId::new(17),
@@ -796,7 +650,6 @@ fn runtime_semantic_hit_query_uses_target_frame_presentation_and_rejects_stale_i
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let presentation = PresentationId::new(7);
     let window = DisplayWindowId::new(9);
@@ -822,7 +675,7 @@ fn runtime_semantic_hit_query_uses_target_frame_presentation_and_rejects_stale_i
         .unwrap(),
     )
     .unwrap();
-    render.set_current_frame(Some(root), Default::default(), Default::default());
+    render.set_current_frame(Some(root));
 
     let hit = render
         .presented_region_hit(0x42, presentation, 12.0, 22.0)
@@ -849,13 +702,8 @@ fn frame_render_state_remove_child_frame_ignores_late_stale_update() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     let mut child = make_frame(0x99, 0x42);
     set_parent_offset(&mut child, 10.0, 20.0);
 
@@ -883,13 +731,8 @@ fn frame_render_state_show_child_frame_allows_fresh_update_after_removal() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     let mut child = make_frame(0x99, 0x42);
     set_parent_offset(&mut child, 10.0, 20.0);
 
@@ -914,13 +757,8 @@ fn frame_render_state_ignores_identical_child_frame_update() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(make_frame(0x42, 0)));
     let mut child = make_frame(0x99, 0x42);
     set_parent_offset(&mut child, 10.0, 20.0);
 
@@ -944,12 +782,8 @@ fn frame_render_state_remove_child_cursor_clears_preedit() {
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
-    render.cursor.set_target(
-        CursorTarget::new(7, (1.0, 2.0, 3.0, 4.0), CursorStyle::Bar(1.0), 0x99),
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
+    render.cursor.set_target(CursorTarget::new(7, (1.0, 2.0, 3.0, 4.0), 0x99));
     render.set_ime_preedit("preedit".to_string(), Some((7, 7)));
 
     assert!(render.remove_child_frame(0x99));
@@ -969,7 +803,6 @@ fn frame_render_state_preedit_update_replaces_composition_and_preserves_cursor()
         &device,
         1.0,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
 
     render.set_ime_preedit("ni".to_string(), Some((2, 2)));
@@ -1402,35 +1235,6 @@ fn many_pending_destroys_processed() {
     assert!(mgr.pending_destroys.is_empty());
 }
 
-#[test]
-fn content_change_outranks_a_pending_cursor_change() {
-    let Some(device) = make_test_device() else {
-        return;
-    };
-    let mut render = GuiFrameRenderState::new(
-        0x42,
-        &device,
-        1.0,
-        false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    render.set_current_frame(
-        Some(make_frame(0x42, 0)),
-        Default::default(),
-        Default::default(),
-    );
-    render.compositor.cursor_dirty = true;
-    render.mark_dirty();
-
-    assert!(render.has_presentable_dirty_content());
-    assert!(render.has_presentable_cursor_change());
-    // The demand model merges strongest-invalidation-wins, so the repaint the
-    // content owes covers the cursor layer too.
-    render.begin_presentable_render();
-    assert!(!render.has_presentable_dirty_content());
-    assert!(!render.has_presentable_cursor_change());
-}
-
 // =======================================================================
 // Observation state: creation is not an event that already happened
 // =======================================================================
@@ -1444,94 +1248,13 @@ fn a_new_window_has_never_had_its_titlebar_clicked() {
     assert!(chrome.last_titlebar_click.is_none());
 }
 
-#[test]
-fn a_hit_test_goes_through_the_projection_rather_than_the_raw_surface_point() {
-    use romacs_display_protocol::{
-        DisplayWindowId, FrameRect, PresentedHitIndex, PresentedHitRegion, PresentedRegionKind,
-        PresentedTextPosition, frame_chrome::PresentationId,
-    };
-
-    // The guard for the whole reason `inverse_map` exists. If a future change
-    // resolved hits straight from the surface coordinates again, every other
-    // test would still pass — they all run against a settled frame, where the
-    // projection is the identity — and only a click landing mid-`split-window`
-    // would show it, by selecting the wrong position.
-    let mut render = GuiFrameRenderState::new_without_device(
-        0x42,
-        false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    let presentation = PresentationId::new(11);
-    let window = DisplayWindowId::new(4);
-    let mut root = make_frame(0x42, 0);
-    root.presentation_id = presentation;
-    root.install_presented_hit_index(
-        PresentedHitIndex::from_parts(
-            presentation,
-            vec![PresentedHitRegion::new(
-                Some(window),
-                PresentedRegionKind::TextBody,
-                FrameRect::new(0.0, 0.0, 400.0, 600.0).unwrap(),
-                0,
-            )],
-            vec![PresentedTextPosition::new(
-                window,
-                FrameRect::new(60.0, 30.0, 8.0, 16.0).unwrap(),
-                <PhantomBufferPosition>::POSITION,
-                0,
-                0,
-            )],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    render.set_current_frame(Some(root), Default::default(), Default::default());
-
-    // The pane is drawn 200px right of where its content belongs: mid-morph of
-    // a horizontal split. A click at surface x=260 is 60px into the content.
-    let pane = romacs_display_protocol::PaneProjection::new(
-        romacs_display_protocol::LiveDisplayWindowId::try_from(window).unwrap(),
-        romacs_display_protocol::GeometryRect::<
-            romacs_display_protocol::RootSurfaceSpace,
-            romacs_display_protocol::LogicalPixels,
-        >::new(200.0, 0.0, 400.0, 600.0)
-        .unwrap(),
-        romacs_display_protocol::GeometryPoint::<
-            romacs_display_protocol::PresentationFrameSpace,
-            romacs_display_protocol::LogicalPixels,
-        >::from_px(0.0, 0.0)
-        .unwrap(),
-    )
-    .unwrap();
-    render.compositor.interaction = Some(romacs_display_protocol::InteractionProjection::new(
-        presentation,
-        vec![pane],
-    ));
-
-    let hit = render
-        .presented_region_hit(0x42, presentation, 260.0, 30.0)
-        .unwrap()
-        .expect("the moving pane still covers the point");
-    assert_eq!(
-        hit.text_position().unwrap().buffer_position(),
-        <PhantomBufferPosition>::POSITION,
-        "the raw surface x would have missed the glyph at content x=60 entirely"
-    );
-}
-
-/// The buffer position the projection test's single glyph carries.
-struct PhantomBufferPosition;
-impl PhantomBufferPosition {
-    const POSITION: i64 = 77;
-}
-
 // =======================================================================
-// Scroll-bar hover: which bar the pointer is over during a pane morph
+// Scroll-bar hover: which bar the pointer is over
 // =======================================================================
 
-/// The window whose scroll bar is drawn under the pointer.
+/// A window whose scroll bar is away from the pointer.
 const SCROLL_BAR_POINTED_AT: i64 = 1;
-/// The window whose scroll bar sits at the pointer's *unprojected* position.
+/// The window whose scroll bar sits at the pointer's position.
 const SCROLL_BAR_AT_RAW_COORDINATES: i64 = 2;
 
 /// A frame with one vertical scroll bar per window, far enough apart that no
@@ -1567,72 +1290,21 @@ fn frame_with_two_scroll_bars(
     frame
 }
 
-/// A pane drawn 200px right of where its content belongs, as one is partway
-/// through a horizontal `split-window`.
-fn scroll_bar_pane_displaced_by_200px(
-    presentation: romacs_display_protocol::PresentationId,
-) -> romacs_display_protocol::InteractionProjection {
-    use romacs_display_protocol::{
-        GeometryPoint, GeometryRect, InteractionProjection, LiveDisplayWindowId, LogicalPixels,
-        PaneProjection, PresentationFrameSpace, RootSurfaceSpace,
-    };
-
-    let pane = PaneProjection::new(
-        LiveDisplayWindowId::try_from(romacs_display_protocol::types::DisplayWindowId::new(4))
-            .expect("a non-zero window id is live"),
-        GeometryRect::<RootSurfaceSpace, LogicalPixels>::new(200.0, 0.0, 400.0, 600.0)
-            .expect("a fixture's pane rect is valid geometry"),
-        GeometryPoint::<PresentationFrameSpace, LogicalPixels>::from_px(0.0, 0.0)
-            .expect("the frame origin is a valid content origin"),
-    )
-    .expect("a 200px translation is representable");
-    InteractionProjection::new(presentation, vec![pane])
-}
-
 fn render_at_pointer(frame: &FrameGlyphBuffer, x: f32, y: f32) -> GuiFrameRenderState {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_mouse_pos((x, y));
     render.set_surface_state(
         SurfaceState::from_device_size(800, 600, DeviceScale::new(1.0).unwrap()).unwrap(),
     );
-    render.set_current_frame(
-        Some(frame.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(frame.clone()));
     render
 }
 
 #[test]
-fn the_scroll_bar_a_pointer_highlights_is_the_one_drawn_under_it_while_its_pane_moves() {
-    // If `hovered_scroll_bar` stopped projecting the pointer, a hover
-    // mid-`split-window` would brighten the thumb of whichever bar sits at the
-    // pointer's raw coordinates instead of the one under the pointer — and
-    // every other hover test would still pass, because they run against
-    // settled frames where the projection is the identity.
-    let presentation = romacs_display_protocol::PresentationId::new(11);
-    let frame = frame_with_two_scroll_bars(presentation);
-    let mut render = render_at_pointer(&frame, 250.0, 40.0);
-    render.compositor.interaction = Some(scroll_bar_pane_displaced_by_200px(presentation));
-
-    assert_eq!(
-        render.hovered_scroll_bar(&frame),
-        Some(romacs_display_protocol::ScrollBarIdentity::new(
-            romacs_display_protocol::types::DisplayWindowId::new(SCROLL_BAR_POINTED_AT),
-            false,
-        )),
-        "surface x=250 is 50px into the destination, inside the first window's bar"
-    );
-}
-
-#[test]
-fn a_settled_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
-    // The other half of the claim: projecting must displace nothing while
-    // nothing is moving, which is every frame outside a layout morph.
+fn a_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
     let presentation = romacs_display_protocol::PresentationId::new(11);
     let frame = frame_with_two_scroll_bars(presentation);
     let render = render_at_pointer(&frame, 250.0, 40.0);
@@ -1643,7 +1315,7 @@ fn a_settled_frame_highlights_the_scroll_bar_at_the_pointers_own_coordinates() {
             romacs_display_protocol::types::DisplayWindowId::new(SCROLL_BAR_AT_RAW_COORDINATES),
             false,
         )),
-        "with no pane in motion the pointer is over the bar its own coordinates name"
+        "the pointer is over the bar its own coordinates name"
     );
 }
 

@@ -15,7 +15,6 @@
 //! drawn: its glyph indices name fonts the current atlas no longer has, and
 //! drawing it would resolve them against the wrong table.
 
-use romacs_display_protocol::types::DisplayFrameId;
 use crate::render_thread::frame_stats;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 
@@ -33,7 +32,6 @@ pub(super) fn render_frame_root_glyphs(
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     present_mapping: romacs_display_protocol::PresentMapping,
     cursor_visible: bool,
-    root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
     if frame.status_bar.is_some() { frame_stats::count(&frame_stats::CHROME_BAR_BANDS); }
@@ -44,7 +42,7 @@ pub(super) fn render_frame_root_glyphs(
     }
     // The cursor's light is the renderer's before any root is painted: a
     // child frame drawn after the root reads it too.
-    renderer.cursor_light = render.cursor.light;
+    renderer.cursor_focused = render.cursor.focused();
     let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
         .filter(|_| pictured(render, frame, pointer_selection.is_some(), hovered_scroll_bar.is_some()));
     if let Some(size) = size
@@ -60,7 +58,6 @@ pub(super) fn render_frame_root_glyphs(
                     view: surface_view,
                     mapping: present_mapping,
                     cursor_visible,
-                    animated_cursor: root_animated_cursor,
                 };
                 let painted = picture.paint(renderer, atlas, frame, target);
                 if painted == romacs_renderer_wgpu::Painted::Clean {
@@ -73,7 +70,6 @@ pub(super) fn render_frame_root_glyphs(
                 atlas,
                 present_mapping,
                 cursor_visible,
-                root_animated_cursor,
                 hovered_scroll_bar,
                 pointer_selection,
             ),
@@ -125,15 +121,10 @@ pub(super) fn render_frame_content_overlays(
     surface_view: &wgpu::TextureView,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     cursor_visible: bool,
-    animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     child_frame_style: &ChildFrameStyle,
     scroll_indicators_enabled: bool,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     let pointer_appearance = render.pointer_appearance;
-    // One sample draws every rising glow on this surface: sampled, not
-    // stepped, so a frame redrawn at the same instant is identical.
-    let sample = renderer.frame_sample();
-    let mut glow_rising = false;
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         let order = render.compositor.child_frames.sorted_for_rendering().to_vec();
         for child_id in order {
@@ -157,8 +148,6 @@ pub(super) fn render_frame_content_overlays(
                 continue;
             };
             let child_frame = &child_entry.frame;
-            let glow = child_entry.glow(sample);
-            glow_rising |= glow < 1.0;
             let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
                 .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
             let prepared = romacs_renderer_wgpu::renderer::PreparedChildFrame::new(
@@ -183,7 +172,6 @@ pub(super) fn render_frame_content_overlays(
                 width = child_frame.width,
                 height = child_frame.height,
                 alpha,
-                glow,
                 glyphs = child_frame.glyphs.len(),
                 "child_frame_lifecycle: render_child_frame_start"
             );
@@ -195,14 +183,12 @@ pub(super) fn render_frame_content_overlays(
                 clip_in_root,
                 render.compositor.glyph_atlas.as_mut().unwrap(),
                 cursor_visible,
-                animated_cursor.filter(|ac| ac.frame_id == DisplayFrameId::new(child_id)),
                 child_frame_style.corner_radius,
                 child_frame_style.shadow_enabled,
                 child_frame_style.shadow_layers,
                 child_frame_style.shadow_offset,
                 child_frame_style.shadow_opacity,
                 pointer_selection,
-                glow,
             );
             tracing::debug!(
                 parent_frame_id = render.emacs_frame_id,
@@ -217,9 +203,7 @@ pub(super) fn render_frame_content_overlays(
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     result?;
-    // The pass reports a glow still rising the only way it may: by marking
-    // the frame dirty, so the scheduler asks for another one.
-    if glow_rising || render.compositor.renderer_effects.needs_redraw() {
+    if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }
 

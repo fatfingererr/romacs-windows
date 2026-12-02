@@ -51,6 +51,7 @@ libc.workspace = true
 romacs-display-protocol.workspace = true
 romacs-logo.workspace = true
 romacs-renderer-wgpu.workspace = true
+romacs-documents = { path = "../romacs-documents" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 

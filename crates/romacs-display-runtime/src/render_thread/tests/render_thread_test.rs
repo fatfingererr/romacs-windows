@@ -150,6 +150,52 @@ fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
     frame
 }
 
+/// A frame whose one cursor, a box, stands in WINDOW at X, Y.
+fn frame_with_cursor_at(window: i64, x: f32, y: f32) -> FrameGlyphBuffer {
+    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
+    frame.set_phys_cursor(PhysCursor {
+        window_id: DisplayWindowId::new(window),
+        charpos: 0,
+        row: 0,
+        col: 0,
+        slot_id: DisplaySlotId::ZERO,
+        x,
+        y,
+        width: 8.0,
+        height: 16.0,
+        ascent: 12.0,
+        style: CursorStyle::FilledBox,
+        color: Color::WHITE,
+        cursor_fg: Color::BLACK,
+    });
+    frame
+}
+
+/// A cursor that moves, one cell after a typed letter, a line down, a jump
+/// or into another window, is where it lands in the first frame after the
+/// move, and the move owes no frame after that one: nothing eases it there.
+#[test]
+fn a_cursor_move_is_drawn_where_it_lands_and_owes_no_second_frame() {
+    let mut app = make_test_app();
+    app.install_backend_profile(RenderBackendProfile::hardware());
+    for (window, x, y) in [(7, 0.0, 0.0), (7, 8.0, 0.0), (7, 8.0, 16.0), (7, 400.0, 320.0), (9, 16.0, 48.0)] {
+        let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+        render.set_current_frame(Some(frame_with_cursor_at(window, x, y)));
+        app.refresh_frame_state();
+        let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+        let target = render.cursor.target_cloned().expect("a cursor");
+        assert_eq!((target.window_id, target.x, target.y), (window, x, y));
+        assert!(render.has_presentable_dirty_content(), "the move is drawn");
+        render.begin_presentable_render();
+        for wake in 0..8 {
+            app.refresh_frame_state();
+            let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
+            assert!(!render.has_presentable_dirty_content(), "wake {wake} after a move to {x},{y} owes a frame");
+            assert!(!render.compositor.mark_active_visuals_dirty(), "nothing animates after a move to {x},{y}");
+        }
+    }
+}
+
 #[test]
 fn s1b_empty_ime_clear_preserves_clean_and_dirty_state() {
     let mut app = make_test_app();
@@ -201,7 +247,7 @@ fn s1b_hidden_cursor_repeated_poll_has_no_dirty_content_with_default_effects() {
     let frame = FrameGlyphBuffer::with_size(800.0, 600.0);
     assert!(frame.active_cursor().is_none());
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
+    render.set_current_frame(Some(frame));
     render.set_dirty(false);
     let before = super::frame_stats::snapshot();
     for iteration in 0..2400 {
@@ -226,7 +272,7 @@ fn s1b_visible_cursor_poll_preserves_preedit() {
     let mut app = make_test_app();
     let frame = frame_with_cursor(CursorStyle::FilledBox);
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
+    render.set_current_frame(Some(frame));
     app.refresh_frame_state();
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
     render.set_ime_preedit("composition".into(), Some((0, 3)));
@@ -469,7 +515,6 @@ fn adopt_primary_window_command_updates_existing_primary_render_state_identity()
             .primary_window()
             .map_or(1.0, |ws| ws.scale_factor()),
         app.frame_windows.fps_enabled,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -557,18 +602,13 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
             .primary_window()
             .map_or(1.0, |ws| ws.scale_factor()),
         app.frame_windows.fps_enabled,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
     }
     app.frame_windows.adopt_primary_frame_id(0x1000);
     if let Some(ws) = app.frame_windows.primary_window_mut() {
-        ws.render.set_current_frame(
-            Some(FrameGlyphBuffer::with_size(800.0, 600.0)),
-            Default::default(),
-            Default::default(),
-        );
+        ws.render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 600.0)));
     };
 
     let (x, y, frame_id) = app.pointer_target_at(12.0, 34.0);
@@ -617,99 +657,6 @@ fn installing_frame_emits_activation_before_replaced_presentation_retirement() {
             crate::thread_comm::InputEvent::PresentationRetired { presentation: 41 },
         ] if *emacs_frame_id == primary
     ));
-}
-
-#[test]
-fn reduced_motion_ends_a_layer_glow_rise_already_running() {
-    use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    let origin = romacs_display_protocol::frame_time::observe_platform_now();
-    let spec = MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::motion_spec::TransitionEasing::EaseOutQuad,
-        bezier: None,
-    });
-    fn manager(app: &mut RenderApp) -> &mut super::child_frames::ChildFrameManager {
-        &mut app.frame_windows.primary_window_mut().expect("test app has a primary window").render.compositor.child_frames
-    }
-    for (id, parent, z) in [(u64::MAX, 0, i32::MIN), (7, u64::MAX, 0)] {
-        let mut frame = FrameGlyphBuffer::with_size(100.0, 100.0);
-        frame.set_frame_identity(
-            romacs_display_protocol::DisplayFrameId::new(id),
-            romacs_display_protocol::DisplayFrameId::new(parent),
-            0.0, 0.0, z, false, 0.0, romacs_display_protocol::Color::BLACK, false, 1.0,
-        );
-        frame.layer.glow = Some(romacs_display_protocol::Color::BLACK);
-        manager(&mut app).update_frame(frame);
-    }
-    manager(&mut app).begin_glow_rise(7, spec, origin);
-    assert!(manager(&mut app).has_animation_activity(), "a layer's glow rising");
-
-    app.requested_visual_config.motion.reduced = true;
-    app.apply_requested_visual_config();
-    assert!(!manager(&mut app).has_animation_activity(), "reduced motion settles it");
-}
-
-#[test]
-fn reduced_motion_settles_a_pane_resize_already_running() {
-    use super::frame_compositor::layout_driver::{LayoutDelta, LayoutDriver};
-    use romacs_display_protocol::frame_glyphs::WindowInfo;
-    use romacs_display_protocol::motion_spec::{MotionDuration, MotionSpec, TweenSpec};
-    use romacs_display_protocol::types::Rect;
-    let mut app = make_test_app();
-    app.install_backend_profile(RenderBackendProfile::hardware());
-    let window = |id: i64, bounds: Rect| WindowInfo {
-        window_id: DisplayWindowId::new(id),
-        buffer_id: id as u64 + 100,
-        window_start: 1,
-        window_end: 100,
-        buffer_size: 1000,
-        buffer_modiff: romacs_display_protocol::presentation_origin::BufferModiff::new(1),
-        bounds,
-        geometry: romacs_display_protocol::PresentedWindowGeometry::default(),
-        mode_line_height: 20.0,
-        header_line_height: 0.0,
-        tab_line_height: 0.0,
-        selected: false,
-        is_minibuffer: false,
-        char_height: 16.0,
-        buffer_name: String::from("scratch"),
-    };
-    let tween = MotionSpec::Tween(TweenSpec {
-        duration: MotionDuration::new(std::time::Duration::from_millis(100)).expect("positive duration"),
-        easing: romacs_display_protocol::motion_spec::TransitionEasing::Linear,
-        bezier: None,
-    });
-    let specs = super::render_quality::WindowAnimationSpecs { resize: tween, movement: tween, open: tween, close: tween };
-    let one = vec![window(1, Rect::new(0.0, 0.0, 800.0, 600.0))];
-    let two = vec![window(1, Rect::new(0.0, 0.0, 400.0, 600.0)), window(2, Rect::new(400.0, 0.0, 400.0, 600.0))];
-    let driver = LayoutDriver::default().on_commit(
-        LayoutDelta { previous: &one, next: &two },
-        specs,
-        romacs_display_protocol::frame_time::observe_platform_now(),
-    );
-    assert!(driver.wants_frames(), "a split resizing the panes");
-    // A frame drawn mid-morph publishes where its panes were.
-    let presentation = romacs_display_protocol::PresentationId::new(1);
-    let sample = romacs_display_protocol::frame_time::FrameSample::new(
-        romacs_display_protocol::frame_time::observe_platform_now().plus(std::time::Duration::from_millis(50)),
-        std::time::Duration::ZERO,
-    );
-    let grid = super::frame_compositor::continuity::pane_layout::PixelGrid::new(1.0);
-    let (driver, composition) = driver.on_frame(presentation, sample, grid);
-    assert!(composition.projection.is_some(), "a mid-morph projection");
-    let render = &mut app.frame_windows.primary_window_mut().expect("test app has a primary window").render;
-    render.compositor.layout = driver;
-    render.publish_submitted_projection(composition.projection);
-
-    app.requested_visual_config.motion.reduced = true;
-    app.apply_requested_visual_config();
-    let render = &mut app.frame_windows.primary_window_mut().expect("primary").render;
-    assert!(!render.compositor.layout.wants_frames(), "reduced motion lands the panes where the presentation puts them");
-    // The next submitted frame is settled: clicks map by identity again.
-    render.publish_submitted_projection(None);
-    assert!(render.compositor.interaction.is_none(), "no mid-morph mapping left");
 }
 
 #[test]
@@ -787,27 +734,17 @@ fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
 #[test]
 fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     let mut app = make_test_app();
-    app.requested_visual_config.cursor_motion.enabled = true;
     let requested = app.requested_visual_config.clone();
 
     app.install_backend_profile(RenderBackendProfile::hardware());
-    assert_eq!(
-        app.render_policy.effective_visual_config(),
-        &super::render_quality::with_motion(requested.clone())
-    );
+    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::Full);
+    assert_eq!(app.render_policy.effective_visual_config(), &requested);
 
     app.install_backend_profile(RenderBackendProfile::software());
-    assert!(app.requested_visual_config.cursor_motion.enabled);
-    assert!(
-        !app.render_policy
-            .effective_visual_config()
-            .cursor_motion
-            .enabled
-    );
+    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::SoftwareCompatibility);
+    assert_eq!(app.requested_visual_config, requested, "the request is never rewritten");
 
     app.install_backend_profile(RenderBackendProfile::hardware());
-    assert_eq!(
-        app.render_policy.effective_visual_config(),
-        &super::render_quality::with_motion(requested.clone())
-    );
+    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::Full);
+    assert_eq!(app.render_policy.effective_visual_config(), &requested);
 }

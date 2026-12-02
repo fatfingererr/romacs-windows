@@ -689,6 +689,8 @@ Picture mode is invoked by the command \\[picture-mode]."
 (defvar picture-mode-old-mode-name)
 (defvar picture-mode-old-major-mode)
 (defvar picture-mode-old-truncate-lines)
+(defvar picture-mode-old-visual-line nil
+  "Whether `visual-line-mode' was on before `picture-mode'.")
 
 ;;;###autoload
 (defun picture-mode ()
@@ -774,6 +776,11 @@ they are not by default assigned to keys."
     (setq-local picture-tab-chars (default-value 'picture-tab-chars))
     (make-local-variable 'picture-vertical-step)
     (make-local-variable 'picture-horizontal-step)
+    ;; Romacs: `visual-line-mode-map' would shadow this mode's line
+    ;; commands, and `global-visual-line-mode' is on by default
+    ;; (VM2-WRAP-DEFAULT).
+    (setq-local picture-mode-old-visual-line (bound-and-true-p visual-line-mode))
+    (when picture-mode-old-visual-line (visual-line-mode -1))
     (setq-local picture-mode-old-truncate-lines truncate-lines)
     (setq truncate-lines t)
     (picture-set-motion 0 1)
@@ -802,6 +809,7 @@ Runs `picture-mode-exit-hook' at the end."
     (setq major-mode picture-mode-old-major-mode)
     (kill-local-variable 'tab-stop-list)
     (setq truncate-lines picture-mode-old-truncate-lines)
+    (when picture-mode-old-visual-line (visual-line-mode 1))
     (force-mode-line-update)
     (run-hooks 'picture-mode-exit-hook)))
 

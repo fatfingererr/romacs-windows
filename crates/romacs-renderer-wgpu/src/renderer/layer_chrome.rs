@@ -25,15 +25,14 @@ fn bounding_box(points: impl Iterator<Item = [f32; 2]>) -> Option<romacs_display
 }
 
 impl WgpuRenderer {
-    /// Collect cursor rects (inverse-video bg, behind-text trail, front
-    /// cursors), window borders, and scroll bar tracks/thumbs.
+    /// Collect cursor rects (inverse-video bg, front cursors), window
+    /// borders, and scroll bar tracks/thumbs.
     pub(super) fn collect_chrome_layers(
         &mut self,
         params: &FrameParams<'_>,
     ) -> ChromeLayerVertices {
         let frame_glyphs = params.frame_glyphs;
         let cursor_visible = params.cursor_visible;
-        let animated_cursor = params.animated_cursor;
         let hovered_scroll_bar = params.hovered_scroll_bar;
         // === Collect cursor bg rect for inverse video (drawn before text) ===
         // For filled box cursor (style 0), we draw the cursor background BEFORE text
@@ -41,12 +40,9 @@ impl WgpuRenderer {
         let cursor_bg_vertices: Vec<RectVertex> = Vec::new();
         let cursor_glow_vertices = Vec::new();
 
-        // === Collect behind-text cursor shapes (animated trail for filled box) ===
-        let behind_text_cursor_vertices: Vec<RectVertex> = Vec::new();
-
         // === Collect front cursors and borders (drawn after text) ===
         // Bar (1), hbar (2), hollow (3), borders — all drawn on top of text.
-        // Filled box (0) is EXCLUDED here — handled by bg rect + trail + fg swap.
+        // Filled box (0) is EXCLUDED here — handled by bg rect + fg swap.
         // Scroll bar tracks AND thumbs are collected into cursor_vertices too,
         // so both draw through the reliable rect pipeline in draw_cursor_layer.
         let mut cursor_vertices: Vec<RectVertex> = Vec::new();
@@ -155,7 +151,6 @@ impl WgpuRenderer {
 
         let mut layers = ChromeLayerVertices {
             cursor_bg: cursor_bg_vertices,
-            behind_text_cursor: behind_text_cursor_vertices,
             cursor_glow: cursor_glow_vertices,
             cursors: cursor_vertices,
         };
@@ -164,7 +159,7 @@ impl WgpuRenderer {
         // window's box lands on its glyph cell just like the selected one,
         // under line numbers or scaled fonts.
         for cursor in &frame_glyphs.window_cursors {
-            self.emit_window_cursor(frame_glyphs, cursor, cursor_visible, animated_cursor.as_ref(), &mut layers);
+            self.emit_window_cursor(frame_glyphs, cursor, cursor_visible, &mut layers);
         }
         layers
     }
@@ -175,27 +170,21 @@ impl WgpuRenderer {
         frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
         cursor: &romacs_display_protocol::frame_glyphs::WindowCursor,
         cursor_visible: bool,
-        animated_cursor: Option<&romacs_display_protocol::types::AnimatedCursor>,
         layers: &mut ChromeLayerVertices,
     ) {
-        let animated_cursor = &animated_cursor.copied();
         self.emit_cursor_visual(
-            cursor.window_id,
             frame.cursor_draw_rect(
                 cursor.slot_id,
                 cursor.style,
                 cursor.ascent,
                 (cursor.x, cursor.y, cursor.width, cursor.height),
             ),
-            cursor.slot_id,
             cursor.style,
             &cursor.color,
             cursor.cursor_fg,
             cursor_visible,
-            animated_cursor,
             cursor.active,
             &mut layers.cursor_bg,
-            &mut layers.behind_text_cursor,
             &mut layers.cursor_glow,
             &mut layers.cursors,
         );
@@ -203,12 +192,11 @@ impl WgpuRenderer {
 
     /// Where each cursor of FRAME draws this frame, in `window_cursors`'
     /// order: the box of every vertex its layers emit (body, inverse-video
-    /// background, trail, light), None for one that draws nothing.
+    /// background, light), None for one that draws nothing.
     pub(crate) fn cursor_extents(
         &mut self,
         frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
         cursor_visible: bool,
-        animated_cursor: Option<&romacs_display_protocol::types::AnimatedCursor>,
     ) -> Vec<Option<romacs_display_protocol::types::Rect>> {
         frame
             .window_cursors
@@ -216,16 +204,14 @@ impl WgpuRenderer {
             .map(|cursor| {
                 let mut layers = ChromeLayerVertices {
                     cursor_bg: Vec::new(),
-                    behind_text_cursor: Vec::new(),
                     cursor_glow: Vec::new(),
                     cursors: Vec::new(),
                 };
-                self.emit_window_cursor(frame, cursor, cursor_visible, animated_cursor, &mut layers);
+                self.emit_window_cursor(frame, cursor, cursor_visible, &mut layers);
                 bounding_box(
                     layers
                         .cursor_bg
                         .iter()
-                        .chain(&layers.behind_text_cursor)
                         .chain(&layers.cursors)
                         .map(|v| v.position)
                         .chain(layers.cursor_glow.iter().map(|v| v.position)),
@@ -238,17 +224,10 @@ impl WgpuRenderer {
         &mut self,
         render_pass: &mut wgpu::RenderPass<'_>,
         cursor_bg_vertices: &[RectVertex],
-        behind_text_cursor_vertices: &[RectVertex],
     ) {
-        // === Step 2: Draw cursor bg rect (inverse video background) ===
         // Drawn after window/char backgrounds but before text, so the cursor
         // background color is visible behind the inverse-video character.
         self.draw_rect_vertex_layer(render_pass, cursor_bg_vertices);
-
-        // === Step 3: Draw animated cursor trail behind text ===
-        // The spring trail or animated rect for filled box cursor appears
-        // behind text so characters remain readable during cursor motion.
-        self.draw_rect_vertex_layer(render_pass, behind_text_cursor_vertices);
     }
 
     /// The light around lit cursors, drawn with the cursors, after text: the

@@ -15,8 +15,15 @@
                                                :options (and (cl-oddp i) (list :parent (format "%08d-service" (1- i)))))))
                     (puthash (romacs-agent-id s) s romacs-agent--sessions)
                     (romacs-agent--index s)))
-                (let ((list (romacs-agent-service--list-make)))
+                (let ((list (romacs-agent-service--list-make))
+                      (warm (mapcar (lambda (i) (format "%08d-service" i)) (number-sequence 0 18 2))))
                   (romacs-agent-service--apply list (romacs-agent-service--whole-updates list))
+                  ;; One round of the body's work on other sessions: what a
+                  ;; first round pays once is not counted as the body's.
+                  (dolist (id warm)
+                    (let ((session (gethash id romacs-agent--sessions)))
+                      (romacs-agent--raise session (list :type 'changed :time (1+ (romacs-agent-last-time session))))))
+                  (romacs-agent-service--apply list (romacs-agent-service--rows-of list warm))
                   list))
   :body (let ((ids (mapcar (lambda (i) (format "%08d-service" i)) (number-sequence 1 19 2)))
               (romacs-agent-event-functions nil))
