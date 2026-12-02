@@ -1563,6 +1563,19 @@ impl Properties {
             self.layers.insert(key, joined);
         }
     }
+    /// Append the already mapped runs of one widened concat operand. Replay
+    /// their property order into layers without a tree edit for each run.
+    pub(crate) fn append_widened_runs(&mut self, at: ByteOffset, len: usize, runs: Vec<(Range<ByteOffset>, Vec<(Key, Value)>)>) {
+        let mut layers = BTreeMap::<Key, Runs>::new();
+        let mut rank = 0;
+        for (range, values) in runs {
+            for (key, value) in values {
+                layers.entry(key).or_default().put(range.start.0..range.end.0, value, rank);
+                rank += 1;
+            }
+        }
+        self.graft(at, len, layers.into_iter().collect());
+    }
     /// Graft present runs into an already inserted span. Sorted source stamps
     /// preserve per-position key order; Values are copied by identity.
     pub fn copy_into(&mut self, at: ByteOffset, source: &Self) {

@@ -294,6 +294,17 @@ mod leaf {
         vm: &'a mut Vm,
     }
     #[allow(dead_code)]
+    /// The encoding facts and annotations a concat source already holds.
+    pub(crate) struct ConcatPart<'a> {
+        pub(crate) bytes: &'a [u8],
+        pub(crate) chars: usize,
+        pub(crate) multibyte: bool,
+        // False for an octet vector whose bytes have no stored ASCII flag.
+        pub(crate) ascii: bool,
+        pub(crate) utf8: bool,
+        pub(crate) properties: Option<&'a crate::properties::Properties>,
+    }
+
     impl<'a> Leaf<'a> {
         pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
@@ -859,41 +870,29 @@ mod leaf {
             let whole = bytes.get(..width)?;
             whole[1..].iter().all(|b| b & 0xc0 == 0x80).then(|| crate::lstring::string_char(whole))
         }
-        pub fn concat_result(&mut self, bytes: Vec<u8>, multibyte: bool, parts: &[(Value, usize)]) -> super::Out {
-            let properties = match self.concat_properties::<true>(parts, multibyte) {
-                Ok(properties) => properties,
-                Err(crate::quit::Stopped) => {
-                    self.quittable(Self::native_poll)?;
-                    self.concat_properties::<false>(parts, multibyte).unwrap_or_else(|_| unreachable!())
-                }
-            };
-            let mut string = if bytes.len() <= crate::quit::KERNEL_CHUNK {
-                data::LispString::from_bytes(bytes, multibyte)
-            } else {
-                data::LispString::from_bytes_polled(bytes, multibyte, || self.quittable(Self::native_poll))?
-            };
-            string.properties = properties;
-            Ok(self.vm.allocate_object(string.into_concat_object()))
+        pub(crate) fn concat_part(&self, value: Value) -> Option<ConcatPart<'_>> {
+            match self.vm.object_if(value) {
+                Some(data::Object::String(s) | data::Object::RawString(s)) => Some(ConcatPart {
+                    bytes: s.bytes(), chars: s.len(), multibyte: s.is_multibyte(),
+                    ascii: s.is_ascii(), utf8: s.is_utf8(), properties: Some(&s.properties),
+                }),
+                Some(data::Object::Bytes(bytes)) => Some(ConcatPart {
+                    bytes, chars: bytes.len(), multibyte: false, ascii: false, utf8: false, properties: None,
+                }),
+                None => self.vm.str_view(value).map(|view| ConcatPart {
+                    bytes: view.bytes(), chars: view.len(), multibyte: view.is_multibyte(),
+                    ascii: !view.is_multibyte(), utf8: true, properties: None,
+                }),
+                _ => None,
+            }
+        }
+        pub(crate) fn concat_stop_due(&self) -> bool {
+            self.vm.own_stop_due()
+        }
+        pub(crate) fn concat_result(&mut self, string: data::LispString) -> Value {
+            self.vm.allocate_object(string.into_concat_object())
         }
 
-        pub(super) fn concat_properties<const POLL: bool>(&self, parts: &[(Value, usize)], multibyte: bool)
-            -> std::result::Result<crate::properties::Properties, crate::quit::Stopped> {
-            let mut properties = crate::properties::Properties::new();
-            let mut width = crate::buffer::widened_widths(|| POLL && self.vm.own_stop_due());
-            for &(value, offset) in parts {
-                if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
-                    if s.properties.is_empty() { continue; }
-                    if multibyte && !s.is_multibyte() && !s.is_ascii() {
-                        crate::buffer::widened_properties_polled(
-                            &s.properties, s.bytes(), offset, &mut properties, &mut width,
-                        )?;
-                    } else {
-                        properties.append_string(crate::coordinates::ByteOffset(offset), &s.properties);
-                    }
-                }
-            }
-            Ok(properties)
-        }
         pub fn concat_ascii(&mut self, args: &[Value]) -> Option<Value> {
             self.concat_ascii_joined::<false>(args, None).unwrap_or_else(|_| unreachable!())
         }
@@ -904,13 +903,8 @@ mod leaf {
             use crate::quit::{KERNEL_CHUNK, POLL_STEPS};
             use crate::coordinates::ByteOffset;
             use crate::properties::Properties;
-            let part = |value| match self.vm.object_if(value) {
-                Some(data::Object::String(s) | data::Object::RawString(s)) => {
-                    s.is_ascii().then_some((s.bytes(), Some(&s.properties)))
-                }
-                Some(data::Object::Bytes(bytes)) => bytes.is_ascii().then_some((bytes.as_slice(), None)),
-                _ => self.vm.str_view(value).filter(|view| view.bytes().is_ascii()).map(|view| (view.bytes(), None)),
-            };
+            let part = |value| self.concat_part(value).filter(|part| part.ascii)
+                .map(|part| (part.bytes, part.properties));
             let separator = match separator {
                 Some(value) => {
                     let Some(separator) = part(value) else { return Ok(None); };
@@ -952,7 +946,7 @@ mod leaf {
             }
             let mut string = data::LispString::from_ascii(bytes, false);
             string.properties = properties;
-            Ok(Some(self.vm.allocate_object(data::string_object(string))))
+            Ok(Some(self.concat_result(string)))
         }
         pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
             if Vm::image_value(value) { return Err(self.read_only(value)); }

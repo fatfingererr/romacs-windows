@@ -329,20 +329,6 @@ impl LispString {
         Self::with_metadata(bytes, chars, flags)
     }
 
-    pub(super) fn from_bytes_polled<E>(
-        bytes: Vec<u8>, multibyte: bool, mut poll: impl FnMut() -> std::result::Result<(), E>,
-    ) -> std::result::Result<Self, E> {
-        let mut chars = 0;
-        let mut flags = ASCII | UTF8 | if multibyte { MULTIBYTE } else { 0 };
-        for (index, part) in crate::lstring::byte_parts(&bytes, multibyte, crate::quit::KERNEL_CHUNK).enumerate() {
-            if index != 0 { poll()?; }
-            let (count, part_flags) = Self::measure_bytes(part, multibyte);
-            chars += count;
-            flags &= part_flags;
-        }
-        Ok(Self::with_metadata(bytes, chars, flags))
-    }
-
     fn measure_bytes(bytes: &[u8], multibyte: bool) -> (usize, u8) {
         let kind = if multibyte { MULTIBYTE } else { 0 };
         if bytes.is_ascii() { return (bytes.len(), kind | ASCII | UTF8); }
