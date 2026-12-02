@@ -538,10 +538,6 @@ enum Primitive {
     GotoChar,
     CharAfter,
     DeleteRegion,
-    ForwardChar,
-    BackwardChar,
-    BeginningOfLine,
-    EndOfLine,
     Substring,
     SearchForward,
     Narrow,
@@ -721,7 +717,6 @@ enum Primitive {
     Min,
     Append,
     GetBuffer,
-    ForwardLine,
     SwitchToBuffer,
     EmacsLispMode,
     MenuBarMode,
@@ -798,10 +793,6 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("char-after", Primitive::CharAfter),
     // The storage kernel under `delete-region' (prims/insdel.rs), which runs no hooks.
     ("#:vm2-delete-region", Primitive::DeleteRegion),
-    ("forward-char", Primitive::ForwardChar),
-    ("backward-char", Primitive::BackwardChar),
-    ("beginning-of-line", Primitive::BeginningOfLine),
-    ("end-of-line", Primitive::EndOfLine),
     ("buffer-substring-no-properties", Primitive::Substring),
     ("search-forward", Primitive::SearchForward),
     ("narrow-to-region", Primitive::Narrow),
@@ -998,7 +989,6 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("min", Primitive::Min),
     ("append", Primitive::Append),
     ("get-buffer", Primitive::GetBuffer),
-    ("forward-line", Primitive::ForwardLine),
     ("switch-to-buffer", Primitive::SwitchToBuffer),
     ("emacs-lisp-mode", Primitive::EmacsLispMode),
     ("menu-bar-mode", Primitive::MenuBarMode),
@@ -4023,7 +4013,7 @@ impl Vm {
         if matches!(p, ClosureMetadata | ClosureDocument | MakeInterpretedClosure) { return self.interpreted_closure_primitive(p, start, n); }
         if p == TempBuffer { return self.eval_buffer_primitive(p, start, n); }
         if matches!(p, DeepEqual | Min | Append) { return self.eval_data_primitive(p, start, n); }
-        if matches!(p, GetBuffer | ForwardLine | SwitchToBuffer | EmacsLispMode | MenuBarMode | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
+        if matches!(p, GetBuffer | SwitchToBuffer | EmacsLispMode | MenuBarMode | ForceModeLineUpdate | LocateLibrary | Daemonp | DaemonInitialized) { return self.eval_buffer_primitive(p, start, n); }
         if (p as usize) >= SymbolValue as usize {
             return self.variable_primitive(p, start, n);
         }

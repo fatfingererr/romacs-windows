@@ -2212,6 +2212,7 @@ mod leaf {
     mod charset;
     mod coding;
     mod point_predicates;
+    mod point_motion;
     mod subst_char;
     mod translate_region;
     mod transpose_regions;
@@ -2351,13 +2352,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// cmds.c beginning-of-line and end-of-line's target: the line boundary
-/// N lines on, constrained to point's field (Leaf::line_field_position).
-pub(crate) fn line_field_position(vm: &mut Vm, n: Value, end: bool) -> std::result::Result<i64, Fault> {
-    let position = Leaf::new(vm).line_field_position(n, end)?;
-    Ok(position.integer_value().expect("constrain-to-field yields a position"))
 }
 
 /// Where the screen lines a window shows end over the host's layout
@@ -2643,8 +2637,10 @@ pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
 /// Lisp, read no frame and do not collect. `intern' may make a symbol;
-/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key; the point
+/// motions (prims/point_motion.rs) write only point.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle",
+    "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
@@ -3224,6 +3220,26 @@ mod tests {
         let mut vm = Vm::new();
         let v = no_collection(&mut vm, |vm| Leaf::new(vm).cons(Value::NIL, Value::NIL));
         assert_eq!(vm.display(v).unwrap(), "(nil)");
+    }
+}
+
+/// GNU forward-line's motion of COUNT lines from byte POINT of TEXT
+/// within the bytes R: the new point and the lines short.
+pub(crate) fn line_motion(text: &(impl crate::text::Newlines + ?Sized), r: std::ops::Range<usize>, point: usize, count: i64) -> (usize, i64) {
+    if count > 0 {
+        let wanted = crate::text::newline_count(count);
+        let found = text.newlines_after(point, r.end, wanted);
+        if let Some(last) = found.last.filter(|_| found.count == wanted) { return (last + 1, 0); }
+        // Short of lines: a last line without its newline counts as one moved.
+        let partial = found.last.map_or(point, |i| i + 1) < r.end;
+        return (r.end, count - found.lines() - i64::from(partial));
+    }
+    // The start of point's line, then -COUNT lines back.
+    let wanted = crate::text::newline_count(count).saturating_add(1);
+    let found = text.newlines_before(point, r.start, wanted);
+    match found.last.filter(|_| found.count == wanted) {
+        Some(last) => (last + 1, 0),
+        None => (r.start, count + found.lines()),
     }
 }
 
