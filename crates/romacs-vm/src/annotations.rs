@@ -1417,25 +1417,30 @@ impl AnnotatedBuffer {
     /// empty range at point, markers following by their insertion types.
     /// False only for a dead buffer or a failed replacement: the protocol's
     /// twins have run by then, and must not run again.
-    pub fn quiet_insert_utf8(&mut self, s: &str) -> bool {
+    pub fn quiet_insert_utf8(&mut self, s: &str, before: bool) -> bool {
         #[cfg(test)]
         if self.state.live && self.text.point.0 != self.text.len_bytes() {
             QUIET_INTERIOR.with(|n| n.set(n.get() + 1));
         }
-        self.insert_utf8_at_point(s)
+        self.insert_utf8_at_point(s, before)
     }
     /// `quiet_insert_utf8`'s storage, for the general call's plain text
     /// (`Vm::insert_plain`), which the quiet path's count leaves out.
-    pub fn insert_utf8_at_point(&mut self, s: &str) -> bool {
+    /// BEFORE moves every marker at point past the text, as
+    /// `insert-before-markers' does.
+    pub fn insert_utf8_at_point(&mut self, s: &str, before: bool) -> bool {
         if !self.state.live { return false; }
         // An append too long for the tail's fast path takes the kernel's.
-        if self.text.point.0 == self.text.len_bytes() && self.append_utf8(s) {
+        if self.text.point.0 == self.text.len_bytes() && self.append_utf8_biased(s, before) {
             return true;
         }
         let at = self.text.point;
-        self.replace(at..at, s.as_bytes()).is_ok()
+        self.replace_with_bias(at..at, s.as_bytes(), before).is_ok()
     }
     pub fn append_utf8(&mut self, s: &str) -> bool {
+        self.append_utf8_biased(s, false)
+    }
+    fn append_utf8_biased(&mut self, s: &str, before: bool) -> bool {
         if !self.state.live { return false; }
         let pos = self.anchors.extent();
         let Ok(len) = u32::try_from(s.len()) else {
@@ -1450,7 +1455,7 @@ impl AnnotatedBuffer {
         if self.anchors.is_empty() {
             self.anchors.extend_empty(extent);
         } else {
-            self.insert_anchors(self.anchors.extent(), len, false);
+            self.insert_anchors(self.anchors.extent(), len, before);
         }
         true
     }
