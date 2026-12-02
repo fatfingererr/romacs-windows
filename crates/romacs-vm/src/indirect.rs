@@ -49,6 +49,22 @@ impl<T: romacs_snapshot::Schema> romacs_snapshot::Schema for Shared<T> {
             (**self).settle(s);
         }
     }
+    /// Copied once, and shared by every member of the copy's family.
+    fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
+        Self(c.rc(Rc::as_ptr(&self.0).cast::<u8>() as usize, |c| Rc::new(UnsafeCell::new((**self).copy(c)))))
+    }
+    /// A large text copied in steps, shared once made.
+    fn copy_step(&self, p: &mut romacs_snapshot::Partial, c: &mut romacs_snapshot::Copier) -> Option<Self> {
+        let address = Rc::as_ptr(&self.0).cast::<u8>() as usize;
+        if let Some(made) = c.rc_made(address) {
+            return Some(Self(made));
+        }
+        let copy = (**self).copy_step(p, c)?;
+        Some(Self(c.rc_keep(address, Rc::new(UnsafeCell::new(copy)))))
+    }
+    fn weigh(&self, budget: &mut usize) {
+        (**self).weigh(budget);
+    }
 }
 
 impl<T> Shared<T> {

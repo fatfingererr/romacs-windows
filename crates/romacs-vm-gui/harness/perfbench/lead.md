@@ -1,27 +1,48 @@
 # Romacs
 
-<a href="https://thanosapollo.org/romacs/romacs.mp4"><img src="assets/readme/romacs.webp" alt="Romacs and GNU Emacs logging Emacs's whole history side by side"></a>
+A Lisp machine in Rust with a Smalltalk-style live image: isolated worker VMs,
+decoupled GPU rendering, direct C FFI, and native agent orchestration.  Ready
+out of the box — tree-sitter, fuzzy completion, embedded terminal, PDF reader,
+themes, and agents work on first launch.
 
-Emacs Lisp on a new machine: a Rust runtime, a GPU-rendered display, and worker
-VMs that keep you typing while real work runs beside it.  Your packages, your
-init and your muscle memory come with you.
+- **Live image.**  World snapshots, atomic session images, and live Lisp
+  updates carry buffers, windows, histories, and running sessions across
+  supervised restarts — closer to a Pharo image than a cold-boot text editor.
+- **Isolated worker VMs.**  Message-passing isolates run parses, searches,
+  syncs, and background loads over frozen snapshots off the main VM.
+- **Composable syntax engine.**  Monoidal rope syntax summaries skip untouched
+  text on edits; tree-sitter queries compile and match natively in Rust.
+- **Direct C FFI.**  Call any shared library straight from Lisp via `libffi`,
+  with no C glue required.
+- **Decoupled GPU display & agents.**  Immutable frame snapshots hand off to a
+  dedicated `wgpu` render thread; Claude, Codex, and multi-agent sessions live
+  inside the machine with every buffer, window, and process open to Lisp and
+  MCP.
+- **Emacs Lisp runtime.**  Programmable top to bottom in Emacs Lisp and held to
+  the GNU test suite — existing packages and init files carry over if you have
+  them.
 
-| | Romacs | GNU Emacs |
-| --- | ---: | ---: |
-| Log the entire Emacs history, {{vc-history-commits}} commits | **{{vc-history-romacs}}** | {{vc-history-gnu}} |
-| Open a {{open-big-size}} C header, tree-sitter in both | **{{open-big-romacs}}** | {{open-big-ts-gnu}} |
-| Open `xdisp.c`, tree-sitter in both | **{{open-xdisp-romacs}}** | {{open-xdisp-ts-gnu}} |
-| Switch to a theme the first time | **{{theme-romacs}}** | {{theme-gnu}} |
-| Uncompiled Lisp, one function call | **{{uncompiled-call-romacs}}** | {{uncompiled-call-gnu}} |
+For a full overview of Romacs's design and repository layout, see
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
-The clip is the real program; the race runs at real speed.  Every number, losses
-included, is in [the benchmark tables](crates/romacs-vm-gui/harness/README.md#latest-results).
+## Comparison with similar programs
 
-- **Worker VMs.**  Searches, syncs and background loads run off the main VM, and
-  `C-g` reaches long work.
-- **Agents.**  Claude and Codex in real chats, with every buffer, window and
-  process open to them through Lisp and MCP.  Inspired by T3 Code's orchestration,
-  and T3 Code's providers work here too.
-- **GPU rendering.**  Animation, floating completion and dozens of colour schemes.
-  On Omarchy it follows your desktop theme.
-- **Still Emacs.**  GNU's Lisp runs on it, and GNU's own test suite keeps it honest.
+### GNU Emacs
+
+The OG Emacs.  Romacs brings ~15× faster key input, 100×+ faster syntax
+parsing, GPU rendering, isolated worker VMs, and a complete out-of-the-box
+setup.  It also gives you real freedom to modify the machine as you wish:
+direct `libffi` binds any shared library or external program straight from
+Lisp, with no module gatekeeping deciding what software you are allowed to run.
+
+| | Romacs | GNU Emacs | |
+| --- | ---: | ---: | ---: |
+| Syntax parse a 40K-line C file (10 edits) | **{{syntax-xdisp-ts-romacs}}** | {{syntax-xdisp-ts-gnu}} | **{{syntax-xdisp-ts-speedup}}** |
+| Open a {{open-big-size}} C header, UI freeze | **{{open-big-block-romacs}}** | {{open-big-block-gnu}} | **{{open-big-block-speedup}}** |
+| Fuzzy file-find across 5,000 files (`C-x C-f`) | **{{findfile-5000-romacs}}** | {{findfile-5000-gnu}} | **{{findfile-5000-speedup}}** |
+| Type a key in a 40K-line C file | **{{key-xdisp-ts-romacs}}** | {{key-xdisp-ts-gnu}} | **{{key-xdisp-ts-speedup}}** |
+| Fontify a 40K-line C file | **{{fontify-xdisp-ts-romacs}}** | {{fontify-xdisp-ts-gnu}} | **{{fontify-xdisp-ts-speedup}}** |
+| Open a {{open-big-size}} C header | **{{open-big-romacs}}** | {{open-big-gnu}} | **{{open-big-speedup}}** |
+| Open a 40K-line C file | **{{open-xdisp-romacs}}** | {{open-xdisp-gnu}} | **{{open-xdisp-speedup}}** |
+
+Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).

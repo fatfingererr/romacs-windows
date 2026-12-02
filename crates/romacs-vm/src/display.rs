@@ -307,23 +307,28 @@ pub(super) struct DisplayState {
     /// Pruned in `delete_window_value`: ids are monotonic and never reused, so
     /// an unpruned map would grow for the life of the VM once windows start
     /// churning.
+    #[snapshot(fresh)]
     previous: std::collections::BTreeMap<u64, WindowSnapshot>,
     /// Per window id, what its last full snapshot read (`ShownKey`), for
     /// GNU's redisplay shortcuts (`Vm::reuse_shown`).
+    #[snapshot(fresh)]
     shown: std::collections::BTreeMap<u64, Shown>,
     /// Per window id, the window laid out from its start under a key
     /// (`Vm::window_layout`): by its last paint, or since by redisplay or a
     /// motion, painted or not. A face change misses by the key's face
     /// revision; dropped when the window publishes again, as what its bands
     /// then paint may change the layout under the same key.
+    #[snapshot(fresh)]
     laid: std::collections::BTreeMap<u64, (ShownKey, Laid)>,
     /// The window being redisplayed in full, and the rows its text was
     /// converted in so far, by id, under what the conversion read
     /// (`shown_rows`): its next question reads them again. Empty outside.
     converting: Option<u64>,
+    #[snapshot(fresh)]
     walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
     /// `shown' when a frame last skipped the hooks (`Vm::defer_parse'), until
     /// the hooks run: they are told what changed since they last ran.
+    #[snapshot(fresh)]
     hooked: Option<std::collections::BTreeMap<u64, Shown>>,
     /// The last overlay revision given (`Vm::overlay_changed`): overlays
     /// are display state no buffer modification tick counts, and each
@@ -331,8 +336,10 @@ pub(super) struct DisplayState {
     pub(super) overlays: u64,
     /// Per window id, how its last publication's display text maps to
     /// buffer text, when overlay strings were spliced in.
+    #[snapshot(fresh)]
     segments: std::collections::BTreeMap<u64, Vec<mini_window::Segment>>,
     /// Per window id, the buffer byte its last publication's text starts at.
+    #[snapshot(fresh)]
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
@@ -377,6 +384,10 @@ pub(super) struct DisplayState {
     pub(crate) read: Vec<Value>,
     /// It read what no copy compares: a form's or a variable's value.
     pub(crate) read_unknown: bool,
+    /// The redisplay trigger's lists, kept empty between checks so a
+    /// check allocates nothing (`Vm::display_stale`).
+    #[snapshot(fresh)]
+    trigger: display_trigger::TriggerLists,
     /// It read a string's characters and properties (`Vm::note_string').
     pub(crate) read_strings: bool,
     /// The layout questions displayed windows answered by approximation
@@ -476,7 +487,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], tables: vec![], header: Value::NIL };
+            variables: [Value::NIL; DISPLAY_VARIABLES.len()], tables: TableEdits::default(), header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -597,6 +608,7 @@ impl DisplayState {
             string_writes: 0,
             read: vec![],
             read_unknown: false,
+            trigger: Default::default(),
             read_strings: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
@@ -718,13 +730,43 @@ struct ShownKey {
     faces: u64,
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
-    variables: Vec<Value>,
+    variables: [Value; DISPLAY_VARIABLES.len()],
     /// The char tables its variables name and their parents, and the edits
     /// of each: one is changed in place (`Vm::table_edits').
-    tables: Vec<(u64, u64)>,
+    tables: TableEdits,
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
+}
+
+/// The most char tables a key holds the edits of: more read as changed.
+const TABLE_EDITS: usize = 16;
+
+/// A key's char tables' edits (`Vm::table_edits'), held inline: the
+/// redisplay trigger builds a key at each check, and allocates nothing.
+/// Keys with more tables than it holds are never equal, so such a window
+/// is laid out again.
+#[derive(Clone, Default, romacs_snapshot::Snapshot)]
+struct TableEdits {
+    len: usize,
+    edits: [(u64, u64); TABLE_EDITS],
+}
+
+impl TableEdits {
+    fn push(&mut self, edit: (u64, u64)) {
+        if let Some(slot) = self.edits.get_mut(self.len) { *slot = edit; }
+        self.len += 1;
+    }
+    /// The edits held, None past what it holds.
+    fn held(&self) -> Option<&[(u64, u64)]> {
+        self.edits.get(..self.len)
+    }
+}
+
+impl PartialEq for TableEdits {
+    fn eq(&self, other: &Self) -> bool {
+        self.held().is_some_and(|edits| Some(edits) == other.held())
+    }
 }
 
 impl ShownKey {
@@ -1483,7 +1525,7 @@ impl Vm {
         let slot = self.slot("glyphless-char-display");
         let table = self.variable_value(slot).unwrap_or(Value::NIL);
         let method = match self.object_if(table) { Some(Object::CharTable(t)) => t.extras().first().copied().unwrap_or(Value::NIL), _ => Value::NIL };
-        let method = self.cons_pair(method).map_or(method, |(graphical, _)| graphical);
+        let method = self.cons_pair_if(method).map_or(method, |(graphical, _)| graphical);
         if method == self.display_symbol("hex-code") { NoFont::HexCode }
         else if method == self.display_symbol("thin-space") { NoFont::ThinSpace }
         else if let Some(text) = self.str_view(method).and_then(|view| view.as_str().map(str::to_owned)) { NoFont::Acronym(text) }
@@ -2572,7 +2614,7 @@ impl Vm {
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let variables: Vec<Value> = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
+        let variables = slots.map(|slot| self.variable_value(slot).unwrap_or(Value::UNBOUND));
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
         let selected = self.selected_window_value()?;
@@ -2610,8 +2652,8 @@ impl Vm {
     }
     /// The char tables VARIABLES, a key's, name and the tables they inherit
     /// from, each with its edits.
-    fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
-        let mut edits = vec![];
+    fn table_edits(&self, variables: &[Value]) -> TableEdits {
+        let mut edits = TableEdits::default();
         for index in ROW_TABLES {
             let mut table = variables[index];
             // `set-char-table-parent' refuses a cycle.
@@ -2994,27 +3036,27 @@ impl Vm {
         outcome
     }
     /// GNU `handle_fontified_prop` (`xdisp.c:4667`) from START to END of
-    /// the current buffer, which WINDOW shows. The walk over the positions
-    /// the display iterator would call at and the calls are Lisp
-    /// (`romacs--redisplay-fontify`, lisp/vm/prelude.el), so nothing
-    /// is held across them; a signal is logged there and never ends
-    /// redisplay, and any other failure becomes a display diagnostic. False
-    /// when `fontification-functions` is nil or the walk finds nowhere to
-    /// call it (`fontify_next`), so no Lisp ran.
+    /// the current buffer, which WINDOW shows (`fontify_walk`): a signal
+    /// from a function is logged and never ends redisplay, and any other
+    /// failure becomes a display diagnostic. False when
+    /// `fontification-functions` is nil or the walk finds nowhere to call
+    /// it (`fontify_next`), so no Lisp ran.
     fn fontify_range(&mut self, window: Value, start: usize, end: usize) -> Result<bool> {
         let functions = self.slot("fontification-functions");
         if self.variable_value(functions)? == Value::NIL {
             return Ok(false);
         }
-        // Nothing to call at: no Lisp runs.
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if matches!(crate::prim::fontify_next(self, window, at(start), at(end)), Ok(None)) {
-            return Ok(false);
-        }
-        let args = [window, Value::integer(start as i64)?, Value::integer(end as i64)?];
-        let call = "(lambda (window start end) (romacs--redisplay-fontify window start end))";
-        // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums; the window and buffer are #: slots, read back by redisplay_window_fontify
-        if let Err(error) = self.call_prepared_source_raw(call, &args) {
+        let first = match crate::prim::fontify_next(self, window, at(start), at(end), false) {
+            Ok(Some(first)) => first,
+            // Nothing to call at: no Lisp runs.
+            Ok(None) => return Ok(false),
+            Err(_) => {
+                self.display_state.diagnostics.get_mut().push("fontification: the walk could not start".into());
+                return Ok(false);
+            }
+        };
+        if let Err(error) = self.fontify_walk(window, first, at(end)) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
         // Lisp ran: no row converted before it stands, whatever it touched.

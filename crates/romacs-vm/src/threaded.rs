@@ -15,7 +15,7 @@ pub(super) use signal_handlers::SignalHandler;
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_keeping_escape, call_source, compile_form, eval_text, expand_form, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -272,8 +272,8 @@ mod control_tests {
         });
         e.controls_base = 1;
         e.escape = Some(Escape::Normal(Value::TRUE));
-        // SAFETY: a test's routing keeps no Value across it.
-        assert!(orchestrate(Eng::lend(&mut e, unsafe { Gc::unchecked() }), (), route_escape, routed).is_none());
+        // A test's routing keeps no Value across it.
+        assert!(orchestrate(Eng::lend(&mut e, lend::test_gc()), (), route_escape, routed).is_none());
         assert_eq!(e.error.as_deref(), Some("invalid image protect depth"));
         assert_eq!(e.controls.len(), 1);
     }
@@ -1440,7 +1440,10 @@ fn route_escape<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (): ()) -> 
 /// instruction to resume at.
 fn routed(e: Eng<'_, '_>, landing: Option<usize>) -> Option<(*mut Value, *const Inst)> {
     let target = landing?;
-    let at = e.code[e.function].at(target).expect("a landing inside its activation's code");
+    // A protected call's landing is its continuation activation's
+    // (`K_CAUGHT`), which runs no function's code.
+    let at = if e.function == K_FUNCTION { K_CODE.get(target).map(|inst| inst as *const Inst) } else { e.code[e.function].at(target) };
+    let at = at.expect("a landing inside its activation's code");
     Some((e.regs, at))
 }
 // This is argument-stack storage, not Lisp heap objects. Its capacity is reused
@@ -3749,10 +3752,11 @@ unsafe fn enter_frame_marked(
 // activation: an ordinary Frame plus rest activation whose registers begin where
 // a callee's would, laid out as
 //   [K_RES, K_THEN, K_F, K_SAVED_N, K_ARGS_N, saved.., args..].
-// It runs the three fixed instructions of K_CODE: call F on the arguments
+// It runs the fixed instructions of K_CODE: call F on the arguments
 // (`t2_call`), hand the value and the saved registers to the continuation
 // (`t2_resume`), and return K_RES to the primitive's caller (the ordinary
-// `ret`). Saved Values are therefore registers of a live frame: `Vm::collect`
+// `ret`); a protected call's caught signal lands on the fourth
+// (`t2_caught`), which hands the continuation the condition instead. Saved Values are therefore registers of a live frame: `Vm::collect`
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
@@ -3792,7 +3796,12 @@ const fn k_inst(handler: Handler) -> Inst {
         kernel: direct,
     }
 }
-static K_CODE: [Inst; 3] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret)];
+static K_CODE: [Inst; 4] = [k_inst(t2_call), k_inst(t2_resume), k_inst(ret), k_inst(t2_caught)];
+/// Where a protected call's caught signal lands (`Step::Protected`).
+const K_CAUGHT: usize = 3;
+/// `K_THEN` holds the continuation's index, and a protected call's
+/// `caught` continuation's index plus one above this bit.
+const K_CAUGHT_SHIFT: u32 = 32;
 fn k_count(v: Value) -> usize {
     v.integer_value().expect("continuation count register") as usize
 }
@@ -4058,7 +4067,10 @@ unsafe fn take_step(
 ) -> Continue<'static> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        let mut handlers = None;
+        // BOUND: what the step's body bound for the activation its call
+        // opens (`Vm::bind_for_step`); a continuation's are in its own already.
+        let (mut handlers, bound) = (None, std::mem::take(&mut e.vm.mutator.step_bound));
+        let mut protected = None;
         let (f, args, then, saved) = match step {
             Err(Some((condition, data))) => {
                 e.escape = Some(Escape::Signal(condition, data));
@@ -4100,6 +4112,10 @@ unsafe fn take_step(
                 return step_at(e, Pc::new(pc.add(1)));
             }
             Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
+            Ok(prim::Step::Protected { f, args, then, caught, conditions, saved }) => {
+                protected = Some((caught, conditions));
+                (f, args, then, saved)
+            }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
                 (body, Vec::new(), handler_bind_return as prim::Then, Vec::new())
@@ -4148,9 +4164,12 @@ unsafe fn take_step(
             e.controls_base = e.controls.len();
             e.regs = k;
             e.function = K_FUNCTION;
-            e.dynamic = e.vm.mutator.dynamic.len();
+            e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
-        let index = e.vm.mutator_rest.continuations.index(then);
+        let mut index = e.vm.mutator_rest.continuations.index(then);
+        if let Some((caught, _)) = protected {
+            index |= (e.vm.mutator_rest.continuations.index(caught) + 1) << K_CAUGHT_SHIFT;
+        }
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4171,6 +4190,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
+        if let Some((_, conditions)) = protected { protect(e, conditions); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4197,11 +4217,16 @@ fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> pri
 /// # Safety
 /// K is the continuation activation that is the current frame, and PC its
 /// instruction (`K_CODE`).
-unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Continue<'static> {
-    // SAFETY: K and PC as the function's contract.
+unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Continue<'static> {
+    // SAFETY: K as the function's contract.
     unsafe {
         let result = *k.add(K_RES);
-        let then = e.vm.mutator_rest.continuations.get(k_count(*k.add(K_THEN)));
+        let packed = k_count(*k.add(K_THEN));
+        let index = if caught { (packed >> K_CAUGHT_SHIFT) - 1 } else { packed & ((1 << K_CAUGHT_SHIFT) - 1) };
+        // A normal return leaves the protection first: the continuation
+        // runs outside it. A caught signal's landing already popped it.
+        if !caught && packed >> K_CAUGHT_SHIFT != 0 { unprotect(e); }
+        let then = e.vm.mutator_rest.continuations.get(index);
         let n = k_count(*k.add(K_SAVED_N));
         // Copied off the register stack, which the continuation may widen; on
         // the native stack for the common counts, as a primitive's arguments
@@ -4216,7 +4241,25 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
             &heap
         };
         let step = e.vm.resume_generated(then, result, saved);
-        take_step(e, k, pc, step)
+        take_step(e, k, &K_CODE[1], step)
+    }
+}
+/// Put the continuation activation now current under a condition case for
+/// CONDITIONS: a signal they catch lands at `K_CAUGHT` with
+/// `(condition . data)` in `K_RES` (`land`).
+fn protect(e: &mut Engine<'_>, conditions: Value) {
+    let registry = e.vm.mutator.signal_handlers.len();
+    e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
+    e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
+        dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
+}
+/// Take the current continuation activation's condition case away
+/// (`protect`), its call having returned.
+fn unprotect(e: &mut Engine<'_>) {
+    debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
+    if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {
+        let control = e.controls.pop().expect("the condition case");
+        release_control(e, &control);
     }
 }
 /// `K_CODE[0]`: call K_F on the argument registers.
@@ -4237,10 +4280,22 @@ unsafe fn t2_call(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
+unsafe fn t2_resume(mut e: Eng<'_, '_>, r: *mut Value, _pc: *const Inst) -> Value {
+    // SAFETY: R as the function's contract (`# Safety`).
     unsafe {
-        let to = resume_step(&mut e, r, pc);
+        let to = resume_step(&mut e, r, false);
+        continue_at(e, to)
+    }
+}
+/// `K_CODE[3]` (`K_CAUGHT`): run a protected call's `caught` continuation
+/// on the caught `(condition . data)`, in K_RES, and the saved registers.
+/// # Safety
+/// R is the running engine's current frame (`Engine::regs`), a continuation
+/// activation whose protected call's signal landed here.
+unsafe fn t2_caught(mut e: Eng<'_, '_>, r: *mut Value, _pc: *const Inst) -> Value {
+    // SAFETY: R as the function's contract (`# Safety`).
+    unsafe {
+        let to = resume_step(&mut e, r, true);
         continue_at(e, to)
     }
 }
@@ -4990,8 +5045,7 @@ fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
     if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
         return false;
     }
-    e.vm.set_var(slot, value);
-    true
+    e.vm.try_set_var(slot, value)
 }
 
 /// None leaves a watched write for `set_global_lent`.
@@ -5570,7 +5624,15 @@ fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     if a.max(b) >= vm.objects.len() {
         return None;
     }
-    // Only an insertion that runs no Lisp skips the general bracket.
+    // Only an insertion that runs no Lisp skips the general bracket; its
+    // text is checked first, as the protocol's twins run when it is admitted.
+    match &vm.objects[a] {
+        data::Object::String(chars) if chars.is_utf8() && chars.properties.is_empty() => {
+            // insert_from_string returns at once for an empty string.
+            if chars.len() == 0 { return Some(true); }
+        }
+        _ => return None,
+    }
     let quiet = vm.quiet_insertion()?;
     let length = quiet_append(vm, a, b)?;
     if vm.quiet_inserted(quiet, length).is_err() {
@@ -5971,6 +6033,12 @@ unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
         Some(e.escape.is_none())
     }
 }
+/// Keep the checked write's `Result` return slot off the dispatcher's stack.
+#[cold]
+#[inline(never)]
+fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<bool> {
+    set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
+}
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -5982,12 +6050,16 @@ unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> V
         if set_global_now(&mut e, i.a, *r.add(i.b)) {
             return advance(e, r, pc);
         }
-        let outcome = set_global_checked(&mut e, i.a, i.b);
-        match outcome.map(|outcome| stepped(&mut e, outcome)) {
-            Some(true) => advance(e, r, pc),
-            Some(false) => Value::UNBOUND,
-            None => orchestrate(e, Pc::new(pc), assign_lent, continue_at),
-        }
+        assign_global_slow(e, Pc::new(pc))
+    }
+}
+/// Keep the checked write's register saves off the plain store path.
+#[cold]
+#[inline(never)]
+fn assign_global_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
+    match assign_global_step(&mut e, pc.a(), pc.b()) {
+        Some(ok) => continue_at(e, after_if(ok, pc)),
+        None => orchestrate(e, pc, assign_lent, continue_at),
     }
 }
 #[inline(never)]

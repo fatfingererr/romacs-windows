@@ -21,6 +21,7 @@
 //! (`world_quiescent`).
 mod impls;
 
+use crate::copy::{Copier, Partial};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
@@ -45,6 +46,94 @@ pub trait Schema: 'static {
     /// image holds them at rest, and whatever they hold, an empty table's
     /// static for one, is the builder's. Only a `#[snapshot(root)]` has them.
     fn renew(&mut self) {}
+    /// A copy of this value that shares no allocation with it, made in the
+    /// copying thread's allocator (`crate::copy`). At-rest fields are their
+    /// defaults in it, at-rest variants disarmed (`Disarm`), and no hash
+    /// table in it is empty, so it is settled.
+    fn copy(&self, c: &mut Copier) -> Self
+    where
+        Self: Sized;
+    /// One step of a copy that P records: the copy once done, or None once
+    /// C's time is spent, to be called again with the same P. A value that
+    /// is copied whole takes one step.
+    fn copy_step(&self, _: &mut Partial, c: &mut Copier) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        Some(self.copy(c))
+    }
+    /// Count what this value holds against BUDGET, stopping once it is
+    /// spent: a container its length and then its elements, a scalar
+    /// nothing (`large`).
+    fn weigh(&self, budget: &mut usize) {
+        let _ = budget;
+    }
+    /// Whether this value holds `LARGE` elements or more, in containers at
+    /// any depth, so its copy should be made in steps: a sequence's element
+    /// is copied whole unless it is. Weighing stops at `LARGE` (`weigh`),
+    /// so asking costs at most what copying a small value does.
+    fn large(&self) -> bool
+    where
+        Self: Sized,
+    {
+        let mut budget = LARGE;
+        self.weigh(&mut budget);
+        budget == 0
+    }
+}
+
+/// The elements from which a value's copy is made in steps.
+pub const LARGE: usize = 256;
+
+/// Weigh against BUDGET a container of LEN elements, ITEMS: its length,
+/// then each element until it is spent, unless they are scalars.
+pub(crate) fn weigh_elements<'a, T: Schema + 'a>(len: usize, items: impl IntoIterator<Item = &'a T>, budget: &mut usize) {
+    *budget = budget.saturating_sub(len);
+    if T::LEAF {
+        return;
+    }
+    for item in items {
+        if *budget == 0 {
+            return;
+        }
+        item.weigh(budget);
+    }
+}
+
+/// Scalars a step copies between two looks at the clock.
+const SCALARS: usize = 4096;
+
+/// The LEN elements AT gives copied into the sequence NEW makes, by PUSH,
+/// a step at a time from P's element on (`Schema::copy_step`): each element
+/// resumes in itself, and scalars go a block at a time. The sequence, once
+/// every element is in it.
+pub(crate) fn copy_elements<'a, T: Schema + 'a, S: 'static>(len: usize, at: impl Fn(usize) -> &'a T, p: &mut Partial, c: &mut Copier,
+                                                          new: impl FnOnce() -> S, mut push: impl FnMut(&mut S, T)) -> Option<S> {
+    let mut made = p.made.take().map_or_else(new, crate::copy::unbox::<S>);
+    while p.at < len {
+        if T::LEAF {
+            let end = (p.at + SCALARS).min(len);
+            for item in p.at..end {
+                push(&mut made, at(item).copy(c));
+            }
+            p.at = end;
+        } else if at(p.at).large() {
+            let Some(copy) = at(p.at).copy_step(p.inner(), c) else {
+                p.made = Some(Box::new(made));
+                return None;
+            };
+            push(&mut made, copy);
+            p.next();
+        } else {
+            push(&mut made, at(p.at).copy(c));
+            p.at += 1;
+        }
+        if p.at < len && (if T::LEAF { c.spent() } else { c.tick() }) {
+            p.made = Some(Box::new(made));
+            return None;
+        }
+    }
+    Some(made)
 }
 
 /// A pass that makes an image's values hold nothing of the executable,

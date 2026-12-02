@@ -108,6 +108,10 @@ impl romacs_snapshot::Schema for Registry {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// A copy has no parsers, as a clone has none: they are this process's.
+    fn copy(&self, _: &mut romacs_snapshot::Copier) -> Self {
+        Self::default()
+    }
 }
 
 /// The most first parses running at once, whatever a session visits.
@@ -497,6 +501,28 @@ pub(crate) struct Parser {
     pub timestamp: u64,
     pub deleted: bool,
     pub within_reparse: bool,
+}
+
+impl Parser {
+    /// This parser deleted, as `treesit-parser-delete` leaves one, with no
+    /// runtime parser or tree: what a copy (`Schema::copy`) holds of a
+    /// parser of its source's process, where every operation but the
+    /// accessors of its Lisp values signals `treesit-parser-deleted`.
+    pub(crate) fn dead(&self) -> Self {
+        Parser {
+            buffer: self.buffer,
+            language: self.language,
+            tag: self.tag,
+            embed_level: self.embed_level,
+            notifiers: self.notifiers,
+            last_set_ranges: self.last_set_ranges,
+            native: Rc::new(RefCell::new(native::Parser::dead())),
+            core: Rc::new(RefCell::new(Core::new((0, 0), None))),
+            timestamp: self.timestamp,
+            deleted: true,
+            within_reparse: false,
+        }
+    }
 }
 
 /// GNU's `Lisp_TS_Node`: a node of the tree generation TREE, made when its

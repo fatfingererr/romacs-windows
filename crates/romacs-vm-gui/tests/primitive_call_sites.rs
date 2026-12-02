@@ -1,6 +1,6 @@
 //! Primitives called from compiled call sites against pinned GNU, once the
 //! sites have cached their primitive (each function runs warm first): a
-//! signaling `gethash', `puthash', `remhash' and `intern' shows its frame to
+//! signaling `gethash', `puthash', `remhash', `intern' or `float-time' shows its frame to
 //! `backtrace-frames' from `handler-bind' and from the debugger;
 //! `apply' of one; and redefining one under a warm site (`advice-add',
 //! `fset', a `defalias' chain, `fmakunbound', `debug-on-entry') takes effect
@@ -17,7 +17,8 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
 (defun pcs-put (h) (puthash 'b 2 h))
 (defun pcs-rem (h) (remhash 'b h))
 (defun pcs-intern (s) (intern s))
-(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym")))
+(defun pcs-float (time) (float-time time))
+(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym") (pcs-float 0)))
 (pcs-warm)
 (defvar pcs-value 17)
 (defun pcs-value (s) (symbol-value s))
@@ -37,9 +38,11 @@ const CASES: &str = r###"
 (pcs-handled 'puthash (pcs-put 'not-a-table))
 (pcs-handled 'remhash (pcs-rem 'not-a-table))
 (pcs-handled 'intern (pcs-intern 123))
+(pcs-handled 'float-time (pcs-float t))
 (pcs-debugged 'gethash (pcs-get 'not-a-table))
 (pcs-debugged 'puthash (pcs-put 'not-a-table))
 (pcs-debugged 'intern (pcs-intern 123))
+(pcs-debugged 'float-time (pcs-float t))
 (let ((h (make-hash-table))) (apply #'puthash '(k v)) 'unreached)
 (let ((h (make-hash-table))) (apply #'puthash (list 'k 'v h)) (gethash 'k h))
 (pcs-handled 'puthash (apply #'puthash '(k v not-a-table)))
@@ -60,7 +63,14 @@ const CASES: &str = r###"
 (list (pcs-call-read 'aref [a b] 1) (pcs-handled 'aref (pcs-call-read 'aref [a] 2)))
 (list (pcs-call-read 'assq 'b '((a . 1) (b . 2))) (pcs-handled 'assq (pcs-call-read 'assq 'b 42)))
 (list (pcs-call-read 'get 'pcs-value 'pcs-marker) (pcs-handled 'get (pcs-call-read 'get 42 'pcs-marker)))
-(let ((u (string-to-unibyte "\303\251")) (m (string 233))) (eq (pcs-intern u) (pcs-intern m)))
+(let* ((encoded (encode-coding-string "é" 'utf-8)) (u (string-to-unibyte encoded)) (m (string 233)) (raw (string-to-multibyte u)) (s (pcs-intern u))) (list (multibyte-string-p (symbol-name s)) (append (symbol-name s) nil) (eq u (symbol-name s)) (eq s (pcs-intern encoded)) (eq s (pcs-intern m)) (eq s (pcs-intern raw)) (eq s (intern-soft u)) (eq s (intern-soft s))))
+(let* ((u (unibyte-string 195 169)) (s (make-symbol u))) (list (multibyte-string-p (symbol-name s)) (eq u (symbol-name s)) (intern-soft s)))
+(let* ((u (unibyte-string ?p ?c ?s ?- 195 169)) (s (read u))) (list (multibyte-string-p (symbol-name s)) (append (symbol-name s) nil) (eq s (intern-soft u)) (eq s (read (string-to-multibyte u)))))
+(with-temp-buffer (set-buffer-multibyte nil) (let ((u (unibyte-string ?p ?c ?s ?+ 195 169))) (insert u) (goto-char 1) (let ((s (read (current-buffer)))) (list (multibyte-string-p (symbol-name s)) (append (symbol-name s) nil) (eq s (intern-soft u))))))
+(let* ((u (unibyte-string ?q 195 169)) (n (unibyte-string ?p ?x 169)) (read-symbol-shorthands (list (cons (unibyte-string ?q 195) (unibyte-string ?p ?x)))) (s (read u))) (list (multibyte-string-p (symbol-name s)) (eq s (intern-soft n))))
+(let ((s (read (unibyte-string ?# ?: ?p ?c ?s 195 169)))) (list (multibyte-string-p (symbol-name s)) (append (symbol-name s) nil) (intern-soft s)))
+(let* ((u (string-to-unibyte "pcs-unibyte-first")) (m (string-to-multibyte u)) (s (pcs-intern u))) (list (eq s (pcs-intern m)) (eq u (symbol-name s)) (multibyte-string-p (symbol-name s))))
+(let* ((u (string-to-unibyte "pcs-multibyte-first")) (m (string-to-multibyte u)) (s (pcs-intern m))) (list (eq s (pcs-intern u)) (eq m (symbol-name s)) (multibyte-string-p (symbol-name s))))
 "###;
 
 fn probe() -> String {

@@ -2158,7 +2158,8 @@ pub fn monotonic() -> Instant {
     if building() {
         p_read(Fact::Monotonic, "monotonic clock".into());
     }
-    crate::flight::value("monotonic", Instant::now)
+    romacs_display_protocol::call_count::count_monotonic();
+    crate::flight::logged(romacs_display_protocol::call_count::MONOTONIC_NAME, Instant::now)
 }
 
 /// The instant a flight recording or replay counts its times from: never
@@ -2518,12 +2519,12 @@ pub fn make_store_private(dir: &OwnedFd) -> io::Result<()> {
     rustix::fs::fchmod(dir, rustix::fs::Mode::from_raw_mode(0o700)).map_err(os)
 }
 
-/// A world store's directory at PATH, opened, and with CREATE made with
-/// every missing directory on the way, each 0700 whatever the umask. The
-/// walk starts at `/` and opens one component at a time relative to the
-/// last (openat, O_DIRECTORY|O_NOFOLLOW), making a missing one there
-/// (mkdirat, then fchmod): nothing is resolved again by path, and no
-/// symlink is followed, not even as HOME. Each directory from `/` down
+/// A world store's directory at PATH, or live images', opened, and with
+/// CREATE made with every missing directory on the way, each 0700
+/// whatever the umask. The walk starts at `/` and opens one component at a
+/// time relative to the last (openat, O_DIRECTORY|O_NOFOLLOW), making a
+/// missing one there (mkdirat, then fchmod): nothing is resolved again by
+/// path, and no symlink is followed, not even as HOME. Each directory from `/` down
 /// must be owned by this user or root, and writable by no one else unless
 /// sticky, or another user could swap what lies below it.
 // HOST(acquisition): makes a file or directory name

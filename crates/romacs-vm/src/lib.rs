@@ -11,6 +11,8 @@ mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
 #[cfg(test)]
+mod change_hold_tests;
+#[cfg(test)]
 mod undo_auto_quiet_tests;
 #[cfg(test)]
 mod file_name_handler_tests;
@@ -79,7 +81,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
-pub use subprocess::ProcessWatch;
+pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
@@ -100,8 +102,15 @@ type NameSet<K> = std::collections::HashSet<K, NameState>;
 /// shared one this process leaked to the heap. A map in a world image
 /// (`world::arena`) then hashes alike in every process that maps it, where
 /// foldhash's own `RandomState` reads a seed each process draws anew.
+/// Its own seed and the shared one are kept beside the state made of them,
+/// so a copy (`Schema::copy`) hashes as its source does; the state, made
+/// once, is what every hash starts from.
 #[derive(Clone)]
-pub(crate) struct NameState(foldhash::fast::SeedableRandomState);
+pub(crate) struct NameState {
+    state: foldhash::fast::SeedableRandomState,
+    seed: u64,
+    shared: &'static foldhash::SharedSeed,
+}
 // SAFETY: its own seed is a number, and its shared seed the one `default`
 // leaked to the heap, never foldhash's global one in a writable static.
 unsafe impl romacs_snapshot::SnapshotSafe for NameState {}
@@ -112,6 +121,13 @@ impl romacs_snapshot::Schema for NameState {
         Some(self)
     }
     fn settle(&mut self, _: &mut romacs_snapshot::Settle) {}
+    /// The shared seed leaked again, once for every state that shares it:
+    /// a copy holds no reference into its source's heap.
+    fn copy(&self, c: &mut romacs_snapshot::Copier) -> Self {
+        let address = std::ptr::from_ref(self.shared) as usize;
+        let shared = c.leaked(address, |_| Box::leak(Box::new(self.shared.clone())));
+        Self { state: foldhash::fast::SeedableRandomState::with_seed(self.seed, shared), seed: self.seed, shared }
+    }
 }
 
 impl Default for NameState {
@@ -120,14 +136,15 @@ impl Default for NameState {
         static SHARED: std::sync::OnceLock<&'static foldhash::SharedSeed> = std::sync::OnceLock::new();
         let random = || std::collections::hash_map::RandomState::new().hash_one(0u8);
         let shared = *SHARED.get_or_init(|| Box::leak(Box::new(foldhash::SharedSeed::from_u64(random()))));
-        NameState(foldhash::fast::SeedableRandomState::with_seed(random(), shared))
+        let seed = random();
+        NameState { state: foldhash::fast::SeedableRandomState::with_seed(seed, shared), seed, shared }
     }
 }
 
 impl std::hash::BuildHasher for NameState {
     type Hasher = foldhash::fast::FoldHasher<'static>;
     fn build_hasher(&self) -> Self::Hasher {
-        self.0.build_hasher()
+        self.state.build_hasher()
     }
 }
 use std::sync::Arc;
@@ -148,6 +165,10 @@ mod posix_tz;
 mod tzfile;
 mod undo;
 mod insdel;
+mod type_names;
+mod fontify;
+mod change_hold;
+mod change_due;
 mod indirect;
 use romacs_brand as brand;
 mod gc;
@@ -1415,6 +1436,10 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
+    /// The original `:null` and `:false` symbols, even after `unintern`.
+    // Their initial-obarray slots are never reclaimed.
+    // GC_CLASS(Free)
+    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1425,6 +1450,10 @@ pub struct Vm {
     /// on first use (usize::MAX until then).
     // GC_CLASS(Free)
     typing_slots: [usize; insdel::TYPING_COUNT],
+    /// The symbols `type-of` names, each resolved on first use
+    /// (usize::MAX until then).
+    // GC_CLASS(Free)
+    type_slots: [usize; type_names::TYPE_NAME_COUNT],
     // GC_CLASS(Free)
     case_symbols_slot: usize,
     /// print.c's print_number_index: the last print-circle label assigned.
@@ -1589,6 +1618,9 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
+    /// Blocking waits reached where no other turn could run (`Vm::block`).
+    // GC_CLASS(Free)
+    unswitchable_waits: u64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
     // GC_CLASS(Free)
@@ -1625,9 +1657,14 @@ pub struct Vm {
     /// SYMBOL_TRAPPED_WRITE base slots: variables with watchers (watchers.rs).
     // GC_CLASS(Free)
     trapped: HashSet<usize>,
-    /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
+    /// etc/DOC as last read, keyed by path and modification time
+    /// (prims/doc.rs). None in a copy, which reads it again if it needs it.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
+    /// The terminals' hosts this process runs (`terminal_host.rs`): none in
+    /// a copy, whose process has its own.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     terminal_bindings: Vec<terminal_host::TerminalBinding>,
     /// The buffer list's order (buffer_order.rs): roots for collection.
@@ -1678,6 +1715,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     keeper: Option<keeper::Link>,
+    /// This process's live images (`world::save`): the pass under way and
+    /// its writer, which an image never holds.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    live_image: world::save::Saver,
     /// GNU inotify.c inotifyfd: the file notification instance, made by
     /// the first watch and closed with the last (`prim/leaf/inotify.rs`).
     #[snapshot(at_rest)]
@@ -1685,6 +1727,9 @@ pub struct Vm {
     inotify: Option<std::os::fd::OwnedFd>,
     // GC_CLASS(Free)
     buffer_slot: usize,
+    /// The internal variable whose bindings are an edit's holds (`change_hold.rs`).
+    // GC_CLASS(Free)
+    pub(crate) hold_slot: usize,
     // GC_CLASS(Free)
     pub(crate) multibyte_slot: usize,
     // GC_CLASS(Free)
@@ -1813,10 +1858,6 @@ pub struct Vm {
     // a full reading the map; emptied at every collection.
     // GC_CLASS(Root)
     names_added: Vec<Value>,
-    // CELL(Held)
-    // Weak references to nodes the case tables own.
-    // GC_CLASS(Cache)
-    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     // GC_CLASS(Free)
     obarray_free_slots: Vec<usize>,
     // GC_CLASS(Free)
@@ -1880,6 +1921,12 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
+    // CELL(Held)
+    // Weak references to nodes the case tables own. After the objects
+    // that own those nodes: a copy meets them there first, in steps, and
+    // these only point at its copies (`Copier::rc_weak`).
+    // GC_CLASS(Cache)
+    native_case_roots: [std::sync::Weak<std::sync::Mutex<char_table::CharTableNode>>; 4],
     /// The objects that name a buffer: each buffer's markers and overlays
     /// (GNU's BUF_MARKERS and overlay trees) and the windows, so a buffer's
     /// or a window are found without walking the heap. None until
@@ -1919,7 +1966,9 @@ pub struct Vm {
     // Custom symbols' entries are read with their symbol, and will shade at their store.
     // GC_CLASS(Owed)
     conditions: conditions::Registry,
-    /// Embedder `Rooted` handles; see handle.rs.
+    /// Embedder `Rooted` handles; see handle.rs. None in a copy, which no
+    /// embedder holds.
+    #[snapshot(fresh)]
     // GC_CLASS(Root)
     rooted: handle::RootSet,
 }
@@ -1964,9 +2013,11 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
+            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             change_slots: None,
             typing_slots: [usize::MAX; insdel::TYPING_COUNT],
+            type_slots: [usize::MAX; type_names::TYPE_NAME_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
             undo_list_slot: u16::MAX,
@@ -2013,6 +2064,7 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
+            unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],
@@ -2035,8 +2087,10 @@ impl Vm {
             attention: 0,
             isolates: isolate::Isolates::default(),
             keeper: None,
+            live_image: world::save::Saver::default(),
             inotify: None,
             buffer_slot: 0,
+            hold_slot: 0,
             multibyte_slot: 0,
             truncate_lines_slot: usize::MAX,
             permanent_local_slot: usize::MAX,
@@ -2120,6 +2174,8 @@ impl Vm {
         vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
         vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
         vm.buffer_slot = vm.slot("#:vm2-current-buffer");
+        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
+        vm.hold_slot = vm.slot(change_hold::HOLD);
         vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
         vm.multibyte_slot = vm.slot("enable-multibyte-characters");
         vm.declare_special_raw(
@@ -2218,6 +2274,12 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.specials.insert(name.into());
         }
+        vm.json_defaults = [":null", ":false"].map(|name| {
+            let slot = vm.slot(name);
+            let symbol = Value::reference(slot + 1, 7);
+            vm.set_var(slot, symbol);
+            symbol
+        });
         vm.finish_initialization()
     }
 
@@ -3829,6 +3891,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
+        if slot == self.hold_slot { return self.release_hold(value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());

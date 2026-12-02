@@ -351,17 +351,24 @@ pub fn parses_in_process() -> usize {
     PARSES_IN_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) struct Parser(tree_sitter::Parser);
+/// A runtime parser, or none in a dead one: a copy's (`Object::disarmed`),
+/// whose runtime parser stays in its source's process. A dead parser has no
+/// language, includes nothing and parses nothing.
+pub(crate) struct Parser(Option<tree_sitter::Parser>);
 impl Parser {
     pub(crate) fn new() -> Self {
-        Self(tree_sitter::Parser::new())
+        Self(Some(tree_sitter::Parser::new()))
+    }
+    /// A parser with no runtime parser, which parses nothing.
+    pub(crate) fn dead() -> Self {
+        Self(None)
     }
     /// Its language, None before one is set.
     pub(crate) fn language(&self) -> Option<Language> {
-        self.0.language().map(|language| Language((*language).clone()))
+        self.0.as_ref()?.language().map(|language| Language((*language).clone()))
     }
     pub(crate) fn set_language(&mut self, language: &Language) -> bool {
-        self.0.set_language(&language.0).is_ok()
+        self.0.as_mut().is_some_and(|parser| parser.set_language(&language.0).is_ok())
     }
     /// ts_parser_set_included_ranges; an empty list means the whole text.
     pub(crate) fn set_included_ranges(&mut self, ranges: &[(u32, u32)]) -> bool {
@@ -369,16 +376,18 @@ impl Parser {
         let ranges: Vec<tree_sitter::Range> = ranges.iter().map(|&(start, end)| tree_sitter::Range {
             start_byte: start as usize, end_byte: end as usize, start_point: zero, end_point: zero,
         }).collect();
-        self.0.set_included_ranges(&ranges).is_ok()
+        self.0.as_mut().is_some_and(|parser| parser.set_included_ranges(&ranges).is_ok())
     }
     /// `ts_parser_included_ranges`, as `set_included_ranges` takes them.
     pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
-        byte_ranges(&self.0.included_ranges())
+        self.0.as_ref().map_or_else(Vec::new, |parser| byte_ranges(&parser.included_ranges()))
     }
     /// Whether its included ranges show all of a text of LENGTH bytes: the
     /// runtime's default, or one range that covers it.
     pub(crate) fn sees_all(&self, length: u32) -> bool {
-        matches!(self.0.included_ranges()[..], [range] if range.start_byte == 0 && range.end_byte >= length as usize)
+        self.0.as_ref().is_some_and(|parser| {
+            matches!(parser.included_ranges()[..], [range] if range.start_byte == 0 && range.end_byte >= length as usize)
+        })
     }
     /// ts_parser_parse of SOURCE, reusing OLD's unchanged subtrees.
     pub(crate) fn parse(&mut self, old: Option<&Tree>, source: &dyn Source) -> Option<Tree> {
@@ -418,9 +427,10 @@ impl Parser {
             if stopped { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
         };
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
-        let tree = self.0.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), Some(options));
+        let Some(parser) = &mut self.0 else { return Ok(None) };
+        let tree = parser.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), Some(options));
         if stopped {
-            self.0.reset();
+            parser.reset();
             return Err(crate::quit::Stopped);
         }
         Ok(tree.map(|tree| Tree::new(tree, old.is_none(), if old.is_some() { checks } else { 0 })))
