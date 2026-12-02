@@ -314,12 +314,19 @@ impl Found {
         for block in bytes.chunks(NEWLINE_BLOCK) {
             let wanted = count - found.count;
             if wanted == 0 { break; }
-            let here = newlines_in(block);
+            let (here, last) = if wanted <= FEW_NEWLINES {
+                match few(memchr::memchr_iter(b'\n', block), wanted) {
+                    Ok(i) => return Found { count, last: Some(at + i) },
+                    Err(seen) => seen,
+                }
+            } else {
+                (newlines_in(block), None)
+            };
             if here >= wanted {
                 let i = memchr::memchr_iter(b'\n', block).nth(wanted - 1).unwrap_or(0);
                 return Found { count, last: Some(at + i) };
             }
-            if here > 0 { found = Found { count: found.count + here, last: memchr::memrchr(b'\n', block).map(|i| at + i) }; }
+            if here > 0 { found = Found { count: found.count + here, last: last.or_else(|| memchr::memrchr(b'\n', block)).map(|i| at + i) }; }
             at += block.len();
         }
         found
@@ -332,12 +339,19 @@ impl Found {
             let wanted = count - found.count;
             if wanted == 0 { break; }
             let at = end - block.len();
-            let here = newlines_in(block);
+            let (here, last) = if wanted <= FEW_NEWLINES {
+                match few(memchr::memrchr_iter(b'\n', block), wanted) {
+                    Ok(i) => return Found { count, last: Some(at + i) },
+                    Err(seen) => seen,
+                }
+            } else {
+                (newlines_in(block), None)
+            };
             if here >= wanted {
                 let i = memchr::memrchr_iter(b'\n', block).nth(wanted - 1).unwrap_or(0);
                 return Found { count, last: Some(at + i) };
             }
-            if here > 0 { found = Found { count: found.count + here, last: memchr::memchr(b'\n', block).map(|i| at + i) }; }
+            if here > 0 { found = Found { count: found.count + here, last: last.or_else(|| memchr::memchr(b'\n', block)).map(|i| at + i) }; }
             end = at;
         }
         found
@@ -346,6 +360,24 @@ impl Found {
 
 /// The bytes a newline scan counts at a time before it searches them.
 const NEWLINE_BLOCK: usize = 1024;
+
+/// Up to this many newlines still wanted are searched for one at a time,
+/// stopping at the last wanted, rather than the block's all counted first:
+/// a line's motion then costs the bytes to its newline, not to the block's
+/// edge.
+const FEW_NEWLINES: usize = 8;
+
+/// The WANTED-th of the newlines NEWLINES yields, or how many it yielded
+/// and the last, when fewer.
+fn few(newlines: impl Iterator<Item = usize>, wanted: usize) -> std::result::Result<usize, (usize, Option<usize>)> {
+    let (mut seen, mut last) = (0, None);
+    for i in newlines {
+        seen += 1;
+        if seen == wanted { return Ok(i); }
+        last = Some(i);
+    }
+    Err((seen, last))
+}
 
 /// How many newlines BYTES holds: memchr's vector count, a fraction of an
 /// instruction a byte (a filtered count compiles to 64-bit lanes, ~3.5).
