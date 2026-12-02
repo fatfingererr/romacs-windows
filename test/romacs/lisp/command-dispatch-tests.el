@@ -123,5 +123,36 @@ buffer; a list already at a boundary is left as it is."
     (should-not undo-auto--this-command-amalgamating)
     (should (consp undo-auto--last-boundary-cause))))
 
+;; `call-interactively' reads a subr's spec in place, and skips
+;; `handle-shift-selection' while it would do nothing.
+
+(ert-deftest command-dispatch-tests-subr-spec ()
+  "A subr's own spec takes the prefix argument; an `interactive-form'
+property on an alias wins over it."
+  (command-dispatch-tests--with-input (list ?\C-u ?3 'f5 'f6 'f12)
+    (insert "abcdefghij")
+    (goto-char 1)
+    (defalias 'command-dispatch-tests--two 'forward-char)
+    (put 'command-dispatch-tests--two 'interactive-form '(interactive (list 2)))
+    (local-set-key [f5] #'forward-char)
+    (local-set-key [f6] 'command-dispatch-tests--two)
+    (local-set-key "\C-u" #'universal-argument)
+    (recursive-edit)
+    (should (= (point) 6))))
+
+(ert-deftest command-dispatch-tests-shift-selection ()
+  "A shift-translated motion selects; the next plain one deselects."
+  (command-dispatch-tests--with-input (list 'S-f5 'S-f5 'f5 'f12)
+    (insert "abcdefghij")
+    (goto-char 1)
+    (setq-local transient-mark-mode t)
+    (let ((shift-select-mode t) (log nil))
+      (local-set-key [f5] #'forward-char)
+      (setq post-command-hook
+            (list (lambda () (push (list (point) mark-active (and mark-active (mark))) log))))
+      (recursive-edit)
+      ;; The first entry is the hook's run as the recursive edit starts.
+      (should (equal (reverse log) '((1 nil nil) (2 t 1) (3 t 1) (4 nil nil)))))))
+
 (provide 'command-dispatch-tests)
 ;;; command-dispatch-tests.el ends here

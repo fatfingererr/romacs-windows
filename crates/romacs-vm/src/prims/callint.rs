@@ -310,8 +310,35 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
         let values = list(cx, &[count, event]);
         return got_values(cx, values, &saved);
     }
+    if crate::prim::name(cx.symbol_function(f)?) == Some("interactive-form") {
+        // `interactive-form' is the primitive: its answer in this leaf, a
+        // subr's string spec read in place (`spec_bytes'), unless it would
+        // call Lisp (an autoload, an OClosure).
+        if let Some(subr) = plain_subr_spec(cx, function)? {
+            saved[SPEC] = subr;
+            return prefix_codes(cx, saved);
+        }
+        if let Step::Done(form) = form_of(cx, function)? {
+            return got_form(cx, form, &saved);
+        }
+    }
     Ok(Step::Call { f, args: vec![function], then: got_form, saved })
 }}
+
+/// The subr FUNCTION calls, when its interactive form is its own string
+/// spec: no `interactive-form' property on the alias chain, and a spec
+/// that is codes, not a Lisp form.
+fn plain_subr_spec(cx: &mut Leaf<'_>, function: Value) -> std::result::Result<Option<Value>, Fault> {
+    let property = cx.typing_symbol(Typing::InteractiveForm);
+    let mut fun = function;
+    for _ in 0..=cx.symbol_limit() {
+        if fun == Value::NIL || !symbolp(cx, fun) { break; }
+        if get(cx, fun, property)? != Value::NIL { return Ok(None); }
+        fun = cx.symbol_function(fun)?;
+    }
+    let plain = cx.kind(fun) == Kind::Subr && matches!(subr_intspec(fun), Some(Some(spec)) if !spec.starts_with('('));
+    Ok(plain.then_some(fun))
+}
 
 fn self_insert_spec(cx: &mut Leaf<'_>, mut function: Value, property: Value) -> std::result::Result<bool, Fault> {
     for _ in 0..=cx.symbol_limit() {
@@ -502,12 +529,18 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
         } else { value };
         args.push(value);
     }
-    let f = cx.intern("funcall-interactively");
+    let f = cx.typing_symbol(Typing::FuncallInteractively);
     Ok(Step::Call { f, args, then: done, saved: vec![] })
 }
 
-fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<u8>, Fault> {
-    cx.string_bytes(saved[SPEC])
+/// The spec's codes: a subr's own spec in place (`plain_subr_spec'), else
+/// the copy of the string `got_form' made.
+fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<std::borrow::Cow<'static, [u8]>, Fault> {
+    let spec = saved[SPEC];
+    if cx.kind(spec) == Kind::Subr {
+        if let Some(Some(codes)) = subr_intspec(spec) { return Ok(std::borrow::Cow::Borrowed(codes.as_bytes())); }
+    }
+    Ok(std::borrow::Cow::Owned(cx.string_bytes(spec)?))
 }
 
 /// The KEYS vector (callint.c:286-292): the argument, else this-command-keys.
@@ -520,10 +553,15 @@ fn keys(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Vec<Value>, F
 /// The special leading characters `+ * - @ ^' (callint.c:358-411).
 fn prefix_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     let spec = spec_bytes(cx, &saved)?;
-    let keys = keys(cx, &saved)?;
     if index(saved[POS]) == 0 && !inhibit_mouse_event_check(cx)? {
         // The first event with parameters (EVENT_HAS_PARAMETERS is CONSP).
-        let first = keys.iter().position(|&k| cx.pair(k).is_some()).unwrap_or(keys.len());
+        let first = if saved[KEYS] == Value::NIL {
+            let keys = cx.command_keys();
+            keys.iter().position(|&k| cx.pair(k).is_some()).unwrap_or(keys.len())
+        } else {
+            let keys = keys(cx, &saved)?;
+            keys.iter().position(|&k| cx.pair(k).is_some()).unwrap_or(keys.len())
+        };
         saved[NEXT_EVENT] = fixnum(first as i64);
     }
     let mut pos = index(saved[POS]);
@@ -531,7 +569,7 @@ fn prefix_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         match c {
             b'+' => return Err(Fault::Error("‘+’ is not used in ‘interactive’ for ordinary commands".into())),
             b'*' => {
-                let read_only = cx.intern("buffer-read-only");
+                let read_only = cx.typing_symbol(Typing::BufferReadOnly);
                 if cx.variable_value(read_only)?.unwrap_or(Value::NIL) != Value::NIL {
                     if saved[RECORD] != Value::NIL {
                         if spec[pos + 1..].iter().any(|b| !b"rRpP\n".contains(b)) {
@@ -545,6 +583,7 @@ fn prefix_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             }
             b'-' => {}
             b'@' => {
+                let keys = keys(cx, &saved)?;
                 let event = keys.get(index(saved[NEXT_EVENT])).copied().unwrap_or(Value::NIL);
                 let window = cx.pair(event).and_then(|(_, w)| cx.pair(w)).and_then(|(w, _)| cx.pair(w)).map(|(w, _)| w);
                 if window.is_some_and(|w| cx.kind(w) == Kind::Window) {
@@ -555,8 +594,8 @@ fn prefix_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                 // `call0 (Qhandle_shift_selection)'. GNU always has it (simple.el
                 // is preloaded); in a VM2 world without simple.el it is void and
                 // the shift-selection step is skipped (VM2-CALLINT1).
-                let f = cx.intern("handle-shift-selection");
-                if cx.symbol_function(f)? != Value::NIL {
+                let f = cx.typing_symbol(Typing::HandleShiftSelection);
+                if cx.symbol_function(f)? != Value::NIL && !shift_selection_idle(cx)? {
                     saved[POS] = fixnum(pos as i64 + 1);
                     return Ok(Step::Call { f, args: vec![], then: resume_prefix, saved });
                 }
@@ -569,9 +608,25 @@ fn prefix_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     arg_codes(cx, saved)
 }
 
+/// Whether simple.el's `handle-shift-selection', still the world's own,
+/// would do nothing: the keys were not shift-translated under
+/// `shift-select-mode', and no region is active only for shift selection
+/// (`transient-mark-mode' `(only . OLD)').
+fn shift_selection_idle(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+    if !cx.typing_function_own(Typing::HandleShiftSelection) { return Ok(false); }
+    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Value, Fault> {
+        let symbol = cx.typing_symbol(name);
+        Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
+    };
+    let shifted = value(cx, Typing::ShiftSelectMode)? != Value::NIL && value(cx, Typing::ThisCommandKeysShiftTranslated)? != Value::NIL;
+    let mode = value(cx, Typing::TransientMarkMode)?;
+    let only = cx.typing_symbol(Typing::Only);
+    Ok(!shifted && cx.pair(mode).is_none_or(|(head, _)| head != only))
+}
+
 /// callint.c DEFVAR_BOOL `inhibit-mouse-event-check' (default false).
 fn inhibit_mouse_event_check(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let symbol = cx.intern("inhibit-mouse-event-check");
+    let symbol = cx.typing_symbol(Typing::InhibitMouseEventCheck);
     Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL)
 }
 
