@@ -4,7 +4,7 @@
 //! fonts or a batch session's character cells.
 use crate::coordinates::ByteOffset;
 use crate::text::{Newlines, TextBody};
-use crate::display::Span;
+use crate::display::{Span, SpanRow};
 use crate::{Result, Value, Vm};
 
 impl Vm {
@@ -67,6 +67,110 @@ impl Vm {
             span = span.saturating_mul(2);
             budget = budget.saturating_mul(2);
         }
+    }
+
+    /// The rows WINDOW shows of its buffer from byte TOP, a row's start,
+    /// laid out by paint until DONE answers over them: it is given the
+    /// rows settled (all but one the text was cut inside) and whether they
+    /// reach ZV. WANTED rows are read first. None with no layout host.
+    fn rows_from<T>(&mut self, window: Value, top: usize, wanted: usize, mut done: impl FnMut(&[SpanRow], bool) -> Option<T>) -> Result<Option<T>> {
+        let buffer = self.window(window)?.buffer;
+        let mut budget = self.row_bytes(window)?.saturating_mul(wanted.saturating_add(1));
+        loop {
+            let (to, zv) = {
+                let b = self.shown_text(buffer)?;
+                let zv = b.accessible().end.0;
+                (boundary(b, top.saturating_add(budget), zv).max(top), zv)
+            };
+            let Some((rows, _)) = self.rows_of_span(window, Span::Upto(top, to))? else { return Ok(None) };
+            let whole = to >= zv;
+            let settled = if whole { rows.len() } else { rows.len().saturating_sub(1) };
+            if let Some(answer) = done(&rows[..settled], whole) { return Ok(Some(answer)); }
+            if whole { return Ok(None); }
+            budget = budget.saturating_mul(2);
+        }
+    }
+
+    /// Where ROWS rows of WINDOW's buffer from byte START end: the byte its
+    /// next row starts at, or ZV (GNU's `window_end_pos` for a window of
+    /// ROWS rows), over paint's rows; None with no layout host.
+    pub(crate) fn rows_end(&mut self, window: Value, start: usize, rows: usize) -> Result<Option<usize>> {
+        let zv = self.shown_text(self.window(window)?.buffer)?.accessible().end.0;
+        self.rows_from(window, start, rows, |laid, whole| match laid.get(rows) {
+            Some(row) => Some(row.0),
+            None => whole.then_some(zv),
+        })
+    }
+
+    /// `window-end` with UPDATE over paint's rows: from WINDOW's start TOP,
+    /// the first byte of the first row at or below BODY pixels, as GNU's
+    /// `move_it_vertically` and `move_it_past_eol` reach it, or ZV.
+    pub(crate) fn rows_window_end(&mut self, window: Value, top: usize, body: u32) -> Result<Option<usize>> {
+        let zv = self.shown_text(self.window(window)?.buffer)?.accessible().end.0;
+        let wanted = self.rows_held(body).saturating_add(1);
+        self.rows_from(window, top, wanted, |laid, whole| {
+            let mut y = 0.0;
+            for row in laid {
+                if y >= f64::from(body) { return Some(row.0); }
+                y += f64::from(row.1);
+            }
+            whole.then_some(zv)
+        })
+    }
+
+    /// The rows of the least height (`min_row_height`) BODY pixels hold.
+    fn rows_held(&mut self, body: u32) -> usize {
+        usize::try_from(body / self.min_row_height().max(1)).unwrap_or(usize::MAX)
+    }
+
+    /// Whether byte POINT of WINDOW's buffer shows on a whole row of a
+    /// text area BODY pixels tall from byte TOP, a row's start.
+    fn shows_whole(&mut self, window: Value, top: usize, point: usize, body: u32) -> Result<bool> {
+        if point < top { return Ok(false); }
+        let wanted = self.rows_held(body).saturating_add(1);
+        let body = f64::from(body);
+        let shown = self.rows_from(window, top, wanted, |laid, whole| {
+            let mut y = 0.0;
+            for (k, row) in laid.iter().enumerate() {
+                if y >= body { return Some(false); }
+                // Point's row: the last to start at or before it.
+                if laid.get(k + 1).is_some_and(|next| next.0 > point) || (k + 1 == laid.len() && whole) {
+                    return Some(row.0 <= point && y + f64::from(row.1) <= body);
+                }
+                y += f64::from(row.1);
+            }
+            None
+        })?;
+        Ok(shown.unwrap_or(false))
+    }
+
+    /// redisplay_window's window start over paint's rows (VM2-RD1) for
+    /// WINDOW showing its buffer from byte START with point at byte POINT
+    /// in a text area BODY pixels tall: None when point shows on a whole
+    /// row; else, when MINIMAL, the start that just shows it on the first
+    /// or last whole row, otherwise the start BACK rows above point's.
+    /// START when point shows; None with no layout host.
+    pub(crate) fn rows_window_start(&mut self, window: Value, (start, point): (usize, usize), body: u32, (minimal, back): (bool, usize))
+        -> Result<Option<usize>> {
+        if !self.has_layout_host() { return Ok(None); }
+        if self.shows_whole(window, start, point, body)? { return Ok(Some(start)); }
+        let above = |vm: &mut Self, rows: usize| -> Result<Option<usize>> {
+            let lines = i64::try_from(rows).map_or(i64::MIN, |rows| -rows);
+            Ok(vm.rows_vertical_motion(window, point, lines)?.map(|(byte, _)| byte))
+        };
+        if !minimal || point < start { return above(self, if minimal { 0 } else { back }); }
+        // As many whole rows above point's as still show it: laid out once
+        // from the farthest, the first whose rows reach point's bottom.
+        let most = self.rows_held(body);
+        let Some(from) = above(self, most)? else { return Ok(None) };
+        let body = f64::from(body);
+        self.rows_from(window, from, most.saturating_add(1), |laid, whole| {
+            let at = laid.iter().rposition(|row| row.0 <= point)?;
+            if at + 1 == laid.len() && !whole { return None; }
+            let tops: Vec<f64> = laid.iter().scan(0.0, |y, row| { let top = *y; *y += f64::from(row.1); Some(top) }).collect();
+            let bottom = tops[at] + f64::from(laid[at].1);
+            Some((0..=at).find(|&k| bottom - tops[k] <= body).map_or(laid[at].0, |k| laid[k].0))
+        })
     }
 
     /// Motion by LINES lines (back when negative) from the line holding

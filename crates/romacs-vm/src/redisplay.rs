@@ -222,9 +222,9 @@ impl Vm {
                 let position = Value::integer((b.char_of_byte(ByteOffset(chosen))?.0 + 1) as i64)?;
                 return self.set_marker_object(start_marker, position, buffer).map(drop);
             }
-            if let Ok(chosen) = crate::prim::hosted_window_start(self, window, clamped as i64, point as i64, minimal, i64::from(back)) {
-                let position = Value::integer(chosen.unwrap_or(clamped as i64))?;
-                if chosen.is_some() || clamped != start { self.set_marker_object(start_marker, position, buffer)?; }
+            if let Some(chosen) = self.rows_window_start(window, (start_byte, point_byte), text_height, (minimal, usize::try_from(back).unwrap_or(usize::MAX)))? {
+                let chosen = self.shown_text(buffer)?.char_of_byte(ByteOffset(chosen))?.0 + 1;
+                if chosen != start { self.set_marker_object(start_marker, Value::integer(i64::try_from(chosen).unwrap_or(i64::MAX))?, buffer)?; }
                 return Ok(());
             }
         }
@@ -344,21 +344,20 @@ impl Vm {
         let (rows, start) = (self.window_rows(text_height.saturating_add(w.vscroll_px)).1, w.start);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1).max(1) as usize;
         let painted = if self.display_state.hosted { self.window_layout(window)? } else { None };
-        let hosted = match painted {
-            Some(_) => None,
-            None => (self.display_state.hosted && self.has_layout_host())
-                .then(|| crate::prim::hosted_rows_end(self, window, start as i64, rows as i64).ok())
-                .flatten(),
-        };
         let Ok(b) = self.shown_text(self.buffer_cell()) else {
             return Ok(None);
         };
         let accessible = b.accessible();
         let from = b.byte_of_char(CharOffset(start - 1))?.0.clamp(accessible.start.0, accessible.end.0);
+        let hosted = if painted.is_none() && self.display_state.hosted { self.rows_end(window, from, rows)? } else { None };
+        let Ok(b) = self.shown_text(self.buffer_cell()) else {
+            return Ok(None);
+        };
+        let accessible = b.accessible();
         let start = b.char_of_byte(ByteOffset(from))?.0 + 1;
         let end = match (painted, hosted) {
             (Some(laid), _) => b.char_of_byte(ByteOffset(laid.end.min(accessible.end.0)))?.0 + 1,
-            (None, Some(end)) => end as usize,
+            (None, Some(end)) => b.char_of_byte(ByteOffset(end.min(accessible.end.0)))?.0 + 1,
             (None, None) => b.char_of_byte(ByteOffset(rows_end(b, from, rows, accessible.end.0)))?.0 + 1,
         };
         Ok((start < end).then_some((start, end)))

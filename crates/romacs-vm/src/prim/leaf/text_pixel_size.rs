@@ -512,27 +512,26 @@ impl Leaf<'_> {
     }
 
     /// Fwindow_end (window.c:1782). With UPDATE, a window a host lays out
-    /// answers by the motion from its start, as GNU recomputes an end its
-    /// display may not have caught up with; elsewhere, as GNU's batch, the
-    /// end the last layout recorded.
+    /// answers over paint's rows from its start (`Vm::rows_window_end`), as
+    /// GNU recomputes an end its display may not have caught up with;
+    /// elsewhere, as GNU's batch, the end the last layout recorded.
     pub(crate) fn window_end(&mut self, window: Value, update: Value) -> super::super::Out {
         let (w, recorded, top) = self.windows().window_end(window)?;
         if update == Value::NIL || !self.vm.display_state.hosted || self.vm.window_end_current(w).map_err(Fault::Error)? {
             return Value::integer(recorded).map_err(Fault::Error);
         }
         let area = self.windows().text_area(w, "window-end")?;
-        let end = self.with_buffer(area.buffer, |leaf| {
-            let measured = if area.vscroll != 0 { Err(unsupported("UPDATE of a vertically scrolled window's end")) } else {
-                leaf.hosted_from(&area, top).and_then(|(mut hosted, cx, it)| motion::window_end(&mut hosted, &cx, it, area.body_height))
-            };
-            // Where the host's layout refuses, the end the last layout
-            // recorded, within the window's text now.
-            leaf.or_approximate(measured, |leaf| {
-                let (_, zv, _) = leaf.text_between(area.buffer, 0, 0)?;
-                Ok(recorded.clamp(top.min(zv), zv))
-            })
-        })?;
-        Value::integer(end).map_err(Fault::Error)
+        let b = self.vm.shown_text(area.buffer).map_err(Fault::Error)?;
+        let (zv, top_byte) = (b.accessible().end.0, b.byte_of_char(crate::coordinates::CharOffset(usize::try_from(top - 1).unwrap_or(0))).map_err(Fault::Error)?.0);
+        let body = u32::try_from(area.body_height.max(0)).unwrap_or(u32::MAX);
+        if let Some(byte) = self.vm.rows_window_end(w, top_byte.min(zv), body).map_err(Fault::Error)? {
+            let end = self.vm.shown_text(area.buffer).map_err(Fault::Error)?.char_of_byte(crate::coordinates::ByteOffset(byte)).map_err(Fault::Error)?.0;
+            return Value::integer(i64::try_from(end).unwrap_or(i64::MAX).saturating_add(1)).map_err(Fault::Error);
+        }
+        // With no layout host, the end the last layout recorded, within
+        // the window's text now.
+        let (_, zv, _) = self.text_between(area.buffer, 0, 0)?;
+        Value::integer(recorded.clamp(top.min(zv), zv)).map_err(Fault::Error)
     }
 
     /// Fposn_at_point (keyboard.c:13054): pos-visible-in-window-p with
@@ -778,50 +777,6 @@ impl Leaf<'_> {
             let y = y + it.max_h.drop(it.h);
             Ok(Some(Visible { x, y: area.header_line + y, rtop: 0, rbot: (bottom - last_y).max(0),
                 rowh: bottom.min(last_y) - it.current_y, vpos: it.vpos }))
-        })
-    }
-
-    /// redisplay_window's window start over the host's layout (VM2-RD1),
-    /// for WINDOW showing its buffer from START with POINT: None when POINT
-    /// shows on a whole row; else, when MINIMAL, the start that just shows
-    /// it on the first or last whole row, otherwise the start BACK screen
-    /// lines above POINT's.
-    pub(crate) fn hosted_window_start(&mut self, window: Value, start: i64, point: i64, minimal: bool, back: i64) -> std::result::Result<Option<i64>, Fault> {
-        let caller = "redisplay";
-        let area = self.windows().text_area(window, caller)?;
-        let buffer = area.buffer;
-        self.with_buffer(buffer, |leaf| {
-            let shown = |leaf: &mut Self, top: i64| -> std::result::Result<bool, Fault> {
-                Ok(point >= top && leaf.hosted_pos_visible(window, point, top, caller)?.is_some_and(|v| v.rbot == 0))
-            };
-            if shown(leaf, start)? { return Ok(None); }
-            let above = |leaf: &mut Self, rows: i64| -> std::result::Result<i64, Fault> {
-                let (mut hosted, cx, _) = leaf.hosted_from(&area, start.min(point))?;
-                let it = motion::lines_up(&mut hosted, &cx, point, -rows)?;
-                motion::charpos(&mut hosted, &it)
-            };
-            if !minimal || point < start { return Ok(Some(above(leaf, if minimal { 0 } else { back })?)); }
-            // As many whole rows above POINT's as still show it.
-            let mut rows = area.body_height / area.line.max(1);
-            while rows > 0 {
-                let top = above(leaf, rows)?;
-                if shown(leaf, top)? { return Ok(Some(top)); }
-                rows -= 1;
-            }
-            Ok(Some(above(leaf, 0)?))
-        })
-    }
-
-    /// The end of the ROWS screen lines WINDOW shows of its buffer from
-    /// START over the host's layout: where its next screen line begins, or
-    /// ZV (GNU's window_end_pos for a window of ROWS lines).
-    pub(crate) fn hosted_rows_end(&mut self, window: Value, start: i64, rows: i64) -> std::result::Result<i64, Fault> {
-        let area = self.windows().text_area(window, "redisplay")?;
-        let buffer = area.buffer;
-        self.with_buffer(buffer, |leaf| {
-            let (mut hosted, cx, mut it) = leaf.hosted_from(&area, start)?;
-            motion::move_to(&mut hosted, &cx, &mut it, -1, -1, -1, rows, Op { vpos: true, ..Op::default() })?;
-            motion::charpos(&mut hosted, &it)
         })
     }
 
