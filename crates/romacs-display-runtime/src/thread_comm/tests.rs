@@ -976,6 +976,7 @@ fn the_seam_carries_plain_data_but_its_listed_exceptions() {
         ("InputEvent", "delivery:romacs_display_protocol::input_progress::InputDelivery",
          "S2b: key receipts as a control-page word"),
         ("RenderComms", "pubinput_interrupt:Option<Arc<dynInputInterrupt>>", "S2b: the quit test on the control page"),
+        ("RenderComms", "busy_completion_watch:Arc<std::sync::atomic::AtomicBool>", "S2b: the busy mark's completion on the control page"),
     ];
     let (found, seen) = seam_violations(include_str!("../thread_comm.rs"),
         &["PaintScene", "RenderCommand", "InputEvent", "Fact", "Reply"], &["EmacsComms", "RenderComms", "ThreadComms"]);

@@ -1484,6 +1484,10 @@ pub struct Vm {
     #[cfg(test)]
     // GC_CLASS(Free)
     general_hits: usize,
+    /// Applies a direct site made without the generic path.
+    #[cfg(test)]
+    // GC_CLASS(Free)
+    apply_hits: usize,
     #[cfg(test)]
     // GC_CLASS(Free)
     disable_inline: bool,
@@ -2038,6 +2042,8 @@ impl Vm {
             inline_hits: 0,
             #[cfg(test)]
             general_hits: 0,
+            #[cfg(test)]
+            apply_hits: 0,
             #[cfg(test)]
             disable_inline: false,
             #[cfg(test)]
