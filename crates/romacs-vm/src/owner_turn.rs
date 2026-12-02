@@ -267,3 +267,7 @@ impl ParkedTurn {
         m.backtrace.visit_values(visit);
     }
 }
+
+#[cfg(test)]
+#[path = "owner_turn_cost.rs"]
+mod cost;
