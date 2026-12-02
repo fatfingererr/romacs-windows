@@ -502,8 +502,9 @@ impl Vm {
         let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else {
             return Value::UNBOUND;
         };
-        if matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Plain)))
-            && slot != self.multibyte_slot && slot != self.truncate_lines_slot && slot != self.case_symbols_slot
+        if matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)))
+            && slot != self.multibyte_slot
+            && !self.lazy_automatic_slot(slot)
         {
             self.var(slot)
         } else {
