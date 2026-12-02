@@ -491,6 +491,37 @@ impl Vm {
         }
         Ok(self.var(slot))
     }
+    /// The live cell of a plain symbol, or UNBOUND for the full variable
+    /// read. The buffer representation and the two lazily localized
+    /// variables still have work to do even with a plain redirect.
+    #[inline]
+    pub(super) fn plain_symbol_value(&self, symbol: Value) -> Value {
+        if matches!(symbol, Value::NIL | Value::TRUE) {
+            return symbol;
+        }
+        let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else {
+            return Value::UNBOUND;
+        };
+        if matches!(self.variable_redirects.get(slot), Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)))
+            && slot != self.multibyte_slot
+            && !self.lazy_automatic_slot(slot)
+        {
+            self.var(slot)
+        } else {
+            Value::UNBOUND
+        }
+    }
+
+    fn symbol_value(&mut self, symbol: Value) -> Result<Value> {
+        let value = self.plain_symbol_value(symbol);
+        if value != Value::UNBOUND {
+            return Ok(value);
+        }
+        let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1)).ok_or("symbol required")?;
+        let value = self.variable_value(slot)?;
+        if value == Value::UNBOUND { Err("unbound variable".into()) } else { Ok(value) }
+    }
+
     pub(super) fn variable_value(&mut self, slot: usize) -> Result<Value> {
         #[cfg(test)]
         VARIABLE_READS.with(|reads| reads.set(reads.get() + 1));
@@ -755,9 +786,9 @@ impl Vm {
         use Primitive::*;
         if n != if matches!(p, DefvarSetDefault | Set) { 2 } else { 1 } { return Err("wrong primitive arity".into()); }
         let symbol = self.mutator.stack[start];
+        if p == SymbolValue { return self.symbol_value(symbol); }
         if symbol == Value::NIL || symbol == Value::TRUE {
             return match p {
-                SymbolValue => Ok(symbol),
                 SpecialVariableP => Ok(Value::TRUE),
                 Fboundp | CustomVariableP => Ok(Value::NIL),
                 _ => Err("setting constant".into())
@@ -794,10 +825,6 @@ impl Vm {
                 Ok(if p == Set { value } else { symbol })
             }
             MakeLocalVariable => { self.make_local_variable(slot)?; Ok(symbol) }
-            SymbolValue => {
-                let value = self.variable_value(slot)?;
-                if value == Value::UNBOUND { Err("unbound variable".into()) } else { Ok(value) }
-            }
             SpecialVariableP => Ok(truth(self.slot_is_special(slot))),
             CustomVariableP => {
                 let property = self.intern("standard-value");

@@ -200,9 +200,14 @@
             (should (equal (plist-get (car submitted) :text) "hello"))
             (should (equal (romacs-agent-log--draft) ""))
             (should-not pill-shown)
-            ;; M-p history recall opens the floater with the recalled prompt.
+            ;; Accepted, it is in the transcript at once, before its record.
+            (should (string-match-p "hello" (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+            ;; M-p history recall opens the floater with the recalled
+            ;; prompt: the one just sent, then the older.
             (romacs-agent-log-history-previous)
             (should shown)
+            (should (equal (romacs-agent-log--draft) "hello"))
+            (romacs-agent-log-history-previous)
             (should (equal (romacs-agent-log--draft) "older prompt"))
             ;; Yanking on the transcript opens the floater and appends there.
             (with-current-buffer romacs-agent-log--composer (erase-buffer))

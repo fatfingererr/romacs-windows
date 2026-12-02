@@ -89,7 +89,7 @@ mod control_tests {
     /// A new row needs a kernel or a place here.
     const GENERIC_BYTE_OPS: &[&str] = &[
         "current-column", "current-buffer", "widen", "end-of-line", "forward-char", "forward-line",
-        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "symbol-value", "set-buffer",
+        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "set-buffer",
         "forward-word", "char-syntax", "nreverse", "skip-chars-forward", "skip-chars-backward", "set",
         "fset", "substring", "move-marker", "set-marker", "match-beginning", "match-end", "upcase",
         "downcase", "string=", "string<", "string-equal", "string-lessp", "elt", "rplaca", "rplacd",
@@ -2291,6 +2291,7 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         (Primitive::Stringp, 1) => stringp,
         (Primitive::Integerp, 1) => integerp,
         (Primitive::CarSafe, 1) => car_safe,
+        (Primitive::SymbolValue, 1) => symbol_value,
         (Primitive::Aref, 2) => sequence_read,
         (Primitive::Length, 1) => length,
         (Primitive::CharAfter, 0 | 1)
@@ -5448,20 +5449,24 @@ numeric!(equal, numbers::op::EQUAL, |x: Value, y: Value| Some(truth(x == y)));
 numeric!(divide, numbers::op::DIV, |x: Value, y: Value| ((x.0 as i64) >> 2)
     .checked_div((y.0 as i64) >> 2)
     .and_then(Value::fixnum));
-/// A kernel whose work is one `Vm' call of its operands, UNBOUND leaving the
-/// call to the primitive.
+/// A kernel over its argument registers. UNBOUND hands the call to the
+/// general primitive path.
 macro_rules! through {
-    ($name:ident, |$vm:ident, $x:ident, $y:ident| $body:expr) => {
+    ($name:ident, |$eng:ident, $x:ident $(, $y:ident)?| $body:expr) => {
         /// # Safety
         /// R is the running engine's current frame (`Engine::regs`) and PC an
         /// instruction of the function running in it: the registers and constants
         /// its operands name lie in that frame and code, as lowering checked.
+        // UNSAFE(the threaded calling convention passes raw frame and instruction pointers)
+        // SAFETY: callers supply the live frame and validated instruction as above.
         unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+            // UNSAFE(the register file's live frame is passed as a raw pointer)
             // SAFETY: R and PC as the function's contract (`# Safety`).
             unsafe {
                 let i = &*pc;
-                let ($x, $y) = (*r.add(i.d), *r.add(i.d + 1));
-                let $vm = &mut *e.vm;
+                let $x = *r.add(i.d);
+                $(let $y = *r.add(i.d + 1);)?
+                let $eng = &mut *e;
                 let value = $body;
                 if value == Value::UNBOUND {
                     return sealed_call(e, r, pc);
@@ -5472,12 +5477,14 @@ macro_rules! through {
         }
     };
 }
-through!(deep_equal, |vm, x, y| vm.equal_site_kernel(x, y));
-through!(member, |vm, x, y| vm.member_kernel(x, y));
-through!(get, |vm, x, y| vm.get_kernel(x, y));
-through!(nthcdr, |vm, x, y| vm.nthcdr_kernel(x, y));
-through!(max, |_vm, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
-through!(min, |_vm, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
+through!(deep_equal, |e, x, y| e.vm.equal_site_kernel(x, y));
+through!(member, |e, x, y| e.vm.member_kernel(x, y));
+through!(get, |e, x, y| e.vm.get_kernel(x, y));
+through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
+through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
+through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
+through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
+through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -5814,21 +5821,6 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
     }
     let function = vm.slots.get(slot)?.function;
     Some(if function == Value::UNBOUND { Value::NIL } else { function })
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn symbol_function(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let Some(value) = function_cell(e.vm, *r.add(i.d)) else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
 }
 /// `(nconc LIST TAIL)` where LIST is nil or a private list that ends within
 /// the list limit: TAIL on its last cons. Anything else (a non-list, an image
