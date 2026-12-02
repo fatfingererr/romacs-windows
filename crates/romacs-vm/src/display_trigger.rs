@@ -381,6 +381,21 @@ mod tests {
         }
     }
 
+    /// frame.el's watcher on the variables rows are drawn by
+    /// (`set-buffer-redisplay'): a buffer's own value set where no window
+    /// shows it (eldoc's documentation buffer) leaves the frame current;
+    /// set in the shown buffer, or as the default, it is stale.
+    #[test]
+    fn a_watched_variable_set_in_a_hidden_buffer_leaves_the_frame_current() {
+        let setup = format!("{TEXT} (add-variable-watcher 'truncate-lines (symbol-function 'set-buffer-redisplay))");
+        let (mut vm, shown, accepted) = published(&setup);
+        let hidden = "(with-current-buffer (get-buffer-create \" *doc*\") (setq truncate-lines t))";
+        assert_eq!(after(&mut vm, &shown, &accepted, hidden), Staleness::Current);
+        assert!(after(&mut vm, &shown, &accepted, "(setq truncate-lines t)").is_stale(), "the shown buffer");
+        let (mut vm, shown, accepted) = published(&setup);
+        assert_eq!(after(&mut vm, &shown, &accepted, "(set-default 'truncate-lines t)"), Staleness::Outdated("invalidated"));
+    }
+
     #[test]
     fn an_overlay_removed_makes_the_frame_stale() {
         let (mut vm, shown, accepted) = published(&format!("{TEXT} (defvar trigger-ov (make-overlay 1 3)) (overlay-put trigger-ov 'face 'bold)"));
