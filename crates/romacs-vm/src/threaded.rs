@@ -4151,6 +4151,11 @@ unsafe fn take_step(
                 protected = Some(protect);
                 (f, args, protect.then, saved)
             }
+            // Only a continuation may ask again (`resume_step`).
+            Ok(prim::Step::Again { .. }) => {
+                fail(e, "Step::Again outside a continuation");
+                return Continue::Stop;
+            }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
                 (body, Vec::new(), handler_bind_return as prim::Then, Vec::new())
@@ -4275,8 +4280,26 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
             heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
             &heap
         };
-        let step = e.vm.resume_generated(then, result, saved);
-        take_step(e, k, &K_CODE[1], step)
+        match e.vm.resume_generated(then, result, saved) {
+            // The same call again, one saved register changed: the argument
+            // registers, which no callee frame overlaps, stand as they are.
+            // Not from a protected activation, whose condition case its
+            // return took away.
+            Ok(prim::Step::Again { f, register, value }) => {
+                if packed >> K_CAUGHT_SHIFT != 0 || register >= n {
+                    fail(e, "Step::Again from a protected activation or past its registers");
+                    return Continue::Stop;
+                }
+                *k.add(K_SAVED + register) = value;
+                *k.add(K_F) = f;
+                *k.add(K_RES) = Value::NIL;
+                // Then call K_F again, as a `Call` continues (`take_step`).
+                e.spread_end = 0;
+                e.budget -= 1;
+                if e.budget < 0 { Continue::Poll(Pc::new(K_CODE.as_ptr())) } else { step_at(e, Pc::new(K_CODE.as_ptr())) }
+            }
+            step => take_step(e, k, &K_CODE[1], step),
+        }
     }
 }
 /// Put the continuation activation now current under a condition case for
