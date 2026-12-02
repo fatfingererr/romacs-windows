@@ -1,11 +1,11 @@
 //! `save-match-data` against pinned GNU, in a session with GNU's Lisp
-//! (subr.el's macro): the match data a
+//! (subr.el's macro, which Romacs compiles natively): the match data a
 //! body's edits move as markers would, through the base and sibling
 //! indirect buffers, a text swap, a multibyte toggle and a unibyte file
 //! insertion; a match buffer killed in the body or before it; positions
-//! clamped to the whole buffer; nonlocal exits and nesting. subr.el's
-//! macro is not marked native, so these run its expansion (markers); the
-//! native form's are in crates/romacs-vm/tests/save_match_data.rs. Both sessions
+//! clamped to the whole buffer; nonlocal exits and nesting. Where the
+//! match is left in a unibyte buffer only `(match-data t)' is compared:
+//! Romacs's `match-data' gives numbers there, where GNU's makes markers. Both sessions
 //! print one line a case; the test compares them line by line.
 #[path = "support/installed.rs"]
 mod installed;
@@ -55,11 +55,13 @@ const CASES: &str = r###"
 (let ((a (smd-buffer "hello world" "wor\\(ld\\)")) (c (generate-new-buffer "smd-other"))) (with-current-buffer c (insert "other text here")) (with-current-buffer a (save-match-data (buffer-swap-text c) (kill-buffer a))) (mapcar (lambda (x) (if (eq x c) 'C x)) (match-data t)))
 (let ((b (smd-buffer "héllo wörld" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (set-buffer-multibyte nil)) (list (car (smd-state b)) enable-multibyte-characters)))
 (let ((b (smd-buffer "héllo wörld" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (set-buffer-multibyte nil) (set-buffer-multibyte t)) (smd-state b)))
+(let ((b (generate-new-buffer "smd"))) (with-current-buffer b (set-buffer-multibyte nil) (insert "ab\351cd\377ef") (goto-char 1) (re-search-forward "cd") (save-match-data (set-buffer-multibyte t)) (list (car (smd-state b)) (buffer-size))))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)")) (f (make-temp-file "smd"))) (with-temp-file f (set-buffer-multibyte nil) (insert "\351\352data\n")) (with-current-buffer b (save-match-data (goto-char 1) (insert-file-contents-literally f)) (delete-file f) (list (smd-state b) enable-multibyte-characters)))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (match-data t) (match-data nil (list 1 2 3)) (set-match-data (list (copy-marker 2) (copy-marker 4)))) (smd-state b)))
 (progn (string-match "\\(x\\)?y" "y") (save-match-data (string-match "q" "q")) (smd-state nil))
 (progn (set-match-data nil) (save-match-data (string-match "q" "q")) (list (match-data) (match-beginning 0)))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (erase-buffer) (insert "new")) (smd-state b)))
+(let ((b (generate-new-buffer "smd"))) (with-current-buffer b (set-buffer-multibyte nil) (insert "a\303\251b\303\251c") (set-match-data (list 3 6 b)) (save-match-data (set-buffer-multibyte t)) (list (car (smd-state b)) (buffer-size))))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 6 7 12)) (list (smd-state b) (buffer-string))))
 (let ((b (smd-buffer "hello world" "wor\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 6 7 12 t)) (list (smd-state b) (buffer-string))))
 (let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12)) (list (smd-state b) (buffer-string))))
