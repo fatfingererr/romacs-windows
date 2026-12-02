@@ -63,6 +63,15 @@ impl Vm {
         Ok(Some(at))
     }
 
+    /// The anchors of the positions held in BUFFERS.
+    pub(crate) fn held_anchors(&self, buffers: &[Value]) -> Vec<Anchor> {
+        // HOST(dynamic:saved): reads the holds' anchors, no saved value
+        self.mutator.dynamic.iter()
+            .filter(|&&(slot, _, owner, _)| slot == self.hold_slot && buffers.contains(&owner))
+            .filter_map(|&(_, payload, ..)| Some(Anchor::from_bits((payload.integer_value()? + FIXNUM_OFFSET) as u64)))
+            .collect()
+    }
+
     /// The position the hold at AT has moved to (marker_position).
     pub(crate) fn held_position(&self, at: usize) -> Result<i64> {
         // HOST(dynamic:saved): a hold's payload is its anchor, not a saved value

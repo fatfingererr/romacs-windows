@@ -5940,7 +5940,7 @@ In posting styles use `(\"Expires\" (make-expires-date 30))'."
 ;; If you ever change this function, make sure the new version
 ;; cannot generate IDs that the old version could.
 ;; You might for example insert a "." somewhere (not next to another dot
-;; or string boundary), or modify the "fsf" string.
+;; or string boundary), or modify the "romacs" string.
 (defun message-unique-id ()
   ;; Don't use fractional seconds from timestamp; they may be unsupported.
   ;; Instead we use this randomly inited counter.
@@ -5969,7 +5969,7 @@ In posting styles use `(\"Expires\" (make-expires-date 30))'."
      ;; Append a given name, because while the generated ID is unique
      ;; to this newsreader, other newsreaders might otherwise generate
      ;; the same ID via another algorithm.
-     ".fsf")))
+     ".romacs")))
 
 (defun message-number-base36 (num len)
   (if (if (< len 0)

@@ -4815,7 +4815,11 @@ unsafe fn leaf_call(
         let leaf: prim::LeafBody = std::mem::transmute(en.entries.get_unchecked((*pc).site).function);
         en.vm.mutator_rest.site_leaf = (pc as usize, r as usize);
         crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
-        let value = en.vm.leaf_value(leaf, r.add(start), argc, &mut en.leaf_fault);
+        // SAFETY: the leaf reads its arguments in place: R + START holds ARGC live
+        // registers (`# Safety`), which nothing writes while it runs
+        // (`Vm::leaf_value`).
+        let args = std::slice::from_raw_parts(r.add(start), argc);
+        let value = en.vm.leaf_value(leaf, args, &mut en.leaf_fault);
         crate::gap_probe::exit(en.vm);
         en.vm.mutator_rest.site_leaf = (0, 0);
         if value == Value::UNBOUND && en.leaf_fault.is_some() {
