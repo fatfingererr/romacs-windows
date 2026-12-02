@@ -1600,7 +1600,8 @@ wildcards, erases the buffer, and builds the subdir-alist anew
       (combine-change-calls (point-min) (point-max)
 	(let ((inhibit-read-only t)
 	      ;; Don't make undo entries for readin.
-	      (buffer-undo-list t))
+	      (buffer-undo-list t)
+              (files--dired-readin-buffer (current-buffer)))
 	  (erase-buffer)
 	  (dired-readin-insert))
 	(goto-char (point-min))

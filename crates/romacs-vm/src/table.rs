@@ -319,7 +319,15 @@ pub(crate) struct Stores<'t> {
     image: Option<(&'t mut u64, u64)>,
 }
 
-impl Stores<'_> {
+impl<'t> Stores<'t> {
+    #[inline]
+    fn at(
+        i: usize, weak: bool, color: &'t mut u8, barrier: &'t mut Barrier,
+        image: &'t mut ImageSet,
+    ) -> Self {
+        let image = (i < image.len).then(|| (&mut image.remembered[i / 64], 1 << (i % 64)));
+        Self { barrier, color, weak, image }
+    }
     #[inline]
     pub(crate) fn stored(&mut self, new: Value) {
         if self.weak {
@@ -463,6 +471,19 @@ impl Table<Object> {
         *color |= DIRTY;
         Ok(slots)
     }
+    /// One mutable arena access is enough when the key's hash and equality
+    /// need no other heap entries. Prepare GC metadata only for tracked puts.
+    #[inline]
+    pub(crate) fn put_hash_fixnum_key(&mut self, i: usize, key: Value, value: Value) -> bool {
+        let Some(Object::HashTable(table)) = self.entries.get_mut(i) else {
+            return false;
+        };
+        let weak = table.weakness != crate::hash::Weakness::None;
+        table.put_fixnum_key(key, value, i >= self.image.len, || {
+            self.cards[i / CARD] = STORED;
+            Stores::at(i, weak, &mut self.colors[i], &mut self.barrier, &mut self.image)
+        })
+    }
     /// The hash table at entry I, if it is one, and what its stores tell. Not
     /// `entry_mut`: a whole-entry hook would re-trace the table on every put.
     #[inline]
@@ -470,8 +491,7 @@ impl Table<Object> {
         let (entry, color, barrier, image) = self.store_parts(i);
         let Object::HashTable(table) = entry else { return None };
         let weak = table.weakness != crate::hash::Weakness::None;
-        let image = (i < image.len).then(|| (&mut image.remembered[i / 64], 1 << (i % 64)));
-        Some((&mut **table, Stores { barrier, color, weak, image }))
+        Some((table, Stores::at(i, weak, color, barrier, image)))
     }
     /// A put of VALUE into the hash table at entry I, as far as the barrier
     /// knows, for a test elsewhere of what empties the log.
@@ -793,13 +813,8 @@ impl<T> Table<T> {
         }
         let keep = len.saturating_add(budget).saturating_mul(2);
         if self.high > keep {
-            let size = size_of::<T>().max(1);
-            // SAFETY: past KEEP, which is past the length, both are spare
-            // capacity the table owns and nothing reads, within the reservation.
-            unsafe {
-                crate::world::arena::release_spare(self.entries.as_mut_ptr().cast(), keep * size, self.high * size);
-                crate::world::arena::release_spare(self.colors.as_mut_ptr(), keep, self.high.min(self.colors.capacity()));
-            }
+            self.entries.release_spare(keep, self.high);
+            self.colors.release_spare(keep, self.high);
             self.high = keep;
         }
     }
