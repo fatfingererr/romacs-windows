@@ -798,6 +798,11 @@ impl Vm {
             referrers
         })
     }
+    /// The chain of the buffer at object INDEX as it stands, members that
+    /// left it and repeats included, once `referrers` has made the chains.
+    pub(crate) fn referrer_chain(&self, index: usize) -> &[usize] {
+        self.referrers.as_ref().and_then(|r| r.chains.get(&index)).map_or(&[], |c| &c.members)
+    }
     /// The markers and overlays the buffer at object INDEX may hold, each
     /// once, in heap order.
     pub(crate) fn buffer_referrers(&mut self, index: usize) -> Vec<usize> {

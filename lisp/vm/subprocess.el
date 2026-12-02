@@ -915,22 +915,22 @@ CONTEXT through `command-error-function', then the pause."
         (apply function args)
       (error (romacs--process-error (if (consp err) err (cons 'error err)) context)))))
 
-(defun romacs--read-process-output (proc &optional from-wait)
-  "read_process_output: read PROC's channel once and give the text to its
-filter; the byte count, negative after a failed read.  FROM-WAIT applies
-the wait loop's end-of-file and error handling."
-  (let* ((result (romacs--proc-read proc))
-         (nread (car result))
-         (text (cdr result)))
-    ;; A framed process's TEXT is the list of frames the read completed.
-    (if (and (>= nread 0) (or (stringp text) (consp text)))
-        (let ((odeactivate deactivate-mark))
-          (save-current-buffer
-            (romacs--dispose-process-output proc text))
-          (setq deactivate-mark odeactivate)))
-    (if from-wait
-        (romacs--proc-read-done proc nread (if (< nread 0) text 0)))
-    nread))
+;; read_process_output is `romacs--read-process-output' (prims/process_read.rs):
+;; output its default filter takes with no Lisp run goes in there, the rest
+;; comes here.
+(defun romacs--handle-process-output (proc nread text from-wait)
+  "read_process_output after its read of NREAD bytes, TEXT: give the text
+to PROC's filter; NREAD.  FROM-WAIT applies the wait loop's end-of-file and
+error handling."
+  ;; A framed process's TEXT is the list of frames the read completed.
+  (if (and (>= nread 0) (or (stringp text) (consp text)))
+      (let ((odeactivate deactivate-mark))
+        (save-current-buffer
+          (romacs--dispose-process-output proc text))
+        (setq deactivate-mark odeactivate)))
+  (if from-wait
+      (romacs--proc-read-done proc nread (if (< nread 0) text 0)))
+  nread)
 
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
