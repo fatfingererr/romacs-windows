@@ -935,8 +935,7 @@ mod leaf {
             if Vm::image_value(value) { return Err(self.read_only(value)); }
             self.vm.display_state.string_writes += 1;
             let bytes=self.string_view(value)?.bytes.len();
-            // The old text is wiped where it lies, not only replaced, and
-            // past L1's hooks, which would keep a copy of it (P0A-8).
+            // The old text is wiped where it lies, not only replaced.
             let i = self.writable_object(value)?;
             let entry = self.vm.objects.unlogged_entry_mut(i);
             match entry {
@@ -2192,8 +2191,6 @@ mod leaf {
     mod flight;
     mod host_calls;
     mod display_stats;
-    mod l1_barrier;
-    mod boundary;
     mod fontify_stops;
     mod line_events;
     mod markdown;
@@ -2866,7 +2863,7 @@ impl Vm {
     pub(crate) fn install_lisp_prelude_raw(&mut self) -> Result<Value> {
         let mut value = Value::NIL;
         for path in prims::PRELUDES {
-            let file = self.wait("prelude", || crate::host::runtime_lisp(path))?;
+            let file = crate::host::runtime_lisp(path)?;
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // REENTRY(eval_source_raw, boundary): VM setup: no caller Values
             value = self.eval_source_raw(&source).map_err(|e| format!("{}: {e}", file.display()))?;

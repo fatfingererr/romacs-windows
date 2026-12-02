@@ -12,17 +12,10 @@ use crate::{Form, GeneratedName, Let, NameSet, Value, backtrace, gap_probe, quit
 /// field leaves the rest of `Vm` free.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Mutator {
-    /// This mutator replays Lisp (L1's abort): no L1 recording, by the heaps'
-    /// hooks or the ordered funnels (`Vm::set_replaying`).
+    /// How many entries from Rust run (`execute_args_on`): a capture's check
+    /// (`world_quiescent`), put back after a caught panic (`Vm::catching`).
     // GC_CLASS(Free)
-    pub(crate) replaying: bool,
-    /// The ordered receiver's calls (`stamps.rs`): counts until L1b's turn
-    /// log takes them.
-    // GC_CLASS(Free)
-    pub(crate) l1_ordered: crate::stamps::OrderedCalls,
-    /// The boundaries this mutator ran (`boundary.rs`): numbers and flags.
-    // GC_CLASS(Free)
-    pub(crate) boundaries: crate::boundary::Boundaries,
+    pub(crate) entries: u32,
     /// The input stream this mutator's steps and Lisp read (command-loop
     /// DESIGN §2.1; GNU's `current_kboard`).
     // GC_CLASS(Free)
@@ -235,9 +228,7 @@ impl Mutator {
     // SMELL(long-function): the context's one constructor, a field a line
     pub(crate) fn new() -> Self {
         Mutator {
-            replaying: false,
-            l1_ordered: Default::default(),
-            boundaries: crate::boundary::Boundaries::default(),
+            entries: 0,
             current_stream: crate::command_loop::MAIN,
             regexp: Default::default(),
             match_saves: Default::default(),

@@ -179,7 +179,6 @@ impl Vm {
         let (mut values, mut code) = (roots.to_vec(), Vec::new());
         values.extend(self.register_roots().into_iter().flatten().copied());
         values.extend_from_slice(&self.mutator.external_roots);
-        self.visit_heap_parts(&mut |v| values.push(*v));
         values.extend(self.doomed_finalizers.iter().copied());
         values.extend(self.permanent_symbol_names.values().copied());
         self.reference_buffer_roots(&mut values);
@@ -200,11 +199,6 @@ impl Vm {
         for (id, entry) in &self.conditions.entries {
             let own = id.value().index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.obarray_symbol_names.contains_key(&slot));
             if !own { for &(key, value) in &entry.properties { values.extend([key, value]); } }
-        }
-        // L1's function images, as a table function (`heap_part.rs`).
-        for (id, function) in self.functions.images() {
-            code.push(id);
-            reference_body(function, &mut values, &mut code);
         }
         let active = !self.mutator.stack.at_rest();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));

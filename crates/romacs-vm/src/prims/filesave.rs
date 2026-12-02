@@ -934,10 +934,10 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     };
     let Some(entries) = entries else { return Ok(Step::Done(Value::NIL)) };
     // The names come from NSS, which can wait on sssd or LDAP.
-    let text = cx.wait("file-acl", || acl_text(&entries, |user, id| {
+    let text = acl_text(&entries, |user, id| {
         let name = if user { host::user_by_uid(id, 1 << 16).ok().and_then(|p| p.name) } else { host::group_by_gid(id, 1 << 16).ok() };
         name.map(|n| String::from_utf8_lossy(&n).into_owned())
-    }));
+    });
     Ok(Step::Done(cx.string(&text)))
 }
 
@@ -962,10 +962,10 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
     // acl_from_text's EINVAL is not a valid ACL errno: nil.
     let text = cx.string_text(acl_string)?;
     // A name is looked up in NSS, which can wait on sssd or LDAP.
-    let parsed = cx.wait("set-file-acl", || acl_parse(&text, |user, name| {
+    let parsed = acl_parse(&text, |user, name| {
         let name = std::ffi::CString::new(name).ok()?;
         if user { host::user_by_name(&name, 1 << 16).ok().map(|p| p.uid) } else { host::group_by_name(&name, 1 << 16).ok() }
-    }));
+    });
     let Some(entries) = parsed else { return Ok(Step::Done(Value::NIL)) };
     let mut value = 2u32.to_le_bytes().to_vec();
     for (tag, perm, id) in entries { value.extend(tag.to_le_bytes().into_iter().chain(perm.to_le_bytes()).chain(id.to_le_bytes())); }
