@@ -85,18 +85,23 @@ pub struct TextBody {
     chars_len: usize,
     tail: String,
     tail_chars: usize,
+    // A copy (`Schema::copy`) makes this and the other caches below anew.
+    #[snapshot(fresh)]
     // CELL(Plain)
     flat: std::sync::OnceLock<String>,
     /// Bytes edits have moved in `flat' since it was last read.
+    #[snapshot(fresh)]
     // CELL(Plain)
     flat_moved: std::cell::Cell<usize>,
     /// The byte offsets of the placeholders standing for raw bytes
     /// (`internal_to_rope`), sorted; empty for pure Unicode text.
     raw: Vec<u32>,
     /// `bytes()` in GNU's internal form, built once `raw` is non-empty.
+    #[snapshot(fresh)]
     // CELL(Plain)
     flat_internal: std::sync::OnceLock<Vec<u8>>,
     /// The text kept contiguous for searches across edits (text_gap.rs).
+    #[snapshot(fresh)]
     search: gap::SearchView,
     /// The open edit entry: the revision and the unchanged bounds of the
     /// writes since a command step last took it (typing.rs).
@@ -104,10 +109,13 @@ pub struct TextBody {
     is_ascii: bool,
     // CELL(Plain)
     coordinate: std::cell::Cell<(usize, usize)>,
+    #[snapshot(fresh)]
     // CELL(Plain)
     chunk: std::cell::RefCell<ChunkCursor>,
+    #[snapshot(fresh)]
     // CELL(Plain)
     cold_chunks: std::cell::RefCell<std::collections::BTreeMap<usize, ChunkCursor>>,
+    #[snapshot(fresh)]
     // CELL(Plain)
     cold_order: std::cell::RefCell<std::collections::VecDeque<usize>>,
     // CELL(Plain)

@@ -1631,7 +1631,9 @@ pub struct Vm {
     /// SYMBOL_TRAPPED_WRITE base slots: variables with watchers (watchers.rs).
     // GC_CLASS(Free)
     trapped: HashSet<usize>,
-    /// etc/DOC as last read, keyed by path and modification time (prims/doc.rs).
+    /// etc/DOC as last read, keyed by path and modification time
+    /// (prims/doc.rs). None in a copy, which reads it again if it needs it.
+    #[snapshot(fresh)]
     // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
     /// The terminals' hosts this process runs (`terminal_host.rs`): none in

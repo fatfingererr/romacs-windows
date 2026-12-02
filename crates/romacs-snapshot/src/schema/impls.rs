@@ -91,7 +91,45 @@ macro_rules! owned_text {
         )*
     };
 }
-owned_text!(String, std::path::PathBuf, std::ffi::OsString);
+owned_text!(std::path::PathBuf, std::ffi::OsString);
+
+/// The bytes of text a step of a copy takes at most (`String::copy_step`).
+const TEXT_CHUNK: usize = 64 << 10;
+
+/// Owned text, copied in chunks of `TEXT_CHUNK` bytes, each ending on a
+/// character's boundary.
+impl Schema for String {
+    fn walk(&self, w: &mut Walk<'_>) {
+        w.own(self.capacity());
+    }
+    fn any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+    fn settle(&mut self, _: &mut Settle) {}
+    fn copy(&self, _: &mut Copier) -> Self {
+        self.clone()
+    }
+    // A chunk of 64 bytes an element, as a rope's.
+    fn weigh(&self, budget: &mut usize) {
+        *budget = budget.saturating_sub(self.len() / 64);
+    }
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        let mut made = p.made.take().map_or_else(|| Self::with_capacity(self.len()), crate::copy::unbox::<Self>);
+        while p.at < self.len() {
+            let mut end = (p.at + TEXT_CHUNK).min(self.len());
+            while !self.is_char_boundary(end) {
+                end += 1;
+            }
+            made.push_str(&self[p.at..end]);
+            p.at = end;
+            if p.at < self.len() && c.tick() {
+                p.made = Some(Box::new(made));
+                return None;
+            }
+        }
+        Some(made)
+    }
+}
 
 /// A rope's clone shares its nodes: a copy is built again from its text.
 impl Schema for ropey::Rope {
@@ -349,6 +387,18 @@ impl<T: Schema> Schema for std::sync::OnceLock<T> {
     fn copy(&self, c: &mut Copier) -> Self {
         self.get().map_or_else(Self::new, |value| Self::from(value.copy(c)))
     }
+    fn weigh(&self, budget: &mut usize) {
+        if let Some(value) = self.get() {
+            value.weigh(budget);
+        }
+    }
+    // Its value in steps, as the value steps.
+    fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
+        match self.get() {
+            Some(value) => value.copy_step(p, c).map(Self::from),
+            None => Some(Self::new()),
+        }
+    }
 }
 
 impl<T: Schema> Schema for std::ops::Range<T> {
@@ -402,19 +452,32 @@ fn table_room(len: usize) -> usize {
     len.max(1)
 }
 
-/// The elements of a map or set ITEMS copied by COPY into MADE from P's
-/// element on, a step at a time (`Schema::copy_step`): whether all are. A
-/// map unchanged since the last step iterates in the same order, and the
-/// elements copied before are skipped.
-fn copy_items<I>(items: impl Iterator<Item = I>, p: &mut Partial, c: &mut Copier, mut copy: impl FnMut(I, &mut Copier)) -> bool {
-    for item in items.skip(p.at) {
-        copy(item, c);
+/// The elements of a map or set copied by COPY from P's element on, a step
+/// at a time (`Schema::copy_step`): whether all are. ENTRIES, the elements'
+/// addresses, are taken when the copy begins and kept in P, so a step
+/// resumes at its element without walking the ones copied before.
+fn copy_items<E: Copy + 'static>(entries: impl FnOnce() -> Vec<E>, p: &mut Partial, c: &mut Copier, mut copy: impl FnMut(E, &mut Copier)) -> bool {
+    let entries = p.entries.take().map_or_else(entries, crate::copy::unbox::<Vec<E>>);
+    while let Some(&entry) = entries.get(p.at) {
+        copy(entry, c);
         p.at += 1;
         if c.tick() {
+            p.entries = Some(Box::new(entries));
             return false;
         }
     }
     true
+}
+
+/// The element at ADDRESS, which its map or set held when its copy began
+/// (`copy_items`).
+fn entry<'a, T>(address: *const T) -> &'a T {
+    // UNSAFE(a map's entries are found again by address across a copy's steps; no std API resumes an iteration)
+    // SAFETY: ADDRESS is an element of a map or set a copy in steps reads,
+    // taken as that copy began. Nothing changes the copied value between
+    // two steps: one after anything ran is abandoned with its pass
+    // (romacs-vm's `world::save`), so the element is where it was.
+    unsafe { &*address }
 }
 
 impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHasher> Schema for std::collections::HashMap<K, V, S> {
@@ -455,8 +518,9 @@ impl<K: Schema + Eq + std::hash::Hash, V: Schema, S: Schema + std::hash::BuildHa
             Some(made) => crate::copy::unbox::<Self>(made),
             None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
         };
-        let done = copy_items(self.iter(), p, c, |(key, value), c| {
-            made.insert(key.copy(c), value.copy(c));
+        let entries = || self.iter().map(|(key, value)| (std::ptr::from_ref(key), std::ptr::from_ref(value))).collect();
+        let done = copy_items(entries, p, c, |(key, value), c| {
+            made.insert(entry(key).copy(c), entry(value).copy(c));
         });
         if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }
@@ -495,8 +559,8 @@ impl<K: Schema + Eq + std::hash::Hash, S: Schema + std::hash::BuildHasher> Schem
             Some(made) => crate::copy::unbox::<Self>(made),
             None => Self::with_capacity_and_hasher(table_room(self.len()), self.hasher().copy(c)),
         };
-        let done = copy_items(self.iter(), p, c, |key, c| {
-            made.insert(key.copy(c));
+        let done = copy_items(|| self.iter().map(std::ptr::from_ref).collect(), p, c, |key, c| {
+            made.insert(entry(key).copy(c));
         });
         if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }
@@ -529,8 +593,9 @@ impl<K: Schema + Ord, V: Schema> Schema for std::collections::BTreeMap<K, V> {
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
-        let done = copy_items(self.iter(), p, c, |(key, value), c| {
-            made.insert(key.copy(c), value.copy(c));
+        let entries = || self.iter().map(|(key, value)| (std::ptr::from_ref(key), std::ptr::from_ref(value))).collect();
+        let done = copy_items(entries, p, c, |(key, value), c| {
+            made.insert(entry(key).copy(c), entry(value).copy(c));
         });
         if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }
@@ -557,8 +622,8 @@ impl<K: Schema + Ord> Schema for std::collections::BTreeSet<K> {
     }
     fn copy_step(&self, p: &mut Partial, c: &mut Copier) -> Option<Self> {
         let mut made = p.made.take().map_or_else(Self::new, crate::copy::unbox::<Self>);
-        let done = copy_items(self.iter(), p, c, |key, c| {
-            made.insert(key.copy(c));
+        let done = copy_items(|| self.iter().map(std::ptr::from_ref).collect(), p, c, |key, c| {
+            made.insert(entry(key).copy(c));
         });
         if done { Some(made) } else { p.made = Some(Box::new(made)); None }
     }

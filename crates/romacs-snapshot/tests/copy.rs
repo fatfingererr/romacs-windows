@@ -155,3 +155,21 @@ fn a_value_large_inside_is_copied_in_steps() {
     assert!(steps(&nested) > 1, "the clock is read inside the large element");
     assert_eq!(steps(&small), 1, "a small element is copied whole");
 }
+
+/// Text longer than a chunk is copied in steps, each ending on a
+/// character's boundary, into the whole text.
+#[test]
+fn text_is_copied_in_steps() {
+    let text = "añb€😀".repeat(100_000);
+    let mut copier = Copier::new();
+    copier.until(Some(std::time::Instant::now()));
+    let (mut partial, mut steps) = (Partial::default(), 0);
+    let copy = loop {
+        steps += 1;
+        if let Some(copy) = text.copy_step(&mut partial, &mut copier) {
+            break copy;
+        }
+    };
+    assert_eq!(copy, text);
+    assert!(steps > 1, "{} bytes in one step", text.len());
+}
