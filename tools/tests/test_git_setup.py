@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tools/git-setup, on a fixture repository: the retired merge drivers it
-removes, and the hook that only moves beta forward and master at a release."""
+removes, and the hook that lets beta only move forward and master only at a
+release."""
 import os
 from pathlib import Path
 import shutil
@@ -43,26 +44,17 @@ class GitSetupTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def plain_session(self, *args, land=None):
-        """git ARGS as a plain session, started orphaned (setsid -f), with
-        ROMACS_LAND only as LAND says."""
+    def session(self, *args, land=None):
+        """git ARGS with ROMACS_LAND only as LAND says: its status and output."""
         env = {k: v for k, v in os.environ.items() if k != 'ROMACS_LAND'}
         if land is not None:
             env['ROMACS_LAND'] = land
-        out = Path(self.tmp.name) / 'plain'
-        status, go = out.with_suffix('.status'), out.with_suffix('.go')
-        status.unlink(missing_ok=True)
-        go.unlink(missing_ok=True)
-        # The child waits for GO, written once setsid has exited and so the child is reparented.
-        script = 'until [ -e "$OUT.go" ]; do sleep 0.01; done; git "$@" > "$OUT" 2>&1; echo $? > "$OUT.status"'
-        subprocess.run(['setsid', '-f', 'sh', '-c', script, 'sh', *args],
-                       cwd=self.root, env={**env, 'OUT': str(out)}, check=True)
-        go.touch()
-        for _ in range(300):
-            if status.exists() and status.read_text().endswith('\n'):
-                return int(status.read_text()), out.read_text()
-            time.sleep(0.05)
-        self.fail(f'git {args} never finished')
+        result = git(self.root, *args, check=False, env=env)
+        return result.returncode, result.stdout
+
+    def commit(self, message):
+        git(self.root, 'commit', '-q', '--allow-empty', '-m', message)
+        return git(self.root, 'rev-parse', 'HEAD').stdout.strip()
 
     def test_setup_removes_the_retired_merge_drivers(self):
         retired = (('merge.romacs-derived.driver', 'python3 tools/derived driver %A %B'),
@@ -79,26 +71,31 @@ class GitSetupTests(unittest.TestCase):
     def test_setup_installs_the_hook_that_moves_beta_only_forward(self):
         run(self.root, sys.executable, 'tools/git-setup', 'setup')
         base = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/beta', base)[0], 0)  # a new beta
-        git(self.root, 'switch', '-q', '-c', 'work')
-        git(self.root, 'commit', '-q', '--allow-empty', '-m', 'Next')
-        head = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/beta', head, base)[0], 0)  # forward
-        code, said = self.plain_session('update-ref', 'refs/heads/beta', base, head)  # back, verified
+        self.assertEqual(self.session('branch', 'beta', base)[0], 0)
+        git(self.root, 'checkout', '-q', '-b', 'lane')
+        ahead = self.commit('Lane work')
+        self.assertEqual(self.session('update-ref', 'refs/heads/beta', ahead, base)[0], 0)  # forward
+        code, said = self.session('update-ref', 'refs/heads/beta', ahead, base)         # beta moved meanwhile
         self.assertNotEqual(code, 0)
-        self.assertIn('beta only moves forward', said)
-        code, said = self.plain_session('update-ref', '-d', 'refs/heads/beta')
+        self.assertIn('but expected', said)
+        git(self.root, 'checkout', '-q', '--orphan', 'other')
+        apart = self.commit('Unrelated')
+        code, said = self.session('update-ref', 'refs/heads/beta', apart, ahead)        # not a fast-forward
         self.assertNotEqual(code, 0)
-        self.assertIn('beta is never deleted', said)
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/lane', base)[0], 0)  # any other branch moves
-        code, said = self.plain_session('update-ref', 'refs/heads/master', head)
+        self.assertIn('only moves forward', said)
+        code, said = self.session('update-ref', '-d', 'refs/heads/beta')
         self.assertNotEqual(code, 0)
-        self.assertIn('master moves only at a release', said)
-        self.assertEqual(self.plain_session('update-ref', 'refs/heads/master', head, land='1')[0], 0)
-        self.assertEqual(self.plain_session('pack-refs', '--all')[0], 0)  # storage only
-        self.assertEqual(self.plain_session('gc', '-q')[0], 0)
-        self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout.strip(), head)
-
+        self.assertIn('never deleted', said)
+        self.assertEqual(self.session('update-ref', 'refs/heads/lane', apart)[0], 0)      # any other branch moves
+        master = 'refs/heads/master'
+        self.assertEqual(self.session('branch', '-f', 'master', base, land='1')[0], 0)
+        code, said = self.session('update-ref', master, ahead)
+        self.assertNotEqual(code, 0)
+        self.assertIn('only at a release', said)
+        self.assertEqual(self.session('update-ref', master, ahead, land='1')[0], 0)
+        self.assertEqual(self.session('pack-refs', '--all')[0], 0)                      # storage only
+        self.assertEqual(self.session('gc', '-q')[0], 0)
+        self.assertEqual(git(self.root, 'rev-parse', 'beta').stdout.strip(), ahead)
 
 if __name__ == '__main__':
     unittest.main()

@@ -395,7 +395,6 @@ impl Leaf<'_> {
     fn gif_extension(&mut self, spec: &Spec) -> std::result::Result<Vec<(u8, Vec<u8>)>, Fault> {
         let bytes = if let Some(file) = spec.get(":file") {
             let name = String::from_utf8_lossy(self.vm.str_view(file).unwrap().bytes()).into_owned();
-            // TODO(#436): an image file read by path, unpaired, until the shared-read slice
             match self.image_find_file(&name)?.and_then(|path| crate::host::read_file(path).ok()) { Some(b) => b, None => return Ok(vec![]) }
         } else {
             spec.get(":data").and_then(|d| self.vm.str_view(d)).map_or(vec![], |s| s.bytes().to_vec())

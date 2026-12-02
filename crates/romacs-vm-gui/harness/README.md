@@ -612,7 +612,7 @@ paint when they change nothing, or do not when they do, and one whose
 step waits inside its change, running a timer or a redisplay there,
 which would count its waiting as its work. Improvements pass against the
 committed bars. A new metric passes with a `no bar yet` line.
-`--write-bars FILE` requires branch `beta` or `ROMACS_TRUNK_JOB=1`.
+`--write-bars FILE` requires branch `beta` or `FORGE_TRUNK_JOB=1`.
 The nightly jobs run `tools/record-stage-bars display` and
 `tools/record-stage-bars render` with the pinned toolchain, compositor and
 `CARGO_TARGET_DIR`. A successful run publishes new figures and tighter limits.
@@ -805,7 +805,8 @@ PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
 The other app binary flags default to PATH lookups.
 
 ```sh
-nice -n 19 ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
+forge run --class light --nice 19 --wait --timeout 24 -- \
+  ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
     --romacs "$ROMACS" --runtime "$RUNTIME" \
     --compositor "$out/compositor/bin/labwc" --native "$out/native" \
     --output "$out" --refresh 120
@@ -832,12 +833,13 @@ initial parse and fontification in the insertion buffer and the harness
 waits for a stable blank starting cell. Both run modes use one held press.
 The driver verifies that the Wayland seat advertises 30 Hz repeat after
 300 ms. The report includes the observed gap to the first repeated
-letter and the steady repeat interval. Run `timed
---quiet-window` separately for `--refresh 120` and `--refresh 240` only
-during an authorized quiet window while
-`~/.local/state/romacs/quiet.HOLD` exists. Allow a separate window budget
-for each refresh. Timed refuses unverified compositor cadence. Smoke
-labels every report and permits a loaded host.
+letter and the steady repeat interval. Run `timed` separately for
+`--refresh 120` and `--refresh 240`, once the host is quiet: wait for
+the 1-minute load average to stay below 4. Each session records the
+1-minute load at its start and end in its rows' detail, and a timed
+session above 8 at either is marked SMOKE there. Timed refuses
+unverified compositor cadence. Smoke labels every report and permits a
+loaded host.
 
 The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
 heartbeat keeps output presents observable when the client is idle.
@@ -854,12 +856,15 @@ the terminal moves its own cursor. The destination is where the caret
 settles after the key. `tL` is the first present at or after the key
 that shows the caret there. The key is refused when the caret was not
 at its origin before it, when a present before its arrival has no
-pixels, or when it moved other than one cell forward on its row or one
-row down. A move down may change column, because a shorter line pulls
-the caret left. Between keys the caret returns to its origin with C-b,
+pixels, when it moved other than one cell forward on its row or one
+row down, or when its present shows two carets (more than two empty columns or rows
+inside the magenta box). A move down may change column, because a
+shorter line pulls the caret left, and the caret's size, because a
+heading row is taller. Between keys the caret returns to its origin with C-b,
 C-p, Left or Up, or the terminal's out-of-band reset. The down rows read
 a narrow column of rows below the caret, and the held one reaches as
-many rows as its repeats. The wrap row says how many keys landed on a
+many rows as its repeats, each up to half again the origin row's
+height. The wrap row says how many keys landed on a
 continuation row: ink right of the caret on a row whose line is blank.
 A held motion row counts each step as a held letter row counts letters.
 Its key is held 510 ms, for about seven steps, shorter than a held
