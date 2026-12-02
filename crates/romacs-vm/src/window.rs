@@ -292,7 +292,7 @@ impl Vm {
     /// How text inserted at a window's point moves its old point:
     /// `window-point-insertion-type' in the window's BUFFER.
     pub(crate) fn window_point_bias(&mut self, buffer: Value) -> Result<anchors::Bias> {
-        let slot = self.slot("window-point-insertion-type");
+        let slot = self.known_slot(Known::WindowPointInsertionType);
         Ok(if self.value_in_buffer(slot, buffer)? == Value::NIL { anchors::Bias::Left } else { anchors::Bias::Right })
     }
     fn window_marker(&mut self, buffer: Value, position: Value) -> Result<Value> {
@@ -526,21 +526,21 @@ impl Vm {
         // Without KEEP-MARGINS the window takes the buffer's margin widths
         // (src/window.c:4397), independently of the guard above.
         if !keep {
-            let width = |vm: &mut Self, name: &str| -> Result<u32> {
-                let slot = vm.slot(name);
+            let width = |vm: &mut Self, name: Known| -> Result<u32> {
+                let slot = vm.known_slot(name);
                 let value = vm.value_in_buffer(slot, buffer)?;
                 Ok(value.integer_value().and_then(|n| u32::try_from(n).ok()).unwrap_or(0))
             };
-            let (left, right) = (width(self, "left-margin-width")?, width(self, "right-margin-width")?);
+            let (left, right) = (width(self, Known::LeftMarginWidth)?, width(self, Known::RightMarginWidth)?);
             let w = self.window_mut(v)?;
             w.left_margin = left;
             w.right_margin = right;
             // ... and, unless its fringes are persistent, the buffer's
             // fringe widths (window.c:4401).
             if !self.window(v)?.fringes_persistent {
-                let value = |vm: &mut Self, name: &str| -> Result<Value> { let slot = vm.slot(name); vm.value_in_buffer(slot, buffer) };
-                let widths = [value(self, "left-fringe-width")?, value(self, "right-fringe-width")?];
-                let outside = value(self, "fringes-outside-margins")?;
+                let value = |vm: &mut Self, name: Known| -> Result<Value> { let slot = vm.known_slot(name); vm.value_in_buffer(slot, buffer) };
+                let widths = [value(self, Known::LeftFringeWidth)?, value(self, Known::RightFringeWidth)?];
+                let outside = value(self, Known::FringesOutsideMargins)?;
                 self.set_window_fringes(v, widths, outside != Value::NIL && outside != Value::UNBOUND, None)?;
             }
         }

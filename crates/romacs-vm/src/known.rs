@@ -71,6 +71,17 @@ known! {
     SelectionChangeFunctions = "window-selection-change-functions",
     StateChangeFunctions = "window-state-change-functions",
     ChangeSeen = "#:vm2-window-change-seen",
+    LeftMarginWidth = "left-margin-width",
+    RightMarginWidth = "right-margin-width",
+    LeftFringeWidth = "left-fringe-width",
+    RightFringeWidth = "right-fringe-width",
+    FringesOutsideMargins = "fringes-outside-margins",
+    WindowPointInsertionType = "window-point-insertion-type",
+    RecordWindowBuffer = "record-window-buffer",
+    RunWindowScrollFunctions = "run-window-scroll-functions",
+    // What `find_field' reads (prim/leaf/field.rs).
+    Field = "field",
+    Boundary = "boundary",
     // What the command step, its turn, its prologue and the idle round read, write or call (command_loop/).
     ThisCommand = "this-command",
     RealThisCommand = "real-this-command",
