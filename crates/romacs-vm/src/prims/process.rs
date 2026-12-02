@@ -496,7 +496,7 @@ fn proc_wait(call, wait_proc: Value, just_this_one: Value, seconds: Value; optio
 /// The select's SECONDS: nil (forever) or a number.
 fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
     if seconds == Value::NIL { return Ok(None) }
-    cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or(Fault::Wrong("numberp", seconds))).map(Some)
+    cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds))).map(Some)
 }
 
 /// `romacs--proc-select''s arguments in the registers from START, ARGC of
