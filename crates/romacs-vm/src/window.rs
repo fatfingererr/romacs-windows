@@ -33,6 +33,7 @@ window_names! {
     SizeChangeFunctions = "window-size-change-functions",
     SelectionChangeFunctions = "window-selection-change-functions",
     StateChangeFunctions = "window-state-change-functions",
+    ChangeSeen = "#:vm2-window-change-seen",
 }
 impl Vm {
     /// NAME's slot, resolved on first use.

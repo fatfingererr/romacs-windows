@@ -69,10 +69,12 @@ fn redisplay_runs_window_change_functions() {
 /// The redisplay's gate before the Lisp: a frame snapshot that follows a
 /// change only body sizes see (the mode line hidden) runs the size-change
 /// functions, a buffer switch across a collection runs the buffer-change
-/// functions, and a snapshot of an unchanged frame runs none.
+/// functions, and a snapshot of an unchanged frame runs none. Every
+/// collection moves the heap, which the gate's kept objects follow.
 #[test]
 fn frame_snapshots_run_window_change_functions_on_changes() {
     let mut vm = gnu_lisp(&[]);
+    vm.set_gc_moving(true);
     vm.eval_source(&tree_lisp::text("vm/window-change.el")).unwrap();
     vm.eval_source(r#"(progn (delete-other-windows) (switch-to-buffer (get-buffer-create "wc-a")) (setq wc-log nil))"#).unwrap();
     // The first snapshot lays the frame out at its size, a size change.
