@@ -1627,10 +1627,6 @@ pub struct Vm {
     /// Blocking waits reached where no other turn could run (`Vm::block`).
     // GC_CLASS(Free)
     unswitchable_waits: u64,
-    /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
-    /// the evaluator's quit polls (quit.rs).
-    // GC_CLASS(Free)
-    quit_slots: [usize; 3],
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
@@ -2069,7 +2065,6 @@ impl Vm {
             force_quit_count: 0,
             deferred_escapes: 0,
             unswitchable_waits: 0,
-            quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
@@ -2297,7 +2292,7 @@ impl Vm {
     /// this order: the quit polls', the face primitives', `debug-on-event''s
     /// and the user signals', and the echo guard's public functions.
     fn capture_symbol_slots(&mut self) {
-        self.quit_slots = ["quit-flag", "inhibit-quit", "throw-on-input"].map(|name| self.slot(name));
+        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
         for k in [K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth, K::TimerList,

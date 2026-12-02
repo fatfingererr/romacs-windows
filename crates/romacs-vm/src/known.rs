@@ -309,6 +309,8 @@ known! {
     Minimum = "minimum",
     Forever = "forever",
     Idle = "idle",
+    // What the evaluator's quit polls read (quit.rs).
+    ThrowOnInput = "throw-on-input",
     // What a debug event and the echo area read (quit.rs, host_input.rs).
     DebugOnEvent = "debug-on-event",
     Sigusr2 = "sigusr2",

@@ -19,7 +19,11 @@
 //! is cleared and `quit' signalled, or, when it is `throw-on-input''s tag,
 //! thrown to. A third press while one is still pending clears
 //! `inhibit-quit' first, GNU's forced quit for a graphical frame.
-use crate::{Value, Vm, threaded::Escape};
+use crate::{Known, Value, Vm, threaded::Escape};
+
+/// `quit-flag', `inhibit-quit' and `throw-on-input', the variables the
+/// evaluator's quit polls read, resolved as the VM starts.
+pub(crate) const QUIT_NAMES: [Known; 3] = [Known::QuitFlag, Known::InhibitQuit, Known::ThrowOnInput];
 use romacs_display_protocol::frame_time::EventTime;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -226,7 +230,7 @@ impl Vm {
     /// so this is the dynamic value. Unbound reads as nil.
     #[inline(always)]
     pub(crate) fn quit_variables(&self) -> [Value; 3] {
-        self.quit_slots.map(|slot| match self.var(slot) { v if v == Value::UNBOUND => Value::NIL, v => v })
+        QUIT_NAMES.map(|k| match self.var(self.known_captured(k)) { v if v == Value::UNBOUND => Value::NIL, v => v })
     }
 
     /// The quit signal the host's input thread shares with this evaluator.
@@ -240,7 +244,7 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn quit_due(&self) -> bool {
         let (pressed, busy) = self.mutator.quit.state();
-        pressed || (busy && self.var(self.quit_slots[0]) != Value::NIL && self.var(self.quit_slots[0]) != Value::UNBOUND)
+        pressed || (busy && self.var(self.known_captured(Known::QuitFlag)) != Value::NIL && self.var(self.known_captured(Known::QuitFlag)) != Value::UNBOUND)
     }
 
     /// Whether a native loop's entry should stop before it starts, as
