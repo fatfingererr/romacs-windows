@@ -64,6 +64,10 @@ pub(crate) struct WaitRecord {
     /// timers, filters and sentinels around it.
     #[expect(dead_code, reason = "read by the turn scheduler that parks waits (lane erlang-elisp)")]
     pub(crate) pumps: bool,
+    /// Reserved for the host input funnel: the host's keys and events end
+    /// the wait too. No wait sets it yet, and `Vm::block` does not read it.
+    #[expect(dead_code, reason = "reserved for the host input funnel (lane erlang-elisp)")]
+    pub(crate) input: bool,
 }
 
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
@@ -83,12 +87,12 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false, input: false }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false, input: false }
     }
     /// The time left until its deadline (None, for ever).
     fn left(&self) -> Option<Duration> {
