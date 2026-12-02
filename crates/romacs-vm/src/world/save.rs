@@ -301,10 +301,11 @@ pub fn live_key(world: &[u8; 32], generation: u32) -> [u8; 32] {
 /// (`Vm::live_image_forget`); one that crashed left them.
 fn sweep_dead(dir: &std::path::Path) {
     // HOST(thread): the writer's thread, which holds no session's Vm, lists the images' directory
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = crate::host::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(image_pid) else { continue };
+        // HOST(std::process::id, pure): this session's images are its own, never swept
         let alive = pid == std::process::id() || i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_none_or(|pid| {
             // HOST(rustix::process, pure): signal 0 asks only whether PID is a process; it sends nothing
             rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)

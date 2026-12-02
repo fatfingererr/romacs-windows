@@ -33,8 +33,9 @@ impl Lock for Saving {
 /// Its memory file, while it is open.
 static SAVE_BACKING: std::sync::Mutex<Option<OwnedFd>> = std::sync::Mutex::new(None);
 /// The thread dropping the last pass's pages, until it is joined: the next
-/// pass opens the arena once they are dropped.
-static RESETTING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+/// pass opens the arena once they are dropped, and keeps its zero mark
+/// unless the thread says every one was (`drop_pages`).
+static RESETTING: std::sync::Mutex<Option<std::thread::JoinHandle<bool>>> = std::sync::Mutex::new(None);
 
 thread_local! {
     /// Whether this thread asked for the save arena (`Routing`).
@@ -98,15 +99,13 @@ impl Drop for Routing {
 /// pass's pages are still being dropped (a wait the caller never makes: it
 /// tries again later), the heap is no arena, or no range could be had.
 pub fn open_save() -> Result<(), String> {
-    {
+    let emptied = {
         let mut resetting = RESETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if resetting.as_ref().is_some_and(|thread| !thread.is_finished()) {
             return Err("the last pass's save arena is still being emptied".into());
         }
-        if let Some(reset) = resetting.take() {
-            let _ = reset.join();
-        }
-    }
+        resetting.take().is_some_and(|reset| reset.join().unwrap_or(false))
+    };
     if state() != ARENA {
         return Err("the heap is no arena".into());
     }
@@ -115,14 +114,15 @@ pub fn open_save() -> Result<(), String> {
     }
     let mut locked = LockedOn::<Saving>::take();
     let Some(mut heap) = locked.heap(&SAVE_ARENA) else { return Err("no save arena".into()) };
-    let (base, reserve) = (heap.base, heap.reserve);
+    let (base, reserve, zero) = (heap.base, heap.reserve, heap.zero);
     *heap.header = bytemuck::Zeroable::zeroed();
     heap.magic = MAGIC;
     heap.base = base;
     heap.reserve = reserve;
     heap.top = base + HEADER_BYTES;
-    heap.zero = heap.top;
-    heap.dirty = heap.top;
+    // What the last pass touched reads as zero only once dropped.
+    heap.zero = if emptied { heap.top } else { zero.max(heap.top) };
+    heap.dirty = heap.zero;
     ROUTE.fetch_or(SAVING, Ordering::Release);
     Ok(())
 }
@@ -160,14 +160,15 @@ fn map_save() -> Result<(), String> {
 }
 
 /// End a pass's hold on the save arena: no thread routes to it from now
-/// on, and a thread of its own, at idle priority, drops the pages the pass
-/// touched from its memory file, a piece at a time. The arena stays
-/// mapped: mapping and unmapping it every pass held the address-space lock
-/// the render thread's faults wait on. What it held is given up: nothing
+/// on, and a thread of its own, at idle priority, drops every page the
+/// pass touched, up to its zero mark, from its memory file, a piece at a
+/// time: a page released above the top kept its bytes there. The arena
+/// stays mapped: mapping and unmapping it every pass held the
+/// address-space lock the render thread's faults wait on. What it held is given up: nothing
 /// outside the copy it held refers into it.
 pub fn close_save() {
     let mut locked = LockedOn::<Saving>::take();
-    let used = locked.heap(&SAVE_ARENA).map(|heap| (heap.base, heap.top.max(heap.dirty)));
+    let used = locked.heap(&SAVE_ARENA).map(|heap| (heap.base, heap.zero));
     ROUTE.fetch_and(!SAVING, Ordering::Release);
     drop(locked);
     let Some((base, used)) = used else { return };
@@ -175,7 +176,7 @@ pub fn close_save() {
     let reset = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
         // As the writer's: the session's threads first.
         crate::host::lower_priority(crate::host::Priority::Idle);
-        drop_pages(HEADER_BYTES, used - base);
+        drop_pages(HEADER_BYTES, used - base)
     });
     if let Ok(reset) = reset {
         *RESETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reset);
@@ -183,22 +184,19 @@ pub fn close_save() {
 }
 
 /// How much of the memory file is dropped at once (`drop_pages`).
-const PIECE: u64 = 32 << 20;
+const PIECE: usize = 32 << 20;
 
 /// Drop the save arena's memory file's pages from offset FROM to TO, a
 /// piece at a time: each reads as zero again, and the file holds nothing
-/// there.
-fn drop_pages(from: usize, to: usize) {
-    let (mut at, to) = (from as u64, to as u64);
-    while at < to {
-        let len = PIECE.min(to - at);
-        if let Some(fd) = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
-            let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-            // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
-            let _ = rustix::fs::fallocate(fd, punch, at, len);
-        }
-        at += len;
-    }
+/// there. Whether every piece was dropped.
+fn drop_pages(from: usize, to: usize) -> bool {
+    let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(fd) = backing.as_ref() else { return false };
+    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
+    (from..to).step_by(PIECE).all(|at| {
+        // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
+        rustix::fs::fallocate(fd, punch, at as u64, PIECE.min(to - at) as u64).is_ok()
+    })
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set
