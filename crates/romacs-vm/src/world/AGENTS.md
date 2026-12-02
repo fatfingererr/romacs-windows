@@ -56,5 +56,5 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
   addresses in one step doubled a pass's longest step (measured).
 - A copy reads cells and locks in place (`try_borrow`, `try_lock`): it
   dirtied no measurable page of the world's image over a pass.
-- Images go to the runtime directory, in memory, never synced: on a
-  compressed, encrypted disk their write-out took a CPU from typing.
+- Images go to /dev/shm, in memory, never synced: on a compressed,
+  encrypted disk their write-out took a CPU from typing (measured).

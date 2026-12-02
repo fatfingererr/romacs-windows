@@ -144,7 +144,7 @@ impl Vm {
     }
     /// The top-level frame FRAME is, or is a descendant of.
     pub(super) fn top_frame(&self, frame: Value) -> Value {
-        self.frame_ancestors(frame).last().copied().unwrap_or(frame)
+        self.frame_chain(frame).last().unwrap_or(frame)
     }
     /// The selected frame's top-level frame, unbound before
     /// `ensure_windows'.
@@ -155,7 +155,7 @@ impl Vm {
     /// The live frame whose display identity is ID: what code that runs
     /// Lisp keeps across it, as a collection may move the frame.
     pub(super) fn frame_of_id(&self, id: u64) -> Result<Value> {
-        self.frames().into_iter().find(|&f| self.frame(f).is_ok_and(|f| f.id == id)).ok_or_else(|| format!("no live frame {id}"))
+        self.frame_list().find(|&f| self.frame(f).is_ok_and(|f| f.id == id)).ok_or_else(|| format!("no live frame {id}"))
     }
     /// Top-level frame ROOT's native geometry.
     pub(super) fn top_geometry(&self, root: Value) -> Result<TopGeometry> {
@@ -187,13 +187,16 @@ impl Vm {
     }
     /// Live frames, newest first.
     pub(super) fn frames(&self) -> Vec<Value> {
-        let mut out = vec![];
+        self.frame_list().collect()
+    }
+    /// Live frames, newest first, read in place: no copy of the list.
+    pub(super) fn frame_list(&self) -> impl Iterator<Item = Value> + '_ {
         let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.var(i));
-        while let Ok((frame, rest)) = self.cons_pair(tail) {
-            out.push(frame);
+        std::iter::from_fn(move || {
+            let (frame, rest) = self.cons_pair_if(tail)?;
             tail = rest;
-        }
-        out
+            Some(frame)
+        })
     }
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);
@@ -201,14 +204,12 @@ impl Vm {
         self.set_var(slot, list);
     }
     /// FRAME's parent chain, nearest first.
-    pub(super) fn frame_ancestors(&self, mut frame: Value) -> Vec<Value> {
-        let mut out = vec![];
-        while let Ok(f) = self.frame(frame) {
-            if f.parent == Value::NIL { break; }
-            out.push(f.parent);
-            frame = f.parent;
-        }
-        out
+    pub(super) fn frame_ancestors(&self, frame: Value) -> Vec<Value> {
+        self.frame_chain(frame).skip(1).collect()
+    }
+    /// FRAME, then its parent chain, nearest first.
+    fn frame_chain(&self, frame: Value) -> impl Iterator<Item = Value> + '_ {
+        std::iter::successors(Some(frame), |&f| self.frame(f).ok().map(|f| f.parent).filter(|&parent| parent != Value::NIL))
     }
     pub(super) fn allocate_initial_frame(&mut self, root: Value, minibuffer: Value) -> Result<()> {
         let (undecided, no_conversion) = (self.intern("undecided"), self.intern("no-conversion"));
@@ -565,36 +566,40 @@ impl Vm {
     }
     /// Whether FRAME shows: it and its ancestors are live and visible.
     pub(super) fn frame_shown(&self, frame: Value) -> bool {
-        std::iter::once(frame).chain(self.frame_ancestors(frame)).all(|f| self.frame(f).is_ok_and(|f| f.visible && f.live))
+        self.frame_chain(frame).all(|f| self.frame(f).is_ok_and(|f| f.visible && f.live))
     }
     /// FRAME's outer position in the top-level frame.
     pub(super) fn frame_origin(&self, frame: Value) -> Result<(i32, i32)> {
-        std::iter::once(frame).chain(self.frame_ancestors(frame))
-            .try_fold((0, 0), |(x, y), f| self.frame(f).map(|f| (x + f.left, y + f.top)))
+        self.frame_chain(frame).try_fold((0, 0), |(x, y), f| self.frame(f).map(|f| (x + f.left, y + f.top)))
     }
     /// Top-level frame ROOT's live descendants in stacking order, lowest
     /// first: a frame's children above it, siblings by creation unless
     /// raised or lowered. GNU leaves stacking to the window manager;
     /// `z-group' is not read.
     pub(crate) fn child_frames_bottom_up(&self, root: Value) -> Vec<Value> {
-        self.stacked(self.frames().into_iter()
-            .filter(|&f| f != root && self.frame(f).is_ok_and(|f| f.live) && self.top_frame(f) == root).collect())
+        let mut frames: Vec<Value> = self.frame_list()
+            .filter(|&f| f != root && self.frame(f).is_ok_and(|f| f.live) && self.top_frame(f) == root).collect();
+        self.stack(&mut frames);
+        frames
     }
     /// Those of `child_frames_bottom_up' that show (`frame_shown'), in
     /// that order: what a frame snapshot of ROOT paints over its windows.
-    pub(crate) fn shown_child_frames(&self, root: Value) -> Vec<Value> {
-        self.stacked(self.frames().into_iter()
-            .filter(|&f| f != root && self.frame_shown(f) && self.top_frame(f) == root).collect())
+    /// OUT gets them, emptied first: a caller that keeps OUT allocates
+    /// nothing once it has held the most frames shown.
+    pub(crate) fn shown_child_frames(&self, root: Value, out: &mut Vec<Value>) {
+        out.clear();
+        out.extend(self.frame_list().filter(|&f| f != root && self.frame_shown(f) && self.top_frame(f) == root));
+        self.stack(out);
     }
-    /// FRAMES, child frames, lowest first.
-    fn stacked(&self, mut frames: Vec<Value>) -> Vec<Value> {
-        frames.sort_by_cached_key(|&f| (self.frame_ancestors(f).len(), self.frame(f).map_or(0, |f| f.z)));
-        frames
+    /// FRAMES, child frames, lowest first. A stable sort of up to 20
+    /// frames sorts in place.
+    fn stack(&self, frames: &mut [Value]) {
+        frames.sort_by_key(|&f| (self.frame_chain(f).count(), self.frame(f).map_or(0, |f| f.z)));
     }
     /// The live child frame of top-level frame ROOT hosting its
     /// minibuffer window.
     pub(crate) fn minibuffer_host(&self, root: Value) -> Option<Value> {
-        self.frames().into_iter().find(|&f| self.frame(f).is_ok_and(|x| x.live && x.hosts_minibuffer) && self.top_frame(f) == root)
+        self.frame_list().find(|&f| self.frame(f).is_ok_and(|x| x.live && x.hosts_minibuffer) && self.top_frame(f) == root)
     }
     /// Let child frame HOST of top-level frame ROOT show ROOT's minibuffer
     /// window on its top edge, or with None give the window back its line

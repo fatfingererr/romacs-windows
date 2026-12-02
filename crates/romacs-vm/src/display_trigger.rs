@@ -143,43 +143,61 @@ impl Vm {
     fn stale_shown(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Option<&'static str>> {
         if let Some(why) = self.frame_stamps()?.differs(&accepted.stamps) { return Ok(Some(why)); }
         let root = self.frame_of_id(accepted.stamps.frame)?;
-        let mut leaves = vec![];
-        if let Some(why) = self.stale_frame(root, shown, &mut leaves)? { return Ok(Some(why)); }
-        for leaf in leaves {
-            if let Some(why) = self.stale_window(leaf)? { return Ok(Some(why)); }
-        }
+        let mut lists = std::mem::take(&mut self.display_state.trigger);
+        let found = self.stale_windows(root, shown, &mut lists);
+        lists.clear();
+        self.display_state.trigger = lists;
+        if let Some(why) = found? { return Ok(Some(why)); }
         self.stale_bars(accepted, root, shown)
     }
-    /// What of top-level frame ROOT's own state SHOWN no longer paints:
-    /// its windows, its child frames' places, its fonts. LEAVES gets the
-    /// windows found, the frame's and then its child frames'.
-    fn stale_frame(&mut self, root: Value, shown: &FrameSnapshot, leaves: &mut Vec<Leaf>) -> Result<Option<&'static str>> {
-        for id in self.frame_window_ids(root)? {
-            if let Some(found) = self.shown_leaf(id)? { leaves.push(Leaf::of(id, found)); }
+    /// What of top-level frame ROOT and the windows it shows SHOWN no
+    /// longer paints, the frame first.
+    fn stale_windows(&mut self, root: Value, shown: &FrameSnapshot, lists: &mut TriggerLists) -> Result<Option<&'static str>> {
+        if let Some(why) = self.stale_frame(root, shown, lists)? { return Ok(Some(why)); }
+        for &leaf in &lists.leaves {
+            if let Some(why) = self.stale_window(leaf)? { return Ok(Some(why)); }
         }
-        if !leaves.iter().map(|leaf| leaf.id).eq(shown.windows.iter().map(|w| w.snapshot.id)) { return Ok(Some("windows")); }
-        if self.shown_children(root, leaves)? != children_of(shown) { return Ok(Some("child frames")); }
+        Ok(None)
+    }
+    /// What of top-level frame ROOT's own state SHOWN no longer paints:
+    /// its windows, its child frames' places, its fonts. LISTS' leaves get
+    /// the windows found, the frame's and then its child frames'.
+    fn stale_frame(&mut self, root: Value, shown: &FrameSnapshot, lists: &mut TriggerLists) -> Result<Option<&'static str>> {
+        self.frame_window_ids(root, &mut lists.ids)?;
+        self.push_shown_leaves(lists)?;
+        if !lists.leaves.iter().map(|leaf| leaf.id).eq(shown.windows.iter().map(|w| w.snapshot.id)) { return Ok(Some("windows")); }
+        if self.stale_children(root, shown, lists)? { return Ok(Some("child frames")); }
         let fontsets = self.fontset_state();
         if !std::sync::Arc::ptr_eq(&fontsets, &shown.fontsets) && fontsets != shown.fontsets { return Ok(Some("fontsets")); }
         Ok((self.no_font_display() != shown.no_font).then_some("no-font display"))
     }
-    /// Top-level frame ROOT's visible child frames, lowest first: each one's
-    /// id, place and size, and the windows it shows, which LEAVES gets.
-    fn shown_children(&mut self, root: Value, leaves: &mut Vec<Leaf>) -> Result<Vec<ShownChild>> {
-        let mut children = vec![];
-        for frame in self.shown_child_frames(root) {
+    /// LISTS' leaves get those of the windows in its ids that show.
+    fn push_shown_leaves(&mut self, lists: &mut TriggerLists) -> Result<()> {
+        for &id in &lists.ids {
+            if let Some(found) = self.shown_leaf(id)? { lists.leaves.push(Leaf::of(id, found)); }
+        }
+        Ok(())
+    }
+    /// Whether top-level frame ROOT's visible child frames, lowest first,
+    /// differ from SHOWN's: each one's id, place and size, and the windows
+    /// it shows, which LISTS' leaves get.
+    fn stale_children(&mut self, root: Value, shown: &FrameSnapshot, lists: &mut TriggerLists) -> Result<bool> {
+        self.shown_child_frames(root, &mut lists.frames);
+        if lists.frames.len() != shown.children.len() { return Ok(true); }
+        for (i, child) in shown.children.iter().enumerate() {
+            let frame = lists.frames[i];
             let (x, y) = self.frame_origin(frame)?;
             let f = self.frame(frame)?;
             let (id, width, height, hosts, child_root) = (f.id, f.width, f.height, f.hosts_minibuffer, f.root);
-            let mut windows = self.leaf_ids(child_root)?;
-            if hosts { windows.push(self.window(self.mini_window())?.id); }
-            let mut shown = vec![];
-            for window in windows {
-                if let Some(found) = self.shown_leaf(window)? { shown.push(window); leaves.push(Leaf::of(window, found)); }
-            }
-            children.push(ShownChild { id, x, y, width, height, windows: shown });
+            if (id, x, y, width, height) != (child.id, child.x, child.y, child.width, child.height) { return Ok(true); }
+            lists.ids.clear();
+            self.window_leaf_ids(child_root, &mut lists.ids)?;
+            if hosts { lists.ids.push(self.window(self.mini_window())?.id); }
+            let first = lists.leaves.len();
+            self.push_shown_leaves(lists)?;
+            if !lists.leaves[first..].iter().map(|leaf| leaf.id).eq(child.windows.iter().map(|w| w.snapshot.id)) { return Ok(true); }
         }
-        Ok(children)
+        Ok(false)
     }
     /// What window LEAF now shows differently from its last snapshot, which
     /// the published frame painted: its record (`ShownKey`), point,
@@ -270,21 +288,28 @@ fn pane_work(named: u64, picture: u64, composed: u64) -> PaneWork {
     if picture <= named { PaneWork::Settled } else if composed >= picture { PaneWork::Composed } else { PaneWork::Pending }
 }
 
-/// A visible child frame as a published frame shows it
-/// (`Vm::shown_children`).
-#[derive(Debug, PartialEq)]
-struct ShownChild {
-    id: u64,
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    windows: Vec<u64>,
+/// The lists a check walks, empty between checks and kept with their
+/// room (`DisplayState::trigger`): window ids, the windows that show, and
+/// child frames. Its Values live only within a check, as those of the
+/// lists each check built before did.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(super) struct TriggerLists {
+    ids: Vec<u64>,
+    leaves: Vec<Leaf>,
+    frames: Vec<Value>,
+}
+
+impl TriggerLists {
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.leaves.clear();
+        self.frames.clear();
+    }
 }
 
 /// A window the published frame shows, found live (`Vm::shown_leaf`): its
 /// id, the window, and its text area's width and height.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 struct Leaf {
     id: u64,
     window: Value,
@@ -296,14 +321,6 @@ impl Leaf {
     fn of(id: u64, (window, (_, _, width, height)): (Value, (u32, u32, u32, u32))) -> Self {
         Self { id, window, width, height }
     }
-}
-
-/// SHOWN's child frames as `Vm::shown_children` reads them.
-fn children_of(shown: &FrameSnapshot) -> Vec<ShownChild> {
-    shown.children.iter().map(|child| ShownChild {
-        id: child.id, x: child.x, y: child.y, width: child.width, height: child.height,
-        windows: child.windows.iter().map(|w| w.snapshot.id).collect(),
-    }).collect()
 }
 
 #[cfg(test)]
