@@ -3,11 +3,9 @@ import io
 import json
 from pathlib import Path
 import runpy
-import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
 
 
 HOOK = Path(__file__).resolve().parents[1] / "forge-notify"
@@ -35,15 +33,20 @@ class ForgeNotifyTests(unittest.TestCase):
             r'Fix forward on your branch and resubmit.")',
         ])
 
-    @unittest.skipUnless(shutil.which("romacs"), "requires the Romacs client")
-    def test_missing_server_is_one_error_line(self):
+    def test_client_failure_is_one_error_line(self):
         main = runpy.run_path(str(HOOK))["main"]
-        stderr = io.StringIO()
-        with (
-            patch("sys.argv", [str(HOOK), "--server", f"missing-{uuid4().hex[:8]}"]),
-            patch("sys.stdin", io.StringIO(json.dumps(PAYLOAD))),
-            contextlib.redirect_stderr(stderr),
+        for outcome in (
+            {"return_value": subprocess.CompletedProcess([], 1, stderr="Connection refused\n")},
+            {"side_effect": FileNotFoundError("Client executable unavailable")},
         ):
-            self.assertEqual(main(), 1)
-        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
-        self.assertIn("server.sock", stderr.getvalue())
+            with self.subTest(outcome=outcome):
+                stderr = io.StringIO()
+                with (
+                    patch("sys.argv", [str(HOOK), "--server", "missing"]),
+                    patch("sys.stdin", io.StringIO(json.dumps(PAYLOAD))),
+                    patch("subprocess.run", **outcome) as run,
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    self.assertEqual(main(), 1)
+                run.assert_called_once()
+                self.assertEqual(len(stderr.getvalue().splitlines()), 1)
