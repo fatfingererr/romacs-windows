@@ -17,6 +17,7 @@ pub use romacs_imaging::{
 };
 pub(crate) mod media_budget;
 pub mod model;
+pub mod document;
 pub mod renderer;
 mod root_gpu_timing;
 pub mod scene_graph;

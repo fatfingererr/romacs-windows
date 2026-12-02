@@ -6,6 +6,7 @@
 use crate::Vm;
 
 mod models;
+mod documents;
 pub(crate) use models::Surfaces;
 
 /// An installed font face: GNU's font-entity, with styles in font.c's
@@ -184,6 +185,29 @@ pub trait DisplayHost {
     }
     /// Free surface ID once no presented frame shows it.
     fn free_surface(&mut self, _id: u32) {}
+    /// Create document view surface ID as DOCUMENT describes. It opens
+    /// asynchronously: its outcome comes back as a
+    /// [`crate::HostEvent::Document`].
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was created.
+    fn create_document(&mut self, _id: u32, _document: DocumentCreate) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+    /// Lisp's request for document view ID.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was sent.
+    fn update_document(&mut self, _id: u32, _change: romacs_display_protocol::document::DocumentChange) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+}
+
+/// What showing a document asks of the display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentCreate {
+    pub path: std::path::PathBuf,
+    pub password: Option<String>,
+    /// Logical pixels.
+    pub size: (u32, u32),
 }
 
 /// A display without native model support says so.

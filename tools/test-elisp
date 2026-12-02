@@ -159,8 +159,12 @@ def main():
             return 1
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
+    if result.returncode < 0:
+        # Killed by a signal (the OOM killer, a stop): no verdict on the tests.
+        print(f'Elisp host killed by signal {-result.returncode}: no verdict', file=sys.stderr)
+        return 2
     if result.returncode:
-        return result.returncode if result.returncode > 0 else 1
+        return result.returncode
     if result.stdout.splitlines().count(COMPLETE) != 1:
         print('Elisp host exited without completing the selected tests', file=sys.stderr)
         return 1

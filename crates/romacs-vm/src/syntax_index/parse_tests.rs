@@ -252,6 +252,40 @@ fn an_edit_rescans_one_leaf() {
     assert_eq!(index.stats.leaf_scans - cold, 0, "the edited leaf is the first, scanned plain at the start");
 }
 
+/// A parse of a small part of a fresh text cuts the leaves it reads, not
+/// the text: one of 64 in 1,600 leaves leaves the rest raw. It is the
+/// scanner's, and so is the parse of the whole text after it.
+#[test]
+fn a_small_parse_of_a_fresh_text_cuts_what_it_reads() {
+    let text: Vec<u8> = b"(a b) c\n".iter().copied().cycle().take(32_000).collect();
+    let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
+    let ppss = BTreeMap::new();
+    let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
+    for (from, to, leaves) in [(16_001, 17_281, 60..=80), (1, 1_281, 120..=150), (1, 32_001, 1_500..=1_700)] {
+        let mut expected = ParseState::default();
+        scanner.scan_sexps_forward(&mut expected, plain.pos(from), to, i64::MIN, false, 0).unwrap();
+        let mut served = ParseState::default();
+        assert!(index.parse(&mut scanner, text.len(), context.clone(), from, to, &mut served).unwrap());
+        assert_eq!(served, expected, "{from}..{to}");
+        assert!(leaves.contains(&index.leaves()), "{from}..{to} left {} leaves", index.leaves());
+    }
+}
+
+/// A parse of a small part of a text of 1,024 leaves or fewer cuts all of it.
+#[test]
+fn a_small_parse_of_a_small_text_cuts_it_whole() {
+    let text: Vec<u8> = b"(a b) c\n".iter().copied().cycle().take(18_000).collect();
+    let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
+    let ppss = BTreeMap::new();
+    let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
+    assert!(index.parse(&mut scanner, text.len(), context, 9_001, 9_101, &mut ParseState::default()).unwrap());
+    assert!((850..=950).contains(&index.leaves()), "{} leaves", index.leaves());
+}
+
 /// A text erased and filled again is cut into leaves again, and served.
 #[test]
 fn a_refilled_text_is_served_again() {

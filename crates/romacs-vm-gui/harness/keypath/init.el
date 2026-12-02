@@ -53,7 +53,7 @@ and open a blank span."
           (indent-to (string-to-number column))
         (indent-according-to-mode)))
     (end-of-line)
-    (save-excursion (insert (make-string 32 ?\s) suffix)))
+    (save-excursion (insert (make-string (string-to-number (getenv "KEYPATH_GAP")) ?\s) suffix)))
   (local-set-key [f8] #'keypath-warm)
   (recenter))
 
