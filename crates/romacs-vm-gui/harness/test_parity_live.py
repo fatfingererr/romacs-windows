@@ -89,7 +89,7 @@ class StopTests(unittest.TestCase):
             engine.processes = [subprocess.Popen(['sleep', '60']), engine.process]
             stopped = list(engine.processes)
             engine.stop()
-            self.assertEqual((engine.processes, engine.process), ([], None))
+            self.assertEqual(engine.processes, [])
             self.assertTrue(all(process.returncode is not None for process in stopped))
             engine.stop()
 

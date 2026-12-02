@@ -414,12 +414,12 @@ class Engine:
     def stop(self):
         """End what the engine started, last first: the editor's process
         group whole (`stop_group'), the compositor and the keyboard each
-        alone. Each is forgotten once stopped, so a second stop does nothing."""
+        alone. Each leaves the list once stopped, so a second stop does
+        nothing; `process' stays, for a caller that reads its pid after."""
         while self.processes:
             process = self.processes.pop()
             if process is getattr(self, 'process', None):
                 stop_group(process)
-                self.process = None
             else:
                 stop(process)
 
