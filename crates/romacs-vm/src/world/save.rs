@@ -316,8 +316,8 @@ impl Drop for Closing {
 /// image REPLACED: settled in the arena, written to a temporary file that
 /// is synced and renamed into place. The arena is dropped either way.
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, mut report: Report) -> Result<Written, String> {
-    crate::host::assert_off_mutator();
     let closing = Closing;
+    crate::host::assert_off_mutator();
     // HOST(Instant::now, pure): the writer's start, for the pass's report
     let start = std::time::Instant::now();
     let key = live_key(&asked.world, generation);
