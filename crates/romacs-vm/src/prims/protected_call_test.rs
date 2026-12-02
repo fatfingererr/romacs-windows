@@ -5,8 +5,8 @@
 use super::*;
 
 // (romacs--t2-protected CONDITIONS FUNCTIONS): call each of FUNCTIONS with
-// no arguments under CONDITIONS (keyboard.c safe_run_hook_funcall's
-// internal_condition_case_n), and return what each returned, or
+// no arguments under CONDITIONS, t or anything else for `(error)'
+// (keyboard.c safe_run_hook_funcall's internal_condition_case_n), and return what each returned, or
 // `(caught CONDITION . DATA)` for one that signalled, in order. A member
 // that returns `signal-in-then' makes the continuation itself signal,
 // outside the protection.
@@ -19,8 +19,11 @@ fn romacs_t2_protected(cx, conditions: Value, functions: Value) -> Step {
 fn call_next(cx: &mut Leaf<'_>, conditions: Value, tail: Value, results: Value) -> Next {
     let Some((f, rest)) = cx.pair(tail) else { return Ok(Step::Done(reversed(cx, results))) };
     let saved = cx.step_vec(&[conditions, rest, results]);
-    Ok(Step::Protected { f, args: Vec::new(), then: returned, caught, conditions, saved })
+    let protect = if conditions == Value::TRUE { &EVERYTHING } else { &ERRORS };
+    Ok(Step::Protected { f, args: Vec::new(), protect, saved })
 }
+const EVERYTHING: Protect = Protect { then: returned, caught, catches: Catches::Everything };
+const ERRORS: Protect = Protect { then: returned, caught, catches: Catches::Errors };
 
 fn returned(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let &[conditions, rest, results] = saved else { unreachable!("three saved registers") };
