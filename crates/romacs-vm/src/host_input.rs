@@ -192,11 +192,7 @@ impl Vm {
     /// diff while nothing it covers changed.
     pub(crate) fn run_window_change_functions(&mut self) -> Result<()> {
         if self.window_change_signature()? == self.window_change_seen { return Ok(()); }
-        let plan = crate::window::Windows::new(self).window_change_plan().map_err(|fault| match fault {
-            crate::prim::Fault::Error(text) => text,
-            crate::prim::Fault::Wrong(predicate, _) => format!("the window change diff: wrong type argument: {predicate}"),
-            _ => "the window change diff failed".to_string(),
-        })?;
+        let plan = crate::window::Windows::new(self).window_change_plan().map_err(crate::watchers::fault_text)?;
         if plan != Value::NIL {
             let run = "(lambda (plan) (and (fboundp 'romacs--window-change-run)
                          (unwind-protect
