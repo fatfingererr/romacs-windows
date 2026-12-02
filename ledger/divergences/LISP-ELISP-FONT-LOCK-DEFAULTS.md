@@ -1,0 +1,5 @@
+## Observable by a package: GNU Lisp written for the engine
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-ELISP-FONT-LOCK-DEFAULTS | Lisp modes' Font Lock setup | `lisp-mode-variables` builds `font-lock-defaults` with a backquote whose constant tail every Lisp mode's buffers share; `emacs-lisp-mode` pushes `cursor-sensor-functions` and `mouse-face` into that tail's `font-lock-extra-managed-props`, so once an Emacs Lisp buffer exists (the batch `*scratch*` is one) every `lisp-data-mode` buffer manages them too | `emacs-lisp-mode` changes a copy: a `lisp-data-mode` buffer's `font-lock-defaults` is what `lisp-mode-variables` wrote. **To a package:** a lisp-data buffer's `font-lock-extra-managed-props` is `(help-echo)`, not `(mouse-face cursor-sensor-functions help-echo)`; lisp-data-mode's keywords set neither property | The fontify worker digests the setup (`romacs-fontify--fingerprint`) and never runs emacs-lisp-mode: every lisp-data job was refused; `test/romacs/lisp/romacs-fontify-tests.el` pins it | <!-- symbols: lisp-mode-variables, emacs-lisp-mode, font-lock-defaults, font-lock-extra-managed-props -->
