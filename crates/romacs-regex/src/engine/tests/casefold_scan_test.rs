@@ -1,4 +1,5 @@
-//! Case-folded candidate scans in `re_search`.
+//! Candidate scans in `re_search`: the case-folded ones, and the unfolded
+//! backward memrchr scan.
 //!
 //! A case-folded search may skip a position only where the per-character loop
 //! would have skipped it.  These tests pin down the facts that make the fast
@@ -224,6 +225,35 @@ fn folded_scan_backward_finds_the_nearest_candidate_first() {
         ),
         "a long backward search builds the scan"
     );
+}
+
+/// An unfolded backward search whose candidates start with one of 1-3 ASCII
+/// bytes walks them with memrchr, nearest first, and answers as the
+/// exhaustive search: over multibyte text, at the text's end, and with the
+/// match bounded by the search start.
+#[test]
+fn sparse_backward_scan_agrees_with_exhaustive_candidates() {
+    crate::test_utils::init_test_tracing();
+    let mut text = "(defmacro one) é(defun two) ".as_bytes().to_vec();
+    text.extend(std::iter::repeat_n(b'x', 300));
+    text.extend_from_slice("ä(defmacro three)(def".as_bytes());
+    for source in ["defmacro", "(def\\(un\\|macro\\)", "[(x]def", "o\\'"] {
+        let mut cp = regex_compile(source, false, false).expect("compile");
+        cp.set_target_multibyte(true);
+        let search = |start: usize, bound: usize| {
+            re_search(&cp, &text, start, bound as isize - start as isize, &DefaultSyntaxLookup, start)
+                .map(|(pos, regs)| (pos, regs.end[0]))
+        };
+        for start in [text.len(), text.len() - 3, 340, 40, 20, 5, 0] {
+            for bound in [0, 3, 16] {
+                if bound > start {
+                    continue;
+                }
+                let exhaustive = with_fastmap_disabled(|| search(start, bound));
+                assert_eq!(search(start, bound), exhaustive, "{source:?} {start} -> {bound}");
+            }
+        }
+    }
 }
 
 /// A folded scan is built with the fastmap it folds: a rebaked fastmap never
