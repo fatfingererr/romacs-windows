@@ -312,11 +312,48 @@ proceed."
   (let ((session (romacs-agent-menu--session)))
     (romacs-agent-set-plan session (not (plist-get (romacs-agent-options session) :plan)))))
 
-(defun romacs-agent-menu--plan-label ()
-  "The plan mode entry: whether the chat's session plans now."
-  (if (when-let* ((summary (romacs-agent-log--summary))) (romacs-agent-summary-plan summary))
-      (concat "Plan mode: " (propertize "on" 'face 'bold))
-    (concat "Plan mode: " (propertize "off" 'face 'bold))))
+(defun romacs-agent-menu--mode-candidates (modes)
+  "Completion alist of (LABEL . ENTRY) for harness MODES."
+  (mapcar (lambda (entry)
+            (cons (or (plist-get (cdr entry) :label) (car entry)) entry))
+          modes))
+
+(defun romacs-agent-chat-permission-mode (mode)
+  "Switch this session to permission MODE among its harness's modes."
+  (interactive
+   (let* ((session (romacs-agent-menu--session))
+          (modes (or (romacs-agent-modes session)
+                     (user-error "%s offers no switchable modes" (romacs-agent-harness session))))
+          (rows (romacs-agent-menu--mode-candidates modes))
+          (current-kind (romacs-agent-mode-kind session))
+          (default (car (cl-find-if (lambda (row) (eq (plist-get (cddr row) :kind) current-kind)) rows)))
+          (table (lambda (string pred action)
+                   (if (eq action 'metadata)
+                       `(metadata
+                         (display-sort-function . identity)
+                         (annotation-function
+                          . ,(lambda (cand)
+                               (when-let* ((desc (plist-get (cddr (assoc cand rows)) :description)))
+                                 (concat "  " (propertize desc 'face 'completions-annotations))))))
+                     (complete-with-action action rows string pred))))
+          (choice (completing-read "Permission mode: " table nil t nil nil default)))
+     (list (car (cdr (assoc choice rows)))))
+   romacs-agent-log-mode)
+  (romacs-agent-set-mode (romacs-agent-menu--session) mode))
+
+(defun romacs-agent-menu--mode-label ()
+  "The mode entry: the session's current permission mode."
+  (let* ((summary (romacs-agent-log--summary))
+         (kind (and summary (romacs-agent-mode-kind-of
+                             (romacs-agent-summary-harness summary)
+                             (romacs-agent-summary-permission-mode summary)
+                             (romacs-agent-summary-plan summary)))))
+    (concat "Mode: " (propertize (if kind (symbol-name kind) "default") 'face 'bold))))
+
+(defun romacs-agent-menu--thinking-label ()
+  "The reasoning entry: how this chat shows agent thinking."
+  (let ((mode (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)))
+    (concat "Reasoning: " (propertize (pcase mode ('hide "hidden") (_ (symbol-name mode))) 'face 'bold))))
 
 (defun romacs-agent-menu--waits-p ()
   "Whether something waits on the user here: a request the chat shows
@@ -417,9 +454,12 @@ argument ALL, what every turn of the session did."
 
 (defun romacs-agent-menu--link (file)
   "Put a link to FILE at the composer's end, the chat's current."
-  (goto-char (point-max))
-  (unless (or (= (point) romacs-agent-log--input) (memq (char-before) '(?\s ?\n))) (insert " "))
-  (insert (romacs-agent-log-images-link file)))
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (goto-char (point-max))
+     (unless (or (= (point) romacs-agent-log--input) (memq (char-before) '(?\s ?\n))) (insert " "))
+     (insert (romacs-agent-log-images-link file)))
+   :show 'open))
 
 (defun romacs-agent-chat-attach (&optional ask)
   "Link a file in the composer, [image](PATH) for an image: the agent
@@ -431,7 +471,9 @@ session takes no commands from here, read a file name with image previews."
   (interactive "P" romacs-agent-log-mode)
   (if-let* ((type (and (not ask) (romacs-agent-log--commands-p) (romacs-attach-clipboard-image-type))))
       ;; At the composer's end, unless the draft is sent meanwhile.
-      (when (romacs-agent-log-attach-paste type (point-max) t)
+      (when (romacs-agent-log--edit-draft
+             (lambda () (romacs-agent-log-attach-paste type (point-max) t))
+             :show 'open)
         (message "Attaching the clipboard's image…"))
     (let* ((romacs-complete-file-preview t)
            (cwd (and (romacs-agent-log--commands-p) (romacs-agent-cwd romacs-agent-log--session)))
@@ -467,7 +509,7 @@ the session, the view."
   :group ("Runs on" :if #'romacs-agent-log--commands-p)
   "m" (#'romacs-agent-menu--model-label romacs-agent-chat-model)
   "E" (#'romacs-agent-menu--effort-label romacs-agent-chat-effort)
-  "P" (#'romacs-agent-menu--plan-label romacs-agent-chat-plan)
+  "P" (#'romacs-agent-menu--mode-label romacs-agent-chat-permission-mode)
   "H" ("Switch harness or model" romacs-agent-chat-handoff)
   "N" ("Next account with room" romacs-agent-chat-next-account)
   "z" ("Cancel the resume at its limit's reset" romacs-agent-chat-cancel-resume
@@ -498,6 +540,7 @@ the session, the view."
   "x" ("Stop" romacs-agent-chat-stop)
   "s" ("Settle and close" romacs-agent-chat-settle)
   :group "View"
+  "T" (#'romacs-agent-menu--thinking-label romacs-agent-log-toggle-thinking)
   "e" ("Earlier turns" romacs-agent-log-earlier)
   "w" ("Copy the entry at point" romacs-agent-log-copy))
 

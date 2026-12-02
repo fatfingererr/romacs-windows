@@ -10,6 +10,8 @@ mod retained_owner;
 mod frame_submission;
 #[path = "root_picture_reset_test.rs"]
 mod root_picture_reset;
+#[path = "window_switch_test.rs"]
+mod window_switch;
 
 use romacs_display_protocol::types::DisplayFrameId;
 

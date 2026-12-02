@@ -48,12 +48,14 @@
 (require 'romacs-working)
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-log-activity)
+(require 'romacs-agent-composer)
 
 ;; The actions the chat's menu offers on its session are the chat's of
 ;; before (romacs-agent-ui.el), which read the session from here too.
 (defvar romacs-agent-ui--session)
 (defvar romacs-agent-ui-changed-hook)
 (defvar romacs-agent-log-tables--target)
+(declare-function romacs-layer--root-frame "romacs-layer" ())
 (declare-function romacs-agent-log-attach-place "romacs-agent-log-attach" ())
 (declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-rounds-you "romacs-agent-log-rounds" (text))
@@ -103,6 +105,25 @@ whatever turns they are: a turn longer than that opens at its end."
 (defcustom romacs-agent-log-turns 10
   "How many of a session's latest turns its chat shows as it opens; the
 line above them brings earlier ones."
+  :type 'natnum :group 'romacs-agent)
+
+(defcustom romacs-agent-log-thinking-display 'summary
+  "How agent reasoning is shown in a chat transcript.
+`summary' shows a short preview of each reasoning block (up to
+`romacs-agent-log-thinking-lines' lines and
+`romacs-agent-log-thinking-width' columns) with an ellipsis; `full' shows
+all reasoning; `hide' hides reasoning blocks completely."
+  :type '(choice (const :tag "Short summary" summary)
+                 (const :tag "Full reasoning" full)
+                 (const :tag "Hidden" hide))
+  :group 'romacs-agent)
+
+(defcustom romacs-agent-log-thinking-lines 1
+  "How many lines of a reasoning block show in `summary' display."
+  :type 'natnum :group 'romacs-agent)
+
+(defcustom romacs-agent-log-thinking-width 96
+  "Maximum columns of the last visible line of a reasoning summary."
   :type 'natnum :group 'romacs-agent)
 
 ;;; Faces
@@ -210,7 +231,9 @@ gives it), or nil when they begin at the session's start.")
   (ended nil :documentation "Its output drawn while that work goes on.")
   (mark nil :documentation "A leading mark on older rows, before their tool text.")
   (indent 0 :documentation "The characters occupied by a subagent's bars.")
-  (task-ended nil :documentation "That work over before the call ended."))
+  (task-ended nil :documentation "That work over before the call ended.")
+  (thinking-start nil :documentation "Marker where a subagent's open reasoning run began.")
+  (thinking-folded nil :documentation "Non-nil once that subagent reasoning run crossed its summary cutoff."))
 
 (defvar-local romacs-agent-log--blocks nil
   "The calls drawn open, a table of `romacs-agent-log-call' by id.")
@@ -219,7 +242,15 @@ gives it), or nil when they begin at the session's start.")
   "The open call ID, or nil."
   (and id romacs-agent-log--blocks (gethash id romacs-agent-log--blocks)))
 
+(defun romacs-agent-log--close-subagent-thinking (block)
+  "End BLOCK's open subagent reasoning run and release its start marker."
+  (when-let* ((start (romacs-agent-log-call-thinking-start block)))
+    (set-marker start nil))
+  (setf (romacs-agent-log-call-thinking-start block) nil
+        (romacs-agent-log-call-thinking-folded block) nil))
+
 (defun romacs-agent-log--close-block (block)
+  (romacs-agent-log--close-subagent-thinking block)
   (set-marker (romacs-agent-log-call-under block) nil)
   (set-marker (romacs-agent-log-call-start block) nil)
   (remhash (romacs-agent-log-call-id block) romacs-agent-log--blocks))
@@ -233,7 +264,15 @@ gives it), or nil when they begin at the session's start.")
   (start nil :documentation "A marker where its text began, nil until its first text.")
   (at nil :documentation "A marker where its next text goes, before its line's newline.")
   (held 0 :documentation "The line breaks it ended in so far, held until text follows:
-a message ends with no trail of blank lines."))
+a message ends with no trail of blank lines.")
+  (thinking-folded nil :documentation "Non-nil once a thinking stream has crossed its summary cutoff."))
+
+(defvar-local romacs-agent-log--thinking-display nil
+  "This chat buffer's reasoning display mode: `summary', `full' or `hide'.")
+(defvar-local romacs-agent-log--thinking-overrides nil
+  "Non-nil when any reasoning block in this chat was toggled inline.")
+(defvar-local romacs-agent-log--thinking-applied nil
+  "Non-nil once reasoning invisibility rules were added to this buffer.")
 
 (defvar-local romacs-agent-log--stream nil
   "The `romacs-agent-log-stream' at the transcript's end, or nil.")
@@ -677,6 +716,63 @@ kind's closed."
       (romacs-agent-log--close-stream)
       (setq romacs-agent-log--stream (romacs-agent-log-stream--make :kind kind)))))
 
+(defconst romacs-agent-log--thinking-preview-invis '(romacs-agent-log-thinking-all)
+  "Invisibility tags on the preview prefix and newline of a reasoning block.")
+
+(defconst romacs-agent-log--thinking-tail-invis
+  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all)
+  "Invisibility tags on the folded tail of a reasoning block.")
+
+(defconst romacs-agent-log--thinking-collapsed-invis
+  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all romacs-agent-log-thinking-collapsed)
+  "Invisibility tags on a reasoning block explicitly collapsed inline.")
+
+(defun romacs-agent-log--thinking-line-cutoff (text start end max-width)
+  "Return the character offset where line START..END of TEXT exceeds MAX-WIDTH,
+or nil when the whole line fits."
+  (let ((line (substring text start end)))
+    (when (> (string-width line) max-width)
+      (let* ((cut (truncate-string-to-width line max-width))
+             (len (length cut))
+             (word (and (< len (length line))
+                        (not (memq (aref line len) '(?\s ?\t)))
+                        (string-match "[ \t]+[^ \t]*\\'" cut)))
+             (trimmed (if (and word (> word 0)) (substring cut 0 word) cut))
+             (pos (string-trim-right trimmed "[ \t]+")))
+        (+ start (if (> (length pos) 0) (length pos) len))))))
+
+(defun romacs-agent-log--thinking-cutoff (text max-lines max-width)
+  "Return the character offset in TEXT where its reasoning summary ends,
+or nil when TEXT fits within MAX-LINES lines and MAX-WIDTH columns."
+  (let ((len (length text)) (pos 0) (lines 0) (limit (max 1 max-lines)) (cutoff nil))
+    (while (and (< pos len) (not cutoff))
+      (let* ((nl (string-search "\n" text pos))
+             (end (or nl len)))
+        (setq lines (1+ lines))
+        (cond
+         ((setq cutoff (romacs-agent-log--thinking-line-cutoff text pos end max-width)))
+         ((and nl (>= lines limit))
+          (setq cutoff nl))
+         (t (setq pos (if nl (1+ nl) len))))))
+    cutoff))
+
+(defun romacs-agent-log--apply-thinking-display ()
+  "Apply `romacs-agent-log--thinking-display' to `buffer-invisibility-spec'."
+  (setq romacs-agent-log--thinking-applied t)
+  (remove-from-invisibility-spec '(romacs-agent-log-thinking-body . t))
+  (remove-from-invisibility-spec 'romacs-agent-log-thinking-all)
+  (remove-from-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
+  (when romacs-agent-log--thinking-overrides
+    (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t)))
+  (pcase (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
+    ('summary (add-to-invisibility-spec '(romacs-agent-log-thinking-body . t)))
+    ('hide (add-to-invisibility-spec 'romacs-agent-log-thinking-all))))
+
+(defun romacs-agent-log--ensure-thinking-display ()
+  "Install reasoning invisibility rules once a chat carries or toggles reasoning."
+  (unless romacs-agent-log--thinking-applied
+    (romacs-agent-log--apply-thinking-display)))
+
 (defun romacs-agent-log--stream-open (stream)
   "Give STREAM its line at the end, a blank line apart from thinking or
 work that the agent's words follow."
@@ -685,11 +781,31 @@ work that the agent's words follow."
              (not (romacs-agent-log--blank-p)))
     (romacs-agent-log--put "\n"))
   ;; Its text goes before its line's newline: the separator is never on it.
-  (let ((start (copy-marker romacs-agent-log--end)))
-    (romacs-agent-log--put "\n")
+  (let* ((thinking (eq (romacs-agent-log-stream-kind stream) 'thinking))
+         (start (copy-marker romacs-agent-log--end))
+         (nl (if thinking
+                 (progn
+                   (romacs-agent-log--ensure-thinking-display)
+                   (propertize "\n" 'romacs-agent-log-thinking t
+                               'invisible romacs-agent-log--thinking-preview-invis))
+               "\n")))
+    (romacs-agent-log--put nl)
     (setf (romacs-agent-log-stream-start stream) start
           (romacs-agent-log-stream-at stream) (copy-marker start t)))
   (setq romacs-agent-log--root-kind (romacs-agent-log-stream-kind stream)))
+
+(defun romacs-agent-log--fold-thinking-stream (stream)
+  "Fold STREAM's thinking text past its summary cutoff in the buffer."
+  (let* ((start (marker-position (romacs-agent-log-stream-start stream)))
+         (at (marker-position (romacs-agent-log-stream-at stream)))
+         (cutoff (romacs-agent-log--thinking-cutoff
+                  (buffer-substring-no-properties start at)
+                  romacs-agent-log-thinking-lines romacs-agent-log-thinking-width)))
+    (when cutoff
+      (add-text-properties (+ start cutoff) at
+                           (list 'invisible romacs-agent-log--thinking-tail-invis
+                                 'romacs-agent-log-thinking-tail t))
+      (setf (romacs-agent-log-stream-thinking-folded stream) t))))
 
 (defun romacs-agent-log--stream-root (kind text)
   "Stream TEXT of KIND at the transcript's end."
@@ -699,11 +815,23 @@ work that the agent's words follow."
     (if (string-empty-p body)
         (setf (romacs-agent-log-stream-held stream) held)
       (let* ((first (not (romacs-agent-log-stream-start stream)))
-             (chunk (romacs-agent-log--stream-chunk kind first held body)))
+             (chunk (romacs-agent-log--stream-chunk kind first held body))
+             (thinking (eq kind 'thinking)))
+        (when thinking
+          (add-text-properties 0 (length chunk)
+                               (if (romacs-agent-log-stream-thinking-folded stream)
+                                   (list 'romacs-agent-log-thinking t
+                                         'romacs-agent-log-thinking-tail t
+                                         'invisible romacs-agent-log--thinking-tail-invis)
+                                 (list 'romacs-agent-log-thinking t
+                                       'invisible romacs-agent-log--thinking-preview-invis))
+                               chunk))
         (when first (romacs-agent-log--stream-open stream))
         (romacs-agent-log--writing
           (save-excursion (goto-char (romacs-agent-log-stream-at stream))
-                          (insert (romacs-agent-log--sealed chunk))))
+                          (insert (romacs-agent-log--sealed chunk)))
+          (when (and thinking (not (romacs-agent-log-stream-thinking-folded stream)))
+            (romacs-agent-log--fold-thinking-stream stream)))
         (when (eq kind 'text) (romacs-agent-log-faces-soon))
         (setf (romacs-agent-log-stream-held stream) trail)))))
 
@@ -725,22 +853,64 @@ parent call."
     (if block (romacs-agent-log--stream-under block kind text depth)
       (romacs-agent-log--stream-root kind text))))
 
+(defun romacs-agent-log--put-subagent-thinking (block rendered)
+  "Insert subagent thinking batch RENDERED under BLOCK, folding the whole run."
+  (romacs-agent-log--ensure-thinking-display)
+  (let* ((under (romacs-agent-log-call-under block))
+         (before (marker-position under))
+         (len (length rendered))
+         (body-end (if (and (> len 0) (= (aref rendered (1- len)) ?\n)) (1- len) len)))
+    (if (romacs-agent-log-call-thinking-folded block)
+        (progn
+          (add-text-properties 0 len (list 'romacs-agent-log-thinking t
+                                           'invisible romacs-agent-log--thinking-preview-invis)
+                               rendered)
+          (add-text-properties 0 body-end (list 'romacs-agent-log-thinking-tail t
+                                                'invisible romacs-agent-log--thinking-tail-invis)
+                               rendered)
+          (when (and (> before (point-min)) (get-text-property (1- before) 'romacs-agent-log-thinking))
+            (romacs-agent-log--writing
+              (add-text-properties (1- before) before (list 'romacs-agent-log-thinking-tail t
+                                                            'invisible romacs-agent-log--thinking-tail-invis))))
+          (romacs-agent-log--put rendered block))
+      (unless (romacs-agent-log-call-thinking-start block)
+        (setf (romacs-agent-log-call-thinking-start block) (copy-marker before)))
+      (add-text-properties 0 len (list 'romacs-agent-log-thinking t
+                                       'invisible romacs-agent-log--thinking-preview-invis)
+                           rendered)
+      (romacs-agent-log--put rendered block)
+      (let* ((start (marker-position (romacs-agent-log-call-thinking-start block)))
+             (after-body (1- (marker-position under)))
+             (cutoff (and (< start after-body)
+                          (romacs-agent-log--thinking-cutoff
+                           (buffer-substring-no-properties start after-body)
+                           romacs-agent-log-thinking-lines romacs-agent-log-thinking-width))))
+        (when cutoff
+          (romacs-agent-log--writing
+            (add-text-properties (+ start cutoff) after-body
+                                 (list 'romacs-agent-log-thinking-tail t
+                                       'invisible romacs-agent-log--thinking-tail-invis)))
+          (setf (romacs-agent-log-call-thinking-folded block) t))))))
+
 (defun romacs-agent-log--under (block kind text depth)
   "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep."
   (unless (string-blank-p text)
-    (romacs-agent-log--put (romacs-agent-log--indent
-                            (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
-                                                'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
-                                    "\n")
-                            depth)
-                           block)))
+    (let ((rendered (romacs-agent-log--indent
+                     (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
+                                         'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
+                             "\n")
+                     depth)))
+      (if (eq kind 'thinking)
+          (romacs-agent-log--put-subagent-thinking block rendered)
+        (romacs-agent-log--put rendered block)))))
 
 (defun romacs-agent-log--flush (block)
   "Put what BLOCK holds of a subagent's text under it."
   (let ((held (romacs-agent-log-call-held block)))
     (unless (string-empty-p held)
       (setf (romacs-agent-log-call-held block) "")
-      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block))))))
+      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block)))))
+  (romacs-agent-log--close-subagent-thinking block))
 
 (defun romacs-agent-log--lines (text limit)
   "TEXT's first LIMIT lines, each cut to
@@ -1293,14 +1463,17 @@ why it failed; what it cost RET on it shows, never the rule."
    (let ((cost (plist-get event :cost)))
      (concat (when-let* ((reason (or (plist-get event :reason) (and (plist-get event :error) (plist-get event :text)))))
                (concat (propertize (concat (romacs-agent-glyph 'denied) " " reason) 'face 'romacs-agent-log-denied) "\n"))
-             (propertize (concat (romacs-agent-glyph 'turn-end) " " (string-join (delq nil (list
-                                                      (and (plist-get event :interrupted) "interrupted")
-                                                      (when-let* ((s (plist-get event :duration))) (format "%ds" (round s)))
-                                                      ;; A transcript's turns may not say when they ended.
-                                                      (when-let* ((time (plist-get event :time))) (format-time-string "%H:%M" time))))
-                                      " · "))
-                         'face 'romacs-agent-log-rule
-                         'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
+             (propertize
+              (concat (romacs-agent-glyph-styled 'turn-end)
+                      (propertize
+                       (concat " " (string-join (delq nil (list
+                                                           (and (plist-get event :interrupted) "interrupted")
+                                                           (when-let* ((s (plist-get event :duration))) (format "%ds" (round s)))
+                                                           ;; A transcript's turns may not say when they ended.
+                                                           (when-let* ((time (plist-get event :time))) (format-time-string "%H:%M" time))))
+                                                " · "))
+                       'face 'romacs-agent-log-rule))
+              'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
 
 (defun romacs-agent-log--note (event text)
   (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note))
@@ -1494,11 +1667,14 @@ working thread says it alone: busy or idle."
       ((and 'idle (guard (eq state 'idle)) (guard (romacs-agent-plan-offer-waits session)))
        (cons 'waiting (substitute-command-keys
                        (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
+      ((guard (romacs-agent-composer-slash-doing (current-buffer)))
+       (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
       ('working (cons 'working nil))
       ;; A turn that failed and is not yet seen: said so, until the next.
       ('failed (cons 'failed "failed"))
-      (_ (cons 'idle (unless (eq state 'idle) (format "%s" state)))))))
+      (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
+                       (format "%s" state)))))))
 
 (defconst romacs-agent-log--thread-cols 8
   "Characters of the working thread that starts the separator.")
@@ -1536,16 +1712,20 @@ face, which each window showing it extends to that window's edge."
          (start (marker-position marker))
          (end (marker-position romacs-agent-log--end))
          (old (- romacs-agent-log--input start))
-         (prompt (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
-                                          'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
-                                                  'romacs-agent-log-prompt)))))
+         (prompt (if romacs-agent-log--floating
+                     rows
+                   (concat rows (propertize (concat (romacs-agent-glyph 'composer) " ")
+                                            'face (if romacs-agent-log--sending 'romacs-agent-compose-sending
+                                                    'romacs-agent-log-prompt))))))
     (goto-char start)
     (insert (romacs-agent-log--separator-field (concat divider prompt)))
     (delete-region (point) (+ (point) old))
     (set-marker romacs-agent-log--input (point))
     (set-marker marker start)
     (when-let* ((bounds (romacs-agent-log-activity-bounds))) (set-marker (cdr bounds) start))
-    (set-marker romacs-agent-log--end end)))
+    (set-marker romacs-agent-log--end end)
+    (when romacs-agent-log--floating
+      (romacs-agent-composer-refresh-header (current-buffer)))))
 
 (defun romacs-agent-log--activity-refresh ()
   "Show the session's unsettled threads and active subagents above the divider."
@@ -1608,6 +1788,7 @@ store for a row on each tick."
          (pending (romacs-agent-log--waiting-count))
          (start (romacs-agent-turn-start session))
          (elapsed (and start (zerop pending) (memq state '(starting running))
+                       (not (romacs-agent--background-waiting-p session))
                        (round (- (float-time) start)))))
     (list (romacs-agent-log--header-inputs session) pending elapsed (eq state 'history))))
 
@@ -1662,6 +1843,7 @@ already is not.  Each source's live events come here."
       (romacs-agent-log-draw session event)
       (romacs-agent-log--progress event)
       (when (and seq (plist-get event :last)) (setq romacs-agent-log--seq seq))
+      (romacs-agent-composer-observe-event (current-buffer) session event)
       (romacs-agent-log--separator)
       (when (eq (car romacs-agent-log--state) 'working) (romacs-agent-log--tick-start))
       (romacs-agent-log--header-show))))
@@ -1852,7 +2034,8 @@ drew forgotten, its markers let go, its composer kept."
   (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
         romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
         romacs-agent-log--prompts nil romacs-agent-log--seq 0
-        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil))
+        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil
+        romacs-agent-log--thinking-overrides nil))
 
 (defun romacs-agent-log--show-end (window)
   "WINDOW at the chat's end, its composer, on its bottom line."
@@ -1904,15 +2087,28 @@ The default takes the selected window, never another or a new one."
 (defun romacs-agent-display (buffer &optional action)
   "Show agent BUFFER: as `pop-to-buffer' does with ACTION when given, else
 by `romacs-agent-display-function'."
+  (when (and (not action) (frame-parent (selected-frame)))
+    (let ((win (and (boundp 'romacs-agent-composer--window)
+                    (window-live-p romacs-agent-composer--window)
+                    romacs-agent-composer--window)))
+      (select-frame-set-input-focus (romacs-layer--root-frame))
+      (when win (select-window win))))
   (if action (pop-to-buffer buffer action) (funcall romacs-agent-display-function buffer)))
 
 (defun romacs-agent-log-show (session &optional action source)
   "Show SESSION's chat (`romacs-agent-display' with ACTION); SOURCE's
 session, this editor's by default."
-  (let ((buffer (romacs-agent-log-chat session nil source)))
+  (let* ((buffer (romacs-agent-log-chat session nil source))
+         (was-comp (and (not action)
+                        (frame-parent (selected-frame))
+                        (eq (window-buffer (selected-window))
+                            (buffer-local-value 'romacs-agent-log--composer buffer))
+                        (romacs-agent-composer-visible-p buffer))))
     (romacs-agent-display buffer action)
     (romacs-agent-log--show-end (selected-window))
     (romacs-agent-log-source-seen romacs-agent-log--source session)
+    (when (and was-comp (get-buffer-window buffer t))
+      (romacs-agent-composer-open buffer (get-buffer-window buffer t)))
     buffer))
 
 
@@ -1932,7 +2128,7 @@ session, this editor's by default."
                         (memq romacs-agent-log-queue--editing
                               (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session)))
                    ""
-                 (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+                 (romacs-agent-log--draft-raw))))
 
 (defun romacs-agent-log-desktop-restore (_file _name misc)
   "The chat of MISC's session with its draft, drawn when a window first
@@ -1942,8 +2138,12 @@ shows it; its session loaded only then, as its records are read."
               (buffer (romacs-agent-log-chat session t)))
     (with-current-buffer buffer
       ;; A chat sending its draft has one already: the one it sends.
-      (unless romacs-agent-log--sending
-        (save-excursion (goto-char (point-max)) (insert (or (plist-get misc :draft) "")))))
+      (let ((draft (or (plist-get misc :draft) "")))
+        (unless (or romacs-agent-log--sending (string-empty-p draft))
+          (romacs-agent-log--edit-draft
+           (lambda () (save-excursion (goto-char (point-max)) (insert draft))))
+          (when romacs-agent-log--floating
+            (romacs-agent-composer-sync-pill (current-buffer))))))
     buffer))
 
 (defvar desktop-buffer-mode-handlers)
@@ -2008,35 +2208,88 @@ shows it; its session loaded only then, as its records are read."
   "Run in a chat whose composer was emptied, sent or replaced by a
 recalled prompt: what was pending on its draft lands nowhere.")
 
+(defvar-local romacs-agent-log--floating nil
+  "Non-nil when this chat uses a floating glass composer instead of inline.")
+
+(defvar-local romacs-agent-log--composer nil
+  "Companion floating composer buffer owned by this agent chat buffer.")
+(put 'romacs-agent-log--composer 'permanent-local t)
+
+(defun romacs-agent-log--draft-buffer ()
+  "The buffer holding this chat's composer draft."
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-buffer (current-buffer))
+    (current-buffer)))
+
+(cl-defun romacs-agent-log--edit-draft (fn &key show replaced)
+  "Run FN in this chat's composer draft buffer.
+When REPLACED is non-nil, run `romacs-agent-log-draft-replaced-hook' once
+in this chat (and any buffer-local hooks in a separate draft buffer).
+SHOW controls the floating composer when active: `open' opens and focuses
+it, `ensure' opens it if not already visible, `hide' hides it (without
+stealing focus if the user switched away)."
+  (let* ((chat (current-buffer))
+         (draft-buf (romacs-agent-log--draft-buffer))
+         (result (with-current-buffer draft-buf
+                   (prog1 (funcall fn)
+                     (when (and replaced (not (eq draft-buf chat))
+                                (local-variable-p 'romacs-agent-log-draft-replaced-hook))
+                       (dolist (hook (copy-sequence romacs-agent-log-draft-replaced-hook))
+                         (unless (eq hook t) (funcall hook))))))))
+    (when replaced (run-hooks 'romacs-agent-log-draft-replaced-hook))
+    (when romacs-agent-log--floating
+      (pcase show
+        ('open (romacs-agent-composer-open chat (get-buffer-window chat t)))
+        ('ensure (unless (romacs-agent-composer-visible-p chat)
+                   (romacs-agent-composer-open chat (get-buffer-window chat t))))
+        ('hide (romacs-agent-composer-hide chat nil))))
+    result))
+
+(defun romacs-agent-log--draft-raw ()
+  "Untrimmed composer text of this chat, wherever its composer lives."
+  (if romacs-agent-log--floating
+      (if (buffer-live-p romacs-agent-log--composer)
+          (with-current-buffer romacs-agent-log--composer
+            (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max))))
+        "")
+    (save-restriction
+      (widen)
+      (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+
 (defun romacs-agent-log--draft ()
   "The composer's text, trimmed, all of it however the chat is narrowed."
-  (save-restriction
-    (widen)
-    (string-trim (buffer-substring-no-properties romacs-agent-log--input (point-max)))))
+  (string-trim (romacs-agent-log--draft-raw)))
 
 (declare-function romacs-agent-log-queue-put-back "romacs-agent-log-queue" ())
 
 (defun romacs-agent-log--lock (on)
   "Make the composer's draft read-only when ON, else writable again, all
 of it however the chat is narrowed: no undo kept, no edit of the user's."
-  (save-restriction
-    (widen)
-    (with-silent-modifications
-      (if on
-          (add-text-properties romacs-agent-log--input (point-max)
-                               '(read-only romacs-agent-log-sending front-sticky (read-only) rear-nonsticky nil))
-        (remove-text-properties romacs-agent-log--input (point-max)
-                                '(read-only nil front-sticky nil rear-nonsticky nil))))))
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (save-restriction
+       (widen)
+       (with-silent-modifications
+         (if on
+             (add-text-properties romacs-agent-log--input (point-max)
+                                  '(read-only romacs-agent-log-sending front-sticky (read-only) rear-nonsticky nil))
+           (remove-text-properties romacs-agent-log--input (point-max)
+                                   '(read-only nil front-sticky nil rear-nonsticky nil)))))))
+  (when romacs-agent-log--floating
+    (romacs-agent-composer-refresh-header (current-buffer))))
 
 (defun romacs-agent-log--sent ()
   "Empty the composer of the draft its session accepted, all of it however
 the chat is narrowed, as an edit undo can take back, and forget its id
 and what M-p went through."
   (setq romacs-agent-log--draft-id nil romacs-agent-log--recalled nil)
-  (save-restriction (widen) (delete-region romacs-agent-log--input (point-max)))
-  (run-hooks 'romacs-agent-log-draft-replaced-hook)
+  (romacs-agent-log--edit-draft
+   (lambda ()
+     (save-restriction (widen) (delete-region romacs-agent-log--input (point-max)))
+     (set-buffer-modified-p nil))
+   :replaced t :show 'hide)
   ;; Sent: nothing typed is left.
-  (set-buffer-modified-p nil))
+  (when romacs-agent-log--floating (set-buffer-modified-p nil)))
 
 (defun romacs-agent-log--not-sent (answer)
   "Say what ANSWER, not an acceptance, means for its draft: why a refusal
@@ -2052,13 +2305,13 @@ send unanswered, `romacs-agent-remote--unconfirmed'), and how it goes."
   (romacs-agent-log--lock nil)
   (romacs-agent-log--separator t))
 
-(defun romacs-agent-log--draft-answered (chat answer)
+(defun romacs-agent-log--draft-answered (chat answer &optional slash-name)
   "CHAT's draft has ANSWER (`romacs-agent-submit'), when it is still the
 one CHAT sends: writable again, and emptied once accepted, else kept,
 the refusal or its being unconfirmed said (`romacs-agent-log--not-sent').
 It keeps its id, so a retry is the same draft, but
 for a `conflict': its id's earlier text was sent, so this text takes a
-new one."
+new one.  SLASH-NAME names a recognized slash command sent directly."
   (when (buffer-live-p chat)
     (with-current-buffer chat
       (when (and romacs-agent-log--sending (equal romacs-agent-log--sending (plist-get answer :draft-id)))
@@ -2066,6 +2319,12 @@ new one."
         (when (eq (plist-get answer :reason) 'conflict) (setq romacs-agent-log--draft-id nil))
         (if (eq (plist-get answer :status) 'accepted)
             (progn (romacs-agent-log--sent)
+                   (when-let* ((cmd (or (plist-get answer :command) slash-name))
+                               ((romacs-agent-composer-slash-spec cmd)))
+                     (let ((said (plist-get answer :message)))
+                       (romacs-agent-composer-slash-start
+                        chat cmd
+                        :deferred (and (stringp said) (string-search "turn ends" said)))))
                    ;; A slash command says what it did.
                    (when-let* ((said (plist-get answer :message))) (message "%s" said)))
           (romacs-agent-log--not-sent answer))))))
@@ -2079,29 +2338,31 @@ queued message the composer holds to edit goes back in its place instead
   (let ((text (romacs-agent-log--draft)) (chat (current-buffer)) (asked nil))
     (cond (romacs-agent-log-queue--editing (romacs-agent-log-queue-put-back))
           ((or romacs-agent-log--sending (string-empty-p text)) nil)
-          (t (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
-                   romacs-agent-log--sending romacs-agent-log--draft-id)
-             (romacs-agent-log--lock t)
-             (romacs-agent-log--separator t)
-             (unwind-protect
-                 (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
-                                               (list :draft-id romacs-agent-log--draft-id :kind kind :text text
-                                                     :attachments nil)
-                                               (lambda (answer) (romacs-agent-log--draft-answered chat answer)))
-                        (setq asked t))
-               (unless asked (romacs-agent-log--sending-ended)))))))
+          (t (let ((slash-name (and (eq kind 'send) (car (romacs-agent-composer-slash-match text)))))
+               (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
+                     romacs-agent-log--sending romacs-agent-log--draft-id)
+               (romacs-agent-log--lock t)
+               (romacs-agent-log--separator t)
+               (unwind-protect
+                   (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
+                                                 (list :draft-id romacs-agent-log--draft-id :kind kind :text text
+                                                       :attachments nil)
+                                                 (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name)))
+                          (setq asked t))
+                 (unless asked (romacs-agent-log--sending-ended))))))))
 
 (defun romacs-agent-log--running-p (&optional session)
   "Whether SESSION, the chat's by default, runs a turn."
   (memq (romacs-agent-state (or session romacs-agent-log--session)) '(starting running waiting-approval)))
 
 (defun romacs-agent-log-send ()
-  "On the transcript, open the entry at point; in the composer, send its
-text (`romacs-agent-log-steer')."
+  "On the transcript, open the entry at point.
+Past the transcript, open the floating composer when floating, else send
+the inline composer's text (`romacs-agent-log-steer')."
   (interactive nil romacs-agent-log-mode)
-  (if (< (point) romacs-agent-log--input)
-      (romacs-agent-log-open)
-    (romacs-agent-log-steer)))
+  (cond ((< (point) romacs-agent-log--input) (romacs-agent-log-open))
+        (romacs-agent-log--floating (romacs-agent-composer-open (current-buffer) (selected-window)))
+        (t (romacs-agent-log-steer))))
 
 (defun romacs-agent-log-steer ()
   "Send the composer's text now, wherever point is: into the turn under
@@ -2191,19 +2452,28 @@ REASON when given."
     (goto-char (romacs-agent-log-ask-start next))
     (recenter)))
 
+(defun romacs-agent-log--entry-hidden-p (pos)
+  "Whether the entry at POS is hidden reasoning."
+  (and (get-text-property pos 'romacs-agent-log-thinking) (invisible-p pos)))
+
 (defun romacs-agent-log--move (n)
-  "Move to the Nth entry from point (back when N is negative)."
+  "Move to the Nth visible entry from point (back when N is negative)."
   (let ((pos (point)))
     (dotimes (_ (abs n))
       (setq pos (if (> n 0)
                     (let ((next (next-single-property-change pos 'romacs-agent-log-entry)))
-                      (while (and next (not (get-text-property next 'romacs-agent-log-entry)))
+                      (while (and next (or (not (get-text-property next 'romacs-agent-log-entry))
+                                           (romacs-agent-log--entry-hidden-p next)))
                         (setq next (next-single-property-change next 'romacs-agent-log-entry)))
                       (or next pos))
                   (let ((prev (previous-single-property-change pos 'romacs-agent-log-entry)))
-                    (while (and prev (> prev (point-min)) (not (get-text-property prev 'romacs-agent-log-entry)))
+                    (while (and prev (> prev (point-min))
+                                (or (not (get-text-property prev 'romacs-agent-log-entry))
+                                    (romacs-agent-log--entry-hidden-p prev)))
                       (setq prev (previous-single-property-change prev 'romacs-agent-log-entry)))
-                    (or prev pos)))))
+                    (if (and prev (get-text-property prev 'romacs-agent-log-entry)
+                             (not (romacs-agent-log--entry-hidden-p prev)))
+                        prev pos)))))
     (goto-char (min pos romacs-agent-log--end))))
 
 (defun romacs-agent-log-next (n)
@@ -2253,12 +2523,76 @@ REASON when given."
       (progn (kill-new unit) (message "%s" unit))
     (user-error "No watched job at point")))
 
+(defun romacs-agent-log--thinking-bounds (pos)
+  "Return (BEG . END) of the single reasoning block around POS, or nil."
+  (when (get-text-property pos 'romacs-agent-log-thinking)
+    (let* ((limit (marker-position romacs-agent-log--end))
+           (run-beg (if (and (> pos (point-min)) (get-text-property (1- pos) 'romacs-agent-log-thinking))
+                        (previous-single-property-change pos 'romacs-agent-log-thinking nil (point-min))
+                      pos))
+           (run-end (next-single-property-change pos 'romacs-agent-log-thinking nil limit))
+           (beg pos))
+      (while (and (> beg run-beg) (not (eq (get-text-property beg 'romacs-agent-log-entry) 'thinking)))
+        (let ((prev (previous-single-property-change beg 'romacs-agent-log-entry nil run-beg)))
+          (setq beg (if (and (> prev run-beg) (eq (get-text-property (1- prev) 'romacs-agent-log-entry) 'thinking))
+                        (1- prev) prev))))
+      (let* ((next-entry (next-single-property-change (min (1+ beg) run-end) 'romacs-agent-log-entry nil run-end))
+             (end (if (and next-entry (< next-entry run-end)
+                           (eq (get-text-property next-entry 'romacs-agent-log-entry) 'thinking))
+                      next-entry run-end)))
+        (cons beg end)))))
+
+(defun romacs-agent-log--toggle-thinking-here ()
+  "Expand or collapse the reasoning block at point inline."
+  (pcase-let* ((`(,beg . ,end) (or (romacs-agent-log--thinking-bounds (point))
+                                   (user-error "No reasoning block here")))
+               (tail-beg (text-property-any beg end 'romacs-agent-log-thinking-tail t))
+               (tail-end (and tail-beg (next-single-property-change tail-beg 'romacs-agent-log-thinking-tail nil end))))
+    (unless tail-beg (user-error "This reasoning block is already shown in full"))
+    (let ((collapsed (invisible-p tail-beg)))
+      (romacs-agent-log--ensure-thinking-display)
+      (unless collapsed
+        (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t)))
+      (romacs-agent-log--writing
+        (put-text-property tail-beg tail-end 'invisible
+                           (if collapsed romacs-agent-log--thinking-preview-invis
+                             romacs-agent-log--thinking-collapsed-invis)))
+      (setq romacs-agent-log--thinking-overrides t)
+      (when (and (not collapsed) (> (point) tail-beg)) (goto-char beg)))))
+
+(defun romacs-agent-log--reset-thinking-overrides ()
+  "Restore every inline-toggled reasoning tail to follow the buffer's display."
+  (when (and romacs-agent-log--thinking-overrides (markerp romacs-agent-log--end))
+    (let ((pos (point-min)) (limit (marker-position romacs-agent-log--end)))
+      (romacs-agent-log--writing
+        (while (setq pos (text-property-any pos limit 'romacs-agent-log-thinking-tail t))
+          (let ((end (next-single-property-change pos 'romacs-agent-log-thinking-tail nil limit)))
+            (put-text-property pos end 'invisible romacs-agent-log--thinking-tail-invis)
+            (setq pos end)))))
+    (remove-from-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
+    (setq romacs-agent-log--thinking-overrides nil)))
+
+(defun romacs-agent-log-toggle-thinking (&optional mode)
+  "Cycle this chat's reasoning display between `summary', `full' and `hide'.
+When MODE is one of those symbols, set it directly."
+  (interactive nil romacs-agent-log-mode)
+  (unless (derived-mode-p 'romacs-agent-log-mode)
+    (user-error "Not in an agent chat buffer"))
+  (let* ((current (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display))
+         (next (if (memq mode '(summary full hide)) mode
+                 (pcase current ('summary 'full) ('full 'hide) (_ 'summary)))))
+    (setq romacs-agent-log--thinking-display next)
+    (romacs-agent-log--reset-thinking-overrides)
+    (romacs-agent-log--apply-thinking-display)
+    (message "Reasoning: %s" (pcase next ('hide "hidden") (_ (symbol-name next))))))
+
 (defun romacs-agent-log-open ()
-  "Open the delegated thread, earlier turns, or tool call at point."
+  "Open the delegated thread, earlier turns, reasoning, or tool at point."
   (interactive nil romacs-agent-log-mode)
   (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
          (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))
         ((get-text-property (point) 'romacs-agent-log-earlier) (romacs-agent-log-earlier))
+        ((get-text-property (point) 'romacs-agent-log-thinking) (romacs-agent-log--toggle-thinking-here))
         ((get-text-property (point) 'romacs-agent-log-full)
          (let ((full (get-text-property (point) 'romacs-agent-log-full))
                (tool (get-text-property (point) 'romacs-agent-log-tool))
@@ -2292,11 +2626,28 @@ REASON when given."
     (message "Copied")))
 
 (defun romacs-agent-log-type (n)
-  "Type the key's character N times at the composer's end: typed on the
-transcript, it goes there."
+  "Type the key's character N times into the composer.
+With the floating composer active, opens it and inserts there; in inline
+mode, jumps to the composer end when point is on the transcript."
   (interactive "p" romacs-agent-log-mode)
-  (goto-char (point-max))
-  (self-insert-command n))
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-open (current-buffer) (selected-window)
+                                  (and (characterp last-command-event)
+                                       (make-string n last-command-event)))
+    (unless (and (markerp romacs-agent-log--input) (>= (point) romacs-agent-log--input))
+      (goto-char (point-max)))
+    (self-insert-command n)))
+
+(defun romacs-agent-log-yank-to-composer (&optional arg)
+  "Yank into the composer, opening the floating composer when active."
+  (interactive "P" romacs-agent-log-mode)
+  (if romacs-agent-log--floating
+      (let ((chat (current-buffer)))
+        (romacs-agent-composer-open chat (selected-window))
+        (with-current-buffer (romacs-agent-composer-buffer chat)
+          (goto-char (point-max))
+          (romacs-agent-log-attach-yank arg)))
+    (romacs-agent-log-attach-yank arg)))
 
 (defvar romacs-agent-log--recalling nil
   "Non-nil while M-p or M-n replaces the draft (`romacs-agent-log--recall'):
@@ -2308,15 +2659,26 @@ Not as M-p or M-n replaces the draft; and undo, giving the text back,
 gives its id back (`romacs-agent-log--draft-id-again')."
   (when (and romacs-agent-log--draft-id (not romacs-agent-log--sending) (not romacs-agent-log--recalling)
              (markerp romacs-agent-log--input)
-             ;; All of it, however the chat is narrowed.
-             (= romacs-agent-log--input (save-restriction (widen) (point-max))))
-    (when (listp buffer-undo-list)
-      (push (list 'apply #'romacs-agent-log--draft-id-again romacs-agent-log--draft-id) buffer-undo-list))
+             (if romacs-agent-log--floating
+                 (or (not (buffer-live-p romacs-agent-log--composer))
+                     (zerop (buffer-size romacs-agent-log--composer)))
+               (= romacs-agent-log--input (save-restriction (widen) (point-max)))))
+    (let ((id romacs-agent-log--draft-id)
+          (chat (current-buffer))
+          (draft-buf (romacs-agent-log--draft-buffer)))
+      (with-current-buffer draft-buf
+        (when (listp buffer-undo-list)
+          (push (if (eq draft-buf chat)
+                    (list 'apply #'romacs-agent-log--draft-id-again id)
+                  (list 'apply #'romacs-agent-log--draft-id-again id chat))
+                buffer-undo-list))))
     (setq romacs-agent-log--draft-id nil)))
 
-(defun romacs-agent-log--draft-id-again (id)
+(defun romacs-agent-log--draft-id-again (id &optional chat)
   "Make ID the composer's draft id again: undo gave back the text it named."
-  (setq romacs-agent-log--draft-id id))
+  (if (and chat (buffer-live-p chat))
+      (with-current-buffer chat (setq romacs-agent-log--draft-id id))
+    (setq romacs-agent-log--draft-id id)))
 
 (defun romacs-agent-log--composer-plain (beg end _length)
   "Text typed or yanked into the composer is plain: nothing of the
@@ -2328,22 +2690,26 @@ transcript's comes with it."
     (let ((inhibit-modification-hooks t) (inhibit-read-only t)) (set-text-properties beg end nil))))
 
 (defun romacs-agent-log-composer ()
-  "Go to the composer."
+  "Go to or open the composer."
   (interactive nil romacs-agent-log-mode)
-  (goto-char (point-max)))
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-open (current-buffer) (selected-window))
+    (goto-char (point-max))))
 
 (defun romacs-agent-log--recall (cells)
   "Show the prompt of the first of CELLS in the composer, or the draft;
 nothing while the draft is sent (`romacs-agent-log--sending')."
   (unless romacs-agent-log--sending
     (unless romacs-agent-log--recalled
-      (setq romacs-agent-log--draft-kept (buffer-substring-no-properties romacs-agent-log--input (point-max))))
+      (setq romacs-agent-log--draft-kept (romacs-agent-log--draft-raw)))
     (setq romacs-agent-log--recalled cells)
     (let ((romacs-agent-log--recalling t))
-      (delete-region romacs-agent-log--input (point-max))
-      (run-hooks 'romacs-agent-log-draft-replaced-hook)
-      (goto-char (point-max))
-      (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))))
+      (romacs-agent-log--edit-draft
+       (lambda ()
+         (delete-region romacs-agent-log--input (point-max))
+         (goto-char (point-max))
+         (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))
+       :replaced t :show 'ensure))))
 
 (defun romacs-agent-log-history-previous ()
   "Put the previous prompt in the composer."
@@ -2369,7 +2735,8 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (dolist (window (window-list-1 nil 'nomini 'visible))
       (with-current-buffer (window-buffer window)
         (when (and (derived-mode-p 'romacs-agent-log-mode)
-                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval)))
+                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
+                   (not (romacs-agent--background-waiting-p romacs-agent-log--session)))
           (setq running t)
           (romacs-agent-log--header-show))))
     (unless (or running (not (timerp romacs-agent-log--ticker)))
@@ -2386,6 +2753,7 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
   :doc "Keys of a chat's transcript: a `keymap' text property, as a view's.
 A character typed on it goes to the composer."
   "<remap> <self-insert-command>" #'romacs-agent-log-type
+  "<remap> <yank>" #'romacs-agent-log-yank-to-composer
   "SPC" #'scroll-up-command
   "DEL" #'scroll-down-command
   "?" #'romacs-agent-menu-map-popup
@@ -2397,6 +2765,7 @@ A character typed on it goes to the composer."
   "TAB" #'forward-button
   "C-c C-u" #'romacs-agent-log-copy-job-unit
   "w" #'romacs-agent-log-copy
+  "T" #'romacs-agent-log-toggle-thinking
   "e" #'romacs-agent-log-earlier
   "u" #'romacs-agent-chat-rollback
   "D" #'romacs-agent-chat-diff
@@ -2420,7 +2789,9 @@ The session's commands are the menu's (romacs-agent-menu.el), here
 under C-c as well."
   "RET" #'romacs-agent-log-send
   "DEL" #'romacs-agent-log-attach-delete-backward
-  "<remap> <yank>" #'romacs-agent-log-attach-yank
+  "<remap> <self-insert-command>" '(menu-item "" romacs-agent-log-type
+                                              :filter (lambda (cmd) (and romacs-agent-log--floating cmd)))
+  "<remap> <yank>" #'romacs-agent-log-yank-to-composer
   "C-j" #'newline
   "S-<return>" #'newline
   ;; The turn.
@@ -2485,9 +2856,15 @@ for each message cost a realization each redraw (romacs#377).")
 On the transcript's text:
 \\{romacs-agent-log-transcript-map}"
   :interactive nil
-  (setq-local truncate-lines nil word-wrap t)
+  (setq-local truncate-lines nil word-wrap t
+              romacs-agent-log--floating (romacs-agent-composer-active-p))
+  ;; Floating mode keeps the chat buffer a pure read-only transcript so
+  ;; stray keys (C-j, S-RET, quoted-insert) never insert past `--input'.
+  (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
+  (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display
+              romacs-agent-log--thinking-applied nil)
   (setq-local scroll-conservatively 101)
   (setq-local header-line-format "")
   (setq-local desktop-save-buffer #'romacs-agent-log--desktop-save)

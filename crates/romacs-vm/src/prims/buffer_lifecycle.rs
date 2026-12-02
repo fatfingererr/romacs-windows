@@ -145,9 +145,9 @@ fn make_indirect_buffer(cx, base_buffer: Value, name: Value; optional clone: Val
     lifecycle_lisp(cx, "romacs--indirect-buffer-made", vec![buffer, base, flags[0], flags[1]])
 }}
 
-/// Call HELPER, of the buffer lifecycle's Lisp half, with ARGS. The first
-/// call that needs the half defines it, as GNU's C is there from the
-/// start; later calls call it.
+/// Call HELPER, of the buffer lifecycle's Lisp half, with ARGS. The VM's
+/// prelude defines the half, as GNU's C is there from the start; in a VM
+/// that skipped the prelude, the first call that needs it does.
 fn lifecycle_lisp(cx: &mut Leaf<'_>, helper: &str, args: Vec<Value>) -> Next {
     let helper = cx.intern(helper);
     if cx.fboundp(helper) {

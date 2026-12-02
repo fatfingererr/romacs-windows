@@ -1058,13 +1058,16 @@ type Spans = std::rc::Rc<Vec<(usize, usize, usize)>>;
 /// Define each function of [`GNU_EDITING`] this VM lacks from its file in
 /// the tree DIR ([`gnu_source`]), read only for a file one is missing from.
 /// A function is missing when unbound; the kill ring's also while it is
-/// still the VM's native function, which GNU's replace.
+/// still the VM's native function, which GNU's replace, and `undefined'
+/// while it is keyboard.el's stand-in (`romacs--undefined-stand-in').
 fn define_gnu_editing(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
     for (file, names) in GNU_EDITING {
         let mut missing = Vec::new();
         for name in names {
             let test = if matches!(*name, "kill-new" | "current-kill") {
                 format!("(or (not (fboundp '{name})) (subrp (symbol-function '{name})))")
+            } else if *name == "undefined" {
+                "(or (not (fboundp 'undefined)) (eq (symbol-function 'undefined) romacs--undefined-stand-in))".to_owned()
             } else {
                 format!("(not (fboundp '{name}))")
             };

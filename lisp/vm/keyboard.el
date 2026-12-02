@@ -6,7 +6,7 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM, on first use, by prims/keyboard.rs. The command
+;; Evaluated once per VM, with its prelude (prims/mod.rs `PRELUDES'). The command
 ;; loop's step (keyboard.c command_loop_1), its prologue and the turn each
 ;; command runs in, and the key reader (read_key_sequence, read_char), are
 ;; Rust (crates/romacs-vm/src/command_loop/), as are this command's keys
@@ -46,13 +46,17 @@ commands and autoloads)."
       (if (arrayp (indirect-function cmd))
           (execute-kbd-macro (indirect-function cmd) prefixarg)
         (call-interactively cmd record-flag keys)))))
+(defvar romacs--undefined-stand-in nil
+  "The stand-in `undefined' below, when it is the one installed: a launch
+that defines GNU's later replaces what is still this.")
 (unless (fboundp 'undefined)
   (defun undefined ()
     "Beep to tell the user this binding is undefined (subr.el:1297)."
     (interactive)
     (ding)
     (message "%s is undefined" (key-description (this-single-command-keys)))
-    (setq prefix-arg nil)))
+    (setq prefix-arg nil))
+  (setq romacs--undefined-stand-in (symbol-function 'undefined)))
 
 (defun romacs--host-input-p ()
   "Non-nil when the embedder attached a keyboard (Vm::set_host_input)."
@@ -427,7 +431,7 @@ wheel counts its turns in the same time as clicks."
       (setcar (nthcdr 3 position) time)
       ;; A wheel over a band has no use for its string.
       (when (and (memq (nth 1 position) '(mode-line header-line)) (not (string-prefix-p "wheel-" text)))
-        (setcar (nthcdr 4 position) (ignore-errors (romacs--band-string-at position))))
+        (setcar (nthcdr 4 position) (condition-case nil (romacs--band-string-at position) (error nil))))
       (cond
        ((string-prefix-p "down-" text)
         (let ((count (romacs--pointer-count base x y time))
@@ -553,7 +557,10 @@ read nested in another's restores the outer one's.")
   "keyboard.c read_char for a special EVENT such as (focus-in FRAME): run
 its `special-event-map' binding at once, outside any key sequence, with
 EVENT as its keys.  Value: whether EVENT ran a command.  A VM without
-GNU's preloaded Lisp has the bindings but not frame.el's handlers."
+GNU's preloaded Lisp has the bindings but not frame.el's handlers.  A
+keymap primitive comes first: a VM's first one binds `special-event-map'
+(keymap.rs `ensure_keymaps'), and a VM that reads no key has run none."
+  (current-global-map)
   (let ((command (lookup-key special-event-map (vector (if (consp event) (car event) event)))))
     (when (commandp command)
       (setq last-input-event event)

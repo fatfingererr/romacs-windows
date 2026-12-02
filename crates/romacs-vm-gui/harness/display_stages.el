@@ -64,6 +64,7 @@ and is refused when one did not."
   buffer)
 
 (defvar romacs-agent-log--ticker)
+(defvar romacs-agent-composer-floating)
 
 (defun display-stages--chat (chars)
   "Show an agent chat of CHARS characters over 100 turns, point at its end;
@@ -71,7 +72,11 @@ return its buffer.  Its session says what one in use says, so its header
 does: a permission mode, a model, how full its context is, a turn running.
 The chat's 1 s ticker is stopped: whether a tick of the wall clock lands in
 a step is the host's load, so `chat-tick' runs what it does as its step."
-  (let* ((buffer (scaling--big-chat chars))
+  ;; Inline-composer chat geometry matches the single-window stage bars;
+  ;; `agent_live.py' covers the default floating composer end-to-end.
+  (require 'romacs-agent-composer)
+  (let* ((buffer (let ((romacs-agent-composer-floating nil))
+                   (scaling--big-chat chars)))
          (session (buffer-local-value 'romacs-agent-log--session buffer)))
     (advice-add 'romacs-agent-log--tick-start :override #'ignore)
     (dolist (event '((:type session :model "claude-opus-5-5" :permission-mode "acceptEdits")
