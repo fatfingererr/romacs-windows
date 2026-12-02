@@ -282,10 +282,10 @@ impl Leaf<'_> {
         }
     }
     pub(crate) fn window_scroll_start(&mut self, window: Value, start: i64, forward: bool, context: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(Fault::Error)?)
+        Self::position_or_nil(self.vm.scroll_start(window, start, forward, context).map_err(|error| self.rows_fault(error))?)
     }
     pub(crate) fn window_rows_shown_from(&mut self, window: Value, start: i64) -> super::super::Out {
-        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(Fault::Error)?)
+        Self::position_or_nil(self.vm.rows_shown_from(window, start).map_err(|error| self.rows_fault(error))?)
     }
 
     /// The windows argument `pre-redisplay-function' takes now, if a host
@@ -306,13 +306,13 @@ impl Leaf<'_> {
     /// `window-group-end') answers the new display too.
     pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<(), Fault> {
         if !self.vm.redisplays() { return Ok(()); }
-        self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
+        self.vm.redisplay_point_visibility_now().map_err(|error| self.rows_fault(error))?;
         for w in self.vm.leaf_windows().map_err(Fault::Error)? {
             let shown = matches!(self.vm.object_if(w), Some(Object::Window(x)) if x.live() && !x.mini && x.height > 0);
             if !shown { continue; }
             // A window not laid out yet ends where motion reaches; one
             // the measurement cannot follow keeps its last end.
-            let laid = self.vm.window_layout(w).map_err(Fault::Error)?.map(|laid| laid.end);
+            let laid = self.vm.window_layout(w).map_err(|error| self.rows_fault(error))?.map(|laid| laid.end);
             let walked = if laid.is_none() { self.window_end(w, Value::TRUE).ok().and_then(|v| v.integer_value()) } else { None };
             let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
             let Ok(b) = self.vm.shown_text(buffer) else { continue };
