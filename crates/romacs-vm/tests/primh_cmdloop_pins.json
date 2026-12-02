@@ -90,7 +90,7 @@
     "source": "(prin1-to-string (condition-case e (list 'ok (call-interactively (lambda (&rest a) (interactive (list (called-interactively-p 'any))) (cons (called-interactively-p 'any) a)))) (error (list 'sig e))))"
   },
   "call-interactively/0530": {
-    "accepted": "(sig (void-function command-execute))",
+    "accepted": "(ok (ce (1) nil))",
     "class": "MISSING",
     "expected": "(ok (ce (1) nil))",
     "source": "(prin1-to-string (condition-case e (list 'ok (progn (defalias 'cl-ce (lambda (&rest a) (interactive \"p\") (list 'ce a this-command))) (command-execute 'cl-ce))) (error (list 'sig e))))"

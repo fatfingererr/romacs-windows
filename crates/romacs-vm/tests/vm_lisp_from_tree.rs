@@ -1,6 +1,6 @@
 //! The VM's own Lisp (lisp/vm/) is its runtime tree's: an edited file there
 //! is what a VM runs, its preludes when they are installed and its Lisp
-//! halves on their first use. No copy is compiled into the executable.
+//! halves alongside them. No copy is compiled into the executable.
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -33,17 +33,18 @@ fn tree(name: &str, files: &[(&str, String)]) -> PathBuf {
 
 /// A tree whose prelude.el ends in one more definition and whose
 /// message.el's `(progn ...)` begins with one: a VM made over it has the
-/// first once its prelude is installed, and the second once `message`
-/// logs, which installs that half.
+/// both as soon as its prelude is installed.
 #[test]
 fn a_vm_runs_the_lisp_its_tree_holds_now() {
     if std::env::var_os("ROMACS_VM_LISP_TREE_CHILD").is_some() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let ran = vm.eval_source("(progn (message \"%s\" \"logged\")
-                                         (list (boundp 'romacs-test-tree-prelude) (boundp 'romacs-test-tree-half)))")
+        let ran = vm.eval_source("(list (boundp 'romacs-test-tree-prelude)
+                                    (boundp 'romacs-test-tree-half)
+                                    (fboundp 'romacs--after-change)
+                                    (fboundp 'romacs--read-host-char))")
             .unwrap().display().unwrap();
-        assert_eq!(ran, "(t t)", "the VM ran another lisp/vm/ than its tree's");
+        assert_eq!(ran, "(t t t t)", "the VM ran another lisp/vm/ than its tree's");
         return;
     }
     let read = |file: &str| std::fs::read_to_string(checkout_vm_lisp().join(file)).unwrap();
