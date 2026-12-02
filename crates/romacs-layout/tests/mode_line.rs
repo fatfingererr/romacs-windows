@@ -48,6 +48,32 @@ fn scene() -> WindowSnapshot {
 }
 
 #[test]
+fn busy_logo_area_stops_at_the_per_window_mode_line() {
+    use romacs_layout_input::{FrameSnapshot, PlacedWindowSnapshot};
+    let mut minibuffer = scene();
+    minibuffer.id = 2;
+    minibuffer.mode_line = None;
+    let mut snapshot = FrameSnapshot {
+        font_selection: Default::default(), font_alternatives: Default::default(),
+        fontsets: Default::default(), no_font: Default::default(), width: 110, height: 130,
+        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
+        status_bar: None, windows: vec![
+            PlacedWindowSnapshot { x: 5, y: 5, snapshot: scene() },
+            PlacedWindowSnapshot { x: 5, y: 65, snapshot: minibuffer },
+        ],
+    };
+    snapshot.chrome.minibuffer = 2;
+    let (frame, ends) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
+    let area = frame.busy_logo_text_area.unwrap();
+    let mode_line = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine))
+        .find_map(FrameGlyph::clip_rect).unwrap();
+    assert_eq!((area.x, area.y, area.width), (5.0, 5.0, 100.0));
+    assert_eq!(area.height, ends[0].body_height);
+    assert_eq!(area.bottom(), mode_line.y);
+    assert!(area.bottom() < 65.0);
+}
+
+#[test]
 fn band_is_bottom_anchored_font_measured_and_body_clipped() {
     let frame = romacs_layout::layout(&scene(), 1).unwrap();
     let (bounds, color) = frame

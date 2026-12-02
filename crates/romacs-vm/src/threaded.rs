@@ -4141,9 +4141,9 @@ unsafe fn take_step(
                 return step_at(e, Pc::new(pc.add(1)));
             }
             Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
-            Ok(prim::Step::Protected { f, args, then, caught, conditions, saved }) => {
-                protected = Some((caught, conditions));
-                (f, args, then, saved)
+            Ok(prim::Step::Protected { f, args, protect, saved }) => {
+                protected = Some(protect);
+                (f, args, protect.then, saved)
             }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
@@ -4196,8 +4196,8 @@ unsafe fn take_step(
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
         let mut index = e.vm.mutator_rest.continuations.index(then);
-        if let Some((caught, _)) = protected {
-            index |= (e.vm.mutator_rest.continuations.index(caught) + 1) << K_CAUGHT_SHIFT;
+        if let Some(protect) = protected {
+            index |= (e.vm.mutator_rest.continuations.index(protect.caught) + 1) << K_CAUGHT_SHIFT;
         }
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
@@ -4219,7 +4219,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some((_, conditions)) = protected { protect(e, conditions); }
+        if let Some(protect) = protected { protect_call(e, protect.catches); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4274,16 +4274,21 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
     }
 }
 /// Put the continuation activation now current under a condition case for
-/// CONDITIONS: a signal they catch lands at `K_CAUGHT` with
+/// CATCHES: a signal it catches lands at `K_CAUGHT` with
 /// `(condition . data)` in `K_RES` (`land`).
-fn protect(e: &mut Engine<'_>, conditions: Value) {
+#[inline(never)]
+fn protect_call(e: &mut Engine<'_>, catches: prim::Catches) {
+    let conditions = match catches {
+        prim::Catches::Everything => Value::TRUE,
+        prim::Catches::Errors => e.vm.intern("error"),
+    };
     let registry = e.vm.mutator.signal_handlers.len();
     e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
     e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
         dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
 }
 /// Take the current continuation activation's condition case away
-/// (`protect`), its call having returned.
+/// (`protect_call`), its call having returned.
 fn unprotect(e: &mut Engine<'_>) {
     debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
     if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {

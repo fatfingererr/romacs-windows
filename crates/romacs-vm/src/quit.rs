@@ -20,6 +20,7 @@
 //! thrown to. A third press while one is still pending clears
 //! `inhibit-quit' first, GNU's forced quit for a graphical frame.
 use crate::{Value, Vm, threaded::Escape};
+use romacs_display_protocol::frame_time::EventTime;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -105,9 +106,12 @@ const PRESSES: u32 = 0xffff;
 /// Nanoseconds of the host's monotonic clock since this process first
 /// asked: a busy span's start, kept as one atomic word.
 fn clock() -> u64 {
-    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let now = crate::host::monotonic();
-    u64::try_from(now.saturating_duration_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
+    clock_at(EventTime::from_observed_instant(crate::host::monotonic()))
+}
+
+fn clock_at(now: EventTime) -> u64 {
+    static EPOCH: std::sync::OnceLock<EventTime> = std::sync::OnceLock::new();
+    u64::try_from(now.saturating_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl QuitSignal {
@@ -143,10 +147,19 @@ impl QuitSignal {
     /// left a wait for input. A host's busy indicator shows when one
     /// command has run long, not when many short ones follow each other.
     pub fn busy_for(&self) -> Option<Duration> {
+        self.busy_age(clock())
+    }
+
+    /// Busy age at the host's already observed event-loop time.
+    pub fn busy_for_at(&self, now: EventTime) -> Option<Duration> {
+        self.busy_age(clock_at(now))
+    }
+
+    fn busy_age(&self, now: u64) -> Option<Duration> {
         if self.word.load(Ordering::Acquire) & BUSY == 0 {
             return None;
         }
-        Some(Duration::from_nanos(clock().saturating_sub(self.since.load(Ordering::Relaxed))))
+        Some(Duration::from_nanos(now.saturating_sub(self.since.load(Ordering::Relaxed))))
     }
 
     #[inline(always)]
@@ -846,6 +859,18 @@ pub(crate) enum ReadQuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_age_uses_the_supplied_event_time() {
+        let signal = QuitSignal::new();
+        let sample = EventTime::from_observed_instant(crate::host::monotonic());
+        let started = clock_at(sample);
+        signal.since.store(started, Ordering::Relaxed);
+        assert_eq!(signal.busy_for_at(sample), Some(Duration::ZERO));
+        assert_eq!(signal.busy_for_at(sample.plus(Duration::from_secs(3))), Some(Duration::from_secs(3)));
+        signal.set_busy(false);
+        assert_eq!(signal.busy_for_at(sample), None);
+    }
 
     #[test]
     fn a_press_goes_to_a_busy_evaluator_and_a_waiting_one_reads_it() {

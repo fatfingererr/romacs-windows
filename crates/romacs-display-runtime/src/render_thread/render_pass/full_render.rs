@@ -35,6 +35,7 @@ pub(super) fn onto_target(
         render.emacs_frame_id,
         frame.presentation_id,
     );
+    super::chrome::transient_overlays::draw_busy(renderer, render, composition_view, frame, native.content_size());
     render.compositor.mark_active_visuals_dirty();
     Ok(())
 }

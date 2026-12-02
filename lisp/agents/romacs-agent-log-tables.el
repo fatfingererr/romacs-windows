@@ -47,7 +47,8 @@ SQUEEZED is the drawn width when the grid needs more room."
   "What a table's text carries of its drawing, not of the transcript.")
 
 (defun romacs-agent-log-tables--put (beg end grid)
-  "Put GRID in place of BEG..END, with what the transcript marks there:
+  "Put GRID, or the source it is drawn from, in place of BEG..END, with
+what the transcript marks there:
 its entry and round on the first character, the rest throughout."
   (let* ((marks (cl-loop for (key value) on (text-properties-at beg) by #'cddr
                          unless (memq key romacs-agent-log-tables--drawn) append (list key value)))
@@ -209,6 +210,20 @@ A selection covering only part of a grid keeps the selected characters."
           (push (if (= (- end at) length) source (substring text at end)) pieces))
         (setq start end)))
     (if pieces (apply #'concat (nreverse (cons (substring text start) pieces))) text)))
+
+(defun romacs-agent-log-tables-restore (start end)
+  "Put back each whole grid drawn in START..END as the Markdown it was
+drawn from, with what the transcript marks there, and return where END
+has moved to.  A reply about to be read whole is read as Markdown only."
+  (let ((end (copy-marker end t)) (at start))
+    (unwind-protect
+        (while (and (< at end) (setq at (text-property-not-all at end 'romacs-agent-log-table nil)))
+          (pcase-let* ((`(,source ,_ ,length) (get-text-property at 'romacs-agent-log-table))
+                       (stop (next-single-property-change at 'romacs-agent-log-table nil end)))
+            (setq at (if (= (- stop at) length) (+ at (romacs-agent-log-tables--put at stop source)) stop))))
+      (setq at (marker-position end))
+      (set-marker end nil))
+    at))
 
 (provide 'romacs-agent-log-tables)
 ;;; romacs-agent-log-tables.el ends here

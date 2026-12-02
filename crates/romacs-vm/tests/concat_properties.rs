@@ -34,3 +34,17 @@ fn concat_preserves_properties_at_ascii_and_unicode_offsets() {
     vm.eval_source("(setq kept (concat \"x\" (propertize \"λ\" 'payload (list 42)) \"z\")) (garbage-collect)").unwrap();
     assert_eq!(vm.eval_source("(get-text-property 1 'payload kept)").unwrap().display().unwrap(), "(42)", "CONCAT_PROPERTY_VALUE_IS_ROOTED");
 }
+
+#[test]
+fn concat_widens_octets_and_carries_properties_across_mixed_widths() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source(r#"(let ((part (unibyte-string ?a 128 ?b 255 ?c)))
+          (put-text-property 0 2 'face 'early part)
+          (put-text-property 3 5 'face 'late part)
+          (let ((out (concat [955] part "λ")))
+            (list (length out) (string-bytes out) (aref out 2) (aref out 4)
+              (mapcar (lambda (pos) (get-text-property pos 'face out)) '(0 1 2 3 4 5 6)))))"#)
+        .unwrap().display().unwrap();
+    assert_eq!(result, "(7 11 4194176 4194303 (nil early early nil late late nil))");
+}
