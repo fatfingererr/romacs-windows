@@ -521,7 +521,8 @@ impl Vm {
     /// mutator that is not its process's own (`Mutator::process_signals`).
     pub(crate) fn debug_event_mask(&self) -> u8 {
         if !self.mutator.process_signals { return 0; }
-        let [variable, events @ ..] = self.debug_event_slots;
+        use crate::known::Known;
+        let [variable, events @ ..] = [Known::DebugOnEvent, Known::Sigusr2, Known::Sigusr1].map(|k| self.known_captured(k));
         let value = self.var(variable);
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
@@ -617,9 +618,16 @@ impl Vm {
     /// Any other error SOURCE's evaluation ends with.
     pub fn eval_as_wait(&mut self, source: &str) -> crate::Result<Option<crate::Local<'_>>> {
         // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM, or none for a quit, whose flag is a constant
-        let (result, quit) = self.quit_watched(|vm| vm.eval_source_raw(source));
+        let value = self.as_wait(|vm| vm.eval_source_raw(source))?;
+        Ok(value.map(|value| crate::Local::new(self, value)))
+    }
+
+    /// RUN as `eval_as_wait` runs its source: a quit that ends it is the
+    /// next read's quit character, and the value None.
+    pub(crate) fn as_wait<T>(&mut self, run: impl FnOnce(&mut Self) -> crate::Result<T>) -> crate::Result<Option<T>> {
+        let (result, quit) = self.quit_watched(run);
         match result {
-            Ok(value) => Ok(Some(crate::Local::new(self, value))),
+            Ok(value) => Ok(Some(value)),
             Err(_) if quit => {
                 // The quit ends here: nothing further unwinds from it.
                 self.mutator.quit_unwinding = false;

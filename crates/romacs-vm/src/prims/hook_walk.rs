@@ -6,7 +6,7 @@
 //! do anything at all, and every other member is called in Lisp in its
 //! place. Lisp chooses (the hook's members), Rust carries out.
 use super::*;
-use crate::insdel::Typing;
+use crate::known::Known;
 
 // A walk's registers, kept in its caller's saved registers between the
 // Lisp members it calls:
@@ -88,7 +88,7 @@ pub(crate) fn run_hook(cx: &mut Leaf<'_>, hook: Value) -> Next {
 /// Whether VALUE is a list of members, not a lambda form called as one.
 fn member_list(cx: &mut Leaf<'_>, value: Value) -> bool {
     let Some((head, _)) = cx.pair(value) else { return false };
-    head != cx.typing_symbol(Typing::Lambda) && head != cx.typing_symbol(Typing::Closure)
+    head != cx.known_symbol(Known::Lambda) && head != cx.known_symbol(Known::Closure)
 }
 
 fn walk(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
@@ -112,17 +112,17 @@ type Twin = fn(&mut Leaf<'_>, &[Value]) -> std::result::Result<bool, Fault>;
 /// its run and its readiness.
 fn twin_of(cx: &mut Leaf<'_>, member: Value) -> Option<(Twin, Twin)> {
     if cx.kind(member) != Kind::Symbol { return None; }
-    let twins: [(Typing, &[Typing], Twin, Twin); 5] = [
-        (Typing::ElectricIndentPostSelfInsertFunction, &[Typing::ElectricAfterCharPos], electric_indent_idle, electric_indent_idle),
-        (Typing::BlinkParenPostSelfInsertFunction, &[], blink_paren_idle, blink_paren_idle),
-        (Typing::ElectricPairPostSelfInsertFunction,
-         &[Typing::ElectricPairPsif1, Typing::ElectricPairSyntaxInfo, Typing::ElectricAfterCharPos, Typing::UseRegionP],
+    let twins: [(Known, &[Known], Twin, Twin); 5] = [
+        (Known::ElectricIndentPostSelfInsertFunction, &[Known::ElectricAfterCharPos], electric_indent_idle, electric_indent_idle),
+        (Known::BlinkParenPostSelfInsertFunction, &[], blink_paren_idle, blink_paren_idle),
+        (Known::ElectricPairPostSelfInsertFunction,
+         &[Known::ElectricPairPsif1, Known::ElectricPairSyntaxInfo, Known::ElectricAfterCharPos, Known::UseRegionP],
          electric_pair_idle, electric_pair_idle),
-        (Typing::ElectricPairOpenNewlineBetweenPairsPsif, &[], open_newline_idle, open_newline_idle),
-        (Typing::SyntaxPpssFlushCache, &[Typing::SyntaxPropertizeInProcessP, Typing::SyntaxPpssToplevelPos],
+        (Known::ElectricPairOpenNewlineBetweenPairsPsif, &[], open_newline_idle, open_newline_idle),
+        (Known::SyntaxPpssFlushCache, &[Known::SyntaxPropertizeInProcessP, Known::SyntaxPpssToplevelPos],
          super::ppss_flush::flush, super::ppss_flush::ready),
     ];
-    let (name, helpers, run, ready) = twins.into_iter().find(|&(name, ..)| member == cx.typing_symbol(name))?;
+    let (name, helpers, run, ready) = twins.into_iter().find(|&(name, ..)| member == cx.known_symbol(name))?;
     std::iter::once(&name).chain(helpers.iter()).all(|&symbol| cx.typing_function_own(symbol)).then_some((run, ready))
 }
 
@@ -187,8 +187,8 @@ impl Twins {
     }
 }
 
-fn value_of(cx: &mut Leaf<'_>, name: Typing) -> std::result::Result<Option<Value>, Fault> {
-    let symbol = cx.typing_symbol(name);
+fn value_of(cx: &mut Leaf<'_>, name: Known) -> std::result::Result<Option<Value>, Fault> {
+    let symbol = cx.known_symbol(name);
     cx.variable_value(symbol)
 }
 
@@ -208,12 +208,12 @@ fn memq(cx: &Leaf<'_>, item: Value, mut list: Value) -> Option<bool> {
 /// `electric-indent-functions' (none here) or the character's membership
 /// of `electric-indent-chars'.
 fn electric_indent_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
-    let Some(mode) = value_of(cx, Typing::ElectricIndentMode)? else { return Ok(false) };
+    let Some(mode) = value_of(cx, Known::ElectricIndentMode)? else { return Ok(false) };
     if mode == Value::NIL { return Ok(true); }
     let (Some(functions), Some(event), Some(chars)) = (
-        value_of(cx, Typing::ElectricIndentFunctions)?,
-        value_of(cx, Typing::LastCommandEvent)?,
-        value_of(cx, Typing::ElectricIndentChars)?,
+        value_of(cx, Known::ElectricIndentFunctions)?,
+        value_of(cx, Known::LastCommandEvent)?,
+        value_of(cx, Known::ElectricIndentChars)?,
     ) else { return Ok(false) };
     if functions != Value::NIL { return Ok(false); }
     Ok(memq(cx, event, chars) == Some(false))
@@ -222,7 +222,7 @@ fn electric_indent_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<b
 /// simple.el `blink-paren-post-self-insert-function' blinks only after a
 /// character of close or paired-delimiter syntax.
 fn blink_paren_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
-    let Some(event) = value_of(cx, Typing::LastCommandEvent)? else { return Ok(false) };
+    let Some(event) = value_of(cx, Known::LastCommandEvent)? else { return Ok(false) };
     if !is_character(event) { return Ok(false); }
     let syntax = cx.char_syntax(event)?.integer_value();
     Ok(!matches!(syntax, Some(c) if c == ')' as i64 || c == '$' as i64))
@@ -233,17 +233,17 @@ fn blink_paren_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool,
 /// character of no delimiter syntax in either table, in no pair of
 /// `electric-pair-pairs' or `electric-pair-text-pairs'.
 fn electric_pair_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
-    let Some(event) = value_of(cx, Typing::LastCommandEvent)? else { return Ok(false) };
+    let Some(event) = value_of(cx, Known::LastCommandEvent)? else { return Ok(false) };
     if !is_character(event) { return Ok(false); }
     let delimiter = |c: Option<i64>| matches!(c, Some(c) if [b'"', b'(', b')', b'$'].iter().any(|&d| c == d as i64));
     if delimiter(cx.char_syntax(event)?.integer_value()) { return Ok(false); }
-    let Some(text_table) = value_of(cx, Typing::ElectricPairTextSyntaxTable)? else { return Ok(false) };
+    let Some(text_table) = value_of(cx, Known::ElectricPairTextSyntaxTable)? else { return Ok(false) };
     if !matches!(cx.kind(text_table), Kind::CharTable | Kind::SyntaxTable)
-        || cx.char_table_subtype(text_table)? != cx.typing_symbol(Typing::SyntaxTable) {
+        || cx.char_table_subtype(text_table)? != cx.known_symbol(Known::SyntaxTable) {
         return Ok(false);
     }
     if delimiter(cx.char_syntax_with(text_table, event)?.integer_value()) { return Ok(false); }
-    for name in [Typing::ElectricPairPairs, Typing::ElectricPairTextPairs] {
+    for name in [Known::ElectricPairPairs, Known::ElectricPairTextPairs] {
         let Some(mut pairs) = value_of(cx, name)? else { return Ok(false) };
         let mut proper = false;
         for _ in 0..4096 {
@@ -261,10 +261,10 @@ fn electric_pair_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<boo
 /// elec-pair.el `electric-pair-open-newline-between-pairs-psif' acts only
 /// on a newline, with the option on (t or nil here; a function is Lisp's).
 fn open_newline_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
-    let Some(option) = value_of(cx, Typing::ElectricPairOpenNewlineBetweenPairs)? else { return Ok(false) };
+    let Some(option) = value_of(cx, Known::ElectricPairOpenNewlineBetweenPairs)? else { return Ok(false) };
     if option == Value::NIL { return Ok(true); }
     if option != Value::TRUE { return Ok(false); }
-    let Some(event) = value_of(cx, Typing::LastCommandEvent)? else { return Ok(false) };
+    let Some(event) = value_of(cx, Known::LastCommandEvent)? else { return Ok(false) };
     Ok(event.integer_value() != Some('\n' as i64))
 }
 

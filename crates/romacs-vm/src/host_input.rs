@@ -204,7 +204,7 @@ impl Vm {
         }
         let (numbers, objects) = self.window_change_signature()?;
         let objects = self.allocate_object(crate::data::Object::Vector(objects));
-        let slot = self.window_slot(crate::window::WindowName::ChangeSeen);
+        let slot = self.known_slot(crate::known::Known::ChangeSeen);
         self.set_var(slot, objects);
         self.window_change_seen = numbers;
         Ok(())
@@ -215,7 +215,7 @@ impl Vm {
     fn window_change_unchanged(&mut self) -> Result<bool> {
         let (numbers, objects) = self.window_change_signature()?;
         if numbers != self.window_change_seen { return Ok(false); }
-        let slot = self.window_slot(crate::window::WindowName::ChangeSeen);
+        let slot = self.known_slot(crate::known::Known::ChangeSeen);
         Ok(matches!(self.object_if(self.var(slot)), Some(crate::data::Object::Vector(seen)) if *seen == objects))
     }
     /// prepare_menu_bars's call of `pre-redisplay-function', with the windows
@@ -297,7 +297,7 @@ impl Vm {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
                                u64::from(self.window_system_open())];
         let mut objects = vec![self.frame_value_peek()];
-        let lines = [self.window_slot(crate::window::WindowName::ModeLineFormat), self.window_slot(crate::window::WindowName::HeaderLineFormat)];
+        let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat)];
         for frame in self.frames() {
             let Ok(f) = self.frame(frame) else { continue };
             numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), u64::from(f.status_bar_lines)]);
@@ -370,12 +370,18 @@ impl Vm {
     }
 
     pub(crate) fn current_message(&mut self) -> Result<Value> {
-        // In batch, message writes to stderr and the echo area stays empty.
         let noninteractive = self.slot("noninteractive");
+        let message = self.slot(crate::prim::ECHO_AREA_MESSAGE);
+        self.current_message_at(noninteractive, message)
+    }
+
+    /// `current_message`, the slots of `noninteractive` and the echo area's
+    /// message already resolved.
+    pub(crate) fn current_message_at(&mut self, noninteractive: usize, message: usize) -> Result<Value> {
+        // In batch, message writes to stderr and the echo area stays empty.
         if !matches!(self.variable_value(noninteractive)?, Value::NIL | Value::UNBOUND) {
             return Ok(Value::NIL);
         }
-        let message = self.slot(crate::prim::ECHO_AREA_MESSAGE);
         Ok(match self.variable_value(message)? {
             Value::UNBOUND => Value::NIL,
             value => value,
@@ -420,7 +426,8 @@ impl Vm {
         // primitive. A name that no longer reads as its captured symbol means
         // Lisp read since may call another one, so that answers no as well.
         // A subr Value indexes its unique descriptor, whichever symbol holds it.
-        ["current-message", "minibuffer-depth"].into_iter().zip(self.echo_function_slots).all(|(name, slot)| {
+        [crate::known::Known::CurrentMessage, crate::known::Known::MinibufferDepth].into_iter().all(|k| {
+            let (name, slot) = (k.name(), self.known_captured(k));
             self.names.get(name) == Some(&slot) && crate::prim::name(self.slots[slot].function) == Some(name)
         })
     }

@@ -8,6 +8,7 @@
 //! no Lisp at all.
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
+use crate::known::Known;
 use crate::prim::Fault;
 use crate::properties::Key;
 use data::Object;
@@ -984,159 +985,20 @@ pub(crate) fn prepares() -> usize {
     PREPARES.with(std::cell::Cell::get)
 }
 
-/// The symbols the native typing path (prims/insdel.rs, prims/hook_walk.rs)
-/// names on every key, resolved to slots once (`Vm::typing_symbol').
-#[derive(Clone, Copy)]
-pub(crate) enum Typing {
-    PostSelfInsertHook,
-    TranslationTableForInput,
-    LastCommandEvent,
-    UndoAutoAmalgamate,
-    UndoAutoLastBoundaryAmalgamatingNumber,
-    UndoAutoLastBoundaryCause,
-    AmalgamatingUndoLimit,
-    ThisCommand,
-    LastCommand,
-    UndoAutoThisCommandAmalgamating,
-    OverwriteMode,
-    AbbrevMode,
-    AutoFillFunction,
-    AutoFillChars,
-    Lambda,
-    Closure,
-    ElectricIndentPostSelfInsertFunction,
-    ElectricAfterCharPos,
-    BlinkParenPostSelfInsertFunction,
-    ElectricPairPostSelfInsertFunction,
-    ElectricPairPsif1,
-    ElectricPairSyntaxInfo,
-    UseRegionP,
-    ElectricPairOpenNewlineBetweenPairsPsif,
-    ElectricIndentMode,
-    ElectricIndentFunctions,
-    ElectricIndentChars,
-    ElectricPairTextSyntaxTable,
-    ElectricPairPairs,
-    ElectricPairTextPairs,
-    ElectricPairOpenNewlineBetweenPairs,
-    InteractiveForm,
-    Eval,
-    List,
-    PrefixNumericValue,
-    CurrentPrefixArg,
-    SyntaxTable,
-    BufferUndoList,
-    SyntaxPpssFlushCache,
-    SyntaxPropertizeInProcessP,
-    SyntaxPpssToplevelPos,
-    SyntaxPropertizeDone,
-    SyntaxPpssWide,
-    SyntaxPpssNarrow,
-    BeforeChangeFunctions,
-    AfterChangeFunctions,
-    FirstChangeHook,
-    InhibitModificationHooks,
-    UndoAutoUndoableChange,
-    RegionExtractFunction,
-    SavedRegionSelection,
-    DeferAfterChange,
-    CombineAfterChangeExecute,
-    ChangeLock,
-    SignalBeforeChange,
-    SignalAfterChange,
-}
-
-pub(crate) const TYPING_COUNT: usize = 56;
-
-const TYPING_NAMES: [&str; TYPING_COUNT] = [
-    "post-self-insert-hook",
-    "translation-table-for-input",
-    "last-command-event",
-    "undo-auto-amalgamate",
-    "undo-auto--last-boundary-amalgamating-number",
-    "undo-auto--last-boundary-cause",
-    "amalgamating-undo-limit",
-    "this-command",
-    "last-command",
-    "undo-auto--this-command-amalgamating",
-    "overwrite-mode",
-    "abbrev-mode",
-    "auto-fill-function",
-    "auto-fill-chars",
-    "lambda",
-    "closure",
-    "electric-indent-post-self-insert-function",
-    "electric--after-char-pos",
-    "blink-paren-post-self-insert-function",
-    "electric-pair-post-self-insert-function",
-    "electric--pair-psif-1",
-    "electric-pair-syntax-info",
-    "use-region-p",
-    "electric-pair-open-newline-between-pairs-psif",
-    "electric-indent-mode",
-    "electric-indent-functions",
-    "electric-indent-chars",
-    "electric-pair-text-syntax-table",
-    "electric-pair-pairs",
-    "electric-pair-text-pairs",
-    "electric-pair-open-newline-between-pairs",
-    "interactive-form",
-    "eval",
-    "list",
-    "prefix-numeric-value",
-    "current-prefix-arg",
-    "syntax-table",
-    "buffer-undo-list",
-    "syntax-ppss-flush-cache",
-    "syntax-propertize--in-process-p",
-    "syntax-ppss-toplevel-pos",
-    "syntax-propertize--done",
-    "syntax-ppss-wide",
-    "syntax-ppss-narrow",
-    "before-change-functions",
-    "after-change-functions",
-    "first-change-hook",
-    "inhibit-modification-hooks",
-    "undo-auto--undoable-change",
-    "region-extract-function",
-    "saved-region-selection",
-    "romacs--defer-after-change",
-    "romacs--combine-after-change-execute",
-    "romacs--change-lock",
-    "romacs--signal-before-change",
-    "romacs--signal-after-change",
-];
-
 impl Vm {
-    /// The symbol S names, its slot resolved on first use, one by one: a
-    /// VM interns only the names its typing reaches.
-    #[inline]
-    pub(crate) fn typing_symbol(&mut self, s: Typing) -> Value {
-        Value::reference(self.typing_slot(s) + 1, 7)
-    }
-
-    #[inline]
-    fn typing_slot(&mut self, s: Typing) -> usize {
-        let slot = self.typing_slots[s as usize];
-        if slot != usize::MAX { return slot; }
-        let slot = self.slot(TYPING_NAMES[s as usize]);
-        self.typing_slots[s as usize] = slot;
-        slot
-    }
-
     /// Whether a native write of the variable S names would be a plain
     /// store: no watcher hears it, and no watched write waits before it.
     #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: Typing) -> bool {
-        let slot = self.typing_slot(s);
+    pub(crate) fn typing_variable_plain(&mut self, s: Known) -> bool {
+        let slot = self.known_slot(s);
         self.mutator.deferred_writes.is_empty() && !self.variable_trapped(self.indirect_variable(slot))
     }
 
     /// Whether the function S names is still its world's own: defined and
     /// not written since the world was restored (`romacs--written-p' nil).
     #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: Typing) -> bool {
-        let slot = self.typing_slot(s);
+    pub(crate) fn typing_function_own(&mut self, s: Known) -> bool {
+        let slot = self.known_slot(s);
         let cell = &self.slots[slot];
         !cell.written_since_restore && cell.function != Value::UNBOUND && cell.function != Value::NIL
     }
