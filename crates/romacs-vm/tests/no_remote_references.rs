@@ -206,14 +206,13 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_entries_mut", collector), ("collector_compact", collector), ("collector_prepend", collector),
     ("hash_mut", |file| ["table.rs", "table_tests.rs", "hash.rs"].contains(&file)),
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
-    // L1's hooks' bypasses (`heap_part.rs`): the collector's writes, each
-    // from where it is made.
+    // The collector's writes, each from where it is made.
     ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
-    ("collector_set_cdr", |file| collector(file) || ["undo.rs", "heap_part_tests.rs"].contains(&file)),
+    ("collector_set_cdr", |file| collector(file) || file == "undo.rs"),
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
-    // A secret's wipe (`clear-string`), which L1 must not copy.
+    // A secret's wipe (`clear-string`).
     ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites, the code image's export and restore.

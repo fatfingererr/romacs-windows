@@ -170,11 +170,11 @@ impl Leaf<'_> {
         while !sp::exited(pid) {
             let left = end.saturating_duration_since(crate::host::monotonic());
             if left.is_zero() { break; }
-            let _ = self.vm.wait("poll", || sp::poll(fds, Some(left.min(Self::CHILD_TICK))));
+            let _ = sp::poll(fds, Some(left.min(Self::CHILD_TICK)));
         }
         if sp::exited(pid) {
             // Dead, or no child of ours any more: nothing left to own.
-            let _ = self.vm.wait("wait-blocking", || sp::wait_blocking(pid));
+            let _ = sp::wait_blocking(pid);
             return ChildEnd::Reaped;
         }
         self.vm.subprocesses.deleted.push((pid, None));

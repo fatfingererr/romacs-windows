@@ -10,9 +10,6 @@
 //! (`collector_iter_mut`) changes where values are, not which, and records
 //! nothing.
 use crate::Function;
-use crate::heap_part::Image;
-use crate::stamps::Stamps;
-use crate::table::{L1, RECORDS};
 use std::sync::Arc;
 
 /// Ids recorded before the record is given up as lost: a minor that finds
@@ -44,11 +41,6 @@ pub(crate) struct Functions {
     /// More changed than `CHANGED_LIMIT`: the record is void until the next
     /// collection.
     lost: bool,
-    /// This heap's flag byte (`table::L1`): any bit set sends a store to a
-    /// live id to the slow path, out of line.
-    flags: u8,
-    /// L1's stamp of each id while `L1` is set (`stamps.rs`).
-    stamps: Stamps,
 }
 
 impl std::ops::Deref for Functions {
@@ -68,13 +60,6 @@ impl<'a> IntoIterator for &'a Functions {
 }
 
 impl Functions {
-    /// The slow path of a store to function ID of a flagged heap, before the
-    /// store.
-    #[cold]
-    #[inline(never)]
-    fn flagged_store(&mut self, id: usize) -> bool {
-        self.flags & RECORDS == L1 && self.stamps.first(id)
-    }
     fn record(&mut self, id: usize) {
         if let Some(kept @ &mut UNTOUCHED) = self.image.get_mut(id) {
             *kept = TOUCHED;
@@ -98,38 +83,15 @@ impl Functions {
         let id = self.list.len();
         self.record(id);
         self.list.push(function);
-        if self.flags & L1 != 0 { self.stamps.pushed(); }
         id
     }
     /// FUNCTION in place of function ID.
-    /// A live id's first store in a segment keeps the function it held, which
-    /// the table no longer does, in the heap's part.
     pub(crate) fn set(&mut self, id: usize, function: Arc<Function>) {
-        let first = self.flags != 0 && self.flagged_store(id);
-        self.record(id);
-        let old = std::mem::replace(&mut self.list[id], function);
-        if first {
-            // The part's alone, as a compaction requires (`Image::Fn`).
-            let old = if Arc::strong_count(&old) == 1 { old } else { Arc::new(crate::heap_part::detached(&old)) };
-            self.stamps.take(id, Image::Fn(old));
-        }
-    }
-    /// FUNCTION as function ID, an id that was free: born, with no image of
-    /// what it held (`install_slot`'s reuse of a request's freed id).
-    pub(crate) fn set_fresh(&mut self, id: usize, function: Arc<Function>) {
-        if self.flags & L1 != 0 {
-            self.stamps.born_at(id);
-        }
         self.record(id);
         self.list[id] = function;
     }
-    /// Function ID, to change in place. A live id's first store in a segment
-    /// keeps a copy of it in the heap's part, sharing nothing with the table.
+    /// Function ID, to change in place.
     pub(crate) fn change(&mut self, id: usize) -> &mut Arc<Function> {
-        if self.flags != 0 && self.flagged_store(id) {
-            let copy = crate::heap_part::detached(&self.list[id]);
-            self.stamps.take(id, Image::Fn(Arc::new(copy)));
-        }
         self.record(id);
         &mut self.list[id]
     }
@@ -139,25 +101,10 @@ impl Functions {
         self.record(id);
         &mut self.list[id]
     }
-    /// L1's function images (`heap_part.rs`): each id first stored in the
-    /// segment and the function it held.
-    pub(crate) fn images(&self) -> impl Iterator<Item = (usize, &Function)> {
-        self.stamps.images()
-    }
-    /// Whether this heap's part holds no first-store image.
-    pub(crate) fn part_is_empty(&self) -> bool {
-        self.stamps.part_is_empty()
-    }
-    /// L1's stamps and part (`stamps.rs`), for tests.
-    #[cfg(test)]
-    pub(crate) fn stamps(&self) -> &Stamps {
-        &self.stamps
-    }
     /// No function at all: a test's.
     #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.list.clear();
-        self.stamps.truncate(0);
         self.settle();
     }
     /// The ids changed since the last collection, or none if the record was
@@ -245,17 +192,5 @@ mod tests {
         functions.change(b);
         assert_eq!(functions.image_touched(), [b], "neither a new id nor one free at the restore is the image's");
         assert_eq!(functions.image_untouched().collect::<Vec<_>>(), [a]);
-    }
-}
-
-impl crate::stamps::Heap for Functions {
-    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
-        (&mut self.flags, &mut self.stamps, self.list.len())
-    }
-    /// An id is no Value and never moves: only the images are visited.
-    fn visit_part(&mut self, f: &mut dyn FnMut(&mut crate::Value)) {
-        for (_, image) in self.stamps.part_mut() {
-            image.visit_values(&mut |v| f(v));
-        }
     }
 }

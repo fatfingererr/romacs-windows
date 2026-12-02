@@ -95,8 +95,8 @@ fn terminal_encode_event(cx, event: Value; optional application_cursor: Value) {
     cx.terminal_encode_event(event, application_cursor != Value::NIL)
 }}
 
-// Send the input EVENT to terminal SESSION as the bytes a terminal sends for it, in
-// the cursor mode the terminal is in now; a list event, which has none, sends nothing.
+// Send the input EVENT from the selected window showing terminal SESSION's active
+// screen, as its bytes in the current cursor mode. A list event has no bytes.
 // Signals as `romacs--term-encode-event' does for EVENT; an unknown SESSION signals an
 // error for any EVENT, and when there are bytes to send it signals as `romacs--term-send'
 // does.  Returns nil.
@@ -106,7 +106,9 @@ fn terminal_send_event(cx, session: Integer, event: Value) {
 }}
 
 // Terminal SESSION's state as a plist: `:running', `:alternate', `:bracketed-paste',
-// `:application-cursor', `:following' (for the selected window), `:shell-foreground', and,
+// `:application-cursor', `:following' (for the selected window), `:shell-foreground',
+// `:buffer' (the published screen's buffer), `:screen-pending' during a
+// transition the host has seen and the frame has yet to apply, and,
 // once the terminal has published a screen, `:cursor' and `:screen-start', positions in
 // its buffer.  An unknown SESSION signals an error.
 defsubr! { name = "romacs--term-state", gnu = "romacs:terminal", effect = Reads,
