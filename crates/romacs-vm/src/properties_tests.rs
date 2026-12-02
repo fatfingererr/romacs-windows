@@ -268,6 +268,26 @@ fn previous_change_matches_the_per_byte_oracle() {
     }
 }
 #[test]
+fn a_slice_skips_removed_runs_and_keeps_offsets_on_both_sides_of_a_gap() {
+    let mut store = Properties::new();
+    let key = Key::FACE;
+    for i in 0..512 {
+        store.put(ByteOffset(i * 2)..ByteOffset(i * 2 + 1), key, Value::TRUE);
+    }
+    for i in 1..511 {
+        store.remove(ByteOffset(i * 2)..ByteOffset(i * 2 + 1), key);
+    }
+    let root = store.tree(key).unwrap();
+    let mut work = 0;
+    assert!(root.copy_range(2, 1022, &mut work).is_none());
+    assert!(work <= 2 * root.height() as usize, "walked {work} nodes for an empty range");
+    let copied = store.slice(ByteOffset(1)..ByteOffset(1024));
+    assert_eq!(copied.get_property(ByteOffset(1020), key), None);
+    assert_eq!(copied.get_property(ByteOffset(1021), key), Some(Value::TRUE));
+    assert_eq!(copied.get_property(ByteOffset(1022), key), None);
+}
+
+#[test]
 fn slice_matches_the_per_byte_oracle() {
     let mut p = Properties::new();
     let len = 600;

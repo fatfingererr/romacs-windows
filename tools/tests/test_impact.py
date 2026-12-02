@@ -161,9 +161,11 @@ class Select(unittest.TestCase):
 
     def test_runs_can_leave_rules_out(self):
         slow = impact.test_file('romacs-vm::compile_boundaries')
-        # A package the change does not reach runs its rules by name: a rule left is not named.
+        # A package the change does not reach directly still runs structural rules when another
+        # Rust test is reached: a rule left is not named.
         quick = {package: terms for package, _, terms in
-                 impact.runs(self.select('doc/x.org'), self.root, leave=('romacs-vm::compile_boundaries',))}
+                 impact.runs(self.select('crates/romacs-vm-gui/tests/samples.rs'), self.root,
+                             leave=('romacs-vm::compile_boundaries',))}
         self.assertNotIn(slow, quick['romacs-vm'])
         self.assertIn(impact.test_file('romacs-vm::reentry_sites'), quick['romacs-vm'])
         # A package it reaches runs whole, less the rule left.
@@ -228,10 +230,29 @@ class Select(unittest.TestCase):
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
 
-    def test_documentation_reaches_only_the_structural_rules(self):
-        found = self.select('doc/x.org', 'AGENTS.md', 'tools/tests/test_x.py')
-        self.assertEqual((found['packages'], found['files'], found['harnesses']), ({}, {}, {}))
-        self.assertEqual(found['filter'], ' | '.join(impact.test_file(b) for b in impact.STRUCTURAL))
+    def test_documentation_and_standalone_benchmarks_reach_no_rust_tests(self):
+        for paths in ((), ('doc/x.org', 'AGENTS.md', 'README.md', 'tools/tests/test_x.py',
+                           'crates/romacs-vm-gui/harness/perfbench/readme.py',
+                           'crates/romacs-vm-gui/harness/bench/bench.py',
+                           'crates/romacs-vm-gui/harness/keypath/measure.py')):
+            for landing in (False, True):
+                with self.subTest(paths=paths, landing=landing):
+                    found = self.select(*paths, landing=landing)
+                    self.assertEqual((found['packages'], found['files'], found['harnesses'],
+                                      found['packages_to_build'], found['filter']), ({}, {}, {}, [], ''))
+                    self.assertEqual(impact.runs(found, self.root), [])
+        # A caller (dev-check's everything fallback) can still ask for structural rules explicitly.
+        structural = {package for package, _, _ in impact.runs(self.select('doc/x.org'), self.root, structural=True)}
+        self.assertEqual(structural, {b.split('::')[0] for b in impact.STRUCTURAL})
+
+    def test_harness_only_change_reaches_no_rust_tests(self):
+        for landing in (False, True):
+            with self.subTest(landing=landing):
+                found = self.select('crates/romacs-vm-gui/harness/live_oracle.py', landing=landing)
+                self.assertEqual((found['packages'], found['files'], found['packages_to_build'], found['filter']),
+                                 ({}, {}, [], ''))
+                self.assertEqual(set(found['harnesses']), {'scaling', 'world'})
+                self.assertEqual(impact.runs(found, self.root), [])
 
     def test_what_cannot_be_mapped_runs_everything(self):
         for path in ('Cargo.lock', 'tools/gate', 'tools/lib/impact.py', 'rust-toolchain.toml'):
@@ -251,7 +272,7 @@ class Select(unittest.TestCase):
             'crates/romacs-vm/src/gc.rs': '55f3811b8547193f57535725b121911c2b39654a0b040a5e0e8555ef633930f1',
             'lisp/vm/insdel.el': 'cfd482e605dabf700ade1b7720523ff441563f07b8719edde83a18760b2c587a',
             'crates/romacs-vm-gui/src/loading.rs': '8f16fd4e3dc702bd6f83a534e686b6a3d63aac7a094b4983ae3f9235f1bda547',
-            'crates/romacs-vm-gui/harness/live_oracle.py': '36dce83c80b4eb4a88687f9f0af1c9d15b29bb0e0cdbc4ffed3a3d547c641fc3',
+            'crates/romacs-vm-gui/harness/live_oracle.py': '85add523a815d87a0618cb009358b603d3f6ccf2fe3bd5d3393ecb92ec65af0b',
             'lisp/emacs-lisp/macroexp.el': '2f51f5c89f6ea77298c8e2b2f725cf0a7a805aa8f43e3f76cbf78cb6e8af3ff4',
             'crates/romacs-vm/src/compiled_lisp/tree.rs': '1fdddcf02193021fd55c5938fac103601c3159f6a3ac315cbcd6a2bd53e8048c',
         }

@@ -693,18 +693,18 @@ impl Tree {
             }
         }
     }
-    fn renumber(&mut self, stamps: &BTreeMap<u32, u32>) {
+    fn map_stamps(&mut self, map: &impl Fn(u32) -> u32) {
         match self {
             Self::Leaf(runs, ..) => {
                 for run in runs {
                     if run.stamp != 0 {
-                        run.stamp = stamps[&run.stamp];
+                        run.stamp = map(run.stamp);
                     }
                 }
             }
             Self::Branch { left, right, .. } => {
-                left.renumber(stamps);
-                right.renumber(stamps);
+                left.map_stamps(map);
+                right.map_stamps(map);
             }
         }
     }
@@ -802,37 +802,82 @@ impl Tree {
                 .or_else(|| left.last_different(base, at, value, limit)),
         }
     }
-    /// A copy of START..END of the runs, visiting only the subtrees
-    /// inside it.
+    /// Copy START..END relative to START, skipping subtrees with no
+    /// properties. Absence after the final copied subtree is implicit.
     fn copy_range(&self, start: usize, end: usize, work: &mut usize) -> Link {
-        let end = end.min(self.len());
-        if start >= end {
+        let len = self.len();
+        let end = end.min(len);
+        if start >= end || self.present() == 0 {
             return None;
         }
+        if start == 0 && end == len {
+            return self.copy_present(work).0;
+        }
         *work += 1;
-        if start == 0 && end == self.len() {
-            return Some(Box::new(self.clone()));
-        }
         match self {
-            Self::Leaf(runs, ..) => {
-                let mut p = 0;
-                let mut out = Vec::new();
-                for r in runs {
-                    let (a, b) = (p.max(start), (p + r.len as usize).min(end));
-                    if a < b {
-                        out.push(Run { len: (b - a) as u32, ..*r });
-                    }
-                    p += r.len as usize;
-                }
-                Some(Box::new(Self::leaf(out)))
-            }
+            Self::Leaf(runs, ..) => Self::copy_leaf_range(runs, start, end),
             Self::Branch { left, right, .. } => {
-                let n = left.len();
-                let a = left.copy_range(start, end.min(n), work);
-                let b = right.copy_range(start.saturating_sub(n), end.saturating_sub(n), work);
-                Self::join(a, b, work)
+                let split = left.len();
+                if end <= split {
+                    return left.copy_range(start, end, work);
+                }
+                if start >= split {
+                    return right.copy_range(start - split, end - split, work);
+                }
+                let before = left.copy_range(start, split, work);
+                if let Some(after) = right.copy_range(0, end - split, work) {
+                    Some(Self::join_at(before, after, split - start, work))
+                } else {
+                    before
+                }
             }
         }
+    }
+
+    /// Copy the whole subtree, and say whether it kept its shape and length.
+    /// Unchanged branches keep their metadata and need no join or rotations.
+    fn copy_present(&self, work: &mut usize) -> (Link, bool) {
+        let present = self.present();
+        if present == 0 { return (None, false); }
+        *work += 1;
+        if present == self.len() { return (Some(Box::new(self.clone())), true); }
+        match self {
+            Self::Leaf(..) => (Some(Box::new(self.clone())), true),
+            Self::Branch { left, right, len, present, height, uniform } => {
+                let (before, before_whole) = left.copy_present(work);
+                let (after, after_whole) = right.copy_present(work);
+                match (before, after) {
+                    (Some(left), Some(right)) if before_whole && after_whole => {
+                        (Some(Box::new(Self::Branch {
+                            left, right, len: *len, present: *present, height: *height, uniform: *uniform,
+                        })), true)
+                    }
+                    (before, Some(after)) => (Some(Self::join_at(before, after, left.len(), work)), false),
+                    (before, None) => (before, false),
+                }
+            }
+        }
+    }
+
+    fn copy_leaf_range(runs: &[Run], start: usize, end: usize) -> Link {
+        let mut clipped = Runs::default();
+        let mut at = 0;
+        for run in runs {
+            if at >= end { break; }
+            let next = at + run.len as usize;
+            if run.stamp != 0 && next > start {
+                clipped.put((at.max(start) - start)..(next.min(end) - start), run.value, run.stamp - 1);
+            }
+            at = next;
+        }
+        (!clipped.runs.is_empty()).then(|| Box::new(Self::leaf(clipped.runs)))
+    }
+
+    /// Place RIGHT at AT after LEFT, padding only the gap the result keeps.
+    fn join_at(left: Link, right: Box<Self>, at: usize, work: &mut usize) -> Box<Self> {
+        let left_len = left.as_deref().map_or(0, Self::len);
+        let gap = Self::uniform(at - left_len, 0, Value::NIL, work);
+        Self::join(Self::join(left, gap, work), Some(right), work).expect("the right tree is present")
     }
     /// The run holding `at` and its start.
     fn run_at(&self, at: usize) -> Option<(usize, Run)> {
@@ -1249,7 +1294,7 @@ impl Properties {
                 *rank = index as u32 + 1;
             }
             for root in self.layers.values_mut() {
-                root.renumber(&stamps);
+                root.map_stamps(&|stamp| stamps[&stamp]);
             }
         }
         let first = self.stamp + 1;
@@ -1490,14 +1535,33 @@ impl Properties {
     pub fn slice(&self, range: Range<ByteOffset>) -> Self {
         let mut out = Self::new();
         out.stamp = self.stamp;
-        for (key, root) in &self.layers {
-            let mut work = 0;
-            let part = root.copy_range(range.start.0, range.end.0, &mut work);
-            if let Some(part) = part.filter(|n| n.present() != 0) {
-                out.layers.insert(*key, part);
+        if !range.is_empty() {
+            for (key, root) in &self.layers {
+                let mut work = 0;
+                if let Some(part) = root.copy_range(range.start.0, range.end.0, &mut work) {
+                    out.layers.insert(*key, part);
+                }
             }
         }
         out
+    }
+    /// Append a string's layers at AT. Rebase stamps to keep each copy's
+    /// order and distinguish it from runs in the preceding pieces.
+    pub(crate) fn append_string(&mut self, at: ByteOffset, source: &Self) {
+        if source.is_empty() { return; }
+        let offset = self.stamp;
+        let Some(stamp) = offset.checked_add(source.stamp) else {
+            return self.copy_into(at, source);
+        };
+        self.stamp = stamp;
+        for (&key, root) in &source.layers {
+            let mut work = 0;
+            let mut copied = root.copy_range(0, root.len(), &mut work).expect("a layer has present runs");
+            if offset != 0 { copied.map_stamps(&|stamp| stamp + offset); }
+            let left = self.layers.remove(&key);
+            let joined = Tree::join_at(left, copied, at.0, &mut work);
+            self.layers.insert(key, joined);
+        }
     }
     /// Graft present runs into an already inserted span. Sorted source stamps
     /// preserve per-position key order; Values are copied by identity.

@@ -732,9 +732,8 @@ mod leaf {
                 else { self.symbol_index(v).map(|slot| self.vm.symbol_names[slot].as_str()) }
         }
         /// F of symbol V's name, KEY its key, as `symbol-name' gives it: an
-        /// ASCII key as itself; else the string a private obarray keeps for a
-        /// symbol it interned (a unibyte name stays unibyte there), else the
-        /// name KEY stands for (`symkey::with_name').  The one place a symbol's
+        /// ASCII key as itself; else the string an obarray or `make-symbol'
+        /// kept, else the name KEY stands for (`symkey::with_name').  The one place a symbol's
         /// name is read as text to compare it: string=, string-lessp,
         /// string-version-lessp and string-collate-equalp reach it through
         /// `with_text', assoc-string and Fcompare_strings' other callers
@@ -743,9 +742,9 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            if let Ok(slot) = self.symbol_slot(v)
-                && let Some(&name) = self.vm.obarray_symbol_names.get(&slot)
-                && let Some(view) = self.vm.str_view(name) { return f(view); }
+            let saved = self.vm.permanent_symbol_names.get(&v.0).or_else(||
+                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot)));
+            if let Some(view) = saved.and_then(|&name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
         /// Whether the current buffer's text is multibyte (a unibyte buffer
@@ -872,12 +871,12 @@ mod leaf {
             for &(value, offset) in parts {
                 if let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(value) {
                     if s.properties.is_empty() { continue; }
-                    if multibyte && !s.is_multibyte() {
+                    if multibyte && !s.is_multibyte() && !s.is_ascii() {
                         crate::buffer::widened_properties_polled(
                             &s.properties, s.bytes(), offset, &mut properties, &mut width,
                         )?;
                     } else {
-                        properties.copy_into(crate::coordinates::ByteOffset(offset), &s.properties);
+                        properties.append_string(crate::coordinates::ByteOffset(offset), &s.properties);
                     }
                 }
             }
@@ -1749,13 +1748,12 @@ mod leaf {
             if let Ok(slot) = self.symbol_slot(symbol)
                 && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
             let name = self.symbol_name(symbol)?;
-            let value = match crate::symkey::to_internal(&name) {
-                Some(internal) => self.make_string(internal, true),
-                None if name.is_ascii() => self.byte_string(name.as_bytes()),
-                None => self.string(&name),
+            let value = if name.is_ascii() {
+                self.byte_string(name.as_bytes())
+            } else {
+                crate::symkey::with_name(&name, |view| self.make_string(view.bytes.to_vec(), view.multibyte))
             };
-            self.vm.permanent_symbol_names.insert(symbol.0, value);
-            self.vm.names_added.push(value);
+            self.vm.keep_symbol_name(symbol, value);
             Ok(value)
         }
         /// VALUE as the compiler reads a macro's expansion.
@@ -1789,6 +1787,14 @@ mod leaf {
         pub fn read_only(&mut self, v: Value) -> Fault {
             let (condition, data) = self.vm.read_only_signal(v);
             Fault::Signal(condition, data)
+        }
+        /// Fresh symbol whose name is the caller's Lisp string (GNU Fmake_symbol).
+        pub fn make_named_symbol(&mut self, name: Value) -> super::Out {
+            let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
+            let key = crate::symkey::from_name(view).into_owned();
+            let symbol = self.vm.uninterned_symbol(&key);
+            self.vm.keep_symbol_name(symbol, name);
+            Ok(symbol)
         }
         /// The window tree, through window.rs's own surface: reads, writes
         /// and allocation only, never evaluation or collection.

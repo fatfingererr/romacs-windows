@@ -1,19 +1,50 @@
 //! Rust-side symbol keys for names that are not Unicode text.
 //!
-//! A symbol's name is a Lisp string in GNU's internal character encoding,
-//! which also holds raw-byte characters and characters beyond Unicode.
+//! A symbol's name is a Lisp string. GNU's multibyte encoding also holds
+//! raw-byte characters and characters beyond Unicode.
 //! VM2 keys its symbol table, its read forms and its printer output by
 //! Rust `String`s, so such a name is carried in them through an injective
 //! escape: every Unicode scalar stands for itself except the noncharacter
 //! U+FDD0, which is doubled; any other character is U+FDD0 followed by two
 //! Plane 15 private-use characters holding its 22-bit code. Plain Unicode
-//! names are therefore their own keys. Every place a name becomes Lisp
+//! names are therefore their own keys. A non-ASCII unibyte name has an
+//! extra escape before the key of its bytes as raw-byte characters.
+//! This keeps it distinct from a multibyte name with those characters.
+//! Every place a name becomes Lisp
 //! text again (`symbol-name', the printer's output) decodes the key, so
 //! Lisp never sees the escape.
 
 /// The escape: a noncharacter, reserved for internal use.
 pub(crate) const ESC: char = '\u{fdd0}';
 const PLANE15: u32 = 0xF_0000;
+const UNIBYTE_MARKER: char = '\u{f0800}';
+const UNIBYTE_PREFIX: &str = "\u{fdd0}\u{f0800}";
+
+/// Distinguish a unibyte name from the multibyte spelling of its raw bytes.
+pub(crate) fn unibyte_key(raw: &str) -> String {
+    [UNIBYTE_PREFIX, raw].concat()
+}
+
+pub(crate) fn is_unibyte_key(key: &str) -> bool {
+    key.starts_with(UNIBYTE_PREFIX)
+}
+
+/// The compiler's key text for a symbol named by a Lisp string.
+pub(crate) fn from_name(name: crate::lstring::StrView<'_>) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !name.multibyte && !name.bytes.is_ascii() {
+        let mut key = String::from(UNIBYTE_PREFIX);
+        for &byte in name.bytes {
+            let code = u32::from(byte);
+            push_char(&mut key, if byte.is_ascii() { code } else { crate::lstring::BYTE8_OFFSET + code });
+        }
+        return Cow::Owned(key);
+    }
+    if let Ok(text) = std::str::from_utf8(name.bytes) && !text.contains(ESC) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(from_internal(name.bytes))
+}
 
 /// Append internal character CODE to KEY.
 pub(crate) fn push_char(key: &mut String, code: u32) {
@@ -57,6 +88,8 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
         let code = if c != ESC { u32::from(c) } else {
             match chars.peek().copied() {
                 Some(ESC) => { chars.next(); u32::from(ESC) }
+                // Printing a unibyte name emits its bytes as raw-byte characters.
+                Some(UNIBYTE_MARKER) => { chars.next(); continue; }
                 Some(hi) if (PLANE15..PLANE15 + 0x800).contains(&u32::from(hi)) => {
                     chars.next();
                     let lo = chars.next().map_or(0, u32::from).wrapping_sub(PLANE15) & 0x7ff;
@@ -72,7 +105,7 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// F of the name KEY stands for, as internal multibyte text: KEY itself,
+/// F of the name KEY stands for: KEY itself,
 /// where it lies, when it holds no escape (any ASCII key, one character a
 /// byte, and nearly every other), else the name decoded into a copy.
 pub(crate) fn with_name<R>(key: &str, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> R {
@@ -84,7 +117,13 @@ pub(crate) fn with_name<R>(key: &str, f: impl FnOnce(crate::lstring::StrView<'_>
         None => f(StrView { bytes: key.as_bytes(), chars: key.chars().count(), multibyte: true }),
         Some(bytes) => {
             let view = StrView { bytes: &bytes, chars: 0, multibyte: true };
-            f(StrView { chars: view.chars().count(), ..view })
+            let view = StrView { chars: view.chars().count(), ..view };
+            if is_unibyte_key(key) {
+                let bytes = crate::lstring::unibyte_octets(view, || false).expect("no poll stops the conversion");
+                f(StrView { bytes: &bytes, chars: bytes.len(), multibyte: false })
+            } else {
+                f(view)
+            }
         }
     }
 }
@@ -105,7 +144,7 @@ impl crate::Vm {
 mod tests {
     #[test]
     fn keys_round_trip_every_kind_of_character() {
-        for codes in [vec![114, 97, 119, 0x3f_ffff], vec![0xfdd0, 0x41], vec![0x11_4019, 0xd800], vec![0xfdd0, 0xfdd0]] {
+        for codes in [vec![114, 97, 119, 0x3f_ffff], vec![0xfdd0, 0xf0800, 0x41], vec![0x11_4019, 0xd800], vec![0xfdd0, 0xfdd0]] {
             let mut internal = Vec::new();
             let mut key = String::new();
             for &c in &codes {
