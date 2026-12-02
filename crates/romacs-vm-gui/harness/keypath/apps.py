@@ -33,6 +33,8 @@ class Fixture:
     # that a fixture at column 0 starts there in every app.
     column: int = 4
     explicit: bool = False
+    # Blank cells between the caret and the line's existing text.
+    gap: int = GAP
 
 
 FIXTURES = {
@@ -44,7 +46,14 @@ FIXTURES = {
     "rust": Fixture("rs", "rust-ts-mode", "const VALUE_{i}: u32 = {i};", explicit=True),
     "python": Fixture("py", "python-mode", "value_{i} = {i}"),
     "org": Fixture("org", "org-mode", "* Heading {i}"),
+    # One long line, at column 0, for moving down a line that wraps. One
+    # blank cell before its text: an app that indents a continuation to the
+    # line's leading blanks keeps the caret's column.
+    "wrap": Fixture("txt", "text-mode", "Synthetic text fixture, line {i}.", column=0, gap=1),
 }
+# The wrapped line runs past every screen row a held key reaches, and the
+# line after it is blank: ink on the row below the caret is a continuation.
+WRAPPED = "Wrapped words fill one long line. " * 100
 
 
 def make_fixture(root, name):
@@ -61,9 +70,11 @@ def make_fixture(root, name):
     }.get(name)
     if body:
         opening, prior, suffix, closing = body
-        lines[LINE-3:LINE+1] = [opening, prior, " "*(fixture.column+GAP)+suffix, closing]
+        lines[LINE-3:LINE+1] = [opening, prior, " "*(fixture.column+fixture.gap)+suffix, closing]
+    elif name == "wrap":
+        lines[LINE-1:LINE+1] = [" "*fixture.gap + WRAPPED.strip(), ""]
     else:
-        lines[LINE-1] = " "*(fixture.column+GAP) + lines[LINE-1]
+        lines[LINE-1] = " "*(fixture.column+fixture.gap) + lines[LINE-1]
     path = root / f"fixture.{fixture.suffix}"
     path.write_text("\n".join(lines) + "\n")
     return path
@@ -190,6 +201,7 @@ def prepare(root, app, fixture, binary, wayland, args):
         env["KEYPATH_EXPLICIT"] = "1"
     if FIXTURES[fixture].column == 0:
         env["KEYPATH_COLUMN"] = "0"
+    env["KEYPATH_GAP"] = str(FIXTURES[fixture].gap)
     return emacs_command(app, binary, env, args), env
 
 
