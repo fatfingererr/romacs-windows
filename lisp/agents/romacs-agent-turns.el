@@ -28,7 +28,7 @@
 
 (defconst romacs-agent-turns--added
   '(("fold" . "text") ("items" . "text") ("images" . "text") ("messages" . "text") ("duration" . "real")
-    ("status" . "text") ("reason" . "text") ("request" . "integer"))
+    ("status" . "text") ("reason" . "text") ("request" . "integer") ("text_id" . "integer"))
   "The turns' columns added after the table was first made, each (NAME
 . TYPE): added where missing as the database opens.")
 
@@ -319,6 +319,19 @@ once, or as a fill ends (`romacs-agent-turns--held')."
       (if (listp romacs-agent-turns--held) (push row romacs-agent-turns--held)
         (romacs-agent-turns--put (list row))))))
 
+(defun romacs-agent-turns--put-text (db row old)
+  "Index turn ROW's text in DB, in place of what was indexed of it: OLD,
+its row as it was, ((TEXT-ID)), nil for a new turn.  The new text's
+rowid, kept on its row so the next write finds it by its key; nil
+without FTS5.  A row from before it kept one is found by a scan, once:
+the text's session and first seq are not indexed."
+  (when (sqlite-select db "select 1 from sqlite_master where name = 'turns_fts'")
+    (let ((key (list (nth 0 row) (nth 1 row))) (id (caar old)))
+      (cond (id (sqlite-execute db "delete from turns_fts where rowid = ?" (list id)))
+            (old (sqlite-execute db "delete from turns_fts where session = ? and first_seq = ?" key)))
+      (sqlite-execute db "insert into turns_fts values (?, ?, ?, ?, ?)" (append key (list (nth 4 row) (nth 5 row) (nth 6 row))))
+      (caar (sqlite-select db "select last_insert_rowid()")))))
+
 (defun romacs-agent-turns--put (rows)
   "Write ROWS, turns' rows, and their text's index, in one transaction:
 never two of one."
@@ -327,20 +340,20 @@ never two of one."
         (progn
           (sqlite-execute db "begin immediate")
           (dolist (row rows)
-            ;; Its folded state, on it, is left as it is.
-            (sqlite-execute db (concat "insert into turns (session, first_seq, last_seq, t, prompt, reply, tools, cost,"
-                                       " items, images, messages, duration, status, reason, request)"
-                                       " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (session, first_seq) do update set"
-                                       " last_seq = excluded.last_seq, t = excluded.t, prompt = excluded.prompt,"
-                                       " reply = excluded.reply, tools = excluded.tools, cost = excluded.cost,"
-                                       " items = excluded.items, images = excluded.images, messages = excluded.messages,"
-                                       " duration = excluded.duration,"
-                                       " status = excluded.status, reason = excluded.reason, request = excluded.request")
-                            row)
-            (when (sqlite-select db "select 1 from sqlite_master where name = 'turns_fts'")
-              (sqlite-execute db "delete from turns_fts where session = ? and first_seq = ?" (list (nth 0 row) (nth 1 row)))
-              (sqlite-execute db "insert into turns_fts values (?, ?, ?, ?, ?)"
-                              (list (nth 0 row) (nth 1 row) (nth 4 row) (nth 5 row) (nth 6 row)))))
+            (let ((old (sqlite-select db "select text_id from turns where session = ? and first_seq = ?"
+                                      (list (nth 0 row) (nth 1 row)))))
+              ;; Its folded state, on it, is left as it is.
+              (sqlite-execute db (concat "insert into turns (session, first_seq, last_seq, t, prompt, reply, tools, cost,"
+                                         " items, images, messages, duration, status, reason, request)"
+                                         " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (session, first_seq) do update set"
+                                         " last_seq = excluded.last_seq, t = excluded.t, prompt = excluded.prompt,"
+                                         " reply = excluded.reply, tools = excluded.tools, cost = excluded.cost,"
+                                         " items = excluded.items, images = excluded.images, messages = excluded.messages,"
+                                         " duration = excluded.duration,"
+                                         " status = excluded.status, reason = excluded.reason, request = excluded.request")
+                              row)
+              (when-let* ((id (romacs-agent-turns--put-text db row old)))
+                (sqlite-execute db "update turns set text_id = ? where session = ? and first_seq = ?" (list id (nth 0 row) (nth 1 row))))))
           (sqlite-execute db "commit"))
       (error (ignore-errors (sqlite-execute db "rollback"))
              (signal (car err) (cdr err))))))
