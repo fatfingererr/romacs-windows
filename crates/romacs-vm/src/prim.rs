@@ -126,6 +126,18 @@ pub(crate) enum Step {
         then: Then,
         saved: Vec<Value>,
     },
+    /// As `Call`, under a condition case (GNU's internal_condition_case): a
+    /// signal from `f` that CONDITIONS (a handler's condition list, or t)
+    /// catch unwinds to here and runs `caught` with `(condition . data)`
+    /// and `saved`. `then`, after a normal return, runs unprotected.
+    Protected {
+        f: Value,
+        args: Vec<Value>,
+        then: Then,
+        caught: Then,
+        conditions: Value,
+        saved: Vec<Value>,
+    },
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -3031,7 +3043,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }
