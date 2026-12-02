@@ -4,7 +4,7 @@ use super::WgpuRenderer;
 use super::layer_media::textured_quad_vertices;
 use super::ui_overlays::BadgeLine;
 use crate::glyph_atlas::WgpuGlyphAtlas;
-use crate::vertex::{GlyphVertex, RectVertex};
+use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use kurbo::Shape as _;
 use romacs_display_protocol::{
     Color, FaceId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ImageBackgroundPolicy,
@@ -13,7 +13,8 @@ use romacs_display_protocol::{
 use std::sync::OnceLock;
 
 const MARK_HEIGHT: f32 = 24.0;
-const PLATE_PAD: f32 = 2.0;
+const PLATE_PAD: f32 = 4.0;
+const MASK_SLOTS: usize = 4;
 const MAX_TEXTURE_EDGE: u32 = 256;
 
 struct Outline {
@@ -126,17 +127,16 @@ fn mark_vertices(mark: Rect, ink: Color, glitch: Option<u64>) -> Vec<GlyphVertex
         tint(ink, Color::rgb(0.0, 1.0, 1.0)),
     ));
 
-    let count = 2 + ((random >> 63) & 1) as usize;
-    let section = (mark.height / count as f32).floor();
+    let section = (mark.height / 2.0).floor();
     let mut row = 0.0;
-    for band in 0..count {
+    for band in 0..2 {
         let bits = random >> (band * 13);
         let top = band as f32 * section + 1.0 + (bits & 3) as f32;
         let end = (top + 1.0 + ((bits >> 3) & 1) as f32).min(mark.height);
         if top <= row || top >= end {
             continue;
         }
-        let shift = if bits & 16 == 0 { -2.0 } else { 2.0 };
+        let shift = (3.0 + ((bits >> 5) & 1) as f32) * if bits & 16 == 0 { -1.0 } else { 1.0 };
         vertices.extend(tile(mark, row, top, 0.0, accent));
         vertices.extend(tile(mark, top, end, shift, accent));
         row = end;
@@ -147,7 +147,13 @@ fn mark_vertices(mark: Rect, ink: Color, glitch: Option<u64>) -> Vec<GlyphVertex
     vertices
 }
 
-fn plate_extension(glyph: &FrameGlyph, area: Rect, plate: Rect, scale: f32) -> Option<Rect> {
+fn plate_extension(
+    glyph: &FrameGlyph,
+    ink: Option<Rect>,
+    area: Rect,
+    plate: Rect,
+    scale: f32,
+) -> Option<Rect> {
     let FrameGlyph::Char {
         x,
         y,
@@ -161,23 +167,171 @@ fn plate_extension(glyph: &FrameGlyph, area: Rect, plate: Rect, scale: f32) -> O
         return None;
     };
     let clip = clip_rect.unwrap_or_else(|| Rect::new(x, y, width, height));
-    let left = (x.max(clip.x) * scale).max(area.x);
-    let right = ((x + width).min(clip.right()) * scale).min(area.right());
-    let top = y.max(clip.y) * scale;
-    let bottom = (y + height).min(clip.bottom()) * scale;
+    let cell = Rect::new(
+        x.max(clip.x),
+        y.max(clip.y),
+        (x + width).min(clip.right()) - x.max(clip.x),
+        (y + height).min(clip.bottom()) - y.max(clip.y),
+    );
+    let (left, top, right, bottom) =
+        ink.map_or((cell.x, cell.y, cell.right(), cell.bottom()), |ink| {
+            (
+                ink.x.min(cell.x),
+                ink.y.min(cell.y),
+                ink.right().max(cell.right()),
+                ink.bottom().max(cell.bottom()),
+            )
+        });
+    let (left, right) = (
+        (left * scale).max(area.x),
+        (right * scale).min(area.right()),
+    );
+    let (top, bottom) = (
+        (top * scale).floor().max(plate.y),
+        (bottom * scale).ceil().min(plate.bottom()),
+    );
     let crosses = |edge| left < edge && edge < right;
-    if !(crosses(plate.x) || crosses(plate.right())) || top >= bottom {
+    if top >= bottom || !(crosses(plate.x) || crosses(plate.right())) {
         return None;
     }
-    let (top, bottom) = (top.floor().max(plate.y), bottom.ceil().min(plate.bottom()));
-    (top < bottom).then(|| Rect::new(left.floor(), top, right.ceil() - left.floor(), bottom - top))
+    Some(Rect::new(
+        left.floor(),
+        top,
+        right.ceil() - left.floor(),
+        bottom - top,
+    ))
 }
 
-/// One raster per renderer. The same white coverage mask serves every theme
-/// through the draw's tint; changing scale replaces it at the new pixel extent.
+/// One small mask per device extent. Every theme tints the same mask.
 pub(super) struct BusyLogoTexture {
     size: (u32, u32),
     binding: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct PlateKey {
+    presentation: romacs_display_protocol::PresentationId,
+    layout: u64,
+    scale: f32,
+    area: Rect,
+    bounds: Rect,
+    font_ink: bool,
+}
+
+/// Snapped plate geometry for one native window's retained presentation.
+#[derive(Default)]
+pub struct BusyPlateCache {
+    plate: Option<(PlateKey, Vec<Rect>)>,
+}
+
+impl BusyPlateCache {
+    fn snapped(&mut self, key: PlateKey, build: impl FnOnce() -> Vec<Rect>) -> &[Rect] {
+        if self
+            .plate
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != key)
+        {
+            self.plate = Some((key, build()));
+        }
+        self.plate
+            .as_ref()
+            .map_or(&[], |(_, rects)| rects.as_slice())
+    }
+}
+
+fn caption_contrast(ink: Color, plate: Color) -> f32 {
+    let luminance = |color: Color| {
+        let channel = Color::linear_component_to_srgb_u8;
+        let color = Color::from_pixel(u32::from_be_bytes([
+            255,
+            channel(color.r),
+            channel(color.g),
+            channel(color.b),
+        ]));
+        0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b + 0.05
+    };
+    let (ink, plate) = (luminance(ink), luminance(plate));
+    ink.max(plate) / ink.min(plate)
+}
+
+fn caption_ink(dim: Color, foreground: Color, plate: Color) -> Color {
+    if caption_contrast(dim, plate) >= 4.5 {
+        return dim;
+    }
+    let end = if caption_contrast(foreground, plate) >= 4.5 {
+        foreground
+    } else if caption_contrast(Color::BLACK, plate) > caption_contrast(Color::WHITE, plate) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    let mix = |n: u8| {
+        let t = f32::from(n) / 255.0;
+        Color::rgb(
+            dim.r + (end.r - dim.r) * t,
+            dim.g + (end.g - dim.g) * t,
+            dim.b + (end.b - dim.b) * t,
+        )
+    };
+    let (mut lo, mut hi) = (0, 255);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if caption_contrast(mix(mid), plate) >= 4.5 {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    mix(lo)
+}
+
+struct BadgeGeometry {
+    mark: Rect,
+    plate: Rect,
+    /// The caption's left edge and baseline, in device pixels.
+    text: Option<[f32; 2]>,
+}
+
+impl BadgeGeometry {
+    fn new(mark: Rect, area: Rect, line: Option<&BadgeLine>, cell: f32) -> Self {
+        line.and_then(|line| Self::with_caption(mark, area, line, cell))
+            .unwrap_or_else(|| {
+                let pad = PLATE_PAD;
+                Self {
+                    mark,
+                    plate: Rect::new(
+                        mark.x - pad,
+                        mark.y - pad,
+                        mark.width + 2.0 * pad,
+                        mark.height + 2.0 * pad,
+                    ),
+                    text: None,
+                }
+            })
+    }
+
+    fn with_caption(mut mark: Rect, area: Rect, line: &BadgeLine, cell: f32) -> Option<Self> {
+        let x = (mark.x - cell - line.width).floor();
+        let left = x - cell.max(PLATE_PAD);
+        let center = mark.bottom() + line.center_from_baseline();
+        let half = (center - mark.y)
+            .max(mark.bottom() - center)
+            .max(line.height() / 2.0)
+            .ceil()
+            + PLATE_PAD;
+        let bottom = area.bottom() - PLATE_PAD;
+        if left < area.x || 2.0 * half > bottom - area.y {
+            return None;
+        }
+        let top = (center - half).floor().clamp(area.y, bottom - 2.0 * half);
+        mark.y += top - (center - half).floor();
+        let plate = Rect::new(left, top, mark.right() + PLATE_PAD - left, 2.0 * half);
+        Some(Self {
+            mark,
+            plate,
+            text: Some([x, mark.bottom()]),
+        })
+    }
 }
 
 impl WgpuRenderer {
@@ -186,43 +340,45 @@ impl WgpuRenderer {
         placement(frame, size, scale).is_some()
     }
 
-    fn busy_plate(
+    fn snap_plate(
         &self,
         frame: &FrameGlyphBuffer,
-        area: Rect,
-        plate: Rect,
-        color: &Color,
-    ) -> Vec<RectVertex> {
-        let mut vertices = Vec::new();
-        self.add_rect(
-            &mut vertices,
-            plate.x,
-            plate.y,
-            plate.width,
-            plate.height,
-            color,
+        atlas: Option<&mut WgpuGlyphAtlas>,
+        key: PlateKey,
+    ) -> Vec<Rect> {
+        let area = key.area;
+        let bounds = key.bounds;
+        let scale = key.scale;
+        let region = Rect::new(
+            area.x / scale,
+            bounds.y / scale,
+            area.width / scale,
+            bounds.height / scale,
         );
-        // Each row has its own cell boundaries, even in one pane.
-        for glyph in &frame.glyphs {
-            if let Some(rect) = plate_extension(glyph, area, plate, self.scale_factor) {
-                self.add_rect(
-                    &mut vertices,
-                    rect.x,
-                    rect.y,
-                    rect.width,
-                    rect.height,
-                    color,
-                );
-            }
-        }
-        vertices
+        let inks = atlas.map_or_else(Vec::new, |atlas| self.busy_text_ink(frame, atlas, region));
+        frame
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, glyph)| {
+                plate_extension(
+                    glyph,
+                    inks.get(index).copied().flatten(),
+                    area,
+                    bounds,
+                    scale,
+                )
+            })
+            .collect()
     }
 
     fn busy_logo_texture(&mut self, size: (u32, u32)) -> Option<wgpu::BindGroup> {
-        if let Some(logo) = &self.caches.busy_logo
-            && logo.size == size
-        {
-            return Some(logo.binding.clone());
+        let masks = &mut self.caches.busy_logo;
+        if let Some(index) = masks.iter().position(|logo| logo.size == size) {
+            let logo = masks.remove(index)?;
+            let binding = logo.binding.clone();
+            masks.push_front(logo);
+            return Some(binding);
         }
         let colors =
             ImageColorContext::default().with_background_policy(ImageBackgroundPolicy::Transparent);
@@ -235,7 +391,11 @@ impl WgpuRenderer {
             crate::svg::SvgResourceContext::Isolated,
         )?;
         let binding = self.upload_busy_logo(size, &pixels.rgba);
-        self.caches.busy_logo = Some(BusyLogoTexture {
+        let masks = &mut self.caches.busy_logo;
+        if masks.len() == MASK_SLOTS {
+            masks.pop_back();
+        }
+        masks.push_front(BusyLogoTexture {
             size,
             binding: binding.clone(),
         });
@@ -278,47 +438,44 @@ impl WgpuRenderer {
         size: (u32, u32),
         glitch: Option<u64>,
         caption: Option<(&str, &mut WgpuGlyphAtlas)>,
+        cache: &mut BusyPlateCache,
     ) {
-        let Some((area, mark)) = placement(frame, size, self.scale_factor) else {
+        let scale = self.scale_factor;
+        let Some((area, mark)) = placement(frame, size, scale) else {
             return;
         };
         let Some(texture) = self.busy_logo_texture((mark.width as u32, mark.height as u32)) else {
             return;
         };
         let screen = [size.0 as f32, size.1 as f32];
-        let fg = frame
-            .busy_logo_foreground
-            .unwrap_or_else(|| frame.resolved_face(FaceId::of_default()).fg);
-        let background = Color {
-            a: 1.0,
-            ..frame.background
+        let foreground = frame.resolved_face(FaceId::of_default()).fg;
+        let accent = frame.busy_logo_foreground.unwrap_or(foreground);
+        let (mut color, radius) = frame.busy_plate.unwrap_or((frame.background, 0.0));
+        color.a = 1.0;
+        let (label, mut atlas) = caption.map_or(("", None), |(label, atlas)| (label, Some(atlas)));
+        let line = atlas
+            .as_deref_mut()
+            .and_then(|atlas| self.busy_caption(frame, atlas, label, accent, color));
+        let badge =
+            BadgeGeometry::new(mark, area, line.as_ref(), (frame.char_width * scale).ceil());
+        let key = PlateKey {
+            presentation: frame.presentation_id,
+            layout: frame.layout_identity,
+            scale,
+            area,
+            bounds: badge.plate,
+            font_ink: atlas.is_some(),
         };
-        let text = caption.and_then(|(label, atlas)| {
-            self.busy_caption(frame, atlas, label, fg, mark, area)
-                .map(|(line, origin)| (atlas, line, origin))
-        });
-        let mut bounds = mark;
-        if let Some((_, line, origin)) = &text {
-            let top = (origin[1] - line.height() / 2.0).floor().min(mark.y);
-            let bottom = (origin[1] + line.height() / 2.0).ceil().max(mark.bottom());
-            bounds = Rect::new(origin[0], top, mark.right() - origin[0], bottom - top);
-        }
-        let pad = PLATE_PAD;
-        let plate = Rect::new(
-            bounds.x - pad,
-            bounds.y - pad,
-            bounds.width + 2.0 * pad,
-            bounds.height + 2.0 * pad,
-        );
-        let backing = self.busy_plate(frame, area, plate, &background);
+        let snapped = cache.snapped(key, || self.snap_plate(frame, atlas.as_deref_mut(), key));
+        let (rounded, rects) = self.plate_vertices(badge.plate, snapped, color, radius * scale);
         self.draw_busy_tile(
             view,
             screen,
-            &mark_vertices(mark, fg, glitch),
-            &backing,
+            &mark_vertices(badge.mark, accent, glitch),
+            (&rounded, &rects),
             &texture,
         );
-        if let Some((atlas, line, origin)) = text {
+        if let (Some(atlas), Some(line), Some(origin)) = (atlas, line, badge.text) {
             self.draw_badge_line(view, atlas, line, origin, screen);
         }
     }
@@ -329,26 +486,50 @@ impl WgpuRenderer {
         atlas: &mut WgpuGlyphAtlas,
         label: &str,
         accent: Color,
-        mark: Rect,
-        area: Rect,
-    ) -> Option<(BadgeLine, [f32; 2])> {
+        plate: Color,
+    ) -> Option<BadgeLine> {
         let (ink, face_id) = frame.busy_caption?;
         let face = frame.faces.get(&face_id)?;
         let (prefix, suffix) = label.split_once(" C-g ")?;
-        let gap = (8.0 * self.scale_factor).round();
-        let available = mark.x - gap - area.x - PLATE_PAD;
-        if available <= 0.0 {
-            return None;
+        let foreground = frame.resolved_face(FaceId::of_default()).fg;
+        let ink = caption_ink(ink, foreground, plate);
+        self.shape_badge_line(atlas, face, [(prefix, ink), ("C-g", accent), (suffix, ink)])
+    }
+
+    fn plate_vertices(
+        &self,
+        plate: Rect,
+        snapped: &[Rect],
+        color: Color,
+        radius: f32,
+    ) -> (Vec<RoundedRectVertex>, Vec<RectVertex>) {
+        let mut rounded = Vec::new();
+        let mut rects = Vec::new();
+        if radius > 0.0 {
+            self.add_rounded_rect(
+                &mut rounded,
+                plate.x,
+                plate.y,
+                plate.width,
+                plate.height,
+                0.0,
+                radius,
+                &color,
+            );
+        } else {
+            self.add_rect(
+                &mut rects,
+                plate.x,
+                plate.y,
+                plate.width,
+                plate.height,
+                &color,
+            );
         }
-        let line =
-            self.shape_badge_line(atlas, face, [(prefix, ink), ("C-g", accent), (suffix, ink)])?;
-        let (x, y) = (
-            (mark.x - gap - line.width).floor(),
-            mark.y + mark.height / 2.0,
-        );
-        let half = (line.height() / 2.0).ceil() + PLATE_PAD;
-        (x - PLATE_PAD >= area.x && y - half >= area.y && y + half <= area.bottom())
-            .then_some((line, [x, y]))
+        for r in snapped {
+            self.add_rect(&mut rects, r.x, r.y, r.width, r.height, &color);
+        }
+        (rounded, rects)
     }
 
     fn draw_busy_tile(
@@ -356,7 +537,7 @@ impl WgpuRenderer {
         view: &wgpu::TextureView,
         screen: [f32; 2],
         mark: &[GlyphVertex],
-        backing: &[RectVertex],
+        (rounded, rects): (&[RoundedRectVertex], &[RectVertex]),
         texture: &wgpu::BindGroup,
     ) {
         let draw = self.parameters(screen, 0.0);
@@ -384,7 +565,16 @@ impl WgpuRenderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, draw.binding(), &[]);
-            self.draw_rect_vertex_layer(&mut pass, backing);
+            if let Some(upload) = self
+                .arenas
+                .rounded
+                .upload(&self.device, &self.queue, rounded)
+            {
+                pass.set_pipeline(&self.pipelines.rounded_rect);
+                pass.set_vertex_buffer(0, upload.buffer_slice());
+                pass.draw(0..rounded.len() as u32, 0..1);
+            }
+            self.draw_rect_vertex_layer(&mut pass, rects);
             pass.set_pipeline(&self.pipelines.image);
             pass.set_bind_group(1, texture, &[]);
             pass.set_vertex_buffer(0, mark.buffer_slice());
@@ -399,7 +589,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn busy_logo_mask_reuses_one_slot_outside_the_image_cache() {
+    fn busy_logo_keeps_four_masks_outside_the_image_cache() {
         let mut renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
         let extent = |scale| outline().unwrap().extent(scale);
         let usage = renderer.image_cache_usage();
@@ -408,8 +598,71 @@ mod tests {
         let second = renderer.busy_logo_texture(extent(1.25)).unwrap();
         assert_ne!(first, second);
         assert_eq!(renderer.busy_logo_texture(extent(1.25)).unwrap(), second);
-        assert_ne!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
+        assert_eq!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
+        for scale in [1.5, 1.75, 2.0] {
+            renderer.busy_logo_texture(extent(scale)).unwrap();
+        }
+        assert_eq!(renderer.caches.busy_logo.len(), MASK_SLOTS);
+        assert_eq!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
+        assert_ne!(renderer.busy_logo_texture(extent(1.25)).unwrap(), second);
         assert_eq!(renderer.image_cache_usage(), usage);
         assert!(!renderer.has_pending_images());
+    }
+
+    #[test]
+    fn busy_logo_plate_reuses_even_empty_geometry_until_its_inputs_change() {
+        let mut cache = BusyPlateCache::default();
+        let key = PlateKey {
+            presentation: romacs_display_protocol::PresentationId::new(1),
+            layout: 1,
+            scale: 1.0,
+            area: Rect::new(0.0, 0.0, 100.0, 50.0),
+            bounds: Rect::new(30.0, 10.0, 50.0, 30.0),
+            font_ink: true,
+        };
+        assert!(cache.snapped(key, Vec::new).is_empty());
+        assert!(cache.snapped(key, || panic!("still cached")).is_empty());
+        for changed in [
+            PlateKey { scale: 1.25, ..key },
+            PlateKey {
+                bounds: Rect::new(10.0, 10.0, 70.0, 30.0),
+                ..key
+            },
+            PlateKey {
+                presentation: romacs_display_protocol::PresentationId::new(2),
+                ..key
+            },
+        ] {
+            assert_eq!(cache.snapped(changed, || vec![key.bounds]), &[key.bounds]);
+        }
+    }
+
+    #[test]
+    fn busy_logo_snap_includes_ink_past_the_cell() {
+        let mut frame = FrameGlyphBuffer::with_size(100.0, 50.0);
+        frame.add_char('f', 55.0, 15.0, 8.0, 14.0, 11.0, false);
+        let glyph = frame.glyphs.iter().last().unwrap();
+        let area = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let plate = Rect::new(30.0, 10.0, 35.0, 30.0);
+        assert_eq!(plate_extension(glyph, None, area, plate, 1.0), None);
+        let ink = Rect::new(55.0, 16.0, 13.0, 13.0);
+        assert_eq!(
+            plate_extension(glyph, Some(ink), area, plate, 1.0)
+                .unwrap()
+                .right(),
+            68.0
+        );
+    }
+
+    #[test]
+    fn busy_logo_caption_ink_meets_the_contrast_floor_on_light_and_dark_plates() {
+        for (comment, fg, bg) in [
+            (0x56_5f_89, 0xc0_ca_f5, 0x24_28_3b),
+            (0x8c_8f_a1, 0x4c_4f_69, 0xe6_e9_ef),
+        ] {
+            let [comment, fg, bg] = [comment, fg, bg].map(Color::from_pixel);
+            assert!(caption_contrast(comment, bg) < 4.5);
+            assert!(caption_contrast(caption_ink(comment, fg, bg), bg) >= 4.5);
+        }
     }
 }

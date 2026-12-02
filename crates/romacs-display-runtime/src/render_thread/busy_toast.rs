@@ -98,20 +98,27 @@ fn next_burst_frame(
     coordinator: &mut FrameCoordinator,
     id: NativeWindowId,
     start: EventTime,
-    sample: FrameSample,
+    now: EventTime,
     last_was_glitched: bool,
+    motion: bool,
+    interval: impl FnOnce() -> Duration,
 ) -> PacingAction {
-    if coordinator.request_pending(id) {
+    if !motion {
+        coordinator.retract(id, DemandReason::BusyLogo);
+        return if last_was_glitched {
+            coordinator.submit_demand(id, demand(Cadence::NextPresentation), now)
+        } else {
+            PacingAction::Sleep
+        };
+    }
+    if coordinator.request_pending(id) || coordinator.has_deadline(id, DemandReason::BusyLogo) {
         return PacingAction::Sleep;
     }
+    let sample = FrameSample::new(now, interval());
     let phase = BusyLogoSample::at(sample.since_at_presentation(start));
-    let now = sample.frame_time();
     if last_was_glitched && phase.glitch.is_none() {
         coordinator.retract(id, DemandReason::BusyLogo);
         return coordinator.submit_demand(id, demand(Cadence::NextPresentation), now);
-    }
-    if coordinator.has_deadline(id, DemandReason::BusyLogo) {
-        return PacingAction::Sleep;
     }
     coordinator.submit_demand(id, demand(Cadence::At(now.plus(phase.next))), now)
 }
@@ -121,21 +128,36 @@ fn reconcile_window(
     id: NativeWindowId,
     window: &mut GuiFrameWindowState,
     shown: Option<EventTime>,
-    sample: FrameSample,
+    now: EventTime,
+    dynamic_effects: bool,
 ) {
     let drawable = coordinator.is_eligible(id) && drawable(window);
     let desired = shown.filter(|_| drawable && mark_fits(window));
+    let motion = dynamic_effects && window.render.has_busy_motion();
     let overlays = &mut window.render.overlays;
+    overlays.busy_motion = motion;
     let action = if std::mem::replace(&mut overlays.busy_since, desired) != desired {
         coordinator.retract(id, DemandReason::BusyLogo);
         overlays.busy_glitched = false;
         if drawable {
-            coordinator.submit_demand(id, demand(Cadence::NextPresentation), sample.frame_time())
+            coordinator.submit_demand(id, demand(Cadence::NextPresentation), now)
         } else {
             PacingAction::Sleep
         }
     } else if let Some(start) = desired {
-        next_burst_frame(coordinator, id, start, sample, overlays.busy_glitched)
+        next_burst_frame(
+            coordinator,
+            id,
+            start,
+            now,
+            overlays.busy_glitched,
+            motion,
+            || {
+                Duration::from_secs_f64(
+                    1.0 / f64::from(super::RenderApp::window_max_rate(window).get()),
+                )
+            },
+        )
     } else {
         PacingAction::Sleep
     };
@@ -146,7 +168,11 @@ fn reconcile_window(
 
 impl super::RenderApp {
     pub(super) fn update_busy_toast(&mut self, now: EventTime) {
-        if !self.busy_toast.watching() {
+        if !self.busy_toast.watching()
+            || (!self.busy_toast.paused
+                && self.busy_toast.shown_since.is_none()
+                && self.busy_toast.check.is_some_and(|at| now < at))
+        {
             return;
         }
         let presentable = self.renderer.is_some()
@@ -161,21 +187,21 @@ impl super::RenderApp {
             // Arm before reading busy, so a completion cannot fall between
             // sampling the evaluator and subscribing to its wake.
             watch.store(true, Ordering::Release);
-            self.comms.evaluator_busy_for()
+            self.comms.evaluator_busy_for(now)
         });
         let shown = self.busy_toast.shown_since;
         if shown.is_none() {
             watch.store(false, Ordering::Release);
         }
+        let dynamic_effects = self.render_policy.allows_dynamic_effects();
         for (key, window) in &mut self.frame_windows.windows {
-            let interval =
-                Duration::from_secs_f64(1.0 / f64::from(Self::window_max_rate(window).get()));
             reconcile_window(
                 &mut self.frame_coordinator,
                 key.native_id(),
                 window,
                 shown,
-                FrameSample::new(now, interval),
+                now,
+                dynamic_effects,
             );
         }
     }
@@ -239,8 +265,10 @@ mod tests {
         let mut times = Vec::new();
         let mut glitched = false;
         for _ in 0..64 {
-            let sample = FrameSample::new(now, Duration::ZERO);
-            let immediate = next_burst_frame(&mut coordinator, id, start, sample, glitched);
+            let immediate =
+                next_burst_frame(&mut coordinator, id, start, now, glitched, true, || {
+                    Duration::ZERO
+                });
             let service = coordinator.service_deadlines(now);
             if immediate == PacingAction::RequestRedraw || service.redraw.contains(&id) {
                 let elapsed = now.saturating_since(start);
@@ -272,5 +300,45 @@ mod tests {
         );
         assert_eq!(times[9], (ms(1750), false));
         assert_eq!(times[10], (ms(3200), true));
+    }
+
+    #[test]
+    fn busy_logo_only_reads_cadence_when_it_needs_a_deadline() {
+        let start = romacs_display_protocol::frame_time::observe_platform_now();
+        let id = NativeWindowId(1);
+        let mut coordinator = FrameCoordinator::new();
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || ms(16));
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || {
+            panic!("hold already armed")
+        });
+        let now = start.plus(ms(1600));
+        assert_eq!(coordinator.service_deadlines(now).redraw, vec![id]);
+        next_burst_frame(&mut coordinator, id, start, now, false, true, || {
+            panic!("redraw pending")
+        });
+    }
+
+    #[test]
+    fn busy_logo_reduced_motion_retracts_bursts_without_polling_the_monitor() {
+        let start = romacs_display_protocol::frame_time::observe_platform_now();
+        let id = NativeWindowId(1);
+        let mut coordinator = FrameCoordinator::new();
+        next_burst_frame(&mut coordinator, id, start, start, false, true, || ms(16));
+        assert_eq!(
+            next_burst_frame(&mut coordinator, id, start, start, false, false, || panic!(
+                "motion off"
+            )),
+            PacingAction::Sleep
+        );
+        assert_eq!(
+            coordinator.service_deadlines(start.plus(ms(3200))).wake,
+            LoopWake::Idle
+        );
+        assert_eq!(
+            next_burst_frame(&mut coordinator, id, start, start, true, false, || panic!(
+                "only clear the last glitch"
+            )),
+            PacingAction::RequestRedraw
+        );
     }
 }

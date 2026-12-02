@@ -40,6 +40,7 @@ pub use gpu_budget::{BudgetExceeded, GpuBudgetOwner, UnpooledTexture};
 mod layer_backgrounds;
 mod layer_chrome;
 mod busy_logo;
+pub use busy_logo::BusyPlateCache;
 mod layer_media;
 mod layer_text;
 mod media;
@@ -869,7 +870,7 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, busy_logo: None },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, busy_logo: Default::default() },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),

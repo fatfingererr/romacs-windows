@@ -608,7 +608,7 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// How long the evaluator has been busy, while it is: since it last
     /// left a wait for input.
-    fn busy_for(&self) -> Option<std::time::Duration>;
+    fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
 }
 
 /// Render thread communication handle
@@ -695,8 +695,8 @@ impl RenderComms {
     }
 
     /// How long the evaluator has been busy, while it is (`InputInterrupt`).
-    pub(crate) fn evaluator_busy_for(&self) -> Option<std::time::Duration> {
-        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for())
+    pub(crate) fn evaluator_busy_for(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
+        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for_at(now))
     }
 
     /// Tell the evaluator's input bridge FACT.  Never blocks: the bridge

@@ -1076,6 +1076,9 @@ pub struct FrameGlyphBuffer {
     pub busy_logo_foreground: Option<Color>,
     /// Caption's ordinary theme ink and the echo area's face.
     pub busy_caption: Option<(Color, FaceId)>,
+    /// The floating echo area's opaque backing ink and radius.
+    pub busy_plate: Option<(Color, f32)>,
+    pub busy_motion_off: bool,
     /// The windows owners lay out, drawn over the glyphs as pane pictures.
     pub foreign_panes: Vec<crate::foreign_pane::ForeignPaneEntry>,
 
@@ -1165,6 +1168,8 @@ impl FrameGlyphBuffer {
     /// (lengths bit for bit), or named with why a pass's pixels do not
     /// depend on it. A field
     /// compared here is one [`Self::glyph_pass_copy`] keeps.
+    // SMELL(long-function): the exhaustive field list forces each new field
+    // to declare whether it affects the glyph pass and its retained copy.
     #[must_use]
     pub fn sets_glyphs_like(&self, other: &Self) -> bool {
         let Self {
@@ -1204,6 +1209,7 @@ impl FrameGlyphBuffer {
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects, panes).
             window_infos: _, foreign_panes: _, busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
+            busy_plate: _, busy_motion_off: _,
             layer: _,
             frame_alpha: _,
             no_accept_focus: _,
@@ -1523,6 +1529,8 @@ impl FrameGlyphBuffer {
             busy_logo_text_area: None,
             busy_logo_foreground: None,
             busy_caption: None,
+            busy_plate: None,
+            busy_motion_off: false,
             foreign_panes: Vec::new(),
             status_bar: None,
             status_bar_places: Vec::new(),
@@ -1566,6 +1574,8 @@ impl FrameGlyphBuffer {
         self.panes.clear();
         self.busy_logo_text_area = None;
         self.busy_caption = None;
+        self.busy_plate = None;
+        self.busy_motion_off = false;
         self.status_bar = None;
         self.status_bar_places.clear();
         self.rounded_fills.clear();

@@ -312,6 +312,8 @@ pub(crate) struct OverlayState {
     /// The start of the visible busy mark (busy_toast.rs).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
     pub busy_glitched: bool,
+    pub busy_motion: bool,
+    pub busy_plate: romacs_renderer_wgpu::renderer::BusyPlateCache,
 }
 
 /// One complete native input-method preedit update.
@@ -471,6 +473,8 @@ impl GuiFrameRenderState {
                 },
                 busy_since: None,
                 busy_glitched: false,
+                busy_motion: false,
+                busy_plate: Default::default(),
             },
             frame_post_src: None,
             native_content_src: None,
@@ -608,6 +612,10 @@ impl GuiFrameRenderState {
     /// Whether a presentation has been installed to draw from.
     pub(super) fn has_current_frame(&self) -> bool {
         self.compositor.current_frame.is_some()
+    }
+
+    pub(super) fn has_busy_motion(&self) -> bool {
+        self.compositor.current_frame.as_ref().is_some_and(|frame| !frame.busy_motion_off)
     }
 
     /// Where a frame-local surface point lands in the presentation being shown.

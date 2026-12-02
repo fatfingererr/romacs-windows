@@ -1151,13 +1151,21 @@ impl Vm {
         let (focus, border) = if drawn {
             (Some(self.display_face("romacs-pane-focus")?.foreground), Some(self.display_face("romacs-pane-border")?.foreground))
         } else { (None, None) };
-        let busy_caption = Some(self.display_face("font-lock-comment-face")?.foreground);
+        let (busy_caption, busy_plate, busy_motion_off) = self.busy_badge_style()?;
         let cursor = self.frame_colour_parameter(frame, "cursor-color")?;
         let style = self.frame_style(frame)?;
         let selected = self.status_bar_owner(frame)?.0;
         let selected = self.window(selected)?.id;
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
-        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, busy_caption, border, cursor, selected, minibuffer, style })
+        Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, busy_caption, busy_plate, busy_motion_off, border, cursor, selected, minibuffer, style })
+    }
+
+    fn busy_badge_style(&mut self) -> Result<(Option<[u8; 3]>, Option<[u8; 3]>, bool)> {
+        let (motion, animation) = (self.slot("romacs-motion-reduced"), self.slot("romacs-animation"));
+        let motion_off = !matches!(self.variable_value(motion)?, Value::UNBOUND | Value::NIL)
+            || !matches!(self.variable_value(animation)?, Value::UNBOUND | Value::TRUE);
+        Ok((Some(self.display_face("font-lock-comment-face")?.foreground),
+            Some(self.display_face("romacs-layer-glass")?.background), motion_off))
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {

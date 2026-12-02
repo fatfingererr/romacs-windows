@@ -31,6 +31,40 @@ pub(super) struct TextGlyphBatches {
 }
 
 impl WgpuRenderer {
+    /// Clipped glyph ink from the same tessellator that draws the text pass.
+    /// A busy badge calls this only when its saved plate geometry expires.
+    pub(super) fn busy_text_ink(
+        &self,
+        frame: &romacs_display_protocol::FrameGlyphBuffer,
+        atlas: &mut WgpuGlyphAtlas,
+        area: Rect,
+    ) -> Vec<Option<Rect>> {
+        let Ok(device_scale) = romacs_display_protocol::DeviceScale::new(self.scale_factor) else {
+            return Vec::new();
+        };
+        atlas.set_current_frame_fonts(frame.font_bindings());
+        let params = FrameParams {
+            frame_glyphs: frame,
+            pointer_override: super::pointer_override::PointerOverrideResolver::new(frame, None),
+            faces: &frame.faces,
+            cursor_visible: false,
+            cursor_inverse_video: None,
+            hovered_scroll_bar: None,
+            logical_w: frame.width,
+            device_scale,
+            glyph_cull_bounds: Some(area),
+            face_debug_call_id: 0,
+        };
+        let enable_subpixel = atlas.subpixel_enabled() && frame.background_alpha == 1.0;
+        let mut out = TextStreams { ink: Some(vec![None; frame.glyphs.len()]), ..Default::default() };
+        TextTessellator {
+            renderer: self, atlas, params: &params, want_overlay: false, enable_subpixel,
+            seen_single_keys: &mut HashSet::new(), seen_composed_keys: &mut HashSet::new(),
+            glyph_face_cache: None, geometry_diagnostics: false,
+        }.tessellate::<true>(&mut out);
+        out.ink.unwrap_or_default()
+    }
+
     /// Draw text and overlay in correct z-order.
     ///
     /// For each overlay pass:
@@ -128,7 +162,7 @@ impl WgpuRenderer {
             glyph_face_cache: None,
             geometry_diagnostics,
         }
-        .tessellate(&mut out);
+        .tessellate::<false>(&mut out);
         let rows = text_rows(&frame_glyphs.glyphs, want_overlay);
         stats.rows_tessellated += rows;
         crate::cost::add_rows(rows);
@@ -170,6 +204,7 @@ struct TextStreams {
     subpixel: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
     color: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
     bounds: Vec<RenderedCharBounds>,
+    ink: Option<Vec<Option<Rect>>>,
 }
 
 /// The per-glyph atlas tessellation of one text pass.
@@ -187,7 +222,23 @@ struct TextTessellator<'r, 'p> {
 }
 
 impl TextTessellator<'_, '_> {
-    fn tessellate(&mut self, out: &mut TextStreams) {
+    #[inline]
+    fn skip_ink<const INK_ONLY: bool>(&self, out: &mut TextStreams, index: usize, ink: Rect, clip: Option<Rect>) -> bool {
+        if !self.geometry_diagnostics && self.params.glyph_cull_bounds.is_some_and(|bounds| !bounds.intersects(&ink)) {
+            return true;
+        }
+        if !INK_ONLY { return false; }
+        let Some(inks) = out.ink.as_mut() else { return true };
+        if let Some((x, y, w, h)) = super::pointer_override::clip_geometry(ink.x, ink.y, ink.width, ink.height, clip.as_ref()) {
+            inks[index] = Some(inks[index].map_or(Rect::new(x, y, w, h), |old| {
+                let (left, top) = (x.min(old.x), y.min(old.y));
+                Rect::new(left, top, (x + w).max(old.right()) - left, (y + h).max(old.bottom()) - top)
+            }));
+        }
+        true
+    }
+
+    fn tessellate<const INK_ONLY: bool>(&mut self, out: &mut TextStreams) {
         let frame_glyphs = self.params.frame_glyphs;
         let want_overlay = self.want_overlay;
 
@@ -351,9 +402,7 @@ impl TextTessellator<'_, '_> {
                             Rect::new(*x, *y, *width, *height),
                             ink,
                         );
-                        if !self.geometry_diagnostics
-                            && self.params.glyph_cull_bounds.is_some_and(|clip| !clip.intersects(&ink))
-                        {
+                        if self.skip_ink::<INK_ONLY>(out, glyph_index, ink, effective_clip) {
                             continue;
                         }
 

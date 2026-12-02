@@ -121,6 +121,8 @@ pub struct FrameChrome {
     pub dim: f32,
     pub focus: Option<[u8; 3]>,
     pub busy_caption: Option<[u8; 3]>,
+    pub busy_plate: Option<[u8; 3]>,
+    pub busy_motion_off: bool,
     pub border: Option<[u8; 3]>,
     pub cursor: Option<[u8; 3]>,
     pub selected: u64,

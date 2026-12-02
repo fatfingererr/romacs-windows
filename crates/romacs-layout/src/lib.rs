@@ -237,6 +237,8 @@ impl LayoutEngine {
         stamp(&mut frame, presentation)?;
         frame.background_alpha = snapshot.background_alpha;
         frame.busy_logo_foreground = snapshot.chrome.focus.map(color);
+        frame.busy_plate = busy_plate_style(snapshot);
+        frame.busy_motion_off = snapshot.chrome.busy_motion_off;
         hide_cursors_off(&mut frame, snapshot);
         Ok((frame, last.ends.clone()))
     }
@@ -288,6 +290,16 @@ impl LayoutEngine {
         self.store.cache.finish();
         Ok(frame)
     }
+}
+
+fn busy_plate_style(snapshot: &FrameSnapshot) -> Option<(Color, f32)> {
+    let chrome = &snapshot.chrome;
+    if let Some(echo) = snapshot.children.iter().find(|child| {
+        child.windows.iter().any(|placed| placed.snapshot.id == chrome.minibuffer)
+    }) {
+        return Some((color(echo.background), echo.radius as f32));
+    }
+    chrome.busy_plate.map(|background| (color(background), chrome.style.layer_radius))
 }
 
 /// A fresh `FrameGlyphBuffer::layout_identity`: every new layout gets

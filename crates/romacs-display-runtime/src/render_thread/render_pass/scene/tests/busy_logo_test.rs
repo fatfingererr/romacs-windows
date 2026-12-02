@@ -29,6 +29,7 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
         .expect("GPU required for the busy logo");
     let mut render = GuiFrameRenderState::new_without_device(42, false);
+    render.overlays.busy_motion = true;
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.char_width = 8.0;
     frame.background = Color::BLACK;
@@ -53,6 +54,9 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
         assert_ne!(later_burst, burst);
         assert_eq!(capture(&mut renderer, &mut render, &frame, at(1750)), still);
         assert!(!render.overlays.busy_glitched);
+        frame.busy_motion_off = true;
+        assert_eq!(capture(&mut renderer, &mut render, &frame, at(1600)), still);
+        frame.busy_motion_off = false;
         let right = painted.iter().map(|&(x, _)| x).max().unwrap() + 1;
         let bottom = painted.iter().map(|&(_, y)| y).max().unwrap() + 1;
         let inset = (8.0 * scale).round() as u32;
@@ -76,6 +80,7 @@ fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     render.overlays.busy_since = Some(start);
     let sample = FrameSample::new(start, Duration::ZERO);
     let empty = capture(&mut renderer, &mut render, &frame, sample);
+    frame.presentation_id = romacs_display_protocol::PresentationId::new(1);
     frame.add_char('q', 32.0, 14.0, 8.0, 14.0, 11.0, false);
     frame.add_char('界', 24.0, 28.0, 16.0, 14.0, 11.0, false);
     frame.add_char('界', 60.0, 28.0, 20.0, 14.0, 11.0, false);
@@ -83,7 +88,7 @@ fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     let alpha = |x, y| with_text[((y * W + x) * 4 + 3) as usize];
     assert_eq!((alpha(31, 20), alpha(32, 20)), (0, 255));
     assert_eq!((alpha(23, 36), alpha(24, 36)), (0, 255));
-    assert_eq!((alpha(65, 20), alpha(66, 20)), (255, 0));
+    assert_eq!((alpha(67, 20), alpha(68, 20)), (255, 0));
     assert_eq!((alpha(71, 36), alpha(72, 36)), (255, 0));
     assert_eq!(ink(&empty), ink(&with_text));
 }

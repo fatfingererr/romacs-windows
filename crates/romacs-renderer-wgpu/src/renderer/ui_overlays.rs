@@ -30,6 +30,10 @@ impl BadgeLine {
     pub(super) fn height(&self) -> f32 {
         self.bottom - self.top
     }
+
+    pub(super) fn center_from_baseline(&self) -> f32 {
+        (self.top + self.bottom) / 2.0
+    }
 }
 
 pub(super) fn placed_chrome_item_bounds(
@@ -94,8 +98,7 @@ impl WgpuRenderer {
         screen: [f32; 2],
     ) {
         let scale = self.scale_factor;
-        let baseline = (origin[1] - (line.top + line.bottom) / 2.0).round();
-        let y = baseline / scale - atlas.default_font_ascent();
+        let y = origin[1] / scale - atlas.default_font_ascent();
         let mut glyphs = line.glyphs.into_iter()
             .map(|(handle, x, color)| (handle, (origin[0] + x) / scale, y, color))
             .collect::<Vec<_>>();

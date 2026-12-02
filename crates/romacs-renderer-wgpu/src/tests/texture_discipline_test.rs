@@ -73,8 +73,8 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
         ),
         (
             "src/renderer/busy_logo.rs",
-            "One renderer-owned mask at the busy mark's device-pixel size, \
-             bounded by MAX_TEXTURE_EDGE per side and replaced on size change.",
+            "Renderer-owned busy masks at their device-pixel size, bounded \
+             by MASK_SLOTS and MAX_TEXTURE_EDGE, independent of document images.",
         ),
         (
             "src/video_cache.rs",
