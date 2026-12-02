@@ -474,12 +474,14 @@ impl Table<Object> {
     /// One mutable arena access is enough when the key's hash and equality
     /// need no other heap entries. Prepare GC metadata only for tracked puts.
     #[inline]
-    pub(crate) fn put_hash_fixnum_key(&mut self, i: usize, key: Value, value: Value) -> bool {
+    pub(crate) fn put_hash_immediate_key<const FIXNUM_KEY: bool>(
+        &mut self, i: usize, key: Value, value: Value,
+    ) -> bool {
         let Some(Object::HashTable(table)) = self.entries.get_mut(i) else {
             return false;
         };
         let weak = table.weakness != crate::hash::Weakness::None;
-        table.put_fixnum_key(key, value, i >= self.image.len, || {
+        table.put_immediate_key::<FIXNUM_KEY>(key, value, i >= self.image.len, || {
             self.cards[i / CARD] = STORED;
             Stores::at(i, weak, &mut self.colors[i], &mut self.barrier, &mut self.image)
         })
