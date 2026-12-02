@@ -69,7 +69,7 @@ fn next_hook(cx: &mut Leaf<'_>, args: &[Value], hooks: &[Value], mode: Mode) -> 
             Some(v) => v,
         };
         if cx.pair(val).is_none() || function_p(cx, val)? {
-            return call_then(val, ran_whole, args, &[], hooks, mode);
+            return call_then(cx, val, ran_whole, args, &[], hooks, mode);
         }
         return walk_local(cx, args, sym, val, hooks, mode);
     }
@@ -98,11 +98,11 @@ fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, mut val: Value, hoo
                     Some((head, _)) if head != cx.intern("lambda") => {
                         return walk_global(cx, args, sym, val, global, hooks, mode);
                     }
-                    _ => return call_then(global, ran_local, args, &[sym, val], hooks, mode),
+                    _ => return call_then(cx, global, ran_local, args, &[sym, val], hooks, mode),
                 }
             }
         } else {
-            return call_then(element, ran_local, args, &[sym, val], hooks, mode);
+            return call_then(cx, element, ran_local, args, &[sym, val], hooks, mode);
         }
         val = tail;
     }
@@ -126,7 +126,7 @@ fn ran_local(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 fn walk_global(cx: &mut Leaf<'_>, args: &[Value], sym: Value, val: Value, mut global: Value, hooks: &[Value], mode: Mode) -> Next {
     while let Some((element, tail)) = cx.pair(global) {
         if element != Value::TRUE {
-            return call_then(element, ran_global, args, &[sym, val, global], hooks, mode);
+            return call_then(cx, element, ran_global, args, &[sym, val, global], hooks, mode);
         }
         global = tail;
     }
@@ -148,19 +148,20 @@ fn ran_global(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // args[0], the function slot, changes between calls). In `run-hook-wrapped'
 // ARGS starts with WRAP-FUNCTION, which is called with the hook function
 // and the rest (run_hook_wrapped_funcall's swap).
-fn call_then(f: Value, then: crate::prim::Then, args: &[Value], head: &[Value], hooks: &[Value], mode: Mode) -> Next {
-    let mut saved = Vec::with_capacity(1 + args.len() + head.len() + hooks.len());
-    saved.push(Value::integer(mode as i64).expect("hook mode register"));
-    saved.push(Value::integer(args.len() as i64).expect("argument count is a fixnum"));
+fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value], head: &[Value], hooks: &[Value], mode: Mode) -> Next {
+    let mode_register = Value::integer(mode as i64).expect("hook mode register");
+    let mut saved = cx.step_vec(&[mode_register, Value::integer(args.len() as i64).expect("argument count is a fixnum")]);
     saved.extend_from_slice(args);
     saved.extend_from_slice(head);
     saved.extend_from_slice(hooks);
     if mode == Mode::Wrapped {
         let (&wrap, rest) = args.split_first().expect("run-hook-wrapped's WRAP-FUNCTION");
-        let args = std::iter::once(f).chain(rest.iter().copied()).collect();
+        let mut args = cx.step_vec(&[f]);
+        args.extend_from_slice(rest);
         return Ok(Step::Call { f: wrap, args, then, saved });
     }
-    Ok(Step::Call { f, args: args.to_vec(), then, saved })
+    let args = cx.step_vec(args);
+    Ok(Step::Call { f, args, then, saved })
 }
 
 

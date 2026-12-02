@@ -285,6 +285,12 @@ mod leaf {
         pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
         }
+        /// A `Step::Call` Vec holding VALUES, an emptied one reused when the
+        /// engine handed one back (`MutatorRest::step_vecs`): a call from a
+        /// hot native path allocates nothing.
+        pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
+            self.vm.mutator_rest.step_vecs.take(values)
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
