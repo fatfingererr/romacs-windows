@@ -45,13 +45,14 @@ DOWN = ("down", "down-held")
 def region(marker, motion, held) -> Box:
     """The readback region a motion's caret moves in: the letter row for
     forward motion, else a narrow column of rows below the caret, as many
-    as a held key's repeats reach."""
+    as a held key's repeats reach, each up to half again the origin row's
+    height (a heading row is taller)."""
     if motion.axis == 0:
         return marker.roi
     x, y, _, height = marker.caret
     left, top = max(0, x - 4*marker.pitch), max(0, y - 8)
     rows = 11 if held else 4
-    return left, top, 12*marker.pitch, min(HEIGHT - top, rows*height + 16)
+    return left, top, 12*marker.pitch, min(HEIGHT - top, rows*height*3//2 + 16)
 
 
 def moved_problem(origin: Box, destination: Box, axis: int, pitch: int) -> str | None:

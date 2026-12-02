@@ -855,12 +855,15 @@ the terminal moves its own cursor. The destination is where the caret
 settles after the key. `tL` is the first present at or after the key
 that shows the caret there. The key is refused when the caret was not
 at its origin before it, when a present before its arrival has no
-pixels, or when it moved other than one cell forward on its row or one
-row down. A move down may change column, because a shorter line pulls
-the caret left. Between keys the caret returns to its origin with C-b,
+pixels, when it moved other than one cell forward on its row or one
+row down, or when its present shows two carets (an empty column or row
+inside the magenta box). A move down may change column, because a
+shorter line pulls the caret left, and the caret's size, because a
+heading row is taller. Between keys the caret returns to its origin with C-b,
 C-p, Left or Up, or the terminal's out-of-band reset. The down rows read
 a narrow column of rows below the caret, and the held one reaches as
-many rows as its repeats. The wrap row says how many keys landed on a
+many rows as its repeats, each up to half again the origin row's
+height. The wrap row says how many keys landed on a
 continuation row: ink right of the caret on a row whose line is blank.
 A held motion row counts each step as a held letter row counts letters.
 Its key is held 510 ms, for about seven steps, shorter than a held
