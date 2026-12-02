@@ -447,26 +447,37 @@ It's also used so that `syntax-ppss-flush-cache' can be used from within
               ;; Flush ppss cache between the original value of `start' and that
               ;; set above by syntax-propertize-extend-region-functions.
               (syntax-ppss-flush-cache start)
-              ;; Move the limit before calling the function, so it's
-              ;; done in case of errors.
-              (setq syntax-propertize--done end)
-              ;; (message "syntax-propertizing from %s to %s" start end)
-              (remove-text-properties start end
-                                      '(syntax-table nil syntax-multiline nil))
-              ;; Bind `syntax-propertize--done' to avoid recursion!
-              (let ((syntax-propertize--done most-positive-fixnum))
-                (funcall syntax-propertize-function start end)
-                (when syntax-ppss--updated-cache
-                  ;; `syntax-ppss' was called and updated the cache while we
-                  ;; were propertizing so we need to flush the part of the
-                  ;; cache that may have been rendered out-of-date by the new
-                  ;; properties.
-                  ;; We used to require syntax-propertize-functions to do that
-                  ;; manually when applicable, but nowadays the `syntax-ppss'
-                  ;; cache can be updated by too many functions, so the author
-                  ;; of the syntax-propertize-function may not be aware it
-                  ;; can happen.
-                  (syntax-ppss-flush-cache start))))))))))
+              (syntax-propertize--run start end))))))))
+
+(defun syntax-propertize--run (start end)
+  "Propertize START to END, positions `syntax-propertize' has settled on.
+A quit or a throw (`while-no-input') puts the frontier back where it was,
+at START at most; an error leaves it at END."
+  (let ((frontier syntax-propertize--done) (over nil))
+    (unwind-protect
+        (handler-bind ((error (lambda (_) (setq over t))))
+          ;; Move the limit before calling the function, so it's
+          ;; done in case of errors.
+          (setq syntax-propertize--done end)
+          ;; (message "syntax-propertizing from %s to %s" start end)
+          (remove-text-properties start end
+                                  '(syntax-table nil syntax-multiline nil))
+          ;; Bind `syntax-propertize--done' to avoid recursion!
+          (let ((syntax-propertize--done most-positive-fixnum))
+            (funcall syntax-propertize-function start end)
+            (when syntax-ppss--updated-cache
+              ;; `syntax-ppss' was called and updated the cache while we
+              ;; were propertizing so we need to flush the part of the
+              ;; cache that may have been rendered out-of-date by the new
+              ;; properties.
+              ;; We used to require syntax-propertize-functions to do that
+              ;; manually when applicable, but nowadays the `syntax-ppss'
+              ;; cache can be updated by too many functions, so the author
+              ;; of the syntax-propertize-function may not be aware it
+              ;; can happen.
+              (syntax-ppss-flush-cache start)))
+          (setq over t))
+      (unless over (syntax-ppss-flush-cache frontier)))))
 
 ;;; Link syntax-propertize with syntax.c.
 

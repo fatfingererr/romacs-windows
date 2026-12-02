@@ -3,17 +3,12 @@
 use super::super::glyph_atlas::{ComposedGlyphKey, GlyphKey, WgpuGlyphAtlas};
 use super::super::vertex::{CoverageGlyphVertex, RectVertex, Uniforms};
 use super::GlyphRenderStats;
-use super::ModeLineFadeEntry;
 use super::WgpuRenderer;
-use super::cursor_presentation::{
-    CursorColorPolicy, CursorShape, FilledBoxPresentation, InverseVideoCell, PresentedCursorPaint,
-    ResolvedCursorPaint,
-};
+use super::cursor_presentation::{InverseVideoCell, PresentedCursorPaint, ResolvedCursorPaint};
 use super::frame_pass::{BoxSpan, FrameParams, FramePassCtx};
 use super::scissor::SurfaceScissor;
 use romacs_display_protocol::FrameFaceMap;
 use romacs_display_protocol::PointerAppearanceSelection;
-use romacs_display_protocol::effect_config::EffectsConfig;
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::frame_glyphs::{
     CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
@@ -21,7 +16,7 @@ use romacs_display_protocol::frame_glyphs::{
 };
 use romacs_display_protocol::gradient::{ColorStop, Gradient};
 use romacs_display_protocol::types::FaceId;
-use romacs_display_protocol::types::{AnimatedCursor, Color, DisplayWindowId, Rect};
+use romacs_display_protocol::types::{Color, Rect};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{
     OnceLock,
@@ -1038,129 +1033,51 @@ fn assert_frame_mapping(
 }
 
 impl WgpuRenderer {
-    fn presented_cursor_paint(
-        &self,
-        style: CursorStyle,
-        resolved_background: Color,
-        resolved_glyph_foreground: Color,
-        effects: &EffectsConfig,
-    ) -> PresentedCursorPaint {
-        let resolved = ResolvedCursorPaint::new(resolved_background, resolved_glyph_foreground);
-        let policy = if !style.is_hollow()
-            && let Some(pulse) = self.cursor_error_pulse_override()
-        {
-            CursorColorPolicy::Override(pulse)
-        } else if effects.cursor_color_cycle.enabled && !style.is_hollow() {
-            CursorColorPolicy::Cycle {
-                config: &effects.cursor_color_cycle,
-                origin: self.clocks.cursor_color_cycle_start,
-            }
-        } else {
-            CursorColorPolicy::Inherit
-        };
-        PresentedCursorPaint::resolve(resolved, policy, self.frame_sample.presentation_time())
-    }
-
     pub(super) fn active_cursor_inverse_video(
         &self,
         frame_glyphs: &FrameGlyphBuffer,
         cursor_visible: bool,
-        animated_cursor: Option<&AnimatedCursor>,
     ) -> Option<InverseVideoCell> {
         if !cursor_visible {
             return None;
         }
         let cursor = frame_glyphs.active_cursor()?;
         if !matches!(cursor.style, CursorStyle::FilledBox)
-            || super::cursor_look::cursor_light(&self.cursor_look, cursor.style, true, self.cursor_light).hollow_box
+            || super::cursor_look::cursor_light(&self.cursor_look, cursor.style, true, self.cursor_focused).hollow_box
         {
             return None;
         }
-        let effects = frame_glyphs.effective_window_cursor_effects(cursor.window_id, &self.effects);
         let paint =
-            self.presented_cursor_paint(cursor.style, cursor.color, cursor.cursor_fg, effects);
-        let (x, y, width, height) = frame_glyphs.cursor_draw_rect(
-            cursor.slot_id,
-            cursor.style,
-            cursor.ascent,
-            (cursor.x, cursor.y, cursor.width, cursor.height),
-        );
-        FilledBoxPresentation::resolve(
-            cursor.window_id,
-            cursor.slot_id,
-            Rect::new(x, y, width, height),
-            animated_cursor,
-            paint,
-        )
-        .inverse_video()
+            PresentedCursorPaint::resolve(ResolvedCursorPaint::new(cursor.color, cursor.cursor_fg));
+        Some(InverseVideoCell { slot_id: cursor.slot_id, paint })
     }
 
-    fn cursor_wake_factor_for(&self, effects: &EffectsConfig) -> f32 {
-        if !effects.cursor_wake.enabled {
-            return 1.0;
-        }
-        if let Some(started) = self.fx.cursor_wake.started {
-            let elapsed = self.frame_sample.since_at_presentation(started).as_millis() as f32;
-            let duration = effects.cursor_wake.duration_ms as f32;
-            if elapsed >= duration {
-                return 1.0;
-            }
-            let t = elapsed / duration;
-            let ease = t * (2.0 - t);
-            1.0 + (effects.cursor_wake.scale - 1.0) * (1.0 - ease)
-        } else {
-            1.0
-        }
-    }
-
+    /// Draw one window's cursor at RECT, where its frame puts it, in its
+    /// look: the box under the text it covers, a bar, hbar or outline over
+    /// it, and a lit cursor's glow.
     pub(super) fn emit_cursor_visual(
         &mut self,
-        window_id: DisplayWindowId,
-        static_rect: (f32, f32, f32, f32),
-        slot_id: DisplaySlotId,
+        rect: (f32, f32, f32, f32),
         style: CursorStyle,
         color: &Color,
         cursor_fg: Color,
-        effects: &EffectsConfig,
         cursor_visible: bool,
-        animated_cursor: &Option<AnimatedCursor>,
         active: bool,
         cursor_bg_vertices: &mut Vec<RectVertex>,
-        behind_text_cursor_vertices: &mut Vec<RectVertex>,
         cursor_glow_vertices: &mut Vec<crate::vertex::RoundedRectVertex>,
         cursor_vertices: &mut Vec<RectVertex>,
     ) {
-        let paint = self.presented_cursor_paint(style, *color, cursor_fg, effects);
+        let paint = PresentedCursorPaint::resolve(ResolvedCursorPaint::new(*color, cursor_fg));
         // The look: an unfocused frame's box shows as its outline, a cursor
         // not lit as a ghost, a lit bar with light around it.
-        let light = super::cursor_look::cursor_light(&self.cursor_look, style, active, self.cursor_light);
+        let light = super::cursor_look::cursor_light(&self.cursor_look, style, active, self.cursor_focused);
         let style = if light.hollow_box { CursorStyle::Hollow } else { style };
-        let lit_color = Color { a: paint.body_background.a * light.body, ..paint.body_background };
-        let effective_color = &lit_color;
-
-        let wake = self.cursor_wake_factor_for(effects);
-        let wake_active = wake != 1.0 && !style.is_hollow();
-
-        // Compose the slide animation at draw time, never by mutating the
-        // frame's stored cursor geometry. A non-filled cursor follows the
-        // render-local interpolated rect; filled boxes use the typed
-        // `FilledBoxPresentation` below so body and inverse-video text cannot
-        // disagree about whether the cursor has reached its destination.
-        let (cx, cy, cw, ch) = match animated_cursor.as_ref() {
-            Some(anim) if anim.window_id == window_id && !style.is_hollow() => {
-                (anim.x, anim.y, anim.width, anim.height)
-            }
-            _ => static_rect,
-        };
-        // An animated cursor's width is the width it shows (a bar's thickness
-        // once settled), so a box becoming a bar narrows through it; a static
-        // bar takes its thickness from its style.
-        let animated = animated_cursor.as_ref().is_some_and(|anim| anim.window_id == window_id);
-        let bar_width = |thickness: f32| if animated { cw } else { thickness.min(cw) };
+        let effective_color = &Color { a: paint.body_background.a * light.body, ..paint.body_background };
+        let (cx, cy, cw, ch) = rect;
 
         if light.glow > 0.0 && cursor_visible {
             let (x, y, w, h) = match style {
-                CursorStyle::Bar(bar_w) => (cx, cy, bar_width(bar_w), ch),
+                CursorStyle::Bar(bar_w) => (cx, cy, bar_w.min(cw), ch),
                 CursorStyle::Hbar(hbar_h) => (cx, cy + ch - hbar_h, cw, hbar_h),
                 _ => (cx, cy, cw, ch),
             };
@@ -1171,101 +1088,20 @@ impl WgpuRenderer {
                                          12, super::cursor_look::glow_reach(&self.cursor_look));
         }
 
-        if matches!(style, CursorStyle::FilledBox) {
-            if cursor_visible {
-                let presentation = FilledBoxPresentation::resolve(
-                    window_id,
-                    slot_id,
-                    Rect::new(static_rect.0, static_rect.1, static_rect.2, static_rect.3),
-                    animated_cursor.as_ref(),
-                    paint,
-                );
-                match presentation {
-                    FilledBoxPresentation::Settled { rect, .. } => {
-                        let (x, y, width, height) = if wake_active {
-                            Self::scale_rect(rect.x, rect.y, rect.width, rect.height, wake)
-                        } else {
-                            (rect.x, rect.y, rect.width, rect.height)
-                        };
-                        self.add_rect(cursor_bg_vertices, x, y, width, height, effective_color);
-                    }
-                    FilledBoxPresentation::InFlight { shape, .. } => match shape {
-                        CursorShape::Rect(rect) => {
-                            let (x, y, width, height) = if wake_active {
-                                Self::scale_rect(rect.x, rect.y, rect.width, rect.height, wake)
-                            } else {
-                                (rect.x, rect.y, rect.width, rect.height)
-                            };
-                            self.add_rect(
-                                behind_text_cursor_vertices,
-                                x,
-                                y,
-                                width,
-                                height,
-                                effective_color,
-                            );
-                        }
-                        CursorShape::Quad(corners) => {
-                            self.add_quad(behind_text_cursor_vertices, &corners, effective_color)
-                        }
-                    },
-                }
-            }
+        if !(style.is_hollow() || cursor_visible) {
             return;
         }
-
-        let use_corners = animated_cursor.as_ref().is_some_and(|anim| {
-            anim.window_id == window_id && !style.is_hollow() && anim.corners.is_some()
-        });
-
-        if use_corners {
-            if let Some(anim) = animated_cursor.as_ref()
-                && let Some(corners) = anim.corners.as_ref()
-                && cursor_visible
-            {
-                self.add_quad(cursor_vertices, corners, effective_color);
-            }
-            return;
-        }
-
-        let should_draw = style.is_hollow() || cursor_visible;
-        if !should_draw {
-            return;
-        }
-
         match style {
-            CursorStyle::Bar(bar_w) => {
-                let bar_w = bar_width(bar_w);
-                if wake_active {
-                    let (sx, sy, sw, sh) = Self::scale_rect(cx, cy, bar_w, ch, wake);
-                    self.add_rect(cursor_vertices, sx, sy, sw, sh, effective_color);
-                } else {
-                    self.add_rect(cursor_vertices, cx, cy, bar_w, ch, effective_color);
-                }
-            }
+            CursorStyle::FilledBox => self.add_rect(cursor_bg_vertices, cx, cy, cw, ch, effective_color),
+            CursorStyle::Bar(bar_w) => self.add_rect(cursor_vertices, cx, cy, bar_w.min(cw), ch, effective_color),
             CursorStyle::Hbar(hbar_h) => {
-                if wake_active {
-                    let (sx, sy, sw, sh) = Self::scale_rect(cx, cy + ch - hbar_h, cw, hbar_h, wake);
-                    self.add_rect(cursor_vertices, sx, sy, sw, sh, effective_color);
-                } else {
-                    self.add_rect(
-                        cursor_vertices,
-                        cx,
-                        cy + ch - hbar_h,
-                        cw,
-                        hbar_h,
-                        effective_color,
-                    );
-                }
+                self.add_rect(cursor_vertices, cx, cy + ch - hbar_h, cw, hbar_h, effective_color);
             }
             CursorStyle::Hollow => {
                 self.add_rect(cursor_vertices, cx, cy, cw, 1.0, effective_color);
                 self.add_rect(cursor_vertices, cx, cy + ch - 1.0, cw, 1.0, effective_color);
                 self.add_rect(cursor_vertices, cx, cy, 1.0, ch, effective_color);
                 self.add_rect(cursor_vertices, cx + cw - 1.0, cy, 1.0, ch, effective_color);
-            }
-            CursorStyle::FilledBox => {
-                self.add_rect(cursor_vertices, cx, cy, cw, ch, effective_color);
             }
         }
     }
@@ -1475,10 +1311,6 @@ impl WgpuRenderer {
     /// `surface_width` and `surface_height` should be the actual surface dimensions
     /// for correct coordinate transformation.
     #[allow(clippy::too_many_arguments)]
-    // The `background_gradient` parameter is an RGB-pair tuple; a type alias
-    // would not materially improve this signature.
-    #[allow(clippy::type_complexity)]
-    #[allow(clippy::too_many_arguments)]
     pub fn render_frame_glyphs(
         &mut self,
         view: &wgpu::TextureView,
@@ -1486,9 +1318,7 @@ impl WgpuRenderer {
         glyph_atlas: &mut WgpuGlyphAtlas,
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        background_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
         pointer_selection: Option<PointerAppearanceSelection>,
     ) {
         self.render_frame_glyphs_impl(
@@ -1497,18 +1327,13 @@ impl WgpuRenderer {
             glyph_atlas,
             mapping,
             cursor_visible,
-            animated_cursor,
             hovered_scroll_bar,
-            background_gradient,
             pointer_selection,
             false,
             None,
         );
     }
 
-    // The parameter mirrors `FrameParams` and the display-runtime effects
-    // boundary; a local alias would only hide this one site.
-    #[allow(clippy::type_complexity)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_frame_glyphs_impl(
         &mut self,
@@ -1517,9 +1342,7 @@ impl WgpuRenderer {
         glyph_atlas: &mut WgpuGlyphAtlas,
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
-        background_gradient: Option<((f32, f32, f32), (f32, f32, f32))>,
         pointer_selection: Option<PointerAppearanceSelection>,
         load_existing: bool,
         scissor: Option<(u32, u32, u32, u32)>,
@@ -1572,7 +1395,8 @@ impl WgpuRenderer {
             glyph_atlas.set_metrics(default_font_size, default_line_height);
         }
 
-        self.refresh_frame_animation_state(frame_glyphs);
+        // Set while box borders are drawn, if any uses an animated style.
+        self.frame_effects.animated_borders = false;
         if trace_face_debug_enabled() {
             tracing::info!(
                 "face-debug call={} milestone=after_refresh",
@@ -1622,21 +1446,12 @@ impl WgpuRenderer {
             ),
             faces,
             cursor_visible,
-            animated_cursor: &animated_cursor,
-            cursor_inverse_video: self.active_cursor_inverse_video(
-                frame_glyphs,
-                cursor_visible,
-                animated_cursor.as_ref(),
-            ),
+            cursor_inverse_video: self.active_cursor_inverse_video(frame_glyphs, cursor_visible),
             hovered_scroll_bar,
-            background_gradient,
             logical_w,
-            logical_h,
             device_scale: surface.device_scale(),
             glyph_cull_bounds: scissor.map(|clip| clip.cull_bounds(surface.device_scale())),
             face_debug_call_id,
-            has_line_anims: !self.fx.line_anim.active.is_empty()
-                || !self.fx.scroll_spacing.active.is_empty(),
         };
 
         let box_spans = self.collect_box_spans(&params);
@@ -1724,39 +1539,15 @@ impl WgpuRenderer {
 
             self.draw_rect_vertex_layer(&mut ctx.pass, &foreground_rect_vertices);
 
-            // Build shared effect context for all effect functions.
-            // Clone effect config into a local so we can mutably borrow `self`
-            // while effect functions still read configuration.
-            let effects_for_ctx = frame_glyphs
-                .effective_phys_cursor_effects(&self.effects)
-                .clone();
-            let ectx = super::effect_common::EffectCtx {
-                effects: &effects_for_ctx,
-                frame_glyphs,
-                animated_cursor: &animated_cursor,
-                cursor_visible,
-                surface_width,
-                surface_height,
-                aurora_start: self.ambient.aurora_start,
-                frame_sample: self.frame_sample,
-                frame_seq: self.frame_seq,
-                scale_factor: self.scale_factor,
-                logical_w,
-                logical_h,
-                renderer_width: self.width as f32,
-                renderer_height: self.height as f32,
-            };
-
-            self.draw_pre_content_background_effects(&mut ctx.pass, &ectx, faces, &box_spans.spans);
-
-            self.draw_pre_content_effects(&mut ctx.pass, &ectx);
-
-            // === Steps 2-3: cursor bg rect and behind-text cursor trail ===
-            self.draw_pre_text_cursor_layers(
+            self.draw_box_backgrounds(
                 &mut ctx.pass,
-                &chrome.cursor_bg,
-                &chrome.behind_text_cursor,
+                faces,
+                &box_spans.spans,
+                frame_glyphs.background_alpha,
             );
+
+            // === Step 2: cursor bg rect ===
+            self.draw_pre_text_cursor_layers(&mut ctx.pass, &chrome.cursor_bg);
 
             // === Steps 4-6: buffer text, overlay backgrounds, overlay text ===
             self.draw_text_and_overlay_passes(
@@ -1775,8 +1566,6 @@ impl WgpuRenderer {
 
             // === Step 8: front cursors, borders, scroll bar tracks + thumbs ===
             self.draw_cursor_layer(&mut ctx, &chrome);
-
-            self.draw_post_content_effects(&mut ctx.pass, &ectx, faces);
 
             // The panes over everything the windows drew (VM2-PANE-CHROME).
             self.pane_quads += self.draw_panes(&mut ctx.pass, frame_glyphs, &draw);
@@ -1825,11 +1614,10 @@ impl WgpuRenderer {
         frame_glyphs: &FrameGlyphBuffer,
         mapping: romacs_display_protocol::PresentMapping,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         hovered_scroll_bar: Option<ScrollBarIdentity>,
     ) {
         assert_frame_mapping(mapping, frame_glyphs);
-        let (logical_w, logical_h, draw) = self.prepare_frame_uniforms(mapping);
+        let (logical_w, _, draw) = self.prepare_frame_uniforms(mapping);
         let params = FrameParams {
             frame_glyphs,
             pointer_override: super::pointer_override::PointerOverrideResolver::new(
@@ -1838,16 +1626,12 @@ impl WgpuRenderer {
             ),
             faces: &frame_glyphs.faces,
             cursor_visible,
-            animated_cursor: &animated_cursor,
             cursor_inverse_video: None,
             hovered_scroll_bar,
-            background_gradient: None,
             logical_w,
-            logical_h,
             device_scale: mapping.surface().device_scale(),
             glyph_cull_bounds: None,
             face_debug_call_id: 0,
-            has_line_anims: false,
         };
         let chrome = self.collect_chrome_layers(&params);
         let mut encoder = self
@@ -1889,139 +1673,6 @@ impl WgpuRenderer {
         self.submit_commands(std::iter::once(encoder.finish()));
     }
 
-    fn refresh_frame_animation_state(&mut self, frame_glyphs: &FrameGlyphBuffer) {
-        // Reset animated borders flag (set during box rendering if any fancy style is used).
-        self.fx.has_animated_borders = false;
-
-        self.refresh_line_animation_state();
-        self.refresh_mode_line_transition_state(frame_glyphs);
-        self.refresh_text_fade_state();
-        self.refresh_scroll_spacing_state();
-        self.refresh_cursor_wake_state();
-        self.refresh_cursor_error_pulse_state();
-        self.refresh_scroll_momentum_state();
-    }
-
-    fn refresh_line_animation_state(&mut self) {
-        self.fx
-            .line_anim
-            .active
-            .retain(|a| self.frame_sample.since_at_presentation(a.started) < a.duration);
-    }
-
-    fn refresh_mode_line_transition_state(&mut self, frame_glyphs: &FrameGlyphBuffer) {
-        self.fx
-            .mode_line_fade
-            .active
-            .retain(|e| self.frame_sample.since_at_presentation(e.started) < e.duration);
-
-        if !self.effects.mode_line_transition.enabled {
-            return;
-        }
-
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        // Detected while building this frame, so the transition is anchored
-        // to the moment this frame's pixels appear.
-        let now_ml = self.frame_sample.presentation_time();
-        for info in &frame_glyphs.window_infos {
-            if info.mode_line_height < 1.0 || info.is_minibuffer {
-                continue;
-            }
-            let ml_y = info.bounds.y + info.bounds.height - info.mode_line_height;
-            // Hash overlay chars within mode-line area.
-            let mut hasher = DefaultHasher::new();
-            for g in &frame_glyphs.glyphs {
-                if let FrameGlyph::Char {
-                    x,
-                    y,
-                    char: ch,
-                    row_role,
-                    ..
-                } = g
-                {
-                    if !row_role.is_chrome() {
-                        continue;
-                    }
-                    if *x >= info.bounds.x
-                        && *x < info.bounds.x + info.bounds.width
-                        && *y >= ml_y
-                        && *y < ml_y + info.mode_line_height
-                    {
-                        ch.hash(&mut hasher);
-                    }
-                }
-            }
-            let hash = hasher.finish();
-            let prev = self
-                .fx
-                .mode_line_fade
-                .prev_hashes
-                .insert(info.window_id.get(), hash);
-            if let Some(prev_hash) = prev
-                && prev_hash != hash
-            {
-                self.fx
-                    .mode_line_fade
-                    .active
-                    .retain(|e| e.window_id != info.window_id.get());
-                self.fx.mode_line_fade.active.push(ModeLineFadeEntry {
-                    window_id: info.window_id.get(),
-                    mode_line_y: ml_y,
-                    mode_line_h: info.mode_line_height,
-                    bounds_x: info.bounds.x,
-                    bounds_w: info.bounds.width,
-                    started: now_ml,
-                    duration: std::time::Duration::from_millis(
-                        self.effects.mode_line_transition.duration_ms as u64,
-                    ),
-                });
-            }
-        }
-    }
-
-    fn refresh_text_fade_state(&mut self) {
-        self.fx
-            .text_fade
-            .active
-            .retain(|e| self.frame_sample.since_at_presentation(e.started) < e.duration);
-    }
-
-    fn refresh_scroll_spacing_state(&mut self) {
-        self.fx
-            .scroll_spacing
-            .active
-            .retain(|e| self.frame_sample.since_at_presentation(e.started) < e.duration);
-    }
-
-    fn refresh_cursor_wake_state(&mut self) {
-        if let Some(started) = self.fx.cursor_wake.started {
-            let dur = std::time::Duration::from_millis(self.effects.cursor_wake.duration_ms as u64);
-            if self.frame_sample.since_at_presentation(started) >= dur {
-                self.fx.cursor_wake.started = None;
-            }
-        }
-    }
-
-    fn refresh_cursor_error_pulse_state(&mut self) {
-        if let Some(started) = self.fx.error_pulse.started {
-            let dur = std::time::Duration::from_millis(
-                self.effects.cursor_error_pulse.duration_ms as u64,
-            );
-            if self.frame_sample.since_at_presentation(started) >= dur {
-                self.fx.error_pulse.started = None;
-            }
-        }
-    }
-
-    fn refresh_scroll_momentum_state(&mut self) {
-        self.fx
-            .scroll_momentum
-            .active
-            .retain(|e| self.frame_sample.since_at_presentation(e.started) < e.duration);
-    }
-
     pub(super) fn prepare_frame_uniforms(
         &mut self,
         mapping: romacs_display_protocol::PresentMapping,
@@ -2035,15 +1686,12 @@ impl WgpuRenderer {
         let logical_h = logical_size.height();
         let elapsed = self
             .frame_sample
-            .since_at_presentation(self.ambient.render_start_time)
+            .since_at_presentation(self.render_start_time)
             .as_secs_f32();
         let uniforms = Uniforms {
             screen_size: [logical_w, logical_h],
             time: elapsed,
             content_alpha: 1.0,
-            content_scale: 1.0,
-            _pivot_padding: 0.0,
-            content_pivot: [0.0; 2],
         };
         let draw = self.parameters(uniforms.screen_size, uniforms.time);
         (logical_w, logical_h, draw)

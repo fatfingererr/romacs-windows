@@ -12,11 +12,10 @@ fn default_frame_alpha() -> [f32; 2] {
     [-1.0; 2]
 }
 
-use super::effect_config::EffectsConfig;
 use super::face::{BoxVerticalEdges, FaceAttributes, UnderlineStyle};
 use super::frame_chrome::{FrameChrome, FrameChromeContent, PresentationId};
 use super::frame_glyphs::{
-    ContentTransitionHint, CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer,
+    CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer,
     FringeBitmapData, FringeSide, GlyphRowRole, MaterializedFaceData, PhysCursor,
     PresentedWindowGeometry, WindowCursor, WindowInfo,
 };
@@ -1733,14 +1732,6 @@ pub struct FrameDisplayState {
     pub scroll_input_policy: crate::ScrollInputPolicy,
     /// Evaluator interaction snapshot paired with these exact pixels.
     pub presentation_id: PresentationId,
-    /// Why this presentation was produced.
-    ///
-    /// The compositor reads this to decide whether layout motion applies: a
-    /// presentation committed while an interactive resize is running installs
-    /// instantly, because during a drag GNU's Lisp owns the divider position
-    /// and the compositor must not animate toward a position window.el may
-    /// still clamp or round.
-    pub origin: crate::presentation_origin::PresentationOrigin,
     /// Canonical parent-relative placement paired with this presentation.
     #[serde(default)]
     pub frame_placement: crate::presented_frame::PresentedFramePlacement,
@@ -1800,7 +1791,6 @@ pub struct FrameDisplayState {
     pub frame_alpha: [f32; 2],
     pub no_accept_focus: bool,
     pub window_infos: Vec<WindowInfo>,
-    pub transition_hints: Vec<ContentTransitionHint>,
     /// Window background rectangles.
     pub backgrounds: Vec<BackgroundItem>,
     /// Face-backed rectangular fills for redisplay-owned blank cells.
@@ -1813,8 +1803,6 @@ pub struct FrameDisplayState {
     /// (`FrameGlyphBuffer::cursor_blinked_off`).
     #[serde(default)]
     pub cursor_blinked_off: bool,
-    /// Per-window cursor effect profiles.
-    pub cursor_effects_by_window: HashMap<DisplayWindowId, EffectsConfig>,
     /// Scroll bars.
     pub scroll_bars: Vec<ScrollBarItem>,
     /// Authoritative active cursor for the frame.
@@ -2287,7 +2275,6 @@ impl FrameDisplayState {
         Self {
             scroll_input_policy: crate::ScrollInputPolicy::default(),
             presentation_id: PresentationId::default(),
-            origin: crate::presentation_origin::PresentationOrigin::Ordinary,
             frame_placement: crate::presented_frame::PresentedFramePlacement::default(),
             presented_pointer_source: crate::PresentedPointerSourceMap::empty(),
             presented_hit_index: crate::PresentedHitIndex::default(),
@@ -2333,13 +2320,11 @@ impl FrameDisplayState {
             frame_alpha: [-1.0; 2],
             no_accept_focus: false,
             window_infos: Vec::new(),
-            transition_hints: Vec::new(),
             backgrounds: Vec::new(),
             face_fills: Vec::new(),
             borders: Vec::new(),
             cursors: Vec::new(),
             cursor_blinked_off: false,
-            cursor_effects_by_window: HashMap::default(),
             scroll_bars: Vec::new(),
             phys_cursor: None,
             fringe_bitmaps: HashMap::default(),
@@ -2439,9 +2424,7 @@ impl FrameDisplayState {
             color: c.color,
             cursor_fg: c.cursor_fg,
         });
-        state.cursor_effects_by_window = buf.cursor_effects_by_window.clone();
         state.fringe_bitmaps = buf.fringe_bitmaps.clone();
-        state.transition_hints = buf.transition_hints.clone();
         state.cursor_blinked_off = buf.cursor_blinked_off;
         // Render buffers do not retain buffer-position semantics. Non-active
         // entries therefore round-trip as paint-only cursors; the active entry
@@ -2551,7 +2534,6 @@ impl FrameDisplayState {
         buf.presentation_id = self.presentation_id;
         buf.scroll_input_policy = self.scroll_input_policy;
         buf.frame_placement = self.frame_placement;
-        buf.origin = self.origin;
         buf.char_width = self.char_width;
         buf.char_height = self.char_height;
         buf.font_pixel_size = self.font_pixel_size;
@@ -2588,8 +2570,6 @@ impl FrameDisplayState {
 
         // --- Grid conversion ---
 
-        // Copy transition hints
-        buf.transition_hints = self.transition_hints.clone();
         buf.frame_chrome = self.frame_chrome.clone();
         buf.panes = self.panes.clone();
         buf.status_bar = self.status_bar;
@@ -2622,7 +2602,6 @@ impl FrameDisplayState {
                 active: false,
             });
         }
-        buf.cursor_effects_by_window = self.cursor_effects_by_window.clone();
         buf.cursor_blinked_off = self.cursor_blinked_off;
 
         if let Some(cursor) = self.phys_cursor.clone() {

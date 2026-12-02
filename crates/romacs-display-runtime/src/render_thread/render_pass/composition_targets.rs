@@ -1,10 +1,9 @@
 //! The offscreen textures a frame composes *through*, and the accounting for
 //! the ones the pool does not own.
 //!
-//! Owns: the frame-post source lease, the composition-ring rotation that hands
-//! a transition or a pane morph somewhere to draw before it is placed, the
-//! single place a refused GPU-budget lease is counted and logged, and the
-//! per-frame census of this window's unpooled full-frame textures.
+//! Owns: the frame-post source lease, the native content lease, the single
+//! place a refused GPU-budget lease is counted and logged, and the per-frame
+//! census of this window's unpooled full-frame textures.
 //!
 //! Must not: draw, consume observations or publish presentation state. Optional
 //! effects may degrade on budget pressure; required native/child composition
@@ -20,10 +19,8 @@ use romacs_renderer_wgpu::{
 /// Only provably opaque native output may bypass encoded-premultiplied
 /// conversion. This same pure proof governs early obsolete-owner retirement.
 fn native_content_required(
-    renderer: &WgpuRenderer,
     render: &GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> bool {
     surface.content_insets() != Default::default()
         || render.applied_frame_alpha != 1.0
@@ -31,25 +28,7 @@ fn native_content_required(
             .compositor
             .current_frame
             .as_ref()
-            .is_some_and(|frame| {
-                frame.background_alpha != 1.0
-                    || render.compositor.layout.needs_native_conversion(
-                        renderer.frame_sample(),
-                        crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid::new(
-                            surface.device_scale().get() as f64,
-                        ),
-                        render.compositor.transitions.compositions.as_ref()
-                            .map(|ring| ring.current()),
-                    )
-                    || render.compositor.transitions.needs_native_conversion(
-                        frame,
-                        renderer.frame_sample(),
-                        &render.compositor.pending,
-                        &renderer.effects,
-                        plan.accept_transition_hints,
-                        plan.accept_derived_effects,
-                    )
-            })
+            .is_some_and(|frame| frame.background_alpha != 1.0)
 }
 
 /// Native conversion and overlay insets require a charged content target;
@@ -58,9 +37,8 @@ pub(super) fn native_content_target(
     renderer: &mut WgpuRenderer,
     render: &mut GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    if !native_content_required(renderer, render, surface, plan) {
+    if !native_content_required(render, surface) {
         render.native_content_src = None;
         return Ok(None);
     }
@@ -114,31 +92,6 @@ pub(super) fn ensure_frame_post_src(
         .frame_post_src
         .as_ref()
         .map(|lease| lease.view().clone())
-}
-
-/// Rotate the frame window's composition ring and hand back the slot this
-/// frame composes into.
-///
-/// `None` degrades the frame to composing straight on the surface, which
-/// costs the transitions and pane motion for that frame and nothing else.
-/// GPU pressure is a real state, not a masked bug, so it is counted.
-pub(super) fn advance_frame_composition(
-    renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
-    surface_size: Option<SnapshotSize>,
-) -> Option<SnapshotLease> {
-    let size = surface_size?;
-    match render
-        .compositor
-        .transitions
-        .advance_compositions(renderer, size)
-    {
-        Ok(lease) => Some(lease),
-        Err(exceeded) => {
-            note_refused_full_frame_texture(&exceeded, "frame composition");
-            None
-        }
-    }
 }
 
 fn note_refused_full_frame_texture(exceeded: &BudgetExceeded, what: &'static str) {
@@ -215,16 +168,6 @@ pub(super) fn prepare_frame_targets_for_scene(
         .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
     let size =
         SnapshotSize::new(content.device_width().get(), content.device_height().get()).unwrap();
-    let sample = renderer.frame_sample();
-    reclaim_finished_child_composition(render, sample);
-    let grid = crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid::new(
-        surface.device_scale().get() as f64,
-    );
-    render.compositor.transitions.reclaim_finished(sample);
-    render
-        .compositor
-        .layout
-        .reclaim_finished_outgoing(sample, grid);
     if !plan.apply_frame_post
         || render
             .frame_post_src
@@ -233,13 +176,8 @@ pub(super) fn prepare_frame_targets_for_scene(
     {
         render.frame_post_src = None;
     }
-    let panes = render
-        .compositor
-        .layout
-        .planned_sample(sample, grid)
-        .map_or_else(Vec::new, |sample| sample.pane_blits());
     if !super::retained_static::is_valid(render, size)
-        || !super::retained_static::is_eligible(compositor_only_hint, &panes, render)
+        || !super::retained_static::is_eligible(compositor_only_hint, render)
     {
         render.compositor.retained_static = None;
     }
@@ -247,8 +185,8 @@ pub(super) fn prepare_frame_targets_for_scene(
     // not in a successful draw which that stale census could prevent.
     report_unpooled_gpu_textures(renderer, render);
     // Reclaim only ownership proven obsolete, before mandatory child admission.
-    // No surface, hints, motion sample or interactive projection is consumed.
-    if !native_content_required(renderer, render, surface, plan)
+    // No surface, motion sample or interactive projection is consumed.
+    if !native_content_required(render, surface)
         || render
             .native_content_src
             .as_ref()
@@ -257,7 +195,7 @@ pub(super) fn prepare_frame_targets_for_scene(
         render.native_content_src = None;
     }
     let picture = prepare_child_targets(renderer, render, size)?;
-    let native = native_content_target(renderer, render, surface, plan)?;
+    let native = native_content_target(renderer, render, surface)?;
     Ok(FrameTargets {
         picture,
         native,
@@ -291,31 +229,8 @@ pub(super) fn prepare_child_targets(
     render: &mut GuiFrameRenderState,
     size: SnapshotSize,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    reclaim_finished_child_composition(render, renderer.frame_sample());
-    let children = &render.compositor.child_frames;
-    let needs_picture = children.has_dying()
-        || children.frames.values().any(|entry| {
-            entry.frame.background_alpha != 1.0
-                || entry.applied_frame_alpha != 1.0
-                // Dormant policy components are not applied picture opacity.
-                || entry.animation.is_some()
-        });
+    let needs_picture = render.compositor.child_frames.frames.values().any(|entry| {
+        entry.frame.background_alpha != 1.0 || entry.applied_frame_alpha != 1.0
+    });
     mandatory_child_target(renderer, needs_picture, size)
-}
-
-fn reclaim_finished_child_composition(
-    render: &mut GuiFrameRenderState,
-    sample: romacs_display_protocol::frame_time::FrameSample,
-) {
-    if render
-        .compositor
-        .child_frames
-        .reclaim_finished_composition(sample)
-    {
-        // Settled state may become retained-static eligible; retire any texture
-        // of the old animated scene as well as requesting its final repaint.
-        render.compositor.current_scene_generation =
-            crate::render_thread::frame_state::next_scene_generation();
-        render.mark_dirty();
-    }
 }

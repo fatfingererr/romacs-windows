@@ -6,7 +6,8 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/window_scroll.rs, the first time one of
+;; Evaluated once per VM with its prelude (prims/mod.rs `PRELUDES'), or by
+;; prims/window_scroll.rs, in a VM without one, the first time one of
 ;; its commands runs.  GNU window.c's line-based paths: Frecenter on a
 ;; terminal frame, window_scroll_line_based under scroll_command, and
 ;; Fmove_to_window_line with displayed_window_lines, moving by screen

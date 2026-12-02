@@ -12,8 +12,9 @@
 //! continuation's traced registers (`saved'), never in Rust locals, so a
 //! collection inside a command typed at the prompt forwards them.
 //!
-//! The Lisp half is installed on first use with keyboard.c's (prims/keyboard.rs
-//! `install'), by one `Step::Call' of `eval': a bare `Vm::new()' stays bare.
+//! The Lisp half is installed with the VM's prelude, or, in a bare `Vm::new()'
+//! that skipped it, on first use with keyboard.c's (prims/keyboard.rs
+//! `install'), by one `Step::Call' of `eval'.
 //!
 //! Supported subset (ledger/divergences VM2-MINIBUF1 lists what is not):
 //! PROMPT, INITIAL-CONTENTS (string or (STRING . POSITION)), KEYMAP, READ,
@@ -90,7 +91,7 @@ fn prepare(cx: &mut Leaf<'_>, args: [Value; 7], minibuffer: bool) -> Next {
     };
     let pos = Value::integer(pos).map_err(|_| Fault::Wrong("fixnump", Value::NIL))?;
     // The Lisp half (minibuf.el, with keyboard.c's command loop) is installed
-    // on first use; then the arguments are checked again, unchanged.
+    // here when the prelude was not; then the arguments are checked again.
     if !super::keyboard::is_installed(cx)? {
         let flag = if minibuffer { Value::TRUE } else { Value::NIL };
         return super::keyboard::install(cx, keyboard_ready, [args.to_vec(), vec![flag]].concat());

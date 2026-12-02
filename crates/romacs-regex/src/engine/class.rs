@@ -189,7 +189,7 @@ pub(crate) fn regex_unibyte_to_char(byte: u8) -> u32 {
     }
 }
 
-/// Rust scalar used by Unicode predicates, scalar charset ranges and the
+/// Rust scalar used by Unicode predicates and the
 /// existing standalone category matcher. Syntax and word-boundary table reads
 /// instead retain the full `EmacsChar`.
 pub(crate) fn regex_scalar_char(code: u32) -> char {
@@ -207,6 +207,25 @@ pub(crate) fn regex_char_to_unibyte(code: u32) -> Option<u8> {
         Some(emacs_char::char_to_byte8(code))
     } else {
         None
+    }
+}
+
+/// GNU's ISGRAPH, which reads the code: a raw byte, a surrogate or a code
+/// beyond Unicode has no category, so is not graphic.
+fn gnu_graphic(code: u32) -> bool {
+    if code < 0x100 {
+        code > 0x20 && !(0x7f..=0xa0).contains(&code)
+    } else {
+        char::from_u32(code).is_some_and(unicode_graphic_char)
+    }
+}
+
+/// GNU's ISPRINT, as [`gnu_graphic`] reads the code.
+fn gnu_printable(code: u32) -> bool {
+    if code < 0x100 {
+        code >= 0x20 && !(0x7f..=0x9f).contains(&code)
+    } else {
+        char::from_u32(code).is_some_and(unicode_printable_char)
     }
 }
 
@@ -262,6 +281,17 @@ pub(crate) fn posix_class_bits_read_syntax(bits: u32) -> bool {
     bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD | CHARSET_CLASS_BIT_PUNCT) != 0
 }
 
+/// Whether a character in one of the classes BITS can be a newline:
+/// every class but those that hold only graphic, blank or non-ASCII
+/// characters, which never do, may.
+pub(crate) fn posix_class_bits_may_match_newline(bits: u32) -> bool {
+    const NEVER: u32 = CHARSET_CLASS_BIT_ALNUM | CHARSET_CLASS_BIT_ALPHA | CHARSET_CLASS_BIT_BLANK
+        | CHARSET_CLASS_BIT_DIGIT | CHARSET_CLASS_BIT_GRAPH | CHARSET_CLASS_BIT_LOWER
+        | CHARSET_CLASS_BIT_PRINT | CHARSET_CLASS_BIT_UPPER | CHARSET_CLASS_BIT_XDIGIT
+        | CHARSET_CLASS_BIT_NONASCII | CHARSET_CLASS_BIT_MULTIBYTE;
+    bits & !NEVER != 0
+}
+
 /// GNU `re_wctype`: the class bit of an ISO C class NAME, for a host that
 /// tests characters against classes outside a pattern (`skip-chars-forward`).
 pub fn char_class_bit(name: &str) -> Option<u32> {
@@ -314,17 +344,9 @@ pub(crate) fn posix_class_matches(
             })
         || (bits & CHARSET_CLASS_BIT_CNTRL != 0 && code < 0x20)
         || (bits & CHARSET_CLASS_BIT_DIGIT != 0 && is_real_ascii && (code as u8).is_ascii_digit())
-        || (bits & CHARSET_CLASS_BIT_GRAPH != 0
-            && byte.map_or_else(
-                || unicode_graphic_char(ch),
-                |b| b > b' ' && !(0x7f..=0xa0).contains(&b),
-            ))
+        || (bits & CHARSET_CLASS_BIT_GRAPH != 0 && gnu_graphic(code))
         || (bits & CHARSET_CLASS_BIT_LOWER != 0 && case_mode.matches_lower(ch))
-        || (bits & CHARSET_CLASS_BIT_PRINT != 0
-            && byte.map_or_else(
-                || unicode_printable_char(ch),
-                |b| b >= b' ' && !(0x7f..=0x9f).contains(&b),
-            ))
+        || (bits & CHARSET_CLASS_BIT_PRINT != 0 && gnu_printable(code))
         || (bits & CHARSET_CLASS_BIT_PUNCT != 0
             && if is_real_ascii {
                 let b = code as u8;

@@ -107,21 +107,9 @@ pub fn socket_path(name: &str) -> PathBuf {
 
 fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
-/// Run the server for REQUEST as a transient user unit, or detached when
-/// no user manager answers. A unit that already exists is a server some
-/// other client is starting.
-fn start(request: &Request) -> Result<(), String> {
-    let display = DisplaySelection::from_env(None)?;
-    // Absent client variables must not come back from the user manager.
-    let display_vars = ["DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"];
-    let mut unset = romacs_vm::host::LAUNCH_MARKERS.to_vec();
-    unset.extend(display_vars.into_iter().filter(|name| std::env::var_os(name).is_none()));
-    if display.wayland_socket().is_none() && !unset.contains(&"WAYLAND_DISPLAY") {
-        unset.push("WAYLAND_DISPLAY");
-    }
-    unset.push("WAYLAND_SOCKET");
-    let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
-    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+/// The `systemd-run' command that starts server NAME's transient unit:
+/// EXE serving NAME with LAUNCH, in HOME, without the variables UNSET.
+fn unit_command(name: &str, exe: &Path, home: &Path, unset: &[&str], launch: &[String]) -> std::process::Command {
     let mut command = romacs_vm::host::child("systemd-run");
     command.args(["--user", "--quiet", "--collect", "-p", "OOMPolicy=continue"])
         .args(["-p", &format!("UnsetEnvironment={}", unset.join(" "))])
@@ -129,9 +117,15 @@ fn start(request: &Request) -> Result<(), String> {
         // The editor ends a SIGTERM (a stop, a logout) with status 15, as
         // GNU's does: a success here.
         .args(["-p", "SuccessExitStatus=15"])
-        .arg("-p").arg(format!("ExecStopPost=\"{}\" --server-exited {}", exe.display(), request.name))
-        .arg(format!("--unit={}", unit(&request.name)))
-        .arg(format!("--working-directory={}", Path::new(&home).display()));
+        // The unit's anonymous pages never go to swap: under build load a
+        // key waited 1.66 s on swap-in for 3 ms of work. MemoryLow=4G did
+        // not keep them: a 2 GiB unit under it lost all of it to swap, its
+        // `low' counter counting reclaim below the low (this kernel
+        // reclaims with MGLRU, which only defers such a cgroup).
+        .args(["-p", "MemorySwapMax=0"])
+        .arg("-p").arg(format!("ExecStopPost=\"{}\" --server-exited {name}", exe.display()))
+        .arg(format!("--unit={}", unit(name)))
+        .arg(format!("--working-directory={}", home.display()));
     // A slice for the server's unit, as a test or a desktop's policy sets.
     if let Some(slice) = std::env::var_os("ROMACS_SERVER_SLICE") {
         let mut option = std::ffi::OsString::from("--slice=");
@@ -147,10 +141,29 @@ fn start(request: &Request) -> Result<(), String> {
         setting.push(&key);
         command.arg(setting);
     }
+    command.arg("--").arg(exe).args(["--serve", name]).args(launch);
+    command
+}
+
+/// Run the server for REQUEST as a transient user unit, or detached when
+/// no user manager answers. A unit that already exists is a server some
+/// other client is starting.
+fn start(request: &Request) -> Result<(), String> {
+    let display = DisplaySelection::from_env(None)?;
+    // Absent client variables must not come back from the user manager.
+    let display_vars = ["DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"];
+    let mut unset = romacs_vm::host::LAUNCH_MARKERS.to_vec();
+    unset.extend(display_vars.into_iter().filter(|name| std::env::var_os(name).is_none()));
+    if display.wayland_socket().is_none() && !unset.contains(&"WAYLAND_DISPLAY") {
+        unset.push("WAYLAND_DISPLAY");
+    }
+    unset.push("WAYLAND_SOCKET");
+    let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
+    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let mut launch = server_launch(&request.launch);
     launch.extend(window_options(request).iter().map(|option| option.to_string()));
-    command.arg("--").arg(&exe).args(["--serve", &request.name]).args(&launch);
-    let output = command.stdin(std::process::Stdio::null()).output();
+    let output = unit_command(&request.name, &exe, Path::new(&home), &unset, &launch)
+        .stdin(std::process::Stdio::null()).output();
     match output {
         Ok(output) if output.status.success() => return Ok(()),
         Ok(output) if String::from_utf8_lossy(&output.stderr).contains("already") => return Ok(()),
@@ -403,6 +416,18 @@ mod tests {
     }
 
     fn args(list: &[&str]) -> Vec<String> { list.iter().map(|s| s.to_string()).collect() }
+
+    /// The server's unit keeps its pages out of swap, and the server's own
+    /// command still follows systemd-run's options.
+    #[test]
+    fn the_server_unit_never_swaps() {
+        let command = unit_command("work", Path::new("/bin/romacs"), Path::new("/home/u"), &["DISPLAY"], &args(&["-Q"]));
+        let argv: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let options = &argv[..argv.iter().position(|arg| arg == "--").unwrap()];
+        assert!(options.windows(2).any(|pair| pair == ["-p", "MemorySwapMax=0"]), "{options:?}");
+        assert!(options.contains(&"--unit=romacs-server-work".to_string()));
+        assert!(argv.ends_with(&args(&["--", "/bin/romacs", "--serve", "work", "-Q"])), "{argv:?}");
+    }
 
     #[test]
     fn files_take_the_position_before_them_and_unknown_options_launch_the_server() {

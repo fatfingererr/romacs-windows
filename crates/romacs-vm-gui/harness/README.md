@@ -318,10 +318,11 @@ python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --list   # every 
   evaluates native compilation with, and their geometric mean and median.
   The published tables, from a whole run, hold the three `lisp` members.
 
-Instructions (`instructions:u`, every thread of the process) are the main
-figure, wall time the median of `--runs` (default 3) beside them, each with
-the Romacs/GNU ratio and the change of Romacs's figure since the newest earlier
-saved run that has the row.  Each run is saved as `results.json` and `table.md` under
+Instructions (`instructions:u`, every thread of the process; in GUI rows
+every thread but llvmpipe's) are the main figure, wall time the median of
+`--runs` (default 3) beside them, each with the Romacs/GNU ratio and the
+change of Romacs's figure since the newest earlier saved run that has the row.
+Each run is saved as `results.json` and `table.md` under
 `OUT/<commit>/<UTC time>/` (OUT `~/.cache/romacs/perf-bench`, or
 `$ROMACS_PERFBENCH_OUT`), with each runner's time.
 
@@ -343,6 +344,14 @@ How rows count:
   interpreter, per whole iteration less a run that only loads the file.  elisp-benchmarks members load GNU's
   `.elc` and, when GNU has native compilation, its `.eln` (a third column),
   and Romacs's store; the compiled package is kept between runs.
+* Launch rows start each engine on headless labwc and time it from spawn to
+  the first idle moment after startup, where it exits.  Instructions are
+  every thread's but llvmpipe's, as in per-key rows.  GNU runs under `perf
+  stat` alone, counted exactly.  Romacs and neomacs, which render through GL,
+  also run under `perf record -c`, and what it samples in llvmpipe's threads
+  comes off `perf stat`'s whole count, since `perf stat` cannot tell a
+  command's threads apart.  Samples fall short of a count and the recorder
+  adds wall time, so their figures err high, never low.
 * Per-key rows run in one GUI session per engine on headless labwc, as the
   parity harnesses run both.  Instructions are the whole process's over the
   keys less its idle rate, every thread but llvmpipe's (Mesa's software GL
@@ -735,3 +744,193 @@ defaults: `--claude-model haiku`, `--codex-model gpt-6-luna`,
 use the real configuration directories for their logins:
 `--claude-config` (default `$CLAUDE_CONFIG_DIR`, else `~/.claude`) and
 `--codex-home` (default `$CODEX_HOME`, else `~/.codex`).
+
+## Keypress to presented ink
+
+[keypath/run.py](keypath/run.py) compares Romacs, pinned GNU Emacs pgtk,
+Zed, Ghostty and Alacritty on an isolated 1280×900 Wayland output at
+scale 1. Romacs also runs the terminal fixtures in `romacs-term`. Every
+app/fixture starts with a private HOME, XDG directories, and TMPDIR, no
+session D-Bus, and a maximized window. Cursor geometry is calibrated from
+pixels.
+
+Each app runs as shipped. The harness shares only what makes the
+comparison possible: Iosevka at 12 pt (16 px in Zed), the same foreground
+and background, a steady magenta caret, Romacs's caret animation off, and
+no startup screen over the fixture. Neither Emacs runs with -Q, and the
+fresh HOME holds no init file. An Emacs visits a fixture file as a user
+does, its mode picked through `auto-mode-alist` and
+`major-mode-remap-alist`, except on rows named for one mode (c-ts,
+c-classic, rust), which call that mode. The header names each Emacs
+row's major mode. Each app keeps its own electric pairs,
+indentation, line numbers, mode line, bars and caret shape. Romacs runs
+`--loadup`, as an installed session does. Before any session the harness
+stages the Romacs binary under `--output` as an installer does. It
+compiles the Lisp with `--compile-lisp-tree` and builds the world with
+`--world-build` into `romacs-vm-gui.worlds` beside the binary. Each session
+restores that world, and a Romacs session that boots Lisp from source is
+refused. The sandbox has a root of the user's own with the host's
+top-level directories bound back. The world store refuses a `/` that
+shows as another user's, and bubblewrap shows the host's `/` that way.
+The report's header gives each Romacs session's world line. Its "As
+shipped, except" section lists every remaining difference, one line per
+app, from [keypath/shipped.py](keypath/shipped.py).
+
+Build the keyboard and heartbeat helpers outside the checkout. The patched
+labwc recipe uses the repo's pinned wlroots and Mesa. Point `--mesa` at the
+matching Mesa output containing `share/glvnd/egl_vendor.d/50_mesa.json`
+when the compositor needs the pinned EGL/GBM environment. Use
+`--render-node` to select the compositor GPU on a multi-GPU host.
+
+```sh
+keypath=crates/romacs-vm-gui/harness/keypath
+out="$HOME/.cache/romacs/keypath"
+mkdir -p "$out"
+"$keypath/build-native.sh" "$out/native"
+nix --extra-experimental-features 'nix-command flakes' build --impure \
+  -f "$keypath/compositor.nix" --out-link "$out/compositor"
+```
+
+The helper build needs a C compiler, pkg-config, wayland-scanner,
+wayland-client, wayland-protocols and xkbcommon. The run needs Python, bubblewrap,
+wlr-randr, Iosevka, and the selected apps. Supply the Romacs release as
+`--romacs` and its matching tree with `--runtime` (the repository by
+default). `--lisp` and `ROMACS_LISP_DIR` can select the Lisp directory
+for that tree. The GNU oracle comes from `ROMACS_GNU_ORACLE` or `--gnu`.
+`--grammars DIR` supplies compatible C and Rust tree-sitter libraries for
+both Emacsen if their normal lookup cannot find them. Active parsers are
+checked before tree-sitter workloads. The chat fixture uses a local fake
+Codex app-server and needs the Romacs agent host and MCP companions on
+PATH. Use `--agent-bin-dir DIR` to prepend their directory for chat.
+The other app binary flags default to PATH lookups.
+
+```sh
+forge run --class light --nice 19 --wait --timeout 24 -- \
+  ionice -c3 timeout 23m python3 -B "$keypath/run.py" smoke \
+    --romacs "$ROMACS" --runtime "$RUNTIME" \
+    --compositor "$out/compositor/bin/labwc" --native "$out/native" \
+    --output "$out" --refresh 120
+```
+
+Use `--app` and `--fixture` repeatedly to select a smaller run, and
+`--workloads letters` or `--workloads motion` to drive only those rows;
+a session with none of the selected rows (wrap for letters, chat for
+motion) is not planned. A full
+refresh run lists 33 app/fixture entries. It can launch up to 28 sessions
+after known unsupported combinations. A Markdown row is n/a in an
+Emacs whose visit of the file gives no Markdown mode. Each session runs
+single, sentence, and held letter workloads, then the motion workloads
+forward, forward-held, down and down-held. The composer runs letters
+only. The wrap fixture runs down and down-held only. Its line is long
+enough for every held step, starts at column 0 with one blank cell
+before its text, and is followed by a blank line. An app that indents a
+continuation row to the line's leading blanks, as Zed does, so keeps the
+caret's column. Smoke uses 20 single presses,
+20 presses of each motion key and one 10 keys/s sentence. Timed uses
+120 of each and 12 sentences. Calibration types and
+deletes five real keys before scoring. Both Emacsen then finish the
+initial parse and fontification in the insertion buffer and the harness
+waits for a stable blank starting cell. Both run modes use one held press.
+The driver verifies that the Wayland seat advertises 30 Hz repeat after
+300 ms. The report includes the observed gap to the first repeated
+letter and the steady repeat interval. Run `timed
+--quiet-window` separately for `--refresh 120` and `--refresh 240` only
+during an authorized Forge quiet window while
+`~/.local/state/forge/quiet.HOLD` exists. Allow a separate window budget
+for each refresh. Timed refuses unverified compositor cadence. Smoke
+labels every report and permits a loaded host.
+
+The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
+heartbeat keeps output presents observable when the client is idle.
+The compositor joins each region readback to the output commit and its
+actual presentation. It reads the calibrated insertion row, away from
+the heartbeat. This is a headless compositor endpoint. The report gives
+cadence before app launch with only the heartbeat active, after
+calibration with region readback, and during each workload. It records
+the app's graphics information when its logs expose it.
+
+A motion row presses C-f or C-n in the Emacsen and Right or Down in Zed
+and the terminals. The terminals' raw `cat` echoes an arrow's CSI, so
+the terminal moves its own cursor. The destination is where the caret
+settles after the key. `tL` is the first present at or after the key
+that shows the caret there. The key is refused when the caret was not
+at its origin before it, when a present before its arrival has no
+pixels, or when it moved other than one cell forward on its row or one
+row down. A move down may change column, because a shorter line pulls
+the caret left. Between keys the caret returns to its origin with C-b,
+C-p, Left or Up, or the terminal's out-of-band reset. The down rows read
+a narrow column of rows below the caret, and the held one reaches as
+many rows as its repeats. The wrap row says how many keys landed on a
+continuation row: ink right of the caret on a row whose line is blank.
+A held motion row counts each step as a held letter row counts letters.
+Its key is held 510 ms, for about seven steps, shorter than a held
+letter, so a caret moving down from the middle of the window stays clear
+of every app's scroll margin. A step down shorter than half a row is
+refused as a scrolled view. The held letter row and every motion row
+return the caret one key at a time, each shown before the next, so a
+late letter or step cannot leave the next workload off its origin. The
+keyboard helper announces Shift and Control, and an older build is
+refused: rebuild it with `build-native.sh`.
+
+For each tap, `tC` is the first byte change in the original caret cell.
+`tL` is the first present that shows that cell's settled ink mask. Ink
+is a pixel more than 48 in some channel from the background and not the
+background lit by the magenta caret (the caret, its edge, or Romacs's
+glow around it), so antialiased fringes stay out of the mask. A present
+shows the letter when its ink differs from the settled mask in at most
+3 pixels or a tenth of the settled ink, whichever is more. A sentence
+key's settled mask comes from the presents before the next key, when the
+cell settled there (`settled_before_next_key`), so a later key's
+recolouring (`if` turning into a keyword) cannot move it. A caret still
+over part of the cell (a block caret, or one gliding away) hides what it
+covers: a present also shows the letter when the pixels outside that
+present's caret box match within the same tolerance and at least half
+the settled ink lies outside it. `tL_cursor_pixels` counts the cell
+pixels hidden at `tL`, zero when the whole mask matched.
+The sentence starts at the mode's indentation, and Markdown at column 0
+of its paragraph line in every app. Its expected cells are
+spaced from the calibrated caret by the fixed input string. A stable
+observed insertion shift is recorded with the expected and scored cells.
+An electric pair's closer can stand in a key's cell until the key moves
+it on. That key is scored by its own settled ink, and is refused only
+when the cell shows the same ink before and after. Each sentence row's
+detail counts its shifted keys and its keys over a paired closer.
+Before a timed window, prime the same `--output` with a smoke run: the
+first installation of a binary compiles its Lisp for minutes. Keep
+`--output` short, since labwc's socket path must fit 108 bytes.
+The native keyboard queues the sentence and spaces physical presses by
+100 ms. The report includes the actual spacing when the host runs late.
+Spaces retain advance and first-change evidence. Individual keys with
+ambiguous pixels or missing presents keep a refusal reason and are
+excluded from latency statistics. A row with more than 5% refused keys
+is marked refused, as are rows with setup or workload failures.
+First possible is the first actual present at or after `t0 + 1 ms`.
+Within two includes the first and second possible presents. Held rows
+count letter-to-letter intervals, including the gap to the first repeat
+and zero-length intervals for letters shown together. CV uses the
+population standard deviation. Romacs receipts retain native ingress
+and, when attributable, its own ingress-to-drawn latency beside the
+compositor endpoint. Only Romacs supplies per-repeat ingress.
+For `romacs-term`, the terminal has no evaluator settlement, so the
+draw receipt comes from the native present return whose Wayland
+feedback joins the letter's compositor present.
+
+Each run writes `report.json` and `report.md` under its output
+directory, with native key stamps, actual compositor presents, pixel
+endpoints, refusal reasons and build identities. Percentile p99
+requires 100 joined ink samples. Keep generated fixtures, native builds,
+logs and reports outside the repository.
+
+`--lisp-share BINARY_FP` adds one untimed evaluator profile per selected
+Romacs editor mode, including the composer when available. Use the
+matching frame-pointer release. After all pixel sessions, the driver
+starts a fresh editor, types one copy of the same 10 keys/s sentence,
+and records `instructions:u` on its evaluator TID without inheritance.
+The driver keeps the raw perf data and call chains in each `share-*`
+directory. It writes a second call-chain file with the samples inside
+matched sentence ingress-to-drawn windows. Supply
+`--lisp-share-classifier PATH` to run
+`python3 -I PATH SENTENCE_PERF_SCRIPT` once per mode and include its single
+output line in both reports. The classifier owns the interpreter-leaf
+share and the on-stack upper bound. With only `--lisp-share`, the rows
+show the captured counts and periods.

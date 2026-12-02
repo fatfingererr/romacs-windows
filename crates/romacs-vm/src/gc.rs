@@ -1186,9 +1186,8 @@ impl Vm {
     }
     /// Where a compaction moves each table's entries, and the fillers
     /// in front of each (`Table::compaction_map`), in the order conses,
-    /// closures, cells, objects; what follows an object's index past the
-    /// tables moves with it (`owner-heaps`' owner buffers).
-    fn compaction_maps(&mut self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
+    /// closures, cells, objects.
+    fn compaction_maps(&self, pads: usize) -> (Vec<usize>, Vec<Vec<usize>>) {
         let tables = [
             self.conses.compaction_map(pads),
             self.closures.compaction_map(pads),
@@ -1197,8 +1196,6 @@ impl Vm {
         ];
         let fill: Vec<usize> = tables.iter().map(|table| table.1).collect();
         let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
-        #[cfg(feature = "owner-heaps")]
-        self.owner_turns.compacted(&maps[3]);
         (fill, maps)
     }
     /// Whether this collection compacts the tables, moving their entries
@@ -1214,11 +1211,6 @@ impl Vm {
     /// Whether the next collection compacts (`compacts'), asking nothing:
     /// a mark twin's check names entries by where they are (`twin.rs').
     pub(crate) fn will_compact(&self) -> bool {
-        // An owner's entries never move (`owner_heaps.rs`).
-        #[cfg(feature = "owner-heaps")]
-        if self.has_owned_cards() {
-            return false;
-        }
         self.allocation.compact || (self.gc_stress.every > 0 && !self.gc_stress.inplace) || self.gc_stress.moving
     }
     /// A collection stopped: the tables hold no marks.
@@ -1490,7 +1482,7 @@ impl Vm {
             if before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
-            self.sweep_in_place(&marking, own);
+            self.sweep_in_place(&marking, own, &self.whole_tables());
             lap.lap(&mut self.gc_times, Phase::Sweep);
             self.shrink_tables();
             lap.lap(&mut self.gc_times, Phase::Shrink);
@@ -1781,13 +1773,18 @@ impl Vm {
             assert!(!freed, "call cache {i} names a freed entry");
         }
     }
-    /// Free in place what MARKING left unmarked: every survivor is left old
+    /// Every table as one run, what a full sweeps.
+    fn whole_tables(&self) -> [Vec<std::ops::Range<usize>>; 4] {
+        [self.conses.whole(), self.closures.whole(), self.cells.whole(), self.objects.whole()]
+    }
+    /// Free in place what MARKING left unmarked in the tables' RUNS, a
+    /// full's each whole, a minor's set cards: every survivor is left old
     /// and clean, and the logs empty.
-    fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker) {
+    fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker, runs: &[Vec<std::ops::Range<usize>>; 4]) {
         let cells = &self.cells;
         self.cell_pairs.retain(|i| cells.marked(i));
         let verify = self.gc_stress.verify;
-        let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own);
+        let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
         // The dead with side effects, still where they were, end here, on
         // this thread, before the books may cut a table's dead tail: markers
         // leave their buffers, the referrers index lets them go, and the
@@ -1798,10 +1795,10 @@ impl Vm {
         for &i in &dead {
             self.objects.collector_entries_mut()[i as usize] = data::Object::Free;
         }
-        self.conses.swept(swept[0], verify);
-        self.closures.swept(swept[1], verify);
-        self.cells.swept(swept[2], verify);
-        self.objects.swept(swept[3], verify);
+        self.conses.swept(swept[0], verify, &runs[0]);
+        self.closures.swept(swept[1], verify, &runs[1]);
+        self.cells.swept(swept[2], verify, &runs[2]);
+        self.objects.swept(swept[3], verify, &runs[3]);
         marking.finish(own);
         #[cfg(test)]
         { self.gc_stress.buried += marking.buried.load(std::sync::atomic::Ordering::Acquire); }
@@ -1817,8 +1814,8 @@ impl Vm {
     /// obarrays of their own included; the functions changed since
     /// (`Functions`); every lexical pair; and every other root. Nothing a full reclaims beside
     /// table entries and the regions attached since goes: no code is retired, no older
-    /// region, obarray symbol or local binding freed, and nothing moves (a table's dead tail is cut,
-    /// as any sweep cuts it). Like a full it has spare programs forget their
+    /// region, obarray symbol or local binding freed, and nothing moves (a table's dead tail stays,
+    /// for the next young: a full cuts it). Like a full it has spare programs forget their
     /// lowered code first. With a log or the functions' record lost, it
     /// promotes everything instead.
     /// Whether it collected.
@@ -1867,11 +1864,15 @@ impl Vm {
             self.objects.check_cards("object");
         }
         let mut again: Vec<Value> = roots.to_vec();
-        again.extend(self.conses.read_again().into_iter().map(|i| Value::reference(i, 3)));
-        again.extend(self.closures.read_again().into_iter().map(|i| Value::reference(i, 4)));
-        again.extend(self.cells.read_again().into_iter().map(|i| Value::reference(i, 5)));
-        let mut objects = self.objects.read_again();
+        // The set cards, found once: what is read again and swept.
+        let mut runs = [self.conses.touched(), self.closures.touched(), self.cells.touched(), self.objects.touched()];
+        again.extend(self.conses.read_again(&runs[0]).into_iter().map(|i| Value::reference(i, 3)));
+        again.extend(self.closures.read_again(&runs[1]).into_iter().map(|i| Value::reference(i, 4)));
+        again.extend(self.cells.read_again(&runs[2]).into_iter().map(|i| Value::reference(i, 5)));
+        let mut objects = self.objects.read_again(&runs[3]);
         let (read, holders) = self.node_holders();
+        // Holders read again set cards of their own, for the sweep to meet.
+        if !read.is_empty() { runs[3] = self.objects.touched(); }
         objects.extend(read);
         // Old, and marked as the young are: what they hold is no growth.
         let old_payload: usize = objects.iter().map(|&i| data::payload_bytes(&self.objects[i])).sum();
@@ -1914,7 +1915,7 @@ impl Vm {
         self.sweep_young_regions(&regions);
         lap.lap(&mut self.gc_times, Phase::Weak);
         self.gc_times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
-        self.sweep_in_place(&marking, own);
+        self.sweep_in_place(&marking, own, &runs);
         // The next full is paced by what the old generation grew by: the
         // payload the young that survived hold now, beside what earlier
         // minors since the last full promoted. Neither what the dead were
@@ -2052,7 +2053,7 @@ impl Vm {
         self.undo_list_index();
         let undo_limits = self.undo_view();
         let mut pending = self.mark_roots(roots, in_obarray, matches!(r#for, MarkFor::Minor));
-        self.binding_roots(&mut pending, &keep);
+        self.binding_roots(&mut pending);
         let mut code_marks: Vec<std::sync::atomic::AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let minor_changed = matches!(r#for, MarkFor::Minor).then(|| self.minor_code(&mut code_marks));
         let mut code_pending = self.code_roots(minor_changed.as_deref());
@@ -3535,31 +3536,23 @@ mod tests {
 
 impl Vm {
     /// The running mutator's bindings, to rewrite: the saved values and
-    /// their buffers, and its value cells (`value_cells.rs`).
+    /// their buffers.
     fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
         // HOST(dynamic:saved): collector: marks the saved values
         for (_, v, buffer, _) in &mut self.mutator.dynamic {
             rewrite(v);
             rewrite(buffer);
         }
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(rewrite);
     }
-    /// The running mutator's bindings as roots onto PENDING, those KEEP
-    /// takes: each binding's saved and active values, buffer and symbol,
-    /// and its value cells, roots of every collection, a minor's too, as no
-    /// card records their writes (`value_cells.rs`).
-    fn binding_roots(&mut self, pending: &mut Vec<Value>, keep: &impl Fn(&Value) -> bool) {
+    /// The running mutator's bindings as roots onto PENDING: each binding's
+    /// saved and active values, buffer and symbol.
+    fn binding_roots(&self, pending: &mut Vec<Value>) {
         // HOST(dynamic:saved): collector: forwards the saved values
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             // Both saved and active values stay roots even if Lisp switches
             // away from their buffer during the dynamic extent.
             pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
-        #[cfg(feature = "owner-heaps")]
-        self.visit_cells(&mut |v| if keep(v) { pending.push(*v) });
-        #[cfg(not(feature = "owner-heaps"))]
-        let _ = keep;
     }
 }
 

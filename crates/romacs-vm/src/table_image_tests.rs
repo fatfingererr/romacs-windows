@@ -73,7 +73,7 @@ fn a_full_frees_no_permanent_entry_and_sweeps_keep_the_image() {
     assert!(!raw.claim(3), "a permanent entry counts as reached");
     assert!(raw.claim(2) && raw.claim(5), "a remembered one is read");
     let swept = sweep_whole(&raw, false, |_, _| {});
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert_eq!(swept.freed, 0);
     assert!((0..20).all(|i| t.old(i)) && t.permanent(3) && t.is_remembered(2) && t.is_remembered(5) && t.settled());
 }
@@ -83,7 +83,7 @@ fn a_full_frees_no_permanent_entry_and_sweeps_keep_the_image() {
 /// is permanent and dirty.
 #[test]
 fn a_store_into_a_permanent_entry_is_remembered_before_its_dirt_is_cleared() {
-    let starts: [fn(&mut Table<Value>); 3] = [|t| { t.remembered(); }, |t| { t.read_again(); }, Table::settle_old];
+    let starts: [fn(&mut Table<Value>); 3] = [|t| { t.remembered(); }, |t| { let runs = t.touched(); t.read_again(&runs); }, Table::settle_old];
     for start in starts {
         let mut t = image(10);
         t.set(7, Value::NIL);
@@ -134,7 +134,7 @@ fn the_image_set_keeps_every_colour_at_the_restore_and_a_full() {
     let raw = raw_of(&mut t);
     assert!(raw.claim(9), "a remembered entry is read");
     let swept = sweep_whole(&raw, false, |_, _| {});
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert_eq!((swept.freed, t.colors()), (0, before), "every colour as it was: the mark cleared");
 }
 
@@ -150,7 +150,7 @@ fn an_image_is_made_of_a_dense_table() {
     // Entry 1 dies between two that live: a hole below the end.
     for i in [0, 2] { raw.claim(i); }
     let swept = sweep_whole(&raw, false, |_, _| {});
-    t.swept(swept, false);
+    t.swept(swept, false, &t.whole());
     assert_eq!((t.len(), t.unused()), (3, 1));
     t.make_permanent(|_| false);
 }

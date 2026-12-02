@@ -183,13 +183,6 @@ fn isolate_fork_refusal(cx) {
     cx.isolate_fork_refusal()
 }}
 
-// (romacs--isolate-compact-next): the next collection compacts the heap.
-defsubr! { name = "romacs--isolate-compact-next", gnu = "romacs:isolate", effect = Global,
-fn isolate_compact_next(cx) {
-    cx.isolate_compact_next();
-    Ok(Value::NIL)
-}}
-
 // (romacs--isolate-reserve N): room in the heap's tables for N more entries.
 defsubr! { name = "romacs--isolate-reserve", gnu = "romacs:isolate", effect = Global,
 fn isolate_reserve(cx, needed: Value) {

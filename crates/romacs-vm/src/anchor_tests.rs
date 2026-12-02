@@ -179,3 +179,39 @@ fn collapse_then_insert_gnu_known_answer() {
     assert_eq!(t.resolve(left), Some(2));
     assert_eq!(t.resolve(right), Some(4));
 }
+#[test]
+fn pins_move_as_left_anchors_do() {
+    let mut t = AnchorTree::new(40);
+    let mut pinned = AnchorTree::new(40);
+    let at = [0, 3, 3, 10, 20, 40];
+    let anchors: Vec<_> = at.iter().map(|&p| t.create(p, Bias::Left).unwrap()).collect();
+    for &p in &at { pinned.pin(7, p); }
+    let edits: [(bool, u32, u32, bool); 6] =
+        [(true, 3, 2, false), (true, 5, 1, true), (false, 8, 15, false), (true, 0, 4, false), (false, 0, 2, false), (true, 26, 3, true)];
+    for (insert, a, b, before) in edits {
+        if insert {
+            assert!(t.insert(a, b, before) && pinned.insert(a, b, before));
+        } else {
+            assert!(t.delete(a, b) && pinned.delete(a, b));
+        }
+    }
+    let mut out = Vec::new();
+    assert!(pinned.take_pins(7, &mut out));
+    assert_eq!(out, anchors.iter().map(|&h| t.resolve(h).unwrap()).collect::<Vec<_>>());
+    assert!(!pinned.take_pins(7, &mut out));
+}
+#[test]
+fn pins_are_taken_by_id() {
+    let mut t = AnchorTree::new(10);
+    t.pin(1, 1);
+    t.pin(2, 2);
+    t.pin(2, 3);
+    t.pin(3, 4);
+    let mut out = Vec::new();
+    assert!(t.take_pins(2, &mut out));
+    assert_eq!(out, [2, 3]);
+    assert!(!t.any_between(4, 4), "pins are no markers");
+    t.move_pins(|p| p + 1);
+    assert!(t.take_pins(3, &mut out));
+    assert_eq!(out, [2, 3, 5]);
+}

@@ -21,7 +21,7 @@ class FeatureTests(unittest.TestCase):
         self.metadata = {
             'workspace_members': ['vm', 'gui'],
             'packages': [
-                dict(id='vm', name='romacs-vm', features={'owner-heaps': []}),
+                dict(id='vm', name='romacs-vm', features={'example': []}),
                 dict(id='gui', name='romacs-vm-gui', features={'example': []}),
                 dict(id='dep', name='dependency', features={'example': []}),
             ],
@@ -35,14 +35,14 @@ class FeatureTests(unittest.TestCase):
 
     def test_comments_and_whitespace_and_multiple_binaries(self):
         self.assertEqual(self.plan(
-            ' romacs-vm/owner-heaps romacs-vm::l1_substrate # substrate',
+            ' romacs-vm/example romacs-vm::l1_substrate # substrate',
             '',
-            'romacs-vm/owner-heaps\tromacs-vm::l1_layout  # layout'),
-            {'romacs-vm/owner-heaps': ('romacs-vm::l1_layout', 'romacs-vm::l1_substrate')})
+            'romacs-vm/example\tromacs-vm::l1_layout  # layout'),
+            {'romacs-vm/example': ('romacs-vm::l1_layout', 'romacs-vm::l1_substrate')})
 
     def test_malformed_line_reports_the_list(self):
         with self.assertRaisesRegex(ValueError, r'feature_tests\.txt:2:'):
-            self.plan('romacs-vm/owner-heaps romacs-vm::l1_substrate')
+            self.plan('romacs-vm/example romacs-vm::l1_substrate')
 
     def test_missing_feature_fails_before_feature_commands(self):
         for feature, binary in [('romacs-vm/l1', 'romacs-vm::substrate'),
@@ -75,16 +75,16 @@ class FeatureTests(unittest.TestCase):
 
     def test_one_feature_checks_the_workspace_and_runs_only_its_binaries(self):
         commands = GATE['feature_commands'](
-            'romacs-vm/owner-heaps', ('romacs-vm', 'romacs-vm::l1_substrate'),
+            'romacs-vm/example', ('romacs-vm', 'romacs-vm::l1_substrate'),
             'test(foo) | test(bar)', ['--locked', '--offline'], ['cargo', 'nextest'], 3, 2)
         check, listing, run = commands
         self.assertEqual(check, ['cargo', 'check', '--workspace', '--all-targets',
                                  '--profile', 'gate', '--locked', '--offline',
-                                 '--features', 'romacs-vm/owner-heaps'])
+                                 '--features', 'romacs-vm/example'])
         for command in listing, run:
             self.assertIn('--lib', command)
             self.assertEqual(command[command.index('--test') + 1], 'l1_substrate')
-            self.assertEqual(command[command.index('--features') + 1], 'romacs-vm/owner-heaps')
+            self.assertEqual(command[command.index('--features') + 1], 'romacs-vm/example')
             self.assertEqual(command[command.index('-E') + 1],
                              '(test(foo) | test(bar)) & '
                              '(binary_id(=romacs-vm) | binary_id(=romacs-vm::l1_substrate))')
@@ -93,19 +93,19 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(run[run.index('--stress-count') + 1], '2')
 
     def test_two_features_have_independent_checks_and_runs(self):
-        plan = self.plan('romacs-vm/owner-heaps romacs-vm::l1_layout # layout',
+        plan = self.plan('romacs-vm/example romacs-vm::l1_layout # layout',
                          'romacs-vm-gui/example romacs-vm-gui::sample # example')
         commands = [GATE['feature_commands'](feature, binaries, 'all()', [], ['cargo', 'nextest'], 1, 1)
                     for feature, binaries in plan.items()]
         self.assertEqual([(check[-1], run[run.index('-E') + 1])
                           for check, _, run in commands],
                          [('romacs-vm-gui/example', '(all()) & (binary_id(=romacs-vm-gui::sample))'),
-                          ('romacs-vm/owner-heaps', '(all()) & (binary_id(=romacs-vm::l1_layout))')])
+                          ('romacs-vm/example', '(all()) & (binary_id(=romacs-vm::l1_layout))')])
 
     def test_feature_tmpdirs_fit_within_the_default_suite_path_budget(self):
         long_name = 'x' * 40
         self.metadata['packages'][0]['features'][long_name] = []
-        plan = self.plan('romacs-vm/owner-heaps romacs-vm # short feature name',
+        plan = self.plan('romacs-vm/example romacs-vm # short feature name',
                          f'romacs-vm/{long_name} romacs-vm # long feature name')
         suites = GATE['workspace_suites'](self.metadata)
         threads = dict.fromkeys(suites, 1)
@@ -122,7 +122,7 @@ class FeatureTests(unittest.TestCase):
                                       threads, suites, 1, 0)
         paths = {suite: env['TMPDIR'] for _, _, suite, _, env in (call.args for call in listing.call_args_list)}
 
-        short_suite, long_suite = 'feature-romacs-vm+owner-heaps', f'feature-romacs-vm+{long_name}'
+        short_suite, long_suite = 'feature-romacs-vm+example', f'feature-romacs-vm+{long_name}'
         self.assertEqual(set(paths), set(suites) | {short_suite, long_suite})
         lengths = {suite: len(os.fsencode(path)) for suite, path in paths.items()}
         self.assertLessEqual(max(lengths.values()), max(lengths[suite] for suite in suites))

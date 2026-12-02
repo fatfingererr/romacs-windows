@@ -277,12 +277,14 @@ string, or nil) and `:body' (START . END); an item's `:ordered'."
     (romacs-markdown-fontify-region (point-min) (point-max))
     (buffer-string)))
 
-(defun romacs-markdown-table-grid (source width)
+(defun romacs-markdown-table-grid (source width &optional natural)
   "SOURCE, a pipe table, as a grid at most WIDTH columns wide, faced.
 Columns share the width by what they hold and cells wrap at spaces; a
 table too wide for its narrowest columns is drawn as panels of columns,
-each with its header.  Nil when SOURCE holds no table."
-  (romacs-markdown--table-grid source width romacs-markdown-faces))
+each with its header.  With NATURAL, return (GRID . NATURAL-WIDTH).
+Nil when SOURCE holds no table."
+  (let ((grid (romacs-markdown--table-grid source width romacs-markdown-faces)))
+    (if natural grid (car grid))))
 
 (provide 'romacs-markdown)
 ;;; romacs-markdown.el ends here

@@ -1,6 +1,6 @@
 ;;; buffer-locals-kill.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; Killing twelve buffers with 50 locals each among N locals that 20 other
+;; Killing sixteen buffers with 50 locals each among N locals that 20 other
 ;; buffers hold: GNU's kill drops the buffer's own `local_var_alist' and touches no
 ;; other buffer's locals, so N costs it nothing.  The other buffers' count
 ;; stays fixed, as their list is `buffers''s probe; their locals grow.
@@ -11,7 +11,9 @@
 ;; table.  A budget of 25 holds the noise with room and fails any walk.
 ;; Twelve victims, not eight, since 2026-11-20: a kill that skips the
 ;; window walk for a buffer no window named left eight under the 1M floor;
-;; a walk of every symbol's table would now show about 258.
+;; a walk of every symbol's table showed about 258 with twelve.  Sixteen since
+;; 2026-12-01: with buffer_lifecycle.el installed in the VM prelude, twelve
+;; did 0.87M.
 (scaling-probe buffer-locals-kill :n 2000 :k 4 :slope 25
   :setup (let ((syms (mapcar #'intern (scaling--names "scaling--kill-local" (/ n 20)))))
            (dotimes (b 20)
@@ -21,5 +23,5 @@
                      (with-current-buffer (get-buffer-create (format " scaling-kill-victim-%d" v))
                        (dotimes (i 50) (set (make-local-variable (nth i syms)) i))
                        (current-buffer)))
-                   '(0 1 2 3 4 5 6 7 8 9 10 11)))
+                   '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))
   :body (mapc #'kill-buffer it))

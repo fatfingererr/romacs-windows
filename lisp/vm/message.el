@@ -6,7 +6,8 @@
 
 ;;; Commentary:
 
-;; Evaluated once per VM by prims/message.rs, the first time `message'
+;; Evaluated once per VM with its prelude (prims/mod.rs `PRELUDES'), or by
+;; prims/message.rs, in a VM without one, the first time `message'
 ;; logs.  GNU's xdisp.c message_dolog and message_log_check_duplicate:
 ;; append the text to `messages-buffer-name', combining a repeated line
 ;; as " [N times]" and trimming to `message-log-max' lines, without undo,

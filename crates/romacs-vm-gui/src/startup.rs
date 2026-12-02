@@ -707,7 +707,7 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
     // Layers are child frames, which GNU's frame.el makes. Pane chrome,
     // applied to the frame once the session is on its display
     // (romacs-gui-loadup.el), and the chrome colours layers use; the
-    // renderer's options (cursor motion, transitions, effects); a bar where
+    // renderer's options (cursor motion, window and layer animation); a bar where
     // text goes in, a block where it does not; Romacs's menus over layers
     // (one look, motion and keyboard model); its icons and its mode line,
     // off until `romacs-mode-line-mode' is enabled.
@@ -1058,13 +1058,16 @@ type Spans = std::rc::Rc<Vec<(usize, usize, usize)>>;
 /// Define each function of [`GNU_EDITING`] this VM lacks from its file in
 /// the tree DIR ([`gnu_source`]), read only for a file one is missing from.
 /// A function is missing when unbound; the kill ring's also while it is
-/// still the VM's native function, which GNU's replace.
+/// still the VM's native function, which GNU's replace, and `undefined'
+/// while it is keyboard.el's stand-in (`romacs--undefined-stand-in').
 fn define_gnu_editing(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
     for (file, names) in GNU_EDITING {
         let mut missing = Vec::new();
         for name in names {
             let test = if matches!(*name, "kill-new" | "current-kill") {
                 format!("(or (not (fboundp '{name})) (subrp (symbol-function '{name})))")
+            } else if *name == "undefined" {
+                "(or (not (fboundp 'undefined)) (eq (symbol-function 'undefined) romacs--undefined-stand-in))".to_owned()
             } else {
                 format!("(not (fboundp '{name}))")
             };

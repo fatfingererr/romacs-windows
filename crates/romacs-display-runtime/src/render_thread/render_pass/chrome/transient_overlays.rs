@@ -1,16 +1,16 @@
 //! The overlays that exist because of something that just happened: the
 //! IME pre-edit box, the visual-bell flash, the FPS
-//! readout, the typing-speed readout and the busy indicator.
+//! readout and the busy indicator.
 //!
-//! Owns: how each one is drawn, and the small pieces of state three of them
-//! carry across frames — the bell's start time, the FPS counter's smoothed
-//! frame time, the typing-speed window of keypress times.
+//! Owns: how each one is drawn, and the small pieces of state two of them
+//! carry across frames — the bell's start time and the FPS counter's
+//! smoothed frame time.
 //!
 //! What makes an overlay transient: it is not part of the window's shape. It
 //! appears over the picture in response to composition starting, a bell ringing, a
-//! key being pressed, and it goes away on its own. Three of them are still
-//! *animating* while they are drawn — the bell ramps down, the FPS number and
-//! the typing-speed number decay towards a target — so they report by setting
+//! key being pressed, and it goes away on its own. Two of them are still
+//! *animating* while they are drawn — the bell ramps down, the FPS number
+//! decays towards a target — so they report by setting
 //! the frame-dirty flag rather than by scheduling anything themselves. That is
 //! the whole reason this phase runs last in the draw order: there is nothing
 //! after it to invalidate.
@@ -22,7 +22,6 @@
 use crate::render_thread::child_frames::ChildFrameManager;
 use crate::render_thread::cursor::CursorTarget;
 use crate::render_thread::frame_windows::{GuiFrameRenderState, ImePreedit};
-use crate::render_thread::state::TypingSpeedState;
 use romacs_renderer_wgpu::WgpuRenderer;
 
 /// How long the visual-bell flash ramps down over.
@@ -34,33 +33,6 @@ pub(in crate::render_thread) struct GuiFrameImeOverlay<'a> {
     pub x: f32,
     pub y: f32,
     pub height: f32,
-}
-
-fn update_typing_speed_state(
-    state: &mut TypingSpeedState,
-    sample: romacs_display_protocol::frame_time::FrameSample,
-) -> bool {
-    let now = sample.frame_time();
-    let window_secs = 5.0_f64;
-    state
-        .key_press_times
-        .retain(|t| now.saturating_since(*t).as_secs_f64() < window_secs);
-    let count = state.key_press_times.len() as f64;
-    let target_wpm = if count > 1.0 {
-        let span = now.saturating_since(state.key_press_times[0]).as_secs_f64();
-        if span > 0.1 {
-            (count / span) * 60.0 / 5.0
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
-    state.displayed_wpm += (target_wpm as f32 - state.displayed_wpm) * 0.15;
-    if state.displayed_wpm < 0.5 {
-        state.displayed_wpm = 0.0;
-    }
-    state.displayed_wpm > 0.5 || !state.key_press_times.is_empty()
 }
 
 fn frame_ime_preedit_overlay<'a>(
@@ -177,7 +149,6 @@ pub(super) fn draw_fps(
 
     let glyph_count = frame.glyphs.len();
     let window_count = frame.window_infos.len();
-    let transition_count = render.compositor.transitions.active_count();
 
     let fps = &mut render.overlays.fps;
     // CLOCK: closes the CPU render-work span `begin_fps_cpu_span` began; the
@@ -187,36 +158,14 @@ pub(super) fn draw_fps(
     let stats_lines = vec![
         format!("{:.0} FPS | {:.1}ms", fps.display_value, fps.frame_time_ms),
         format!(
-            "{}g {}w {}t  {}x{}",
-            glyph_count, window_count, transition_count, width, height
+            "{}g {}w  {}x{}",
+            glyph_count, window_count, width, height
         ),
     ];
 
     let glyph_atlas = render.compositor.glyph_atlas.as_mut().unwrap();
     renderer.render_fps_overlay(surface_view, &stats_lines, glyph_atlas, width, height);
     render.mark_dirty();
-}
-
-/// Draw the typing-speed readout, and keep the frame dirty while the displayed
-/// figure is still decaying towards its target.
-pub(super) fn draw_typing_speed(
-    renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
-    surface_view: &wgpu::TextureView,
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-) {
-    if !renderer.effects.typing_speed.enabled {
-        return;
-    }
-
-    let sample = renderer.frame_sample();
-    let keep_redrawing = update_typing_speed_state(&mut render.overlays.typing_speed, sample);
-    let displayed_wpm = render.overlays.typing_speed.displayed_wpm;
-    let glyph_atlas = render.compositor.glyph_atlas.as_mut().unwrap();
-    renderer.render_typing_speed(surface_view, frame, glyph_atlas, displayed_wpm);
-    if keep_redrawing {
-        render.compositor.dirty = true;
-    }
 }
 
 /// Say that the evaluator is busy and how to quit it (busy_toast.rs).

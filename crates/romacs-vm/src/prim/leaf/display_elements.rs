@@ -513,6 +513,7 @@ impl<'l, 'a> Source<'l, 'a> {
     /// A string's characters with its own invisible and, unless it came
     /// from a display property, display properties.
     fn string(&mut self, string: Value, origin: Origin) -> R<()> {
+        self.leaf.vm.note_string();
         let (chars, unibyte) = self.string_chars(string)?;
         if self.look.unibyte_via_language && unibyte && chars.iter().any(|&(_, c)| c > 0x7f) {
             return Err(unsupported("of a unibyte string with `unibyte-display-via-language-environment'"));
@@ -587,7 +588,7 @@ impl<'l, 'a> Source<'l, 'a> {
     /// setup_for_ellipsis: the display table's ellipsis vector, else `...'.
     fn ellipsis(&mut self, origin: Origin, buffer: bool) -> R<()> {
         let codes = match self.look.display_table.map(|t| self.extra(t, 4)).filter(|v| self.leaf.is_vector(*v)) {
-            Some(vector) => self.leaf.vector_values(vector).unwrap_or_default(),
+            Some(vector) => { self.leaf.vm.note_read(vector); self.leaf.vector_values(vector).unwrap_or_default() }
             None => vec![Value::integer(0x2e).map_err(Fault::Error)?; 3],
         };
         let glyphs: Vec<(u32, Option<Value>)> = codes.iter().map(|&g| (self.glyph_char(g), None)).collect();
@@ -665,6 +666,7 @@ impl<'l, 'a> Source<'l, 'a> {
         if let Some(table) = self.look.display_table {
             let entry = self.leaf.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
             if let Ok(items) = self.leaf.vector_values(entry) {
+                self.leaf.vm.note_read(entry);
                 let glyphs: Vec<(u32, Option<Value>)> = items.into_iter().map(|g| (self.glyph_char(g), self.glyph_face(g))).collect();
                 return self.vector(&glyphs, origin, buffer, false);
             }
@@ -773,6 +775,17 @@ impl<'l, 'a> Source<'l, 'a> {
     /// In a string from a display property (NESTED) nothing replaces.
     fn display_spec(&mut self, spec: Value, in_string: bool, nested: bool) -> R<Option<Replacement>> {
         let s = self.syms;
+        // image.el animates an image by changing its `:index' in place and
+        // forcing only the buffer it names (`image-show-frame'): a window
+        // showing one is not reused, another view of it included. A still
+        // image's spec is not copied: its property is read by the key.
+        match self.leaf.pair(spec) {
+            Some((head, plist)) if head == s.image => {
+                let (animate, index) = (self.leaf.intern(":animate-buffer"), self.leaf.intern(":index"));
+                if self.plist_get(plist, animate) != Value::NIL || self.plist_get(plist, index) != Value::NIL { self.leaf.vm.note_unknown(); }
+            }
+            _ => self.leaf.vm.note_read(spec),
+        }
         let mut spec = spec;
         let mut eval = true;
         if let Some((head, tail)) = self.leaf.pair(spec) && head == s.disable_eval {
@@ -999,6 +1012,7 @@ impl<'l, 'a> Source<'l, 'a> {
             if !anchor.as_deref().is_some_and(|a| *a < 0) && let Some(&(_, w)) = widths.iter().find(|(k, _)| *k == prop) {
                 return Ok(Some(w as f64));
             }
+            self.leaf.vm.note_unknown();
             prop = self.leaf.variable_value(prop)?.unwrap_or(Value::NIL);
         }
         // While no window element anchors an alignment, a number counts
@@ -1010,6 +1024,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let Some((mut car, cdr)) = self.leaf.pair(prop) else { return Ok(None) };
         // An image spec: its own width, margins aside (img->width).
         if car == s.image && self.view.pixels && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
+            self.leaf.vm.note_unknown();
             let env = self.leaf.image_env(Value::NIL)?;
             let (_, entry, _) = self.leaf.image_lookup_display(&spec, &env)?;
             return Ok(Some(f64::from(entry.facts.width)));
@@ -1024,6 +1039,7 @@ impl<'l, 'a> Source<'l, 'a> {
                 }
                 return Ok(Some(if car == s.minus { -total } else { total }));
             }
+            self.leaf.vm.note_unknown();
             car = self.leaf.variable_value(car)?.unwrap_or(Value::NIL);
         }
         let Some(pixels) = self.leaf.number_value(car) else { return Ok(None) };
@@ -1123,6 +1139,7 @@ impl Elements for Source<'_, '_> {
     fn prefix(&mut self, index: usize, loaded: bool, wrap: bool) -> R<Option<(usize, bool)>> {
         let slot = self.slot(index)?;
         let value = self.prefix_value(slot, loaded, wrap)?;
+        self.leaf.vm.note_read(value);
         let charpos = match (loaded, slot.pre) { (false, Some(pre)) => pre, _ => slot.elem.map_or(self.next, |e| e.charpos) };
         let origin = Origin { charpos, string: value, strpos: None, from_display: false, text_area: true,
             whitespace_under: self.buffer_whitespace(charpos)? };

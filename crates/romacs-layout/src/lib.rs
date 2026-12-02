@@ -693,7 +693,7 @@ fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentati
         ParentFrameRect::new(child.x as f32, child.y as f32, frame.width, frame.height).map_err(|e| e.to_string())?, z,
     );
     hide_cursors_off(&mut frame, &frame_snapshot);
-    frame.layer = layer_motion(child, &ends, &snapshot.chrome.style);
+    frame.layer = layer_look(child, &ends, &snapshot.chrome.style);
     // A rounded layer is light, not chrome: its border is padding, unpainted,
     // and a hairline parts its stacked windows (a picker's input from its list).
     if child.radius > 0 {
@@ -703,20 +703,9 @@ fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentati
     Ok((frame, ends))
 }
 
-/// How CHILD animates and looks, with its selection band where ENDS laid
-/// its rows.
-fn layer_motion(child: &ChildFrameSnapshot, ends: &[WindowEnd], style: &romacs_layout_input::Style) -> romacs_display_protocol::Layer {
-    use romacs_display_protocol::{LayerAnimation, LayerEdge, Layer};
-    Layer {
-        animation: match child.animation {
-            romacs_layout_input::LayerAnimation::Off => LayerAnimation::Off,
-            romacs_layout_input::LayerAnimation::Reduced => LayerAnimation::Reduced,
-            romacs_layout_input::LayerAnimation::Full => LayerAnimation::Full,
-        },
-        edge: match child.edge {
-            romacs_layout_input::LayerEdge::Bottom => LayerEdge::Bottom,
-            romacs_layout_input::LayerEdge::Top => LayerEdge::Top,
-        },
+/// How CHILD looks, with its selection band where ENDS laid its rows.
+fn layer_look(child: &ChildFrameSnapshot, ends: &[WindowEnd], style: &romacs_layout_input::Style) -> romacs_display_protocol::Layer {
+    romacs_display_protocol::Layer {
         selection: child.selection.and_then(|row| selection_band(child, ends.first()?, row, style)),
         radius: child.radius as f32,
         glow: child.glow.map(color),
@@ -751,7 +740,7 @@ fn selection_band(child: &ChildFrameSnapshot, end: &WindowEnd, row: u32, style: 
     Some(romacs_display_protocol::SelectionBand {
         x: placed.x as f32 - inset, y: placed.y as f32 + row.y, width: window.width as f32 + 2.0 * inset, height: row.height,
         radius: style.band_radius,
-        color: color(window.faces.get(face)?.background), base: color(window.faces.first()?.background),
+        color: color(window.faces.get(face)?.background),
     })
 }
 

@@ -161,6 +161,9 @@ pub(crate) struct ShownText {
     images: Vec<romacs_layout_input::InlineImage>,
     wrap_flips: Vec<u32>,
     line_numbers: Option<romacs_layout_input::LineNumbers>,
+    /// Which of its kept walk's marks TEXT's elements are, when one is kept
+    /// (`shown_rows::Walk::published`).
+    marks: Option<shown_rows::Published>,
 }
 
 /// The labels LABELS gives the lines starting at STARTS, (display byte,
@@ -365,6 +368,17 @@ pub(super) struct DisplayState {
     diagnostics: std::cell::RefCell<Vec<String>>,
     /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
     pub(super) mode_line_evals: u64,
+    /// The in-place writes to strings' characters and properties: every
+    /// `aset', fill and clear of one, and every property change.
+    pub(crate) string_writes: u64,
+    /// The mutable values the window's conversion read (`Vm::note_read'):
+    /// display specifications, glyph vectors and face lists, which nothing
+    /// in a window's key moves when Lisp changes one in place.
+    pub(crate) read: Vec<Value>,
+    /// It read what no copy compares: a form's or a variable's value.
+    pub(crate) read_unknown: bool,
+    /// It read a string's characters and properties (`Vm::note_string').
+    pub(crate) read_strings: bool,
     /// The layout questions displayed windows answered by approximation
     /// since `romacs--layout-refusals' last took them (VM2-WTPS1).
     pub(crate) refusals: Vec<LayoutRefusal>,
@@ -462,7 +476,7 @@ impl DisplayState {
         let key = ShownKey { collections: 0, overlays: 0, hosted: false, buffer: Value::NIL, shows: 0, selected_id: 0, selected: Value::NIL,
             modiff: 0, accessible: (0, 0), start: 0, mark: Value::NIL, native_region: false, terminal: None, geometry: (0, 0, 0, 0, 0), min_hscroll: 0,
             suspended: false, chrome: ([0; 2], [0; 2], false, false), root: (0, 0), metrics: (0, 0), faces: 0, table: 0,
-            variables: vec![], header: Value::NIL };
+            variables: vec![], tables: vec![], header: Value::NIL };
         self.laid.insert(0, (key, Laid { end: 0, visible_end: 0, body_height: 0.0, point: None }));
     }
     /// Republish window ID in full next time (force-window-update).
@@ -580,6 +594,10 @@ impl DisplayState {
             building_band: false,
             diagnostics: Default::default(),
             mode_line_evals: 0,
+            string_writes: 0,
+            read: vec![],
+            read_unknown: false,
+            read_strings: false,
             refusals: vec![],
             stats: crate::display_stats::DisplayStats::default(),
             check_told: std::collections::BTreeMap::new(),
@@ -588,7 +606,7 @@ impl DisplayState {
 }
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
-const DISPLAY_VARIABLES: [&str; 29] = [
+const DISPLAY_VARIABLES: [&str; 40] = [
     "mode-line-format", "header-line-format", "truncate-lines", "word-wrap", "tab-width",
     // HOST(delayed-variable): the window record's display variables, read through variable_value,
     // which checks the fence
@@ -600,7 +618,33 @@ const DISPLAY_VARIABLES: [&str; 29] = [
     "hscroll-margin", "maximum-scroll-margin",
     // Where underlines go (`buffer_underline_rules').
     "underline-minimum-offset", "x-underline-at-descent-line", "x-use-underline-position-properties",
+    // What the iterator shows a character as (`Look`) and what text reads its
+    // properties by. The prefixes rows start with are watched by frame.el
+    // (`set-buffer-redisplay'), which republishes every window.
+    "ctl-arrow", "nobreak-char-display", "nobreak-char-ascii-display", "display-raw-bytes-as-hex",
+    "unibyte-display-via-language-environment", "word-wrap-by-category", "char-property-alias-alist", "default-text-properties",
+    "standard-display-table", "glyphless-char-display", "char-width-table",
 ];
+/// NAME's index in `DISPLAY_VARIABLES`.
+const fn display_variable(name: &str) -> usize {
+    let mut i = 0;
+    while i < DISPLAY_VARIABLES.len() {
+        let (a, b) = (DISPLAY_VARIABLES[i].as_bytes(), name.as_bytes());
+        let mut same = a.len() == b.len();
+        let mut k = 0;
+        while same && k < a.len() { same = a[k] == b[k]; k += 1; }
+        if same { return i; }
+        i += 1;
+    }
+    panic!("no such display variable")
+}
+/// The display variables whose lists rows read, changed in place as their
+/// values are (`remove-from-invisibility-spec' deletes from its list). The
+/// remapping's table is keyed on its contents, and the cursor is read again
+/// at each reuse.
+const ROW_LISTS: [usize; 3] = [display_variable("buffer-invisibility-spec"), display_variable("char-property-alias-alist"), display_variable("default-text-properties")];
+/// The display variables that name char tables rows read.
+const ROW_TABLES: [usize; 4] = [display_variable("buffer-display-table"), display_variable("standard-display-table"), display_variable("glyphless-char-display"), display_variable("char-width-table")];
 const MARK_ACTIVE: usize = 6;
 const TRANSIENT_MARK_MODE: usize = 7;
 
@@ -674,6 +718,9 @@ struct ShownKey {
     /// The face table the window's buffer shows in (its remapping's).
     table: u64,
     variables: Vec<Value>,
+    /// The char tables its variables name and their parents, and the edits
+    /// of each: one is changed in place (`Vm::table_edits').
+    tables: Vec<(u64, u64)>,
     /// The header line format the window wants (window_wants_header_line):
     /// its parameter's or its buffer's, nil when it shows none.
     header: Value,
@@ -715,6 +762,18 @@ struct Shown {
     /// The key the recorded end was laid out under when redisplay recorded
     /// it since the last paint (`record_end_laid'), else KEY's.
     ended: Option<ShownKey>,
+    /// Where its elements show the buffer's positions, for point to move
+    /// over without converting them again (`reuse_shown').
+    elements: Option<shown_rows::Elements>,
+    /// The lists and vectors its conversion read, as data
+    /// (`read_as_published'); none where one could not be copied.
+    read: Option<Vec<(Value, BoundedDatum)>>,
+    /// The in-place writes to strings (`DisplayState::string_writes') when
+    /// it showed one, before, after or in place of text.
+    strings: Option<u64>,
+    /// The image cache's removals (`ImageCache::removals') when it showed
+    /// an image or its placeholder: a flushed image is decoded again.
+    images: Option<u64>,
     /// The window's pane revisions and the picture revision the frame on
     /// screen names: one a submitted frame was built with, or one the
     /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
@@ -868,8 +927,7 @@ impl Vm {
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
     /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH), (working WORK EPOCH FACE BEATS) or
-    /// (banner PATTERN EPOCH FACES).
+    /// (logo CELL-ASPECT EPOCH) or (working WORK EPOCH FACE BEATS).
     /// They travel with the frame, so each frame the display shows says
     /// which animations it has: none once the buffer is no longer shown.
     /// The block's row in WINDOW is counted here, from the window start
@@ -907,10 +965,10 @@ impl Vm {
             // Keyed by animation and window: each window showing one has its
             // own motion.
             let window = self.window(window)?.id;
-            // A working thread or a banner is placed by the host on the row
-            // its layout lays START on: START as a byte of the text it published.
+            // A working thread is placed by the host on the row its layout
+            // lays START on: START as a byte of the text it published.
             let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Banner { .. } => {
+                TextAnimationKind::Working { .. } => {
                     let byte = self.shown_text(buffer).ok().and_then(|b| {
                         let pos = (start.max(1) as usize - 1).min(b.len_chars());
                         b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
@@ -927,15 +985,14 @@ impl Vm {
         }
         Ok(animations)
     }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH),
-    /// (working WORK EPOCH FACE BEATS) or (banner PATTERN EPOCH FACES), its
-    /// faces read as this frame freezes, so a theme switch recolours it.
+    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH) or
+    /// (working WORK EPOCH FACE BEATS), its faces read as this frame
+    /// freezes, so a theme switch recolours it.
     fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
         use romacs_display_protocol::text_animation::TextAnimationKind;
         let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
         let logo = self.intern("logo");
         let working = self.intern("working");
-        let banner = self.intern("banner");
         Ok(match self.list_values(kind)?[..] {
             [head, cell_aspect, epoch] if head == logo => {
                 let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
@@ -964,22 +1021,6 @@ impl Vm {
                 TextAnimationKind::Working { work, beats: natural(beats)?, epoch: natural(epoch)?,
                                              colour: self.display_face(&face)?.foreground,
                                              bead: self.display_face("default")?.foreground }
-            }
-            // (banner PATTERN EPOCH FACES): lisp/ui/romacs-banner.el's,
-            // its colour stops FACES' foregrounds, read as each frame
-            // freezes so a theme switch recolours it.
-            [head, pattern, epoch, faces] if head == banner => {
-                let pattern = self.symbol_name_of(pattern).as_deref().and_then(romacs_logo::banner::Pattern::named)
-                    .ok_or("banner pattern required")?;
-                let mut colours = vec![];
-                for face in self.list_values(faces)? {
-                    let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-                    colours.push(self.display_face(&face)?.foreground);
-                }
-                if !(1..=romacs_logo::banner::MAX_STOPS).contains(&colours.len()) {
-                    return Err("1 to 4 banner faces required".into());
-                }
-                TextAnimationKind::Banner { pattern, epoch: natural(epoch)?, colours }
             }
             _ => return Err("bad text animation kind".into()),
         })
@@ -1196,10 +1237,6 @@ impl Vm {
             };
             // All FRAME's reads come before its windows' redisplay, which runs
             // Lisp that may collect and move it.
-            let edge = match self.frame_parameter_of(frame, "romacs-layer-edge")? {
-                Some(v) if v == self.intern("top") => romacs_layout_input::LayerEdge::Top,
-                _ => romacs_layout_input::LayerEdge::Bottom,
-            };
             let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
                 .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
             let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
@@ -1208,10 +1245,6 @@ impl Vm {
                 Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
                 _ => None,
             };
-            // A layer whose `romacs-layer-motion' is `fade' (a chip, hints)
-            // only fades: the slide and tweens are off for it.
-            let fade = self.intern("fade");
-            let fades = self.frame_parameter_of(frame, "romacs-layer-motion")? == Some(fade);
             let mut windows: Vec<_> = self.snapshot_leaves(self.leaf_ids(root)?)?.into_iter().map(place).collect();
             // The hosted mini-window is placed in the top-level frame; drawn in this one.
             if hosts {
@@ -1227,28 +1260,11 @@ impl Vm {
                     if face.background == default.background { face.background = background; }
                 }
             }
-            let animation = match self.layer_animation() {
-                romacs_layout_input::LayerAnimation::Full if fades => romacs_layout_input::LayerAnimation::Reduced,
-                animation => animation,
-            };
             children.push(romacs_layout_input::ChildFrameSnapshot { id, x, y, width, height, border, border_color,
                                                                      background, background_alpha, windows,
-                                                                     animation, edge, selection,
-                                                                     radius, glow, shadow, outline });
+                                                                     selection, radius, glow, shadow, outline });
         }
         Ok(children)
-    }
-    /// `romacs-layer-animation': nil (or void, where romacs-layer.el is not
-    /// loaded) none, `reduced' fades only, anything else all.
-    fn layer_animation(&mut self) -> romacs_layout_input::LayerAnimation {
-        use romacs_layout_input::LayerAnimation;
-        let slot = self.slot("romacs-layer-animation");
-        match self.variable_value(slot) {
-            Ok(v) if v == Value::NIL || v == Value::UNBOUND => LayerAnimation::Off,
-            Ok(v) if v == self.intern("reduced") => LayerAnimation::Reduced,
-            Ok(_) => LayerAnimation::Full,
-            Err(_) => LayerAnimation::Off,
-        }
     }
     /// The exact list returned by the family setter, held in a lazy traced slot.
     pub fn font_alternative_family_root(&self) -> crate::handle::Local<'_> {
@@ -1822,6 +1838,7 @@ impl Vm {
     fn splice_mini_window(&mut self, window: Value, buffer: Value, shown: &mut ShownText) -> Result<Option<Vec<mini_window::Segment>>> {
         let spliced = self.splice_overlay_strings(window, buffer, &shown.text.utf8)?;
         if !spliced.has_strings() { return Ok(None); }
+        self.note_string();
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
         let ft = self.display_state.table(&shown.table);
@@ -1884,6 +1901,9 @@ impl Vm {
         let id = self.window(self.var(root))?.id;
         let outer = self.display_state.converting.replace(id);
         self.display_state.walks.remove(&id);
+        self.display_state.read.clear();
+        self.display_state.read_unknown = false;
+        self.display_state.read_strings = false;
         let built = self.rebuild_window(root, slot, width, height);
         self.display_state.walks.remove(&id);
         self.display_state.converting = outer;
@@ -1907,7 +1927,7 @@ impl Vm {
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
         let segments = if mini { self.splice_mini_window(window, buffer, &mut shown)? } else { shown.segments.take() };
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers } = shown;
+        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         self.display_state.bases.insert(id, base);
         match segments {
             Some(segments) => { self.display_state.segments.insert(id, segments); }
@@ -1956,9 +1976,10 @@ impl Vm {
         let snapshot = self.publish_window(snapshot);
         let point = self.window_point_value(window)?.as_integer()?;
         let key = self.shown_key(window, width, height)?;
+        let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), key, point, mini, len, at_zv, table: table.id(), ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -2550,7 +2571,7 @@ impl Vm {
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
-        let variables = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
+        let variables: Vec<Value> = slots.iter().map(|&slot| self.variable_value(slot).unwrap_or(Value::UNBOUND)).collect();
         self.set_buffer_cell(saved);
         let header = crate::window::Windows::new(self).header_line_format(window).map_err(crate::forwarded::fault_text)?;
         let selected = self.selected_window_value()?;
@@ -2581,9 +2602,81 @@ impl Vm {
             metrics: (self.window_state.line, self.window_state.column),
             faces: self.display_state.face_revision,
             table: self.display_faces_for(window, buffer)?.id(),
+            tables: self.table_edits(&variables),
             variables,
             header,
         })
+    }
+    /// The char tables VARIABLES, a key's, name and the tables they inherit
+    /// from, each with its edits.
+    fn table_edits(&self, variables: &[Value]) -> Vec<(u64, u64)> {
+        let mut edits = vec![];
+        for index in ROW_TABLES {
+            let mut table = variables[index];
+            // `set-char-table-parent' refuses a cycle.
+            while let Some(Object::CharTable(t)) = self.object_if(table) {
+                edits.push(t.edits());
+                table = t.parent();
+            }
+        }
+        edits
+    }
+    /// Note VALUE, a list or vector a window's conversion read, for the
+    /// window to be reused only while it is as it was (`read_as_published').
+    pub(crate) fn note_read(&mut self, value: Value) {
+        let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
+        if mutable && self.display_state.converting.is_some() {
+            self.display_state.read.push(value);
+        }
+    }
+    /// Note that a window's conversion read a form's or a variable's value:
+    /// it is not reused.
+    pub(crate) fn note_unknown(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_unknown = true; }
+    }
+    /// Note that a window's conversion showed a string: the window is reused
+    /// only until some string is written in place. A window that shows none
+    /// is reused whatever other code writes.
+    pub(crate) fn note_string(&mut self) {
+        if self.display_state.converting.is_some() { self.display_state.read_strings = true; }
+    }
+    /// VALUE, a list or a vector of glyphs, as data: none where it is too
+    /// large or holds what no copy compares.
+    fn read_copy(&self, value: Value) -> Option<BoundedDatum> {
+        match self.object_if(value) {
+            Some(Object::Vector(items)) => {
+                let items = items.iter().map(|item| BoundedDatum::from_graph(&Graph(self), item.0).ok().map(|d| (*d).clone())).collect::<Option<Vec<_>>>()?;
+                BoundedDatum::new(&romacs_face::Datum::List(items)).ok()
+            }
+            _ => BoundedDatum::from_graph(&Graph(self), value.0).ok(),
+        }
+    }
+    /// Copies of what the conversion under way read (`note_read') and of the
+    /// lists KEY's variables name, with their values: none where one has no
+    /// copy, and the window is not reused.
+    fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
+        let lists: Vec<Value> = ROW_LISTS.iter().map(|&index| key.variables[index]).filter(|&value| self.cons_pair(value).is_ok()).collect();
+        let mut read = std::mem::take(&mut self.display_state.read);
+        read.sort_unstable_by_key(|value| value.0);
+        read.dedup();
+        if std::mem::take(&mut self.display_state.read_unknown) { return None; }
+        read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
+    }
+    /// What the conversion that published SNAPSHOT under KEY read that changes
+    /// in place: copies of its lists (`read_copies'), and the string writes and
+    /// image removals so far where it showed a string or an image.
+    fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<Vec<(Value, BoundedDatum)>>, Option<u64>, Option<u64>) {
+        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
+        let images = snapshot.images.iter().any(|image| image.surface == 0).then(|| self.images.removals());
+        (self.read_copies(key), strings, images)
+    }
+    /// What the window's last conversion read in lists, vectors and strings
+    /// is as it was. Their values are not rooted: a collection that could have moved
+    /// or freed one moved the key (`ShownKey::collections').
+    pub(crate) fn read_as_published(&self, id: u64) -> bool {
+        self.display_state.shown.get(&id).is_some_and(|shown| shown.strings.is_none_or(|writes| writes == self.display_state.string_writes)
+            && shown.images.is_none_or(|removals| removals == self.images.removals())
+            && shown.read.as_ref().is_some_and(|read| read.iter().all(|(value, copy)| self.read_copy(*value).as_ref() == Some(copy))))
     }
     /// GNU redisplay's shortcut for the window in ROOT when nothing it shows
     /// changed since its last full snapshot (`ShownKey`) and point is where
@@ -2602,7 +2695,7 @@ impl Vm {
             return Ok(None);
         };
         let key = self.shown_key(window, width, height)?;
-        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) {
+        if self.display_state.shown.get(&id).is_none_or(|s| s.key != key) || !self.read_as_published(id) {
             return Ok(None);
         }
         let point = self.window_point_value(window)?.as_integer()?;
@@ -2617,18 +2710,25 @@ impl Vm {
         }
         if point != shown_point {
             let region = key.variables[MARK_ACTIVE] != Value::NIL && key.variables[TRANSIENT_MARK_MODE] != Value::NIL;
-            // Display elements place the cursor, and line numbers count, by
-            // what they show there.
-            if region || self.display_state.segments(id).is_some() || snapshot.line_numbers.is_some() {
+            // Line numbers count by what they show there.
+            if region || snapshot.line_numbers.is_some() {
                 return Ok(None);
             }
             // Point's row must be one the last paint showed whole, and its
             // cursor in the text area: the point-visibility step's checks.
             let Ok(b) = self.shown_text(key.buffer) else { return Ok(None) };
-            let point_byte = b.byte_of_char(crate::coordinates::CharOffset((point - 1).max(0) as usize))?.0;
-            let base = self.display_state.base(id);
-            let offset = point_byte.wrapping_sub(base);
-            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, base + snapshot.start_byte, point_byte)?
+            let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset((pos - 1).max(0) as usize)).map(|at| at.0);
+            let point_byte = byte_of(point)?;
+            let (start_byte, offset) = if self.display_state.segments(id).is_some() {
+                // Display elements place the cursor: on an element at point.
+                let shown = self.display_state.shown.get(&id).and_then(|shown| shown.elements.as_ref());
+                let Some(offset) = shown.and_then(|elements| elements.at_point(point)) else { return Ok(None) };
+                (byte_of(key.start)?, offset)
+            } else {
+                let base = self.display_state.base(id);
+                (base + snapshot.start_byte, point_byte.wrapping_sub(base))
+            };
+            if offset > snapshot.text.utf8.len() || !self.point_on_visible_rows(window, start_byte, point_byte)?
                 || self.hscroll_window(window, Some((&snapshot, offset)))? {
                 return Ok(None);
             }
@@ -2976,10 +3076,13 @@ impl Vm {
     }
     /// How the window in ROOT fontifies this frame, decided once a frame
     /// (`treesit_parse_pending` keeps count): None when
-    /// `fontification-functions` is nil.
+    /// `fontification-functions` is nil, the text then shown as it is.
     fn fontify_plan(&mut self, root: usize, buffer_slot: usize) -> Result<Option<Plain>> {
         let functions = self.slot("fontification-functions");
-        if self.variable_value(functions)? == Value::NIL { return Ok(None); }
+        if self.variable_value(functions)? == Value::NIL {
+            if let Some(text) = self.treesit_text_of(self.var(buffer_slot))? { text.unshown.fontified(); }
+            return Ok(None);
+        }
         self.treesit_parse_pending(root, buffer_slot).map(Some)
     }
     /// Fontify ahead of its layout the text the window in ROOT showed when
@@ -3046,7 +3149,6 @@ impl Vm {
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
         let id = self.window(self.var(root))?.id;
         let buffer = self.var(buffer_slot);
-        let limit = if self.treesit_deferred.is_some() { self.treesit_show_limit() } else { 0 };
         // A first parse on its thread: the window takes stopgap faces until
         // it lands, as for a visit's early parse.
         if self.treesit_first_running(buffer)? {
@@ -3063,14 +3165,26 @@ impl Vm {
             }
             return Ok(Plain::Kept);
         }
-        let shared = self.treesit_shared(buffer)?;
-        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
-        if text.treesit.small_edit_due(limit, shared) {
-            self.treesit_deferred.as_mut().expect("a deferred frame").push(id);
+        // Its small edit shows before its parse (`defer_parse').
+        if self.treesit_deferred.as_ref().is_some_and(|kept| kept.contains(&id)) {
             return Ok(Plain::Kept);
         }
-        // This window fontifies now: the next edit counts from here.
-        text.treesit.edited.set(0);
+        // A frame that skips `pre-redisplay-functions' fontifies no buffer
+        // still to reparse, its reparse landed or not: fontifying would
+        // take the reparse without `treesit--pre-redisplay', and lose the
+        // ranges it changed. The window keeps its faces for the next frame:
+        // the one a running parse's landing wakes, which defers no more, or
+        // with none running the one owed at once (`deferred_parse_done').
+        if self.treesit_deferred.is_some() && self.treesit_reparse_pending(buffer)? {
+            if !self.treesit_running {
+                self.treesit_deferred.iter_mut().for_each(|kept| kept.push(id));
+            } else if !self.treesit_plain.contains(&id) {
+                self.treesit_plain.push(id);
+            }
+            return Ok(Plain::Kept);
+        }
+        let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
+        text.unshown.fontified();
         if self.process_jobs.wake().is_none() {
             return Ok(Plain::No);
         }
@@ -3095,17 +3209,70 @@ impl Vm {
     /// `romacs-treesit-show-before-parse': the largest edit a frame shows
     /// before parsing it, in bytes; nothing is shown so when it is not a
     /// positive number.
-    fn treesit_show_limit(&mut self) -> i64 {
+    pub(crate) fn treesit_show_limit(&mut self) -> i64 {
         let slot = self.slot("romacs-treesit-show-before-parse");
         self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
     }
-    /// Build the next frame without the parse a small edit needs, if one is
-    /// due in a shown buffer: a typed character reaches the screen while the
-    /// parser is still to run, as a first parse's text does (`land_treesit').
-    /// It carries the faces it inherited; `pre-redisplay-functions', which
-    /// ask for the parse, and fontification wait for the next frame. That
-    /// frame always parses, so a run of keys cannot starve the faces, and
-    /// tells the hooks every change since the last frame that ran them.
+    /// Whether BUFFER's small edit is still due its parse this frame
+    /// (`Unshown::small`, `Registry::reparse_due`) once the parse before
+    /// the frame (`treesit_parse_now`) had its try. LIMIT holds
+    /// `romacs-treesit-show-before-parse' for the frame, read only for a
+    /// text edited since a frame last fontified it.
+    fn treesit_small_edit_left(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        let shared = self.treesit_shared(buffer)?;
+        if !self.treesit_text_of(buffer)?.is_some_and(|text| text.unshown.small(limit) && text.treesit.reparse_due(shared)) {
+            return Ok(false);
+        }
+        let budget = self.treesit_parse_budget();
+        Ok(!(budget > 0 && self.treesit_parse_now(buffer, budget)?))
+    }
+    /// Whether BUFFER, whose text has no parser, shows its small edit before
+    /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame',
+    /// classic C's) and has fontification functions, its text edited since
+    /// a frame last fontified it by LIMIT bytes at most (`Unshown::small`),
+    /// by typing: the last command `self-insert-command', whose character
+    /// inherits the face it is drawn with. A yank's text has none.
+    fn fontify_after_frame(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
+        if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
+            return Ok(false);
+        }
+        let set = |value: Result<Value>| value.is_ok_and(|value| value != Value::NIL && value != Value::UNBOUND);
+        let (asks, functions) = (self.slot("romacs-fontify-after-frame"), self.slot("fontification-functions"));
+        if !set(self.value_in_buffer(asks, buffer)) || !set(self.value_in_buffer(functions, buffer)) {
+            return Ok(false);
+        }
+        let (last, typed) = (self.slot("real-last-command"), self.intern("self-insert-command"));
+        if self.variable_value(last)? != typed {
+            return Ok(false);
+        }
+        let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
+        Ok(self.treesit_text_of(buffer)?.is_some_and(|text| text.unshown.small(limit)))
+    }
+    /// `romacs-treesit-parse-budget': the parser's progress checks (a
+    /// hundred parser operations each) a frame may spend parsing a small
+    /// edit before it shows it; none when it is not a positive number, the
+    /// most a parse can count when it is larger.
+    fn treesit_parse_budget(&mut self) -> u32 {
+        let slot = self.slot("romacs-treesit-parse-budget");
+        let budget = self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).unwrap_or(0);
+        u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
+    }
+    /// Parse a small edit due in a shown buffer before the next frame, if
+    /// its parse fits `romacs-treesit-parse-budget' (`treesit_parse_now'):
+    /// the frame shows it with its final faces. Past the budget, build the
+    /// frame without that parse: a typed character reaches the screen while
+    /// the parser is still to run, as a first parse's text does
+    /// (`land_treesit'). It carries the faces it inherited;
+    /// `pre-redisplay-functions', which ask for the parse, and
+    /// fontification wait for a later frame: the next, unless keys come
+    /// first, whose frames are built so too until their edits pass the
+    /// limit. A frame with no edit since parses, so the faces cannot
+    /// starve, and tells the hooks every change since the last frame that
+    /// ran them.
     ///
     /// Where the session can be woken, the parse of such an edit starts on
     /// a thread here (`treesit::ahead`), and frames keep being built this
@@ -3113,13 +3280,16 @@ impl Vm {
     /// no key waits for it.
     pub fn defer_parse(&mut self) -> Result<()> {
         use crate::treesit::ahead::State;
-        let limit = self.treesit_show_limit();
-        let (mut running, mut small) = (false, false);
+        let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
         for window in self.displayed_windows() {
             let buffer = self.window(window)?.buffer;
-            let shared = self.treesit_shared(buffer)?;
-            let due = self.treesit_text_of(buffer)?
-                .is_some_and(|text| text.treesit.small_edit_due(limit, shared));
+            // A text with no parser has nothing to parse: it shows first
+            // only what its buffer fontifies after the frame.
+            if self.treesit_text_of(buffer)?.is_none_or(|text| text.treesit.is_empty()) {
+                if self.fontify_after_frame(buffer, &mut limit)? { kept.push(window); }
+                continue;
+            }
+            let due = self.treesit_small_edit_left(buffer, &mut limit)?;
             let treeless = !self.treesit_has_tree(buffer)?;
             match self.treesit_run_ahead(buffer, due)? {
                 State::Running => {
@@ -3134,15 +3304,21 @@ impl Vm {
                 }
                 // The trees are there: this frame's parsers take them.
                 State::Landed => {}
-                State::None => small |= due,
+                State::None if due => kept.push(window),
+                State::None => {}
             }
         }
-        // The frame after one that showed an edit unparsed parses it, unless
-        // its parse is still on a thread.
-        if !running && (std::mem::take(&mut self.treesit_parse_owed) || !small) {
+        if !running && kept.is_empty() {
             return Ok(());
         }
-        self.treesit_deferred = Some(Vec::new());
+        let mut ids = Vec::with_capacity(kept.len());
+        for window in kept {
+            let buffer = self.window(window)?.buffer;
+            if let Some(text) = self.treesit_text_of(buffer)? { text.unshown.kept(); }
+            ids.push(self.window(window)?.id);
+        }
+        self.treesit_deferred = Some(ids);
+        self.treesit_running = running;
         let shown = self.display_state.shown.clone();
         self.display_state.hooked.get_or_insert(shown);
         Ok(())
@@ -3151,8 +3327,9 @@ impl Vm {
     pub(crate) fn pre_redisplay_ran(&mut self) {
         self.display_state.hooked = None;
     }
-    /// The frame `defer_parse' started is out: whether one was, and the next
-    /// must then parse and fontify what it left.
+    /// The frame `defer_parse' started is out: whether it left a window
+    /// unparsed that no running parse's landing wakes, which the next frame
+    /// parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
         let Some(windows) = self.treesit_deferred.take() else { return false };
         // Windows waiting for a thread's parse are woken by its landing.
@@ -3162,7 +3339,6 @@ impl Vm {
         for id in windows {
             self.display_state.repaint_window(id);
         }
-        self.treesit_parse_owed = true;
         true
     }
     /// Whether a parse landed with windows left plain: they are laid out
@@ -3448,7 +3624,8 @@ impl Vm {
         let end_byte = match found.last { Some(last) if found.count == displayed => last + 1, _ if displayed == 0 => start_byte, _ => zv_byte };
         let line_start = crate::window::line_start(b, begv_byte, point_byte);
         // GNU current_column, by the width rule (width_rule.rs).
-        let column = rule.string_columns(&b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?);
+        let column = b.slice(ByteOffset(line_start)..ByteOffset(point_byte))?.char_indices()
+            .fold(0, |column, (at, c)| column + rule.columns(b.column_code(line_start + at, c), column));
         Ok(mode_line::SpecState {
             buffer_name,
             start: char_at(start_byte)?,

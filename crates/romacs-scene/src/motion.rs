@@ -233,7 +233,7 @@ fn tween_secs(spec: MotionSpec) -> Option<f32> {
 
 fn reduced_fade() -> MotionSpec {
     use romacs_display_protocol::motion_spec::{MotionDuration, TweenSpec};
-    use romacs_display_protocol::scroll_animation::TransitionEasing;
+    use romacs_display_protocol::motion_spec::TransitionEasing;
     MotionDuration::new(REDUCED_FADE).map_or(MotionSpec::Instant, |duration| {
         MotionSpec::Tween(TweenSpec {
             duration,

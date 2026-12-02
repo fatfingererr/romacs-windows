@@ -23,7 +23,9 @@ index, a stop for `internal--syntax-propertize` in between included (the
 steps left go on after it); a scan whose COUNT exceeds the characters from
 FROM to ZV, over four leaves or more, consults it from the start, as on
 beta. A list scan cuts the partition into leaves, and checks its cuts, only
-where it reaches; a served parse cuts and checks the whole text once.
+where it reaches; a served parse of a text of 1,024 leaves or fewer, or one
+that reads a sixteenth of the text or more, cuts and checks all of it once,
+any other the leaves it reads.
 Values, errors and the
 order and arguments of every stop for Lisp are the scanner's.
 

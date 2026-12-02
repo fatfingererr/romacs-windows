@@ -1,5 +1,6 @@
 //! `romacs-insert-rows': a table's rows inserted as one change, their
-//! properties as runs made with the text (Properties::graft).
+//! properties as runs made with the text (Properties::graft);
+//! `romacs-match-rows': those a filter keeps.
 use super::insdel::{fixnum, found_overlays, half_missing, install_half};
 use super::*;
 
@@ -90,3 +91,21 @@ fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRo
 fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(saved[0]))
 }
+
+// The rows of ROWS, as `romacs-insert-rows' takes them, that the filter QUERY
+// matches, in order.  QUERY is words, all of which a row must have, in fzf's
+// extended syntax as its exact mode reads it: 'word matches fuzzily, ^word
+// and word$ at the line's ends, !word not at all, a | b either.  A word with
+// an upper-case letter respects case.  A row's line is its CELLS, a list of
+// indices, with spaces between; a cell neither string nor integer is empty.
+// Only COUNT rows from START are looked at.
+defsubr! { name = "romacs-match-rows", gnu = "romacs:list", effect = Reads,
+fn romacs_match_rows(cx, rows: Value, query: Value, cells: Value; optional start: Value, count: Value) {
+    let natural = |v: Value, other: usize| match v.integer_value() {
+        Some(n) => usize::try_from(n).map_err(|_| Fault::Wrong("natnump", v)),
+        None if v == Value::NIL => Ok(other),
+        None => Err(Fault::Wrong("natnump", v)),
+    };
+    let kept = cx.match_rows(rows, query, cells, natural(start, 0)?, natural(count, usize::MAX)?)?;
+    Ok(super::orderless::list(cx, &kept))
+}}

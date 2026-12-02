@@ -1,6 +1,7 @@
 //! Capacity-bounded command transport with CPU-only startup extraction.
 //! Shutdown is one independent coalescing bit; len includes that pending bit.
-//! A paint replaces a paint not yet taken (the newest frame is what draws).
+//! A paint replaces a paint not yet taken (the newest frame is what draws),
+//! and carries the key it replaced (`PaintScene::input`).
 //!
 //! Deferred startup already applies window/configuration/clipboard commands
 //! ahead of staged GPU work. Extract the same commands without moving or
@@ -80,7 +81,7 @@ impl CommandSender {
     /// As `try_send`, but `Full` once LIMIT commands wait: a producer that
     /// must leave the rest of the channel to others.
     #[expect(clippy::result_large_err, reason = "a refused command comes back to its sender whole, as try_send's does")]
-    pub fn try_send_within(&self, command: RenderCommand, limit: usize) -> Result<(), TrySendError<RenderCommand>> {
+    pub fn try_send_within(&self, mut command: RenderCommand, limit: usize) -> Result<(), TrySendError<RenderCommand>> {
         let mut pending = self.shared.pending.lock().unwrap();
         if !pending.receiver_alive {
             return Err(TrySendError::Disconnected(command));
@@ -101,7 +102,7 @@ impl CommandSender {
             {
                 return Err(TrySendError::Full(command));
             }
-            if let Some(index) = superseded { pending.queue.remove(index); }
+            if let Some(index) = superseded { carry_input(pending.queue.remove(index), &mut command); }
             pending.queue.push_back(command);
             coalesce_exempt(&mut pending.queue);
         }
@@ -127,6 +128,14 @@ impl CommandSender {
     pub fn len(&self) -> usize {
         let pending = self.shared.pending.lock().unwrap();
         pending.queue.len() + usize::from(pending.shutdown)
+    }
+}
+
+/// COMMAND replaces REPLACED, a paint of its frame: a key's effect is in
+/// every newer paint, so it draws as the key's would have.
+fn carry_input(replaced: Option<RenderCommand>, command: &mut RenderCommand) {
+    if let (Some(RenderCommand::Paint(old)), RenderCommand::Paint(new)) = (replaced, command) {
+        new.input |= old.input;
     }
 }
 

@@ -53,6 +53,7 @@
 ;; before (romacs-agent-ui.el), which read the session from here too.
 (defvar romacs-agent-ui--session)
 (defvar romacs-agent-ui-changed-hook)
+(defvar romacs-agent-log-tables--target)
 (declare-function romacs-agent-log-attach-place "romacs-agent-log-attach" ())
 (declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-rounds-you "romacs-agent-log-rounds" (text))
@@ -1922,19 +1923,21 @@ records drew: a block no longer waited on settled, one waited on drawn."
   "Put above what the current chat shows the turns DRAW draws of SESSION,
 called in a chat of its own: the live end is untouched.  They begin at
 FROM, nil at the session's start."
-  (let ((text (with-temp-buffer
-                (romacs-agent-log-mode)
-                (setq romacs-agent-log--session session
-                      romacs-agent-log--end (point-max-marker)
-                      romacs-agent-log--input (point-max-marker))
-                (set-marker-insertion-type romacs-agent-log--end t)
-                (funcall draw)
-                (romacs-agent-log--close-stream)
-                ;; No approval here offers its keys: one settled later
-                ;; is settled, and one still waited on has its block at
-                ;; the chat's end (`romacs-agent-log--sync-asks').
-                (dolist (id (mapcar #'romacs-agent-log-ask-id romacs-agent-log--asks)) (romacs-agent-log--settle-ask id))
-                (buffer-substring (point-min) romacs-agent-log--end))))
+  (let* ((width (romacs-agent-log-tables--width))
+         (text (with-temp-buffer
+                 (romacs-agent-log-mode)
+                 (setq romacs-agent-log-tables--target width
+                       romacs-agent-log--session session
+                       romacs-agent-log--end (point-max-marker)
+                       romacs-agent-log--input (point-max-marker))
+                 (set-marker-insertion-type romacs-agent-log--end t)
+                 (funcall draw)
+                 (romacs-agent-log--close-stream)
+                 ;; No approval here offers its keys: one settled later
+                 ;; is settled, and one still waited on has its block at
+                 ;; the chat's end (`romacs-agent-log--sync-asks').
+                 (dolist (id (mapcar #'romacs-agent-log-ask-id romacs-agent-log--asks)) (romacs-agent-log--settle-ask id))
+                 (buffer-substring (point-min) romacs-agent-log--end))))
     (save-restriction
       (narrow-to-region (point-min) (point-max))
       (romacs-agent-log--writing
@@ -1944,9 +1947,7 @@ FROM, nil at the session's start."
             (when (get-text-property (point) 'romacs-agent-log-earlier) (delete-region (point) line-end)))
           (insert (if from (romacs-agent-log--earlier-line from) "") text)
           ;; A rollback either side of the new page's start reaches over it.
-          (romacs-agent-log-turns--dim-above (point)))))
-    ;; Its tables were drawn at no window's width.
-    (romacs-agent-log-tables-refit))
+          (romacs-agent-log-turns--dim-above (point))))))
   (setq romacs-agent-log--from from))
 
 ;;; The chat
@@ -2724,6 +2725,10 @@ On the transcript's text:
   ;; A quote's bar is decoration: never in what one copies.
   (add-function :filter-return (local 'filter-buffer-substring-function) #'romacs-agent-log--undecorated)
   (add-hook 'window-size-change-functions #'romacs-agent-log-tables-refit nil t)
+  ;; A narrower pane can leave the chat without resizing any pane still in it.
+  (add-hook 'window-configuration-change-hook #'romacs-agent-log-tables-refit nil t)
+  (add-hook 'kill-buffer-hook #'romacs-agent-log-tables--cancel nil t)
+  (add-hook 'change-major-mode-hook #'romacs-agent-log-tables--cancel nil t)
   (romacs-agent-log-attach-setup)
   (add-hook 'after-change-functions #'romacs-agent-log--composer-plain nil t)
   (add-hook 'after-change-functions #'romacs-agent-log--draft-emptied nil t))

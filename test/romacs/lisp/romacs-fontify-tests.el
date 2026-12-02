@@ -35,6 +35,38 @@
           (romacs-fontify--drop)
           (romacs-fontify-tests--stop-workers))))))
 
+;; emacs-lisp-mode once changed the Font Lock setup every Lisp mode's
+;; buffers share: a lisp-data buffer then digested to another fingerprint
+;; than the worker's, which never runs emacs-lisp-mode, and every job of
+;; one was refused.
+(ert-deftest romacs-fontify-lisp-data-worker-matches-after-an-elisp-buffer ()
+  (let ((isolate-boot 'source)
+        (isolate-zygotes nil)
+        (romacs-fontify-isolate-delay 60)
+        (managed (lambda () (alist-get 'font-lock-extra-managed-props (nthcdr 5 font-lock-defaults))))
+        before)
+    (with-temp-buffer (lisp-data-mode) (setq before (copy-tree font-lock-defaults)))
+    (with-temp-buffer (emacs-lisp-mode))
+    (with-temp-buffer
+      (insert "(a b \"c\" ; d\n 1 2)\n")
+      (lisp-data-mode)
+      (should (equal font-lock-defaults before))
+      (should (equal (funcall managed) '(help-echo)))
+      (font-lock-set-defaults)
+      (cl-letf (((symbol-function 'romacs-fontify--wanted-p) (lambda () t)))
+        (unwind-protect
+            (progn
+              (romacs-fontify--start)
+              (let* ((future (aref romacs-fontify--state 2))
+                     (done (isolate-await future 60)))
+                (should (equal (nth 1 done) (romacs-fontify-fingerprint))))
+              (let ((deadline (+ (float-time) 5)))
+                (while (and romacs-fontify--state (not (aref romacs-fontify--state 5)) (< (float-time) deadline))
+                  (romacs--isolate-pump 0.1)))
+              (should-not romacs-fontify--refused))
+          (romacs-fontify--drop)
+          (romacs-fontify-tests--stop-workers))))))
+
 (ert-deftest romacs-fontify-retries-after-preparation-frees-the-only-queue-slot ()
   (let ((isolate-boot 'source)
         (isolate-zygotes nil)
