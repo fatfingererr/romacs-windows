@@ -149,6 +149,19 @@ pub(super) enum Object {
 }
 const _: [(); 32] = [(); size_of::<Object>()];
 impl Object {
+    /// Keep the slot in step with the encoding after a character store.
+    fn reclassify_string(&mut self) {
+        let utf8 = match self {
+            Self::String(s) if !s.is_utf8() => false,
+            Self::RawString(s) if s.is_utf8() => true,
+            _ => return,
+        };
+        let (Self::String(s) | Self::RawString(s)) = std::mem::replace(self, Self::Bytes(Vec::new())) else {
+            unreachable!("string slot checked above");
+        };
+        *self = if utf8 { Self::String(s) } else { Self::RawString(s) };
+    }
+
     /// The resource of this process an object holds, which no other
     /// process could use, named; None for data. Every variant is named
     /// here, so a new one is classified before it compiles.
@@ -389,27 +402,83 @@ impl LispString {
         if code > crate::lstring::MAX_CHAR {
             return Err("character required".into());
         }
-        let old_code = self.char_code(c).ok_or("index out of range")?;
-        let b = self.byte_offset(c).ok_or("index out of range")?;
-        let old_width = if self.is_multibyte() {
-            crate::lstring::string_char(&self.bytes[b..]).1
-        } else {
-            1
-        };
+        if c.0 >= self.chars {
+            return Err("index out of range".into());
+        }
+        let b = self.byte_offset(c).expect("character in range");
+        let (old_code, old_width) = self.encoded_char(b);
         let mut encoded = [0; 5];
-        let width = if self.is_multibyte() {
-            crate::lstring::char_string(code, &mut encoded)
-        } else {
-            encoded[0] = u8::try_from(code)
-                .map_err(|_| "Attempt to store non-byte value into unibyte string")?;
-            1
-        };
+        let replacement = self.encode_code(code, &mut encoded)
+            .ok_or("Attempt to store non-byte value into unibyte string")?;
         self.properties.resize_character(
             coordinates::ByteOffset(b)..coordinates::ByteOffset(b + old_width),
-            width,
+            replacement.len(),
         );
-        self.bytes
-            .splice(b..b + old_width, encoded[..width].iter().copied());
+        self.bytes.splice(b..b + old_width, replacement.iter().copied());
+        self.refresh_encoding_flags(old_code, code);
+        self.cursors[0].set((c.0, b));
+        self.cursors[1].set((self.chars, self.bytes.len()));
+        Ok(())
+    }
+
+    /// Replace a character when its byte span and property offsets stay put.
+    #[inline]
+    fn try_set_code_in_place(&mut self, c: coordinates::CharOffset, code: u32) -> bool {
+        if c.0 >= self.chars || !self.properties.is_empty() {
+            return false;
+        }
+        if !self.is_multibyte() || (code < 128 && self.is_ascii()) {
+            let Ok(byte) = u8::try_from(code) else { return false };
+            let old = std::mem::replace(&mut self.bytes[c.0], byte);
+            if old.is_ascii() != byte.is_ascii() {
+                self.refresh_encoding_flags(u32::from(old), code);
+            }
+            return true;
+        }
+        self.replace_same_width(c, code)
+    }
+
+    #[inline(never)]
+    fn replace_same_width(&mut self, c: coordinates::CharOffset, code: u32) -> bool {
+        let b = self.byte_offset(c).expect("character in range");
+        if code < 128 {
+            let byte = &mut self.bytes[b];
+            if !byte.is_ascii() {
+                return false;
+            }
+            *byte = code as u8;
+            return true;
+        }
+        let (old_code, old_width) = self.encoded_char(b);
+        let mut encoded = [0; 5];
+        let Some(replacement) = self.encode_code(code, &mut encoded) else { return false };
+        if replacement.len() != old_width {
+            return false;
+        }
+        self.bytes[b..b + old_width].copy_from_slice(replacement);
+        self.refresh_encoding_flags(old_code, code);
+        true
+    }
+
+    fn encoded_char(&self, byte: usize) -> (u32, usize) {
+        if self.is_multibyte() {
+            crate::lstring::string_char(&self.bytes[byte..])
+        } else {
+            (u32::from(self.bytes[byte]), 1)
+        }
+    }
+
+    fn encode_code<'a>(&self, code: u32, encoded: &'a mut [u8; 5]) -> Option<&'a [u8]> {
+        let width = if self.is_multibyte() {
+            crate::lstring::char_string(code, encoded)
+        } else {
+            encoded[0] = u8::try_from(code).ok()?;
+            1
+        };
+        Some(&encoded[..width])
+    }
+
+    fn refresh_encoding_flags(&mut self, old_code: u32, code: u32) {
         // Only crossing a character class can invalidate these cached predicates.
         if code >= 128 {
             self.flags &= !ASCII;
@@ -427,10 +496,8 @@ impl LispString {
             self.flag_scanned.set(self.flag_scanned.get() + self.bytes.len());
             if std::str::from_utf8(&self.bytes).is_ok() { self.flags |= UTF8; }
         }
-        self.cursors[0].set((c.0, b));
-        self.cursors[1].set((self.chars, self.bytes.len()));
-        Ok(())
     }
+
     /// Overwrite the text's storage with zeros, spare capacity included:
     /// `clear-string` replaces the object afterwards, and dropping the old
     /// bytes unwiped would leave the text in freed memory.
@@ -446,6 +513,12 @@ impl LispString {
                 self.bytes.len()
             }
     }
+}
+
+#[inline]
+fn string_write_code(value: Value) -> Option<u32> {
+    value.integer_value().and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n <= crate::lstring::MAX_CHAR)
 }
 
 /// Leaf fault construction never dispatches, so hot handlers can tail-call it.
@@ -570,12 +643,39 @@ impl Vm {
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }
         Value::reference(index + 1, 0)
     }
-    /// Store VALUE at index AT of the private vector or record ARRAY, and
-    /// say whether that was the whole of its `aset'.
+    /// Store VALUE at index AT of private ARRAY when `aset' needs only an
+    /// in-place write. Refusals go through the general primitive.
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
         let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
-        self.private_object_quiet(array).is_some_and(|i| self.update_element(i, at, value).is_ok())
+        let Some(i) = self.private_object_quiet(array) else { return false };
+        match self.update_element(i, at, value) {
+            Ok(()) => true,
+            Err(crate::table::SlotFault::OutOfRange) => false,
+            Err(crate::table::SlotFault::NotSlots) => self.aset_string_in_place(i, at, value),
+        }
+    }
+
+    // Keep the string work out of the vector and record store's register frame.
+    #[inline(never)]
+    fn aset_string_in_place(&mut self, i: usize, at: usize, value: Value) -> bool {
+        let Some(code) = string_write_code(value) else { return false };
+        let slot = self.objects.entry_mut(i);
+        match slot {
+            Object::Bytes(bytes) => {
+                let (Some(byte), Ok(octet)) = (bytes.get_mut(at), u8::try_from(code)) else { return false };
+                *byte = octet;
+            }
+            Object::String(s) | Object::RawString(s) => {
+                if !s.try_set_code_in_place(coordinates::CharOffset(at), code) {
+                    return false;
+                }
+                slot.reclassify_string();
+            }
+            _ => return false,
+        }
+        self.display_state.string_writes += 1;
+        true
     }
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
@@ -1107,14 +1207,11 @@ impl Vm {
                     Err(crate::table::SlotFault::OutOfRange) => return Err("index out of range".into()),
                     Err(crate::table::SlotFault::NotSlots) => {}
                 }
-                match self.objects.entry_mut(object) {
+                let slot = self.objects.entry_mut(object);
+                match slot {
                     Object::String(s) | Object::RawString(s) => {
                         if index >= s.len() { return Err("index out of range".into()); }
-                        let code = value
-                            .integer_value()
-                            .and_then(|n| u32::try_from(n).ok())
-                            .filter(|&n| n <= crate::lstring::MAX_CHAR)
-                            .ok_or("character required")?;
+                        let code = string_write_code(value).ok_or("character required")?;
                         s.set_code(coordinates::CharOffset(index), code)?;
                         self.display_state.string_writes += 1;
                     }
@@ -1126,11 +1223,7 @@ impl Vm {
                     Object::Vector(_) | Object::Record(_) => unreachable!("stored above"),
                     Object::Bytes(v) => {
                         if index >= v.len() { return Err("index out of range".into()); }
-                        let code = value
-                            .integer_value()
-                            .and_then(|n| u32::try_from(n).ok())
-                            .filter(|&n| n <= crate::lstring::MAX_CHAR)
-                            .ok_or("character required")?;
+                        let code = string_write_code(value).ok_or("character required")?;
                         let octet = u8::try_from(code)
                             .map_err(|_| "Attempt to store non-byte value into unibyte string")?;
                         *v.get_mut(index).ok_or("index out of range")? = octet;
@@ -1160,20 +1253,7 @@ impl Vm {
                         return Err("array required".into());
                     }
                 }
-                let slot = self.object_mut(x)?;
-                let promote = matches!(slot, Object::String(s) if !s.is_utf8());
-                let demote = matches!(slot, Object::RawString(s) if s.is_utf8());
-                if promote || demote {
-                    let old = std::mem::replace(slot, Object::Bytes(Vec::new()));
-                    let (Object::String(s) | Object::RawString(s)) = old else {
-                        unreachable!()
-                    };
-                    *slot = if promote {
-                        Object::RawString(s)
-                    } else {
-                        Object::String(s)
-                    };
-                }
+                slot.reclassify_string();
                 Ok(value)
             }
             CopySequence => {
