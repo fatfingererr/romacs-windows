@@ -868,10 +868,9 @@ fn known(api: &str) -> bool {
     APIS.iter().any(|a| a.name == api) || FORMS.contains(&api)
 }
 
-/// L1b's site qualifiers (`host_classes::host_effects_hold`), neither API nor
-/// class: `thread`, a site that runs only off the mutator; `via FUNCTION`,
-/// one whose caller FUNCTION wraps it in `Vm::wait` or `Vm::issue`; and
-/// `internal`, a host function L1b §3.2 lists as runtime-internal.
+/// A site qualifier is metadata alongside the API and class. `thread`
+/// names an off-mutator site, `via FUNCTION` names its wrapping caller,
+/// and `internal` names a runtime-internal host operation.
 fn qualifier(item: &str) -> bool {
     item == "thread" || item == "internal" || item.strip_prefix("via ").is_some_and(|f| !f.is_empty() && !f.contains(' '))
 }
@@ -945,7 +944,7 @@ const DESCRIPTOR: &[Api] = &[
 
 /// A host access that must carry one class, WHAT naming it without a line:
 /// `fn NAME`, `HOST(APIS)`, or an operation and its site's text. EFFECT: a host.rs
-/// function whose own body calls `effect(`, the world build's gate on every effect.
+/// function whose own body calls `gate(`, the world build's refusal of an effect.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
     path: String,
@@ -1061,8 +1060,9 @@ fn visibility(c: &Code, i: usize) -> (usize, Option<String>) {
     (k, None)
 }
 
-/// Whether the body FROM..TO calls the world build's gate, `effect(`, bare or
-/// through `self::`, `super::` or `host::`, outside the bodies of functions nested in it.
+/// Whether the body FROM..TO calls `gate`, either bare or through `self::`,
+/// `super::` or `host::`. It rules out a pure class.
+/// Calls in nested functions are outside the body being classified.
 fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
     let mut m = from + 1;
     while m < to {
@@ -1071,7 +1071,7 @@ fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
             continue;
         }
         let path = !c.punct(m - 1, b':') || (m >= 3 && c.punct(m - 2, b':') && matches!(c.word(m - 3), "self" | "super" | "host"));
-        if matches!(c.word(m), "effect" | "counted") && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
+        if c.word(m) == "gate" && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
             return true;
         }
         m += 1;

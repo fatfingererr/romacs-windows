@@ -907,10 +907,8 @@ fn send_string_to_terminal(cx, string: Value; optional terminal: Value) {
     if !initial { return Err(Fault::Error("Device 0 is not a termcap terminal device".into())); }
     use std::io::Write;
     // HOST(escape): terminal output: stdout is a send
-    // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
     let mut out = std::io::stdout().lock();
     // HOST(escape): terminal output: stdout is a send
-    // TODO(#436): a standard stream write, outside an issuance until the writer slice settles its buffering
     out.write_all(&bytes).and_then(|()| out.flush()).map_err(|e| Fault::Error(e.to_string()))?;
     Ok(Value::NIL)
 }}

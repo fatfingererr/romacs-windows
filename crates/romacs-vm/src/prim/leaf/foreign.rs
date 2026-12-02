@@ -76,10 +76,8 @@ impl Leaf<'_> {
 
     /// F, a foreign effect WHAT, unless a world is being built.
     fn foreign_effect<T>(&mut self, what: &[u8], f: impl FnOnce() -> std::result::Result<T, String>) -> Result<T> {
-        self.issue(crate::host::Class::Acquisition, || {
-            crate::host::foreign(|| String::from_utf8_lossy(what).into_owned()).map_err(|e| e.to_string())?;
-            f()
-        }).map_err(error)
+        crate::host::foreign(|| String::from_utf8_lossy(what).into_owned()).map_err(|e| error(e.to_string()))?;
+        f().map_err(error)
     }
 
     fn foreign_pointer(&mut self, value: Value) -> Result<usize> {

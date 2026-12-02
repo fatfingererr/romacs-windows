@@ -2064,7 +2064,10 @@ fn evaluate(
                 // After any ran, check again before blocking.
                 if idle.ran || idle.message {
                     if idle.message { echo::sync_current_message(&mut vm)?; }
-                    trigger.after_lisp(&mut vm, idle.message, &mut live_presentation, &previous, sender, &host)?;
+                    // What the message changed on screen (its toast, the
+                    // echo area's text) the trigger's check sees; a message
+                    // sent again shows as it was and asks for no cycle.
+                    trigger.after_lisp(&mut vm, false, &mut live_presentation, &previous, sender, &host)?;
                     continue;
                 }
                 // An event the idle pass took from the channel to see it
