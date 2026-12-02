@@ -33,6 +33,10 @@ pub(crate) enum Slot {
 }
 pub(crate) const SLOTS: usize = Slot::Thread as usize + 1;
 
+/// The hidden variable that holds GNU's `Vprocess_alist`: (NAME . PROCESS)
+/// for every process `process-list` names.
+pub(crate) const PROCESS_ALIST: &str = "#:vm2-process-alist";
+
 /// A process object. Its descriptors live in [`Table`] under `serial`, so a
 /// moved or copied object never owns an OS resource.
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -42,6 +46,9 @@ pub(crate) struct Process {
     pub serial: u64,
     /// GNU p->pid: 0 for none, -2 for a pty-only process.
     pub pid: i64,
+    /// A copy's process has ended (`world::save`): its pipes, pty and
+    /// child were never the copy's.
+    #[snapshot(fresh)]
     pub alive: bool,
     pub tick: u64,
     pub update_tick: u64,
@@ -609,6 +616,14 @@ impl Drop for ProcessWatch {
         let _ = (&self.cancel).write_all(&[0]);
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
     }
+}
+
+/// Whether any of FDS has an event now, without waiting: what an
+/// embedder's idle work asks between its steps (romacs-vm-gui's live
+/// image), as `ProcessWatch` would wake it.
+#[must_use]
+pub fn ready_now(fds: &[(RawFd, i16)]) -> bool {
+    poll_now(fds).is_ok_and(|events| events.iter().any(|&event| event != 0))
 }
 
 /// FDS's events now, without waiting: a query, which any caller may make.

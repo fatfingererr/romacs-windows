@@ -425,9 +425,12 @@ worker checked for its end."
 (defun romacs--isolate-forget-world (reason world)
   "Forget WORLD, which a worker could not adopt for REASON, when
 `isolate-world' still names it: later workers boot from source
-\(`romacs--isolate-boot-arguments'), none of them refused again."
-  (when (equal isolate-world world)
-    (setq isolate-world nil romacs--isolate-world-refusal (list reason world))))
+\(`romacs--isolate-boot-arguments'), none of them refused again.  A live
+image, WORLD (live . GENERATION), is no world: that generation is not
+adopted again (`romacs--live-image-refused'), and the world stays."
+  (cond ((eq (car-safe world) 'live) (setq romacs--live-image-refused (cdr world)))
+        ((equal isolate-world world)
+         (setq isolate-world nil romacs--isolate-world-refusal (list reason world)))))
 
 (defun romacs--isolate-end-mark (isolate signal)
   "ISOLATE ends by itself from now, SIGNAL (nil, 15, 9) the last sent it:
