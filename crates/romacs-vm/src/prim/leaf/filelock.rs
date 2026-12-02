@@ -4,7 +4,6 @@ use super::*;
 impl Leaf<'_> {
     pub(crate) fn filelock_process_exists(&self, pid: i32) -> bool {
         // Positive validated process ID only; signal zero cannot send a signal.
-        // TODO(#436): signal zero only asks whether PID exists, yet counts as a signal outside an issuance
         crate::host::kill(pid, 0).map_or_else(|e| e.raw_os_error() == Some(libc::EPERM), |()| true)
     }
     pub(crate) fn filelock_login_name(&mut self) -> Vec<u8> {
@@ -13,6 +12,6 @@ impl Leaf<'_> {
     }
     pub(crate) fn filelock_create_nonce(&mut self, path: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
         let parent = path.parent().unwrap_or(std::path::Path::new("."));
-        self.vm.issue(crate::host::Class::Acquisition, || crate::host::temp_file(&parent.join(".#-emacsXXXXXX")))
+        crate::host::temp_file(&parent.join(".#-emacsXXXXXX"))
     }
 }
