@@ -13,6 +13,7 @@ use model::{ErrorKind, Predicate, Program, query_index};
 pub(crate) use analysis::GrammarGraphs;
 
 /// A grammar's immutable structural query and predicate operands.
+#[derive(PartialEq)]
 pub(crate) struct Query(Program);
 
 /// One operand of a pattern's predicates, or the end of a predicate clause.
@@ -59,6 +60,14 @@ impl Query {
         let shared = compile::compile(source, &grammar, Some(graphs));
         // REENTRY(compile, clean): the tree-sitter compiler uses only query bytes and grammar tables
         shared == compile::compile(source, &grammar, None)
+    }
+
+    /// What compiling JOINED gives, made from PARTS, each a query compiled
+    /// for one grammar and its text's length: JOINED is their texts in
+    /// order, each followed by a newline (`compile::join`).
+    pub(crate) fn join(joined: &[u8], parts: &[(&Self, usize)]) -> Self {
+        let parts: Vec<_> = parts.iter().map(|&(query, len)| (&query.0, len)).collect();
+        Self(compile::join(joined, &parts))
     }
 
     /// Whether the adapter can read LANGUAGE's tables: an ABI this runtime takes.
@@ -184,6 +193,42 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// PARTS compiled alone and joined, as `compile::join` joins them, and
+    /// their texts joined and compiled: the same program, which is given.
+    fn assert_joins(parts: &[&str]) -> Program {
+        let (language, _) = json_tree("1");
+        let grammar = CGrammar::new(&language);
+        let joined: String = parts.iter().flat_map(|part| [*part, "\n"]).collect();
+        let alone: Vec<_> = parts
+            .iter()
+            .map(|part| compile::compile(part.as_bytes(), &grammar, None).expect("a valid part"))
+            .collect();
+        let pieces: Vec<_> = alone.iter().zip(parts).map(|(program, part)| (program, part.len())).collect();
+        let whole = compile::compile(joined.as_bytes(), &grammar, None).expect("a valid whole");
+        assert_eq!(compile::join(joined.as_bytes(), &pieces), whole, "joining {joined:?}");
+        whole
+    }
+
+    #[test]
+    fn parts_join_to_what_their_joined_text_compiles_to() {
+        assert_joins(&["(number) @n"]);
+        assert_joins(&["", "  ; nothing but a comment"]);
+        let whole = assert_joins(&[
+            "; a leading comment\n(pair key: (string) @key value: (number) @value)",
+            "",
+            "  ; nothing but a comment",
+            "((string) @value (#match? @value \"^a\")) ; a comment at the end",
+            "(pair !key (number) @number) @pair",
+            "((pair) @first . (pair) @second (#eq? @first @second))",
+            "[(number)+ (string)]* @item\n\n",
+            "(object (pair) @pair (#match? @pair \"^a\"))",
+        ]);
+        assert!(!whole.repetitions.is_empty(), "a pattern of siblings has repetitions");
+        assert!(!whole.absent.is_empty(), "a negated field is kept");
+        assert!(whole.predicates.len() > 8, "predicates are kept");
+        assert!(whole.names.len() < 10, "captures are numbered by name");
     }
 
     #[test]

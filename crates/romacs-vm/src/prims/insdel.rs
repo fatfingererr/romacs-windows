@@ -5,9 +5,9 @@
 //! (`romacs--before-change'), the edit with its undo records, then the after
 //! hooks when any can run (`romacs--after-change').
 //!
-//! The hooks' Lisp half (lisp/vm/insdel.el) is installed by one
-//! `Step::Call' of `eval' the first time a change has Lisp to run, as
-//! minibuf.rs installs its own: a bare `Vm::new()' stays bare.
+//! The hooks' Lisp half (lisp/vm/insdel.el) is installed with the VM's
+//! prelude; a bare `Vm::new()' that skipped it installs it by one
+//! `Step::Call' of `eval' the first time a change has Lisp to run.
 use super::*;
 use crate::insdel::Typing;
 

@@ -22,6 +22,11 @@ executable.
 - A Lisp half is one `(progn ...)`: its primitive reads the file's first form
   only, so a second top-level form never runs. The preludes are evaluated
   whole.
+- The preludes, the halves among them, compile before GNU's Lisp loads: a
+  subr.el macro (`ignore-errors`, `with-file-modes`) compiles as a call that
+  signals `invalid-function`, so use only what `crates/romacs-vm/src/expand.rs`
+  expands. A keymap primitive at top level installs VM2's own `global-map`,
+  which subr.el's `defvar` then keeps.
 - No `load-history` entry names the preludes or the halves: their
   definitions stand in for GNU's C.
 - A prelude that signals fails `install_lisp_prelude` with its file named,

@@ -1669,6 +1669,12 @@ and the message's id."
       (puthash "delivery" (symbol-name delivery) record)
       record)))
 
+(defun romacs-agent-forge-notify (id text)
+  "Queue Forge's external message TEXT for the session with exact ID."
+  (let ((session (or (romacs-agent-get id)
+                     (user-error "Unknown agent session %s" id))))
+    (gethash "messageId" (romacs-agent-tools--message-to nil session text "queue"))))
+
 (defun romacs-agent-tools--send (arguments)
   "Send ARGUMENTS' message to task taskId: the caller's own task, or
 another task of the caller's parent, its parent then copied."
@@ -2897,6 +2903,7 @@ A later saved value replaces this one; the entry itself stays."
 (romacs-mcp-enable-editor-tools)
 ;; Gnosis's agent API, when gnosis is installed (it loads at a tool's first call).
 (when (locate-library "gnosis-agent") (require 'romacs-agent-gnosis))
+(require 'romacs-agent-documents)
 (romacs-mcp-enable-session-tools)
 (romacs-mcp-enable-dev-tools)
 

@@ -35,6 +35,13 @@ use crate::syntax_scan::{self as scan, ParseState, R, Scanner, Text};
 use crate::syntax_summary::{self as summary, Key, Span, Summary};
 use crate::syntax_summary::lists::{self as list_summary, Exact, Excursion, Mode};
 
+/// A served parse of at least one part in this many of a text cuts all of
+/// it into leaves, if nothing has.
+const WHOLE: usize = 16;
+/// Any served parse cuts all of a text of this many leaves or fewer (1 MB),
+/// which costs about 1.1 instructions a character.
+const WHOLE_LEAVES: usize = 1024;
+
 /// Characters in a leaf the index cuts; a leaf grown past twice this splits.
 pub(crate) const LEAF: usize = 1024;
 /// Children a node holds before it splits.
@@ -597,19 +604,21 @@ impl SyntaxIndex {
     }
 
     /// Make the leaves a served parse of FROM..TO in a text of CHARS reads
-    /// ready for context slot CONTEXT. A served parse is long (`pays'),
-    /// and parses come back over the whole text (`syntax-ppss', font-lock):
-    /// a fresh tree is cut and checked whole, as the first one's cost, not
-    /// leaf by leaf as later ones reach them. A cut tree checks a context's
-    /// leaf ends over the parse's own range: a second context must not
-    /// check every leaf.
+    /// ready for context slot CONTEXT. Parses come back over the whole text
+    /// (`syntax-ppss', font-lock): a fresh tree is cut and checked whole, as
+    /// the cost of the first one that reads a part of the text worth that,
+    /// not leaf by leaf as later ones reach them. A cut tree checks a
+    /// context's leaf ends over the parse's own range, as one of a small
+    /// part of a fresh text does: a second context must not check every
+    /// leaf, nor a short parse of 1 GB cut it all.
     fn ready_parse<T: Text>(&mut self, scanner: &Scanner<'_, T>, context: u8, (chars, from, to): (usize, i64, i64)) {
-        if !self.cut_whole {
+        let read = (offset(from), offset(to.max(from)));
+        let whole = !self.cut_whole && chars <= (WHOLE * (read.1 - read.0)).max(WHOLE_LEAVES * self.leaf);
+        if whole {
             self.cut_fresh(scanner, context);
         }
-        let range = if self.cut_whole { (offset(from), offset(to.max(from))) } else { (0, chars) };
-        self.ready(scanner, context, range);
-        self.cut_whole = true;
+        self.ready(scanner, context, if whole { (0, chars) } else { read });
+        self.cut_whole |= whole;
     }
 
     /// Bytes the index holds, for memory accounting.

@@ -474,11 +474,6 @@ def main():
                 time.sleep(1.0)
                 return shot(f'alpha-{percent}')
 
-            # These shots compare pixel rows round the landing: a cursor
-            # trail still animating under load would cross them.
-            keys('-M', 'alt', ':', '-m', 'alt')
-            keys("(setopt romacs-cursor-motion-trail-size 0)")
-            keys('-k', 'Return')
             opaque = frame_alpha(100)
             # The lit mark and its glow inside the frame's border, short of
             # the message corner; then the wordmark below them.

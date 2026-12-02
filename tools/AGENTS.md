@@ -32,8 +32,8 @@ Checks and runners for branches and the merge queue.
   `;; romacs-test: editor (cause)` needs the editor's startup: `--core`'s
   default set skips it, and naming it to `--core` is an error.
 - What `impact.py` cannot place runs everything, and it says which path did.
-  Within a crate's sources it selects the whole crate and its dependents: a
-  module-level guess can miss a test.
+  Within a crate's sources it selects the whole crate: a module-level guess
+  can miss a test. The default also selects dependent crates.
 
 ## Tests
 - `python3 tools/check-derived` runs the test files under `tools/tests/` that

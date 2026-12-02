@@ -932,8 +932,9 @@ When COLUMNS-FMT-STRING is non-nil, use it as the column format."
 	    (unless (local-variable-p 'org-colview-initial-truncate-line-value)
 	      (setq-local org-colview-initial-truncate-line-value
 			  truncate-lines))
-            (if (not global-visual-line-mode)
-                (setq truncate-lines t))
+            ;; Romacs: column view truncates under `global-visual-line-mode'
+            ;; too, which is on by default (VM2-WRAP-DEFAULT).
+            (setq truncate-lines t)
 	    (dolist (entry cache)
 	      (goto-char (car entry))
 	      (org-columns--display-here (cdr entry)))))))))

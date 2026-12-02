@@ -321,6 +321,7 @@ impl RenderApp {
             return;
         }
         self.service_models(now);
+        self.render_dirty_documents(now.into_instant());
         self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();
@@ -383,11 +384,6 @@ impl RenderApp {
         // root/child presentation.
         self.process_video_frames(now);
 
-        self.frame_windows.tick_top_level_cursor_animations(now);
-
-        self.frame_windows
-            .tick_top_level_cursor_size_animations(now);
-
         // The busy indicator appears or goes on the last frame, which the
         // evaluator does not repaint while it runs.
         if self.busy_toast.update(now, || self.comms.evaluator_busy_for()) {
@@ -439,7 +435,18 @@ impl RenderApp {
                 window_state.request_redraw();
             }
         }
-        let mut deadline = match service.wake {
+        match self.next_wake_deadline(service.wake, now) {
+            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
+    fn next_wake_deadline(
+        &mut self,
+        wake: super::frame_sched::LoopWake,
+        now: EventTime,
+    ) -> Option<std::time::Instant> {
+        let mut deadline = match wake {
             super::frame_sched::LoopWake::At(at) => Some(at.instant()),
             super::frame_sched::LoopWake::Idle => None,
         };
@@ -455,13 +462,17 @@ impl RenderApp {
         if let Some(model_wake) = self.model_deadline(now.into_instant()) {
             deadline = Some(deadline.map_or(model_wake, |d| d.min(model_wake)));
         }
+        // Document pages and answers arrive from the engine's threads.
+        if self.documents_busy() {
+            let poll = now.plus(super::documents::ENGINE_POLL).into_instant();
+            deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
+        }
         if self.has_pending_images() {
             const IMAGE_DECODE_POLL_INTERVAL: std::time::Duration =
                 std::time::Duration::from_millis(16);
             let image_poll = now.plus(IMAGE_DECODE_POLL_INTERVAL).into_instant();
             deadline = Some(deadline.map_or(image_poll, |d| d.min(image_poll)));
         }
-
         if let Some(animation) = self.service_text_animations(now.into_instant()) {
             deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
         }
@@ -474,10 +485,7 @@ impl RenderApp {
             let stats = stats.into_instant();
             deadline = Some(deadline.map_or(stats, |d| d.min(stats)));
         }
-        match deadline {
-            Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            None => event_loop.set_control_flow(ControlFlow::Wait),
-        }
+        deadline
     }
 
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw
@@ -607,48 +615,6 @@ impl RenderApp {
                     DemandReason::AnimatedBorder,
                     dynamic_animation_rate,
                 ),
-                (
-                    dynamic_effects_allowed && window_state.render.cursor.is_animating(),
-                    DemandReason::CursorAnimation,
-                    dynamic_animation_rate,
-                ),
-                // A morph is the one animation whose state lives entirely in
-                // the compositor rather than in a renderer effect list, so it
-                // is invisible to every demand above. Without a standing demand
-                // of its own the panes advance only on frames some *other*
-                // activity happened to schedule — a cursor blink, an incoming
-                // commit — so a `split-window` on an idle frame simply arrives,
-                // with a burst of motion in the middle if the cursor happened
-                // to blink during it.
-                (
-                    dynamic_effects_allowed && window_state.render.compositor.layout.wants_frames(),
-                    DemandReason::PaneMotion,
-                    dynamic_animation_rate,
-                ),
-                // A layer's rising glow is the same shape: its state lives
-                // in the child-frame manager, invisible to every demand
-                // above. Unlike the ambient families it is not gated on
-                // dynamic quality -- it is a finite burst as a layer
-                // appears, not standing ambient demand. Sampled at the
-                // observed now rather than a presentation tick: a demand check
-                // only answers "is it still running", and sampling is
-                // monotonic in `now`, so an early sample can at worst retract
-                // one poll early -- never report a dead animation alive or
-                // extend one that finished.
-                (
-                    window_state
-                        .render
-                        .compositor
-                        .child_frames
-                        .has_active_animation(
-                            romacs_display_protocol::frame_time::FrameSample::new(
-                                now,
-                                std::time::Duration::ZERO,
-                            ),
-                        ),
-                    DemandReason::ChildFrameMotion,
-                    max_rate,
-                ),
             ];
             let mut action = PacingAction::Sleep;
             for (active, reason, rate) in effect_demands {
@@ -725,28 +691,6 @@ impl RenderApp {
             } else {
                 self.frame_coordinator
                     .retract(id, DemandReason::FrameShader);
-            }
-
-            // A cursor-layer change (a motion step) needs its frame now. It
-            // changes only the cursor layer, so it asks for a composite of the
-            // retained scene; a content repaint owed on the same pass has
-            // already submitted the stronger Redisplay demand above and wins
-            // the strongest-invalidation merge.
-            if window_state.has_presentable_cursor_change() {
-                let cursor_action = self.frame_coordinator.submit_demand(
-                    id,
-                    FrameDemand {
-                        invalidation: Invalidation::CompositeOnly {
-                            layers: LayerMask::CURSOR_EFFECTS,
-                        },
-                        cadence: Cadence::NextPresentation,
-                        reason: DemandReason::CursorAnimation,
-                    },
-                    now,
-                );
-                if cursor_action == PacingAction::RequestRedraw {
-                    action = PacingAction::RequestRedraw;
-                }
             }
 
             if action == PacingAction::RequestRedraw {

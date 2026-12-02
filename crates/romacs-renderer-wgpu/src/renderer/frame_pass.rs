@@ -22,7 +22,7 @@ use romacs_display_protocol::face::{BoxType, BoxVerticalEdges};
 use romacs_display_protocol::frame_glyphs::{
     FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ScrollBarIdentity,
 };
-use romacs_display_protocol::types::{AnimatedCursor, Color, Rect};
+use romacs_display_protocol::types::{Color, Rect};
 
 use super::super::vertex::RectVertex;
 use super::cursor_presentation::InverseVideoCell;
@@ -34,10 +34,7 @@ pub(super) struct FrameParams<'a> {
     pub(super) pointer_override: PointerOverrideResolver,
     pub(super) faces: &'a FrameFaceMap,
     pub(super) cursor_visible: bool,
-    pub(super) animated_cursor: &'a Option<AnimatedCursor>,
-    /// Present-time inverse-video contract for the active filled-box cursor.
-    /// `None` while its visual box is in flight, so text cannot be recolored
-    /// at a destination the box has not reached.
+    /// The glyph the active filled-box cursor covers, drawn in inverse video.
     pub(super) cursor_inverse_video: Option<InverseVideoCell>,
     /// Which scroll bar the pointer is over, resolved by the compositor.
     ///
@@ -328,12 +325,10 @@ pub(super) struct BoxSpanSet {
 }
 
 /// Cursor and window-border vertex sets collected before the render pass.
-/// `cursor_bg` and `behind_text_cursor` draw before text (inverse-video filled
-/// box cursor); `cursors` draws after text and also carries the scroll bar
+/// `cursor_bg` draws before text (inverse-video filled box cursor); `cursors` draws after text and also carries the scroll bar
 /// track + thumb rects, which all go through the rect pipeline.
 pub(super) struct ChromeLayerVertices {
     pub(super) cursor_bg: Vec<RectVertex>,
-    pub(super) behind_text_cursor: Vec<RectVertex>,
     /// The light around cursors (`romacs-cursor-look-glow-*'), behind text.
     pub(super) cursor_glow: Vec<crate::vertex::RoundedRectVertex>,
     pub(super) cursors: Vec<RectVertex>,

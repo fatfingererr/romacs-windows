@@ -31,7 +31,7 @@ fn composite_cursor() -> FrameDemand {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::NextPresentation,
-        reason: DemandReason::CursorAnimation,
+        reason: DemandReason::Terminal,
     }
 }
 
@@ -150,7 +150,7 @@ fn earliest_deadline_wins() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(500))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -181,7 +181,7 @@ fn ripe_video_deadline_requests_service_without_creating_frame_work() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(frame_at),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -246,7 +246,7 @@ fn deadline_not_consumed_before_it_is_ripe() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(500))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -274,7 +274,7 @@ fn late_tick_consumes_backlog_as_one_plan() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(100))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -325,7 +325,7 @@ fn occluded_window_retains_demand_and_does_not_present() {
     // Demand survives occlusion.
     assert_eq!(
         c.active_reasons(win(1)),
-        vec![DemandReason::CursorAnimation]
+        vec![DemandReason::Terminal]
     );
     // Occluded windows contribute no wake deadline.
     c.submit_demand(
@@ -379,7 +379,7 @@ fn max_rate_phase_survives_interleaved_commits() {
                     layers: LayerMask::CURSOR_EFFECTS,
                 },
                 cadence: Cadence::MaxRate(rate),
-                reason: DemandReason::CursorAnimation,
+                reason: DemandReason::Terminal,
             },
             at,
         )
@@ -536,7 +536,7 @@ fn commit_wakes_immediately_despite_future_deadline() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(400))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -693,12 +693,12 @@ fn retract_withdraws_standing_deadline() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(250))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
     assert_eq!(c.next_wake_deadline(), Some(now.plus(ms(250))));
-    c.retract(win(1), DemandReason::CursorAnimation);
+    c.retract(win(1), DemandReason::Terminal);
     assert_eq!(c.next_wake_deadline(), None);
 }
 
@@ -785,7 +785,7 @@ fn removed_window_contributes_nothing() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(100))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -854,7 +854,7 @@ fn a_planned_frame_with_real_demand_never_reaches_the_platform_redraw_path() {
     );
     assert_eq!(
         plan.reasons.iter().collect::<Vec<_>>(),
-        vec![DemandReason::CursorAnimation]
+        vec![DemandReason::Terminal]
     );
 }
 
@@ -870,10 +870,7 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             .collect::<Vec<_>>(),
         vec![
             "editor_commit",
-            "cursor_animation",
             "finite_effect",
-            "pane_motion",
-            "child_frame_motion",
             "video",
             "shader_surface",
             "frame_shader",
@@ -885,7 +882,7 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "animated_border",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 14);
+    assert_eq!(DemandReason::COUNT, 11);
 }
 
 #[test]
@@ -908,11 +905,11 @@ fn plan_attributes_the_frame_to_its_driving_reasons() {
     c.submit_demand(win(1), composite_cursor(), now);
     c.submit_demand(win(1), editor_commit(), now);
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
-    assert!(plan.reasons.contains(DemandReason::CursorAnimation));
+    assert!(plan.reasons.contains(DemandReason::Terminal));
     assert!(plan.reasons.contains(DemandReason::EditorCommit));
     assert_eq!(
         plan.reasons.iter().collect::<Vec<_>>(),
-        vec![DemandReason::EditorCommit, DemandReason::CursorAnimation]
+        vec![DemandReason::EditorCommit, DemandReason::Terminal]
     );
     // Consumed demand is not re-attributed to the next frame.
     let next = c.begin_frame(win(1), tick_at(now.plus(ms(2))));
@@ -1053,7 +1050,7 @@ fn a_ripe_at_demand_does_not_leave_its_old_deadline_behind() {
             layers: LayerMask::CURSOR_EFFECTS,
         },
         cadence: Cadence::At(at),
-        reason: DemandReason::CursorAnimation,
+        reason: DemandReason::Terminal,
     };
     assert_eq!(
         c.submit_demand(win(1), demand, now),
@@ -1094,7 +1091,7 @@ fn a_deadline_just_after_the_service_time_defers_and_arms_the_wake() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(deadline),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -1119,7 +1116,7 @@ fn the_deferred_deadline_is_serviced_on_the_next_pass() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(deadline),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
@@ -1147,7 +1144,7 @@ fn servicing_twice_at_one_timestamp_is_idempotent() {
                 layers: LayerMask::CURSOR_EFFECTS,
             },
             cadence: Cadence::At(now.plus(ms(5))),
-            reason: DemandReason::CursorAnimation,
+            reason: DemandReason::Terminal,
         },
         now,
     );
