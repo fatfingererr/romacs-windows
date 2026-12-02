@@ -270,8 +270,9 @@ affixation it saw pushed on the list in cell ASKED."
           (setq romacs-agent-log--filled t)
           (goto-char (point-max))
           (insert "Draft to keep")
-          (cl-letf (((symbol-function 'romacs-agent-switch-harness)
-                     (lambda (&rest args) (setq switched (butlast args)))))
+          (cl-letf (((symbol-function 'romacs-agent--configured) (lambda (name) (list :name name :harness 'codex)))
+                    ((symbol-function 'romacs-agent-switch-harness-soon)
+                     (lambda (&rest args) (setq switched (butlast args)) 'now)))
             (romacs-agent-menu--hand-off source "codex" "astra" "Continue" "high"))
           (should (equal switched (list source "codex" "astra" "high" "Continue")))
           (should (eq romacs-agent-log--session source))
@@ -303,6 +304,70 @@ affixation it saw pushed on the list in cell ASKED."
             answer "Default (high)")
       (call-interactively #'romacs-agent-chat-handoff)
       (should (equal selection (list session "codex" "c" "Continue" nil))))))
+
+(ert-deftest romacs-agent-picker-switch-routes-by-instance-and-harness ()
+  ;; One list: its own account's model is selected, another account of its
+  ;; harness takes the conversation there, another harness is switched to
+  ;; once its turn ends.
+  (romacs-agent-picker--with
+      ((romacs-agent-providers `(("claude" :program ,program) ("claude2" :harness claude :program ,program)
+                                 ("codex" :program ,program)))
+       (session (romacs-agent--make :harness 'claude :provider "claude" :options '(:model "a" :effort "high")))
+       (fields nil) (selected nil) (switched nil) (result t))
+    (cl-letf (((symbol-function 'romacs-agent-menu--session) (lambda () session))
+              ((symbol-function 'romacs-agent--pick-row) (lambda (&rest _) (cons "row" fields)))
+              ((symbol-function 'romacs-agent-ui--current-effort) (lambda (_) "high"))
+              ((symbol-function 'romacs-agent-select) (lambda (&rest args) (setq selected args) result))
+              ((symbol-function 'romacs-agent-switch-harness-soon)
+               (lambda (&rest args) (setq switched (butlast args)) 'soon)))
+      ;; Its own account: the effort kept where the model takes it.
+      (setq fields (list :provider "claude" :model "b" :efforts '("low" "high") :default-effort "low"))
+      (call-interactively #'romacs-agent-chat-switch)
+      (should (equal selected (list session "b" "high" "claude")))
+      ;; Another account of its harness.
+      (setq fields (list :provider "claude2" :model "a" :efforts '("low" "medium") :default-effort "medium"))
+      (call-interactively #'romacs-agent-chat-switch)
+      (should (equal selected (list session "a" "medium" "claude2")))
+      (should-not switched)
+      ;; Another harness: once its turn ends, told the default next prompt.
+      (setq fields (list :provider "codex" :model "c" :efforts '("high") :default-effort "high") selected nil)
+      (call-interactively #'romacs-agent-chat-switch)
+      (should-not selected)
+      (should (equal switched (list session "codex" "c" "high" nil)))
+      ;; With a prefix argument, the effort is asked for.
+      (setq fields (list :provider "claude" :model "b" :efforts '("low" "high") :default-effort "low"))
+      (cl-letf (((symbol-function 'romacs-agent--read-effort) (lambda (efforts default) (should (equal default "high"))
+                                                                (car efforts))))
+        (let ((current-prefix-arg '(4))) (call-interactively #'romacs-agent-chat-switch)))
+      (should (equal selected (list session "b" "low" "claude")))
+      ;; Nothing to change: said so.
+      (setq result nil)
+      (let ((said nil))
+        (cl-letf (((symbol-function 'message) (lambda (&rest args) (setq said (apply #'format args)))))
+          (call-interactively #'romacs-agent-chat-switch))
+        (should (equal said "Already on b · high"))))))
+
+(ert-deftest romacs-agent-picker-switch-rows-note-the-current ()
+  (romacs-agent-picker--with
+      ((romacs-agent-providers `(("claude" :program ,program) ("codex" :program ,program)))
+       (romacs-agent-models '((claude ("a" :efforts ("low" "high")) ("b")) (codex ("c"))))
+       (session (romacs-agent--make :harness 'claude :provider "claude" :options '(:model "a"))))
+    (let ((rows (romacs-agent-menu--switch-rows session)))
+      ;; Named models only, every account's.
+      (should (equal (mapcar (lambda (row) (plist-get (cdr row) :model)) rows) '("a" "b" "c")))
+      (should (string-prefix-p "● now" (plist-get (cdar rows) :note)))
+      (should-not (string-suffix-p " " (plist-get (cdar rows) :note)))
+      (should-not (cl-some (lambda (row) (string-search "now" (plist-get (cdr row) :note))) (cdr rows)))
+      ;; What runs, not what waits to.
+      (setf (romacs-agent-pending-selection session) '(:state armed :model "b" :provider "claude"))
+      (should (string-prefix-p "● now" (plist-get (cdar (romacs-agent-menu--switch-rows session)) :note))))))
+
+(ert-deftest romacs-agent-picker-switch-has-its-keys ()
+  (should (eq (keymap-lookup romacs-agent-log-mode-map "C-c C-m") #'romacs-agent-chat-switch))
+  (should (eq (keymap-lookup romacs-agent-composer-mode-map "C-c C-m") #'romacs-agent-composer-switch))
+  ;; A click on the composer's chip runs the composer's own.
+  (should (eq (keymap-lookup romacs-agent-composer-mode-map "<remap> <romacs-agent-chat-switch>")
+              #'romacs-agent-composer-switch)))
 
 (ert-deftest romacs-agent-picker-reads-compatible-legacy-model-cache ()
   (romacs-agent-picker--with

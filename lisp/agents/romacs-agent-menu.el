@@ -183,6 +183,14 @@ kept; nil leaves it to the harness."
     (unless (romacs-agent-select session (plist-get (romacs-agent--wanted session) :model) effort)
       (message "Effort is already %s" (or effort "the harness's")))))
 
+(defun romacs-agent-menu--effort-for (fields now)
+  "The effort a picker's row of FIELDS (`romacs-agent--instance-rows') is
+run at, in a list: NOW when it offers it, else its default; with a
+prefix argument, asked for."
+  (let* ((efforts (plist-get fields :efforts))
+         (fitting (if (member now efforts) now (plist-get fields :default-effort))))
+    (list (if (and current-prefix-arg efforts) (romacs-agent--read-effort efforts fitting) fitting))))
+
 (defun romacs-agent-chat-model (model effort)
   "Run this session on MODEL, of its own instance, from its next turn on,
 at EFFORT: the effort it runs at when MODEL takes it, else MODEL's default;
@@ -195,11 +203,8 @@ with a prefix argument, asked for."
                         (lambda ()
                           (romacs-agent--instance-rows
                            instance (romacs-agent--harness-display (romacs-agent-harness session)) nil)))))
-          (model (plist-get fields :model))
-          (efforts (plist-get fields :efforts))
-          (now (plist-get (romacs-agent--wanted session) :effort))
-          (fitting (if (member now efforts) now (plist-get fields :default-effort))))
-     (list model (if (and current-prefix-arg efforts) (romacs-agent--read-effort efforts fitting) fitting)))
+          (model (plist-get fields :model)))
+     (cons model (romacs-agent-menu--effort-for fields (plist-get (romacs-agent--wanted session) :effort))))
    romacs-agent-log-mode)
   (unless (romacs-agent-select (romacs-agent-menu--session) model effort)
     (message "Already on %s" (romacs-agent-ui--selection-label (list :model model :effort effort)))))
@@ -223,6 +228,34 @@ with a prefix argument, asked for."
   "The named models available for handoff, grouped by account."
   (seq-filter (lambda (row) (plist-get (cdr row) :model))
               (romacs-agent--account-rows)))
+
+(defun romacs-agent-menu--switch-rows (session)
+  "The rows `romacs-agent-chat-switch' offers: every account's named
+models (`romacs-agent-menu--handoff-rows'), the one SESSION runs on noted."
+  (let ((provider (romacs-agent-provider session))
+        (model (or (romacs-agent-model session) (plist-get (romacs-agent--selection session) :model))))
+    (mapcar (lambda (row)
+              (if (and (equal (plist-get (cdr row) :provider) provider) (equal (plist-get (cdr row) :model) model))
+                  (cons (car row) (plist-put (copy-sequence (cdr row)) :note
+                                             (string-trim-right (concat "● now  " (plist-get (cdr row) :note)))))
+                row))
+            (romacs-agent-menu--handoff-rows))))
+
+(defun romacs-agent-chat-switch (provider model effort)
+  "Run this session on MODEL of account PROVIDER, any harness's, at
+EFFORT: the effort it runs at when MODEL takes it, else MODEL's default;
+with a prefix argument, asked for.  Within its harness from its next turn
+on; another harness's goes on in a new conversation briefed on this one,
+once its turn ends (`romacs-agent-run-on').  Its header's chip says what
+it runs on, and what it switches to meanwhile."
+  (interactive
+   (let* ((session (romacs-agent-menu--session))
+          (fields (cdr (romacs-agent--pick-row (lambda () (romacs-agent-menu--switch-rows session)) "Run on"))))
+     (append (list (plist-get fields :provider) (plist-get fields :model))
+             (romacs-agent-menu--effort-for fields (romacs-agent-ui--current-effort session))))
+   romacs-agent-log-mode)
+  (unless (romacs-agent-chat-handoff provider model nil effort)
+    (message "Already on %s" (romacs-agent-ui--selection-label (list :model model :effort effort)))))
 
 (defun romacs-agent-menu--handoff-default-effort (session fields same)
   "The default effort for FIELDS, retaining SESSION when SAME."
@@ -273,10 +306,9 @@ of that harness briefed on this one, told NEXT."
              (model (or model (plist-get wanted :model)))
              (previous (plist-get wanted :effort))
              (instance (romacs-agent--instance target (romacs-agent-harness session))))
-        (romacs-agent-select session model
+        (romacs-agent-run-on session target model
                              (if effort-chosen effort
-                               (and previous (romacs-agent--effort-fits-p instance model previous) previous))
-                             target))))))
+                               (and previous (romacs-agent--effort-fits-p instance model previous) previous))))))))
 
 (defun romacs-agent-chat-next-account ()
   "Go on under the next account of this session's harness with room, its
@@ -289,20 +321,21 @@ conversation as is (`romacs-agent-move-on')."
 (defun romacs-agent-menu--moves-p (session provider)
   "Whether SESSION goes on under PROVIDER as it is: its harness's pool, or
 an instance of its harness."
-  (eq (if (symbolp provider) provider (plist-get (romacs-agent--configured provider) :harness))
-      (romacs-agent-harness session)))
+  (eq (romacs-agent-run-on-harness session provider) (romacs-agent-harness session)))
 
 (defun romacs-agent-menu--hand-off (session provider model next effort)
   "Go on with SESSION under PROVIDER, another harness, on MODEL at EFFORT,
-in this chat: a new conversation briefed on this one, told NEXT
-\(`romacs-agent-switch-harness')."
+in this chat: a new conversation briefed on this one, told NEXT, now
+when it is idle, else once its turn ends (`romacs-agent-run-on')."
   (when romacs-agent-log-queue--editing
     (user-error "Finish editing the queued message before switching harnesses"))
-  (romacs-agent-switch-harness session provider model effort next
-                               (lambda (outcome)
-                                 (when-let* ((message (plist-get outcome :error)))
-                                   (message "Switching %s failed: %s" (romacs-agent-title session) message))))
-  (message "Switching %s to %s..." (romacs-agent-title session) provider))
+  (let ((when (romacs-agent-run-on
+               session provider model effort next
+               (lambda (outcome)
+                 (when-let* ((message (plist-get outcome :error)))
+                   (message "Switching %s failed: %s" (romacs-agent-title session) message))))))
+    (message "Switching %s to %s%s" (romacs-agent-title session) provider
+             (if (eq when 'soon) " once this turn ends" "..."))))
 
 (defun romacs-agent-chat-plan ()
   "Put this session in its harness's plan mode, or take it out: what plan
@@ -507,7 +540,7 @@ the session, the view."
   "<" ("Send it sooner" romacs-agent-log-queue-sooner :inapt-if (lambda () (romacs-agent-log-queue-not-here-p -1)))
   ">" ("Send it later" romacs-agent-log-queue-later :inapt-if (lambda () (romacs-agent-log-queue-not-here-p 1)))
   :group ("Runs on" :if #'romacs-agent-log--commands-p)
-  "m" (#'romacs-agent-menu--model-label romacs-agent-chat-model)
+  "m" (#'romacs-agent-menu--model-label romacs-agent-chat-switch)
   "E" (#'romacs-agent-menu--effort-label romacs-agent-chat-effort)
   "P" (#'romacs-agent-menu--mode-label romacs-agent-chat-permission-mode)
   "H" ("Switch harness or model" romacs-agent-chat-handoff)

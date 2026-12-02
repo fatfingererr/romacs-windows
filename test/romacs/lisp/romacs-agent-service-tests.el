@@ -1484,6 +1484,10 @@ a state root of its own, and a service of its own on `socket'."
                    (romacs-agent--draft-written (romacs-agent-item-id item))
                    item))
                 ((symbol-function 'romacs-agent-interrupt) (lambda (_s) (push '(interrupt) calls)))
+                ((symbol-function 'romacs-agent-run-on)
+                 (lambda (_s provider model effort _next then)
+                   (push (list 'select provider model effort (functionp then)) calls)
+                   (pcase model ("bad" (user-error "No model bad")) ("same" nil) (_ 'selected))))
                 ;; Answered as the harness is written to: its line.
                 ((symbol-function 'romacs-agent--line)
                  (lambda (_s line &rest _) (push (list 'line (if (stringp line) line (json-serialize line))) calls)))
@@ -1506,6 +1510,15 @@ a state root of its own, and a service of its own on `socket'."
                 (should (equal (gethash "kind" (gethash "data" (cadr (funcall ask "agents/interrupt"
                                                                               (romacs-agent-rpc-object "cid" "c1" "id" id)))))
                                "cid-conflict")))
+              ;; A selection by its cid: once, its failure later told in its chat.
+              (let ((select (lambda (cid model)
+                              (funcall ask "agents/select" (romacs-agent-rpc-object "cid" cid "id" id "model" model "effort" "low")))))
+                (should (equal (gethash "state" (car (funcall select "s1" "m"))) "written"))
+                (should (equal (gethash "state" (car (funcall select "s1" "m"))) "written"))
+                (should (equal (car calls) (list 'select (romacs-agent-provider session) "m" "low" t)))
+                (should (= (cl-count 'select calls :key #'car) 1))
+                (should (equal (gethash "state" (car (funcall select "s2" "same"))) "unchanged"))
+                (should (equal (gethash "kind" (gethash "data" (cadr (funcall select "s3" "bad")))) "bad-params")))
               ;; A question waits; answered by its handle, then again.
               (let ((request (make-hash-table :test #'equal)))
                 (puthash "tool_name" "AskUserQuestion" request)
@@ -1708,3 +1721,17 @@ a state root of its own, and a service of its own on `socket'."
                                               :description "updated" :seq 4 :last t))
           (should (= projections (length notices) 1))
           (should (equal (gethash "reason" (gethash "tool" (car notices))) "updated")))))))
+
+(ert-deftest romacs-agent-service-select-reads-what-is-named ()
+  ;; What is not named stays as it runs, on its own account.
+  (romacs-agent-service-tests--with
+    (let ((session (mk "sel" 'idle :options '(:model "a" :effort "high")))
+          (params (lambda (&rest pairs) (apply #'romacs-agent-rpc-object "cid" "c" "id" "sel" pairs))))
+      (should (assoc "agents/select" romacs-agent-service--methods))
+      (should (equal (romacs-agent-service--selection session (funcall params "effort" "low")) '("claude" "a" "low")))
+      (should (equal (romacs-agent-service--selection session (funcall params "model" "b" "effort" ""))
+                     '("claude" "b" "high")))
+      ;; Another account: its own, unless named.
+      (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex")) '("codex" nil nil)))
+      (should (equal (romacs-agent-service--selection session (funcall params "provider" "codex" "model" "c"))
+                     '("codex" "c" nil))))))

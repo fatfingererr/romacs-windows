@@ -621,7 +621,7 @@ names it), and it is no fork now: its next run begins the new one."
 
 (defvar romacs-agent-renew--wanted (make-hash-table :test #'eq :weakness 'key)
   "Sessions to renew once their turn ends: to WHY, to (:switch PROVIDER
-MODEL EFFORT NEXT) for a switch (`romacs-agent-switch-harness-soon'), or
+MODEL EFFORT NEXT THEN) for a switch (`romacs-agent-switch-harness-soon'), or
 to (:clear) to clear (`romacs-agent-clear-soon').")
 
 (defun romacs-agent-renew-soon (session &optional why)
@@ -635,18 +635,77 @@ Return `now' or `soon'."
     (puthash session (or why "asked") romacs-agent-renew--wanted)
     'soon))
 
-(defun romacs-agent-switch-harness-soon (session provider &optional model effort next)
+(defun romacs-agent-switch-harness-soon (session provider &optional model effort next then)
   "Switch SESSION to PROVIDER, another harness, on MODEL at EFFORT, told
-NEXT (`romacs-agent-switch-harness'): now when it is idle, else once its
-running turn ends.  Return `now' or `soon'."
+NEXT, THEN told the outcome (`romacs-agent-switch-harness'): now when it
+is idle, else once its running turn ends.  Return `now' or `soon'."
   (let ((instance (or (if (symbolp provider) (romacs-agent-pool-pick provider) (romacs-agent--configured provider))
                       (user-error "No agent provider %s" provider))))
     (when (eq (plist-get instance :harness) (romacs-agent-harness session))
       (user-error "%s runs %s already: move it instead" (romacs-agent-title session) (romacs-agent-harness session))))
-  (if (and (romacs-agent--harness-free-p session) (not (romacs-agent--held-p session)))
-      (progn (romacs-agent-switch-harness session provider model effort next) 'now)
-    (puthash session (list :switch provider model effort next) romacs-agent-renew--wanted)
-    'soon))
+  (cond ((romacs-agent--held-p session)
+         (user-error "Session %s is renewing or rolling back: switch it after" (romacs-agent-title session)))
+        ((romacs-agent--harness-free-p session)
+         (romacs-agent-switch-harness session provider model effort next then)
+         'now)
+        ;; Only a turn's end is waited for: it comes.
+        ((memq (romacs-agent-state session) '(running waiting-approval))
+         ;; One switch waits at a time: a selection within its harness goes.
+         (romacs-agent-renew--drop-selection session)
+         (puthash session (list :switch provider model effort next then) romacs-agent-renew--wanted)
+         ;; Its views show the switch waiting (`romacs-agent-renew-pending-switch').
+         (romacs-agent--changed session)
+         'soon)
+        (t (user-error "Session %s is starting: switch it after" (romacs-agent-title session)))))
+
+(defun romacs-agent-renew--drop-selection (session)
+  "Drop the selection SESSION waits to make within its harness, if armed."
+  (when (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
+    (romacs-agent--cancel-select session)
+    (setf (romacs-agent-pending-selection session) nil)
+    (romacs-agent--keep-switch session)))
+
+(defun romacs-agent-renew--drop-switch (session)
+  "Drop the harness switch SESSION waits to make, if any: whether one did."
+  (when (eq (car-safe (gethash session romacs-agent-renew--wanted)) :switch)
+    (remhash session romacs-agent-renew--wanted)
+    (romacs-agent--changed session)
+    t))
+
+(defun romacs-agent-run-on-harness (session provider)
+  "The harness SESSION runs under PROVIDER (`romacs-agent-run-on'): its own
+for nil or its own account, configured or no longer; a harness's symbol
+for its pool; else that instance's."
+  (cond ((or (null provider) (equal provider (plist-get (romacs-agent--wanted session) :provider)))
+         (romacs-agent-harness session))
+        ((symbolp provider) provider)
+        (t (plist-get (or (romacs-agent--configured provider) (user-error "No agent provider %s" provider))
+                      :harness))))
+
+(defun romacs-agent-run-on (session provider model effort &optional next then)
+  "Run SESSION on MODEL at EFFORT under instance PROVIDER, or its harness's
+pool when a symbol: within its harness from its next turn on, the same
+conversation (`romacs-agent-select'); another harness's in a new
+conversation briefed on this one, told NEXT, now when it is idle, else once
+its turn ends, THEN told the outcome (`romacs-agent-switch-harness-soon').
+Return nil when nothing changes, else `selected', `now' or `soon'."
+  (if (eq (romacs-agent-run-on-harness session provider) (romacs-agent-harness session))
+      (let ((selected (romacs-agent-select session model effort
+                                           (if (stringp provider) provider
+                                             (plist-get (romacs-agent--wanted session) :provider)))))
+        ;; One switch waits at a time: this one replaces another harness's.
+        (and (or (romacs-agent-renew--drop-switch session) selected) 'selected))
+    (romacs-agent-switch-harness-soon session provider model effort next then)))
+
+(defun romacs-agent-renew-pending-switch (session)
+  "The harness switch SESSION waits for its turn's end to make
+\(`romacs-agent-switch-harness-soon'), a plist (:provider :harness :model
+:effort), or nil."
+  (pcase (gethash session romacs-agent-renew--wanted)
+    (`(:switch ,provider ,model ,effort . ,_)
+     (list :provider (if (symbolp provider) nil provider)
+           :harness (if (symbolp provider) provider (plist-get (romacs-agent--configured provider) :harness))
+           :model model :effort effort))))
 
 (defun romacs-agent-clear-soon (session)
   "Clear SESSION's conversation: go on in a new one of its harness with
@@ -728,12 +787,14 @@ full (`romacs-agent-renew--full'), once a conversation; else nil."
 
 (defun romacs-agent-renew--at-end (session event)
   "Renew SESSION at EVENT, its turn's end, when it was wanted or its
-context is full.  Its harness ending instead drops a clear asked for:
-it was for the turn that ran."
-  (when (and (eq (plist-get event :type) 'exit)
-             (equal (gethash session romacs-agent-renew--wanted) '(:clear)))
+context is full.  Its harness ending instead drops a clear or a switch
+asked for: it was for the turn that ran."
+  (when-let* (((eq (plist-get event :type) 'exit))
+              (what (pcase (gethash session romacs-agent-renew--wanted)
+                      ('(:clear) "clear") (`(:switch . ,_) "switch"))))
     (remhash session romacs-agent-renew--wanted)
-    (romacs-agent--raise session (list :type 'status :text "clear dropped: the harness ended")))
+    (romacs-agent--changed session)
+    (romacs-agent--raise session (list :type 'status :text (format "%s dropped: the harness ended" what))))
   (when (and (eq (plist-get event :type) 'done)
              (romacs-agent--live-p session)
              (not (romacs-agent--held-p session)))
