@@ -160,11 +160,11 @@ fn map_save() -> Result<(), String> {
 }
 
 /// End a pass's hold on the save arena: no thread routes to it from now
-/// on, and a thread of its own drops the pages the pass touched from its
-/// memory file, a piece at a time. The arena stays mapped: mapping and
-/// unmapping it every pass held the address-space lock the render thread's
-/// faults wait on. What it held is given up: nothing outside the copy it
-/// held refers into it.
+/// on, and a thread of its own, at idle priority, drops the pages the pass
+/// touched from its memory file, a piece at a time. The arena stays
+/// mapped: mapping and unmapping it every pass held the address-space lock
+/// the render thread's faults wait on. What it held is given up: nothing
+/// outside the copy it held refers into it.
 pub fn close_save() {
     let mut locked = LockedOn::<Saving>::take();
     let used = locked.heap(&SAVE_ARENA).map(|heap| (heap.base, heap.top.max(heap.dirty)));
@@ -172,7 +172,11 @@ pub fn close_save() {
     drop(locked);
     let Some((base, used)) = used else { return };
     // HOST(pure): starts a thread of this process, no outside resource (rule 5)
-    let reset = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || drop_pages(HEADER_BYTES, used - base));
+    let reset = std::thread::Builder::new().name("romacs-save-arena".into()).spawn(move || {
+        // As the writer's: the session's threads first.
+        crate::host::lower_priority(crate::host::Priority::Idle);
+        drop_pages(HEADER_BYTES, used - base);
+    });
     if let Ok(reset) = reset {
         *RESETTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reset);
     }

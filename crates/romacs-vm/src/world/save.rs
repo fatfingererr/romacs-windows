@@ -344,11 +344,16 @@ impl Drop for Closing {
 
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
 /// image REPLACED: settled in the arena, written to a temporary file that
-/// is synced and renamed into place. The arena is emptied either way. With
-/// SWEEP, the images directory is swept first (`sweep_dead`).
+/// is synced and renamed into place, at idle priority. The arena is emptied
+/// either way. With SWEEP, the images directory is swept first
+/// (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
     let closing = Closing;
     crate::host::assert_off_mutator();
+    // Off a busy machine's CPUs while the session's threads want them: a
+    // profile on a saturated host saw the session's threads wait on the run
+    // queue behind the writer.
+    crate::host::lower_priority(crate::host::Priority::Idle);
     if sweep {
         sweep_dead(&asked.dir);
     }
