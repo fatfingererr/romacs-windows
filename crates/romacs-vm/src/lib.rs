@@ -1635,10 +1635,6 @@ pub struct Vm {
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
     pub(crate) face_keys: crate::prim::FaceKeys,
-    /// The symbol slots the process wait reads (prims/process_wait.rs
-    /// `WAIT_SLOT_NAMES').
-    // GC_CLASS(Free)
-    pub(crate) wait_slots: [usize; crate::prim::prims::process_wait::WAIT_SLOTS],
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal' keeps (keymap.c where_is_cache).
     // GC_CLASS(Free)
@@ -2075,7 +2071,6 @@ impl Vm {
             unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
-            wait_slots: [0; crate::prim::prims::process_wait::WAIT_SLOTS],
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -2309,7 +2304,7 @@ impl Vm {
                   K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents, K::InternalTimerStartIdle, K::RomacsTimerRun] {
             self.known_slot(k);
         }
-        self.wait_slots = crate::prim::prims::process_wait::WAIT_SLOT_NAMES.map(|name| self.slot(name));
+        for k in crate::prim::prims::process_wait::WAIT_NAMES { self.known_slot(k); }
     }
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
