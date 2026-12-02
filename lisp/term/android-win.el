@@ -404,32 +404,6 @@ directory /content/storage.
                 (inhibit-read-only t))
             (fill-region (point-min) (point-max))))))))
 
-(defun android-before-splash-screen (fancy-p)
-  "Insert a brief notice on the absence of storage permissions.
-If storage permissions are as yet denied to Emacs, insert a short
-notice to that effect, followed by a button that enables the user
-to grant such permissions.
-
-FANCY-P non-nil means the notice will be displayed with faces, in
-the style appropriate for its incorporation within the fancy splash
-screen display; see `fancy-splash-insert'."
-  (unless (android-external-storage-available-p)
-    (if fancy-p
-        (fancy-splash-insert
-         :face '(variable-pitch
-                 font-lock-function-call-face)
-         "Permissions necessary to access external storage directories have"
-         "\nbeen denied.  Click "
-         :link '("here" android-display-storage-permission-popup)
-         " to grant them.\n")
-      (insert
-       "Permissions necessary to access external storage directories"
-       "\nhave been denied.  ")
-      (insert-button "Click here to grant them.\n"
-                     'action #'android-display-storage-permission-popup
-                     'follow-link t)
-      (newline))))
-
 
 ;;; Locale preferences.
 

@@ -985,7 +985,7 @@ pub(crate) fn prepares() -> usize {
 }
 
 /// The symbols the native typing path (prims/insdel.rs, prims/hook_walk.rs)
-/// names on every key, resolved to slots once (`Vm::typing_symbol').
+/// and `call-interactively` (prims/callint.rs) name on every key or command, resolved to slots once (`Vm::typing_symbol').
 #[derive(Clone, Copy)]
 pub(crate) enum Typing {
     PostSelfInsertHook,
@@ -1044,9 +1044,17 @@ pub(crate) enum Typing {
     ChangeLock,
     SignalBeforeChange,
     SignalAfterChange,
+    HandleShiftSelection,
+    ShiftSelectMode,
+    ThisCommandKeysShiftTranslated,
+    TransientMarkMode,
+    Only,
+    FuncallInteractively,
+    InhibitMouseEventCheck,
+    BufferReadOnly,
 }
 
-pub(crate) const TYPING_COUNT: usize = 56;
+pub(crate) const TYPING_COUNT: usize = 64;
 
 const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "post-self-insert-hook",
@@ -1105,6 +1113,14 @@ const TYPING_NAMES: [&str; TYPING_COUNT] = [
     "romacs--change-lock",
     "romacs--signal-before-change",
     "romacs--signal-after-change",
+    "handle-shift-selection",
+    "shift-select-mode",
+    "this-command-keys-shift-translated",
+    "transient-mark-mode",
+    "only",
+    "funcall-interactively",
+    "inhibit-mouse-event-check",
+    "buffer-read-only",
 ];
 
 impl Vm {

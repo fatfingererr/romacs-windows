@@ -47,6 +47,10 @@ bar (`romacs-chrome-derived-faces'), else the bar's own foreground.")
 (defface romacs-landing-word '((t :inherit default))
   "The landing's wordmark.")
 
+(defface romacs-landing-tutorial '((t :inherit romacs-layer-glow :weight bold))
+  "The landing's tutorial hint, the one a newcomer should see first: bold,
+in the theme's accent.")
+
 (defface romacs-complete-current '((t :extend t))
   "Face used to highlight the currently selected candidate.")
 

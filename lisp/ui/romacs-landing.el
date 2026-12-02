@@ -16,8 +16,8 @@
 ;; vector.  Elsewhere the render thread sweeps light across the braille
 ;; letters.  Either way no Lisp runs per frame.  Where motion is off
 ;; (`romacs-animation', `romacs-animate-motion-p') it stands still, on a
-;; GPU in its posed, lit still frame.  SPC pauses and r restarts it;
-;; the other keys stay the startup screen's.
+;; GPU in its posed, lit still frame.  SPC pauses and r restarts it, t
+;; opens the tutorial; the other keys stay the startup screen's.
 
 ;;; Code:
 
@@ -99,6 +99,7 @@ the logo's motion.  The display places it wherever the window scrolls."
   (let ((map (make-sparse-keymap)))
     (define-key map " " #'romacs-landing-pause)
     (define-key map "r" #'romacs-landing-restart)
+    (define-key map "t" #'help-with-tutorial)
     map)
   "The logo's keys in *Romacs*, over the startup screen's.")
 
@@ -116,8 +117,11 @@ then run `romacs-landing-hook'."
   (buffer-disable-undo)
   (let ((inhibit-read-only t))
     (goto-char (point-min))
-    (insert "\n\n" (romacs-key-hint "\\<romacs-landing-map>\\[romacs-landing-pause] pause   \\[romacs-landing-restart] restart   \\`q' close"
-                                     'shadow)
+    (insert "\n\n"
+            (romacs-key-hint "\\`t' tutorial" 'romacs-landing-tutorial)
+            "   "
+            (romacs-key-hint "\\<romacs-landing-map>\\[romacs-landing-pause] pause   \\[romacs-landing-restart] restart   \\`q' close"
+                             'shadow)
             "\n\n")
     ;; Empty until the first frame, which goes before it.
     (setq romacs-landing--end (copy-marker (point-min) t))
@@ -129,12 +133,14 @@ then run `romacs-landing-hook'."
   (run-hooks 'romacs-landing-hook))
 
 (declare-function romacs-gui-loadup-startup-buffer "romacs-gui-command-line")
+(declare-function romacs-gui-loadup-startup-screen "romacs-gui-command-line")
 
-(defun romacs-landing-show ()
-  "Show the *Romacs* landing in the selected window.
-Reuse the buffer, or build it again as startup does: q kills it."
+(defun romacs-landing-show (&optional concise)
+  "Show the *Romacs* landing: in another window if CONCISE, else in the
+selected one (`romacs-gui-loadup-startup-screen').  Reuse the buffer, or
+build it again as startup does: q kills it."
   (interactive)
-  (switch-to-buffer (romacs-gui-loadup-startup-buffer "*Romacs*")))
+  (romacs-gui-loadup-startup-screen (romacs-gui-loadup-startup-buffer "*Romacs*") concise))
 
 (defun romacs-landing--empty-session-p ()
   "Whether the session holds nothing yet: only what startup leaves.

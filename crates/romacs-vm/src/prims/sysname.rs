@@ -22,9 +22,7 @@ fn emacs_pid(_cx) {
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs
-// timers and reads subprocess output. With the process prelude loaded that
-// wait is lisp/vm/subprocess.el's; a VM without it sleeps only when no timer
-// is pending, since nothing else would run them.
+// timers and reads subprocess output (prims/process_wait.rs).
 defsubr! { name = "sleep-for", gnu = "dispnew.c:6894", effect = Global,
 fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
     // extract_float: any integer or float.
@@ -36,18 +34,8 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
     }
     if duration > 0.0 {
         let wait = cx.intern("romacs--wait-reading-process-output");
-        if cx.fboundp(wait) {
-            let end = cx.float(now() + duration.min(1e9));
-            return slept(cx, Value::NIL, &[wait, end]);
-        }
-        for name in ["timer-list", "timer-idle-list"] {
-            let symbol = cx.intern(name);
-            if cx.variable_value(symbol)?.is_some_and(|timers| timers != Value::NIL) {
-                return Err(Fault::Error("VM2 sleep-for with pending timers is unsupported (timers do not run while it waits)".into()));
-            }
-        }
-        // Only a VM without the prelude comes here: no lend.
-        cx.sleep(std::time::Duration::from_secs_f64(duration.min(1e9)))?;
+        let end = cx.float(now() + duration.min(1e9));
+        return slept(cx, Value::NIL, &[wait, end]);
     }
     Ok(Step::Done(Value::NIL))
 }}
@@ -90,6 +78,14 @@ fn invocation_directory(cx) { copied_variable(cx, "invocation-directory") }}
 defsubr! { name = "romacs-runtime-epoch", gnu = "romacs:runtime-epoch", effect = Reads,
 fn romacs_runtime_epoch(cx) {
     Ok(cx.string(crate::host::RUNTIME_EPOCH))
+}}
+
+// (romacs-version): the Romacs release this executable was built as, the
+// workspace's version (build.rs); `emacs-version' stays GNU's, for packages.
+defsubr! { name = "romacs-version", gnu = "romacs:version", effect = Reads,
+#[expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; a constant cannot fail")]
+fn romacs_version(cx) {
+    Ok(cx.string(env!("ROMACS_VERSION")))
 }}
 
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
