@@ -2626,8 +2626,9 @@ pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
 pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
-/// Lisp, read no frame and do not collect. `intern' may make a symbol.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft"];
+/// Lisp, read no frame and do not collect. `intern' may make a symbol;
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
