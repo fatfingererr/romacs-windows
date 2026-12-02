@@ -2130,11 +2130,6 @@ key, a click, or a menu-item"))
 
 (defvar menu-bar-help-menu
   (let ((menu (make-sparse-keymap "Help")))
-    (define-key menu [about-emacs]
-      '(menu-item "About Emacs" about-emacs
-                  :help "Display version number, copyright info, and basic help"))
-    (define-key menu [sep4]
-      menu-bar-separator)
     (define-key menu [describe-no-warranty]
       '(menu-item "(Non)Warranty" describe-no-warranty
                   :help "Explain that Emacs has NO WARRANTY"))

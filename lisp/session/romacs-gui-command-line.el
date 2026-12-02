@@ -136,7 +136,7 @@ system; then GNU's function runs."
 
 (defun romacs-gui-loadup-startup-buffer (name)
   "The startup screen, the buffer NAME, built if it is not live.
-As `fancy-startup-screen' sets up *GNU Emacs* (startup.el:2269), it
+As GNU's fancy startup screen set up *GNU Emacs*, it
 starts in `command-line-default-directory' and takes GNU's
 `splash-screen-keymap': typing does nothing, SPC and DEL scroll, and q
 \(`exit-splash-screen') kills it.  It is the animated logo
@@ -155,10 +155,9 @@ nothing else; without the logo, one title line."
         (current-buffer))))
 
 (defun romacs-gui-loadup-startup-screen (buffer concise)
-  "Show BUFFER, the filled *Romacs* startup screen, as startup.el
-`fancy-startup-screen' shows *GNU Emacs* (startup.el:2269): if
-CONCISE, in another window, fitted when that window is a split; else
-in the selected one."
+  "Show BUFFER, the filled *Romacs* startup screen, as GNU's fancy
+startup screen showed *GNU Emacs*: if CONCISE, in another window, fitted
+when that window is a split; else in the selected one."
   (if concise
       (progn
         (display-buffer buffer)

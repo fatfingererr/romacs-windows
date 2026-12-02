@@ -91,19 +91,17 @@ developing Emacs.")
 
 (defconst romacs-project-url "https://git.thanosapollo.org/romacs"
   "The Romacs project's home: its source, and where to report its bugs.
-Romacs is not a GNU or FSF project; the About screen, `describe-gnu-project'
-and `report-emacs-bug' point here.")
+Romacs is not a GNU or FSF project; `describe-gnu-project' and
+`report-emacs-bug' point here.")
 
-(defvar motif-version-string)
-(defvar gtk-version-string)
-(defvar ns-version-string)
-(defvar cairo-version-string)
-
-(declare-function haiku-get-version-string "haikufns.c")
+(declare-function romacs-version "crates/romacs-vm/src/prims/sysname.rs" ())
 
 (defun emacs-version (&optional here)
-  "Display the version of Emacs that is running in this session.
-With a prefix argument, insert the Emacs version string at point
+  "Display the version of Romacs that is running in this session.
+The text names the Romacs release (`romacs-version'), the GNU Emacs
+version whose Lisp it runs (the variable `emacs-version'), and
+`system-configuration'.
+With a prefix argument, insert the version string at point
 instead of displaying it.
 If called from Lisp, by default return the version string; but
 if the optional argument HERE is non-nil, insert the string at
@@ -113,36 +111,8 @@ Don't use this function in programs to choose actions according
 to the system configuration; look at `system-configuration' instead."
   (interactive "P")
   (let ((version-string
-         (format "GNU Emacs %s (build %s, %s%s%s%s)%s"
-                 emacs-version
-                 emacs-build-number
-		 system-configuration
-		 (cond ((featurep 'motif)
-			(concat ", " (substring motif-version-string 4)))
-		       ((featurep 'gtk)
-			(concat ", GTK+ Version " gtk-version-string))
-		       ((featurep 'x-toolkit) ", X toolkit")
-		       ((featurep 'ns)
-			(format ", NS %s" ns-version-string))
-                       ((featurep 'haiku)
-                        (format ", Haiku %s" (haiku-get-version-string)))
-		       (t ""))
-		 (if (featurep 'cairo)
-		     (format ", cairo version %s" cairo-version-string)
-		   "")
-		 (if (and (boundp 'x-toolkit-scroll-bars)
-			  (memq x-toolkit-scroll-bars '(xaw xaw3d)))
-		     (format ", %s scroll bars"
-			     (capitalize (symbol-name x-toolkit-scroll-bars)))
-		   "")
-		 (if emacs-build-time
-		     (format-time-string (concat
-					  (if (called-interactively-p
-					       'interactive)
-					      "" "\n")
-					  " of %Y-%m-%d")
-					 emacs-build-time)
-		   ""))))
+         (format "Romacs %s (Emacs %s compatible, %s)"
+                 (romacs-version) emacs-version system-configuration)))
     (if here
         (insert version-string)
       (if (called-interactively-p 'interactive)
