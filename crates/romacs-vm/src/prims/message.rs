@@ -1,9 +1,9 @@
 //! GNU editfns.c Fmessage through xdisp.c message3: log the text to the
 //! `messages-buffer-name' buffer, then show it unless `inhibit-message'.
 //!
-//! The log is message_dolog's Lisp half (lisp/vm/message.el), installed
-//! with the VM's prelude, or in a VM that skipped it by one `Step::Call' of
-//! `eval' the first time a message is logged, as insdel.rs installs its own.
+//! The Lisp half (lisp/vm/message.el) chooses the buffer and runs its
+//! mode on creation. A bare VM installs it on first use; other VMs
+//! install it with the prelude.
 use super::*;
 use std::io::Write;
 
@@ -69,6 +69,14 @@ pub(super) fn log_printed(cx: &mut Leaf<'_>, text: Value, extended: bool, result
 fn printed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0], saved[1]], then: value, saved: vec![saved[2]] })
 }
+
+// Called with the log buffer current and undo disabled by message.el.
+defsubr! { name = "romacs--message-log-append", gnu = "xdisp.c:12333", effect = Global,
+fn message_log_append(cx, text: Value, part: Value, limit: Value) {
+    let max = limit.integer_value().and_then(|n| usize::try_from(n).ok());
+    cx.append_message_log(text, part != Value::NIL, max)?;
+    Ok(Value::NIL)
+}}
 
 fn value(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 

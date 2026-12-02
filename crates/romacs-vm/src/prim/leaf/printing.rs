@@ -1,3 +1,5 @@
+mod message_log;
+
 use super::*;
 impl Leaf<'_> {
     pub(crate) fn format_message(&mut self, template: Value, arguments: &[Value]) -> std::result::Result<Value, Fault> {
