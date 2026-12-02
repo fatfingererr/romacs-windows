@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 import time
 
 from lab import CONTROL, HEIGHT
-from score import Box, crop, cursor, frame_slots, ink
+from score import Box, carets_apart, crop, cursor, frame_slots, ink
 from trials import (around, at_origin, frame_evidence, frame_problem, held_trial, near, return_caret,
                     settle, tap_end, target_time)
 
@@ -58,8 +58,6 @@ def moved_problem(origin: Box, destination: Box, axis: int, pitch: int) -> str |
     """Why DESTINATION is not one motion from ORIGIN, or None. A caret moving
     down may change column (a shorter line pulls it left), never row
     forward."""
-    if destination[2] > origin[2] + 2 or destination[3] > origin[3] + 2:
-        return "more than one caret drawn"
     if near(destination, origin):
         return "caret stayed at its origin until the settle deadline"
     if axis == 0:
@@ -102,6 +100,9 @@ def arrival(frames, t0: int, origin: Box, axis: int, pitch: int):
     if len(carets) < 2 or carets[-1] is None or carets[-1] != carets[-2]:
         return record | dict(reason="caret did not settle")
     destination = record["destination"] = carets[-1]
+    # A caret may change size on the way (a taller heading line), never count.
+    if carets_apart(after[-1]):
+        return record | dict(reason="more than one caret drawn")
     if problem := moved_problem(origin, destination, axis, pitch):
         return record | dict(reason=problem)
     for frame, caret in zip(after, carets):
