@@ -1612,6 +1612,9 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
+    /// Blocking waits reached where no other turn could run (`Vm::block`).
+    // GC_CLASS(Free)
+    unswitchable_waits: u64,
     /// `quit-flag', `inhibit-quit' and `throw-on-input''s symbol slots, for
     /// the evaluator's quit polls (quit.rs).
     // GC_CLASS(Free)
@@ -2050,6 +2053,7 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
+            unswitchable_waits: 0,
             quit_slots: [0; 3],
             face_keys: crate::prim::FaceKeys::EMPTY,
             debug_event_slots: [0; 3],

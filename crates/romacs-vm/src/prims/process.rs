@@ -3,6 +3,7 @@
 //! runs filters, sentinels, timers or hooks is Lisp in lisp/vm/subprocess.el,
 //! composed from the `romacs--proc-*' leaves below.
 use super::*;
+use crate::quit::{Quit, WaitRecord};
 use crate::prim::CallOutput;
 use crate::subprocess::Slot;
 
@@ -461,11 +462,80 @@ fn proc_deactivate(cx, process: Value) {
     Ok(Value::NIL)
 }}
 
+// One pass of wait_reading_process_output's select (`Leaf::process_select_prepare'),
+// its wait in place: for a zero wait.  One that can block is `romacs--proc-wait''s,
+// at a lend.
 defsubr! { name = "romacs--proc-select", gnu = "process.c:5358", effect = Global,
 fn proc_select(cx, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value, send_proc: Value) {
-    let seconds = if seconds == Value::NIL { None } else { Some(cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", seconds)))?) };
-    cx.process_select(wait_proc, just_this_one != Value::NIL, seconds, read_kbd != Value::NIL, send_proc)
+    let seconds = select_seconds(cx, seconds)?;
+    let (just_this, read_kbd) = (just_this_one != Value::NIL, read_kbd != Value::NIL);
+    match cx.process_select_prepare(wait_proc, just_this, seconds, read_kbd, send_proc)? {
+        crate::prim::leaf::Select::Answer(value) => Ok(value),
+        crate::prim::leaf::Select::Wait(fds, deadline) => select_in_place(cx, (wait_proc, just_this, read_kbd, send_proc), select_wait(fds, deadline)),
+    }
 }}
+
+/// The select's wait on FDS until DEADLINE.
+fn select_wait(fds: Vec<(std::os::fd::RawFd, i16)>, deadline: Option<std::time::Instant>) -> WaitRecord {
+    WaitRecord { fds, deadline, quit: Quit::Pressed, debug_events: true, pumps: true, input: false }
+}
+
+/// The select's WAIT made in place, no lend, and its answer for ARGS.
+fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: WaitRecord) -> Out {
+    let ready = cx.block(&wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+    cx.process_select_finish(wait_proc, just_this, read_kbd, send_proc, &wait.fds, ready)
+}
+
+// `romacs--proc-select' lent from its engine, for a wait that can block: the
+// wait is a lend, the processes it waited for asked again after it.
+defsubr! { name = "romacs--proc-wait", gnu = "process.c:5358", effect = Global,
+fn proc_wait(call, wait_proc: Value, just_this_one: Value, seconds: Value; optional read_kbd: Value, send_proc: Value) -> Reader {
+    proc_select_lent(call)
+}}
+
+/// The select's SECONDS: nil (forever) or a number.
+fn select_seconds(cx: &Leaf<'_>, seconds: Value) -> std::result::Result<Option<f64>, Fault> {
+    if seconds == Value::NIL { return Ok(None) }
+    cx.float_value(seconds).or_else(|_| seconds.integer_value().map(|n| n as f64).ok_or(Fault::Wrong("numberp", seconds))).map(Some)
+}
+
+/// `romacs--proc-select''s arguments in the registers from START, ARGC of
+/// them: WAIT_PROC, JUST_THIS_ONE, READ_KBD and SEND_PROC.
+fn select_args(vm: &Vm, start: usize, argc: usize) -> (Value, bool, bool, Value) {
+    let arg = |i: usize| if i < argc { vm.mutator.stack[start + i] } else { Value::NIL };
+    (arg(0), arg(1) != Value::NIL, arg(3) != Value::NIL, arg(4))
+}
+
+fn proc_select_lent(call: crate::prim::ReadCall<'_, '_, '_, '_>) -> bool {
+    use crate::prim::{land, leaf::Select};
+    let crate::prim::ReadCall { m, mut gc, start, argc, out } = call;
+    let wait = m.leaf((start, argc, out), |vm, (start, argc, out)| {
+        let (wait_proc, just_this, read_kbd, send_proc) = select_args(vm, start, argc);
+        let seconds = vm.mutator.stack[start + 2];
+        let mut cx = Leaf::new(vm);
+        match select_seconds(&cx, seconds).and_then(|seconds| cx.process_select_prepare(wait_proc, just_this, seconds, read_kbd, send_proc)) {
+            Ok(Select::Wait(fds, deadline)) if deadline.is_none_or(|end| end > crate::quit::past()) => Ok((fds, deadline)),
+            // A zero wait polls here, no lend.
+            Ok(Select::Wait(fds, deadline)) => {
+                let outcome = select_in_place(&mut cx, (wait_proc, just_this, read_kbd, send_proc), select_wait(fds, deadline));
+                Err(land(vm, out, outcome))
+            }
+            Ok(Select::Answer(value)) => Err(land(vm, out, Ok(value))),
+            Err(fault) => Err(land(vm, out, Err(fault))),
+        }
+    });
+    let (fds, deadline) = match wait {
+        Ok(wait) => wait,
+        Err(signalled) => return signalled,
+    };
+    let wait = select_wait(fds, deadline);
+    let ready = crate::threaded::block(m, gc.by_ref(), &wait);
+    m.leaf(((start, argc), out, &wait.fds[..], ready), |vm, ((start, argc), out, waited, ready)| {
+        let (wait_proc, just_this, read_kbd, send_proc) = select_args(vm, start, argc);
+        let outcome = Leaf::new(vm).process_select_finish(wait_proc, just_this, read_kbd, send_proc, waited, ready);
+        land(vm, out, outcome)
+    })
+}
 
 // GNU maybe_quit, where wait_reading_process_output calls it at the top of
 // each round and as it ends (process.c:5422, 6204): a C-g a timer, filter
@@ -603,9 +673,17 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
 // or a file name; TOKEN: the caller's fresh cons, registered as its quit's
 // token if the wait quits with output read, so the caller owns it before
-// the wait can publish it (`romacs--call-process-retire').
+// the wait can publish it (`romacs--call-process-retire').  Lent from its
+// engine: its waits are lends (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
-fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) {
+fn call_process_run(call, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Reader {
+    crate::prim::leaf::call_process(call, call_process_spawn)
+}}
+
+/// `romacs--call-process-run''s child, spawned from its ARGS: its pid and
+/// output pipe, or None when the call does not wait for it.
+fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
+    let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
@@ -613,9 +691,8 @@ fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, outp
     let infile = cx.string_view(infile)?.bytes().to_vec();
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
-    // Its wait quits: the child is interrupted and reaped later.
-    cx.quittable(|cx| cx.call_process_run(&argv, &env, &dir, &infile, output, error, wait != Value::NIL, token))
-}}
+    cx.call_process_spawn(&argv, &env, &dir, &infile, output, error, wait != Value::NIL)
+}
 
 // The quit `romacs--call-process-run' took in its wait, raised again once
 // call-process has inserted the output read before it: as C-g's quit
