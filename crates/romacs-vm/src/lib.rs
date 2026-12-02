@@ -81,7 +81,7 @@ pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
 pub use subprocess::ProcessWatch;
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
-pub use display_host::{DECODE_QUIT, DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
+pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
@@ -131,6 +131,9 @@ impl std::hash::BuildHasher for NameState {
 use std::sync::Arc;
 mod code_image;
 mod sqlite;
+mod foreign;
+mod document_host;
+pub use document_host::{DocumentHost, set_document_host};
 mod treesit;
 pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
 pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;
@@ -1577,6 +1580,10 @@ pub struct Vm {
     /// (`defer_parse'): the windows it leaves as they are.
     // GC_CLASS(Free)
     treesit_deferred: Option<Vec<u64>>,
+    /// A parse that frame defers runs on a thread, whose landing wakes the
+    /// next (`land_treesit').
+    // GC_CLASS(Free)
+    treesit_running: bool,
     /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
     // GC_CLASS(Free)
     force_quit_count: u8,
@@ -2006,6 +2013,7 @@ impl Vm {
             redisplay_since_mark: None,
             treesit_plain: Vec::new(),
             treesit_deferred: None,
+            treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
             quit_slots: [0; 3],

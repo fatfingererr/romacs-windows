@@ -704,7 +704,7 @@ impl Leaf<'_> {
         // A large edit's reparse (a yank) tells nothing of what a typed
         // key's will take (`Vm::treesit_parse_now').
         let limit = self.vm.treesit_show_limit();
-        if self.ts_buffer_text(self.ts_base(buffer)).is_some_and(|text| text.treesit.edited.get() > limit) {
+        if self.ts_buffer_text(self.ts_base(buffer)).is_some_and(|text| i64::try_from(text.unshown.edited()).unwrap_or(i64::MAX) > limit) {
             new.forget_reparse_checks();
         }
         let changed = old.as_ref().map(|old| {

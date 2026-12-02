@@ -2608,6 +2608,12 @@ be visible in the echo area."
   (apply #'message format args)
   (when save-silently (message nil)))
 
+(defvar find-file-viewer-functions nil
+  "Functions that view a file without reading it into a buffer.
+`find-file-noselect' calls each with the name of a file it is about to
+read, until one returns a buffer, which then visits the file.  A file
+visited literally is never given to them.")
+
 (defun find-file-noselect (filename &optional nowarn rawfile wildcards)
   "Read file FILENAME into a buffer and return the buffer.
 If a buffer exists visiting FILENAME, return that one, but
@@ -2668,6 +2674,9 @@ the various files."
           ;; Optionally also find that buffer.
           (if (or find-file-existing-other-name find-file-visit-truename)
               (setq buf other)))
+        ;; A viewer reads the file itself: its bytes never enter a buffer.
+        (unless (or buf rawfile)
+          (setq buf (run-hook-with-args-until-success 'find-file-viewer-functions filename)))
 	;; Check to see if the file looks uncommonly large.
 	(when (not (or buf nowarn))
           (when (eq (abort-if-file-too-large
