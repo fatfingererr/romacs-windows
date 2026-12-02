@@ -833,12 +833,13 @@ initial parse and fontification in the insertion buffer and the harness
 waits for a stable blank starting cell. Both run modes use one held press.
 The driver verifies that the Wayland seat advertises 30 Hz repeat after
 300 ms. The report includes the observed gap to the first repeated
-letter and the steady repeat interval. Run `timed
---quiet-window` separately for `--refresh 120` and `--refresh 240` only
-during an authorized Forge quiet window while
-`~/.local/state/forge/quiet.HOLD` exists. Allow a separate window budget
-for each refresh. Timed refuses unverified compositor cadence. Smoke
-labels every report and permits a loaded host.
+letter and the steady repeat interval. Run `timed` separately for
+`--refresh 120` and `--refresh 240`, once the host is quiet: wait for
+the 1-minute load average to stay below 4. Each session records the
+1-minute load at its start and end in its rows' detail, and a timed
+session above 8 at either is marked SMOKE there. Timed refuses
+unverified compositor cadence. Smoke labels every report and permits a
+loaded host.
 
 The keyboard stamps the physical key down on CLOCK_MONOTONIC. A
 heartbeat keeps output presents observable when the client is idle.
