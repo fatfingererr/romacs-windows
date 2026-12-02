@@ -31,8 +31,10 @@ and writes it to `romacs-live-image-directory' from another thread.")
 
 (defvar romacs-live-image-directory nil
   "Where the session's live image is written, one at a time; nil for
-\"romacs/live-images\" in the user's state directory (XDG_STATE_HOME, else
-~/.local/state).")
+\"romacs/live-images\" in the user's runtime directory (XDG_RUNTIME_DIR,
+which is in memory), else in their state directory (XDG_STATE_HOME, else
+~/.local/state).  An image serves only the session that wrote it: it is
+never synced, and the session removes it as it ends.")
 
 (defvar romacs--live-image-asked-features nil
   "The features when the last pass was asked for: the next image's.")
@@ -48,7 +50,8 @@ and writes it to `romacs-live-image-directory' from another thread.")
   "Where live images go: `romacs-live-image-directory', or its default."
   (or romacs-live-image-directory
       (expand-file-name "romacs/live-images"
-                        (or (getenv "XDG_STATE_HOME") (expand-file-name "~/.local/state")))))
+                        (or (getenv "XDG_RUNTIME_DIR") (getenv "XDG_STATE_HOME")
+                            (expand-file-name "~/.local/state")))))
 
 (defun romacs--live-image-last ()
   "The session's last live image, as `romacs--live-image-state' says it

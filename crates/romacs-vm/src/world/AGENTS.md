@@ -22,14 +22,13 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
   One zygote serves every image's feature set.
 - A worker runs nothing of the session's process: its processes read as
   killed with no sentinel or filter, its exit hooks are gone. The image
-  before the last stays on disk while a worker may start from it, and one
-  that cannot open its image boots from the world, which stays. A session
+  before the last stays while a worker may start from it, and one that
+  cannot open its image boots from the world, which stays. A session
   removes its images as it ends; the next sweeps those of dead ones.
 
 ## Tests
-- `cargo test -p romacs-vm --test live_image`: a copy in many steps, the
-  live VM untouched by a completed or an abandoned pass, and a child that
-  adopts the image.
+- `cargo test -p romacs-vm --test live_image`: a copy in steps, the VM
+  untouched by a completed or abandoned pass, a child adopting the image.
 - `cargo test -p romacs-snapshot --test copy`: the derived copy and steps.
 
 ## Traps
@@ -49,12 +48,13 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
 
 ## Decisions
 - An image is due when a feature was loaded since the last one, not when
-  a command ran. A child is warm by what its image loaded, and a session
-  set up by timers, agents or a script runs no command, so its only image
-  was taken before the setup.
+  a command ran: a child is warm by what its image loaded, and a session
+  set up by timers, agents or a script runs no command.
 - A tree-sitter query is copied as its source, compiled again at first
   use; a parser becomes a deleted one.
 - A map's copy resumes by skipping what it copied: taking its entries'
   addresses in one step doubled a pass's longest step (measured).
 - A copy reads cells and locks in place (`try_borrow`, `try_lock`): it
   dirtied no measurable page of the world's image over a pass.
+- Images go to the runtime directory, in memory, never synced: on a
+  compressed, encrypted disk their write-out took a CPU from typing.

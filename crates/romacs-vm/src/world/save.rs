@@ -345,7 +345,7 @@ impl Drop for Closing {
 
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
 /// image REPLACED: settled in the arena, written to a temporary file that
-/// is synced and renamed into place, at idle priority. The arena is emptied
+/// is renamed into place, at idle priority. The arena is emptied
 /// either way. With SWEEP, the images directory is swept first
 /// (`sweep_dead`).
 fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, sweep: bool, pass: Report) -> Result<Written, String> {
@@ -393,12 +393,11 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
     // SAFETY: FIELDS' root is the box `prepare_live` leaked in the arena for
     // this image, which the image owns from here and its restore takes back.
     unsafe { arena::write_save(&file, fields) }.map_err(|e| format!("live image: {e}"))?;
-    // HOST(thread, escape): the writer's thread, which holds no session's Vm, forces the image's writes to disk before it is renamed into place
-    file.sync_all().map_err(|e| format!("live image: {e}"))?;
+    // Never synced: an image serves only this session's workers, which a
+    // crash ends with it. On a disk, a sync made the kernel's write-out
+    // (compression, encryption) take the session's CPUs as it wrote.
     // HOST(thread): the writer's thread, which holds no session's Vm, puts the image in place
     crate::host::rename(&temporary, &path).map_err(|e| format!("live image: {e}"))?;
-    // HOST(thread): the writer's thread, which holds no session's Vm, makes the rename durable
-    let _ = crate::host::sync_dir(dir);
     Ok(path)
 }
 
