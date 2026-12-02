@@ -9,7 +9,6 @@ fn render_with_frame() -> GuiFrameRenderState {
     let mut render = GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(romacs_display_protocol::frame_glyphs::FrameGlyphBuffer::with_size(800.0, 600.0)));
     render
@@ -27,7 +26,6 @@ fn suspended_native_surface_is_window_not_ready_with_or_without_content() {
     let mut empty = GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     assert_eq!(
         composition_surface(&mut empty, SurfaceState::Suspended),
@@ -51,7 +49,6 @@ fn drawable_surface_without_editor_content_is_still_awaiting_content() {
     let mut render = GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     assert_eq!(
         composition_surface(&mut render, drawable()),

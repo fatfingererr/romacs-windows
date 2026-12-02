@@ -40,7 +40,6 @@ use super::frame_windows::{
     FrameLifecycle, GuiFrameNativeWindowState, GuiFrameRenderState, GuiFrameWindowState,
 };
 use super::state::{ChildFrameStyle, ToolbarResources};
-use romacs_display_protocol::types::DisplayFrameId;
 use romacs_renderer_wgpu::{SnapshotSize, WgpuRenderer};
 
 /// A frame drawn and ready to present.
@@ -54,16 +53,10 @@ struct RenderedFrameSurface {
 /// The inputs one frame's content draw needs that are fixed for the whole
 /// frame, whichever composition strategy runs.
 ///
-/// Bundled rather than threaded positionally because two of the fields have
-/// the same type and different scope — `root_animated_cursor` is
-/// `animated_cursor` filtered to the root frame — and a positional list makes
-/// swapping them trivially easy to write and impossible to see. The flag that
-/// genuinely differs per call, `cursor_visible`, stays an explicit argument
-/// for the same reason: it is the choice, not the context.
+/// The flag that genuinely differs per call, `cursor_visible`, stays an
+/// explicit argument: it is the choice, not the context.
 struct FrameDrawInputs<'a> {
     present_mapping: romacs_display_protocol::PresentMapping,
-    root_animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
-    animated_cursor: Option<romacs_display_protocol::types::AnimatedCursor>,
     child_frame_style: &'a ChildFrameStyle,
     scroll_indicators_enabled: bool,
     toolbar: &'a ToolbarResources,
@@ -88,7 +81,6 @@ fn render_frame_window_contents(
         frame,
         inputs.present_mapping,
         cursor_visible,
-        inputs.root_animated_cursor,
     );
     // Owners' panes, over the root and under its children and overlays.
     let panes_animating = panes::render_pane_layers(renderer, render, surface_view, frame, native.content_size())?;
@@ -107,7 +99,6 @@ fn render_frame_window_contents(
         surface_view,
         frame,
         cursor_visible,
-        inputs.animated_cursor,
         inputs.child_frame_style,
         inputs.scroll_indicators_enabled,
         inputs.toolbar,
@@ -217,17 +208,6 @@ fn render_frame_window_contents_reserved(
     RenderApp::begin_fps_cpu_span(&mut render.overlays.fps);
     RenderApp::update_fps_counter(&mut render.overlays.fps, renderer.frame_sample());
 
-    // A blinked-off cursor keeps its target (the IME's anchor) but paints
-    // nothing, effects included.
-    let animated_cursor = render.cursor.animated_cursor().filter(|_| !RenderApp::cursor_blinked_off(render));
-    let root_animated_cursor = animated_cursor.filter(|cursor| {
-        cursor.frame_id == DisplayFrameId::new(render.emacs_frame_id)
-    });
-    // The slide animation is composed at draw time: emit_cursor_visual reads
-    // the interpolated rect from animated_cursor for the active window's
-    // cursor. The frame's stored cursor geometry is no longer mutated here,
-    // so the materialized frame stays a pure function of the layout snapshot.
-
     // Targets were admitted without draining the retained frame.
     // Validate geometry before acquisition; obscured content is not drawable.
     let native_mapping = render
@@ -328,8 +308,6 @@ fn render_frame_window_contents_reserved(
 
     let inputs = FrameDrawInputs {
         present_mapping,
-        root_animated_cursor,
-        animated_cursor,
         child_frame_style,
         scroll_indicators_enabled,
         toolbar,

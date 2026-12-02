@@ -138,13 +138,12 @@ pub(super) fn draw(
             ))
             .blit_retained(&rs.bind_group);
     }
-    renderer.cursor_light = render.cursor.light;
+    renderer.cursor_focused = render.cursor.focused();
     renderer.render_cursor_only(
         composition_view,
         frame,
         inputs.present_mapping,
         true,
-        inputs.animated_cursor,
         hovered_scroll_bar,
     );
     frame_stats::count(&frame_stats::COMPOSITE_ONLY_FRAMES);

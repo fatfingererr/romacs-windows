@@ -4,7 +4,7 @@ use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
-use romacs_display_protocol::types::{AnimatedCursor, Color};
+use romacs_display_protocol::types::Color;
 use romacs_display_protocol::{PointerAppearanceSelection, RootSurfaceRect};
 
 /// A child picture whose opacity and required composition resources were checked.
@@ -213,7 +213,6 @@ impl WgpuRenderer {
         surface_width: u32,
         surface_height: u32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
@@ -246,7 +245,6 @@ impl WgpuRenderer {
             clip_in_root,
             glyph_atlas,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             shadow_enabled,
             shadow_layers,
@@ -269,7 +267,6 @@ impl WgpuRenderer {
         clip_in_root: RootSurfaceRect,
         glyph_atlas: &mut WgpuGlyphAtlas,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
@@ -300,7 +297,6 @@ impl WgpuRenderer {
                 surface_width,
                 surface_height,
                 cursor_visible,
-                animated_cursor,
                 corner_radius,
                 shadow_enabled,
                 shadow_layers,
@@ -333,7 +329,6 @@ impl WgpuRenderer {
             surface_width,
             surface_height,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             shadow_enabled,
             shadow_layers,
@@ -383,7 +378,6 @@ impl WgpuRenderer {
         surface_width: u32,
         surface_height: u32,
         cursor_visible: bool,
-        animated_cursor: Option<AnimatedCursor>,
         corner_radius: f32,
         shadow_enabled: bool,
         shadow_layers: u32,
@@ -724,7 +718,6 @@ impl WgpuRenderer {
             offset_x,
             offset_y,
             cursor_visible,
-            animated_cursor,
             corner_radius,
             pointer_selection,
             Some(scissor),

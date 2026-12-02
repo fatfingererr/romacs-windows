@@ -21,9 +21,7 @@ fn backend_profile_projects_wgpu_device_cost_class_once() {
 
 #[test]
 fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
-    let mut requested = VisualConfig::default();
-    requested.cursor_motion.enabled = true;
-    requested.cursor_look.morph = std::time::Duration::from_millis(90);
+    let requested = VisualConfig::default();
 
     let policy = RenderQualityPolicy::negotiate(RenderBackendProfile::software(), &requested);
 
@@ -33,8 +31,7 @@ fn software_compat_policy_preserves_request_and_owns_every_feature_decision() {
         None,
         "software compatibility has a hard zero-cadence bound"
     );
-    assert!(!policy.effective_visual_config().cursor_motion.enabled);
-    assert!(requested.cursor_motion.enabled);
+    assert_eq!(policy.effective_visual_config(), &requested, "the request stands as made");
     assert_eq!(
         policy.frame_post_disposition(),
         FramePostDisposition::SuppressedByQualityPolicy
@@ -54,7 +51,7 @@ fn full_policy_preserves_requested_features() {
     let policy = RenderQualityPolicy::negotiate(RenderBackendProfile::hardware(), &requested);
 
     assert_eq!(policy.mode(), QualityMode::Full);
-    assert_eq!(policy.effective_visual_config(), &with_motion(requested.clone()));
+    assert_eq!(policy.effective_visual_config(), &requested);
     assert_eq!(
         policy.frame_post_disposition(),
         FramePostDisposition::Enabled
@@ -70,11 +67,3 @@ fn full_policy_preserves_requested_features() {
     );
 }
 
-#[test]
-fn reduced_motion_turns_every_animation_off() {
-    let mut requested = VisualConfig::default();
-    requested.motion.reduced = true;
-    let effective = with_motion(requested);
-    assert!(!effective.cursor_motion.enabled);
-    assert!(effective.cursor_look.morph.is_zero());
-}

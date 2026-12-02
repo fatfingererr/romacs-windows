@@ -551,7 +551,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(presented_pointer_integration_frame(69)));
     let frame = render.current_frame_clone().unwrap();
@@ -563,7 +562,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         &mut harness.atlas,
         test_present_mapping(&frame, 140, 24),
         false,
-        None,
         None,
         base_selection,
     );
@@ -577,7 +575,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         &mut harness.atlas,
         test_present_mapping(&frame, 140, 24),
         false,
-        None,
         None,
         hover_selection,
     );
@@ -608,7 +605,6 @@ fn presented_pointer_integration_runtime_motion_drives_same_frame_mouse_face_pix
         test_present_mapping(&frame, 140, 24),
         false,
         None,
-        None,
         leave_selection,
     );
     let restored = presented_pointer_runtime_render_readback(&harness);
@@ -620,7 +616,6 @@ fn presented_pointer_integration_published_frame_drives_hover_press_leave_and_st
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(presented_pointer_integration_frame(70)));
     render.set_dirty(false);
@@ -712,7 +707,6 @@ fn presented_pointer_integration_damage_unions_old_and_new_paint_spans() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(presented_pointer_integration_frame(75)));
 
@@ -811,7 +805,6 @@ fn unchanged_pointer_appearance_skips_damage_inspection_in_a_ten_thousand_glyph_
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.set_current_frame(Some(frame));
     assert!(render.update_presented_pointer_motion(Some((0x42, 9_999.5, 5.0))));
@@ -1270,7 +1263,6 @@ fn visual_transitions_do_not_mutate_evaluator_press_capture() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let target = PresentedInteractionKey::new(PresentationId::new(11), InteractionId::new(99));
     render.capture_presented(Some(target));
@@ -1292,7 +1284,6 @@ fn cursor_leave_clears_hover_but_preserves_visual_and_input_capture() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let target = PresentedInteractionKey::new(PresentationId::new(11), InteractionId::new(99));
     render.capture_presented(Some(target));
@@ -1317,7 +1308,6 @@ fn tab_release_uses_the_original_capture_after_hover_moves_or_leaves() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.capture_presented(Some(captured));
     render.pointer_appearance.hover(Some(appearance_key(21, 1)));
@@ -1348,7 +1338,6 @@ fn blank_tab_band_capture_suppresses_release_without_fake_interaction() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.capture_presented(None);
 
@@ -1366,7 +1355,6 @@ fn captured_release_precedes_deferred_presentation_retirement() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.capture_presented(Some(target));
     assert_eq!(render.route_presentation_retirement(41), None);
@@ -1392,7 +1380,6 @@ fn cancellation_flushes_pinned_retirement_without_release() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.capture_presented(Some(target));
     render.chrome.interaction.toolbar_press_captured = true;
@@ -1417,7 +1404,6 @@ fn focus_cancellation_dirties_toolbar_and_compact_only_state() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.pointer_inside = true;
     render.chrome.interaction.toolbar_hovered = Some(1);
@@ -1444,7 +1430,6 @@ fn non_root_owner_clears_stale_root_chrome_hover() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.chrome.interaction.menu_bar_hovered = Some(1);
     render.chrome.interaction.compact_bar_menu_hovered = Some(2);
@@ -1464,7 +1449,6 @@ fn tab_capture_survives_tab_bar_removal_until_release() {
     let mut render = GuiFrameRenderState::new_without_device(
         0x42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     render.capture_presented(Some(captured));
 
@@ -1513,7 +1497,7 @@ fn nested_child_ime_cursor_area_uses_presented_root_relative_placement() {
     set_test_frame_placement(&mut nested, 0x51, 0x50, 15.0, 12.0, 2);
     assert!(render.update_child_frame(nested));
 
-    let area = app.ime_cursor_area_for_target(&crate::render_thread::cursor::CursorTarget::new(9, (7.0, 9.0, 8.0, 16.0), romacs_display_protocol::frame_glyphs::CursorStyle::FilledBox, 0x51));
+    let area = app.ime_cursor_area_for_target(&crate::render_thread::cursor::CursorTarget::new(9, (7.0, 9.0, 8.0, 16.0), 0x51));
 
     assert_eq!(
         area,
@@ -1541,7 +1525,6 @@ fn ensure_primary_frame(app: &mut RenderApp) -> Option<&mut GuiFrameRenderState>
                 .primary_window()
                 .map_or(1.0, |ws| ws.scale_factor()),
             false,
-            romacs_display_protocol::frame_time::observe_platform_now(),
         );
         if let Some(window_state) = app.frame_windows.primary_window_mut() {
             window_state.render = __render;

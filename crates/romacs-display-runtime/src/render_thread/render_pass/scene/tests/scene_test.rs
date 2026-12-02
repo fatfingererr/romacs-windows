@@ -11,6 +11,8 @@ mod frame_submission;
 #[path = "root_picture_reset_test.rs"]
 mod root_picture_reset;
 
+use romacs_display_protocol::types::DisplayFrameId;
+
 fn target(renderer: &WgpuRenderer) -> wgpu::Texture {
     renderer.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("runtime opacity regression target"),
@@ -41,7 +43,6 @@ fn draw_root(
         false,
         None,
         None,
-        None,
     );
 }
 #[test]
@@ -54,7 +55,7 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for applied-alpha admission");
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
     root.set_frame_identity(
@@ -161,7 +162,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
             &view,
             &root,
             false,
-            None,
             &style,
             false,
         )
@@ -232,7 +232,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
         &view,
         &root,
         false,
-        None,
         &style,
         false,
     )
@@ -252,7 +251,7 @@ fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for layer glow regression");
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = FrameGlyphBuffer::with_size(W as f32, H as f32);
     root.set_frame_identity(
         DisplayFrameId::new(42),
@@ -284,7 +283,7 @@ fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
         renderer.set_frame_sample(FrameSample::new(origin.plus(Duration::from_millis(millis)), Duration::ZERO));
         render.compositor.dirty = false;
         draw_root(&mut renderer, render, &view, &root);
-        render_frame_content_overlays(&mut renderer, (W, H), render, &view, &root, false, None, &style, false)
+        render_frame_content_overlays(&mut renderer, (W, H), render, &view, &root, false, &style, false)
             .unwrap();
         pixels(&renderer, &target)
     };
@@ -413,8 +412,7 @@ fn px(data: &[u8], x: u32, y: u32) -> [u8; 4] {
 fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for preparation regression");
-    let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false, origin);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
     root.set_frame_identity(
@@ -447,7 +445,6 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
             &view,
             &root,
             false,
-            None,
             &style,
             false
         ),
@@ -468,7 +465,6 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
         &view,
         &root,
         false,
-        None,
         &style,
         false,
     )
