@@ -9,15 +9,23 @@ idle for its workers to adopt (`crates/romacs-vm/src/world/save.rs`).
   from the save arena only inside a step, on the VM's thread. Anything that
   runs between two steps (a call, an allocation, a collection, a function
   definition) abandons the pass and drops its arena whole.
+- When an image is due is native and allocates nothing: idle for the
+  delay and a feature loaded since the last image; one refused as it began
+  is tried again only after a collection. Lisp runs only as a pass begins,
+  after a quiet half second; nothing stays asked between two waits
+  (`crates/romacs-vm-gui/src/live_image.rs`).
 - A pass holds nothing: input, process output, a terminal or a timer due
-  abandons it at once, and the session asks again at its next quiet moment
-  (`crates/romacs-vm-gui/src/live_image.rs`). The idle wait wakes when the
-  delay has passed, so a session with no timer due still asks.
+  abandons it at once. The idle wait wakes when the delay has passed.
 - Off a pass, routing an allocation costs one relaxed load, and a free
   looks for the save arena only in the build range that holds it.
 - A worker of a live image has the session as it was when the pass began.
   What was set since, it gets as arguments; a job whose `:require` names a
   feature the image lacks starts from the world (`lisp/vm/live-image.el`).
+  One zygote serves every image's feature set.
+- A worker runs nothing of the session's process: its processes read as
+  killed with no sentinel or filter, its exit hooks are gone. The image
+  before the last stays on disk while a worker may start from it, and one
+  that cannot open its image boots from the world, which stays.
 
 ## Tests
 - `cargo test -p romacs-vm --test live_image`: a copy in many steps, the

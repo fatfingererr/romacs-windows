@@ -7,18 +7,19 @@
 ;; a worker adopts it in place of the world the session booted from, so
 ;; what the session loaded and set up, its children have too.
 ;;
-;; The policy is here: a pass is asked for once the session has been idle
-;; for `romacs-live-image-idle-delay' seconds and loaded a feature its
-;; last image lacks (`romacs--live-image-idle').  The GUI's wait starts it at the
-;; next quiet moment and steps it; input, process output or a timer due
-;; abandons it, and the session asks again.  A worker starts from the image
-;; unless what it requires names a feature the image lacks
-;; (`romacs--live-image-for'); one that adopts it drops what the session's
-;; process held (`romacs--live-image-adopted').
+;; When one is due is native (`Vm::live_image_due'): the session restored
+;; from a world, idle for `romacs-live-image-idle-delay' seconds, and a
+;; feature loaded since the last image.  The GUI's wait then waits for a
+;; quiet moment, asks here where the image goes (`romacs--live-image-ask'),
+;; and steps its pass; input, process output or a timer due abandons it.
+;; A worker starts from the image unless what it requires names a feature
+;; the image lacks (`romacs--live-image-for'); one that adopts it drops
+;; what the session's process held (`romacs--live-image-adopted').
 ;;
 ;; A worker of the image has no compiled tree-sitter query: the copy keeps
 ;; a query's source and drops what it compiled to, so a tree-sitter mode's
-;; first use there compiles its queries again.
+;; first use there compiles its queries again.  Its parsers are deleted
+;; ones, whose runtime parsers stayed in the session's process.
 
 ;;; Code:
 
@@ -39,6 +40,10 @@ and writes it to `romacs-live-image-directory' from another thread.")
 (defvar romacs--live-image-features nil
   "The last live image's generation and its features, (GENERATION . FEATURES).")
 
+(defvar romacs--live-image-refused nil
+  "The generation of a live image a worker could not adopt
+\(`romacs--isolate-forget-world'): no worker starts from it again.")
+
 (defun romacs--live-image-directory ()
   "Where live images go: `romacs-live-image-directory', or its default."
   (or romacs-live-image-directory
@@ -55,39 +60,26 @@ the pass asked for last, as no pass is asked for while one runs."
       (setq romacs--live-image-features (cons (plist-get last :generation) romacs--live-image-asked-features)))
     last))
 
-(defun romacs--live-image-due-p ()
-  "Whether a pass may be asked for: none asked for or under way, no input
-waiting, and `features' not what the last image holds (the first is always
-due).  A child is warm by what its image loaded: what was set since, it
-gets as arguments."
-  (let ((state (romacs--live-image-state)))
-    (and (not (plist-get state :asked)) (not (plist-get state :running)) (not (input-pending-p))
-         (let ((held (and (romacs--live-image-last) romacs--live-image-features)))
-           (not (and held (eq (car features) (car (cdr held))) (= (length features) (length (cdr held)))))))))
-
-(defun romacs--live-image-idle ()
-  "The GUI's idle check: t once it asked for a pass of the live image, the
-seconds until one may be due, or nil.  Only a session restored from a
-world makes one, idle for `romacs-live-image-idle-delay' seconds, when
-`romacs--live-image-due-p' says so.  Until the delay has passed it reads
-nothing else: it runs after every command."
-  (let ((idle (and (numberp romacs-live-image-idle-delay) (eq isolate-boot 'world) isolate-world
-                   (current-idle-time))))
-    (when idle
-      (let ((left (- romacs-live-image-idle-delay (float-time idle))))
-        (cond ((> left 0) left)
-              ((romacs--live-image-due-p)
-               (setq romacs--live-image-asked-features (copy-sequence features))
-               (romacs--live-image-start (romacs--live-image-directory) (cdr isolate-world))
-               t))))))
+(defun romacs--live-image-ask ()
+  "Ask for the session's next live image, of `features' as they are now,
+written to `romacs--live-image-directory' and derived from the world the
+session restored.  The GUI's wait calls it once an image is due
+\(`Vm::live_image_due') and the session is quiet, and begins its pass at
+once.  The last image's features are noted first (`romacs--live-image-last')."
+  (romacs--live-image-last)
+  (setq romacs--live-image-asked-features (copy-sequence features))
+  (romacs--live-image-start (romacs--live-image-directory) (cdr isolate-world))
+  t)
 
 (defun romacs--live-image-for (require)
   "The session's last live image, as `romacs--live-image-last' gives it,
 when a worker for REQUIRE's features may start from it: the session booted
-from a world, the image's file is there, and the image holds every feature
-REQUIRE names.  Nil otherwise: the worker starts from the world."
+from a world, the image's file is there, no worker refused it, and it holds
+every feature REQUIRE names.  Nil otherwise: the worker starts from the
+world."
   (let ((image (and (eq isolate-boot 'world) isolate-world (romacs--live-image-last))))
-    (and image (file-exists-p (plist-get image :file))
+    (and image (not (eql (plist-get image :generation) romacs--live-image-refused))
+         (file-exists-p (plist-get image :file))
          (let ((held (cdr romacs--live-image-features)))
            (catch 'lacks
              (dolist (feature require image)
@@ -96,16 +88,14 @@ REQUIRE names.  Nil otherwise: the worker starts from the world."
 (defun romacs--live-image-adopted ()
   "In a worker restored from a live image: drop what the session's
 process held and this one does not, once.  Its timers, which would run
-here again; its processes, which are the session's children (the copy
-holds them ended); its workers and owners; its file watches; and its
-agent service, whose sockets are the session's."
-  (setq timer-list nil timer-idle-list nil)
-  (dolist (process (process-list))
-    (ignore-errors (delete-process process)))
+here again; its exit hooks, which would save the session's files and stop
+its servers from here; its workers and owners; its file watches; and its
+agent service, whose sockets are the session's.  Its processes left the
+process list as the image was restored, no sentinel run (`Vm::live_reinit')."
+  (setq timer-list nil timer-idle-list nil kill-emacs-hook nil)
   (setq romacs--isolates nil romacs--isolate-inbox nil romacs--isolate-waiting nil
         romacs--isolate-deferred nil romacs--isolate-forks nil)
-  (clrhash romacs--isolate-world-zygotes)
-  (clrhash romacs--isolate-live-zygotes)
+  (clrhash romacs--isolate-zygotes)
   (clrhash romacs--isolate-zygote-images)
   (setq romacs--inotify-watch-list nil)
   (dolist (variable '(romacs-agent-service--listeners romacs-agent-service--peers))

@@ -36,7 +36,10 @@ impl Vm {
     /// (WORLD false): a symbol written since its world's restore stays so,
     /// which the typing path and `romacs--written-p' read.
     fn at_rest_for_image(mut self, world: bool) -> Result<AtRest, String> {
-        self.world_quiescent()?;
+        // A live image's copy is at rest by its making (`world::save`).
+        if world {
+            self.world_quiescent()?;
+        }
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
@@ -141,9 +144,24 @@ impl Vm {
     /// What a process makes for itself, rebuilt in a VM restored from a
     /// live image (`world::save`): as `world_reinit`, but the buffers keep
     /// their directories and the environment lists their values, which are
-    /// the session's state, not its builder's.
+    /// the session's state, not its builder's. The session's processes,
+    /// which the copy holds ended, leave the process list without a word,
+    /// and read as killed with no sentinel or filter: none of the session's
+    /// runs here, whatever a job does with a process it holds.
     pub fn live_reinit(&mut self) {
         self.environment_snapshot = Some(crate::environment::snapshot());
+        let processes = self.slot(crate::subprocess::PROCESS_ALIST);
+        self.set_var(processes, Value::NIL);
+        let (killed, ignore) = (self.intern("signal"), self.intern("ignore"));
+        let processes: Vec<usize> = (0..self.objects.len())
+            .filter(|&at| matches!(self.objects[at], crate::data::Object::Process(_))).collect();
+        for at in processes {
+            if let crate::data::Object::Process(process) = self.objects.entry_mut(at) {
+                process.set(crate::subprocess::Slot::Status, killed);
+                process.set(crate::subprocess::Slot::Sentinel, ignore);
+                process.set(crate::subprocess::Slot::Filter, ignore);
+            }
+        }
         self.process_reinit();
     }
 
@@ -208,25 +226,31 @@ fn settled_root<T: super::safe::SnapshotSafe + super::safe::Schema>(mut vm: AtRe
         return Err("world image: the tables are not dense (collect compacting first)".into());
     }
     settle(&mut vm.0, &mut carry)?;
+    Ok(image_fields(vm, carry, key))
+}
+
+/// VM, at rest, and CARRY boxed as an image's root for KEY: the fields to
+/// write it with.
+fn image_fields<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: AtRest, carry: T, key: [u8; 32]) -> ImageFields {
     let [serials, writes] = crate::char_table::image_counters();
     let counters = [crate::expand::next_generated(), serials, writes, 0];
     let root = image_root(vm, carry);
-    Ok(ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
-                     carry_name: carry_name::<T>() })
+    ImageFields { len: 0, root, counters, executable: arena::executable_base(), key, carry: carry_tag::<T>(),
+                  carry_name: carry_name::<T>() }
 }
 
 /// The copy VM of a live image (`world::save`), on its writer's thread, in
-/// the save arena: made at rest (`Vm::rest_copy`), checked and settled as a
-/// world is but keeping its slots' write generations, and boxed as the
-/// image's root for KEY, with no carry. The fields to write it with
-/// (`arena::write_save`). A copy refused is given up whole, unread.
+/// the save arena: made at rest (`Vm::rest_copy`), its generations settled
+/// as a world's are (the minors' books it carries) but keeping its slots'
+/// write generations, and boxed as the image's root for KEY, with no carry.
+/// The fields to write it with (`arena::write_save`). What a world is
+/// checked for the copy holds by its making: its pass began on a VM at rest
+/// (`Vm::copy_at_rest`), what a world holds at rest it makes anew
+/// (`#[snapshot(at_rest)]`, `#[snapshot(fresh)]`), its tables are dense
+/// (`Table::copied`), and each map it makes has an allocation of its own.
 pub(crate) fn prepare_live(mut vm: Vm, key: [u8; 32]) -> Result<ImageFields, String> {
     vm.rest_copy();
-    if let Err(why) = vm.world_quiescent().and_then(|()| vm.require_no_l1_images()) {
-        std::mem::forget(vm);
-        return Err(why);
-    }
-    settled_root(vm.at_rest_for_image(false)?, (), key)
+    Ok(image_fields(vm.at_rest_for_image(false)?, (), key))
 }
 
 /// tmpfs's `f_type` (linux/magic.h).

@@ -1,9 +1,11 @@
-//! Live images in the GUI's command loop (`romacs_vm::world::save`):
-//! read_char's wait begins the pass Lisp asked for (lisp/vm/live-image.el)
-//! at the next quiet moment, `QUIET` with nothing to read, and steps it,
-//! each step at most `STEP` long. Input, a terminal, a process or a timer
-//! that comes meanwhile wakes the loop at once, which runs Lisp: the pass
-//! is abandoned, and Lisp asks again at the next idle.
+//! Live images in the GUI's command loop (`romacs_vm::world::save`): once
+//! one is due (`Vm::live_image_due`, native), read_char's wait waits for a
+//! quiet moment, `QUIET` with nothing to read; then Lisp says where the
+//! image goes (lisp/vm/live-image.el `romacs--live-image-ask`) and its pass
+//! begins at once, and the wait steps it, each step at most `STEP` long.
+//! Input, a terminal, a process or a timer that comes meanwhile wakes the
+//! loop at once, which runs Lisp: the pass is abandoned, and is due again
+//! at the next idle. Nothing stays asked between two waits.
 use crate::terminal_wait::{self, Wake};
 use crossbeam_channel::{Receiver, TryRecvError};
 use romacs_display_runtime::thread_comm::InputEvent;
@@ -25,17 +27,23 @@ const QUIET: Duration = Duration::from_millis(500);
 /// copied or something wakes the loop.
 pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
             timeout: Option<Duration>, processes: &[(RawFd, i16)]) -> Wake {
-    if !vm.live_image_wanted() || timeout.is_some_and(|timeout| timeout < QUIET) {
+    let copying = vm.live_image_copying();
+    let due = !copying && vm.live_image_due().is_some_and(|left| left.is_zero());
+    if !(copying || due) || timeout.is_some_and(|timeout| timeout < QUIET) {
         return terminal_wait::wait(input, terminal, timeout, processes);
     }
-    if !vm.live_image_copying() {
+    let timeout = if copying { timeout } else {
         match terminal_wait::wait(input, terminal, Some(QUIET), processes) {
             Wake::Timeout => {}
             wake => return wake,
         }
-    }
+        let timeout = timeout.map(|timeout| timeout.saturating_sub(QUIET));
+        if !begin(vm) {
+            return terminal_wait::wait(input, terminal, timeout, processes);
+        }
+        timeout
+    };
     let start = Instant::now();
-    let timeout = timeout.map(|timeout| timeout.saturating_sub(QUIET));
     loop {
         if let Some(wake) = ready(input, terminal, processes, timeout.is_some_and(|timeout| start.elapsed() >= timeout)) {
             vm.live_image_abandon(woke(&wake));
@@ -46,6 +54,20 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
         }
     }
     terminal_wait::wait(input, terminal, timeout.map(|timeout| timeout.saturating_sub(start.elapsed())), processes)
+}
+
+/// Ask Lisp where the image goes, then begin its pass on VM: whether one
+/// is under way. Lisp runs only here, once a pass is due and the session
+/// quiet.
+fn begin(vm: &mut Vm) -> bool {
+    match vm.eval_as_wait("(romacs--live-image-ask)") {
+        Ok(Some(_)) => vm.live_image_begin(),
+        Ok(None) => false,
+        Err(why) => {
+            vm.live_image_abandon(&why);
+            false
+        }
+    }
 }
 
 /// What wakes the loop now, without waiting: input first, then a terminal,

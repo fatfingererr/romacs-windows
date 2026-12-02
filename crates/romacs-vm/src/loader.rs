@@ -174,6 +174,7 @@ impl Vm {
             let old = self.var(slot);
             let cell_value = self.alloc_cons(feature, old);
             self.set_var(slot, cell_value);
+            self.live_image_feature_loaded();
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");

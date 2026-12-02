@@ -72,6 +72,8 @@ struct Pass {
     partial: ManuallyDrop<Partial>,
     guard: Guard,
     generation: u32,
+    /// The features loaded when it began (`Saver::features`).
+    features: u64,
     started: std::time::Instant,
     /// Each step's CPU time, in microseconds.
     cpu: Vec<u32>,
@@ -95,17 +97,31 @@ impl Guard {
 }
 
 /// This process's live images: the one asked for, the pass under way, the
-/// writer, and what the last ones did. Never copied (`Vm::live_image`).
+/// writer, what the last ones did, and when the next is due. Never copied
+/// (`Vm::live_image`).
 #[derive(Default)]
 pub(crate) struct Saver {
     asked: Option<Asked>,
     pass: Option<Pass>,
-    writer: Option<std::thread::JoinHandle<Result<Written, String>>>,
+    /// The writer of the last pass copied, and the features its pass began with.
+    writer: Option<(std::thread::JoinHandle<Result<Written, String>>, u64)>,
     last: Option<Written>,
+    /// The file of the image before the last, kept while a worker may still
+    /// be starting from it: the next image written replaces it.
+    previous: Option<PathBuf>,
     /// Passes begun: the last one's number is its image's generation.
     passes: u32,
     /// The slots of `romacs-live-image-idle-delay` and `isolate-world`, once found.
     slots: Option<(usize, usize)>,
+    /// The features loaded in this process (`provide`), counted: what makes
+    /// the next image due.
+    features: u64,
+    /// The feature count the last pass written, or refused by its writer,
+    /// began with: none is due again until a feature is loaded.
+    attempted: Option<u64>,
+    /// The collection epoch at which the last pass was refused as it began
+    /// (`Vm::copy_at_rest`): none is due again until a collection.
+    refused: Option<u64>,
     /// Passes abandoned, and why the last one was.
     abandoned: u64,
     why: Option<String>,
@@ -119,8 +135,8 @@ impl Saver {
 
     /// Begin a pass, the VM being GUARD now, its copier with room for SHARED
     /// shared allocations; abandoned at once when no save arena could be
-    /// opened. Its first step is its beginning, from BEGAN (wall and CPU
-    /// time) on.
+    /// opened, which a later pass tries again. Its beginning, from BEGAN
+    /// (wall and CPU time) on, is its first step.
     fn begin(&mut self, guard: Guard, shared: usize, began: (std::time::Instant, Duration)) {
         if let Err(why) = arena::open_save() {
             self.abandon(&why);
@@ -132,7 +148,7 @@ impl Saver {
         };
         self.passes = self.passes.saturating_add(1);
         let pass = Pass { copier: ManuallyDrop::new(copier), partial: ManuallyDrop::new(Partial::default()), guard,
-                          generation: self.passes, started: began.0, cpu: vec![cpu_since(began.1)] };
+                          generation: self.passes, features: self.features, started: began.0, cpu: vec![cpu_since(began.1)] };
         self.pass = Some(pass);
     }
 
@@ -148,15 +164,18 @@ impl Saver {
         self.abandoned += 1;
     }
 
-    /// The writer's outcome, once it ended.
+    /// The writer's outcome, once it ended: written or not, no pass is due
+    /// again until a feature is loaded since the one it wrote.
     fn poll_writer(&mut self) {
-        if self.writer.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
-            match self.writer.take().map(std::thread::JoinHandle::join) {
-                Some(Ok(Ok(written))) => self.last = Some(written),
-                Some(Ok(Err(why))) => self.why = Some(why),
-                Some(Err(_)) => self.why = Some("the live image's writer panicked".into()),
-                None => {}
+        let Some((writer, features)) = self.writer.take_if(|(writer, _)| writer.is_finished()) else { return };
+        self.attempted = Some(features);
+        match writer.join() {
+            Ok(Ok(written)) => {
+                self.previous = self.last.take().map(|last| last.path);
+                self.last = Some(written);
             }
+            Ok(Err(why)) => self.why = Some(why),
+            Err(_) => self.why = Some("the live image's writer panicked".into()),
         }
     }
 
@@ -202,7 +221,7 @@ impl Saver {
     /// frees.
     fn finish(&mut self, copy: Vm, cpu: Duration) {
         let (Some(pass), Some(asked)) = (self.pass.take(), self.asked.take()) else { return };
-        let Pass { copier, partial, generation, started, cpu: mut steps, .. } = pass;
+        let Pass { copier, partial, generation, features, started, cpu: mut steps, .. } = pass;
         let shared = copier.shared_count();
         let copy = {
             let _routing = arena::Routing::begin();
@@ -210,15 +229,18 @@ impl Saver {
         };
         steps.push(cpu_since(cpu));
         let report = Report { steps: steps.len(), cpu: quantiles(steps), elapsed: started.elapsed(), shared, written: Duration::ZERO };
-        let previous = self.last.as_ref().map(|written| written.path.clone());
+        // The image before the last: the last stays while a worker may still
+        // be starting from it.
+        let replaced = self.previous.clone();
         let spawned = std::thread::Builder::new().name("romacs-live-image".into())
             // HOST(pure): starts a thread of this process, no outside resource (rule 5)
-            .spawn(move || write(copy, &asked, generation, previous, report));
+            .spawn(move || write(copy, &asked, generation, replaced, report));
         match spawned {
-            Ok(writer) => self.writer = Some(writer),
+            Ok(writer) => self.writer = Some((writer, features)),
             Err(error) => {
                 // The copy went with the closure the spawn dropped.
                 arena::close_save();
+                self.attempted = Some(features);
                 self.why = Some(format!("no writer thread: {error}"));
             }
         }
@@ -280,20 +302,31 @@ fn image_path(dir: &std::path::Path, generation: u32) -> PathBuf {
     dir.join(format!("live-{}.{generation}.rwi", std::process::id()))
 }
 
+/// The save arena, closed when this goes: as its writer ends, or as a
+/// panic unwinds it, so a later pass may open one.
+struct Closing;
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        arena::close_save();
+    }
+}
+
 /// Write COPY as the live image ASKED for, at GENERATION, replacing the
-/// image PREVIOUS: settled in the arena, written to a temporary file that
+/// image REPLACED: settled in the arena, written to a temporary file that
 /// is synced and renamed into place. The arena is dropped either way.
-fn write(copy: Copy, asked: &Asked, generation: u32, previous: Option<PathBuf>, mut report: Report) -> Result<Written, String> {
+fn write(copy: Copy, asked: &Asked, generation: u32, replaced: Option<PathBuf>, mut report: Report) -> Result<Written, String> {
     crate::host::assert_off_mutator();
+    let closing = Closing;
     // HOST(Instant::now, pure): the writer's start, for the pass's report
     let start = std::time::Instant::now();
     let key = live_key(&asked.world, generation);
     let written = write_copy(copy, &asked.dir, generation, key);
-    arena::close_save();
+    drop(closing);
     let (path, bytes) = written?;
-    if let Some(previous) = previous.filter(|previous| *previous != path) {
+    if let Some(replaced) = replaced.filter(|replaced| *replaced != path) {
         // HOST(thread): the writer's thread, which holds no session's Vm, removes the image it replaces
-        let _ = crate::host::remove_file(previous);
+        let _ = crate::host::remove_file(replaced);
     }
     report.written = start.elapsed();
     // HOST(SystemTime::now, pure): when the image was written, for its report
@@ -336,17 +369,23 @@ fn write_copy(copy: Copy, dir: &std::path::Path, generation: u32, key: [u8; 32])
 }
 
 impl Vm {
-    /// Ask for live images written to DIR, derived from the world WORLD:
-    /// the next idle starts a pass (`live_image_step`).
+    /// Ask for a live image written to DIR, derived from the world WORLD
+    /// (`romacs--live-image-start`): `live_image_begin` begins its pass.
     pub(crate) fn live_image_ask(&mut self, dir: PathBuf, world: [u8; 32]) {
         self.live_image.asked = Some(Asked { dir, world });
     }
 
-    /// One step of the live image asked for, of at most BUDGET: a pass
-    /// begins when none runs or writes, and the VM is at rest
-    /// (`copy_at_rest`). The command loop's idle calls it while no input
-    /// waits (romacs-vm-gui).
-    pub fn live_image_step(&mut self, budget: Duration) -> Stepped {
+    /// Note a feature loaded (`provide`): the next live image is due.
+    pub(crate) fn live_image_feature_loaded(&mut self) {
+        self.live_image.features = self.live_image.features.wrapping_add(1);
+    }
+
+    /// Begin the pass of the live image Lisp just asked for
+    /// (lisp/vm/live-image.el `romacs--live-image-ask`), when the VM is at
+    /// rest (`copy_at_rest`); a refused one is not due again until a
+    /// collection. Whether a pass is under way: the command loop's quiet
+    /// moment then steps it (romacs-vm-gui's `live_image`).
+    pub fn live_image_begin(&mut self) -> bool {
         let mut saver = std::mem::take(&mut self.live_image);
         saver.poll_writer();
         if saver.wants_start() {
@@ -359,48 +398,61 @@ impl Vm {
                     let shared = saver.last.as_ref().map_or(2 * self.functions.len(), |last| last.pass.shared + last.pass.shared / 8);
                     saver.begin(Guard::of(self), shared, began);
                 }
-                Err(why) => saver.abandon(&why),
+                Err(why) => {
+                    saver.refused = Some(self.allocation.since);
+                    saver.abandon(&why);
+                }
             }
+        } else {
+            saver.asked = None;
         }
+        self.live_image = saver;
+        self.live_image_copying()
+    }
+
+    /// One step of the pass under way, of at most BUDGET. The command
+    /// loop's idle calls it while no input waits (romacs-vm-gui).
+    pub fn live_image_step(&mut self, budget: Duration) -> Stepped {
+        let mut saver = std::mem::take(&mut self.live_image);
+        saver.poll_writer();
         let stepped = saver.step(self, budget);
         self.live_image = saver;
         stepped
     }
 
-    /// Abandon the live image's pass under way, or the one asked for, for
-    /// WHY: the command loop's, as input, process output or a timer comes
-    /// (romacs-vm-gui's `live_image`).
+    /// Abandon the live image's pass under way for WHY: the command
+    /// loop's, as input, process output or a timer comes (romacs-vm-gui's
+    /// `live_image`).
     pub fn live_image_abandon(&mut self, why: &str) {
-        if self.live_image_wanted() {
+        if self.live_image.asked.is_some() || self.live_image.pass.is_some() {
             self.live_image.abandon(why);
         }
     }
 
-    /// Whether a live image's pass runs or is asked for: the command loop's
-    /// idle steps it before it blocks.
-    #[must_use]
-    pub fn live_image_wanted(&self) -> bool {
-        self.live_image.asked.is_some() || self.live_image.pass.is_some()
-    }
-
-    /// How long until the session has been idle for
-    /// `romacs-live-image-idle-delay` seconds, zero once it has: when the
-    /// command loop's idle check asks Lisp whether to make a live image
-    /// (`romacs--live-image-idle'), and when its wait must wake to ask. None
-    /// while it is not idle, a pass is asked for or under way, the session
-    /// was restored from no world (`isolate-world`), or the delay is no
-    /// number. Native, as that check runs every millisecond a paint is in
-    /// flight.
+    /// How long until a live image is due, zero once it is: the session
+    /// restored from a world (`isolate-world`), idle for
+    /// `romacs-live-image-idle-delay` seconds, no pass under way or being
+    /// written, a feature loaded since the last pass written or refused by
+    /// its writer, and a collection since the last refused as it began.
+    /// None while it is not due for any other reason than time. Native and
+    /// allocating nothing: the command loop asks at every idle check and
+    /// every millisecond a paint is in flight.
     pub fn live_image_due(&mut self) -> Option<Duration> {
-        let since = self.idle_since.filter(|_| !self.live_image_wanted())?;
-        let (delay, world) = match self.live_image.slots {
+        let since = self.idle_since?;
+        self.live_image.poll_writer();
+        let saver = &self.live_image;
+        if saver.asked.is_some() || saver.pass.is_some() || saver.writer.is_some()
+            || saver.attempted == Some(saver.features) || saver.refused == Some(self.allocation.since) {
+            return None;
+        }
+        let (delay, world) = match saver.slots {
             Some(slots) => slots,
             None => {
                 let slots = (self.slot("romacs-live-image-idle-delay"), self.slot("isolate-world"));
                 *self.live_image.slots.insert(slots)
             }
         };
-        if self.var(world) == crate::Value::NIL {
+        if matches!(self.var(world), crate::Value::NIL | crate::Value::UNBOUND) {
             return None;
         }
         let delay = self.var(delay);
@@ -437,6 +489,11 @@ impl Vm {
             ("regions", self.regions_empty()),
             // A mapped body reads the code image, which is never dropped.
             ("image", self.image.is_none()),
+            // What the copy carries as it is, which a restore needs at rest:
+            // the dynamic boundaries, and no cache a failed build left
+            // unclaimed until the next collection.
+            ("boundaries", self.boundaries_at_rest()),
+            ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no live image: {field} is not at rest"));

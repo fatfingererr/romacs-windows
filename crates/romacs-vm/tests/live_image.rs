@@ -1,7 +1,9 @@
 //! Live images (`romacs_vm::world::save`): a VM copied in steps into the
 //! save arena and written as an image, which another process of this test
 //! binary adopts. The copy holds what the VM held, kind by kind, and the
-//! VM is the same after a pass, completed or abandoned.
+//! VM is the same after a pass, completed or abandoned. A worker of the
+//! image runs none of the session's sentinels or exit hooks, and an image
+//! is due again only once a feature is loaded.
 use romacs_vm::Vm;
 use romacs_vm::world::arena::{self, Arena};
 use romacs_vm::world::save::Stepped;
@@ -41,9 +43,17 @@ fn counts(vm: &Vm) -> Vec<(String, u64)> {
 
 /// A VM with something of each kind a session holds: conses, strings, a
 /// vector, a hash table, a closure, a buffer with text, and garbage, so its
-/// tables have holes.
-fn session() -> Vm {
+/// tables have holes; and a process whose sentinel, as the exit hook, would
+/// write MARKS: what a worker of its image must never run.
+fn session(marks: &Path) -> Vm {
     let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let sentinel = marks.join("sentinel");
+    let exit = marks.join("exit");
+    eval(&mut vm, &format!("(progn (setq exec-suffixes '(\"\") exec-path '(\"/usr/bin\" \"/bin\"))
+                                   (setq live-sleeper (make-process :name \"live-sleeper\" :command '(\"sleep\" \"60\")
+                                      :sentinel (lambda (_p _e) (write-region \"ran\" nil {sentinel:?}))))
+                                   (setq kill-emacs-hook (list (lambda () (write-region \"ran\" nil {exit:?})))) t)"));
     eval(&mut vm, "(progn (setq live-list (list 1 2 \"three\") live-vector (make-vector 3 'x) live-table (make-hash-table :test 'equal))
                    (puthash \"key\" live-list live-table)
                    (fset 'live-function (let ((n 41)) (lambda () (setq n (1+ n)))))
@@ -54,9 +64,20 @@ fn session() -> Vm {
     vm
 }
 
-/// Ask VM for a live image in DIR: the first step starts its pass.
+/// Ask VM for a live image in DIR, and begin its pass, as the GUI's quiet
+/// moment does.
 fn ask(vm: &mut Vm, dir: &Path) {
     eval(vm, &format!("(romacs--live-image-start {:?} {:?})", dir.to_str().unwrap(), hex(&WORLD)));
+    // The last arena closed may still be given back: begin once it is.
+    let start = Instant::now();
+    loop {
+        if vm.live_image_begin() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no pass began: {}", eval(vm, "(romacs--live-image-state)"));
+        std::thread::sleep(Duration::from_millis(5));
+        eval(vm, &format!("(romacs--live-image-start {:?} {:?})", dir.to_str().unwrap(), hex(&WORLD)));
+    }
 }
 
 /// Step the pass VM was asked for until its image is written: the steps
@@ -95,11 +116,15 @@ fn adopt(image: &Json) {
     // As the image holds it, before this process makes its own state.
     let counts = counts(&vm);
     vm.live_reinit();
+    // The session's processes are gone without a sentinel, and its exit
+    // hooks with them: a worker's end runs none of the session's.
+    let ended = eval(&mut vm, "(progn (romacs--live-image-adopted) (run-hooks 'kill-emacs-hook)
+                               (list (process-list) (process-status live-sleeper) kill-emacs-hook))");
     let held = eval(&mut vm, "(list live-list (gethash \"key\" live-table) live-vector (funcall 'live-function)
                               (with-current-buffer \"live\" (buffer-string)) (romacs--written-p 'live-list))");
     // And it runs: what it makes now is its own.
     let fresh = eval(&mut vm, "(progn (setq live-new (make-list 3 'y)) (garbage-collect) (list live-new (funcall 'live-function)))");
-    println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh}));
+    println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh, "ended": ended}));
 }
 
 fn act_in_role() -> bool {
@@ -124,7 +149,7 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
         return;
     }
     let dir = scratch();
-    let mut vm = session();
+    let mut vm = session(&dir);
     ask(&mut vm, &dir);
     let before = counts(&vm);
     // A budget that ends each step at its first look at the clock: many steps.
@@ -139,6 +164,9 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     assert_eq!(adopted["counts"], json!(before), "the image holds every kind as the VM did");
     assert_eq!(adopted["held"], "((1 2 \"three\") (1 2 \"three\") [x x x] 42 \"some text in a buffer\" t)");
     assert_eq!(adopted["fresh"], "((y y y) 43)");
+    assert_eq!(adopted["ended"], "(nil signal nil)", "no process, no exit hook of the session's in its worker");
+    assert!(!dir.join("sentinel").exists() && !dir.join("exit").exists(), "no sentinel or exit hook ran");
+    assert_eq!(eval(&mut vm, "(process-status live-sleeper)"), "run", "the session's process lives on");
     // Something runs between two steps: the pass is abandoned, and the VM
     // is as the run left it.
     ask(&mut vm, &dir);
@@ -153,11 +181,39 @@ fn a_live_image_holds_the_vm_and_a_worker_adopts_it() {
     ask(&mut vm, &dir);
     assert_eq!(vm.live_image_step(Duration::ZERO), Stepped::Copying);
     vm.live_image_abandon("input arrived");
-    assert!(!vm.live_image_wanted() && arena::save_census().is_none(), "an abandoned pass ends at once");
-    // The next image holds the new value; the previous image is gone.
+    assert!(!vm.live_image_copying() && arena::save_census().is_none(), "an abandoned pass ends at once");
+    // The next image holds the new value; the one before stays while a
+    // worker may still be starting from it, until the image after.
     ask(&mut vm, &dir);
     let (_, next) = pass(&mut vm, Duration::from_millis(1));
     assert!(next["generation"].as_u64() > image["generation"].as_u64());
-    assert!(!Path::new(image["file"].as_str().unwrap()).exists(), "one generation is kept");
+    assert!(Path::new(image["file"].as_str().unwrap()).exists(), "the image before the last is kept");
+    ask(&mut vm, &dir);
+    let (_, third) = pass(&mut vm, Duration::from_millis(1));
+    assert!(!Path::new(image["file"].as_str().unwrap()).exists() && Path::new(next["file"].as_str().unwrap()).exists(),
+            "two images are kept: {third}");
+    eval(&mut vm, "(delete-process live-sleeper)");
+    drop(vm);
+    // One save arena a process: the next VM's passes after this one's.
+    due(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image is due once the session has been idle for its delay, restored
+/// from a world, with a feature loaded since its last image; not again
+/// until another is. Native: nothing of it runs Lisp.
+fn due(dir: &Path) {
+    let mut vm = Vm::new();
+    eval(&mut vm, "(progn (setq romacs-live-image-idle-delay 0) (romacs--set-idle t) t)");
+    assert_eq!(vm.live_image_due(), None, "not restored from a world");
+    eval(&mut vm, "(progn (setq isolate-world '(\"store\" . \"key\")) (romacs--set-idle t) t)");
+    assert_eq!(vm.live_image_due(), Some(Duration::ZERO), "the first is due");
+    ask(&mut vm, dir);
+    pass(&mut vm, Duration::from_millis(1));
+    eval(&mut vm, "(romacs--set-idle t)");
+    assert_eq!(vm.live_image_due(), None, "an image written is not due again");
+    eval(&mut vm, "(progn (provide 'live-image-test-feature) (romacs--set-idle t) t)");
+    assert_eq!(vm.live_image_due(), Some(Duration::ZERO), "a feature loaded makes the next due");
+    eval(&mut vm, "(progn (setq romacs-live-image-idle-delay 30) (romacs--set-idle t) t)");
+    assert!(vm.live_image_due().is_some_and(|left| left > Duration::from_secs(20)), "due once the delay has passed");
 }

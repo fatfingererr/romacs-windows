@@ -12,7 +12,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 type Result<T> = std::result::Result<T, Fault>;
 
 /// Vprocess_alist: ((NAME . PROCESS) ...), newest first.
-const ALIST: &str = "#:vm2-process-alist";
+const ALIST: &str = crate::subprocess::PROCESS_ALIST;
 const MAIN_THREAD: &str = "#:vm2-main-thread";
 
 fn fixnum(n: i64) -> Value {

@@ -29,30 +29,22 @@ pub struct Idle {
 /// busy connection never starves the workers, ripe timers, the idle
 /// auto-save (SAVE),
 /// then, on a pass where none of those ran and no message waits to be
-/// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el)
-/// and, with LIVE (the session idle for its live images' delay,
-/// `Vm::live_image_due`), whether to ask for a live image, whose pass the
-/// wait then steps (`romacs--live-image-idle', lisp/vm/live-image.el).
-/// Until that delay has passed, the wait wakes when it does.
+/// shown, whether to collect (`romacs--idle-collect', lisp/vm/keyboard.el).
 macro_rules! idle_form {
-    ($save:literal, $live:literal) => {
+    ($save:literal) => {
         concat!("(let* ((notified (romacs--file-notify-idle))
                   (processes (romacs--process-idle)) (isolates (romacs--isolate-idle))
                   (output (or processes isolates notified)) (check (romacs--timer-check-idle))
                   (save ", $save, ")
                   (ran (or output (car check) (eq save t)))
                   (message (not (eq (current-message) (and (boundp 'romacs--echo-shown) romacs--echo-shown))))
-                  (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))", $live, "
+                  (collect (and (not ran) (not message) (fboundp 'romacs--idle-collect) (romacs--idle-collect)))
                   (delays (delq nil (list (and (numberp save) save) (cdr check) (and (numberp collect) collect)))))
              (list ran message (and delays (ceiling (* (apply #'min delays) 1e6))) (eq collect t)))")
     };
 }
-const IDLE: &str = idle_form!("nil", "");
-const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))", "");
-const IDLE_LIVE: &str = idle_form!("nil", "
-                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))");
-const IDLE_AUTO_SAVE_LIVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))", "
-                  (live (and (not ran) (not message) (not (eq collect t)) (fboundp 'romacs--live-image-idle) (romacs--live-image-idle)))");
+const IDLE: &str = idle_form!("nil");
+const IDLE_AUTO_SAVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-save) (romacs--idle-auto-save))");
 
 /// With AUTO_SAVE, the idle auto-save (lisp/vm/keyboard.el) is checked
 /// too, once the command loop's Lisp half is installed, and its delay joins
@@ -68,14 +60,7 @@ const IDLE_AUTO_SAVE_LIVE: &str = idle_form!("(and (fboundp 'romacs--idle-auto-s
 /// typed as it began or left by a timer (`with-local-quit`), is the next
 /// key read, and the pass counts as having run.
 pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
-    let live = vm.live_image_due().is_some_and(|left| left.is_zero());
-    let form = match (auto_save, live) {
-        (false, false) => IDLE,
-        (true, false) => IDLE_AUTO_SAVE,
-        (false, true) => IDLE_LIVE,
-        (true, true) => IDLE_AUTO_SAVE_LIVE,
-    };
-    let Some(value) = vm.eval_as_wait(form)? else {
+    let Some(value) = vm.eval_as_wait(if auto_save { IDLE_AUTO_SAVE } else { IDLE })? else {
         return Ok(Idle { ran: true, message: false, delay: None });
     };
     let (ran, rest) = value.cons_pair()?;
@@ -87,9 +72,10 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
     if !rest.cons_pair()?.0.is_nil() {
         vm.collect_garbage_until_key();
     }
-    // Idleness began in the form (`romacs--timer-check-idle'): a form that
-    // did not ask about a live image wakes once its delay has passed.
-    let delay = if live { delay } else { sooner(delay, vm.live_image_due()) };
+    // Idle from the form on (`romacs--timer-check-idle'): until a live
+    // image is due, the wait wakes when it will be; once it is, the wait
+    // begins its pass at the next quiet moment (`live_image::wait`).
+    let delay = sooner(delay, vm.live_image_due().filter(|left| !left.is_zero()));
     Ok(Idle { ran, message, delay })
 }
 
@@ -134,11 +120,14 @@ mod tests {
         assert_eq!(idle(&mut vm, true).unwrap(), Idle { ran: false, message: false, delay: None });
         vm.timer_stop_idle();
         // A session restored from a world wakes when its live image's delay
-        // has passed, with no timer to wake it, and asks then.
+        // has passed, with no timer to wake it (`live_image::wait` begins
+        // its pass then); one from no world never does.
         printed(&mut vm, "(setq isolate-world '(\"store\" . \"key\") romacs-live-image-idle-delay 30)");
         let live = idle(&mut vm, true).unwrap();
         assert!(!live.ran && live.delay.is_some_and(|d| d > Duration::from_secs(20) && d <= Duration::from_secs(30)), "{live:?}");
         printed(&mut vm, "(setq isolate-world nil)");
+        vm.timer_stop_idle();
+        assert_eq!(idle(&mut vm, true).unwrap().delay, None, "no world, no live image");
         vm.timer_stop_idle();
         // Ordinary timers: the ripe one runs once; the next delay is the far one's.
         printed(&mut vm, "(run-with-timer 0 nil (lambda () (push 'ordinary probe)))

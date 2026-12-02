@@ -76,10 +76,17 @@ impl Drop for Routing {
 
 /// Open the save arena: a memory file mapped shared at a random address in
 /// BUILD, as large as an arena reserves. Why not, when one is open, the
-/// heap is no arena, or no range could be had.
+/// last one is still being given back (a wait the caller never makes: it
+/// tries again later), the heap is no arena, or no range could be had.
 pub fn open_save() -> Result<(), String> {
-    if let Some(closing) = CLOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-        let _ = closing.join();
+    {
+        let mut closing = CLOSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if closing.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            return Err("the last save arena is still being given back".into());
+        }
+        if let Some(closed) = closing.take() {
+            let _ = closed.join();
+        }
     }
     if state() != ARENA {
         return Err("the heap is no arena".into());

@@ -33,6 +33,10 @@ pub(crate) enum Slot {
 }
 pub(crate) const SLOTS: usize = Slot::Thread as usize + 1;
 
+/// The hidden variable that holds GNU's `Vprocess_alist`: (NAME . PROCESS)
+/// for every process `process-list` names.
+pub(crate) const PROCESS_ALIST: &str = "#:vm2-process-alist";
+
 /// A process object. Its descriptors live in [`Table`] under `serial`, so a
 /// moved or copied object never owns an OS resource.
 #[derive(Clone, romacs_snapshot::Snapshot)]

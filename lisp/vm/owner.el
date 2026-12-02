@@ -81,15 +81,12 @@ call fails the owner is `refused', and killed: a zygote refused meanwhile
 process; `isolate-zygote-refused' when REQUIRE's zygote was refused.
 
 The owner starts with the session as its last live image held it
-\(lisp/vm/live-image.el), variables set and containers changed since
-included; from then on it sees only what its calls give it, as an Erlang
-process does.  When REQUIRE names a feature the image lacks, it starts
-from the world, as without an image."
-  (romacs--isolate-from-image require (lambda () (owner--spawn-from require))))
-
-(defun owner--spawn-from (require)
-  "`owner--spawn' of REQUIRE, from the zygotes `romacs--isolate-zygotes' holds."
-  (let* ((zygote (gethash require romacs--isolate-zygotes))
+\(lisp/vm/live-image.el), not what was set or changed since; from then on
+it sees only what its calls give it, as an Erlang process does.  When
+REQUIRE names a feature the image lacks, it starts from the world, as
+without an image (`romacs--isolate-zygote-key')."
+  (let* ((key (romacs--isolate-zygote-key require))
+         (zygote (gethash key romacs--isolate-zygotes))
          ;; One gone or stale is replaced, and counts until it is reaped.
          (usable (and zygote (memq (aref zygote 3) '(preparing ready))
                       (not (romacs--isolate-gone-p (aref zygote 1)))
@@ -101,8 +98,8 @@ from the world, as without an image."
     ;; refused at once.  Owners count against `isolate-process-limit'
     ;; among themselves and the pool's processes, and end no worker for
     ;; room (`romacs--isolate-admission').
-    (unless (and (romacs--isolate-admit-p 'owner require (if usable 1 2))
-                 (setq zygote (romacs--isolate-zygote-for require t)))
+    (unless (and (romacs--isolate-admit-p 'owner key (if usable 1 2))
+                 (setq zygote (romacs--isolate-zygote-for key t)))
       (signal 'isolate-process-limit (list (length romacs--isolates) (isolate--process-limit))))
     (let* ((isolate (romacs--isolate-zygote-child zygote))
            (start (progn (aset isolate 10 'owner)
