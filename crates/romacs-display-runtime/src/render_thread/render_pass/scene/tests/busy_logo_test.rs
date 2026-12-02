@@ -69,3 +69,58 @@ fn busy_logo_keeps_its_pixels_and_pulses_only_in_opacity() {
         assert_eq!(capture(&mut renderer, &render, &frame, first), hidden);
     }
 }
+
+fn contrast(pixel: &[u8], background: u32) -> f32 {
+    let light = |color: Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b + 0.05;
+    let mark = light(Color::from_pixel(u32::from_be_bytes([
+        255, pixel[2], pixel[1], pixel[0],
+    ])));
+    let back = light(Color::from_pixel(background));
+    mark.max(back) / mark.min(back)
+}
+
+#[test]
+fn busy_logo_preserves_readback_contrast_on_an_opaque_backing() {
+    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
+        .expect("GPU required for the busy logo");
+    let mut render = GuiFrameRenderState::new_without_device(42, false);
+    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    frame.char_width = 8.0;
+    frame.panes.push(Pane {
+        bounds: Rect::new(4.0, 4.0, 68.0, 44.0),
+        radius: 5.0,
+        edge: None,
+        dim: 0.0,
+    });
+    let start = observe_platform_now();
+    render.overlays.busy_since = Some(start);
+    let first = FrameSample::new(start, Duration::ZERO);
+    let crest = FrameSample::new(start, Duration::from_millis(900));
+    for (foreground, background, can_dim) in [
+        (0x88_39_ef, 0xef_f1_f5, true),
+        (0x26_8b_d2, 0x00_2b_36, true),
+        (0xbb_bb_bb, 0xff_ff_ff, false),
+    ] {
+        frame.background = Color::from_pixel(background);
+        frame.busy_logo_foreground = Some(Color::from_pixel(foreground));
+        let dim = capture(&mut renderer, &render, &frame, first);
+        let bright = capture(&mut renderer, &render, &frame, crest);
+        let plate = ((14 * W + 36) * 4) as usize;
+        let [_, r, g, b] = background.to_be_bytes();
+        assert_eq!(&dim[plate..plate + 4], &[b, g, r, 255]);
+        if can_dim {
+            let trough = dim
+                .chunks_exact(4)
+                .filter(|pixel| pixel[3] == 255)
+                .map(|pixel| contrast(pixel, background))
+                .fold(1.0, f32::max);
+            assert!(
+                trough >= 3.0,
+                "readback contrast for {foreground:06x}: {trough}"
+            );
+            assert_ne!(dim, bright);
+        } else {
+            assert_eq!(dim, bright, "a face below 3:1 stays at full strength");
+        }
+    }
+}

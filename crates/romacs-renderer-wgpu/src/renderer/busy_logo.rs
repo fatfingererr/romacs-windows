@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const MARK_HEIGHT: f32 = 24.0;
 const PERIOD: f64 = 1.8;
+const MIN_OPACITY: f32 = 0.55;
+const MIN_CONTRAST: f32 = 3.0;
 
 struct Outline {
     path: &'static str,
@@ -77,9 +79,43 @@ fn mark_rect(
     (x >= pane.x * scale && y >= pane.y * scale).then(|| Rect::new(x, y, w, h))
 }
 
-fn opacity(age: Duration) -> f32 {
+fn luminance(color: Color) -> f32 {
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+}
+
+fn displayed_luminance(fg: Color, bg: Color, opacity: f32) -> f32 {
+    let blend = |fg: f32, bg: f32| Color::linear_component_to_srgb_u8((fg - bg) * opacity + bg);
+    let pixel = u32::from_be_bytes([255, blend(fg.r, bg.r), blend(fg.g, bg.g), blend(fg.b, bg.b)]);
+    luminance(Color::from_pixel(pixel))
+}
+
+fn minimum_opacity(fg: Color, bg: Color) -> f32 {
+    let (fore, back) = (luminance(fg), luminance(bg));
+    let target = if fore >= back {
+        MIN_CONTRAST * (back + 0.05) - 0.05
+    } else {
+        (back + 0.05) / MIN_CONTRAST - 0.05
+    };
+    // Both the blend and relative luminance are linear in the renderer's RGB space.
+    let floor = ((target - back) / (fore - back)).clamp(MIN_OPACITY, 1.0);
+    let meets_floor = |opacity| {
+        let shown = displayed_luminance(fg, bg, opacity);
+        (shown.max(back) + 0.05) >= MIN_CONTRAST * (shown.min(back) + 0.05)
+    };
+    if floor == 1.0 || meets_floor(floor) {
+        return floor;
+    }
+    // A blend at exactly 3:1 may round toward the plate in the sRGB target.
+    let first = (floor * 255.0).ceil() as u8;
+    (first..255)
+        .map(|step| f32::from(step) / 255.0)
+        .find(|&opacity| meets_floor(opacity))
+        .unwrap_or(1.0)
+}
+
+fn opacity(age: Duration, minimum: f32) -> f32 {
     let phase = age.as_secs_f64().rem_euclid(PERIOD) * (std::f64::consts::TAU / PERIOD);
-    0.775 - 0.225 * phase.cos() as f32
+    minimum + (1.0 - minimum) * (1.0 - phase.cos() as f32) * 0.5
 }
 
 impl WgpuRenderer {
@@ -124,7 +160,16 @@ impl WgpuRenderer {
         let fg = frame
             .busy_logo_foreground
             .unwrap_or_else(|| frame.resolved_face(FaceId::of_default()).fg);
-        let tint = [fg.r, fg.g, fg.b, fg.a * opacity(age)];
+        let background = Color {
+            a: 1.0,
+            ..frame.background
+        };
+        let tint = [
+            fg.r,
+            fg.g,
+            fg.b,
+            opacity(age, minimum_opacity(fg, background)),
+        ];
         let mark = textured_quad_vertices(rect.x, rect.y, rect.width, rect.height, 0.0, 1.0).map(
             |mut vertex| {
                 vertex.color = tint;
@@ -138,10 +183,7 @@ impl WgpuRenderer {
             rect.y - 2.0,
             rect.width + 4.0,
             rect.height + 4.0,
-            &Color {
-                a: 0.96,
-                ..frame.background
-            },
+            &background,
         );
         self.draw_busy_tile(view, screen, &mark, &backing, &texture);
     }
