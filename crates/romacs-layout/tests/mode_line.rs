@@ -81,18 +81,24 @@ fn busy_logo_areas_follow_all_windows_showing_the_owner() {
         snapshot.id = index as u64 + 1;
         PlacedWindowSnapshot { x: 100 * index as u32, y: 0, buffer_id: Some(id), snapshot }
     }).collect();
-    let snapshot = FrameSnapshot {
+    let mut snapshot = FrameSnapshot {
         font_selection: Default::default(), font_alternatives: Default::default(),
         fontsets: Default::default(), no_font: Default::default(), width: 300, height: 65,
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
         status_bar: None, windows,
     };
-    let (frame, _) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
+    let mut layout = romacs_layout::LayoutEngine::new().unwrap();
+    let (frame, _) = layout.layout_frame(&snapshot, 1, None).unwrap();
     let x = |owners: &[u64]| frame.busy_logo_areas(owners).map(|area| area.x).collect::<Vec<_>>();
     assert_eq!(x(&[31]), vec![0.0, 100.0]);
     assert_eq!(x(&[47]), vec![200.0]);
     assert!(x(&[99]).is_empty());
     assert_eq!(x(&[]), vec![200.0]);
+    // Text, faces and geometry can all match after switching buffers.
+    snapshot.windows[1].buffer_id = Some(47);
+    let (switched, _) = layout.layout_frame(&snapshot, 2, None).unwrap();
+    assert_eq!(switched.busy_logo_areas(&[31]).map(|area| area.x).collect::<Vec<_>>(), vec![0.0]);
+    assert_eq!(switched.busy_logo_areas(&[47]).map(|area| area.x).collect::<Vec<_>>(), vec![100.0, 200.0]);
 }
 
 #[test]
