@@ -207,16 +207,24 @@ This requires either the macOS \"open\" command, or the freedesktop
 (defvar message-send-mail-function)
 (defvar message-sendmail-envelope-from)
 
+(defun report-emacs-bug--check-address ()
+  "Signal a `user-error' naming `romacs-project-url' when
+`report-emacs-bug-address' is empty: Romacs has no bug mailing list."
+  (when (string-empty-p (or report-emacs-bug-address ""))
+    (user-error "Romacs has no bug mailing list; report bugs at %s \
+\(or set `report-emacs-bug-address')"
+                romacs-project-url)))
+
 ;;;###autoload
 (defun report-emacs-bug (topic &optional _unused)
-  "Report a bug in GNU Emacs.
+  "Report a bug by mail to `report-emacs-bug-address'.
 Prompts for bug subject.  Leaves you in a mail buffer.
-
-Already submitted bugs can be found in the Emacs bug tracker:
-
-  https://debbugs.gnu.org/cgi/pkgreport.cgi?package=emacs;max-bugs=100;base-order=1;bug-rev=1"
+Romacs has no bug mailing list, so while that address is empty
+this only says where to report: `romacs-project-url'."
   (declare (advertised-calling-convention (topic) "24.5"))
-  (interactive "sBug Subject: ")
+  (interactive (progn (report-emacs-bug--check-address)
+                      (list (read-string "Bug Subject: "))))
+  (report-emacs-bug--check-address)
   ;; The syntax `version;' is preferred to `[version]' because the
   ;; latter could be mistakenly stripped by mailing software.
   (setq topic (concat emacs-version "; " topic))
@@ -261,32 +269,8 @@ Already submitted bugs can be found in the Emacs bug tracker:
       (backward-char (length signature)))
     (unless report-emacs-bug-no-explanations
       ;; Insert warnings for novice users.
-      (if (not (equal "bug-gnu-emacs@gnu.org" report-emacs-bug-address))
-	  (insert (format "The report will be sent to %s.\n\n"
-			  report-emacs-bug-address))
-	(insert "This bug report will be sent to the ")
-	(insert-text-button
-	 "Bug-GNU-Emacs"
-	 'face 'link
-	 'help-echo (concat "mouse-2, RET: Follow this link")
-	 'action (lambda (_button)
-		   (browse-url "https://lists.gnu.org/r/bug-gnu-emacs/"))
-	 'follow-link t)
-	(insert " mailing list\nand the GNU bug tracker at ")
-	(insert-text-button
-	 "debbugs.gnu.org"
-	 'face 'link
-	 'help-echo (concat "mouse-2, RET: Follow this link")
-	 'action (lambda (_button)
-		   (browse-url "https://debbugs.gnu.org/cgi/pkgreport.cgi?package=emacs;max-bugs=100;base-order=1;bug-rev=1"))
-	 'follow-link t)
-
-	(insert ".  Please check that
-the From: line contains a valid email address.  After a delay of up
-to one day, you should receive an acknowledgment at that address.
-
-Please write in English if possible, as the Emacs maintainers
-usually do not have translators for other languages.\n\n")))
+      (insert (format "The report will be sent to %s.\n\n"
+                      report-emacs-bug-address)))
 
     (insert "Please describe exactly what actions triggered the bug, and\n"
 	    "the precise symptoms of the bug.  If you can, give a recipe\n"
@@ -528,15 +512,19 @@ and send the mail again%s."
   "Send an Emacs patch to the Emacs maintainers.
 Interactively, you will be prompted for SUBJECT and a patch FILE
 name (which will be attached to the mail).  You will end up in a
-Message buffer where you can explain more about the patch."
+Message buffer where you can explain more about the patch.
+While `report-emacs-bug-address' is empty, as in Romacs, this only
+says where to report: `romacs-project-url'."
   (interactive
-   (let* ((file (read-file-name "Patch file name: "))
+   (let* ((_ (report-emacs-bug--check-address))
+          (file (read-file-name "Patch file name: "))
           (guess (with-temp-buffer
                    (insert-file-contents file)
                    (mail-fetch-field "Subject"))))
      (list (read-string (format-prompt "This patch is about" guess)
                         nil nil guess)
            file)))
+  (report-emacs-bug--check-address)
   (pop-to-buffer-same-window "*Patch Help*")
   (let ((inhibit-read-only t))
     (erase-buffer)

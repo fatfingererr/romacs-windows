@@ -9582,7 +9582,7 @@ If optional argument HERE is non-nil, insert version number at point.
 If optional argument BOLD-ERC is non-nil, display \"ERC\" as bold."
   (interactive "P")
   (let ((version-string
-         (format "%s %s (IRC client for GNU Emacs %s)"
+         (format "%s %s (IRC client for Emacs %s)"
                  (if bold-erc
                      "\C-bERC\C-b"
                    "ERC")

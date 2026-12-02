@@ -89,6 +89,11 @@ This is an integer that increments each time Emacs is built in a given
 directory (without cleaning).  This is likely to only be relevant when
 developing Emacs.")
 
+(defconst romacs-project-url "https://git.thanosapollo.org/romacs"
+  "The Romacs project's home: its source, and where to report its bugs.
+Romacs is not a GNU or FSF project; the About screen, `describe-gnu-project'
+and `report-emacs-bug' point here.")
+
 (defvar motif-version-string)
 (defvar gtk-version-string)
 (defvar ns-version-string)
