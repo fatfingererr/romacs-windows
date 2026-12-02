@@ -36,6 +36,7 @@
 (declare-function romacs-agent-store-row "romacs-agent-store" (id))
 (declare-function romacs-agent-store-row-parent "romacs-agent-store" (row))
 (declare-function romacs-agent-store--row-of "romacs-agent-store" (row))
+(declare-function romacs-agent-store--row-unsupervised-p "romacs-agent-store" (row))
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
 (declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
@@ -131,8 +132,11 @@ made from it: no MAKE."
 
 (defun romacs-agent-summary--row-entry (row known)
   "Store ROW as an entry (`romacs-agent-summary--entries'), stamped by
-itself, its record made from it alone (`romacs-agent-store--row-of')."
-  (cl-list* (car row) row known (lambda () (romacs-agent-store--row-of row))))
+itself and whether its supervisor is gone
+\(`romacs-agent-store--row-unsupervised-p'), its record made from it alone
+\(`romacs-agent-store--row-of')."
+  (cl-list* (car row) (cons (romacs-agent-store--row-unsupervised-p row) row) known
+            (lambda () (romacs-agent-store--row-of row))))
 
 (defun romacs-agent-summary--parent-known (parent)
   "Whether session PARENT is known, loaded or by its row, as

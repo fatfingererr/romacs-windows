@@ -78,6 +78,7 @@ const SIDES: &[(&str, Side)] = &[
     ("terminal.create", Cross), ("terminal.adopt", Cross), ("terminal.send", Cross), ("terminal.send_on_screen", Cross), ("terminal.resize", Cross),
     ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross), ("terminal.snapshot", Cross),
     ("terminal.close", Cross), ("terminal.transport_counts", Cross), ("terminal.helper_version", Cross),
+    ("terminal.publication", Cross), ("terminal.published", Cross),
     // paint_host.rs, one-way commands queued for the render thread:
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),

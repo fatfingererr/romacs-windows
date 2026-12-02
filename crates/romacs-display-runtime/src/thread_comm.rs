@@ -572,6 +572,7 @@ impl ThreadComms {
 
         let render = RenderComms {
             input_interrupt: None,
+            busy_completion_watch: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
             maximize_primary: false,
@@ -609,7 +610,7 @@ pub trait InputInterrupt: Send + Sync {
     fn key_queued(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
     /// left a wait for input.
-    fn busy_for(&self) -> Option<std::time::Duration>;
+    fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
 }
 
 /// Render thread communication handle
@@ -619,6 +620,7 @@ pub(crate) struct RenderComms {
     pub maximize_primary: bool,
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
+    pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
     pub cmd_rx: CommandReceiver,
@@ -695,8 +697,8 @@ impl RenderComms {
     }
 
     /// How long the evaluator has been busy, while it is (`InputInterrupt`).
-    pub(crate) fn evaluator_busy_for(&self) -> Option<std::time::Duration> {
-        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for())
+    pub(crate) fn evaluator_busy_for(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
+        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for_at(now))
     }
 
     /// Tell the evaluator's input bridge FACT.  Never blocks: the bridge

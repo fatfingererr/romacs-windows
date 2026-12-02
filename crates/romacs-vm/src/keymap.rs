@@ -4,6 +4,8 @@ use super::*;
 use data::Object;
 
 mod walk;
+#[cfg(test)]
+pub(crate) use walk::WALKS;
 pub(crate) use walk::{KeyWalk, Walked};
 
 /// A key sequence's event as a lookup reads it (keymap.c `lookup_key_1`).

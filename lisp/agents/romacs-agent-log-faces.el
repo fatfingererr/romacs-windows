@@ -23,6 +23,7 @@
 (require 'romacs-markdown)
 
 (declare-function romacs-agent-log-tables-draw "romacs-agent-log-tables" (start end &optional closed))
+(declare-function romacs-agent-log-tables-restore "romacs-agent-log-tables" (start end))
 
 (defvar-local romacs-agent-log-faces--current nil
   "Where the streaming reply's faces may next change, a marker: the start
@@ -77,7 +78,9 @@ one before where it last ended written again; keep why, should it fail."
             ;; A definition just read: whole from now on, and now.
             (when (and (not romacs-agent-log-faces--whole)
                        (romacs-agent-log-faces--defines-p read-from end))
-              (setq romacs-agent-log-faces--whole t)
+              (setq romacs-agent-log-faces--whole t
+                    ;; Its grids back to their Markdown, read with the rest.
+                    end (romacs-agent-log-tables-restore start end))
               (romacs-markdown-fontify-region start end nil t)
               (setq from start))
             (setq romacs-agent-log-faces--current (set-marker (or romacs-agent-log-faces--current (make-marker)) from)
@@ -85,7 +88,8 @@ one before where it last ended written again; keep why, should it fail."
       (error (setq romacs-agent-log-faces--failed (error-message-string err))
              (message "The chat's reply is shown without its faces: %s" romacs-agent-log-faces--failed)))
     ;; A table text follows is whole: drawn now, never read as Markdown
-    ;; again.  Not in a reply read whole, faced again from its start.
+    ;; again.  Not in a reply read whole, faced again from its start as
+    ;; Markdown: its tables are drawn at its end.
     (unless (or romacs-agent-log-faces--failed romacs-agent-log-faces--whole)
       (when-let* ((drawn (with-demoted-errors "The chat's table is shown as written: %S"
                            (romacs-agent-log-tables-draw romacs-agent-log-faces--current end t))))

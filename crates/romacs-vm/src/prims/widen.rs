@@ -51,36 +51,73 @@ fn concat(cx; rest args) {
 }}
 
 fn concat_fallback(cx: &mut Leaf<'_>, args: &[Value]) -> Out {
-    let mut chunks = Vec::new();
-    let mut parts = Vec::new();
+    let mut encoded_parts = Vec::new();
+    let mut capacity = 0usize;
+    let mut extra = 0usize;
     let mut multibyte = false;
     for (index, &arg) in args.iter().enumerate() {
         if index != 0 && index.is_multiple_of(POLL_STEPS as usize) {
             cx.quittable(Leaf::native_poll)?;
         }
-        // The whole string copy precedes the sliced work. The 128 MiB
-        // fixture cost 2.14 s/GB for the whole call.
-        if let Ok(view) = cx.string_view(arg) {
-            // Keep concat's content-based ASCII rule.
-            if view.multibyte && !concat_is_ascii(cx, &view.bytes)? {
-                multibyte = true;
+        if let Some(part) = cx.concat_part(arg) {
+            multibyte |= part.multibyte && !part.ascii;
+            capacity = capacity.saturating_add(part.bytes.len());
+            if !part.multibyte && !part.ascii {
+                extra = extra.saturating_add(part.bytes.len());
             }
-            parts.push((arg, chunks.len()));
-            chunks.push((view.bytes, view.multibyte));
         } else if arg != Value::NIL {
             let values = if cx.pair(arg).is_some() {
                 concat_list_chars(cx, arg)?
             } else {
-                // The vector clone precedes the encoding polls. The
-                // measured whole call cost 1.82 s/GB of vector storage.
                 cx.vector_values(arg).map_err(|_| Fault::Wrong("sequencep", arg))?
             };
-            let (bytes, multi) = encode_concat_chars(cx, &values)?;
-            multibyte |= multi;
-            chunks.push((bytes, true));
+            let encoded = encode_concat_chars(cx, &values)?;
+            capacity = capacity.saturating_add(encoded.bytes.len());
+            multibyte |= encoded.needs_multibyte;
+            encoded_parts.push((index, encoded));
         }
     }
-    assemble_concat(cx, chunks, parts, multibyte)
+    let size = if multibyte { capacity.saturating_add(extra) } else { capacity };
+    let build = |cx: &Leaf<'_>, poll: bool| {
+        let mut out = ConcatOutput::new(size, multibyte);
+        let mut strings = encoded_parts.iter().peekable();
+        let mut steps = crate::quit::Steps::default();
+        for (index, &arg) in args.iter().enumerate() {
+            if steps.tick() && poll && cx.concat_stop_due() { return Err(crate::quit::Stopped); }
+            if arg == Value::NIL { continue; }
+            let part = if strings.peek().is_some_and(|(i, _)| *i == index) {
+                strings.next().expect("piece indexed by argument").1.as_part()
+            } else {
+                cx.concat_part(arg).expect("validated string argument")
+            };
+            out.push(part, || poll && cx.concat_stop_due())?;
+        }
+        Ok(out.finish())
+    };
+    let string = match build(cx, true) {
+        Ok(string) => string,
+        Err(crate::quit::Stopped) => {
+            cx.quittable(Leaf::native_poll)?;
+            build(cx, false).unwrap_or_else(|_| unreachable!())
+        }
+    };
+    Ok(cx.concat_result(string))
+}
+
+struct Encoded {
+    bytes: Vec<u8>,
+    chars: usize,
+    needs_multibyte: bool,
+    utf8: bool,
+}
+
+impl Encoded {
+    fn as_part(&self) -> crate::prim::leaf::ConcatPart<'_> {
+        crate::prim::leaf::ConcatPart {
+            bytes: &self.bytes, chars: self.chars, multibyte: true,
+            ascii: self.bytes.len() == self.chars, utf8: self.utf8, properties: None,
+        }
+    }
 }
 
 fn concat_list_chars(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
@@ -105,77 +142,109 @@ fn concat_list_chars(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<
     Ok(values)
 }
 
-fn encode_concat_chars(cx: &mut Leaf<'_>, values: &[Value]) -> std::result::Result<(Vec<u8>, bool), Fault> {
+fn encode_concat_chars(cx: &mut Leaf<'_>, values: &[Value]) -> std::result::Result<Encoded, Fault> {
     let capacity = if values.len() > POLL_STEPS as usize { values.len() } else { 0 };
-    let mut bytes = Vec::with_capacity(capacity);
-    let mut multibyte = false;
+    let mut out = Encoded { bytes: Vec::with_capacity(capacity), chars: values.len(), needs_multibyte: false, utf8: true };
     for (index, chunk) in values.chunks(POLL_STEPS as usize).enumerate() {
         if index != 0 { cx.quittable(Leaf::native_poll)?; }
-        multibyte |= encode_concat_chars_into(&mut bytes, chunk)?;
-    }
-    Ok((bytes, multibyte))
-}
-
-#[inline]
-fn encode_concat_chars_into(bytes: &mut Vec<u8>, values: &[Value]) -> std::result::Result<bool, Fault> {
-    let mut multibyte = false;
-    for &value in values {
-        let code = value.integer_value().and_then(|n| u32::try_from(n).ok())
-            .filter(|&c| c <= crate::lstring::MAX_CHAR).ok_or_else(|| Fault::Wrong("characterp", value))?;
-        multibyte |= (128..=crate::lstring::MAX_5_BYTE_CHAR).contains(&code);
-        let mut encoded = [0; 5];
-        let n = crate::lstring::char_string(code, &mut encoded);
-        bytes.extend_from_slice(&encoded[..n]);
-    }
-    Ok(multibyte)
-}
-
-fn concat_is_ascii(cx: &mut Leaf<'_>, bytes: &[u8]) -> std::result::Result<bool, Fault> {
-    for (index, chunk) in bytes.chunks(KERNEL_CHUNK).enumerate() {
-        if index != 0 { cx.quittable(Leaf::native_poll)?; }
-        if !chunk.is_ascii() { return Ok(false); }
-    }
-    Ok(true)
-}
-
-fn assemble_concat(cx: &mut Leaf<'_>, chunks: Vec<(Vec<u8>, bool)>, mut parts: Vec<(Value, usize)>, multibyte: bool) -> Out {
-    let mut bytes = Vec::new();
-    let mut offsets = Vec::with_capacity(chunks.len());
-    for (index, (chunk, multi)) in chunks.into_iter().enumerate() {
-        if index != 0 && index.is_multiple_of(POLL_STEPS as usize) {
-            cx.quittable(Leaf::native_poll)?;
+        for &value in chunk {
+            let code = value.integer_value().and_then(|n| u32::try_from(n).ok())
+                .filter(|&c| c <= crate::lstring::MAX_CHAR).ok_or_else(|| Fault::Wrong("characterp", value))?;
+            out.needs_multibyte |= (128..=crate::lstring::MAX_5_BYTE_CHAR).contains(&code);
+            out.utf8 &= char::from_u32(code).is_some();
+            let mut encoded = [0; 5];
+            let n = crate::lstring::char_string(code, &mut encoded);
+            out.bytes.extend_from_slice(&encoded[..n]);
         }
-        offsets.push(bytes.len());
-        if multibyte || !multi || concat_is_ascii(cx, &chunk)? {
-            append_concat_bytes(cx, &mut bytes, &chunk, multibyte && !multi)?;
+    }
+    Ok(out)
+}
+
+/// The byte copy and its encoding facts. Its quit budget spans parts and
+/// property boundaries, including a long sequence of short raw strings.
+struct ConcatOutput {
+    bytes: Vec<u8>,
+    properties: crate::properties::Properties,
+    multibyte: bool,
+    utf8: bool,
+    chars: usize,
+    budget: usize,
+}
+
+impl ConcatOutput {
+    fn new(capacity: usize, multibyte: bool) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity), properties: crate::properties::Properties::new(),
+            multibyte, utf8: true, chars: 0, budget: KERNEL_CHUNK,
+        }
+    }
+
+    fn finish(self) -> crate::data::LispString {
+        use crate::data::LispString;
+        let mut string = if self.multibyte {
+            LispString::from_multibyte(self.bytes, self.chars, self.utf8)
         } else {
-            let mut tail = chunk.as_slice();
-            let mut steps = crate::quit::Steps::default();
-            while !tail.is_empty() {
-                if steps.tick() { cx.quittable(Leaf::native_poll)?; }
-                let (code, width) = crate::lstring::string_char(tail);
-                bytes.push(code as u8);
-                tail = &tail[width..];
+            LispString::from_bytes(self.bytes, false)
+        };
+        string.properties = self.properties;
+        string
+    }
+
+    fn push(&mut self, part: crate::prim::leaf::ConcatPart<'_>, mut stop: impl FnMut() -> bool)
+        -> std::result::Result<(), crate::quit::Stopped> {
+        use crate::coordinates::ByteOffset;
+        let at = self.bytes.len();
+        self.chars += part.chars;
+        let widen = self.multibyte && !part.multibyte && !part.ascii;
+        let shrink = !self.multibyte && part.multibyte && !part.ascii;
+        let mut copy = |dst: &mut Vec<_>, bytes: &[u8]| {
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                if self.budget == 0 {
+                    if stop() { return Err(crate::quit::Stopped); }
+                    self.budget = KERNEL_CHUNK;
+                }
+                let mut len = self.budget.min(rest.len());
+                if shrink {
+                    while len < rest.len() && rest[len] & 0xc0 == 0x80 { len += 1; }
+                }
+                let (chunk, tail) = rest.split_at(len);
+                if widen {
+                    crate::text::append_multibyte_octets(dst, chunk);
+                } else if shrink {
+                    let mut raw = chunk;
+                    while !raw.is_empty() {
+                        let (code, width) = crate::lstring::string_char(raw);
+                        dst.push(code as u8);
+                        raw = &raw[width..];
+                    }
+                } else {
+                    dst.extend_from_slice(chunk);
+                }
+                rest = tail;
+                self.budget = self.budget.saturating_sub(len);
+            }
+            Ok(())
+        };
+        if let Some(props) = part.properties.filter(|props| !props.is_empty()) && widen {
+            // Widths come from the encoder's output at the property boundaries.
+            // The same pass emits both the text and the mapped offsets.
+            let mut runs = props.runs(ByteOffset(0)..ByteOffset(part.bytes.len()));
+            for (range, _) in &mut runs {
+                let start = self.bytes.len() - at;
+                copy(&mut self.bytes, &part.bytes[range.start.0..range.end.0])?;
+                *range = ByteOffset(start)..ByteOffset(self.bytes.len() - at);
+            }
+            self.properties.append_widened_runs(ByteOffset(at), self.bytes.len() - at, runs);
+        } else {
+            copy(&mut self.bytes, part.bytes)?;
+            if let Some(props) = part.properties {
+                self.properties.append_string(ByteOffset(at), props);
             }
         }
+        self.utf8 &= if widen { self.bytes.len() - at == part.bytes.len() } else { part.utf8 };
+        Ok(())
     }
-    for (index, (_, offset)) in parts.iter_mut().enumerate() {
-        if index != 0 && index.is_multiple_of(POLL_STEPS as usize) {
-            cx.quittable(Leaf::native_poll)?;
-        }
-        *offset = offsets[*offset];
-    }
-    cx.concat_result(bytes, multibyte, &parts)
-}
-
-fn append_concat_bytes(cx: &mut Leaf<'_>, bytes: &mut Vec<u8>, chunk: &[u8], widen: bool) -> std::result::Result<(), Fault> {
-    for (index, slice) in chunk.chunks(KERNEL_CHUNK).enumerate() {
-        if index != 0 { cx.quittable(Leaf::native_poll)?; }
-        // In a multibyte result, high unibyte octets become raw-byte characters.
-        if widen { bytes.extend(crate::text::octets_to_multibyte(slice)); }
-        else { bytes.extend_from_slice(slice); }
-    }
-    Ok(())
 }
 
 defsubr! { name = "indirect-function", gnu = "data.c:2557", effect = Reads,

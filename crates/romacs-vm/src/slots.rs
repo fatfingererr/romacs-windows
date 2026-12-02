@@ -84,6 +84,13 @@ impl crate::Vm {
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
         self.slots[slot].value = value;
     }
+    /// Attempt the same store, leaving bounds failures to the caller.
+    #[inline(always)]
+    pub(crate) fn try_set_var(&mut self, slot: usize, value: Value) -> bool {
+        let Some(slot) = self.slots.write_handout(slot) else { return false };
+        slot.value = value;
+        true
+    }
     /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
     #[inline(always)]
     pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
@@ -134,7 +141,7 @@ impl std::ops::Index<usize> for Slots {
 impl std::ops::IndexMut<usize> for Slots {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
-        self.write_handout(i)
+        self.write_handout(i).expect("a slot and its write card")
     }
 }
 impl<'a> IntoIterator for &'a Slots {
@@ -149,18 +156,17 @@ impl Slots {
     /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
     /// the barrier's hooks.
     pub(crate) fn collector_slot_mut(&mut self, i: usize) -> &mut Slot {
-        self.write_handout(i)
+        &mut self[i]
     }
     /// Slot I, about to be written: its card set and its symbol marked
     /// written since the world's restore (`romacs--written-p`). Every
     /// handout of a writable slot ends here.
     #[inline(always)]
-    fn write_handout(&mut self, i: usize) -> &mut Slot {
-        let slot = &mut self.list[i];
-        // In bounds: the cards cover every slot (`push`).
-        self.cards[i / CARD] = 1;
+    fn write_handout(&mut self, i: usize) -> Option<&mut Slot> {
+        let slot = self.list.get_mut(i)?;
+        *self.cards.get_mut(i / CARD)? = 1;
         slot.written_since_restore = true;
-        slot
+        Some(slot)
     }
     /// SLOT as a new slot, written.
     pub(crate) fn push(&mut self, slot: Slot) {

@@ -167,6 +167,7 @@ mod tzfile;
 mod undo;
 mod insdel;
 mod type_names;
+mod fontify;
 mod change_hold;
 mod change_due;
 mod indirect;

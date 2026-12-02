@@ -1690,7 +1690,7 @@ fn evaluate(
         };
         // The startup Lisp a C-g could quit has run: one typed late waits
         // for the first read.
-        if live { vm.leave_busy(); }
+        if live { leave_evaluator_busy(&mut vm, sender); }
         // As GNU's command loop reports an error that ends `command-line-1';
         // else startup's own message is shown, as GNU's first redisplay
         // shows it before the command loop's first timer runs.
@@ -1868,7 +1868,7 @@ fn evaluate(
                 // callbacks may read input: they get the keys queued ahead.
                 if live && matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. }) {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    if run_surface_event(&mut vm, &host, lent, &event)? {
+                    if run_surface_event(&mut vm, &host, lent, &event, sender)? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                     }
                     continue;
@@ -1913,7 +1913,7 @@ fn evaluate(
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
                     vm.enter_busy();
                     let (outcome, closed) = lent.run(&host, |live| live.host_command(&mut vm, first.as_ref()));
-                    vm.leave_busy();
+                    leave_evaluator_busy(&mut vm, sender);
                     if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                     }
@@ -2051,7 +2051,7 @@ fn evaluate(
                 let (idle, closed) = lent.run(&host, |_| {
                     vm.enter_busy();
                     let idle = timers::idle(&mut vm, auto_save);
-                    vm.leave_busy();
+                    leave_evaluator_busy(&mut vm, sender);
                     idle
                 });
                 if closed && close_window(&mut vm, &host, Lent { live: &mut live_presentation, width: &mut width, height: &mut height })? {
@@ -2133,12 +2133,18 @@ fn next_presentation(host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>) -> 
     Ok(shared.presentation)
 }
 
+fn leave_evaluator_busy(vm: &mut Vm, sender: &PaintSender) {
+    vm.leave_busy();
+    sender.evaluator_idle();
+}
+
 /// Run a model or document special event, returning whether to shut down.
 fn run_surface_event(
     vm: &mut Vm,
     host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
     lent: Lent<'_>,
     event: &InputEvent,
+    sender: &PaintSender,
 ) -> Result<bool, String> {
     let Lent { live, width, height } = lent;
     vm.enter_busy();
@@ -2147,7 +2153,7 @@ fn run_surface_event(
         InputEvent::Document { id, event } => vm.run_document_event(*id, event),
         _ => Ok(()),
     });
-    vm.leave_busy();
+    leave_evaluator_busy(vm, sender);
     if let Err(error) = result { echo::show(vm, &error)?; }
     if closed && close_window(vm, host, Lent { live, width, height })? {
         return Ok(true);
