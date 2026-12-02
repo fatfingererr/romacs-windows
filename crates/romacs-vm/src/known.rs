@@ -9,7 +9,7 @@ use super::*;
 mod known_tests;
 
 macro_rules! known {
-    ($($id:ident = $name:literal,)*) => {
+    ($($id:ident = $name:expr,)*) => {
         /// A symbol the VM's Rust names.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Known { $($id,)* }
@@ -208,6 +208,28 @@ known! {
     KillBufferProcesses = "romacs--kill-buffer-processes",
     BufferPredicate = "buffer-predicate",
     BufferFileTruename = "buffer-file-truename",
+    // What read_char and the idle round read (command_loop/read_char.rs, idle.rs).
+    UnreadPostInputMethodEvents = "unread-post-input-method-events",
+    UnreadInputMethodEvents = "unread-input-method-events",
+    UnreadSwitchFrame = crate::frame::UNREAD_SWITCH_FRAME,
+    EchoAreaMessage = crate::prim::ECHO_AREA_MESSAGE,
+    ProcessAlist = crate::subprocess::PROCESS_ALIST,
+    AsciiCharacter = "ascii-character",
+    EventSymbolElementMask = "event-symbol-element-mask",
+    ExecutingKbdMacroIndex = "executing-kbd-macro-index",
+    HelpEcho = "help-echo",
+    InhibitInteraction = "inhibit-interaction",
+    InhibitQuit = "inhibit-quit",
+    InhibitedInteraction = "inhibited-interaction",
+    InputMethodFunction = "input-method-function",
+    InputMethodPreviousMessage = "input-method-previous-message",
+    InputMethodUseEchoArea = "input-method-use-echo-area",
+    KeyboardTranslateTable = "keyboard-translate-table",
+    LastInputEvent = "last-input-event",
+    RomacsClearEcho = "romacs--clear-echo",
+    RomacsHostInput = "romacs--host-input",
+    RomacsReadBatchInput = "romacs--read-batch-input",
+    RomacsStoreKbdMacroChar = "romacs--store-kbd-macro-char",
     // What typing and the change bracket read (insdel.rs, typing.rs).
     PostSelfInsertHook = "post-self-insert-hook",
     TranslationTableForInput = "translation-table-for-input",

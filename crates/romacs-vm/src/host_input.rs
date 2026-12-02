@@ -370,12 +370,18 @@ impl Vm {
     }
 
     pub(crate) fn current_message(&mut self) -> Result<Value> {
-        // In batch, message writes to stderr and the echo area stays empty.
         let noninteractive = self.slot("noninteractive");
+        let message = self.slot(crate::prim::ECHO_AREA_MESSAGE);
+        self.current_message_at(noninteractive, message)
+    }
+
+    /// `current_message`, the slots of `noninteractive` and the echo area's
+    /// message already resolved.
+    pub(crate) fn current_message_at(&mut self, noninteractive: usize, message: usize) -> Result<Value> {
+        // In batch, message writes to stderr and the echo area stays empty.
         if !matches!(self.variable_value(noninteractive)?, Value::NIL | Value::UNBOUND) {
             return Ok(Value::NIL);
         }
-        let message = self.slot(crate::prim::ECHO_AREA_MESSAGE);
         Ok(match self.variable_value(message)? {
             Value::UNBOUND => Value::NIL,
             value => value,

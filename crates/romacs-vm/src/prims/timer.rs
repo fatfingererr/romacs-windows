@@ -105,12 +105,11 @@ enum Due {
 /// next timer and when it fires. An idle timer's time counts from the
 /// start of idleness, zero when Emacs is not idle.
 fn choose(cx: &Leaf<'_>, ordinary: Option<(Value, i64)>, idle: Option<(Value, i64)>) -> Due {
-    let now = now_nanos();
-    let idleness = cx.idle_since().map_or(0, |since| nanos_of(since.elapsed()));
-    // (TIMER, ripe, distance from its clock) of each list's next timer.
+    // (TIMER, ripe, distance from its clock) of each list's next timer,
+    // each clock read only for a list with one.
     let head = |(timer, time): (Value, i64), clock: i64| (timer, time <= clock, clock.saturating_sub(time).saturating_abs());
-    let ordinary = ordinary.map(|first| head(first, now));
-    let idle = idle.map(|first| head(first, idleness));
+    let ordinary = ordinary.map(|first| head(first, now_nanos()));
+    let idle = idle.map(|first| head(first, cx.idle_since().map_or(0, |since| nanos_of(since.elapsed()))));
     let chosen = match (ordinary, idle) {
         (None, None) => return Due::Never,
         (Some(timer), None) | (None, Some(timer)) => timer,
