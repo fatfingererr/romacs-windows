@@ -16,7 +16,7 @@ impl Vm {
     /// strings whose SHORTHAND prefixes it, or None. A name made only of
     /// `^*+-/<=>_|' (symbol_char_span) is exempt, as is `#_' syntax.
     fn shorthand_longhand(&mut self, token: &str) -> Result<Option<String>> {
-        let Some(&slot) = self.names.get("read-symbol-shorthands") else { return Ok(None) };
+        let slot = self.known_slot(crate::Known::ReadSymbolShorthands);
         let shorthands = self.variable_value(slot)?;
         if matches!(shorthands, Value::NIL | Value::UNBOUND) || token.bytes().all(|b| b"^*+-/<=>_|".contains(&b)) {
             return Ok(None);
@@ -121,6 +121,14 @@ impl Vm {
             Object::Buffer(b) => {
                 let end = b.accessible().end.0;
                 while out.len() < n && at < end {
+                    // An ASCII run is taken from the text where it lies; ASCII
+                    // is never a raw byte's placeholder, so it is its own code.
+                    let ascii = b.chunk_from(at).iter().take((end - at).min(n - out.len())).take_while(|c| c.is_ascii()).count();
+                    if ascii > 0 {
+                        out.extend(b.chunk_from(at)[..ascii].iter().map(|&c| (u32::from(c), 1)));
+                        at += ascii;
+                        continue;
+                    }
                     let c = b.character_at(ByteOffset(at))?.ok_or("invalid buffer reader point")? as u32;
                     let width = crate::lstring::char_string(c, &mut [0; 5]);
                     out.push((c, width_u8(width)));
@@ -213,6 +221,13 @@ pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usiz
     // have shortened it): the reader errs only if it reaches that one.
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
+        // An ASCII run is its own codes, one byte each, in either representation.
+        let ascii = bytes.get(byte..).unwrap_or_default().iter().take(n - out.len()).take_while(|c| c.is_ascii()).count();
+        if ascii > 0 {
+            out.extend(bytes[byte..byte + ascii].iter().map(|&c| (u32::from(c), 1)));
+            byte += ascii;
+            continue;
+        }
         let decoded = bytes.get(byte..).filter(|b| !b.is_empty()).ok_or_else(|| "string stream changed length".into())
             .and_then(|rest| super::parse::string_input_char(rest, multibyte));
         match decoded {
@@ -244,26 +259,6 @@ pub(super) fn string_width(vm: &mut Vm, (root, code): (usize, u32)) -> Result<us
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
     Ok(if view.is_multibyte() { crate::lstring::char_string(code, &mut [0; 5]) } else { 1 })
 }
-/// Inside a string literal read from the string stream rooted at ROOT, from
-/// BYTE (CHARACTER of END), the characters up to the next quote or backslash,
-/// pushed onto S in one pass; whether any is non-ASCII, and the byte and
-/// character the run stopped at.
-pub(super) fn string_run(vm: &mut Vm, (mut s, (root, mut byte, mut character, end)): (Vec<u32>, (usize, usize, usize, usize))) -> (Vec<u32>, bool, usize, usize) {
-    let mut unicode = false;
-    if let Some(view) = vm.str_view(vm.mutator.external_roots[root]) {
-        let (bytes, multibyte) = (view.bytes(), view.is_multibyte());
-        while character < end {
-            let Some(rest) = bytes.get(byte..).filter(|rest| !matches!(rest.first(), None | Some(b'"' | b'\\'))) else { break };
-            let Ok((c, width)) = super::parse::string_input_char(rest, multibyte) else { break };
-            unicode |= (128..0x3fff80).contains(&c);
-            s.push(c);
-            (character, byte) = (character + 1, byte + width);
-        }
-    }
-    (s, unicode, byte, character)
-}
-/// The next character of the buffer or marker stream rooted at ROOT.
-#[inline]
 /// CODE unread to the buffer or marker stream rooted at ROOT.
 pub(super) fn buffer_unget(vm: &mut Vm, (root, code): (usize, u32)) -> Result<()> {
     vm.reader_buffer_unget(vm.mutator.external_roots[root], code)
@@ -310,17 +305,29 @@ pub(super) fn radix_integer(vm: &mut Vm, (token, radix): (&str, u32)) -> Result<
     let value = vm.integer_from_radix(token, radix)?;
     Ok(keep(vm, value))
 }
-/// A token read as a number when it spells one, else as a symbol under
-/// `read-symbol-shorthands`; ESCAPED, a symbol whatever it spells.
-pub(super) fn atom(vm: &mut Vm, (token, escaped): (&str, bool)) -> Result<usize> {
+/// Whether a symbol read now may take a shorthand: `read-symbol-shorthands`
+/// is set (or can't be read, so `atom` meets the error).
+pub(super) fn shorthands(vm: &mut Vm, (): ()) -> bool {
+    let slot = vm.known_slot(crate::Known::ReadSymbolShorthands);
+    !matches!(vm.variable_value(slot), Ok(Value::NIL | Value::UNBOUND))
+}
+/// A token read as a number when it spells one, else as a symbol, under
+/// `read-symbol-shorthands` when SHORTHANDS (`shorthands`); ESCAPED, a
+/// symbol whatever it spells.
+pub(super) fn atom(vm: &mut Vm, (token, escaped, shorthands): (&str, bool, bool)) -> Result<usize> {
     if !escaped {
         // GNU also accepts decimal integers with a trailing dot.
         let integer = token.strip_suffix('.').unwrap_or(token);
         let digits = integer.strip_prefix(['+', '-']).unwrap_or(integer);
         if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
             // A fixnum when it fits, else a bignum.
-            let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
-            let value = vm.bigint(n);
+            let value = match integer.parse::<i64>().ok().and_then(|n| Value::integer(n).ok()) {
+                Some(value) => value,
+                None => {
+                    let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
+                    vm.bigint(n)
+                }
+            };
             return Ok(keep(vm, value));
         }
         // A lone `.' token here was followed by `)` or `]`, which GNU's dot
@@ -345,7 +352,7 @@ pub(super) fn atom(vm: &mut Vm, (token, escaped): (&str, bool)) -> Result<usize>
             }
         }
     }
-    let longhand = vm.shorthand_longhand(token)?;
+    let longhand = if shorthands { vm.shorthand_longhand(token)? } else { None };
     let symbol = vm.intern(longhand.as_deref().unwrap_or(token));
     Ok(keep(vm, symbol))
 }
