@@ -138,6 +138,22 @@ fn writes_of_tracked_values_are_noted() {
 }
 
 #[test]
+fn a_watcher_added_during_tracking_hears_writes_after_lift() {
+    let (mut vm, _) = run(
+        "watched-after-lift",
+        "(defun write-tracking-a () (setq tracking-a 1))
+         (defvar watched-after-lift nil)
+         (add-variable-watcher 'tracking-a
+           (lambda (_ value operation _where)
+             (setq watched-after-lift (list value operation))))",
+        true,
+    );
+    vm.world_lift();
+    let result = vm.eval_source("(progn (write-tracking-a) watched-after-lift)").unwrap();
+    assert_eq!(result.display().unwrap(), "(1 set)");
+}
+
+#[test]
 fn the_value_a_let_saved_stays_tracked() {
     assert_uncaptured(&[
         ("(let ((tracking-a nil)) (default-toplevel-value 'tracking-a))", 3, "saved", "tracking-a"),

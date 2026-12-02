@@ -2571,7 +2571,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     unsafe {
         let i = &*pc;
         let value = match e.vm.variable_redirects.get(i.b) {
-            Some(Some(VariableRedirect::Plain)) => e.vm.var(i.b),
+            Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) => e.vm.var(i.b),
             Some(Some(VariableRedirect::Forwarded(crate::forwarded::Fwd::Stream(cell)))) => e.vm.streams().cell(e.vm.stream(), *cell),
             Some(Some(VariableRedirect::Forwarded(fwd))) => e.vm.forwarded.read_now(*fwd),
             _ => Value::UNBOUND,
@@ -4982,26 +4982,32 @@ fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
     Ok(v)
 }
 
-/// Set SLOT's variable to register REG of R when no watcher can run; None,
-/// with nothing done, when the variable is watched and the write is a lend
-/// (`set_global_lent`).
-///
-/// # Safety
-/// R must point at a live frame holding REG.
-unsafe fn set_global_now(e: &mut Engine<'_>, slot: usize, r: *mut Value, reg: usize) -> Option<Result<()>> {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        if e.vm.protected_variable_slot(slot) {
-            raise(e, "setting-constant", &[Value::reference(slot + 1, 7)]);
-            return Some(Err("setting constant".into()));
-        }
-        if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
-            return None;
-        }
-        // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
-        let outcome = e.vm.set_variable_value(slot, *r.add(reg));
-        Some(write_failed(e, outcome, *r.add(reg)))
+/// Store directly when SLOT holds a writable plain variable. A plain
+/// `let` saves the old value and leaves the current one in the slot.
+#[inline(always)]
+fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
+    if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
+        return false;
     }
+    e.vm.set_var(slot, value);
+    true
+}
+
+/// None leaves a watched write for `set_global_lent`.
+#[cold]
+fn set_global_checked(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<Result<()>> {
+    if e.vm.protected_variable_slot(slot) {
+        raise(e, "setting-constant", &[Value::reference(slot + 1, 7)]);
+        return Some(Err("setting constant".into()));
+    }
+    if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
+        return None;
+    }
+    let value = e.reg(reg);
+    // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
+    let outcome = e.vm.set_variable_value(slot, value);
+    let value = e.reg(reg);
+    Some(write_failed(e, outcome, value))
 }
 /// A watched set of SLOT to register REG of the current frame, read again
 /// after the watchers.
@@ -5952,15 +5958,6 @@ fn stepped(e: &mut Engine<'_>, outcome: Result<()>) -> bool {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn assign_global_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Option<bool> {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe { set_global_now(e, (*pc).a, r, (*pc).b).map(|outcome| stepped(e, outcome)) }
-}
-#[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
 unsafe fn bind_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Option<bool> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe { bind_special_now(e, (*pc).a, *r.add((*pc).b)).map(|outcome| stepped(e, outcome)) }
@@ -5989,7 +5986,12 @@ unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
 unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        match assign_global_step(&mut e, r, pc) {
+        let i = &*pc;
+        if set_global_now(&mut e, i.a, *r.add(i.b)) {
+            return advance(e, r, pc);
+        }
+        let outcome = set_global_checked(&mut e, i.a, i.b);
+        match outcome.map(|outcome| stepped(&mut e, outcome)) {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => orchestrate(e, Pc::new(pc), assign_lent, continue_at),
@@ -6093,11 +6095,13 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 }
                 Op::WriteLate(cell, reg, slot) => {
                     if late_get(e, r, cell) == Value::UNBOUND {
-                        let Some(outcome) = set_global_now(e, slot, r, reg) else {
-                            lent = true;
-                            return Ok(());
-                        };
-                        outcome?;
+                        if !set_global_now(e, slot, *r.add(reg)) {
+                            let Some(outcome) = set_global_checked(e, slot, reg) else {
+                                lent = true;
+                                return Ok(());
+                            };
+                            outcome?;
+                        }
                     } else {
                         late_set(e, r, cell, *r.add(reg));
                     }
