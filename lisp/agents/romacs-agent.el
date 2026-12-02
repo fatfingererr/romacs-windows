@@ -5403,18 +5403,20 @@ session's own configuration variable is given again, by `env'."
                        (cl-loop for (_ . driver) in romacs-agent--drivers
                                 append (cons (plist-get driver :config-variable) (plist-get driver :scrub))))))
 
-(defun romacs-agent--harness-environment ()
-  "The editor's environment without what no harness inherits
-\=(`romacs-agent--dropped-variables'): a list of its own, so a `setenv'
-under it never changes the editor's."
+(defun romacs-agent--harness-environment (&optional session)
+  "Copy the editor's environment, excluding harness launch variables.
+For SESSION, export its address to Forge as FORGE_SESSION."
   (let ((dropped (make-hash-table :test #'equal)))
     (dolist (name (romacs-agent--dropped-variables)) (puthash name t dropped))
-    (copy-sequence
-     (cl-remove-if (lambda (entry)
-                     (let ((end (string-search "=" entry)))
-                       (and end (or (gethash (substring entry 0 end) dropped)
-                                    (romacs-agent--editor-variable-p (substring entry 0 end))))))
-                   process-environment))))
+    (let ((process-environment
+           (copy-sequence
+            (cl-remove-if (lambda (entry)
+                            (let ((end (string-search "=" entry)))
+                              (and end (or (gethash (substring entry 0 end) dropped)
+                                           (romacs-agent--editor-variable-p (substring entry 0 end))))))
+                          process-environment))))
+      (setenv "FORGE_SESSION" (and session (romacs-agent-id session)))
+      process-environment)))
 
 (defun romacs-agent--environment-arguments ()
   "systemd-run arguments giving a unit this session's environment, by
@@ -5483,7 +5485,7 @@ to it."
     (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
                       ;; Named from the editor's environment, before it is cleared.
                       (dropped (romacs-agent--dropped-variables))
-                      (process-environment (romacs-agent--harness-environment)))
+                      (process-environment (romacs-agent--harness-environment session)))
                  (apply #'call-process "systemd-run" nil nil nil
                       (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
                                     "--slice=romacs-agents.slice"
@@ -5500,7 +5502,7 @@ to it."
       (when (plist-get (romacs-agent-options session) :tracked)
         (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
       (let ((coding-system-for-write 'utf-8-unix)
-            (process-environment (romacs-agent--harness-environment)))
+            (process-environment (romacs-agent--harness-environment session)))
         (apply #'call-process "setsid" nil 0 nil "--fork" command))
       (setf (romacs-agent-unit session) nil))
     ;; It numbers its records from now on: notes wait for it to attach.
