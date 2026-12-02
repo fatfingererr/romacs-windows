@@ -208,6 +208,7 @@ mod intervals;
 mod properties;
 pub mod text;
 mod backtrace;
+mod binding_exchange;
 mod inspect;
 mod profiler;
 mod threaded;
