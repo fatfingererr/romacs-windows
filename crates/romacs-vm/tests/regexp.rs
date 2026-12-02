@@ -10,8 +10,7 @@ fn replay(family: &str) {
         }
         let mut vm = Vm::new();
         // Only the rows calling this Lisp-level API need the GNU bootstrap.
-        // Other rows intentionally exercise bare-VM regexp primitives: subr.el
-        // also replaces match-string, which is a different integration surface.
+        // Other rows intentionally exercise bare-VM regexp primitives.
         if row["source"].as_str().unwrap().contains("generate-new-buffer") {
             vm.install_lisp_prelude().unwrap();
             let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -57,6 +56,14 @@ fn binary_match_data_uses_integer_registers() {
         Err(e) => format!("VM error: {e}"),
     };
     assert_eq!(actual, "((1 3) 1 3)", "binary match-data integers");
+}
+
+#[test]
+fn match_string_copies_binary_properties_and_negative_string_bounds() {
+    assert_matches_pinned_gnu([
+        "(with-temp-buffer (set-buffer-multibyte nil) (insert (propertize \"abb\" 'face 'a)) (set-match-data (list 3 1 (current-buffer))) (let ((s (match-string 0))) (list (substring-no-properties s) (get-text-property 0 'face s) (multibyte-string-p s))))",
+        "(progn (set-match-data '(1 -1)) (match-string 0 \"aλbc\"))",
+    ]);
 }
 
 #[test]
