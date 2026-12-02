@@ -254,7 +254,7 @@ fn caption_contrast(ink: Color, plate: Color) -> f32 {
     ink.max(plate) / ink.min(plate)
 }
 
-fn caption_ink(dim: Color, foreground: Color, plate: Color) -> Color {
+fn contrasting_ink(dim: Color, foreground: Color, plate: Color) -> Color {
     if caption_contrast(dim, plate) >= 4.5 {
         return dim;
     }
@@ -450,9 +450,9 @@ impl WgpuRenderer {
         };
         let screen = [size.0 as f32, size.1 as f32];
         let foreground = frame.resolved_face(FaceId::of_default()).fg;
-        let accent = frame.busy_logo_foreground.unwrap_or(foreground);
         let (mut color, radius) = frame.busy_plate.unwrap_or((frame.background, 0.0));
         color.a = 1.0;
+        let accent = contrasting_ink(frame.busy_logo_foreground.unwrap_or(foreground), foreground, color);
         let (label, mut atlas) = caption.map_or(("", None), |(label, atlas)| (label, Some(atlas)));
         let line = atlas
             .as_deref_mut()
@@ -493,7 +493,7 @@ impl WgpuRenderer {
         let face = frame.faces.get(&face_id)?;
         let (prefix, suffix) = label.split_once(" C-g ")?;
         let foreground = frame.resolved_face(FaceId::of_default()).fg;
-        let ink = caption_ink(ink, foreground, plate);
+        let ink = contrasting_ink(ink, foreground, plate);
         self.shape_badge_line(atlas, face, [(prefix, ink), ("C-g", accent), (suffix, ink)])
     }
 
@@ -668,14 +668,16 @@ mod tests {
     }
 
     #[test]
-    fn busy_logo_caption_ink_meets_the_contrast_floor_on_light_and_dark_plates() {
-        for (comment, fg, bg) in [
+    fn busy_logo_ink_meets_the_contrast_floor_on_light_and_dark_plates() {
+        for (ink, fg, plate) in [
             (0x56_5f_89, 0xc0_ca_f5, 0x24_28_3b),
             (0x8c_8f_a1, 0x4c_4f_69, 0xe6_e9_ef),
+            (0xff_99_40, 0x57_5f_66, 0xfa_fa_fa),
+            (0xc4_c7_c9, 0x57_5f_66, 0xfa_fa_fa),
         ] {
-            let [comment, fg, bg] = [comment, fg, bg].map(Color::from_pixel);
-            assert!(caption_contrast(comment, bg) < 4.5);
-            assert!(caption_contrast(caption_ink(comment, fg, bg), bg) >= 4.5);
+            let [ink, fg, plate] = [ink, fg, plate].map(Color::from_pixel);
+            assert!(caption_contrast(ink, plate) < 4.5);
+            assert!(caption_contrast(contrasting_ink(ink, fg, plate), plate) >= 4.5);
         }
     }
 }

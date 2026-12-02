@@ -210,7 +210,9 @@ impl QuitSignal {
         if busy && !self.busy() {
             self.since.store(clock(), Ordering::Relaxed);
         }
-        let previous = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        // Pair the idle publication with the host's completion-watch load.
+        let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
+        let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
             Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED) })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
@@ -229,7 +231,7 @@ impl QuitSignal {
     }
 
     fn busy_age(&self, now: u64) -> Option<Duration> {
-        if self.word.load(Ordering::Acquire) & BUSY == 0 {
+        if self.word.load(Ordering::SeqCst) & BUSY == 0 {
             return None;
         }
         Some(Duration::from_nanos(now.saturating_sub(self.since.load(Ordering::Relaxed))))

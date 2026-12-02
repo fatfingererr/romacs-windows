@@ -10,11 +10,11 @@ use super::frame_windows::GuiFrameWindowState;
 use romacs_display_protocol::busy_logo::BusyLogoSample;
 use romacs_display_protocol::frame_time::{EventTime, FrameSample};
 use romacs_renderer_wgpu::WgpuRenderer;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// How long the evaluator runs one command before the indicator shows.
-pub(super) const SHOW_AFTER: Duration = Duration::from_millis(300);
+/// Give work finishing just past 300 ms time to complete before showing a badge.
+const SHOW_AFTER: Duration = Duration::from_millis(350);
 
 /// What the indicator says.
 pub(crate) const LABEL: &str = "Evaluating\u{2026} C-g to quit";
@@ -56,7 +56,8 @@ impl BusyToast {
         }
         let busy = busy_for();
         let shown = busy.is_some_and(|ran| ran >= SHOW_AFTER);
-        self.shown_since = shown.then_some(self.shown_since.filter(|_| !finished).unwrap_or(now));
+        let continued = self.shown_since.filter(|&start| busy.is_some_and(|age| age >= now.saturating_since(start)));
+        self.shown_since = shown.then_some(continued.unwrap_or(now));
         self.check = busy
             .filter(|_| !shown)
             .map(|ran| now.plus(SHOW_AFTER - ran));
@@ -172,6 +173,13 @@ fn reconcile_window(
     }
 }
 
+fn watch_busy<T>(watch: &AtomicBool, sample: impl FnOnce() -> T) -> T {
+    // The evaluator publishes idle before looking at WATCH. Both sides
+    // order their store before their load so they cannot both miss it.
+    watch.store(true, Ordering::SeqCst);
+    sample()
+}
+
 impl super::RenderApp {
     pub(super) fn update_busy_toast(&mut self, now: EventTime) {
         if !self.busy_toast.watching()
@@ -189,16 +197,13 @@ impl super::RenderApp {
                     && mark_fits(window, &owners)
             });
         let watch = &self.comms.busy_completion_watch;
-        let finished = !watch.load(Ordering::Acquire);
+        let finished = !watch.load(Ordering::SeqCst);
         self.busy_toast.update(now, presentable, finished, || {
-            // Arm before reading busy, so a completion cannot fall between
-            // sampling the evaluator and subscribing to its wake.
-            watch.store(true, Ordering::Release);
-            self.comms.evaluator_busy_for(now)
+            watch_busy(watch, || self.comms.evaluator_busy_for(now))
         });
         let shown = self.busy_toast.shown_since;
         if shown.is_none() {
-            watch.store(false, Ordering::Release);
+            watch.store(false, Ordering::SeqCst);
         }
         let motion = self.render_policy.allows_dynamic_effects()
             && !self.requested_visual_config.motion.reduced;
@@ -238,7 +243,7 @@ mod tests {
         toast.update(start.plus(ms(100)), true, false, || panic!("not due"));
         toast.update(due, true, false, || Some(ms(20)));
         assert_eq!(toast.shown_since, None);
-        let due = due.plus(ms(280));
+        let due = due.plus(SHOW_AFTER - ms(20));
         assert_eq!(toast.check, Some(due));
         toast.update(due, true, false, || Some(SHOW_AFTER));
         assert_eq!(toast.shown_since, Some(due));
@@ -246,6 +251,56 @@ mod tests {
         toast.update(due.plus(ms(50)), true, false, || panic!("holding"));
         toast.update(due.plus(ms(100)), true, true, || None);
         assert!(!toast.watching());
+    }
+
+    #[test]
+    fn busy_logo_does_not_flash_for_a_command_ending_just_past_300_ms() {
+        let start = romacs_display_protocol::frame_time::observe_platform_now();
+        let mut toast = BusyToast::default();
+        toast.arm(start);
+        toast.update(start.plus(ms(301)), true, false, || panic!("still in the show delay"));
+        assert!(toast.shown_since.is_none());
+        toast.update(start.plus(SHOW_AFTER), true, true, || None);
+        assert!(!toast.watching());
+    }
+
+    #[test]
+    fn busy_logo_completion_at_the_show_deadline_is_seen_or_wakes_the_renderer() {
+        use crate::paint_host::take_busy_completion_watch;
+        use std::sync::{Barrier, atomic::Ordering::SeqCst};
+        const ROUNDS: usize = 4096;
+        let busy = AtomicBool::new(true);
+        let watch = AtomicBool::new(false);
+        let wake = AtomicBool::new(false);
+        let start = Barrier::new(2);
+        let end = Barrier::new(2);
+        let at = romacs_display_protocol::frame_time::observe_platform_now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    busy.store(false, SeqCst);
+                    wake.store(take_busy_completion_watch(&watch), SeqCst);
+                    end.wait();
+                }
+            });
+            let mut missed = 0;
+            for _ in 0..ROUNDS {
+                watch.store(false, SeqCst);
+                busy.store(true, SeqCst);
+                let mut toast = BusyToast::default();
+                toast.arm(at);
+                start.wait();
+                let due = at.plus(SHOW_AFTER);
+                toast.update(due, true, false, || watch_busy(&watch, || busy.load(SeqCst).then_some(SHOW_AFTER)));
+                end.wait();
+                if wake.load(SeqCst) {
+                    toast.update(due, true, true, || None);
+                }
+                missed += usize::from(toast.shown_since.is_some());
+            }
+            assert_eq!(missed, 0, "a completed evaluation left a visible badge");
+        });
     }
 
     #[test]
