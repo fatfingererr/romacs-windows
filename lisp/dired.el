@@ -1600,7 +1600,8 @@ wildcards, erases the buffer, and builds the subdir-alist anew
       (combine-change-calls (point-min) (point-max)
 	(let ((inhibit-read-only t)
 	      ;; Don't make undo entries for readin.
-	      (buffer-undo-list t))
+	      (buffer-undo-list t)
+              (files--dired-readin-buffer (current-buffer)))
 	  (erase-buffer)
 	  (dired-readin-insert))
 	(goto-char (point-min))
@@ -1801,7 +1802,7 @@ BEG..END is the line where the file info is located."
 
 (defun dired--check-use-ls-dired ()
   "Return non-nil if `ls' supports the \"--dired\" switch."
-  (eq 0 (call-process insert-directory-program nil nil nil "--dired" "-N")))
+  (eq 0 (call-process insert-directory-program nil nil nil "--dired" "-N" "-d")))
 
 (defun dired-insert-directory (dir switches &optional file-list wildcard hdr)
   "Insert a directory listing of DIR, Dired style.
@@ -2102,13 +2103,14 @@ Overlays could be added when some user options are enabled, e.g.,
 				   'invisible 'dired-hide-details-information))
 	    (save-excursion
               (let ((end (1- (point)))
-                    (opoint (goto-char (1+ (pos-bol))))
-                    (i 0))
+                    (opoint (goto-char (1+ (pos-bol)))))
                 (put-text-property opoint end 'invisible 'dired-hide-details-detail)
-                (while (re-search-forward "[^ ]+" end t)
-                  (when (member (incf i) dired-hide-details-preserved-columns)
-                    (put-text-property opoint (point) 'invisible nil))
-                  (setq opoint (point)))))
+                (when dired-hide-details-preserved-columns
+                  (let ((i 0))
+                    (while (re-search-forward "[^ ]+" end t)
+                      (when (member (incf i) dired-hide-details-preserved-columns)
+                        (put-text-property opoint (point) 'invisible nil))
+                      (setq opoint (point)))))))
             (let ((beg (point)) (end (save-excursion
 	                               (dired-move-to-end-of-filename)
 	                               (1- (point)))))

@@ -57,6 +57,7 @@ mod layout_host;
 mod display_host;
 mod session_host;
 mod ui;
+mod terminal_edits;
 mod terminal_host;
 mod terminal_keys;
 mod process_jobs;
@@ -85,7 +86,8 @@ pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontE
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
-pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalHost, TerminalInputState, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
+pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
 // seed per map, so a precomputed set of colliding names cannot make their
@@ -171,9 +173,6 @@ mod gc_image;
 mod functions;
 mod epoch;
 mod slots;
-mod stamps;
-mod boundary;
-mod heap_part;
 mod gc_mark;
 mod table;
 mod handle;
@@ -1474,20 +1473,6 @@ pub struct Vm {
     buffer_resolutions: usize,
     /// The running mutator's context (`mutator.rs`).
     pub(crate) mutator: mutator::Mutator,
-    /// `S`, the write log's open segment (`stamps.rs`): from 1, advanced
-    /// only by `Vm::segment_boundary`, never repeating.
-    // L1's segment counter and its heap stamps' offset (stamps.rs): numbers.
-    // GC_CLASS(Free)
-    segment: u64,
-    /// Whether the write log's barrier is on (`Vm::set_l1`), whatever a
-    /// replay leaves of the heaps' `L1` bits.
-    // Whether L1 is on, whether this mutator replays, and the ordered
-    // receiver's count (stamps.rs): flags and a number.
-    // GC_CLASS(Free)
-    l1: bool,
-    /// Where the heaps' stamps count from (`stamps.rs`): `B = 2(S - base)`.
-    // GC_CLASS(Free)
-    stamp_base: u64,
     /// The rest of that context, which no world image holds: the engines'
     /// parked activations and lowered code (`mutator.rs`).
     #[snapshot(at_rest)]
@@ -2021,9 +2006,6 @@ impl Vm {
             #[cfg(test)]
             buffer_resolutions: 0,
             mutator: mutator::Mutator::new(),
-            segment: 1,
-            l1: false,
-            stamp_base: 0,
             mutator_rest: mutator::MutatorRest::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             flat_tables: char_table::FlatTables::default(),
@@ -2337,7 +2319,6 @@ impl Vm {
         self.set_initial_obarray(i, true);
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::new());
-        self.l1_born_symbol(i);
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);

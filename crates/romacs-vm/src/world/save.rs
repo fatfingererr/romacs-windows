@@ -549,15 +549,15 @@ impl Vm {
             // A mapped body reads the code image, which is never dropped.
             ("image", self.image.is_none()),
             // What the copy carries as it is, which a restore needs at rest:
-            // the dynamic boundaries, and no cache a failed build left
-            // unclaimed until the next collection.
-            ("boundaries", self.boundaries_at_rest()),
+            // no entry running, and no cache a failed build left unclaimed
+            // until the next collection.
+            ("entries", self.mutator.entries == 0),
             ("unclaimed_caches", self.request_code.unclaimed_caches_empty()),
         ];
         if let Some((field, _)) = checks.iter().find(|(_, ok)| !ok) {
             return Err(format!("no live image: {field} is not at rest"));
         }
-        self.require_no_l1_images()
+        Ok(())
     }
 
     /// The last live image written, without running Lisp

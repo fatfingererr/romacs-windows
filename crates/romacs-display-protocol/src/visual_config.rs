@@ -1,10 +1,4 @@
 //! Complete user-facing visual configuration snapshot.
-//!
-//! Cursor behavior and child-frame animations share one control
-//! plane even though the renderer stores and executes them in different
-//! subsystems.  Keeping that distinction behind `VisualConfig` gives Elisp a
-//! single named, typed, atomic interface without flattening the runtime model.
-
 
 /// How the cursor is drawn (`CursorLookStyle`), with its light: a glow
 /// GLOW_REACH pixels around the selected cursor at GLOW_OPACITY, and an
@@ -28,21 +22,12 @@ impl Default for CursorLookConfig {
     }
 }
 
-/// Motion as a whole: REDUCED turns every animation off, layers' too, for
-/// the user or the desktop that asks for less motion.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct MotionConfig {
-    pub reduced: bool,
-}
-
 /// Desired visual configuration owned by the evaluator and published as one
 /// snapshot to the render thread.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualConfig {
     #[serde(default)]
     pub cursor_look: CursorLookConfig,
-    #[serde(default)]
-    pub motion: MotionConfig,
 }
 
 // The behavioural slots publish their schema too. Hand-written rather than
@@ -54,4 +39,3 @@ crate::effect_schema!(CursorLookConfig {
     glow_opacity: f32,
     ghost_opacity: f32,
 });
-crate::effect_schema!(MotionConfig { reduced: bool });

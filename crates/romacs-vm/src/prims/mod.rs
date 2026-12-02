@@ -57,7 +57,7 @@ pub(crate) const PRELUDES: [&str; 21] = [
 /// which its primitive evaluates on first use in a bare VM that skipped
 /// prelude installation.
 pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Value, Fault> {
-    let file = cx.wait("runtime lisp", || crate::host::runtime_lisp(path)).map_err(Fault::Error)?;
+    let file = crate::host::runtime_lisp(path).map_err(Fault::Error)?;
     let text = crate::host::read_to_string(&file).map_err(|e| Fault::Error(format!("{}: {e}", file.display())))?;
     let source = cx.string(&text);
     let form = cx.read_from_string(source, Value::NIL, Value::NIL)?;

@@ -34,8 +34,6 @@
 use crate::Value;
 use crate::data::Object;
 use crate::hash::HashTable;
-use crate::heap_part::HeapEntry;
-use crate::stamps::Stamps;
 use std::ops::Index;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -52,17 +50,6 @@ const DIRTY: u8 = 0x08;
 /// The entry survived a collection.
 const OLD: u8 = 0x10;
 const LOW_BITS: u64 = 0x0101_0101_0101_0101;
-/// A heap's flag byte, which the barrier's holder test reads at every store
-/// and handout: any bit set sends the store to the slow path, out of line.
-/// On beta a heap is a table (and `Slots`, and `Functions`). `L1`: the write
-/// log is on (P2-BUILD-PLAN §7); with it clear the byte is 0 and a store
-/// touches no stamp.
-pub(crate) const L1: u8 = 0x01;
-/// Beside `L1`: this mutator replays Lisp (`Vm::set_replaying`), so the slow
-/// paths record nothing. Stamps still follow the table (`L1` alone says so).
-pub(crate) const REPLAYING: u8 = 0x02;
-/// The bits under which a first store is recorded: `L1`, not replaying.
-pub(crate) const RECORDS: u8 = L1 | REPLAYING;
 /// Entries a card covers (`Table::cards`): a multiple of eight, so that a
 /// card's colours are whole words.
 pub(crate) const CARD: usize = 64;
@@ -330,19 +317,16 @@ pub(crate) struct Stores<'t> {
     /// no DIRTY, so it is remembered here, whatever is put (a symbol of an
     /// obarray of its own, which only a full reclaims, too).
     image: Option<(&'t mut u64, u64)>,
-    /// The holder's heap has its `L1` bit set: L1's hash funnels record.
-    l1: bool,
-    /// The table was born in the open segment: they log nothing for it.
-    born: bool,
 }
 
-impl Stores<'_> {
-    /// Whether L1's own hash funnels record this operation: the heap's `L1`
-    /// bit is set and the table is not born in the segment (`hash.rs`'s,
-    /// L1b's).
-    #[expect(dead_code, reason = "L1b's hash funnels (hash.rs) read it")]
-    pub(crate) fn logs(&self) -> bool {
-        self.l1 && !self.born
+impl<'t> Stores<'t> {
+    #[inline]
+    fn at(
+        i: usize, weak: bool, color: &'t mut u8, barrier: &'t mut Barrier,
+        image: &'t mut ImageSet,
+    ) -> Self {
+        let image = (i < image.len).then(|| (&mut image.remembered[i / 64], 1 << (i % 64)));
+        Self { barrier, color, weak, image }
     }
     #[inline]
     pub(crate) fn stored(&mut self, new: Value) {
@@ -400,10 +384,6 @@ pub(crate) struct Table<T> {
     /// The restored image's entries (`ImageSet`).
     #[snapshot(fresh)]
     image: ImageSet,
-    /// This heap's flag byte (`L1`).
-    flags: u8,
-    /// L1's stamp of each entry while `L1` is set (`stamps.rs`).
-    stamps: Stamps,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
@@ -439,7 +419,7 @@ impl<T> Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), flags: 0, stamps: Stamps::default(), image_reached: false, cards: Storage::default(), open: Vec::new(),
+            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), image_reached: false, cards: Storage::default(), open: Vec::new(),
             #[cfg(test)]
             reused: 0,
         }
@@ -463,11 +443,10 @@ impl<'a, T> IntoIterator for &'a Table<T> {
 }
 
 impl Table<(Value, Value)> {
-    /// As `set_car` or `set_cdr` (FIELD 0 or 1), for a caller that found this
-    /// heap's flag byte 0: GC's card and `DIRTY` alone, and no call.
+    /// As `set_car` or `set_cdr` (FIELD 0 or 1), inline: GC's card and
+    /// `DIRTY` alone, and no call.
     #[inline(always)]
     pub(crate) fn set_half_unflagged(&mut self, i: usize, field: usize, new: Value) {
-        debug_assert_eq!(self.flags, 0, "the caller found the flag byte clear");
         let (entry, color, _, _) = self.store_parts(i);
         *color |= DIRTY;
         if field == 0 { entry.0 = new } else { entry.1 = new }
@@ -513,23 +492,6 @@ impl Table<Object> {
         *slot = new;
         Ok(())
     }
-    /// The old value of slot K of the vector or record at entry I, for the
-    /// ordered receiver (`Vm::update_element`), K checked first: none for a
-    /// vector of at most `SMALL` slots (its heap part images it whole) or a
-    /// holder born in the segment.
-    pub(crate) fn ordered_slot(&self, i: usize, k: usize) -> Result<Option<Value>, SlotFault> {
-        Ok(self.ordered_slots(i, k..k + 1)?.map(|old| old[0]))
-    }
-    /// As `ordered_slot`, for the slots RANGE (`Vm::update_elements`).
-    pub(crate) fn ordered_slots(&self, i: usize, range: std::ops::Range<usize>) -> Result<Option<&[Value]>, SlotFault> {
-        let (ordered, items) = match self.entries.get(i) {
-            Some(Object::Vector(items)) => (items.len() > crate::heap_part::SMALL, items),
-            Some(Object::Record(items)) => (true, items),
-            _ => return Err(SlotFault::NotSlots),
-        };
-        let old = items.get(range).ok_or(SlotFault::OutOfRange)?;
-        Ok((ordered && !self.born(i)).then_some(old))
-    }
     /// The slots RANGE of the vector or record at entry I, to rewrite in
     /// place: `update_element` for many slots at once, through the same
     /// barrier (`Vm::update_elements`).
@@ -542,23 +504,27 @@ impl Table<Object> {
         *color |= DIRTY;
         Ok(slots)
     }
+    /// One mutable arena access is enough when the key's hash and equality
+    /// need no other heap entries. Prepare GC metadata only for tracked puts.
+    #[inline]
+    pub(crate) fn put_hash_fixnum_key(&mut self, i: usize, key: Value, value: Value) -> bool {
+        let Some(Object::HashTable(table)) = self.entries.get_mut(i) else {
+            return false;
+        };
+        let weak = table.weakness != crate::hash::Weakness::None;
+        table.put_fixnum_key(key, value, i >= self.image.len, || {
+            self.cards[i / CARD] = STORED;
+            Stores::at(i, weak, &mut self.colors[i], &mut self.barrier, &mut self.image)
+        })
+    }
     /// The hash table at entry I, if it is one, and what its stores tell. Not
     /// `entry_mut`: a whole-entry hook would re-trace the table on every put.
-    /// A flagged heap's hook sees the handout first (a hash table is a
-    /// holder: its puts are its own funnels').
     #[inline]
     pub(crate) fn hash_mut(&mut self, i: usize) -> Option<(&mut HashTable, Stores<'_>)> {
-        if self.flags != 0 {
-            if !matches!(self.entries.get(i), Some(Object::HashTable(_))) { return None; }
-            self.flagged_store(i);
-        }
-        let l1 = self.flags & RECORDS == L1;
-        let born = l1 && self.born(i);
         let (entry, color, barrier, image) = self.store_parts(i);
         let Object::HashTable(table) = entry else { return None };
         let weak = table.weakness != crate::hash::Weakness::None;
-        let image = (i < image.len).then(|| (&mut image.remembered[i / 64], 1 << (i % 64)));
-        Some((&mut **table, Stores { barrier, color, weak, image, l1, born }))
+        Some((table, Stores::at(i, weak, color, barrier, image)))
     }
     /// A put of VALUE into the hash table at entry I, as far as the barrier
     /// knows, for a test elsewhere of what empties the log.
@@ -584,7 +550,7 @@ pub(crate) trait WholeEntry {}
 impl WholeEntry for Object {}
 impl WholeEntry for crate::Closure {}
 
-impl<T: WholeEntry + HeapEntry> Table<T> {
+impl<T: WholeEntry> Table<T> {
     /// Entry I, to change anywhere. The borrow keeps everything else off this
     /// table while it lives, and nothing runs Lisp without the VM it is part of.
     #[inline]
@@ -603,44 +569,16 @@ impl<T: WholeEntry + HeapEntry> Table<T> {
     }
 }
 
-impl<T: HeapEntry> Table<T> {
+impl<T> Table<T> {
     /// Entry I and its colour, borrowed apart: what a store needs, for one
-    /// test of I. Two references, so the flagged path returns them in
-    /// registers: a handler that inlines a store keeps its dispatch a jump.
+    /// test of I.
     #[inline(always)]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
-        if self.flags != 0 {
-            return self.store_at_flagged(i);
-        }
         let (entry, color, _, _) = self.store_parts(i);
         (entry, color)
     }
-    /// `store_at` in a flagged heap, out of line: the hook, then the parts,
-    /// returned, so the inlined store has nothing to take back from a call.
-    #[cold]
-    #[inline(never)]
-    fn store_at_flagged(&mut self, i: usize) -> (&mut T, &mut u8) {
-        self.flagged_store(i);
-        let (entry, color, _, _) = self.store_parts(i);
-        (entry, color)
-    }
-    /// The slow path of a store or handout into entry I of a flagged heap,
-    /// before the write: L1's first store of the segment into an old entry
-    /// keeps its before-image, in place, in the heap's part (`heap_part.rs`).
-    #[cold]
-    #[inline(never)]
-    fn flagged_store(&mut self, i: usize) {
-        if self.flags & RECORDS == L1 && self.stamps.first(i) {
-            let image = self.entries[i].image();
-            self.stamps.take(i, image);
-        }
-    }
-    /// Entry I to wipe (`clear-string`), past L1's hooks: its card and
-    /// `DIRTY` alone, and any image of it the heap's part took in the segment
-    /// zeroed, so no copy of the secret is left. The wipe is a write L1 does
-    /// not log and cannot undo.
+    /// Entry I to wipe (`clear-string`): its card and `DIRTY` alone.
     pub(crate) fn unlogged_entry_mut(&mut self, i: usize) -> &mut T {
-        self.stamps.wipe_images(i);
         let (entry, color, _, _) = self.store_parts(i);
         *color |= DIRTY;
         entry
@@ -655,17 +593,6 @@ impl<T: HeapEntry> Table<T> {
 }
 
 impl<T> Table<T> {
-    /// Whether entry I was born in the open segment (`Stamps::born`): L1's
-    /// own funnels log nothing for it.
-    #[inline]
-    pub(crate) fn born(&self, i: usize) -> bool {
-        self.stamps.born(i)
-    }
-    /// This heap's flag byte (`L1`).
-    #[inline(always)]
-    pub(crate) fn flags(&self) -> u8 {
-        self.flags
-    }
     /// How many entries a handler's hot path may reach inline: a handler
     /// whose index is past it leaves for its general path by tail call,
     /// making no cold call that returns.
@@ -677,15 +604,6 @@ impl<T> Table<T> {
     #[inline(always)]
     pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
         self.entries.get(i)
-    }
-    /// Whether this heap's part holds no first-store image.
-    pub(crate) fn part_is_empty(&self) -> bool {
-        self.stamps.part_is_empty()
-    }
-    /// L1's stamps (`stamps.rs`), for tests.
-    #[cfg(test)]
-    pub(crate) fn stamps(&self) -> &Stamps {
-        &self.stamps
     }
     /// As `store_at`, with the image's set beside: what a hash table's
     /// stores need.
@@ -734,57 +652,22 @@ impl<T> Table<T> {
     /// (`table/open.rs`), else one at the end. Its index.
     #[inline]
     pub(crate) fn alloc(&mut self, value: T) -> usize {
-        if self.flags != 0 {
-            return self.alloc_flagged(value);
-        }
-        self.alloc_stamped(value, false)
-    }
-    /// `alloc` in a flagged heap, out of line, so the inlined allocation is
-    /// beta's behind one test.
-    #[inline(never)]
-    fn alloc_flagged(&mut self, value: T) -> usize {
-        let stamp = self.flags & L1 != 0;
-        self.alloc_stamped(value, stamp)
-    }
-    /// As `alloc`, for a caller that found this heap's flag byte 0: no stamp.
-    #[inline]
-    pub(crate) fn alloc_unflagged(&mut self, value: T) -> usize {
-        self.alloc_stamped(value, false)
-    }
-    /// `alloc`, writing `B` to the entry's stamp when STAMP.
-    #[inline(always)]
-    fn alloc_stamped(&mut self, value: T, stamp: bool) -> usize {
         if self.free == 0 {
-            return self.push_stamped(value, stamp);
+            return self.push(value);
         }
-        let Some(i) = self.next_free() else { return self.push_stamped(value, stamp) };
+        let Some(i) = self.next_free() else { return self.push(value) };
         #[cfg(test)]
         { self.reused += 1; }
         self.free -= 1;
         self.cursor = i + 1;
         self.cards.set(i / CARD, FRESH);
         self.colors[i] = IN_USE;
-        if stamp { self.stamps.born_at(i); }
         self.entries[i] = value;
         i
     }
     /// A new entry at the end, whatever is free below it. Its index.
     #[inline]
     pub(crate) fn push(&mut self, value: T) -> usize {
-        if self.flags != 0 {
-            return self.push_flagged(value);
-        }
-        self.push_stamped(value, false)
-    }
-    /// `push` in a flagged heap, out of line (`alloc_flagged`).
-    #[inline(never)]
-    fn push_flagged(&mut self, value: T) -> usize {
-        let stamp = self.flags & L1 != 0;
-        self.push_stamped(value, stamp)
-    }
-    /// `push`, writing `B` to the entry's stamp when STAMP.
-    #[inline(always)]
-    fn push_stamped(&mut self, value: T, stamp: bool) -> usize {
         if self.entries.len() == self.entries.capacity() {
             self.grow();
         }
@@ -792,7 +675,6 @@ impl<T> Table<T> {
         let i = self.colors.len();
         if i / CARD == self.cards.len() { self.cards.push(FRESH) } else { self.cards.set(i / CARD, FRESH) }
         self.colors.push(IN_USE);
-        if stamp { self.stamps.pushed(); }
         self.entries.push(value);
         self.entries.len() - 1
     }
@@ -950,7 +832,6 @@ impl<T> Table<T> {
         self.free -= self.entries.len() - len;
         self.entries.truncate(len);
         self.colors.truncate(len);
-        self.stamps.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:
@@ -961,18 +842,12 @@ impl<T> Table<T> {
             let keep = len.saturating_mul(2).max(floor);
             self.entries.shrink_to(keep);
             self.colors.shrink_to(keep);
-            self.stamps.shrink_to(keep);
             return;
         }
         let keep = len.saturating_add(budget).saturating_mul(2);
         if self.high > keep {
-            let size = size_of::<T>().max(1);
-            // SAFETY: past KEEP, which is past the length, both are spare
-            // capacity the table owns and nothing reads, within the reservation.
-            unsafe {
-                crate::world::arena::release_spare(self.entries.as_mut_ptr().cast(), keep * size, self.high * size);
-                crate::world::arena::release_spare(self.colors.as_mut_ptr(), keep, self.high.min(self.colors.capacity()));
-            }
+            self.entries.release_spare(keep, self.high);
+            self.colors.release_spare(keep, self.high);
             self.high = keep;
         }
     }
@@ -1013,7 +888,6 @@ impl<T> Table<T> {
             i += 1;
             live
         });
-        if self.flags & L1 != 0 { self.stamps.compact(map); }
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
@@ -1024,7 +898,6 @@ impl<T> Table<T> {
         // Cards and colours for them first, whatever FILLER does (`store_at`).
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
-        if self.flags & L1 != 0 { self.stamps.prepend(n); }
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
         self.dense();
     }
@@ -1034,7 +907,6 @@ impl<T> Table<T> {
         // cards before the colours.
         self.cards.resize(self.entries.len().div_ceil(CARD), 0);
         self.colors.resize(self.entries.len(), OLD | IN_USE);
-        debug_assert!(self.flags & L1 == 0 || self.stamps.len() == self.entries.len(), "a stamp for every entry while L1 is on");
         // The image's colours are written only where a mark is to clear:
         // its pages stay the image's.
         let image = self.image.len.min(self.colors.len());
@@ -1292,17 +1164,3 @@ mod tests;
 #[cfg(test)]
 #[path = "table_image_tests.rs"]
 mod image_tests;
-
-impl<T: HeapEntry> crate::stamps::Heap for Table<T> {
-    fn l1_parts(&mut self) -> (&mut u8, &mut Stamps, usize) {
-        (&mut self.flags, &mut self.stamps, self.entries.len())
-    }
-    fn visit_part(&mut self, f: &mut dyn FnMut(&mut Value)) {
-        for (i, image) in self.stamps.part_mut() {
-            let mut target = T::target(*i);
-            f(&mut target);
-            *i = T::index(target);
-            image.visit_values(&mut |v| f(v));
-        }
-    }
-}

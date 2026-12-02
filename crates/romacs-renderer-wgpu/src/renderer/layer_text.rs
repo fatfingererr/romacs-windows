@@ -37,7 +37,7 @@ impl WgpuRenderer {
     ///   Pass 0 (non-overlay): draw buffer text (with cursor fg swap for inverse video)
     ///   Pass 1 (overlay): draw overlay backgrounds first, then overlay text
     ///
-    /// This ensures: non-overlay bg -> cursor bg -> trail -> text -> overlay bg -> overlay text
+    /// This ensures: non-overlay bg -> cursor bg -> text -> overlay bg -> overlay text
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text_and_overlay_passes(
         &mut self,

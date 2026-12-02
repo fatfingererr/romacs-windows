@@ -1216,7 +1216,7 @@ impl Leaf<'_> {
     /// (None: either): the socket, the address connected (or, for :nowait,
     /// tried) and the addresses left to try.
     fn inet_socket(&mut self, server: bool, nowait: bool, host: &str, port: u16, family: Option<bool>, contact: Value) -> Result<Made> {
-        let addrs: Vec<std::net::SocketAddr> = match self.vm.wait("resolve", || crate::host::resolve(host, port)) {
+        let addrs: Vec<std::net::SocketAddr> = match crate::host::resolve(host, port) {
             Ok(addrs) => addrs.into_iter().filter(|a| family.is_none_or(|v6| a.is_ipv6() == v6)).collect(),
             Err(_) => Vec::new(),
         };
@@ -1369,7 +1369,7 @@ impl Leaf<'_> {
         if let Some(quit) = quit {
             return self.call_process_quit_result(bytes, quit, token);
         }
-        let status = self.vm.wait("call-process", || sp::wait_blocking(pid)).map_err(|e| self.file_errno("Waiting for process", &e))?;
+        let status = sp::wait_blocking(pid).map_err(|e| self.file_errno("Waiting for process", &e))?;
         let text = self.make_string(bytes, false);
         Ok(self.cons(fixnum(status.into()), text))
     }

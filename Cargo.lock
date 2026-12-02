@@ -36,7 +36,6 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.26.1-dev"
-source = "git+https://github.com/alacritty/alacritty.git?rev=29dc55375da817d53540f4caefbe708703c57b07#29dc55375da817d53540f4caefbe708703c57b07"
 dependencies = [
  "arrayvec",
  "base64",

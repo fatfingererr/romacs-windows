@@ -363,11 +363,10 @@ fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
     Some(Value::NIL)
 }
 handler!(nth, Nth);
-/// `setcar' or `setcdr' (FIELD 0 or 1) of a private cons: in a flagged heap
-/// the store leaves by tail call for its slow path (FLAGGED), so this one
-/// makes no call; whatever else arrives leaves by tail call too.
+/// `setcar' or `setcdr' (FIELD 0 or 1) of a private cons, making no call;
+/// whatever else arrives leaves by tail call.
 macro_rules! store_half {
-    ($name:ident, $flagged:ident, $field:literal) => {
+    ($name:ident, $field:literal) => {
         /// # Safety
         /// R is the running engine's current frame (`Engine::regs`) and PC an
         /// instruction of the function running in it: the registers and constants
@@ -379,28 +378,8 @@ macro_rules! store_half {
             unsafe {
                 let i = &*pc;
                 let Some(index) = private_cons(e.vm, *r.add(i.d)) else { return sealed_call(e, r, pc) };
-                if e.vm.conses.flags() != 0 {
-                    return $flagged(e, r, pc);
-                }
                 let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
                 e.vm.conses.set_half_unflagged(index, $field, y);
-                *r.add(i.a) = y;
-                advance(e, r, pc)
-            }
-        }
-        /// As the store it names, in a flagged heap (`table::L1`).
-        /// # Safety
-        /// As that store's.
-        #[inline(never)]
-        // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-        unsafe fn $flagged(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let Some(index) = private_cons(e.vm, *r.add(i.d)) else { return sealed_call(e, r, pc) };
-                let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
-                if $field == 0 { e.vm.conses.set_car(index, y) } else { e.vm.conses.set_cdr(index, y) }
                 *r.add(i.a) = y;
                 advance(e, r, pc)
             }
@@ -413,5 +392,5 @@ fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
     let i = x.index_if(3)?;
     (i & crate::image::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }
-store_half!(setcar, setcar_flagged, 0);
-store_half!(setcdr, setcdr_flagged, 1);
+store_half!(setcar, 0);
+store_half!(setcdr, 1);

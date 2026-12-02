@@ -36,9 +36,9 @@ fn string(vm: &mut Vm, bytes: Vec<u8>) -> Value {
 /// init_editfns for user-login-name, user-real-login-name and user-full-name.
 pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
     let (real, effective) = (user_db::real_uid(), user_db::effective_uid());
-    let real_name = user_db::by_uid(vm, real).map_or_else(|| "unknown".into(), |a| a.name);
+    let real_name = user_db::by_uid(real).map_or_else(|| "unknown".into(), |a| a.name);
     let login = launch_env(vm, "LOGNAME").or_else(|| launch_env(vm, "USER"))
-        .unwrap_or_else(|| user_db::by_uid(vm, effective).map_or_else(|| "unknown".into(), |a| a.name).into_bytes());
+        .unwrap_or_else(|| user_db::by_uid(effective).map_or_else(|| "unknown".into(), |a| a.name).into_bytes());
     match variable {
         "user-real-login-name" => string(vm, real_name.into_bytes()),
         "user-login-name" => string(vm, login),
@@ -46,8 +46,8 @@ pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
             if let Some(name) = launch_env(vm, "NAME") { return string(vm, name); }
             // The claimed login name selects the account when it matches the
             // real user; otherwise the effective uid does.
-            let account = if login == real_name.as_bytes() { std::str::from_utf8(&login).ok().and_then(|name| user_db::by_name(vm, name)) }
-                else { user_db::by_uid(vm, effective) };
+            let account = if login == real_name.as_bytes() { std::str::from_utf8(&login).ok().and_then(user_db::by_name) }
+                else { user_db::by_uid(effective) };
             let full = account.as_ref().map(full_name).unwrap_or_else(|| "unknown".into());
             string(vm, full.into_bytes())
         }

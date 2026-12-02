@@ -700,9 +700,7 @@ holds, the description its caller gave (RET shows the command)."
 
 (defcustom romacs-agent-rows-command-outcomes
   '(("\\_<git\\(?: -C [^ ]+\\)? commit\\_>" "^\\[[^] ]+ \\([0-9a-f]\\{7,\\}\\)\\] \\(.*\\)$" ok "committed %s %s")
-    ("\\_<git\\(?: -C [^ ]+\\)? merge\\_>" "^Merge made by\\|^Fast-forward" ok "merged")
-    ("\\_<forge submit\\_>" "^\\([0-9]\\{8\\}T[0-9]\\{6\\}-[^ \n]+\\)$" queued "queued %s")
-    ("\\_<forge watch\\_>" "^landed +[^ ]+ +\\([0-9a-f]\\{7\\}\\)" ok "landed %s"))
+    ("\\_<git\\(?: -C [^ ]+\\)? merge\\_>" "^Merge made by\\|^Fast-forward" ok "merged"))
   "What a shell command's row says it came to: each (COMMAND OUTPUT MARK
 FORMAT), COMMAND a regexp its command matches, OUTPUT one its output
 matches, MARK the role of the glyph before it (`romacs-agent-glyph-alist'),

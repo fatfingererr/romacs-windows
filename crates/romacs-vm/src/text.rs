@@ -1462,6 +1462,14 @@ impl TextBody {
             self.flat = flat.into();
         }
     }
+    /// A terminal batch can trim at the front and append at the tail.
+    /// Rebuild contiguous views when a reader asks, rather than moving
+    /// the entire retained text between these edits.
+    pub(crate) fn discard_contiguous_views(&mut self) {
+        self.flat.take();
+        self.search.0 = None;
+    }
+
     fn invalidate_reads(&mut self) {
         self.flat.take();
         self.flat_internal.take();
