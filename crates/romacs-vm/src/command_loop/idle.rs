@@ -97,10 +97,11 @@ fn has_processes(vm: &mut Vm) -> bool {
 /// waits for a command's keys outside any minibuffer read
 /// (`lisp/vm/process.el` runs them between commands only).
 fn background_due(vm: &mut Vm, (): ()) -> bool {
-    var(vm, Known::RomacsReadingCommandKeys) != Value::NIL
+    // The native flag first: the variables only once a command completed.
+    vm.background_processes_ready()
+        && var(vm, Known::RomacsReadingCommandKeys) != Value::NIL
         && var(vm, Known::RomacsMinibufLevel).integer_value().unwrap_or(0) == 0
         && fboundp_at(vm, Known::RomacsProcessDispatchReady)
-        && vm.background_processes_ready()
 }
 
 /// `read_char`'s requeued input or the host's: `romacs--input-pending-p`.

@@ -68,8 +68,12 @@ fn window_buffer_current(vm: &mut Vm) -> crate::Result<()> {
 /// running command's variables nil, telling no watcher.
 pub(crate) fn reset(vm: &mut Vm) -> crate::Result<()> {
     window_buffer_current(vm)?;
+    // A variable already nil is left: the step's own top follows the
+    // host's after each command, which reset them.
+    let stream = vm.stream();
     for name in [Known::DeactivateMark, Known::ThisCommand, Known::RealThisCommand, Known::ThisOriginalCommand, Known::ThisCommandKeysShiftTranslated] {
-        super::put_raw(vm, name, Value::NIL)?;
+        let slot = vm.known_slot(name);
+        if !super::nil_at(vm, slot, stream) { super::write_at(vm, slot, stream, Value::NIL)?; }
     }
     Ok(())
 }

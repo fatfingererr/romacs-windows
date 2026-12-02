@@ -175,6 +175,14 @@ fn read_at(vm: &mut Vm, slot: usize, stream: StreamId) -> Value {
         _ => Value::NIL,
     }
 }
+/// Whether the variable at SLOT holds nil in STREAM's cell, or as a variable
+/// when it is not one: nil itself, not void.
+fn nil_at(vm: &mut Vm, slot: usize, stream: StreamId) -> bool {
+    match stream_cell(vm, slot) {
+        Some(i) => vm.streams().cell(stream, i) == Value::NIL,
+        None => vm.variable_value(slot).is_ok_and(|value| value == Value::NIL),
+    }
+}
 /// Set the variable at SLOT in STREAM's cell, or the variable when it is
 /// not one (`stream_cell`), as GNU's C assigns it, telling no watcher; a
 /// tracked cell as `read_at` reads it.
