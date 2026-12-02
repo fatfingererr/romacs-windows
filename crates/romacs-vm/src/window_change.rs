@@ -3,13 +3,9 @@
 //! that are due, and the record itself. The calls run in Lisp
 //! (lisp/vm/window-change.el `romacs--window-change-run`), which is
 //! entered only when something changed.
-use super::{internal, Out, Windows};
+use super::{internal, Out, WindowName, Windows};
 use crate::prim::Fault;
 use crate::Value;
-
-const RECORD: &str = "romacs--window-change-record";
-const OLD_WINDOW: &str = "romacs--old-selected-window";
-const OLD_FRAME: &str = "romacs--old-selected-frame";
 
 /// A window as the record keeps it: the window, its buffer, its pixel
 /// width and height, and its body's pixel width and height.
@@ -26,18 +22,18 @@ impl Windows<'_> {
     /// for a frame that changed, (frame FRAME BUFFER SIZE SELECTION
     /// DELETED), what changed in it. Nil when no frame changed.
     pub(crate) fn window_change_plan(&mut self) -> Out {
-        let record = self.change_global(RECORD);
-        let (old_frame, old_window) = (self.change_global(OLD_FRAME), self.change_global(OLD_WINDOW));
+        let record = self.change_global(WindowName::ChangeRecord);
+        let (old_frame, old_window) = (self.change_global(WindowName::OldSelectedFrame), self.change_global(WindowName::OldSelectedWindow));
         let selected_frame = self.frame();
         let selected_window = self.vm.frame(selected_frame).map_err(internal)?.selected;
         let selected_frame_change = selected_frame != old_frame;
-        let [local, frame_call] = [self.vm.intern("local"), self.vm.intern("frame")];
-        let [buffer_functions, size_functions, selection_functions, state_functions] =
-            ["window-buffer-change-functions", "window-size-change-functions",
-             "window-selection-change-functions", "window-state-change-functions"].map(|name| self.vm.intern(name));
+        let [local, frame_call, buffer_functions, size_functions, selection_functions, state_functions, tooltip] =
+            [WindowName::Local, WindowName::Frame, WindowName::BufferChangeFunctions, WindowName::SizeChangeFunctions,
+             WindowName::SelectionChangeFunctions, WindowName::StateChangeFunctions, WindowName::Tooltip]
+                .map(|name| self.vm.window_symbol(name));
         let mut plan = vec![];
         for frame in self.vm.frames() {
-            if self.vm.frame_parameter_of(frame, "tooltip").map_err(internal)?.is_some_and(|tooltip| tooltip != Value::NIL) {
+            if self.vm.frame(frame).map_err(internal)?.parameters.iter().any(|&(key, value)| key == tooltip && value != Value::NIL) {
                 continue;
             }
             let recorded = self.change_assq(frame, record);
@@ -98,8 +94,8 @@ impl Windows<'_> {
         }
         let record = self.vm.list_value(&entries);
         let selected_window = self.vm.frame(selected_frame).map_err(internal)?.selected;
-        for (name, value) in [(RECORD, record), (OLD_WINDOW, selected_window), (OLD_FRAME, selected_frame)] {
-            let slot = self.vm.slot(name);
+        for (name, value) in [(WindowName::ChangeRecord, record), (WindowName::OldSelectedWindow, selected_window), (WindowName::OldSelectedFrame, selected_frame)] {
+            let slot = self.vm.window_slot(name);
             self.vm.set_var(slot, value);
         }
         Ok(Value::NIL)
@@ -121,8 +117,8 @@ impl Windows<'_> {
     }
 
     /// NAME's global value, nil while it is unbound.
-    fn change_global(&mut self, name: &str) -> Value {
-        let slot = self.vm.slot(name);
+    fn change_global(&mut self, name: WindowName) -> Value {
+        let slot = self.vm.window_slot(name);
         match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value }
     }
 
