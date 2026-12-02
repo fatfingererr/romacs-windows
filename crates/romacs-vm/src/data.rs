@@ -1183,9 +1183,8 @@ impl Vm {
             }
             Aref | Aset if error == "character index required" => ("characterp", y),
             Aref | Aset => ("fixnump", y),
-            CharAfter | OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
+            OverlaysAt | NextOverlayChange => ("integer-or-marker-p", x),
             OverlaysIn => ("integer-or-marker-p", if self.scalar_position(x).is_ok() { y } else { x }),
-            BufferSize => ("bufferp", x),
             Add | Sub | Mul | Div | Abs | Less | Equal | Inc | Dec | Min | Max => {
                 let value = self.mutator.stack[start..start + argc]
                     .iter()
