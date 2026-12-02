@@ -2158,7 +2158,8 @@ pub fn monotonic() -> Instant {
     if building() {
         p_read(Fact::Monotonic, "monotonic clock".into());
     }
-    crate::flight::value("monotonic", Instant::now)
+    romacs_display_protocol::call_count::count_monotonic();
+    crate::flight::logged(romacs_display_protocol::call_count::MONOTONIC_NAME, Instant::now)
 }
 
 /// The instant a flight recording or replay counts its times from: never
