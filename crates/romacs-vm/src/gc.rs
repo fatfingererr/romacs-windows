@@ -1472,6 +1472,7 @@ impl Vm {
             }
         }
         self.empty_dead_caches(&obarray_symbols_live, &region_marks, false);
+        self.drop_dead_symbol_names(&obarray_symbols_live, &region_marks);
         let compacting = self.compacts();
         lap.lap(&mut self.gc_times, Phase::Census);
         if !compacting {
@@ -1556,7 +1557,7 @@ impl Vm {
             if obarray_symbols_live.contains(*slot) { rewrite(name); }
         }
         self.reclaim_obarray_symbols(&obarray_symbols_live.reached);
-        for name in self.permanent_symbol_names.values_mut() { rewrite(name); }
+        for name in self.permanent_symbol_names.values_mut().chain(self.uninterned_symbol_names.values_mut()) { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
             rewrite(&mut s.function);
@@ -1752,6 +1753,13 @@ impl Vm {
             for i in 0..self.caches.len() { empty_if_dead(self, i); }
         }
         self.caches_filled.clear();
+    }
+    /// After a full's mark: forget the uninterned symbols' names nothing
+    /// else kept, which `symbol-name' then makes again.
+    fn drop_dead_symbol_names(&mut self, symbols: &KeptSymbols, regions: &[bool]) {
+        let mut names = std::mem::take(&mut self.uninterned_symbol_names);
+        names.retain(|_, name| self.survives(symbols, regions, *name));
+        self.uninterned_symbol_names = names;
     }
     /// Under verify, after any collection: no call cache names a freed
     /// entry, which a fill no record saw would leave (`caches_filled`). An

@@ -44,6 +44,9 @@ mod global_read_tests;
 #[cfg(test)]
 #[path = "world_epoch_tests.rs"]
 mod world_epoch_tests;
+#[cfg(test)]
+#[path = "general_entry_tests.rs"]
+mod general_entry_tests;
 // The reading of machine code knows x86-64 alone.
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "threaded_dispatch_tests.rs"]
@@ -471,7 +474,8 @@ struct Inst {
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 struct EntryCache {
-    // Nonzero only for a direct, capture-free, exact-arity closure, a
+    // Nonzero only for a direct call of a closure its symbol's cell holds
+    // (exact-arity and capture-free, or `GENERAL_ENTRY`), a
     // closure a generic call reaches through its symbol, TARGET
     // (`remember_symbol`), or a direct call's primitive whose symbol's cell
     // holds it (`direct_site_version`).
@@ -3069,50 +3073,27 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     unsafe {
         let i = &*pc;
         let entry = *e.entries.get_unchecked(i.site);
-        // A call-site safe point: every argument and the caller continuation
-        // still have the generic layout. Check at EVERY speculative body entry;
-        // no purity analysis discharges a check across arbitrary Lisp calls.
-        // Nothing may allocate, collect, or invoke Lisp between here and entry.
-        if entry.world_version != 0
-            && entry.world_version == e.vm.world_version
-            && entry.simple_arity == i.e as usize
-        {
-            #[cfg(test)]
-            {
-                e.vm.speculative_hits += 1;
-            }
-            if !depth_room(&mut e) { return Value::UNBOUND; }
-            let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
-            let end = width + e.vm.functions.get_unchecked(entry.function).regs;
-            let Some(r) = frame_room(&mut e, r, end) else { return fail(&mut e, "register storage overflow"); };
-            if let Some(body) = e.inline_bodies.get_unchecked(i.site)
-                && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
-            {
-                // Poll with the original argument layout, never a copied Value
-                // across collection. Resume rechecks the epoch at this same pc.
-                e.budget -= 1;
-                if e.budget < 0 {
-                    return poll_resume(e, r, pc);
-                }
-                #[cfg(test)]
-                {
-                    e.vm.inline_hits += 1;
-                }
-                *r.add(i.a) = value;
-                return advance(e, r, pc);
-            }
-            let new = r.add(width);
-            std::ptr::copy(r.add(i.d), new, i.e as usize);
-            return enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize);
-        }
-        // A primitive site whose symbol's cell has not been written since
-        // (`direct_site_version'): its entry still names the primitive.
+        // Every entry this site remembers is good while no function cell has
+        // been written since it was filled (`direct_site_version').
         if entry.world_version != 0 && entry.world_version == e.vm.world_version {
-            if entry.simple_arity == LEAF_ENTRY + i.e as usize {
-                return leaf_call(e, r, pc, entry.target, i.d, i.e as usize);
+            let argc = i.e as usize;
+            if entry.simple_arity == argc {
+                return enter_speculated(e, r, pc, entry);
+            }
+            if entry.simple_arity == LEAF_ENTRY + argc {
+                return leaf_call(e, r, pc, entry.target, i.d, argc);
             }
             if entry.simple_arity == PRIMITIVE_ENTRY {
-                return cached_primitive(e, r, pc, entry.target, i.d, i.e as usize);
+                return cached_primitive(e, r, pc, entry.target, i.d, argc);
+            }
+            if entry.simple_arity == GENERAL_ENTRY {
+                #[cfg(test)]
+                {
+                    e.vm.general_hits += 1;
+                }
+                // The live cell, traced, never a Value kept in the entry.
+                let target = e.vm.slots.get_unchecked(i.b).function;
+                return enter_closure(e, r, pc, target, entry.function, GENERAL_ENTRY, i.d, argc);
             }
         }
         #[cfg(test)]
@@ -3121,6 +3102,48 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
         // Jump-only deopt: no registers, frames, or control regions changed.
         direct_generic(e, r, pc)
+    }
+}
+/// A direct site's capture-free, exact-arity closure, whose entry is
+/// current: its inline body if it has one, else a frame of the arguments
+/// alone. A call-site safe point: every argument and the caller continuation
+/// still have the generic layout. Check at EVERY speculative body entry; no
+/// purity analysis discharges a check across arbitrary Lisp calls. Nothing
+/// may allocate, collect, or invoke Lisp between here and entry.
+/// # Safety
+/// As `direct`'s; ENTRY is the site's current entry.
+#[inline(always)]
+unsafe fn enter_speculated(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst, entry: EntryCache) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let i = &*pc;
+        #[cfg(test)]
+        {
+            e.vm.speculative_hits += 1;
+        }
+        if !depth_room(&mut e) { return Value::UNBOUND; }
+        let width = e.vm.functions.get_unchecked(e.function).regs.max(1);
+        let end = width + e.vm.functions.get_unchecked(entry.function).regs;
+        let Some(r) = frame_room(&mut e, r, end) else { return fail(&mut e, "register storage overflow"); };
+        if let Some(body) = e.inline_bodies.get_unchecked(i.site)
+            && let Some(value) = body.evaluate(std::slice::from_raw_parts(r.add(i.d), i.e as usize))
+        {
+            // Poll with the original argument layout, never a copied Value
+            // across collection. Resume rechecks the epoch at this same pc.
+            e.budget -= 1;
+            if e.budget < 0 {
+                return poll_resume(e, r, pc);
+            }
+            #[cfg(test)]
+            {
+                e.vm.inline_hits += 1;
+            }
+            *r.add(i.a) = value;
+            return advance(e, r, pc);
+        }
+        let new = r.add(width);
+        std::ptr::copy(r.add(i.d), new, i.e as usize);
+        enter_frame(e, r, pc, new, entry.function, None, entry.target, i.d, i.e as usize)
     }
 }
 /// # Safety
@@ -3205,11 +3228,34 @@ unsafe fn invoke(
         if entry.function != function || !entry.lowered {
             return resolve_entry(e, r, pc, target, start, argc);
         }
+        enter_closure(e, r, pc, target, function, entry.simple_arity, start, argc)
+    }
+}
+/// Enter closure TARGET, whose FUNCTION is lowered, with the ARGC arguments
+/// from register START: by copying them alone when SIMPLE_ARITY is ARGC,
+/// else by the general path (arity check, captures, optionals, `&rest').
+/// # Safety
+/// As `invoke`'s; TARGET is a live closure of FUNCTION.
+#[inline(always)]
+#[expect(clippy::too_many_arguments, reason = "the handler ABI: every operand stays in a register")]
+unsafe fn enter_closure(
+    mut e: Eng<'_, '_>,
+    r: *mut Value,
+    pc: *const Inst,
+    target: Value,
+    function: usize,
+    simple_arity: usize,
+    start: usize,
+    argc: usize,
+) -> Value {
+    // SAFETY: R and PC as the function's contract (`# Safety`).
+    unsafe {
+        let en: &mut Engine<'_> = &mut e;
         if !depth_room(en) { return Value::UNBOUND; }
         let width = en.vm.functions.get_unchecked(en.function).regs.max(1);
         let end = width + en.vm.functions.get_unchecked(function).regs;
         let Some(r) = frame_room(en, r, end) else { return fail(en, "register storage overflow"); };
-        if entry.simple_arity == argc {
+        if simple_arity == argc {
             let new = r.add(width);
             let mark = call_mark(en, r, pc, target, start, argc);
             match argc {
@@ -3299,19 +3345,9 @@ unsafe fn resolve_entry(
                     return Value::UNBOUND;
                 }
             }
-            let closure = &en.vm.closures[target.payload() as usize];
-            let world_version = if matches!((*pc).op, Op::Direct(..))
-                && closure.captures.is_empty()
-                && en.vm.functions[function].required == en.vm.functions[function].arity
-                && !en.vm.functions[function].rest
-                && en.vm.slots[(*pc).b].function == target
-                && !en.vm.macros.contains(&(*pc).b)
-                && !en.vm.profiler.next_call
-            {
-                en.vm.world_version
-            } else {
-                0
-            };
+            let f = &en.vm.functions[function];
+            let simple_arity = if f.captures == 0 && !f.rest && f.required == f.arity { f.arity } else { GENERAL_ENTRY };
+            let world_version = direct_site_version(en.vm, matches!((*pc).op, Op::Direct(..)), (*pc).b, target);
             if let Err(error) = lower_function(
                 en.vm,
                 &mut en.code,
@@ -3324,7 +3360,7 @@ unsafe fn resolve_entry(
                 en.error = Some(error);
                 return Value::UNBOUND;
             }
-            en.inline_bodies[(*pc).site] = if world_version != 0 {
+            en.inline_bodies[(*pc).site] = if world_version != 0 && simple_arity != GENERAL_ENTRY {
                 #[cfg(test)]
                 if en.vm.disable_inline {
                     None
@@ -3344,14 +3380,7 @@ unsafe fn resolve_entry(
                 function,
                 lowered: true,
                 primitive: None,
-                simple_arity: {
-                    let f = &en.vm.functions[function];
-                    if f.captures == 0 && !f.rest && f.required == f.arity {
-                        f.arity
-                    } else {
-                        usize::MAX
-                    }
-                },
+                simple_arity,
             };
             return invoke_out(e, r, pc, target, start, argc);
         }
@@ -4112,9 +4141,9 @@ unsafe fn take_step(
                 return step_at(e, Pc::new(pc.add(1)));
             }
             Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
-            Ok(prim::Step::Protected { f, args, then, caught, conditions, saved }) => {
-                protected = Some((caught, conditions));
-                (f, args, then, saved)
+            Ok(prim::Step::Protected { f, args, protect, saved }) => {
+                protected = Some(protect);
+                (f, args, protect.then, saved)
             }
             Ok(prim::Step::Handle { body, handlers: bindings }) => {
                 handlers = Some(bindings);
@@ -4167,8 +4196,8 @@ unsafe fn take_step(
             e.dynamic = e.vm.mutator.dynamic.len() - bound;
         }
         let mut index = e.vm.mutator_rest.continuations.index(then);
-        if let Some((caught, _)) = protected {
-            index |= (e.vm.mutator_rest.continuations.index(caught) + 1) << K_CAUGHT_SHIFT;
+        if let Some(protect) = protected {
+            index |= (e.vm.mutator_rest.continuations.index(protect.caught) + 1) << K_CAUGHT_SHIFT;
         }
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
@@ -4190,7 +4219,7 @@ unsafe fn take_step(
             e.controls.push(Control { kind: ControlKind::HandlerBind { mark },
                 dest: 0, target: 0, dynamic: e.vm.mutator.dynamic.len(), registry: None });
         }
-        if let Some((_, conditions)) = protected { protect(e, conditions); }
+        if let Some(protect) = protected { protect_call(e, protect.catches); }
         // Every Value of the request now lives in registers or traced handler storage.
         e.budget -= 1;
         if e.budget < 0 {
@@ -4245,16 +4274,21 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, caught: bool) -> Contin
     }
 }
 /// Put the continuation activation now current under a condition case for
-/// CONDITIONS: a signal they catch lands at `K_CAUGHT` with
+/// CATCHES: a signal it catches lands at `K_CAUGHT` with
 /// `(condition . data)` in `K_RES` (`land`).
-fn protect(e: &mut Engine<'_>, conditions: Value) {
+#[inline(never)]
+fn protect_call(e: &mut Engine<'_>, catches: prim::Catches) {
+    let conditions = match catches {
+        prim::Catches::Everything => Value::TRUE,
+        prim::Catches::Errors => e.vm.intern("error"),
+    };
     let registry = e.vm.mutator.signal_handlers.len();
     e.vm.mutator.signal_handlers.push(SignalHandler::Condition(conditions));
     e.controls.push(Control { kind: ControlKind::Condition(conditions), dest: K_RES, target: K_CAUGHT,
         dynamic: e.vm.mutator.dynamic.len(), registry: Some(registry) });
 }
 /// Take the current continuation activation's condition case away
-/// (`protect`), its call having returned.
+/// (`protect_call`), its call having returned.
 fn unprotect(e: &mut Engine<'_>) {
     debug_assert!(e.controls.len() > e.controls_base, "a protected activation holds its condition case");
     if e.controls.len() > e.controls_base && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::Condition(_)) && c.dest == K_RES) {
@@ -4746,6 +4780,10 @@ fn primitive_value(
 const LEAF_ENTRY: usize = usize::MAX / 2;
 /// `EntryCache::simple_arity' of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
+/// `EntryCache::simple_arity' of a closure with captures, optionals or
+/// `&rest': at a direct site whose entry is current, `direct' enters the
+/// closure its symbol's cell holds by `enter_closure''s general path.
+const GENERAL_ENTRY: usize = usize::MAX;
 /// The world version a primitive site's entry is good for: the current one
 /// where `direct' may trust it (a direct call of a symbol whose own cell holds
 /// TARGET, no macro, no `debug-on-next-call'), else 0, when every call

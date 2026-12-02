@@ -80,3 +80,12 @@ fn a_caught_signal_leaves_the_handler_stack_as_it_was() {
                     (error (car (cdr e))))";
     assert_eq!(eval(&mut vm, source), Ok("\"two\"".into()));
 }
+
+#[test]
+fn a_step_is_no_larger_than_a_call() {
+    // Every step goes through `take_step` by value; a variant wider than
+    // `Call` widened them all and spilled its moves (`every_dispatch_is_a_jump`).
+    use crate::{prim::Then, Value};
+    let call = std::mem::size_of::<(Value, Vec<Value>, Then, Vec<Value>)>();
+    assert_eq!(std::mem::size_of::<crate::prim::Step>(), call + std::mem::size_of::<usize>(), "a Call and its tag");
+}
