@@ -56,10 +56,7 @@ fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
 }
 
 fn name_of(cx: &mut Leaf<'_>, buffer: Value) -> Value {
-    match cx.buffer_state(buffer).and_then(|s| s.name.clone()) {
-        Some(name) => cx.buffer_name_value(&name),
-        None => Value::NIL,
-    }
+    cx.buffer_name_of(buffer).unwrap_or(Value::NIL)
 }
 
 // Saved registers: the name rename-buffer was asked for, then UNIQUE.
@@ -82,9 +79,11 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
             return Err(Fault::Signal(cx.intern("error"), data));
         }
         let generated = generate(cx, newname, old)?;
-        cx.buffer_name_text(generated)?
-    } else { text };
-    cx.rename_buffer_model(buffer, &name)?;
+        (cx.buffer_name_text(generated)?, generated)
+    } else { (text, newname) };
+    // Frename_buffer keeps the string it names the buffer with.
+    let (name, string) = name;
+    cx.rename_buffer_model(buffer, &name, string)?;
     // An auto-saved buffer that visits no file renames its auto-save file.
     let visited = cx.intern("buffer-file-name");
     let visited = cx.variable_value(visited)?.unwrap_or(Value::NIL);

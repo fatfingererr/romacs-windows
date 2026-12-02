@@ -126,10 +126,12 @@ pub(crate) enum Step {
         then: Then,
         saved: Vec<Value>,
     },
-    /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that PROTECT catches unwinds to here and runs its
-    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
-    /// normal return, runs unprotected.
+    /// As `Call`, under PROTECT's guard (GNU's `internal_condition_case`, with
+    /// a catch and a `handler-bind` as the Lisp forms would put them): a
+    /// signal from `f` the guard catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`, a throw to its tag its
+    /// `thrown` with the value thrown. Every continuation, `then` after a
+    /// normal return too, runs outside the guard.
     Protected {
         f: Value,
         args: Vec<Value>,
@@ -143,21 +145,42 @@ pub(crate) enum Step {
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
 }
-/// A protected call's continuations and what it catches, a primitive's
-/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
-/// `Call`, which every step moves.
+/// A protected call's continuations and its guard, a primitive's const
+/// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
+/// which every step moves.
 pub(crate) struct Protect {
+    pub(crate) guard: Guard,
     pub(crate) then: Then,
     pub(crate) caught: Then,
-    pub(crate) catches: Catches,
+    pub(crate) thrown: Then,
 }
-/// The conditions a protected call catches.
+/// What a protected call establishes around its call, outermost first, as
+/// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
+/// would: a native call (`Step::Protected`) and an orchestration's
+/// (`command_loop::call_to`) push it alike (`Vm::push_guard`).
 #[derive(Clone, Copy)]
+pub(crate) struct Guard {
+    pub(crate) catches: Catches,
+    /// A catch for this tag, outermost.
+    pub(crate) tag: Option<crate::known::Known>,
+    /// A `handler-bind` handler for every condition, innermost: called with
+    /// the error object before anything unwinds.
+    pub(crate) bind: Option<crate::known::Known>,
+}
+/// The conditions a guard's condition case catches.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Catches {
+    /// None: no condition case.
+    Nothing,
     /// t: every signal, quit included (keyboard.c safe_run_hooks).
     Everything,
     /// `error' and its children.
     Errors,
+    /// `(debug t)`: every signal, the debugger considered first
+    /// (keyboard.c's C handler `error` of `command_loop`).
+    DebugAll,
+    /// `(debug quit)`.
+    DebugQuit,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
@@ -351,6 +374,11 @@ mod leaf {
         /// (`command_loop::reset`).
         pub(crate) fn command_loop_top(&mut self) -> std::result::Result<(), Fault> {
             crate::command_loop::reset(self.vm).map_err(Fault::Error)
+        }
+        /// `command_loop_top` after reading `this-command`, which it
+        /// clears: the command that ran.
+        pub(crate) fn command_loop_finish(&mut self) -> std::result::Result<Value, Fault> {
+            crate::command_loop::finish(self.vm).map_err(Fault::Error)
         }
         /// `call-interactively`'s command variables and `current-prefix-arg`
         /// from the current stream, and that stream's number, a fixnum
@@ -2213,6 +2241,7 @@ mod leaf {
     mod charset;
     mod coding;
     mod point_predicates;
+    mod point_motion;
     mod subst_char;
     mod translate_region;
     mod transpose_regions;
@@ -2352,13 +2381,6 @@ pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, 
 /// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
 pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
     Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// cmds.c beginning-of-line and end-of-line's target: the line boundary
-/// N lines on, constrained to point's field (Leaf::line_field_position).
-pub(crate) fn line_field_position(vm: &mut Vm, n: Value, end: bool) -> std::result::Result<i64, Fault> {
-    let position = Leaf::new(vm).line_field_position(n, end)?;
-    Ok(position.integer_value().expect("constrain-to-field yields a position"))
 }
 
 /// Where the screen lines a window shows end over the host's layout
@@ -2644,8 +2666,10 @@ pub(crate) const LEAF_ARGUMENTS: usize = 8;
 
 /// Leaves that write and still run with no activation, audited: they run no
 /// Lisp, read no frame and do not collect. `intern' may make a symbol;
-/// `romacs--timer-stop-idle' ends idleness, once or twice a key.
-pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle"];
+/// `romacs--timer-stop-idle' ends idleness, once or twice a key; the point
+/// motions (prims/point_motion.rs) write only point.
+pub(crate) const SITE_WRITERS: &[&str] = &["intern", "intern-soft", "romacs--timer-stop-idle",
+    "forward-char", "backward-char", "forward-line", "beginning-of-line", "end-of-line"];
 
 /// Whether a call site may run D with ARGC arguments and no activation:
 /// nothing can see the missing frame. Stack readers are `Step' primitives
@@ -3225,6 +3249,26 @@ mod tests {
         let mut vm = Vm::new();
         let v = no_collection(&mut vm, |vm| Leaf::new(vm).cons(Value::NIL, Value::NIL));
         assert_eq!(vm.display(v).unwrap(), "(nil)");
+    }
+}
+
+/// GNU forward-line's motion of COUNT lines from byte POINT of TEXT
+/// within the bytes R: the new point and the lines short.
+pub(crate) fn line_motion(text: &(impl crate::text::Newlines + ?Sized), r: std::ops::Range<usize>, point: usize, count: i64) -> (usize, i64) {
+    if count > 0 {
+        let wanted = crate::text::newline_count(count);
+        let found = text.newlines_after(point, r.end, wanted);
+        if let Some(last) = found.last.filter(|_| found.count == wanted) { return (last + 1, 0); }
+        // Short of lines: a last line without its newline counts as one moved.
+        let partial = found.last.map_or(point, |i| i + 1) < r.end;
+        return (r.end, count - found.lines() - i64::from(partial));
+    }
+    // The start of point's line, then -COUNT lines back.
+    let wanted = crate::text::newline_count(count).saturating_add(1);
+    let found = text.newlines_before(point, r.start, wanted);
+    match found.last.filter(|_| found.count == wanted) {
+        Some(last) => (last + 1, 0),
+        None => (r.start, count + found.lines()),
     }
 }
 
