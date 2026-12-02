@@ -47,6 +47,9 @@ mod world_epoch_tests;
 #[cfg(test)]
 #[path = "general_entry_tests.rs"]
 mod general_entry_tests;
+#[cfg(test)]
+#[path = "apply_site_tests.rs"]
+mod apply_site_tests;
 // The reading of machine code knows x86-64 alone.
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 #[path = "threaded_dispatch_tests.rs"]
