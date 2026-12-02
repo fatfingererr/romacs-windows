@@ -3103,6 +3103,15 @@ unsafe fn direct(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         if entry.world_version != 0 && entry.world_version != e.vm.world_version {
             e.vm.speculative_misses += 1;
         }
+        // `apply' has no entry of its own: its site's entry caches the
+        // spread's callee. Its symbol's live cell says it is still `apply'.
+        if e.vm.slots.get_unchecked(i.b).function == Value::reference(Primitive::Apply as usize, 6) {
+            #[cfg(test)]
+            {
+                e.vm.apply_hits += 1;
+            }
+            return apply(e, r, pc, i.d, i.e as usize);
+        }
         // Jump-only deopt: no registers, frames, or control regions changed.
         direct_generic(e, r, pc)
     }
@@ -3652,10 +3661,10 @@ fn raise_uncallable(e: &mut Engine<'_>, function: Value, target: Value) -> Value
     let condition = uncallable_condition(e, target);
     raise(e, condition, &[function])
 }
-/// Cold apply adapter. The spread goes at this caller's end, where the callee's
-/// window starts, so the callee takes it as its arguments; nothing keeps a
-/// pointer into it past the call.
-#[cold]
+/// The apply adapter, a direct site's own (`direct`) or a resolved call's.
+/// The spread goes at this caller's end, where the callee's window starts,
+/// so the callee takes it as its arguments; nothing keeps a pointer into it
+/// past the call.
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
