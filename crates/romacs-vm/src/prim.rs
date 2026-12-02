@@ -2799,7 +2799,9 @@ impl Vm {
     pub(crate) unsafe fn leaf_value(&mut self, f: LeafBody, args: *const Value, argc: usize, fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
         let mut small = [Value::NIL; LEAF_ARGUMENTS];
-        unsafe { std::ptr::copy_nonoverlapping(args, small.as_mut_ptr(), argc) };
+        // SAFETY: ARGS points at ARGC live values (`# Safety`); the copy is
+        // bounds-checked, so an ARGC past LEAF_ARGUMENTS panics.
+        small[..argc].copy_from_slice(unsafe { std::slice::from_raw_parts(args, argc) });
         match no_collection(self, |vm| f(&mut Leaf::new(vm), &small[..argc])) {
             Ok(value) => value,
             Err(failed) => {
