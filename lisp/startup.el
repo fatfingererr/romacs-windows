@@ -1845,26 +1845,6 @@ If this is nil, no message will be displayed."
 		 (const :tag "none" nil)))
 
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;;; Startup screen
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-;; Romacs's startup screen is the *Romacs* landing (lisp/ui/romacs-landing.el,
-;; built by `romacs-gui-loadup-startup-buffer'), which takes this keymap.
-
-(defvar-keymap splash-screen-keymap
-  :doc "Keymap for splash screen buffer."
-  :suppress t :parent button-buffer-map
-  "DEL"   #'scroll-down-command
-  "S-SPC" #'scroll-down-command
-  "SPC"   #'scroll-up-command
-  "q"     #'exit-splash-screen)
-
-(defun exit-splash-screen ()
-  "Stop displaying the splash screen buffer."
-  (interactive)
-  (quit-window t))
-
 (defun startup-echo-area-message ()
   "The startup echo-area message: a daemon's start, else none."
   (and (daemonp) "Starting Emacs daemon."))
@@ -1899,19 +1879,7 @@ If this is nil, no message will be displayed."
 	(let ((text (startup-echo-area-message)))
 	  (and text (message "%s" text))))))
 
-(declare-function romacs-gui-loadup-startup-buffer "romacs-gui-command-line" (name))
-(declare-function romacs-gui-loadup-startup-screen "romacs-gui-command-line" (buffer concise))
-
-(defun display-startup-screen (&optional concise)
-  "Show the *Romacs* landing, built again if it was closed: in another
-window if CONCISE, else in the selected one
-\(`romacs-gui-loadup-startup-screen')."
-  (interactive)
-  (romacs-gui-loadup-startup-screen (romacs-gui-loadup-startup-buffer "*Romacs*") concise))
-
-(defalias 'display-about-screen #'display-startup-screen)
-(defalias 'about-emacs #'display-startup-screen)
-(defalias 'display-splash-screen #'display-startup-screen)
+(declare-function romacs-landing-show "romacs-landing" (&optional concise))
 
 ;; This avoids byte-compiler warning in non-pdumper builds.
 (declare-function pdumper-stats "pdumper.c" ())
@@ -2307,7 +2275,7 @@ nil default-directory" name)
         ;; (with-no-warnings
         ;; 	(setq menubar-bindings-done t))
 
-        (display-startup-screen (> displayable-buffers-len 0))))))
+        (romacs-landing-show (> displayable-buffers-len 0))))))
 
 (defun command-line--load-script (file)
   (load-with-code-conversion

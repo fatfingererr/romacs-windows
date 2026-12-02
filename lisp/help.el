@@ -67,7 +67,6 @@ buffer.")
   "."    #'display-local-help
   "?"    #'help-for-help
 
-  "C-a"  #'about-emacs
   "C-c"  #'describe-copying
   "C-e"  #'view-external-packages
   "C-f"  #'view-emacs-FAQ
@@ -444,7 +443,6 @@ Do not call this in the scope of `with-help-window'."
                                 (lossage-size)))
        ("display-local-help" "Show local help at point"))
       ("Miscellaneous"
-       ("about-emacs" "Show the *Romacs* landing")
        ("view-emacs-FAQ" "Emacs FAQ")
        ("C-n" "News of recent changes")
        ""

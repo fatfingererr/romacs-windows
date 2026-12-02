@@ -141,7 +141,7 @@ applied, `ran' collects the startup hooks that ran."
         (should (equal (buffer-string) "Romacs\n"))
         (should buffer-read-only)
         (should (equal default-directory "/tmp/"))
-        (should (eq (current-local-map) splash-screen-keymap)))
+        (should (eq (current-local-map) romacs-startup-screen-map)))
       (should (eq (romacs-gui-loadup-startup-buffer name) buffer))
       ;; Full: in the selected window.
       (romacs-gui-loadup-startup-screen buffer nil)

@@ -133,12 +133,14 @@ then run `romacs-landing-hook'."
   (run-hooks 'romacs-landing-hook))
 
 (declare-function romacs-gui-loadup-startup-buffer "romacs-gui-command-line")
+(declare-function romacs-gui-loadup-startup-screen "romacs-gui-command-line")
 
-(defun romacs-landing-show ()
-  "Show the *Romacs* landing in the selected window.
-Reuse the buffer, or build it again as startup does: q kills it."
+(defun romacs-landing-show (&optional concise)
+  "Show the *Romacs* landing: in another window if CONCISE, else in the
+selected one (`romacs-gui-loadup-startup-screen').  Reuse the buffer, or
+build it again as startup does: q kills it."
   (interactive)
-  (switch-to-buffer (romacs-gui-loadup-startup-buffer "*Romacs*")))
+  (romacs-gui-loadup-startup-screen (romacs-gui-loadup-startup-buffer "*Romacs*") concise))
 
 (defun romacs-landing--empty-session-p ()
   "Whether the session holds nothing yet: only what startup leaves.

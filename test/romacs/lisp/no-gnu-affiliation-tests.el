@@ -42,19 +42,27 @@ that say where Romacs lives name its home."
   (should-not (string-search "GNU" (emacs-version))))
 
 (ert-deftest no-gnu-affiliation-startup-screens ()
-  "GNU's splash and About screens are gone; their commands show the
-*Romacs* landing, and the echo area says nothing at startup."
-  (should-not (fboundp 'fancy-startup-screen))
-  (should-not (boundp 'fancy-about-text))
-  (dolist (command '(about-emacs display-about-screen display-splash-screen
-                                 display-startup-screen))
+  "GNU's splash and About screens, their commands, keymap and help key are
+gone; the echo area says nothing at startup."
+  (dolist (name '(about-emacs display-about-screen display-splash-screen
+                              display-startup-screen exit-splash-screen
+                              fancy-startup-screen))
+    (should-not (fboundp name)))
+  (should-not (boundp 'splash-screen-keymap))
+  (should-not (keymap-lookup help-map "C-a"))
+  (should-not (startup-echo-area-message)))
+
+(ert-deftest no-gnu-affiliation-landing-show ()
+  "`romacs-landing-show' shows the *Romacs* startup screen, beside the
+selected window when CONCISE."
+  (require 'romacs-landing)
+  (dolist (concise '(nil t))
     (let (shown)
       (cl-letf (((symbol-function 'romacs-gui-loadup-startup-buffer) #'identity)
                 ((symbol-function 'romacs-gui-loadup-startup-screen)
                  (lambda (buffer concise) (setq shown (list buffer concise)))))
-        (funcall command))
-      (should (equal shown '("*Romacs*" nil)))))
-  (should-not (startup-echo-area-message)))
+        (romacs-landing-show concise))
+      (should (equal shown (list "*Romacs*" concise))))))
 
 (ert-deftest no-gnu-affiliation-landing-tutorial ()
   "`t' on the landing opens the tutorial."
