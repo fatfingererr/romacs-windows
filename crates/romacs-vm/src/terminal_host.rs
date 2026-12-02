@@ -290,12 +290,10 @@ fn viewport_start(text: &str, screen: usize, cursor: usize, rows: usize) -> usiz
     if breaks.len() < rows { screen } else { breaks[breaks.len() - rows] }
 }
 
-/// The single replacement used by the original, unidentified protocol.
-fn snapshot_edit(old: &str, new: &str) -> TerminalEdit {
-    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
-    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
+/// The single replacement used by the original, unidentified protocol:
+/// OLD's PLACEHOLDERS (`shared_ends`) are always replaced.
+fn snapshot_edit(old: &str, new: &str, placeholders: &[u32]) -> TerminalEdit {
+    let (prefix, suffix) = shared_ends(old, new, placeholders);
     TerminalEdit { bytes: prefix..old.len() - suffix, text: new[prefix..new.len() - suffix].to_owned() }
 }
 
@@ -440,7 +438,7 @@ impl Vm {
         let Object::Buffer(text) = self.object(buffer)? else {
             return Err("Terminal requires a Unicode buffer".into());
         };
-        let edit = snapshot_edit(text.as_str(), &snapshot.text);
+        let edit = snapshot_edit(text.as_str(), &snapshot.text, text.raw_in(0..text.as_str().len()));
         let edits = if edit.bytes.is_empty() && edit.text.is_empty() { &[][..] } else { std::slice::from_ref(&edit) };
         self.update_terminal_buffer(index, edits, snapshot.cursor_byte, snapshot.screen_start_byte,
                                     snapshot.alternate_screen, false)?;
@@ -953,10 +951,7 @@ impl Vm {
         }
         // A translation of the key, or one it begins, is the reader's
         // (`input-decode-map', `key-translation-map').
-        if let Ok(key) = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code),
-            crate::CommandEvent::Named(name) => Ok(self.intern(name)),
-        } {
+        if let Some(Ok(key)) = event.key_value(self) {
             for name in ["input-decode-map", "key-translation-map"] {
                 let map = value(self, name)?;
                 let Some(map) = self.resolve_keymap(map) else { continue };
@@ -986,10 +981,8 @@ impl Vm {
         let mode_map = value(self, "romacs-term-mode-map")?;
         let index_of = buffer.index(0)? - 1;
         if *self.local_keymap(index_of) != mode_map || mode_map == Value::NIL { return Ok(false); }
-        let event = match event {
-            crate::CommandEvent::Character(code) => Value::integer(*code)?,
-            crate::CommandEvent::Named(name) => self.intern(name),
-        };
+        let Some(event) = event.key_value(self) else { return Ok(false) };
+        let event = event?;
         let send = self.intern("romacs-term-send-key");
         // A keymap or local-map property at point comes first: the
         // character's (`get-char-property'), or the one an insertion there
@@ -1105,4 +1098,22 @@ mod tests {
         assert_eq!(style(TerminalColor::Ansi(2)), super::DEFAULT_ANSI[2]);
         assert_eq!(style(TerminalColor::Rgb([1, 2, 3])), [1, 2, 3], "a colour the session set stays literal");
     }
+}
+
+/// The bytes OLD, a terminal buffer's text, and NEW, the terminal's, share
+/// at their start and at their end, each a run of whole characters. A
+/// placeholder of OLD (PLACEHOLDERS, its offsets) is not the Unicode
+/// character it borrows, which NEW may hold: what lies from the first to
+/// past the last is never shared.
+fn shared_ends(old: &str, new: &str, placeholders: &[u32]) -> (usize, usize) {
+    let mut prefix = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) { prefix -= 1; }
+    if let Some(&first) = placeholders.first() { prefix = prefix.min(first as usize); }
+    let mut suffix = old[prefix..].bytes().rev().zip(new[prefix..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) { suffix -= 1; }
+    if let Some(&last) = placeholders.last() {
+        let last_end = last as usize + crate::text::placeholder_len(old.as_bytes()[last as usize]);
+        suffix = suffix.min(old.len() - last_end.max(prefix));
+    }
+    (prefix, suffix)
 }

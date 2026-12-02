@@ -27,6 +27,12 @@ pub(crate) struct BufferShape {
 }
 
 impl Leaf<'_> {
+    /// Whether the regexp cache already establishes a file name pattern's validity.
+    #[inline]
+    pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {
+        self.vm.file_name_pattern_cached(pattern)
+    }
+
     /// A non-evaluating regexp search: GNU file-name handler selection must
     /// neither fold case nor overwrite the caller's match data.
     pub fn file_name_match(&mut self, pattern: Value, string: Value) -> std::result::Result<Option<usize>, Fault> {

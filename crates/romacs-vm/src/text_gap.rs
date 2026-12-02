@@ -60,7 +60,7 @@ impl GapText {
         chunks.for_each(|c| buf.extend_from_slice(c));
         debug_assert_eq!(buf.len(), len);
         for &p in raw {
-            buf[p as usize] -= super::RAW_LEAD_SHIFT;
+            buf[p as usize] = super::internal_lead(buf[p as usize]);
         }
         buf.resize(len + GAP_SLACK, 0);
         GapText { buf, gap: len, gap_len: GAP_SLACK, moved: 0 }

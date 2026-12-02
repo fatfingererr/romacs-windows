@@ -30,6 +30,19 @@ pub(super) struct ScrollInput {
     remainder: [f64; 2],
 }
 
+/// DELTA's units and amounts, pixels in logical ones at SCALE.
+fn units_of(delta: MouseScrollDelta, scale: f64) -> Option<(Units, f64, f64)> {
+    Some(match delta {
+        MouseScrollDelta::LineDelta(x, y) => (Units::Lines, x as f64, y as f64),
+        // XI2 gives no word on the device: a wheel turns whole
+        // increments, a touchpad parts of them.
+        MouseScrollDelta::ContinuousLineDelta(x, y) if x.fract() == 0.0 && y.fract() == 0.0 => (Units::Lines, x as f64, y as f64),
+        MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, x as f64, y as f64),
+        MouseScrollDelta::PixelDelta(p) => (Units::Pixels, p.x / scale, p.y / scale),
+        _ => return None,
+    })
+}
+
 impl ScrollInput {
     pub(super) fn reset(&mut self) {
         self.context = None;
@@ -45,16 +58,9 @@ impl ScrollInput {
         if phase == TouchPhase::Started {
             self.reset();
         }
-        let (units, mut x, mut y) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (Units::Lines, x as f64, y as f64),
-            MouseScrollDelta::ContinuousLineDelta(x, y) => (Units::Continuous, x as f64, y as f64),
-            MouseScrollDelta::PixelDelta(p) => {
-                (Units::Pixels, p.x / target.scale, p.y / target.scale)
-            }
-            _ => {
-                self.reset();
-                return None;
-            }
+        let Some((units, mut x, mut y)) = units_of(delta, target.scale) else {
+            self.reset();
+            return None;
         };
         if !x.is_finite() || !y.is_finite() || !target.scale.is_finite() || target.scale <= 0.0 {
             self.reset();

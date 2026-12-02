@@ -51,6 +51,14 @@ decides, and these arguments may say otherwise."
   "The Codex CLI executable."
   :type 'string :group 'romacs-agent)
 
+(defcustom romacs-agent-codex-service-tier nil
+  "The service tier Codex's turns run on, or nil to leave it to Codex.
+A string is sent with every turn, as `turn/start's serviceTier, and the
+thread keeps it: \"default\" is the standard tier, and a thread resumed
+on another one moves to it at its next turn.  A thread otherwise keeps
+the tier it was made on."
+  :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
+
 (defcustom romacs-agent-codex-arguments nil
   "Further arguments for `codex app-server', passed through untouched, as
 `romacs-agent-claude-arguments' are for Claude Code."
@@ -4759,11 +4767,15 @@ come up."
                          romacs-agent-start-deadline)
          ran)))))
 
+(declare-function romacs-agent-store-put "romacs-agent-store" (session &optional state again))
+
 (defun romacs-agent--unstarted (session why &optional running)
   "End SESSION unstarted and failed, WHY its reason: shown in its view,
 logged (`romacs-agent-issues-record', the usage log), its held notes
 sent through another host, unless its supervisor is RUNNING."
   (romacs-agent--raise session (list :type 'unstarted :seq (1+ (romacs-agent-seq session)) :text why))
+  (when (romacs-agent-dir session)
+    (romacs-agent-store-put session))
   (when (fboundp 'romacs-usage-log-note)
     (romacs-usage-log-note "agent-unstarted" :session (romacs-agent-id session) :reason why))
   (unless running (romacs-agent--no-supervisor session)))
@@ -5391,18 +5403,20 @@ session's own configuration variable is given again, by `env'."
                        (cl-loop for (_ . driver) in romacs-agent--drivers
                                 append (cons (plist-get driver :config-variable) (plist-get driver :scrub))))))
 
-(defun romacs-agent--harness-environment ()
-  "The editor's environment without what no harness inherits
-\=(`romacs-agent--dropped-variables'): a list of its own, so a `setenv'
-under it never changes the editor's."
+(defun romacs-agent--harness-environment (&optional session)
+  "Copy the editor's environment, excluding harness launch variables.
+For SESSION, export its address to Forge as FORGE_SESSION."
   (let ((dropped (make-hash-table :test #'equal)))
     (dolist (name (romacs-agent--dropped-variables)) (puthash name t dropped))
-    (copy-sequence
-     (cl-remove-if (lambda (entry)
-                     (let ((end (string-search "=" entry)))
-                       (and end (or (gethash (substring entry 0 end) dropped)
-                                    (romacs-agent--editor-variable-p (substring entry 0 end))))))
-                   process-environment))))
+    (let ((process-environment
+           (copy-sequence
+            (cl-remove-if (lambda (entry)
+                            (let ((end (string-search "=" entry)))
+                              (and end (or (gethash (substring entry 0 end) dropped)
+                                           (romacs-agent--editor-variable-p (substring entry 0 end))))))
+                          process-environment))))
+      (setenv "FORGE_SESSION" (and session (romacs-agent-id session)))
+      process-environment)))
 
 (defun romacs-agent--environment-arguments ()
   "systemd-run arguments giving a unit this session's environment, by
@@ -5420,7 +5434,8 @@ shows on a command line other users can read."
   (romacs-agent--end-notes-host session)
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
-  (romacs-agent--set-stopped session nil)
+  (when (romacs-agent--set-stopped session nil)
+    (romacs-agent-store-put session))
   ;; Its records move to SQLite before a supervisor writes any more of them.
   (romacs-agent-events-own session))
 
@@ -5470,7 +5485,7 @@ to it."
     (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
                       ;; Named from the editor's environment, before it is cleared.
                       (dropped (romacs-agent--dropped-variables))
-                      (process-environment (romacs-agent--harness-environment)))
+                      (process-environment (romacs-agent--harness-environment session)))
                  (apply #'call-process "systemd-run" nil nil nil
                       (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
                                     "--slice=romacs-agents.slice"
@@ -5487,7 +5502,7 @@ to it."
       (when (plist-get (romacs-agent-options session) :tracked)
         (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
       (let ((coding-system-for-write 'utf-8-unix)
-            (process-environment (romacs-agent--harness-environment)))
+            (process-environment (romacs-agent--harness-environment session)))
         (apply #'call-process "setsid" nil 0 nil "--fork" command))
       (setf (romacs-agent-unit session) nil))
     ;; It numbers its records from now on: notes wait for it to attach.
@@ -6430,32 +6445,34 @@ record: a record an earlier definition made reads it the same."
 
 (defun romacs-agent--set-stopped (session stopped)
   "Mark SESSION STOPPED by this editor, or not; STOPPED `reaped' when it
-was put to sleep (`romacs-agent-reaped-p')."
+was put to sleep (`romacs-agent-reaped-p').
+Return non-nil when an existing stop marker was removed."
   (when-let* ((dir (romacs-agent-dir session)))
     (let ((file (expand-file-name "stopped" dir)))
       (if stopped
           (with-temp-file file (when (eq stopped 'reaped) (insert "reaped")))
-        (when (file-exists-p file) (delete-file file))))))
+        (when (file-exists-p file)
+          (delete-file file)
+          t)))))
+
+(defun romacs-agent--stopped-state (dir)
+  "Return the state recorded by the stop marker in DIR, or nil."
+  (when-let* (dir (file (expand-file-name "stopped" dir)) ((file-exists-p file)))
+    (ignore-error file-missing
+      (with-temp-buffer
+        (insert-file-contents file)
+        (if (equal (buffer-string) "reaped") 'idle 'ended)))))
 
 (defun romacs-agent-reaped-p (session)
-  "Whether SESSION's harness was stopped to sleep, its task done
-\(`romacs-agent-stop' REAPED): idle, its conversation there for its next
-message, which resumes it.  Kept, as the stop is, in its directory."
-  (when-let* ((dir (romacs-agent-dir session))
-              (file (expand-file-name "stopped" dir))
-              ((file-exists-p file)))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (equal (buffer-string) "reaped"))))
+  "Whether SESSION's harness was stopped to sleep, so it can resume."
+  (eq (romacs-agent--stopped-state (romacs-agent-dir session)) 'idle))
 
 (defun romacs-agent--ended-state (session)
   "What SESSION reads once its harness has ended: idle when that is how
 it goes on (asleep after a reap, or between a per-turn harness's runs),
 else ended."
-  (cond ((romacs-agent-reaped-p session) 'idle)
-        ((romacs-agent-stopped session) 'ended)
-        ((romacs-agent--per-turn-p session) 'idle)
-        (t 'ended)))
+  (or (romacs-agent--stopped-state (romacs-agent-dir session))
+      (if (romacs-agent--per-turn-p session) 'idle 'ended)))
 
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
 
@@ -6470,7 +6487,9 @@ reads idle, and its next message resumes it."
     (unless (or reaped (process-live-p (romacs-agent-connection session))
                 (eq (romacs-agent-state session) 'starting))
       (setf (romacs-agent-state session) 'ended)
-      (romacs-agent--raise session (list :type 'status :text "stopped")))))
+      (romacs-agent--raise session (list :type 'status :text "stopped")))
+    (when (romacs-agent-dir session)
+      (romacs-agent-store-put session))))
 
 (defun romacs-agent--stop-harness (session)
   "Stop SESSION's current harness without changing its stop or watch records."
@@ -8004,6 +8023,8 @@ A server runs this at its start, so sessions survive it; a restore
       (romacs-agent--restore-tail)
       (when pending (romacs-agent--restore-progress 'done)))))
 
+(declare-function romacs-agent-cost-start "romacs-agent-cost" ())
+
 (defun romacs-agent-restore-soon ()
   "`romacs-agent-restore' from the command loop, `romacs-agent--restore-turn'
 seconds of it a turn: a server's start answers its socket and shows its
@@ -8015,6 +8036,8 @@ start, so sessions survive it."
     ;; Restoring as the sessions to load are chosen: one with no row yet
     ;; is listed while a start's fill runs (`romacs-agent-listed-p').
     (setq romacs-agent--restoring t)
+    (require 'romacs-agent-cost)
+    (romacs-agent-cost-start)
     (pcase (condition-case err (pcase-let ((`(,dirs . ,quick) (romacs-agent--start-choice)))
                                  (cons 'chosen (romacs-agent--to-load dirs quick)))
              ;; Not chosen: no start under way, so the next view's asks again.

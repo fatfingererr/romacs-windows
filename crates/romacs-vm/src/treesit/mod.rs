@@ -90,12 +90,6 @@ pub(crate) struct Registry {
     pub parsers: Vec<(Value, Rc<RefCell<Core>>)>,
     /// A first parse started before a parser asks for it.
     pub early: Option<Early>,
-    /// Bytes inserted and deleted, or an overwrite's that differ, since a
-    /// frame last fontified a window of the text (`Vm::defer_parse'). The text's, not a parser's: an embedded
-    /// parser out of view may never catch up, and one a query runs is not
-    /// the frame.
-    // CELL(Plain)
-    pub edited: std::cell::Cell<i64>,
 }
 /// A copy of a text (a snapshot or a cloned buffer) has no parsers.
 impl Clone for Registry {
@@ -249,18 +243,16 @@ impl Registry {
             visit(parser);
         }
     }
-    /// Whether a parse is due for an edit of LIMIT bytes at most.
-    pub(crate) fn small_edit_due(&self, limit: i64, shared: bool) -> bool {
-        (1..=limit).contains(&self.edited.get())
-            && self.parsers.iter().any(|(_, core)| {
-                let core = core.borrow();
-                core.need_reparse && core.can_parse_ahead(shared)
-            })
+    /// Whether a parse is due: a parser still to reparse, its reparse not
+    /// landed (`Vm::defer_parse').
+    pub(crate) fn reparse_due(&self, shared: bool) -> bool {
+        self.parsers.iter().any(|(_, core)| {
+            let mut core = core.borrow_mut();
+            core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
+        })
     }
-    /// treesit_record_change_1 for every parser of TEXT, edited already,
-    /// the change's CHARGE bytes added to `edited`.
-    pub(crate) fn record(&self, change: Change, text: &TextBody, charge: usize) {
-        self.edited.set(self.edited.get() + charge as i64);
+    /// treesit_record_change_1 for every parser of TEXT, edited already.
+    pub(crate) fn record(&self, change: Change, text: &TextBody) {
         for (_, core) in &self.parsers {
             core.borrow_mut().record(change, text);
         }
@@ -463,7 +455,13 @@ impl<T: Chunks> native::Source for Reader<'_, T> {
         let chunk = text.chunk_from(at);
         let chunk = &chunk[..chunk.len().min(self.visible.1 - at)];
         match text.raw_in(at..at + chunk.len()).first() {
-            Some(&p) if p as usize == at => native::Chunk::Raw([chunk[0] - crate::text::RAW_LEAD_SHIFT, chunk[1]]),
+            Some(&p) if p as usize == at => {
+                let len = crate::text::placeholder_len(chunk[0]);
+                let mut bytes = [0; 4];
+                bytes[..len].copy_from_slice(&chunk[..len]);
+                bytes[0] = crate::text::internal_lead(bytes[0]);
+                native::Chunk::Raw { bytes, len }
+            }
             Some(&p) => native::Chunk::Text(&chunk[..p as usize - at]),
             None => native::Chunk::Text(chunk),
         }
@@ -526,19 +524,24 @@ pub(crate) struct Query {
 /// (`treesit_predicates_for_pattern`). Immutable once made, and shared by
 /// every query object compiled from the same text for the same grammar
 /// (`query_memo`).
+#[derive(PartialEq)]
 pub(crate) struct Compiled {
     pub query: native::Query,
     /// The text compiled: a sexp's expansion, or the string.
     pub text: Box<[u8]>,
     pub predicates: Vec<Vec<Predicate>>,
+    /// The grammar it was compiled for.
+    pub grammar: query_memo::Grammar,
 }
 
 /// One predicate: its name, as the query spells it after `#`, and its
 /// arguments.
+#[derive(PartialEq)]
 pub(crate) struct Predicate {
     pub name: Vec<u8>,
     pub args: Vec<Arg>,
 }
+#[derive(PartialEq)]
 pub(crate) enum Arg {
     /// A capture, by its index in the query.
     Capture(u32),
@@ -546,7 +549,7 @@ pub(crate) enum Arg {
 }
 
 impl Compiled {
-    pub(crate) fn new(query: native::Query, text: &[u8]) -> Self {
+    pub(crate) fn new(grammar: query_memo::Grammar, query: native::Query, text: &[u8]) -> Self {
         let predicates = (0..query.pattern_count()).map(|p| {
             let mut out = Vec::new();
             let mut current: Vec<Arg> = Vec::new();
@@ -568,7 +571,17 @@ impl Compiled {
             }
             out
         }).collect();
-        Self { query, text: text.into(), predicates }
+        Self { query, text: text.into(), predicates, grammar }
+    }
+
+    /// What compiling TEXT for GRAMMAR gives, made from PARTS, each
+    /// compiled for GRAMMAR: TEXT is their texts in order, each followed by
+    /// a newline.
+    pub(crate) fn join(grammar: query_memo::Grammar, parts: &[std::sync::Arc<Self>], text: &[u8]) -> Self {
+        debug_assert!(parts.iter().all(|part| part.grammar == grammar));
+        debug_assert_eq!(text.len(), parts.iter().map(|part| part.text.len() + 1).sum::<usize>());
+        let parts: Vec<_> = parts.iter().map(|part| (&part.query, part.text.len())).collect();
+        Self::new(grammar, native::Query::join(text, &parts), text)
     }
 }
 

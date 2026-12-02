@@ -274,7 +274,6 @@ fn refresh_faces_rebuilds_from_primary_fallback_frames() {
             .primary_window()
             .map_or(1.0, |ws| ws.scale_factor()),
         app.frame_windows.fps_enabled,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -285,7 +284,7 @@ fn refresh_faces_rebuilds_from_primary_fallback_frames() {
     root.faces.insert(FaceId::new(7), face(FaceId::new(7)));
     if let Some(ws) = app.frame_windows.primary_window_mut() {
         ws.render
-            .set_current_frame(Some(root), Default::default(), Default::default());
+            .set_current_frame(Some(root));
     };
 
     let mut child = FrameGlyphBuffer::with_size(40.0, 16.0);

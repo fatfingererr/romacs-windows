@@ -24,6 +24,58 @@ fn test_completion(cx, string: Value, collection: Value; optional predicate: Val
     prepare(cx, Mode::Test, string, collection, predicate)
 }}
 
+// List buffer names matching STRING in buffer order.
+// An empty STRING omits internal buffers unless all buffers are internal
+// and match. Prefer matches other than EXCEPT, an exact name, when supplied.
+defsubr! { name = "romacs--buffer-name-completions", gnu = "romacs:minibuffer", effect = Global,
+fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
+    let fold = fold_case(cx)?;
+    let prefix = cx.buffer_name_prefix(string, fold)?;
+    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
+    let except = cx.buffer_completion_exclusion(except);
+    let empty = prefix.is_empty();
+    let mut matcher = None;
+    let mut order = cx.buffer_order_walk();
+    let mut steps = crate::quit::Steps::default();
+    let mut keep_hidden = empty;
+    let (mut names, mut tail, mut omitted) = (Value::NIL, Value::NIL, Value::NIL);
+    while let Some(buffer) = cx.buffer_order_next(&mut order) {
+        if steps.tick() { cx.quittable(Leaf::native_poll)?; }
+        let Some(name) = cx.live_buffer_name(buffer) else { continue };
+        if !prefix.matches(cx, name)? { continue; }
+        let hidden = empty && name.starts_with(' ');
+        let excluded = !hidden && except.as_deref() == Some(name);
+        let matched = !regexps || buffer_regexp_matches(cx, &mut matcher, fold, buffer)?;
+        // The provisional list of hidden names survives only if every buffer is hidden and matches.
+        if keep_hidden && (!hidden || !matched) {
+            keep_hidden = false;
+            (names, tail) = (Value::NIL, Value::NIL);
+        }
+        if !matched || (hidden && !keep_hidden) { continue; }
+        if excluded { omitted = buffer; continue; }
+        let Some(name) = cx.buffer_completion_name(buffer) else { continue };
+        let cell = cx.cons(name, Value::NIL);
+        if tail == Value::NIL { names = cell; } else { cx.setcdr(tail, cell)?; }
+        tail = cell;
+    }
+    if names == Value::NIL && let Some(name) = cx.buffer_completion_name(omitted) {
+        names = cx.cons(name, Value::NIL);
+    }
+    Ok(names)
+}}
+
+fn buffer_regexp_matches(cx: &mut Leaf<'_>, matcher: &mut Option<crate::regexp::StringMatcher>, fold: bool, buffer: Value)
+    -> std::result::Result<bool, Fault> {
+    if matcher.is_none() {
+        let patterns = regexp_patterns(cx)?;
+        *matcher = Some(cx.buffer_completion_matcher(&patterns, fold)?);
+    }
+    match matcher {
+        Some(matcher) => cx.buffer_completion_regexps_match(matcher, buffer),
+        None => Ok(true),
+    }
+}
+
 // The symbols `commandp' may accept, in the initial obarray's order: a superset that
 // callers still filter with `commandp'.  Brings the command set up to date first, when a
 // definition or interning changed since the last call: judging again each symbol whose

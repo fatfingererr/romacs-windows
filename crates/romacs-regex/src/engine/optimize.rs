@@ -186,12 +186,12 @@ fn one_char_match_superset(buf: &CompiledPattern, pos: usize) -> Option<CharSupe
             }
             if let Some(ranges) = buf.multibyte_charsets.get(&charset_pos) {
                 for &(lo, hi) in ranges {
-                    if (lo as u32) < 0x80 {
-                        for c in (lo as u32)..=(hi as u32).min(0x7F) {
+                    if lo < 0x80 {
+                        for c in lo..=hi.min(0x7F) {
                             set.add_char(c);
                         }
                     }
-                    if (hi as u32) >= 0x80 {
+                    if hi >= 0x80 {
                         set.high = true;
                     }
                 }

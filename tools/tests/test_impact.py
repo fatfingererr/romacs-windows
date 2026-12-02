@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """tools/lib/impact.py: a change selects the tests and harnesses it can reach,
 and everything when it cannot be mapped."""
+import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -62,7 +64,7 @@ def workspace(root):
         'crates/romacs-vm-gui/harness/exit_live.py': '',
         'crates/romacs-vm-gui/harness/startup_failed_live.py': 'import exit_live\n',
         'crates/romacs-display-runtime/Cargo.toml': '[package]\nname = "romacs-display-runtime"\nversion = "0.0.0"\nedition = "2021"\n',
-        'crates/romacs-display-runtime/src/lib.rs': '',
+        'crates/romacs-display-runtime/src/lib.rs': 'const FIXTURE: &str = "test/data";\n',
     }
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -80,8 +82,8 @@ class Select(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.root)
 
-    def select(self, *paths):
-        return impact.select(paths, self.root, self.metadata)
+    def select(self, *paths, **options):
+        return impact.select(paths, self.root, self.metadata, **options)
 
     def test_a_crates_source_reaches_its_tests_and_its_dependents(self):
         found = self.select('crates/romacs-vm/src/gc.rs')
@@ -224,9 +226,6 @@ class Select(unittest.TestCase):
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
-        self.assertIn('banner', self.select('crates/romacs-logo/src/banner.rs')['harnesses'])
-        self.assertIn('banner', self.select('lisp/ui/romacs-banner.el')['harnesses'])
-        self.assertIn('banner', self.select('crates/romacs-vm/src/display.rs')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
 
     def test_documentation_reaches_only_the_structural_rules(self):
@@ -245,6 +244,80 @@ class Select(unittest.TestCase):
                                 str(self.root), 'crates/romacs-vm/tests/quit_async.rs'],
                                capture_output=True, text=True, check=True).stdout
         self.assertIn('"romacs-vm::quit_async"', found)
+
+    def test_default_and_explicit_non_landing_keep_the_original_json_bytes(self):
+        # Digests of the original selector's JSON, including field order and whitespace.
+        cases = {
+            'crates/romacs-vm/src/gc.rs': '55f3811b8547193f57535725b121911c2b39654a0b040a5e0e8555ef633930f1',
+            'lisp/vm/insdel.el': 'cfd482e605dabf700ade1b7720523ff441563f07b8719edde83a18760b2c587a',
+            'crates/romacs-vm-gui/src/loading.rs': '8f16fd4e3dc702bd6f83a534e686b6a3d63aac7a094b4983ae3f9235f1bda547',
+            'crates/romacs-vm-gui/harness/live_oracle.py': '36dce83c80b4eb4a88687f9f0af1c9d15b29bb0e0cdbc4ffed3a3d547c641fc3',
+            'lisp/emacs-lisp/macroexp.el': '2f51f5c89f6ea77298c8e2b2f725cf0a7a805aa8f43e3f76cbf78cb6e8af3ff4',
+            'crates/romacs-vm/src/compiled_lisp/tree.rs': '1fdddcf02193021fd55c5938fac103601c3159f6a3ac315cbcd6a2bd53e8048c',
+        }
+        for path, digest in cases.items():
+            with self.subTest(path):
+                default = json.dumps(self.select(path), indent=1) + '\n'
+                explicit = json.dumps(self.select(path, landing=False), indent=1) + '\n'
+                self.assertEqual(explicit, default)
+                self.assertEqual(hashlib.sha256(default.encode()).hexdigest(), digest)
+
+    def test_landing_crate_source_selects_only_its_package(self):
+        found = self.select('crates/romacs-vm/src/gc.rs', landing=True)
+        self.assertEqual((set(found['packages']), found['files'], found['harnesses']), ({'romacs-vm'}, {}, {}))
+
+    def test_landing_keeps_runtime_lisp_readers_and_editor(self):
+        found = self.select('lisp/vm/insdel.el', landing=True)
+        self.assertEqual(set(found['packages']), {'romacs-vm', 'romacs-vm-gui'})
+        self.assertEqual(found['lisp'], ['lisp/vm/insdel.el'])
+        self.assertEqual(found['harnesses'], {})
+
+    def test_landing_tree_reader_does_not_select_its_dependents(self):
+        found = self.select('test/data', landing=True)
+        self.assertEqual(set(found['packages']), {'romacs-display-runtime'})
+
+    def test_landing_harnesses_follow_rules_and_script_users(self):
+        for path, expected in (
+            ('crates/romacs-vm-gui/src/loading.rs', {'startup_failed'}),
+            ('crates/romacs-vm-gui/harness/live_oracle.py', {'scaling', 'world'}),
+            ('crates/romacs-vm-gui/harness/render_stages_live.py', {'display_stages', 'render_stages'}),
+        ):
+            with self.subTest(path):
+                self.assertEqual(set(self.select(path, landing=True)['harnesses']), expected)
+
+    def test_landing_keeps_gated_tests_for_matching_paths(self):
+        tree = 'romacs-vm-gui::lisp_tree_compiles'
+        install = 'romacs-vm-gui::compiled_lisp_install'
+        lisp = self.select('lisp/emacs-lisp/macroexp.el', landing=True)
+        self.assertEqual(lisp['leave'], [install])
+        rust = self.select('crates/romacs-vm/src/compiled_lisp/tree.rs', landing=True)
+        self.assertEqual(set(rust['packages']), {'romacs-vm'})
+        self.assertEqual(set(rust['files']), {tree, install})
+        self.assertIn('romacs-vm-gui', rust['packages_to_build'])
+        self.assertEqual(rust['leave'], [])
+        runs = {package: terms for package, _, terms in impact.runs(rust, self.root)}
+        both = f'{impact.test_file(install)} | {impact.test_file(tree)}'
+        self.assertIn(both, rust['filter'])
+        self.assertEqual(runs['romacs-vm-gui'], both)
+
+    def test_landing_everything_keeps_the_original_answer(self):
+        paths = ('Cargo.toml', 'lisp/ui/romacs-list.el')
+        found = self.select(*paths, landing=True)
+        self.assertTrue(found['everything'])
+        self.assertEqual(found['reasons'], ['Cargo.toml'])
+        self.assertEqual(found, self.select(*paths))
+        self.assertIsNone(impact.runs(found, self.root))
+
+    def test_both_commands_accept_landing(self):
+        path = 'crates/romacs-vm/src/compiled_lisp/tree.rs'
+        for command in ('select', 'plan'):
+            with self.subTest(command):
+                found = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/lib/impact.py'), command,
+                                        '--landing', '--root', str(self.root), path],
+                                       capture_output=True, text=True, check=True).stdout
+                answer = self.select(path, landing=True)
+                expected = answer if command == 'select' else impact.runs(answer, self.root)
+                self.assertEqual(found, json.dumps(expected, indent=1) + '\n')
 
 
 if __name__ == '__main__':

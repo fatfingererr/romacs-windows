@@ -3,9 +3,9 @@
 //! display as a visual configuration, a refused value warns and leaves the
 //! display as it was, and each option starts at the renderer's default.
 use romacs_vm_gui::{fonts, startup};
-use romacs_display_protocol::VisualConfig;
+use romacs_display_protocol::{CursorLookStyle, VisualConfig};
 use romacs_vm::Vm;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
 
@@ -34,32 +34,23 @@ fn options_reach_the_display_however_they_are_set() {
     assert_eq!(sent.borrow().len(), 0);
     assert_eq!(printed(&mut vm, "(get-buffer \"*Warnings*\")"), "nil");
 
-    assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-motion-enabled nil) (plist-get (romacs-effect-get 'cursor-motion) :enabled))"), "nil");
-    assert!(!last(&sent).cursor_motion.enabled, "setq turns the glide off");
-    printed(&mut vm, "(setopt romacs-cursor-motion-enabled t)");
-    assert!(last(&sent).cursor_motion.enabled);
+    assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-look-style 'plain) (plist-get (romacs-effect-get 'cursor-look) :style))"), "plain");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Plain, "setq draws GNU's cursor");
+    printed(&mut vm, "(setopt romacs-cursor-look-style 'soft)");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 
-    assert_eq!(printed(&mut vm, "(let ((romacs-cursor-motion-duration 0.3)) (plist-get (romacs-effect-get 'cursor-motion) :duration))"), "0.3");
-    assert_eq!(last(&sent).cursor_motion.duration, Duration::from_millis(100), "let's exit restores it");
+    assert_eq!(printed(&mut vm, "(let ((romacs-cursor-look-glow-reach 9.0)) (plist-get (romacs-effect-get 'cursor-look) :glow-reach))"), "9.0");
+    assert_eq!(last(&sent).cursor_look.glow_reach, 6.0, "let's exit restores it");
 
     let count = sent.borrow().len();
-    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-motion-style 'bogus) (user-error (cadr e)))
-      romacs-cursor-motion-style (plist-get (romacs-effect-get 'cursor-motion) :style))");
-    assert!(refused.contains("romacs-cursor-motion-style") && refused.contains("unknown variant `bogus`")
-            && refused.ends_with(" neovide neovide)"), "{refused}");
+    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-look-style 'bogus) (user-error (cadr e)))
+      romacs-cursor-look-style (plist-get (romacs-effect-get 'cursor-look) :style))");
+    assert!(refused.contains("romacs-cursor-look-style") && refused.contains("unknown variant `bogus`")
+            && refused.ends_with(" soft soft)"), "{refused}");
     assert_eq!(sent.borrow().len(), count, "a refused value sends nothing");
     // A binding over the variable unwinds to the value the renderer shows.
-    printed(&mut vm, "(let ((romacs-cursor-motion-style 'exponential)) t)");
-    assert_eq!(last(&sent).cursor_motion.style, romacs_display_protocol::CursorAnimStyle::Neovide);
-
-    // A decorative effect's plist option goes the same way.
-    printed(&mut vm, "(setq romacs-effect-cursor-glow '(:enabled t))");
-    assert!(last(&sent).effects.cursor_glow.enabled);
-    let radius = last(&sent).effects.cursor_glow.radius;
-    printed(&mut vm, "(let ((romacs-effect-cursor-glow '(:enabled nil :radius 61))) (setq romacs-test-glow (plist-get (romacs-effect-get 'cursor-glow) :enabled)))");
-    assert_eq!(printed(&mut vm, "romacs-test-glow"), "nil");
-    let glow = last(&sent).effects.cursor_glow;
-    assert!(glow.enabled && glow.radius == radius, "let's exit restores the whole effect: {glow:?}");
+    printed(&mut vm, "(let ((romacs-cursor-look-style 'plain)) t)");
+    assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 }
 
 #[test]
@@ -76,7 +67,6 @@ fn every_option_starts_at_the_renderers_default() {
                         (equal value (symbol-value option)))
                 (push (list option (symbol-value option) value) differ)))))))");
     assert_eq!(differing, "nil");
-    assert_eq!(printed(&mut vm, "(and (boundp 'romacs-effect-cursor-glow) (plist-member romacs-effect-cursor-glow :enabled) t)"), "t");
 }
 
 /// `romacs-cursor-shape-mode': the bar in every buffer by default; with

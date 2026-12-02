@@ -5,6 +5,14 @@ use super::*;
 const INVALID_BACKSLASH: &str = "Invalid use of `\\' in replacement text";
 
 impl Leaf<'_> {
+    /// `save-match-data` begins (`match_save.rs`): its save's id.
+    pub(crate) fn match_data_save(&mut self, buffer: Value) -> std::result::Result<Value, Fault> {
+        self.vm.match_data_save(buffer).map_err(Fault::Error)
+    }
+    /// `save-match-data` ends: the match data its save SAVED held, back.
+    pub(crate) fn match_data_restore(&mut self, saved: Value, buffer: Value) -> std::result::Result<(), Fault> {
+        self.vm.match_data_restore(saved, buffer).map_err(Fault::Error)
+    }
     /// error (): MESSAGE through `format-message', as `text-quoting-style'
     /// renders its quotes.
     fn formatted_error(&mut self, message: &str) -> Fault {

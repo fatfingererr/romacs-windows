@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -971,15 +972,61 @@ class Medians(unittest.TestCase):
 
 class Engine(unittest.TestCase):
     def test_a_failed_start_leaves_nothing_running(self):
+        started = []
         class Failing(pb.parity_live.Engine):
             def launch(self, tools):
-                self.processes.append(subprocess.Popen(['sleep', '60']))
+                started.append(subprocess.Popen(['sleep', '60']))
+                self.processes.append(started[-1])
                 raise TimeoutError('no init')
         with tempfile.TemporaryDirectory() as directory:
             engine = Failing('neomacs', [], Path(directory), None, {}, 1)
             with self.assertRaises(TimeoutError):
                 engine.start('tools')
-        self.assertIsNotNone(engine.processes[0].poll())
+        self.assertIsNotNone(started[0].poll())
+        self.assertEqual(engine.processes, [])
+
+
+class Launch(unittest.TestCase):
+    # A recorded run's `perf script -F comm,period' and `perf report --stats', cut short.
+    SCRIPT = ('         python3    1000000 \n'
+              '      llvmpipe-0    1000000 \n'
+              '    gpu adapters    1000000 \n'
+              '      llvmpipe-1    1000000 \n'
+              '    gpu adapters    1000000 \n')
+    STATS = ('\nAggregated stats:\n'
+             '               TOTAL events:       1316\n'
+             '              SAMPLE events:       1284  (97.6%)\n'
+             'instructions:u stats:\n'
+             '              SAMPLE events:       1284\n')
+
+    def test_llvmpipes_samples_come_off_the_whole_count(self):
+        self.assertEqual(pb.less_llvmpipe(5_400_000, self.SCRIPT, self.STATS), 3_400_000)
+        self.assertEqual(pb.less_llvmpipe(5_400_000, self.SCRIPT.replace('llvmpipe', 'glycin'), self.STATS),
+                         5_400_000)
+
+    def test_no_count_a_throttled_or_lost_sample_and_no_sample_are_no_figure(self):
+        self.assertIsNone(pb.less_llvmpipe(None, self.SCRIPT, self.STATS))
+        for line in ('            THROTTLE events:        175  ( 3.5%)', '        LOST_SAMPLES events:          8  ( 0.2%)'):
+            self.assertIsNone(pb.less_llvmpipe(5_400_000, self.SCRIPT, self.STATS + line + '\n'))
+        self.assertIsNone(pb.less_llvmpipe(5_400_000, '', self.STATS))
+
+    def test_only_engines_that_render_through_gl_are_recorded(self):
+        self.assertEqual(pb.GL_ENGINES, {'romacs', 'neomacs'})
+        self.assertEqual(pb.recorded(['emacs'], 's')[:2], ['perf', 'stat'])
+        self.assertEqual(pb.recorded(['emacs'], 's', 'd')[:2], ['perf', 'record'])
+
+    @unittest.skipUnless(shutil.which('perf'), 'no perf')
+    def test_a_recorded_run_and_a_stat_run_are_counted(self):
+        for recorded in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                stat = Path(directory) / 'launch.stat'
+                data = Path(directory) / 'launch.data' if recorded else None
+                ran = subprocess.run(pb.recorded([sys.executable, '-c', 'sum(range(10 ** 6))'], stat, data),
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                counted = pb.recorded_instructions(stat, data)
+                self.assertGreater(counted, 0)
+                self.assertEqual(counted, pb.stat_instructions(stat.read_text()))  # no llvmpipe thread
 
 
 class Neomacs(unittest.TestCase):

@@ -14,12 +14,8 @@
 ;;
 ;; Rows are plists made by pure functions of the accounts' rows
 ;; (`romacs-agent-limits-accounts'); the buffer is a list (romacs-list.el)
-;; drawn again only as limits change, and while it shows.  As a report
-;; changes a window, its bar eases to its new use and a light sweeps over
-;; its account (`romacs-agent-limits-animate'): a short animation on the
-;; one frame clock (romacs-animate.el), which runs only while the buffer
-;; shows in the focused frame and stops as it ends.  Every mark is a role
-;; of `romacs-agent-glyph-alist'.
+;; drawn again only as limits change, and while it shows, each bar at its
+;; new use at once.  Every mark is a role of `romacs-agent-glyph-alist'.
 
 ;;; Code:
 
@@ -33,17 +29,9 @@
 (require 'romacs-list)
 (require 'romacs-key-hint)
 (require 'romacs-truncate)
-(require 'romacs-animate)
 
 (declare-function romacs-color-legible "romacs-theme" (color &optional background contrast))
-(declare-function romacs-color-mix "romacs-theme" (a b amount))
 (declare-function romacs-color-hex "romacs-theme" (color))
-
-(defcustom romacs-agent-limits-animate t
-  "Whether *Limits* moves as a report changes it: each changed bar eases
-to its new use, and a light sweeps over its account.  Motion stops
-wherever Romacs's own motion is off (`romacs-animation')."
-  :type 'boolean :group 'romacs-agent)
 
 ;;; Faces
 
@@ -77,12 +65,6 @@ wherever Romacs's own motion is off (`romacs-animation')."
 (defface romacs-agent-limits-refused '((t :inherit error))
   "An account whose sign-in is refused."
   :group 'romacs-agent)
-(defface romacs-agent-limits-sweep '((t :inherit highlight))
-  "The core of the light that sweeps over an account just checked."
-  :group 'romacs-agent)
-(defface romacs-agent-limits-sweep-edge '((t :inherit highlight))
-  "The soft edges of the light that sweeps over an account just checked."
-  :group 'romacs-agent)
 
 (defconst romacs-agent-limits-warn-at 0.75
   "The use from which a window's bar warns.")
@@ -113,18 +95,12 @@ nearly used (romacs-working.el chooses those apart by hue)."
 
 (defun romacs-agent-limits--derive (&rest _)
   "Make the bars' colours (`romacs-agent-limits--levels') read at 3:1 on
-the theme's background (a bar is no text, but must read), and the sweep
-a soft tint of its running colour: each as its default spec, so a
-theme's or the user's own spec still wins."
+the theme's background (a bar is no text, but must read), each as its
+default spec, so a theme's or the user's own spec still wins."
   (when (fboundp 'romacs-color-legible)
     (pcase-dolist (`(,face ,colour ,from) (romacs-agent-limits--levels))
       (let ((colour (and colour (romacs-color-legible colour nil 3.0))))
-        (face-spec-set face (if colour `((t :foreground ,colour)) `((t :inherit ,from))) 'face-defface-spec)))
-    (let* ((bg (romacs-color-hex (face-background 'default nil t)))
-           (glow (romacs-color-hex (face-foreground 'romacs-working-running nil t))))
-      (pcase-dolist (`(,face . ,amount) '((romacs-agent-limits-sweep . 0.2) (romacs-agent-limits-sweep-edge . 0.09)))
-        (face-spec-set face (if (and bg glow) `((t :background ,(romacs-color-mix bg glow amount))) '((t :inherit highlight)))
-                       'face-defface-spec)))))
+        (face-spec-set face (if colour `((t :foreground ,colour)) `((t :inherit ,from))) 'face-defface-spec)))))
 
 (add-hook 'enable-theme-functions #'romacs-agent-limits--derive)
 (add-hook 'disable-theme-functions #'romacs-agent-limits--derive)
@@ -213,9 +189,8 @@ time dim."
   (max 10 (min 48 (- width (length romacs-agent-limits--indent) romacs-agent-limits--label-width 30))))
 
 (defun romacs-agent-limits--gauge (window used width stale)
-  "WINDOW's bar at USED and its use in percent, the part of its line an
-animation draws again.  STALE, as last checked: dim, no tick.  Past its
-reset, its use is not known: empty."
+  "WINDOW's bar at USED and its use in percent.  STALE, as last checked:
+dim, no tick.  Past its reset, its use is not known: empty."
   (let ((past (plist-get window :past)))
     (concat (romacs-agent-limits-bar (if past 0.0 used) (romacs-agent-limits--bar-width width)
                                      (and (not past) (not stale) (car (plist-get window :pace)))
@@ -223,16 +198,15 @@ reset, its use is not known: empty."
             (propertize (format " %4s" (if past "--" (format "%d%%" (round (* 100 used)))))
                         'face (if (or stale past) 'romacs-agent-limits-label (romacs-agent-limits--level-face used))))))
 
-(defun romacs-agent-limits--window-line (row used width)
-  "ROW, a window's, drawn at USED, WIDTH wide."
+(defun romacs-agent-limits--window-line (row width)
+  "ROW, a window's, drawn WIDTH wide."
   (let ((window (plist-get row :window)))
     (romacs-truncate
      (concat romacs-agent-limits--indent
              (propertize (romacs-list-cell (plist-get window :label) romacs-agent-limits--label-width)
                          'face 'romacs-agent-limits-label)
              " "
-             (propertize (romacs-agent-limits--gauge window used width (plist-get row :stale))
-                         'romacs-agent-limits-gauge (plist-get row :id))
+             (romacs-agent-limits--gauge window (plist-get window :used) width (plist-get row :stale))
              "  " (romacs-agent-limits--pace-mark (and (not (plist-get row :stale)) (cdr (plist-get window :pace))))
              "  " (romacs-agent-limits--reset-text (plist-get window :resets) (plist-get row :now)))
      width)))
@@ -321,153 +295,6 @@ its windows."
                                                                           t)))
                                                       (plist-get account :windows)))))))
 
-;;; Motion
-
-(defconst romacs-agent-limits--duration 0.5 "Seconds a change moves for.")
-(defconst romacs-agent-limits--sweep-width 10 "Columns the sweep's light spans.")
-
-(defvar-local romacs-agent-limits--drawn nil
-  "Each window's use as last drawn at rest, by its row's id: what a change
-eases from.")
-(defvar-local romacs-agent-limits--motion nil
-  "The change moving now, or nil: (:start TIME :from ALIST :accounts NAMES).")
-(defvar-local romacs-agent-limits--sweep nil "The overlays of the sweep's light, while it moves.")
-
-(defun romacs-agent-limits-eased (from to progress)
-  "From FROM to TO at PROGRESS (0 to 1) of the way, easing out."
-  (let ((p (min 1.0 (max 0.0 progress)))) (+ from (* (- to from) (- 1.0 (expt (- 1.0 p) 3))))))
-
-(defun romacs-agent-limits--uses (rows)
-  "Each window row of ROWS' use, by its id."
-  (cl-loop for row in rows when (eq (plist-get row :kind) 'window)
-           collect (cons (plist-get row :id) (plist-get (plist-get row :window) :used))))
-
-(defun romacs-agent-limits-changes (drawn rows)
-  "What moves from DRAWN (`romacs-agent-limits--drawn', nil when nothing
-was drawn yet: every bar grows from empty) to ROWS: (FROM . ACCOUNTS),
-FROM each changed window's use before by its id, ACCOUNTS the names of
-their accounts; nil when nothing changed."
-  (let ((from nil) (accounts nil))
-    (pcase-dolist (`(,id . ,used) (romacs-agent-limits--uses rows))
-      (let ((before (if drawn (cdr (assoc id drawn)) 0.0)))
-        (unless (and before (= before used))
-          (push (cons id (or before 0.0)) from)
-          (cl-pushnew (nth 1 id) accounts :test #'equal))))
-    (and from (cons from accounts))))
-
-(defun romacs-agent-limits--used-at (row)
-  "ROW's use as the motion now draws it."
-  (let ((used (plist-get (plist-get row :window) :used)))
-    (if-let* ((motion romacs-agent-limits--motion)
-              (from (cdr (assoc (plist-get row :id) (plist-get motion :from)))))
-        (romacs-agent-limits-eased from used (/ (- (float-time) (plist-get motion :start)) romacs-agent-limits--duration))
-      used)))
-
-(defun romacs-agent-limits--gauges ()
-  "Draw each moving bar of the buffer again where it stands, in place."
-  (let ((inhibit-read-only t) (at (point-min)))
-    (save-excursion
-      (while (setq at (text-property-not-all at (point-max) 'romacs-agent-limits-gauge nil))
-        (let* ((end (next-single-property-change at 'romacs-agent-limits-gauge nil (point-max)))
-               (row (get-text-property at 'romacs-list-row))
-               (gauge (propertize (romacs-agent-limits--gauge (plist-get row :window) (romacs-agent-limits--used-at row)
-                                                              romacs-list--width (plist-get row :stale))
-                                  'romacs-agent-limits-gauge (plist-get row :id) 'romacs-list-row row)))
-          (if (not (assoc (plist-get row :id) (plist-get romacs-agent-limits--motion :from)))
-              (setq at end)
-            (goto-char at)
-            (delete-region at end)
-            (insert gauge)
-            (setq at (point))))))))
-
-(defun romacs-agent-limits--sweep-spans (bol eol progress)
-  "Where the sweep's light is on a line from BOL to EOL, PROGRESS (0 to 1)
-of the way: ((START END FACE) ...), its core between two soft edges."
-  (let* ((band romacs-agent-limits--sweep-width) (edge 3)
-         (start (+ bol (round (- (* progress (+ (- eol bol) band)) band)))))
-    (cl-loop for (from to face) in `((0 ,edge romacs-agent-limits-sweep-edge)
-                                     (,edge ,(- band edge) romacs-agent-limits-sweep)
-                                     (,(- band edge) ,band romacs-agent-limits-sweep-edge))
-             for a = (max bol (+ start from)) for b = (min eol (+ start to))
-             when (< a b) collect (list a b face))))
-
-(defun romacs-agent-limits--sweep-at (progress)
-  "Put the sweep's light PROGRESS (0 to 1) of the way along each moving
-account's line; at 1, take it away."
-  (mapc #'delete-overlay romacs-agent-limits--sweep)
-  (setq romacs-agent-limits--sweep nil)
-  (when (< progress 1.0)
-    (save-excursion
-      (goto-char (point-min))
-      (let ((names (plist-get romacs-agent-limits--motion :accounts)))
-        (while (not (eobp))
-          (let ((row (get-text-property (point) 'romacs-list-row)))
-            (when (and (eq (plist-get row :kind) 'account) (member (plist-get (plist-get row :account) :name) names))
-              (pcase-dolist (`(,a ,b ,face) (romacs-agent-limits--sweep-spans (pos-bol) (pos-eol) progress))
-                (let ((overlay (make-overlay a b)))
-                  (overlay-put overlay 'face face)
-                  (push overlay romacs-agent-limits--sweep)))))
-          (forward-line 1))))))
-
-(defun romacs-agent-limits--settle ()
-  "End the motion: every bar where it is going, the light gone."
-  (romacs-animate-stop 'romacs-agent-limits)
-  (romacs-agent-limits--gauges)
-  (setq romacs-agent-limits--motion nil)
-  (romacs-agent-limits--sweep-at 1.0))
-
-(defun romacs-agent-limits--frame (_dt)
-  "One frame of the motion: the bars eased, the light moved on; with
-none, the clock stops."
-  (if (not romacs-agent-limits--motion)
-      (romacs-animate-stop 'romacs-agent-limits)
-    (let ((progress (/ (- (float-time) (plist-get romacs-agent-limits--motion :start)) romacs-agent-limits--duration)))
-      (if (>= progress 1.0)
-          (romacs-agent-limits--settle)
-        (romacs-agent-limits--gauges)
-        (romacs-agent-limits--sweep-at progress)))))
-
-(defun romacs-agent-limits--watched-p ()
-  "Whether the selected frame shows the buffer and has focus, or had no
-focus change yet: where the frame clock runs (romacs-animate.el).  A
-motion started elsewhere would hold its first frame until then."
-  (and (get-buffer-window-list (current-buffer) 'nomini (selected-frame))
-       (let ((update (assq 'last-focus-update (frame-parameters)))) (or (null update) (cdr update)))))
-
-(defun romacs-agent-limits--shown ()
-  "Each bar's use as it shows now: where the motion under way has it,
-else where it was drawn at rest."
-  (let ((motion romacs-agent-limits--motion))
-    (mapcar (pcase-lambda (`(,id . ,used))
-              (let ((from (and motion (cdr (assoc id (plist-get motion :from))))))
-                (cons id (if from
-                             (romacs-agent-limits-eased from used (/ (- (float-time) (plist-get motion :start))
-                                                                     romacs-agent-limits--duration))
-                           used))))
-            romacs-agent-limits--drawn)))
-
-(defun romacs-agent-limits--retargeted (changes)
-  "CHANGES (`romacs-agent-limits-changes' of the targets drawn), each
-changed bar moving from where it shows now (`romacs-agent-limits--shown')."
-  (when changes
-    (let ((shown (romacs-agent-limits--shown)))
-      (cons (mapcar (lambda (change) (cons (car change) (or (cdr (assoc (car change) shown)) (cdr change))))
-                    (car changes))
-            (cdr changes)))))
-
-(defun romacs-agent-limits--move (rows)
-  "Move what ROWS change of what was drawn, while the buffer shows and
-motion is wanted; else draw it at rest.  What was drawn becomes ROWS'."
-  (let ((changes (romacs-agent-limits--retargeted (romacs-agent-limits-changes romacs-agent-limits--drawn rows))))
-    (setq romacs-agent-limits--drawn (romacs-agent-limits--uses rows))
-    (cond ((and changes romacs-agent-limits-animate (romacs-animate-motion-p) (romacs-agent-limits--watched-p))
-           (setq romacs-agent-limits--motion (list :start (float-time) :from (car changes) :accounts (cdr changes)))
-           (romacs-animate-start 'romacs-agent-limits (current-buffer) 60 #'romacs-agent-limits--frame))
-          ;; Nothing new: a motion under way goes on.
-          ((and (not changes) romacs-agent-limits--motion))
-          (t (romacs-animate-stop 'romacs-agent-limits)
-             (setq romacs-agent-limits--motion nil)))))
-
 ;;; The buffer
 
 (defconst romacs-agent-limits--name "*Limits*")
@@ -481,7 +308,7 @@ the banner's thread waves until every answer is in.")
   (pcase (plist-get row :kind)
     ('harness (romacs-agent-limits--harness-line row width))
     ('account (romacs-agent-limits--account-line row width))
-    ('window (romacs-agent-limits--window-line row (romacs-agent-limits--used-at row) width))))
+    ('window (romacs-agent-limits--window-line row width))))
 
 (defvar romacs-agent-limits-mode-map)
 
@@ -498,10 +325,8 @@ the banner's thread waves until every answer is in.")
   (romacs-key-hint "No agent account is enabled." 'romacs-agent-dim))
 
 (defun romacs-agent-limits--redraw (&rest _)
-  "Draw *Limits* anew, what changed moving there."
-  (let ((rows (romacs-agent-limits-rows (float-time))))
-    (romacs-agent-limits--move rows)
-    (romacs-list-render (current-buffer) rows)))
+  "Draw *Limits* anew."
+  (romacs-list-render (current-buffer) (romacs-agent-limits-rows (float-time))))
 
 (defvar romacs-agent-limits--soon nil "The timer drawing *Limits* after a batch of changes.")
 
@@ -526,9 +351,6 @@ sessions, live or busy."
 (add-hook 'romacs-agent-limits-functions #'romacs-agent-limits--changed)
 (add-hook 'romacs-agent-event-functions #'romacs-agent-limits--event)
 (add-hook 'romacs-agent-glyph-alist-changed-hook #'romacs-agent-limits--changed)
-
-(defconst romacs-agent-limits--banner-faces '(romacs-working-running romacs-working-waiting romacs-agent-done)
-  "The banner's colours, as the board's.")
 
 (defun romacs-agent-limits--live-p (_rows)
   "Whether the banner's thread moves: while the accounts are asked."
@@ -597,10 +419,8 @@ asked again."
               romacs-list-rule-face 'romacs-agent-rule
               romacs-list-empty-function #'romacs-agent-limits--empty
               romacs-list-hint-function #'romacs-agent-limits--keys-text
-              romacs-list-banner 'thread
-              romacs-list-banner-faces romacs-agent-limits--banner-faces
-              romacs-list-live-function #'romacs-agent-limits--live-p)
-  (add-hook 'kill-buffer-hook (lambda () (romacs-animate-stop 'romacs-agent-limits)) nil t))
+              romacs-list-banner t
+              romacs-list-live-function #'romacs-agent-limits--live-p))
 
 ;;;###autoload
 (defun romacs-agent-limits ()

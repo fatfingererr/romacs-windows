@@ -51,6 +51,7 @@
 (defvar romacs-agent-log-activity--ordered (make-hash-table :test #'eq :weakness 'key)
   "Delegated thread groups by the worker row snapshot that produced them.")
 (declare-function romacs-agent-log--key "romacs-agent-log" (command &optional map))
+(declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 
 (defun romacs-agent-log-activity--thread (row)
   "The id of the delegated session worker ROW is, or nil for a harness's
@@ -77,7 +78,7 @@ own subagent: a row as the session's record has it, or as its summary does."
 (defun romacs-agent-log-activity--delegated-label (row)
   "Return the short activity label for delegated thread ROW."
   (let ((unit (plist-get row :unit)))
-    (if unit (concat "Job · " (string-remove-suffix ".service" unit))
+    (if unit (romacs-agent-watch-label unit)
       (nth 2 (assq (plist-get row :key) romacs-agent-log-activity--delegated-states)))))
 
 (defun romacs-agent-log-activity--running-p (row)

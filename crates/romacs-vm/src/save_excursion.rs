@@ -61,6 +61,40 @@ impl Vm {
 }
 
 impl Vm {
+    /// F's body, when F is a `save-match-data` form the compiler makes
+    /// itself (`match_save.rs`): its macro's expander is still subr.el's,
+    /// which subr.el marks as its own (`romacs-native-form`). The macro stays for
+    /// `macroexpand` and its callers, and one redefined is expanded.
+    pub(super) fn native_save_match_data<'f>(&mut self, f: &'f Form) -> Option<&'f [Form]> {
+        let Form::List(items) = f else { return None };
+        let (Form::Sym(head), body) = items.split_first()? else { return None };
+        if head != "save-match-data" { return None; }
+        let slot = *self.names.get(head)?;
+        let function = self.slots[slot].function;
+        let key = self.intern("romacs-native-form");
+        let mark = self.symbol_property(Value::reference(slot + 1, 7), key).ok()?;
+        (self.macros.contains(&slot) && mark == function).then_some(body)
+    }
+
+    /// subr.el `save-match-data`: save the match data, run BODY, and restore
+    /// it on every exit. The match buffer stays in a register of its own,
+    /// rooted while BODY runs, for the restore.
+    pub(super) fn save_match_data(&mut self, b: &mut Builder, body: &[Form]) -> Result<usize> {
+        let subr = |name| crate::prim::subr_named(name).ok_or("save-match-data subr");
+        let buffer = b.reg();
+        b.emit(Op::Global(buffer, self.names["#:vm2-match-buffer"]));
+        let saved = Self::native_call(b, subr("romacs--save-match-data")?, &[buffer]);
+        let dest = b.reg();
+        let protect = b.emit(Op::Protect(dest, 0, 0));
+        let result = self.progn(b, body)?;
+        b.emit(Op::LeaveProtect(result));
+        let cleanup = b.code.len();
+        Self::native_call(b, subr("romacs--restore-match-data")?, &[saved, buffer]);
+        b.emit(Op::ResumeExit);
+        b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
+        Ok(dest)
+    }
+
     /// editfns.c save_excursion_save: a left-biased marker at point.
     pub(crate) fn save_excursion_data(&mut self) -> Result<Value> {
         let index = self.buffer_index()?;

@@ -3,15 +3,10 @@
 //!
 //! Owns: the entry point the frame coordinator calls, the pre-present pacing
 //! notification, the `queue().present` itself, the debug surface readbacks,
-//! the child-frame lifecycle tracing around the present, and the one place the
-//! interaction projection becomes visible.
+//! and the child-frame lifecycle tracing around the present.
 //!
 //! Must not: draw. Everything here runs after the draw order has either
-//! produced a [`RenderedFrameSurface`] or given up with a typed failure, and
-//! the split is load-bearing: the projection is published *after submission*,
-//! never for a render attempt abandoned by an early return. Queue submission
-//! is not proof of display. Input deliberately uses the latest submitted
-//! projection without waiting for optional compositor confirmation.
+//! produced a [`RenderedFrameSurface`] or given up with a typed failure.
 
 use super::{RenderApp, RenderedFrameSurface};
 use crate::render_thread::frame_sched::SubmissionResult;
@@ -88,15 +83,6 @@ impl RenderApp {
         emacs_frame_id: u64,
         compositor_only_hint: bool,
     ) -> SubmissionResult {
-        let bg_gradient = if self.effects.bg_gradient.enabled {
-            Some((
-                self.effects.bg_gradient.top,
-                self.effects.bg_gradient.bottom,
-            ))
-        } else {
-            None
-        };
-
         let is_primary_frame = self.frame_windows.is_primary_frame_id(emacs_frame_id);
         // Dirty models were drawn above; this is what their textures show
         // while this frame composites them.
@@ -121,11 +107,6 @@ impl RenderApp {
                     scale_factor: window_state.scale_factor(),
                 });
         }
-        window_state
-            .render
-            .compositor
-            .transitions
-            .apply_policy(self.transition_policy);
         // The drawn set describes this window's composite only.
         let _ = renderer.take_drawn_surfaces();
 
@@ -135,7 +116,6 @@ impl RenderApp {
         let rendered = super::render_frame_window_contents_to_surface(
             renderer,
             window_state,
-            bg_gradient,
             &self.child_frame_style,
             self.scroll_indicators_enabled,
             &self.toolbar,
@@ -150,9 +130,7 @@ impl RenderApp {
         let RenderedFrameSurface {
             output,
             frame,
-            projection,
             models,
-            blends_older,
         } = match rendered {
             Ok(rendered) => {
                 romacs_display_protocol::present_trace::record(
@@ -265,16 +243,13 @@ impl RenderApp {
         );
         let presented = romacs_display_protocol::frame_time::observe_platform_now();
         self.report_rendered(emacs_frame_id, frame.presentation_id.get(), presented);
-        // This projection describes the frame just handed to the compositor.
-        // Keep input publication at submission; native confirmation is separate.
-        if let Some(window_state) = self.frame_windows.get_mut(emacs_frame_id) {
-            if romacs_display_protocol::present_trace::enabled() {
-                window_state.render.trace_last_drawn = Some(frame.presentation_id);
-            }
-            window_state.render.publish_submitted_projection(projection);
+        if romacs_display_protocol::present_trace::enabled()
+            && let Some(window_state) = self.frame_windows.get_mut(emacs_frame_id)
+        {
+            window_state.render.trace_last_drawn = Some(frame.presentation_id);
         }
         frame_stats::note_submission(presented);
-        self.note_models_frame_submitted(emacs_frame_id, &models, blends_older);
+        self.note_models_presented(emacs_frame_id, &models);
 
         if !child_frame_ids.is_empty() || !removed_child_frame_ids.is_empty() {
             tracing::debug!(

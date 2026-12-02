@@ -31,16 +31,15 @@ fn the_retained_front_layer_excludes_filled_boxes() {
     let mut render = super::GuiFrameRenderState::new_without_device(
         42,
         false,
-        romacs_display_protocol::frame_time::observe_platform_now(),
     );
     let mut frame = cursor_frame();
-    render.set_current_frame(Some(frame.clone()), Default::default(), Default::default());
-    assert!(!super::is_eligible(true, &[], &render));
+    render.set_current_frame(Some(frame.clone()));
+    assert!(!super::is_eligible(true, &render));
 
     frame.window_cursors[0].style = CursorStyle::Bar(2.0);
-    render.set_current_frame(Some(frame), Default::default(), Default::default());
-    assert!(super::is_eligible(true, &[], &render));
-    assert!(!super::is_eligible(false, &[], &render));
+    render.set_current_frame(Some(frame));
+    assert!(super::is_eligible(true, &render));
+    assert!(!super::is_eligible(false, &render));
 }
 
 #[test]

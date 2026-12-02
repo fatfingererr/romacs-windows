@@ -24,7 +24,9 @@ impl Leaf<'_> {
             Some(data::Object::Buffer(text)) => {
                 let a = text.byte_of_char(char_offset(beg)?).map_err(Fault::Error)?;
                 let b = text.byte_of_char(char_offset(end)?).map_err(Fault::Error)?;
-                Ok(text.slice(a..b).map_err(Fault::Error)?.into_owned())
+                // A placeholder reads as a letter of its width, never as the
+                // character it borrows (a space or a symbol to the parser).
+                Ok(text.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map_err(Fault::Error)?.into_owned())
             }
             _ => Err(Fault::Error("romacs-markdown: not a multibyte buffer".into())),
         }
@@ -62,7 +64,9 @@ impl Leaf<'_> {
     /// block index (`crate::markdown::Index`) says which, and resyncs what
     /// changed since; the text it found changed outside those blocks loses
     /// its `fontified`, so redisplay asks for it again. Returns (START END
-    /// . CODES): the blocks written, and their code blocks.
+    /// . CODES): from where the faces may have changed (BEG when none before
+    /// it did, as JIT Lock redraws what lies before BEG only when START is
+    /// earlier) to the end of the blocks written, and their code blocks.
     pub(crate) fn markdown_fontify_buffer(&mut self, beg: Value, end: Value, faces: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
         let buffer = self.markdown_silent_buffer()?;
@@ -81,7 +85,9 @@ impl Leaf<'_> {
         let write_from = byte_of_char(&text, usize::try_from((shape.begv - lo).max(0)).unwrap_or(0));
         let write_to = byte_of_char(&text, usize::try_from((shape.zv.min(hi) - lo).max(0)).unwrap_or(0));
         let write = Write { range: write_from..write_to.max(write_from), kept: None };
-        let Written { start, codes, .. } = self.markdown_write_runs(&text, &parsed, write, lo, faces, buffer)?;
+        let recoloured = recoloured_before(&parsed, &write, byte_of_char(&text, usize::try_from(beg - lo).unwrap_or(0)));
+        let Written { start, changed, codes } = self.markdown_write_runs(&text, &parsed, write, lo, faces, buffer)?;
+        let start = bounds_start(beg, start, changed, recoloured)?;
         let end_value = Value::integer(hi.min(shape.zv)).map_err(Fault::Error)?;
         let tail = self.cons(end_value, codes);
         Ok(self.cons(start, tail))
@@ -98,7 +104,7 @@ impl Leaf<'_> {
             let a = body.byte_of_char(crate::coordinates::CharOffset(r.start));
             let b = body.byte_of_char(crate::coordinates::CharOffset(r.end));
             match (a, b) {
-                (Ok(a), Ok(b)) => body.slice(a..b).map(std::borrow::Cow::into_owned).unwrap_or_default(),
+                (Ok(a), Ok(b)) => body.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map(std::borrow::Cow::into_owned).unwrap_or_default(),
                 _ => String::new(),
             }
         };
@@ -418,7 +424,7 @@ impl Leaf<'_> {
     /// SOURCE, a pipe table, as a grid at most WIDTH columns wide, its
     /// kinds' faces from FACES as `markdown_fontify` takes them, and
     /// characters as wide as `string-width` counts them; nil when SOURCE
-    /// holds no table.
+    /// holds no table. Return the grid with its natural width.
     pub(crate) fn markdown_table_grid(&mut self, source: Value, width: Value, faces: Value) -> R<Value> {
         let view = self.string_view(source).map_err(|_| Fault::Wrong("stringp", source))?;
         let text: String = view.chars().filter_map(char::from_u32).collect();
@@ -447,7 +453,7 @@ impl Leaf<'_> {
                 self.vm.property_edit_now(&PropertyEdit::Put(face, value), start, end, string)?;
             }
         }
-        Ok(string)
+        Ok(self.cons(string, at(0, grid.natural_width)?))
     }
 
     /// The blocks of BEG..END of the current buffer, one Markdown document:
@@ -523,6 +529,22 @@ struct Written {
     start: Value,
     changed: Value,
     codes: Value,
+}
+
+/// Whether Lisp colours a code body of PARSED written in WRITE from before
+/// byte BEFORE: it recolours every body written whole, and may change faces
+/// there that `markdown_put_runs' does not see.
+fn recoloured_before(parsed: &markdown::Parsed, write: &Write, before: usize) -> bool {
+    parsed.codes.iter().any(|c| c.body.start < before && c.body.end > write.range.start && c.body.start < write.range.end)
+}
+
+/// Where the faces of blocks written from START may have changed, for a
+/// region asked from BEG: BEG unless a face before it changed (CHANGED, the
+/// first changed, or nil) or Lisp recolours code there (RECOLOURED).
+fn bounds_start(beg: i64, start: Value, changed: Value, recoloured: bool) -> R<Value> {
+    let earlier = recoloured || changed.integer_value().is_some_and(|at| at < beg);
+    if earlier || start.integer_value().is_none_or(|at| at >= beg) { return Ok(start); }
+    Value::integer(beg).map_err(Fault::Error)
 }
 
 /// Positions from the first to the last whose face is not the one wanted,

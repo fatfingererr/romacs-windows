@@ -3,3 +3,5 @@ test/packages/gnosis/gnosis-test-weak.el gnosis-weak-collection-scale-refresh-is
 test/romacs/lisp/romacs-agent-log-queue-tests.el romacs-agent-log-queue-rows-scale  # elapsed-time ratio across queue sizes
 test/romacs/lisp/romacs-json-tests.el romacs-json-read-cost  # instruction budget per JSON character
 test/romacs/lisp/romacs-mule-tests.el romacs-mule-translation-table-cost  # instruction budget per translation mapping
+test/romacs/lisp/elec-pair-forward-tests.el elec-pair-forward-cost  # instruction budget for the answer near point at 100 KB and 1 MB
+test/romacs/lisp/elec-pair-forward-tests.el elec-pair-forward-mismatch-cost  # instruction budget against the scan it replaces

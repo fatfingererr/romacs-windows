@@ -29,8 +29,7 @@ const LONG: &[(&str, &str)] = &[
     ("syntax_scan/lists.rs", "fn comments_backward(&mut self"),
     ("syntax_scan/lists.rs", "pub(crate) fn backward_prefix_chars(&mut self"),
     ("syntax_scan/lists.rs", "pub(crate) fn lists(&mut self"),
-    ("prim/leaf/json.rs", "fn parse(&mut self) -> Parsed<Value>"),
-    ("prim/leaf/json/reader.rs", "fn string(&mut self) -> Read<Vec<u8>>"),
+    ("prim/leaf/json/parser.rs", "fn parse(&mut self, whole: bool)"),
     ("prim/leaf/json.rs", "fn json_out(&mut self"),
     ("digest.rs", "pub(crate) fn digest_until("),
     ("digest.rs", "fn sha3("),
@@ -56,6 +55,9 @@ const LONG: &[(&str, &str)] = &[
     ("prims/fns_distance.rs", "fn string_distance(cx"),
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),
     ("annotation_primitives.rs", "fn property_single_change("),
+    // 500 rows a call from a list, any number from Lisp.
+    ("prim/leaf/insert_rows.rs", "fn print_rows_until("),
+    ("prim/leaf/match_rows.rs", "fn matching_rows("),
     ("reader/parse.rs", "fn form_inner(&mut self"),
     ("reader/parse.rs", "fn aggregate(&mut self"),
 ];

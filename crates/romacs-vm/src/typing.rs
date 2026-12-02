@@ -319,6 +319,13 @@ impl Typing {
             self.settle(candidate.keys, &Outcome::Unchanged);
         }
     }
+
+    /// Whether the next submitted frame is the first to show a key: a step
+    /// left its candidate, or a running step holds a key no frame opened.
+    fn awaits_frame(&self) -> bool {
+        self.pending.is_some()
+            || self.active.iter().flat_map(|step| &step.keys).any(|key| key.opened.is_none())
+    }
 }
 
 impl Candidate {
@@ -476,6 +483,12 @@ impl Vm {
     /// A redisplay submitted RECEIPT's frame: settle the pending step.
     pub fn typing_submitted(&mut self, receipt: &SubmissionReceipt) {
         self.typing.submitted(receipt);
+    }
+
+    /// Whether the frame painted next is the first to show a native key's
+    /// effect, which the renderer draws as it arrives.
+    pub fn typing_awaits_frame(&self) -> bool {
+        self.typing.awaits_frame()
     }
 
     /// A redisplay submitted nothing: the pending step changed nothing shown.

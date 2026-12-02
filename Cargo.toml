@@ -15,6 +15,7 @@ members = [
     "crates/romacs-grammars",
     "crates/romacs-logo",
     "crates/romacs-regex",
+    "crates/romacs-json",
     "crates/romacs-mcp",
     "crates/romacs-relay",
     "crates/romacs-allocator",
@@ -32,6 +33,7 @@ members = [
     "crates/romacs-test-fonts",
     "crates/romacs-infra",
     "crates/romacs-gnu-tests",
+    "crates/romacs-documents",
 ]
 default-members = [
     "crates/romacs-vm",
@@ -89,6 +91,10 @@ tracing-test = "0.2.6"
 # Concurrency & threading
 crossbeam-channel = "0.5"
 crossbeam-deque = "0.8"
+
+# Documents: MuPDF (AGPL-3.0), built from its bundled C sources. Only the
+# base 14 fonts: PDF needs them, and system fonts would pull in font-kit.
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
 
 # FFI / system
 libc = "0.2"

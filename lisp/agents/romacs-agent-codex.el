@@ -45,6 +45,9 @@
          ;; Codex's own limit on a call.
          "-c" (format "mcp_servers.romacs.tool_timeout_sec=%d" (+ (truncate romacs-agent-reply-timeout) 15)))
    (mapcan (pcase-lambda (`(,name ,command ,args ,env))
+             (when (equal name "forge")
+               (setq env (cons (cons "FORGE_SESSION" (romacs-agent-id session))
+                               (assoc-delete-all "FORGE_SESSION" (copy-sequence env)))))
              (append (list "-c" (format "mcp_servers.%s.command=%S" name command)
                            "-c" (format "mcp_servers.%s.args=[%s]" name
                                         (mapconcat (lambda (word) (format "%S" word)) args ",")))
@@ -143,6 +146,10 @@ summarized in detail."
         (options (romacs-agent-options session)))
     (when-let* ((model (plist-get options :model))) (puthash "model" model params))
     (when-let* ((effort (plist-get options :effort))) (puthash "effort" effort params))
+    ;; A resumed thread keeps the tier it was made on whatever Codex's own
+    ;; settings ask now; a turn's is the thread's from there on.
+    (when romacs-agent-codex-service-tier
+      (puthash "serviceTier" romacs-agent-codex-service-tier params))
     ;; Every turn says its mode, as T3 Code does: leaving plan mode clears
     ;; it.  Only to a Codex that was told this client speaks its
     ;; experimental API: one started before refuses the whole turn.

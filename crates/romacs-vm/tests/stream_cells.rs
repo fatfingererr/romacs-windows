@@ -1,5 +1,4 @@
-//! The serial two-stream fixture (command-loop DESIGN §2.1, owner-heaps
-//! P2-BUILD-PLAN D4): one thread, two input streams whose command steps
+//! The serial two-stream fixture (command-loop DESIGN §2.1): one thread, two input streams whose command steps
 //! alternate, each step's command a turn of the turn pair. Each stream keeps
 //! its own command context (P17), a heap-valued event in a stream's keys
 //! survives a moving collection into that stream's next turn (P18), session

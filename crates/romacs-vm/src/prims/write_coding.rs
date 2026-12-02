@@ -259,7 +259,7 @@ fn inherit_eol(cx: &mut Leaf<'_>, val: Value, parent: Value) -> std::result::Res
 /// the raw-text subsidiary with VAL's EOL (raw-text itself when VAL's is
 /// undecided). GNU reads VAL's spec without CHECK_CODING_SYSTEM; a lazy one
 /// is realized rather than read as missing.
-pub(super) fn raw_text_coding_system(cx: &mut Leaf<'_>, val: Value) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
+pub(crate) fn raw_text_coding_system(cx: &mut Leaf<'_>, val: Value) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
     let raw = raw_text(cx)?;
     if val == Value::NIL { return Ok(Ok(raw)); }
     let spec = match need(cx, val)? { Ok(spec) => spec, Err(name) => return Ok(Err(name)) };

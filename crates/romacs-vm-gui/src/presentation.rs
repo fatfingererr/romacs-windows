@@ -57,6 +57,16 @@ impl Presentation {
     /// A frame is due, drawn now or once the one in flight is.
     pub fn pending(&self) -> bool { self.dirty }
 
+    /// A frame left work for the next (`Vm::deferred_parse_done`): ask for
+    /// it, and whether it can be built at once, none being in flight, as
+    /// when the frame that left it matched the one on screen. The loop then
+    /// builds it rather than wait for input that may never come; a paint in
+    /// flight wakes the loop when it retires.
+    pub fn owe(&mut self) -> bool {
+        self.changed();
+        self.ready()
+    }
+
     pub fn after_batch<T>(&self, submit: impl FnOnce() -> T) -> Option<T> {
         self.ready().then(submit)
     }
@@ -77,8 +87,8 @@ impl Presentation {
     /// FIRST being the host key that starts it, if one does.
     pub fn host_command(&mut self, vm: &mut romacs_vm::Vm, first: Option<&romacs_vm::CommandEvent>) -> Result<Option<romacs_vm::CommandOutcome>, String> {
         // read_char ends the message when it reads the key, once an input
-        // method can still refer to it.
-        self.around(vm, false, first, crate::echo::hide, |vm| vm.host_command().map(Some))
+        // method can still refer to it; the display follows after the command.
+        self.around(vm, false, first, |_| Ok(()), |vm| vm.host_command().map(Some))
     }
 
     fn around(
@@ -101,12 +111,16 @@ impl Presentation {
         } else {
             "(and (fboundp 'romacs-gui--cancel-pending-unless) (romacs-gui--cancel-pending-unless nil))"
         })?;
+        // What the display shows now is what the command's end replaces.
+        crate::echo::begin(vm)?;
         // GNU's command loop clears the previous message when a new command
         // starts, not on each key of a prefix sequence.
         if !in_prefix { clear(vm)?; }
         // A command's signal reached `command-error-function' in the
         // command loop, whose default left its message like any other.
         let outcome = run(vm);
+        // The display clears only now, so the message a command leaves
+        // again keeps it (a toast stays up, unbuilt).
         crate::echo::show_current_message(vm)?;
         crate::eval_last_sexp::after_command(vm)?;
         outcome
@@ -182,6 +196,21 @@ mod tests {
         crate::eval_last_sexp::install(&mut vm).unwrap();
         vm.eval_source("(erase-buffer)").unwrap();
         vm
+    }
+
+    /// A frame that left work for the next and matched the one on screen
+    /// has nothing in flight to wake the loop: the owed frame is built at
+    /// once. One that was submitted is owed once its paint retires.
+    #[test]
+    fn an_owed_frame_is_built_at_once_unless_a_paint_is_in_flight() {
+        let mut live = Presentation::new();
+        live.changed();
+        live.unchanged();
+        assert!(live.owe(), "an unchanged kept frame owes the next at once");
+        let mut live = Presentation::new();
+        live.changed();
+        live.submitted(1, Instant::now());
+        assert!(!live.owe() && live.pending(), "a submitted one owes it once its paint retires");
     }
 
     struct PromptKeys(std::collections::VecDeque<i64>);

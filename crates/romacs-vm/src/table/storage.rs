@@ -89,9 +89,6 @@ impl<T> Storage<T> {
     pub(crate) fn truncate(&mut self, len: usize) {
         self.vec.truncate(len);
     }
-    pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = T>) {
-        self.vec.extend(values);
-    }
     pub(crate) fn splice(&mut self, range: std::ops::Range<usize>, values: impl IntoIterator<Item = T>) {
         self.vec.splice(range, values);
     }
@@ -101,10 +98,10 @@ impl<T> Storage<T> {
 }
 
 impl Storage<u8> {
-    /// Set card byte I.
+    /// Set BITS in card byte I.
     #[inline(always)]
-    pub(crate) fn dirty(&mut self, i: usize) {
-        *self.at_mut(i) = 1;
+    pub(crate) fn set(&mut self, i: usize, bits: u8) {
+        *self.at_mut(i) |= bits;
     }
 }
 

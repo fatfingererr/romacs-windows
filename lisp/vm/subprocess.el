@@ -148,11 +148,13 @@ and is left out itself."
         (set-marker mark (with-current-buffer buffer (point-max)) buffer))))
 
 (defun romacs--setup-process-coding-systems (proc)
-  "setup_process_coding_systems: the coding systems must exist."
+  "setup_process_coding_systems: the coding systems must exist; the
+default filter of a unibyte buffer decodes as raw text."
   (let ((decode (romacs--proc-get proc 'decode))
         (encode (romacs--proc-get proc 'encode)))
     (if decode (check-coding-system decode))
-    (if encode (check-coding-system encode))))
+    (if encode (check-coding-system encode))
+    (romacs--proc-setup-decoder proc)))
 
 ;;;; Creating processes
 
@@ -499,6 +501,16 @@ family; nil for anything else, or for an element out of range."
            (and valid (apply #'format (car spec) args))))
         ((consp address) (format "<Family %d>" (car address)))))
 
+;; server_accept_connection's coding systems: SERVER's, set up for PROC.
+(defun romacs--inherit-server-coding (proc server buffer)
+  "Give PROC, a connection SERVER accepted into BUFFER, SERVER's coding
+systems and set them up (setup_process_coding_systems)."
+  (romacs--proc-set proc 'decode (romacs--proc-get server 'decode))
+  (romacs--proc-set proc 'encode (romacs--proc-get server 'encode))
+  (romacs--proc-set proc 'inherit-coding
+                    (and buffer (romacs--proc-get server 'inherit-coding)))
+  (romacs--setup-process-coding-systems proc))
+
 (defun romacs--server-accept-connection (server)
   "server_accept_connection: accept one client of SERVER."
   (let ((accepted (romacs--proc-accept server)))
@@ -541,10 +553,7 @@ family; nil for anything else, or for an element out of range."
         (romacs--proc-set proc 'filter filter)
         (romacs--frame-as server (romacs--proc-attach proc connection))
         (romacs--proc-set proc 'status 'run)
-        (romacs--proc-set proc 'decode (romacs--proc-get server 'decode))
-        (romacs--proc-set proc 'encode (romacs--proc-get server 'encode))
-        (romacs--proc-set proc 'inherit-coding
-                          (and buffer (romacs--proc-get server 'inherit-coding)))
+        (romacs--inherit-server-coding proc server buffer)
         (let ((host-string (if (stringp host) host "-")))
           (if (romacs--proc-get server 'log)
               (funcall (romacs--proc-get server 'log) server proc
@@ -866,15 +875,22 @@ buffer, which is left current."
         (let ((mark (process-mark proc))
               opoint old-read-only old-begv old-zv before)
           (set-buffer buffer)
+          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
+              (setq text (if (multibyte-string-p text)
+                             (string-as-unibyte text)
+                           (string-to-multibyte text))))
+          ;; A multibyte buffer refuses a five-byte character, which GNU
+          ;; holds: checked before anything changes, the error naming the
+          ;; output's coding system.
+          (if enable-multibyte-characters
+              (let ((unheld (romacs--unheld-text
+                             text (if (marker-buffer mark) (marker-position mark) (point-max)))))
+                (if unheld (error "%s output: %s" (car (process-coding-system proc)) unheld))))
           (setq opoint (point) old-read-only buffer-read-only
                 old-begv (point-min) old-zv (point-max))
           (setq buffer-read-only nil)
           (goto-char (if (marker-buffer mark) mark (point-max)))
           (setq before (point))
-          (if (not (eq (not enable-multibyte-characters) (not (multibyte-string-p text))))
-              (setq text (if (multibyte-string-p text)
-                             (string-as-unibyte text)
-                           (string-to-multibyte text))))
           (insert-before-markers text)
           ;; read_process_output_after_insert.
           (if (and (bufferp (process-buffer proc)) (not (eq (process-buffer proc) (current-buffer))))
@@ -1139,6 +1155,21 @@ seconds until the next timer, or nil."
 
 ;;;; Waiting
 
+(defun romacs--drain-process (proc got-some-output)
+  "Read what the process PROC, no longer running, has left, until a read
+finds nothing, as process.c wait_reading_process_output does before it
+would wait on it (process.c:5581).  Return GOT-SOME-OUTPUT, raised to the
+largest read."
+  (if (romacs--proc-get proc 'infd)
+      (let ((more t))
+        (while more
+          (let ((nread (romacs--read-process-output proc)))
+            (if (< nread 0)
+                (setq more nil)
+              (if (< got-some-output nread) (setq got-some-output nread))
+              (if (= nread 0) (setq more nil)))))))
+  got-some-output)
+
 (defun romacs--wait-reading-process-output (limit wait-proc just-wait-proc &optional read-kbd send-proc)
   "process.c wait_reading_process_output, with no redisplay and no
 WAIT_FOR_CELL.  LIMIT is a positive number of seconds, `minimum' or
@@ -1162,6 +1193,9 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
          (timers-run romacs--timers-run)
          (done nil))
     (while (not done)
+      ;; GNU's maybe_quit at the top of each round: a C-g the last round's
+      ;; filters, sentinels or timers held quits now, the reader's wait aside.
+      (or read-kbd (romacs--maybe-quit))
       (let ((timeout nil))
         (if (eq wait 'timeout)
             (let ((now (float-time)))
@@ -1183,16 +1217,8 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
         (if (and (not done) wait-proc
                  (not (eq (romacs--proc-get wait-proc 'status) 'run))
                  (not (romacs--connecting-p wait-proc)))
-            (progn
-              (if (romacs--proc-get wait-proc 'infd)
-                  (let ((more t))
-                    (while more
-                      (let ((nread (romacs--read-process-output wait-proc)))
-                        (if (< nread 0)
-                            (setq more nil)
-                          (if (< got-some-output nread) (setq got-some-output nread))
-                          (if (= nread 0) (setq more nil)))))))
-              (setq done t)))
+            (setq got-some-output (romacs--drain-process wait-proc got-some-output)
+                  done t))
         ;; With no filter or sentinel call left, the pass ends before select.
         (if (not (or done (and (romacs--process-spent-p) (setq done t))))
             (progn
@@ -1237,6 +1263,8 @@ ready is handled, so the send writes again.  Return GNU's got_some_output."
                     (if (and (> nread 0) (eq wait-proc ready))
                         (setq wait 'minimum)))))
                 (if (or (eq wait 'idle) send-proc) (setq done t)))))))
+    ;; And as it ends: a round that ended the wait ran Lisp too.
+    (or read-kbd (romacs--maybe-quit))
     (if (and wait-proc (/= (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes))
         (setq got-some-output (- (romacs--proc-get wait-proc 'nbytes-read) prev-nbytes)))
     got-some-output))

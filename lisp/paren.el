@@ -272,7 +272,7 @@ It is the default value of `show-paren-data-function'."
          ;; a matching parentheses in the comment.  So don't ignore
          ;; comments in that case.
          (parse-sexp-ignore-comments
-          (if (ppss-comment-depth (syntax-ppss))
+          (if (and dir (ppss-comment-depth (syntax-ppss)))
               nil
             parse-sexp-ignore-comments))
 	 pos mismatch here-beg here-end)

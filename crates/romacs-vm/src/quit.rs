@@ -602,6 +602,13 @@ impl Vm {
         let _ = self.assign_variable(slot, value);
     }
 
+    /// A C-g a timer, filter or sentinel took into `quit-flag' under its
+    /// `inhibit-quit', now free to quit at GNU's next `maybe_quit'.
+    pub(crate) fn quit_held(&self) -> bool {
+        let [flag, inhibit, _] = self.quit_variables();
+        self.mutator.quit.busy() && flag != Value::NIL && inhibit == Value::NIL
+    }
+
     /// subprocess::poll of FDS for at most TIMEOUT, which a host's C-g, a
     /// debug event or a worker's interrupt or termination ends early, as
     /// keyboard input or a signal wakes GNU's select: while a host shares

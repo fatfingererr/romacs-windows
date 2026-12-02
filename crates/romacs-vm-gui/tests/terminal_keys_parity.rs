@@ -45,6 +45,7 @@ fn lisp(event: &CommandEvent) -> String {
         CommandEvent::Character(code) => code.to_string(),
         // By name: `C-[' does not read as a symbol.
         CommandEvent::Named(name) => format!("(intern {name:?})"),
+        CommandEvent::Pointer(_) => unreachable!("a key"),
     }
 }
 

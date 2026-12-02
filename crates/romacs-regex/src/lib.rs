@@ -76,6 +76,7 @@ pub use engine::pattern::{CompiledPattern, MatchRegisters};
 pub use engine::matcher::fail::{MATCHER_OVERFLOW_MESSAGE, take_matcher_overflow};
 pub use engine::matcher::re_match;
 pub use engine::optimize::pattern_max_match_chars;
+pub use engine::line_local::pattern_is_line_local;
 pub use engine::search::re_search;
 // Host boundary: syntax and case.
 pub use engine::class::{char_class_bit, char_in_classes};

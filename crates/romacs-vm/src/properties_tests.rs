@@ -502,3 +502,82 @@ fn a_warm_reader_reads_what_the_runs_hold() {
         }
     }
 }
+
+/// RUNS puts, each with its rank, as a graft takes them.
+fn built(runs: &[(Range<usize>, i64, u32)]) -> Runs {
+    let mut out = Runs::default();
+    for (range, value, rank) in runs {
+        out.put(range.clone(), Value::integer(*value).unwrap(), *rank);
+    }
+    out
+}
+#[test]
+fn a_graft_reads_as_the_puts_of_its_runs_wherever_it_lands() {
+    let (face, other) = (named("face"), named("graft-other"));
+    // Texts whose key ends before, at, inside and past where the graft goes.
+    for held in [0, 3, 40, 41, 300] {
+        for at in [0, 1, 40, 41, 300] {
+            let len = 500;
+            let mut grafted = Properties::new();
+            for start in (0..held).step_by(3) {
+                grafted.put(ByteOffset(start)..ByteOffset(start + 2), face, Value::integer(start as i64 % 5).unwrap());
+            }
+            grafted.replace(ByteOffset(at)..ByteOffset(at), len);
+            let mut put = grafted.clone();
+            // Every third run is newer than the other key's, the rest older.
+            let runs: Vec<_> = (0..len - 20).step_by(4)
+                .map(|start| (start + 1..start + 4, (start % 12) as i64, if start % 12 == 0 { 2 } else { 0 })).collect();
+            let whole = vec![(0..len, 7, 1)];
+            grafted.graft(ByteOffset(at), len, vec![(other, built(&whole)), (face, built(&runs))]);
+            let mut puts: Vec<_> = whole.iter().map(|r| (other, r)).chain(runs.iter().map(|r| (face, r))).collect();
+            puts.sort_by_key(|(_, (_, _, rank))| *rank);
+            for (key, (range, value, _)) in puts {
+                put.put(ByteOffset(at + range.start)..ByteOffset(at + range.end), key, Value::integer(*value).unwrap());
+            }
+            let limit = ByteOffset(at + len + held + 5);
+            for byte in (0..limit.0).map(ByteOffset) {
+                assert_eq!(grafted.properties_at(byte), put.properties_at(byte), "byte {byte:?}, at {at}, held {held}");
+                assert_eq!(grafted.next_change(byte, limit), put.next_change(byte, limit), "byte {byte:?}, at {at}, held {held}");
+            }
+            grafted.trees().for_each(|tree| { check(tree); });
+        }
+    }
+}
+#[test]
+fn a_graft_of_no_run_writes_nothing() {
+    let mut p = Properties::new();
+    p.graft(ByteOffset(0), 10, vec![(named("face"), Runs::default())]);
+    assert!(!p.has_key(named("face")));
+    assert_eq!(p.stamp, 0);
+}
+#[test]
+fn grafts_one_after_another_stay_balanced() {
+    let face = named("face");
+    let mut p = Properties::new();
+    for start in 0..20_000 {
+        p.graft(ByteOffset(start * 4), 4, vec![(face, built(&[(0..3, (start % 3) as i64, 0)]))]);
+    }
+    let Tree::Branch { height, .. } = p.tree(face).unwrap() else { panic!("a branch") };
+    assert!(*height <= 24, "height {height}");
+    check(p.tree(face).unwrap());
+}
+#[test]
+fn a_graft_past_the_last_stamp_compacts_the_live_ranks() {
+    let (face, other) = (named("face"), named("graft-other"));
+    let mut p = Properties::new();
+    p.put(ByteOffset(0)..ByteOffset(4), face, Value::integer(1).unwrap());
+    p.put(ByteOffset(0)..ByteOffset(4), other, Value::integer(2).unwrap());
+    let before = p.properties_at(ByteOffset(0));
+    p.stamp = u32::MAX - 1;
+    p.replace(ByteOffset(4)..ByteOffset(4), 4);
+    p.graft(ByteOffset(4), 4, vec![(face, built(&[(0..4, 3, 1)])), (other, built(&[(0..4, 4, 0)]))]);
+    assert_eq!(p.properties_at(ByteOffset(0)), before);
+    assert_eq!(p.properties_at(ByteOffset(5)), vec![(face, Value::integer(3).unwrap()), (other, Value::integer(4).unwrap())]);
+}
+#[test]
+fn a_syntax_graft_notes_its_runs() {
+    let mut p = Properties::new();
+    p.replace(ByteOffset(0)..ByteOffset(0), 30);
+    p.graft(ByteOffset(10), 20, vec![(Key::SYNTAX_TABLE, built(&[(2..4, 1, 0), (8..9, 2, 0)]))]);
+    assert_eq!(syntax_log(&mut p), vec![(12, 14), (18, 19)]);
+}

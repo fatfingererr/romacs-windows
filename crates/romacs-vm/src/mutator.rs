@@ -28,15 +28,13 @@ pub(crate) struct Mutator {
     /// DESIGN §2.1; GNU's `current_kboard`).
     // GC_CLASS(Free)
     pub(crate) current_stream: crate::command_loop::StreamId,
-    /// This mutator's value cells (`value_cells.rs`), by a slot's cell index.
-    // Each a binding's value or the permanent cells' buffers: marked and
-    // rewritten with the running mutator (gc.rs).
-    // GC_CLASS(Root)
-    #[cfg(feature = "owner-heaps")]
-    pub(crate) value_cells: Vec<Value>,
     /// search.c's match data (`m_search_regs`): the last successful match.
     // GC_CLASS(Free)
     pub(crate) regexp: regexp::MatchState,
+    /// What the `save-match-data` forms running saved (`match_save.rs`):
+    /// numbers only, the match buffers kept in their forms' registers.
+    // GC_CLASS(Free)
+    pub(crate) match_saves: crate::match_save::Saves,
     /// The current buffer as `buffer_index` last resolved it: the slot's
     /// value then, a live buffer, and its object index. Kept by value, not
     /// by writer: `let` and its unwinding write the slot like any special
@@ -242,9 +240,8 @@ impl Mutator {
             l1_ordered: Default::default(),
             boundaries: crate::boundary::Boundaries::default(),
             current_stream: crate::command_loop::MAIN,
-            #[cfg(feature = "owner-heaps")]
-            value_cells: crate::value_cells::new_cells(),
             regexp: Default::default(),
+            match_saves: Default::default(),
             resolved_buffer: Default::default(),
             change_prepared: Default::default(),
             compile_depth: Default::default(),

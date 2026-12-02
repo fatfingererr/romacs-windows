@@ -57,6 +57,14 @@ fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Step {
 defsubr! { name = "romacs-image-header-size", gnu = "romacs:images", effect = Reads,
 fn romacs_image_header_size(cx, file: Value) { cx.image_header_size(file) }}
 
+// How many device pixels one of the frame's logical pixels spans on its
+// output: an image made that much larger than its `:width' is sharp.
+defsubr! { name = "romacs-device-scale", gnu = "romacs:images", effect = Reads,
+fn romacs_device_scale(cx; optional frame: Value) {
+    let scale = cx.image_env(frame)?.device_scale;
+    Ok(cx.float(f64::from(scale)))
+}}
+
 defsubr! { name = "image-mask-p", gnu = "image.c:1710", effect = Global,
 fn image_mask_p(cx, spec: Value; optional frame: Value) -> Step {
     let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;

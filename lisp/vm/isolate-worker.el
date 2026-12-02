@@ -295,16 +295,23 @@ grow the heap by HEADROOM bytes.  Its preparation ran the warm functions,
 filling the caches the children inherit.  Refused when its preparation
 failed (`romacs--isolate-unprepared'), its children would lack the
 features, or left a subprocess, a timer or a thread behind, which a
-child would share or lose.  The files the preparation loaded (the warm
-functions' loads too), their stamp, and this thread, the one that forks."
+child would share or lose.  It makes the compile identity its children
+would each make at their first compiled load (`romacs--compiled-lisp-identity').
+The files the preparation loaded (the warm functions' loads too), their
+stamp, and this thread, the one that forks."
   (let ((refusal (or (and romacs--isolate-unprepared
                           (format "its preparation failed: %S" romacs--isolate-unprepared))
                      (and (fboundp 'process-list) (process-list) "a subprocess")
                      (romacs--isolate-new-timer)
                      (romacs--isolate-fork-refusal))))
     (when refusal (signal 'isolate-refused (list "Cannot become a zygote" refusal))))
-  ;; Compacted, with room to grow: a child's allocations go to fresh pages.
-  (romacs--isolate-compact-next)
+  ;; Before the collection: the identity's hashing threads are gone by the
+  ;; first fork, which refuses while another thread runs.
+  (romacs--compiled-lisp-identity)
+  ;; Collected, with room to grow: a child's allocations push into the
+  ;; reserve, not a copy of a grown table.  Not compacted: a compaction
+  ;; stores back every reference, dirtying the world image's pages, and
+  ;; leaves the children no cheaper.
   (garbage-collect)
   (romacs--isolate-reserve romacs--isolate-zygote-headroom)
   (romacs--isolate-name-process "romacs-zygote")

@@ -576,7 +576,7 @@ the terminal's helper process belongs to this session alone.
   (make-local-variable 'kill-buffer-query-functions)
   (setq default-directory directory
         major-mode 'romacs-term-mode mode-name "Term"
-        buffer-file-name nil buffer-read-only t)
+        buffer-file-name nil buffer-read-only t truncate-lines t)
   (use-local-map romacs-term-mode-map))
 
 (defun romacs-term--bound ()

@@ -189,14 +189,15 @@ impl Leaf<'_> {
                 && self.char_property_here(old - 1, capture)? != Value::NIL))
     }
 
-    /// Whether a newline lies between character positions A and B.
+    /// Whether a newline lies between character positions A and B, read
+    /// where that text lies.
     fn newline_between(&mut self, a: i64, b: i64) -> std::result::Result<bool, Fault> {
         let (low, high) = (a.min(b) as usize - 1, a.max(b) as usize - 1);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(match &self.vm.objects[index] {
             data::Object::Buffer(b) => {
                 let byte = |n: usize| b.byte_of_char(crate::coordinates::CharOffset(n)).map_err(Fault::Error);
-                b.as_str().as_bytes()[byte(low)?.0..byte(high)?.0].contains(&b'\n')
+                b.newline_after(byte(low)?.0, byte(high)?.0).is_some()
             }
             data::Object::ByteBuffer(b) => b.bytes[low..high].contains(&b'\n'),
             _ => return Err(Fault::Error("buffer required".into())),

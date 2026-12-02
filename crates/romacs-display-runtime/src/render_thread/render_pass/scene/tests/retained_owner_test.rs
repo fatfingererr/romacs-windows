@@ -1,15 +1,8 @@
 //! Real pooled/unpooled ownership through the production mandatory boundary.
 use super::super::super::{composition_targets as targets, retained_static};
 use super::native_boundary::full_plan;
-use super::pane_size_boundary::{install_pane_change, pane_frame};
+use super::pane_size_boundary::pane_frame;
 use super::*;
-use crate::render_thread::frame_compositor::continuity::pane_layout::PixelGrid;
-use crate::render_thread::frame_compositor::layout_driver::{LayoutDriver, OutgoingPicture};
-use crate::render_thread::transitions::{detect_frame_transitions, render_frame_transitions};
-use romacs_display_protocol::frame_glyphs::{
-    BufferTransitionTarget, ContentTransitionHint, PresentedWindowRegions,
-};
-use romacs_display_protocol::{ContentTransitionIntent, TransitionEffect};
 use romacs_renderer_wgpu::SnapshotLease;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 
@@ -23,13 +16,9 @@ fn setup() -> (WgpuRenderer, GuiFrameRenderState, FrameGlyphBuffer) {
     assert_eq!(std::env::var("ROMACS_GPU_BUDGET_MB").as_deref(), Ok("1"));
     let renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("real Vulkan GPU required");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false, observe_platform_now());
+        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
     let root = pane_frame();
-    render.set_current_frame(
-        Some(root.clone()),
-        Default::default(),
-        Default::default(),
-    );
+    render.set_current_frame(Some(root.clone()));
     (renderer, render, root)
 }
 fn child(render: &mut GuiFrameRenderState, alpha: f32) {
@@ -74,12 +63,6 @@ fn refused(
     plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) {
     let current = render.compositor.current_frame.clone();
-    let interaction = format!("{:?}", render.compositor.interaction);
-    let pending = (
-        render.compositor.pending.scrolls.len(),
-        render.compositor.pending.reflows.len(),
-        render.compositor.pending.theme.is_some(),
-    );
     for _ in 0..2 {
         assert!(
             matches!(
@@ -94,15 +77,6 @@ fn refused(
             "live needed ownership must refuse typed"
         );
         assert_eq!(render.compositor.current_frame, current);
-        assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
-        assert_eq!(
-            (
-                render.compositor.pending.scrolls.len(),
-                render.compositor.pending.reflows.len(),
-                render.compositor.pending.theme.is_some()
-            ),
-            pending
-        );
     }
 }
 fn admitted(
@@ -112,7 +86,6 @@ fn admitted(
     plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> targets::FrameTargets {
     let current = render.compositor.current_frame.clone();
-    let interaction = format!("{:?}", render.compositor.interaction);
     let result =
         targets::prepare_frame_targets(renderer, render, mapping(root, W, H).surface(), plan)
             .expect(
@@ -120,7 +93,6 @@ fn admitted(
             );
     assert!(result.picture.is_some());
     assert_eq!(render.compositor.current_frame, current);
-    assert_eq!(format!("{:?}", render.compositor.interaction), interaction);
     result
 }
 fn present(
@@ -148,7 +120,6 @@ fn present(
         destination,
         root,
         false,
-        None,
         &style,
         false,
     )
@@ -263,208 +234,4 @@ fn stale_static_extent_and_census_retire_under_held_pressure() {
         return;
     }
     static_scene(true)
-}
-
-fn snapshot(fractional: bool) {
-    let (mut renderer, mut render, mut root) = setup();
-    if fractional {
-        root.background_alpha = 0.5;
-        render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));
-    }
-    let origin = observe_platform_now();
-    renderer.set_frame_sample(FrameSample::new(origin, Duration::ZERO));
-    render.compositor.transitions.policy.buffer.enabled = true;
-    render.compositor.transitions.policy.buffer.duration = Duration::from_secs(1);
-    render.compositor.transitions.policy.buffer.effect = TransitionEffect::Crossfade;
-    let size = SnapshotSize::new(W, H).unwrap();
-    for _ in 0..2 {
-        let pic = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, pic.view(), &root);
-    }
-    root.transition_hints
-        .push(ContentTransitionHint::BufferReplaced {
-            target: BufferTransitionTarget::Frame {
-                regions: vec![
-                    PresentedWindowRegions {
-                        text_body: romacs_display_protocol::Rect::new(
-                            0.0, 0.0, W as f32, H as f32,
-                        ),
-                        ..Default::default()
-                    }
-                    .buffer_viewport()
-                    .unwrap(),
-                ],
-            },
-            intent: ContentTransitionIntent::Replace,
-        });
-    detect_frame_transitions(
-        &mut renderer,
-        &mut render.compositor.transitions,
-        &Default::default(),
-        &root.take_transition_hints(),
-        Default::default(),
-        &mut render.compositor.dirty,
-    );
-    assert!(render.compositor.transitions.has_active());
-    render.compositor.current_frame = Some(std::sync::Arc::new(root.clone()));
-    // Age both ring slots away from the transition's unique old picture.
-    for _ in 0..if fractional { 0 } else { 3 } {
-        let pic = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, pic.view(), &root);
-    }
-    let native = targets::native_content_target(
-        &mut renderer,
-        &mut render,
-        mapping(&root, W, H).surface(),
-        &full_plan(),
-    )
-    .unwrap()
-    .unwrap();
-    render_frame_transitions(
-        &mut renderer,
-        &mut render.compositor.transitions,
-        native.view(),
-        W,
-        H,
-        &root,
-    );
-    drop(native);
-    child(&mut render, 0.5);
-    let pressure = hold(&mut renderer, u64::from(W * H * 2));
-    refused(&mut renderer, &mut render, &root, &full_plan());
-    renderer.set_frame_sample(FrameSample::new(
-        origin.plus(Duration::from_secs(2)),
-        Duration::ZERO,
-    ));
-    if fractional {
-        // Old is still aliased by the ring, so expiry cannot free its bytes.
-        // A genuinely fractional native owner stays required and refuses.
-        let id = render.native_content_src.as_ref().unwrap().id();
-        refused(&mut renderer, &mut render, &root, &full_plan());
-        assert!(!render.compositor.transitions.has_active());
-        assert_eq!(render.native_content_src.as_ref().unwrap().id(), id);
-    } else {
-        let result = admitted(&mut renderer, &mut render, &root, &full_plan());
-        assert!(!render.compositor.transitions.has_active());
-        assert!(result.native.is_none());
-        present(&mut renderer, &mut render, &root, result);
-    }
-    drop(pressure);
-}
-#[test]
-fn expired_snapshot_old_and_native_retire_under_held_pressure() {
-    if !budget_one("expired_snapshot_old_and_native_retire_under_held_pressure") {
-        return;
-    }
-    snapshot(false)
-}
-#[test]
-fn expired_snapshot_keeps_fractional_native_under_true_pressure() {
-    if !budget_one("expired_snapshot_keeps_fractional_native_under_true_pressure") {
-        return;
-    }
-    snapshot(true)
-}
-
-#[test]
-fn terminal_unique_pane_retires_without_surrendering_fractional_native() {
-    if !budget_one("terminal_unique_pane_retires_without_surrendering_fractional_native") {
-        return;
-    }
-    let (mut renderer, mut render, _) = setup();
-    let origin = observe_platform_now();
-    let (before, mut after) = install_pane_change(&mut render, origin, 1);
-    after.background_alpha = 0.5;
-    render.compositor.current_frame = Some(std::sync::Arc::new(after.clone()));
-    render.set_current_frame(
-        Some(after.clone()),
-        Default::default(),
-        Default::default(),
-    );
-    let size = SnapshotSize::new(W, H).unwrap();
-    let old = render
-        .compositor
-        .transitions
-        .advance_compositions(&mut renderer, size)
-        .unwrap();
-    draw_root(&mut renderer, &mut render, old.view(), &before);
-    drop(old);
-    let native = targets::native_content_target(
-        &mut renderer,
-        &mut render,
-        mapping(&after, W, H).surface(),
-        &full_plan(),
-    )
-    .unwrap()
-    .unwrap();
-    let native_id = native.id();
-    for millis in [100, 200, 300] {
-        renderer.set_frame_sample(FrameSample::new(
-            origin.plus(Duration::from_millis(millis)),
-            Duration::ZERO,
-        ));
-        let composition = render.sample_pane_layout(
-            &super::super::super::surface::SurfaceAcquired::for_test(),
-            renderer.frame_sample(),
-            PixelGrid::new(1.0),
-        );
-        let new = render
-            .compositor
-            .transitions
-            .advance_compositions(&mut renderer, size)
-            .unwrap();
-        draw_root(&mut renderer, &mut render, new.view(), &after);
-        super::super::super::full_render::place_pane_composition(
-            &mut renderer,
-            &mut render,
-            &new,
-            native.view(),
-            (W as f32, H as f32),
-            &composition.blits,
-        );
-        drop(new);
-    }
-    let old_id = match &render.compositor.layout {
-        LayoutDriver::Animating {
-            outgoing: OutgoingPicture::Pinned(Some(old)),
-            ..
-        } => old.id(),
-        _ => panic!("real production pin required"),
-    };
-    let ring = render.compositor.transitions.compositions.as_ref().unwrap();
-    assert_ne!(old_id, ring.current().id());
-    assert_ne!(old_id, ring.previous().unwrap().id());
-    drop(native);
-    child(&mut render, 0.5);
-    let pressure = hold(&mut renderer, u64::from(W * H * 2));
-    refused(&mut renderer, &mut render, &after, &full_plan());
-    renderer.set_frame_sample(FrameSample::new(
-        origin.plus(Duration::from_secs(2)),
-        Duration::ZERO,
-    ));
-    let result = admitted(&mut renderer, &mut render, &after, &full_plan());
-    assert_eq!(result.native.as_ref().unwrap().id(), native_id);
-    assert!(matches!(
-        &render.compositor.layout,
-        LayoutDriver::Animating {
-            outgoing: OutgoingPicture::Pinned(None),
-            ..
-        }
-    ));
-    let settled = render.sample_pane_layout(
-        &super::super::super::surface::SurfaceAcquired::for_test(),
-        renderer.frame_sample(),
-        PixelGrid::new(1.0),
-    );
-    assert!(settled.projection.is_some());
-    present(&mut renderer, &mut render, &after, result);
-    drop(pressure);
 }

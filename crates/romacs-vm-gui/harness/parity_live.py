@@ -167,6 +167,47 @@ def ptraceable():
     ctypes.CDLL(None).prctl(0x59616d61, ctypes.c_ulong(-1), 0, 0, 0)
 
 
+GROUP_GRACE = 5
+
+
+def group_alive(pgid):
+    """Whether the process group PGID has a member left that is ours: one
+    another user owns (EPERM) is not this harness's to signal."""
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def stop_group(process, grace=GROUP_GRACE):
+    """End PROCESS, started with `start_new_session', and every process in
+    its group: SIGTERM to the group, GRACE seconds for the group to empty,
+    then SIGKILL to what is left. Only that group is signalled. Its id stays
+    the leader's pid while any member lives, which the kernel reserves, so
+    no unrelated process is reached after the leader exits."""
+    pgid = process.pid
+    if not group_alive(pgid):
+        process.poll()
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        process.poll()  # reap the leader, which a group test would count while a zombie
+        if not group_alive(pgid):
+            break
+        time.sleep(.05)
+    else:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(timeout=grace)
+
+
 def alive_at(probe_dir):
     """The time an engine's init wrote in PROBE_DIR's alive file, or None
     until it is there whole: the file is made, then written (with-temp-file),
@@ -204,7 +245,9 @@ class Engine:
         """Start the compositor and the editor; a failure leaves neither running."""
         try:
             return self.launch(tools)
-        except Exception:
+        except BaseException:
+            # Ctrl-C and SIGTERM too: the editor's own process group no
+            # longer receives the terminal's SIGINT.
             self.stop()
             raise
 
@@ -243,8 +286,11 @@ class Engine:
         output = (self.root / 'engine.log').open('w')
         if self.editor_runtime:
             self.env['XDG_RUNTIME_DIR'] = str(self.editor_runtime)
+        # Its own process group, which `stop' ends whole: a wrapper such as
+        # `perf stat' passes no signal on to the editor it runs.
         self.process = subprocess.Popen(self.argv, env=self.env, cwd=self.root / 'work', preexec_fn=ptraceable,
-                                        stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+                                        stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                        start_new_session=True)
         self.processes.append(self.process)
         return self
 
@@ -366,8 +412,16 @@ class Engine:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
     def stop(self):
-        for process in reversed(self.processes):
-            stop(process)
+        """End what the engine started, last first: the editor's process
+        group whole (`stop_group'), the compositor and the keyboard each
+        alone. Each leaves the list once stopped, so a second stop does
+        nothing; `process' stays, for a caller that reads its pid after."""
+        while self.processes:
+            process = self.processes.pop()
+            if process is getattr(self, 'process', None):
+                stop_group(process)
+            else:
+                stop(process)
 
 
 class LispError(Exception):

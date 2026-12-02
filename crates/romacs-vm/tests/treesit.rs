@@ -231,8 +231,10 @@ fn a_small_edit_is_parsed_off_the_evaluator() {
 }
 
 /// A frame `defer_parse' starts shows a small edit without its parse, and
-/// so without `pre-redisplay-functions' or fontification; the next frame
-/// runs them, however small its own edit. A larger edit never waits.
+/// so without `pre-redisplay-functions' or fontification. A key that comes
+/// before the next frame is shown so too, until the edits since the last
+/// parse pass the limit; a frame with no edit since runs them. A larger
+/// edit never waits.
 #[test]
 fn a_small_edit_shows_for_one_frame_before_its_parse() {
     let mut vm = gnu_lisp(&[]);
@@ -260,12 +262,30 @@ fn a_small_edit_shows_for_one_frame_before_its_parse() {
     vm.eval_source("(insert \"y\")").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(2 2 t)", "the next frame parses, a new edit or not");
+    assert_eq!(counts(&mut vm), "(1 1 nil)", "a key that came first waits too");
+    assert!(vm.deferred_parse_done());
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(2 2 t)", "a frame with no edit since parses");
+    assert!(!vm.deferred_parse_done());
+    // Keys that keep coming first wait until their edits pass the limit.
+    vm.eval_source("(progn (setq fontified 0) (insert \"abcd\"))").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done());
+    vm.eval_source("(insert \"efgh\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert!(vm.deferred_parse_done(), "eight bytes since the parse: at the limit");
+    vm.eval_source("(insert \"i\")").unwrap();
+    vm.defer_parse().unwrap();
+    vm.frame_snapshot(800, 600).unwrap();
+    assert_eq!(counts(&mut vm), "(3 3 t)", "past the limit the frame parses");
     assert!(!vm.deferred_parse_done());
     vm.eval_source("(progn (setq fontified 0) (insert (make-string 100 ?z)))").unwrap();
     vm.defer_parse().unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(counts(&mut vm), "(3 3 t)", "a large edit waits for its parse");
+    assert_eq!(counts(&mut vm), "(4 4 t)", "a large edit waits for its parse");
     assert!(!vm.deferred_parse_done());
     // A parser nothing asks, as an embedded one out of view, holds no one up.
     vm.eval_source("(setq treesit-test-idle (treesit-parser-create 'c nil nil 'idle))").unwrap();
@@ -1579,4 +1599,42 @@ fn a_small_edit_does_not_defer_the_first_parse_of_shared_text() {
         (set-window-buffer nil (get-buffer \"ts-rel-edit-ind\")))").unwrap();
     assert!(!deferred_frame(&mut vm), "a first parse of shared text leaves no deferred frame");
     assert_eq!(face_and_parsing(&mut vm, "ts-rel-edit-ind"), "(italic nil)");
+}
+
+/// A window kept for a reparse no thread takes is owed the next frame at
+/// once, but not while another buffer's parse runs on a thread: that
+/// frame is deferred too, and the landing wakes the one that parses, so
+/// the loop does not rebuild deferred frames until it lands.
+#[test]
+fn a_window_waiting_on_a_running_parse_owes_no_frame_at_once() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(progn (require 'treesit) (load \"romacs-treesit\" nil t))").unwrap();
+    let setup = format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"big\") \
+          (dotimes (i 60000) (insert (format \"int f%d (int a) {{ return a + %d; }}\\n\" i i)))) \
+        (with-current-buffer (get-buffer-create \"lc\") (insert \"int a;\\n\") \
+          (let ((treesit-languages-require-line-column-tracking '(c))) (setq treesit-test-lc (treesit-parser-create 'c))) \
+          (treesit-parser-root-node treesit-test-lc) \
+          (setq-local fontification-functions (list (lambda (pos) (put-text-property pos (point-max) 'fontified t))))) \
+        (set-window-buffer nil (get-buffer \"lc\")) (set-window-buffer (split-window) (get-buffer \"big\")))");
+    vm.eval_source(&setup).unwrap();
+    vm.set_background_wake(std::sync::Arc::new(|| {}));
+    vm.frame_snapshot(800, 600).unwrap();
+    let parsing = |vm: &mut Vm| vm.eval_source("(with-current-buffer \"big\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
+    // The big buffer's first parse goes to a thread; the small edit's
+    // reparse, which tracks lines and columns, goes to none.
+    vm.eval_source("(progn (with-current-buffer \"big\" (treesit-parser-create 'c)) \
+        (with-current-buffer \"lc\" (goto-char (point-max)) (insert \"x\")))").unwrap();
+    let kept = deferred_frame(&mut vm);
+    let owed = deferred_frame(&mut vm);
+    let running = parsing(&mut vm);
+    assert!(kept, "the small edit's frame is kept");
+    assert_eq!(running, "t", "the big buffer's parse still runs");
+    assert!(!owed, "the frame after it, deferred by the running parse, owes none at once");
+    wait_landed(&mut vm, "big");
+    while deferred_frame(&mut vm) {}
+    vm.eval_source("(with-current-buffer \"lc\" (insert \"y\"))").unwrap();
+    assert!(deferred_frame(&mut vm), "with no parse running, the kept frame owes the next at once");
+    assert!(!deferred_frame(&mut vm), "which parses");
 }

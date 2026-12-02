@@ -9,6 +9,8 @@ sha2 = "0.11"
 
 [dependencies]
 romacs-vm = { path = "../romacs-vm" }
+romacs-documents = { path = "../romacs-documents" }
+png.workspace = true
 romacs-icon-font = { path = "../romacs-icon-font" }
 romacs-grammars = { path = "../romacs-grammars" }
 romacs-snapshot = { path = "../romacs-snapshot" }

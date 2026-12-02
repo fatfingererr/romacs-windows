@@ -75,6 +75,43 @@ impl ChunkCursor {
         (byte + at, at)
     }
 }
+/// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
+/// and deleted, or an overwrite's that differ, since a frame last
+/// fontified a window of it, and that count when a frame last showed it
+/// before its parse or fontification. The text's, not a parser's: an
+/// embedded parser out of view may never catch up, and one a query runs
+/// is not the frame.
+#[derive(Clone, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Unshown {
+    // CELL(Plain)
+    edited: std::cell::Cell<usize>,
+    // CELL(Plain)
+    kept: std::cell::Cell<usize>,
+}
+impl Unshown {
+    fn charge(&self, bytes: usize) {
+        self.edited.set(self.edited.get().saturating_add(bytes));
+    }
+    /// The bytes edited since a frame last fontified a window of the text.
+    pub(crate) fn edited(&self) -> usize {
+        self.edited.get()
+    }
+    /// Whether the edits since a frame last fontified the text are LIMIT
+    /// bytes at most, some of them since a frame last kept it.
+    pub(crate) fn small(&self, limit: i64) -> bool {
+        let edited = self.edited.get();
+        usize::try_from(limit).is_ok_and(|limit| (1..=limit).contains(&edited)) && edited != self.kept.get()
+    }
+    /// A frame showed the text before its parse or fontification.
+    pub(crate) fn kept(&self) {
+        self.kept.set(self.edited.get());
+    }
+    /// A frame fontifies a window of the text: the next edit counts from here.
+    pub(crate) fn fontified(&self) {
+        self.edited.set(0);
+        self.kept.set(0);
+    }
+}
 /// The text of a buffer and its indirect buffers (GNU's `struct
 /// buffer_text`): the characters, their properties and the caches that
 /// read them. Each buffer's view of it is a [`Text`].
@@ -122,6 +159,8 @@ pub struct TextBody {
     /// The tree-sitter parsers of this text (GNU's base buffer
     /// `ts_parser_list'), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
+    /// What redisplay owes this text (`Vm::defer_parse`).
+    pub(crate) unshown: Unshown,
     /// The parse-state summaries of this text, which every change edits.
     // CELL(Plain): Parse-state summaries: positions and syntax codes, no Value.
     pub(crate) syntax: std::cell::RefCell<crate::syntax_index::SyntaxIndex>,
@@ -130,15 +169,103 @@ pub struct TextBody {
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
 }
-// GNU's eight-bit characters (#x3FFF80..#x3FFFFF, the raw bytes 0x80..0xFF)
-// cannot be UTF-8, which the rope requires. Raw byte B is stored as the
-// placeholder character U+00B, whose UTF-8 is GNU's internal form of the
-// raw byte with the lead byte RAW_LEAD_SHIFT higher: the same width, so
-// every byte position agrees with GNU; `TextBody::raw` lists the
-// placeholders that stand for raw bytes. Every write converts through
-// `internal_to_rope`, every Lisp-visible read back through
-// `rope_to_internal`.
-pub(crate) const RAW_LEAD_SHIFT: u8 = 2;
+// Characters GNU's buffers hold that no Unicode scalar stands for cannot
+// be UTF-8, which the rope requires. Each is stored as a placeholder: the
+// Unicode character whose UTF-8 is GNU's internal form of it with another
+// lead byte, the same width, so every byte position agrees with GNU:
+//   raw byte (#x3FFF80..#x3FFFFF, C0/C1 xx)      U+0080..U+00FF, lead +2
+//   lone surrogate (#xD800..#xDFFF, ED A0..BF xx) U+E800..U+EFFF, lead +1
+//   #x110000..#x1FFFFF (F4 90.. to F7 BF..)       U+10000..U+FFFFF, lead -4
+// `TextBody::raw` lists the placeholders: the list, never the scalar, says
+// a character is one, as the same scalars are real characters elsewhere;
+// a listed placeholder's lead byte says what it stands for. Every write
+// converts through `internal_to_rope`, every Lisp-visible read back
+// through `rope_to_internal`. GNU's five-byte codes (#x200000..#x3FFF7F)
+// have no placeholder of their width: a write of one fails (`Unheld`).
+
+/// The lead byte of the placeholder for a character whose internal form
+/// starts with LEAD, one of the three kinds above.
+fn placeholder_lead(lead: u8) -> u8 {
+    match lead {
+        0xc0 | 0xc1 => lead + 2,
+        0xed => 0xee,
+        _ => lead - 4,
+    }
+}
+
+/// The internal lead byte of the character a listed placeholder whose
+/// UTF-8 starts with LEAD stands for.
+#[inline]
+pub(crate) fn internal_lead(lead: u8) -> u8 {
+    match lead {
+        0xc2 | 0xc3 => lead - 2,
+        0xee => 0xed,
+        _ => lead + 4,
+    }
+}
+
+/// The character code a listed placeholder CH stands for.
+#[inline]
+pub(crate) fn placeholder_code(ch: char) -> u32 {
+    match u32::from(ch) {
+        code @ 0x80..=0xff => code + crate::lstring::BYTE8_OFFSET,
+        code @ 0xe800..=0xefff => code - 0x1000,
+        code => code + 0x10_0000,
+    }
+}
+
+/// The UTF-8 width of a listed placeholder whose UTF-8 starts with LEAD.
+#[inline]
+pub(crate) fn placeholder_len(lead: u8) -> usize {
+    match lead {
+        0xc2 | 0xc3 => 2,
+        0xee => 3,
+        _ => 4,
+    }
+}
+
+/// Stand-ins of a placeholder's width (2, 3 or 4 bytes) for a reader that
+/// takes text as Unicode: letters, strong left-to-right as GNU's bidi
+/// classes count what placeholders stand for, never punctuation or space.
+pub(crate) const LETTER_STAND_INS: [&str; 3] = ["\u{aa}", "\u{3042}", "\u{10000}"];
+/// Stand-ins of a placeholder's width whose columns are the character's:
+/// a raw byte's `\NNN', four like a C1 control; one for the others.
+pub(crate) const COLUMN_STAND_INS: [&str; 3] = ["\u{80}", "\u{20ac}", "\u{10000}"];
+
+/// Whether a placeholder can be the scalar CODE.
+#[inline]
+fn placeholder_scalar(code: u32) -> bool {
+    matches!(code, 0x80..=0xff | 0xe800..=0xefff | 0x1_0000..=0xf_ffff)
+}
+
+/// Whether a listed placeholder whose UTF-8 starts with LEAD stands for a
+/// raw byte, which unibyte storage makes one byte.
+#[inline]
+pub(crate) fn raw_byte_lead(lead: u8) -> bool {
+    matches!(lead, 0xc2 | 0xc3)
+}
+
+/// Text a buffer cannot hold.
+#[derive(Debug)]
+pub(crate) enum Unheld {
+    /// GNU's five-byte CODE, after CHARS characters of the text.
+    FiveByte { code: u32, chars: usize },
+    /// Bytes that are not GNU's internal form.
+    Malformed,
+}
+impl Unheld {
+    /// The error for this, the text inserted at character position AT
+    /// (1-based, a Lisp position).
+    pub(crate) fn message(&self, at: usize) -> String {
+        match self {
+            Unheld::FiveByte { code, chars } => format!(
+                "Cannot insert character #x{code:x} at position {}: buffers do not hold five-byte characters yet",
+                at + chars
+            ),
+            Unheld::Malformed => "invalid Unicode text".into(),
+        }
+    }
+}
 
 /// Newline scans of text read where it lies, a slice or a buffer's rope:
 /// a newline byte is never part of another character.
@@ -275,30 +402,39 @@ impl Newlines for TextBody {
     }
 }
 
-/// Rope text and the local offsets of its raw bytes for GNU-internal
+/// Rope text and the local offsets of its placeholders for GNU-internal
 /// BYTES; borrowed when they are plain UTF-8 (no scan beyond validation).
-fn internal_to_rope(bytes: &[u8]) -> Result<(Cow<'_, str>, Vec<u32>)> {
+fn internal_to_rope(bytes: &[u8]) -> std::result::Result<(Cow<'_, str>, Vec<u32>), Unheld> {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok((Cow::Borrowed(s), Vec::new()));
     }
     let mut text = Vec::with_capacity(bytes.len());
     let mut raw = Vec::new();
-    let mut rest = bytes;
+    let (mut rest, mut chars) = (bytes, 0);
     while !rest.is_empty() {
-        let (code, width) = crate::lstring::decode_char(rest).ok_or("invalid Unicode text")?;
-        if code > crate::lstring::MAX_5_BYTE_CHAR {
-            raw.push(text.len() as u32);
-            text.push(rest[0] + RAW_LEAD_SHIFT);
-            text.push(rest[1]);
-        } else if char::from_u32(code).is_some() {
+        let (code, width) = crate::lstring::decode_char(rest).ok_or(Unheld::Malformed)?;
+        if char::from_u32(code).is_some() {
             text.extend_from_slice(&rest[..width]);
+        } else if code > crate::lstring::MAX_5_BYTE_CHAR || code <= 0x1f_ffff {
+            // A raw byte, a lone surrogate or a code below #x200000.
+            raw.push(text.len() as u32);
+            text.push(placeholder_lead(rest[0]));
+            text.extend_from_slice(&rest[1..width]);
         } else {
-            return Err("invalid Unicode text".into());
+            return Err(Unheld::FiveByte { code, chars });
         }
         rest = &rest[width..];
+        chars += 1;
     }
-    let text = String::from_utf8(text).map_err(|_| "invalid Unicode text")?;
+    let text = String::from_utf8(text).map_err(|_| Unheld::Malformed)?;
     Ok((Cow::Owned(text), raw))
+}
+
+/// The error a write of GNU-internal BYTES at Lisp position AT signals,
+/// found before anything is written or recorded (`internal_to_rope`'s
+/// refusal; plain UTF-8 is only validated).
+pub(crate) fn check_held(bytes: &[u8], at: usize) -> Result<()> {
+    internal_to_rope(bytes).map(drop).map_err(|unheld| unheld.message(at))
 }
 
 /// The byte where the character before END starts, for BYTES that lie at
@@ -371,7 +507,8 @@ fn raw_splice(raw: &mut Vec<u32>, range: Range<usize>, inserted: usize, local: &
 fn rope_to_internal(bytes: &[u8], base: usize, raw: &[u32]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     for &p in raw_in(raw, base..base + bytes.len()) {
-        out[p as usize - base] -= RAW_LEAD_SHIFT;
+        let at = p as usize - base;
+        out[at] = internal_lead(out[at]);
     }
     out
 }
@@ -399,17 +536,36 @@ pub(crate) fn octets_to_multibyte(octets: &[u8]) -> Vec<u8> {
     out
 }
 
-/// GNU str_as_multibyte over unibyte OCTETS: valid UTF-8 sequences of
-/// scalars stay, any other byte above 127 becomes a raw-byte character.
-/// Returns the internal bytes and the octet indices that grew a byte.
+/// Unibyte OCTETS as multibyte text: valid UTF-8 sequences of scalars
+/// stay, any other byte above 127 becomes a raw-byte character (a file
+/// name's bytes, as utf-8 decodes them). Returns the internal bytes and
+/// the octet indices that grew a byte.
 pub(crate) fn octets_as_multibyte(octets: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    as_multibyte(octets, |code| char::from_u32(code).is_some())
+}
+
+/// GNU str_as_multibyte over unibyte OCTETS (string-as-multibyte,
+/// set-buffer-multibyte): the internal form of a character a buffer holds
+/// stays, a lone surrogate's and a code's below #x200000 too; any other
+/// byte above 127 becomes a raw-byte character.
+/// Divergence from GNU: GNU makes a five-byte form (#x200000..#x3FFF7F)
+/// one character; Romacs's text does not hold those, so its bytes stay
+/// raw bytes, one character each.
+pub(crate) fn internal_as_multibyte(octets: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    as_multibyte(octets, |code| code <= 0x1f_ffff)
+}
+
+/// OCTETS as multibyte text, the multibyte forms of the codes KEPT accepts
+/// kept, every other byte above 127 a raw-byte character; and the octet
+/// indices that grew a byte.
+fn as_multibyte(octets: &[u8], kept: impl Fn(u32) -> bool) -> (Vec<u8>, Vec<usize>) {
     let mut out = Vec::with_capacity(octets.len());
     let mut grown = Vec::new();
     let mut at = 0;
     while at < octets.len() {
         let tail = &octets[at..];
         match crate::lstring::decode_char(tail) {
-            Some((code, width)) if tail[0] < 0x80 || (tail[0] >= 0xc2 && char::from_u32(code).is_some()) => {
+            Some((code, width)) if tail[0] < 0x80 || (tail[0] >= 0xc2 && kept(code)) => {
                 out.extend_from_slice(&tail[..width]);
                 at += width;
             }
@@ -461,7 +617,7 @@ impl std::ops::DerefMut for Text {
 }
 impl Text {
     pub fn new(bytes: &[u8]) -> Result<Self> {
-        let (s, raw) = internal_to_rope(bytes)?;
+        let (s, raw) = internal_to_rope(bytes).map_err(|unheld| unheld.message(1))?;
         let rope = ropey_stable::Rope::from_str(&s);
         let chars_len = rope.len_chars();
         Ok(Self {
@@ -490,6 +646,7 @@ impl Text {
                 #[cfg(test)]
                 property_edit_visits: 0,
                 treesit: Default::default(),
+                unshown: Default::default(),
                 syntax: Default::default(),
                 markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
             }),
@@ -536,19 +693,27 @@ impl Text {
     }
     /// The unibyte storage of this text (set-buffer-multibyte nil): each
     /// raw-byte character becomes its byte, so positions after one move
-    /// back (`raw_compaction`); the caller moves the anchors.
+    /// back (`raw_byte_offsets`); the caller moves the anchors.
     pub(crate) fn binary(&self) -> crate::bytes::ByteBuffer {
         let text = self.as_str().as_bytes();
         let mut bytes = Vec::with_capacity(text.len());
         let mut last = 0;
+        let mut raw_bytes = Vec::new();
         for &p in &self.raw {
             let p = p as usize;
             bytes.extend_from_slice(&text[last..p]);
-            bytes.push(raw_byte(text[p], text[p + 1]));
-            last = p + 2;
+            if raw_byte_lead(text[p]) {
+                bytes.push(raw_byte(text[p], text[p + 1]));
+                raw_bytes.push(p);
+                last = p + 2;
+            } else {
+                // Another placeholder is its character's internal bytes.
+                bytes.push(internal_lead(text[p]));
+                last = p + 1;
+            }
         }
         bytes.extend_from_slice(&text[last..]);
-        let map = |at: ByteOffset| ByteOffset(self.raw_compaction(at.0));
+        let map = |at: ByteOffset| ByteOffset(at.0 - raw_bytes.partition_point(|&p| p < at.0));
         crate::bytes::ByteBuffer {
             state: self.state.clone(),
             bytes,
@@ -577,20 +742,25 @@ impl Text {
     /// each, so positions after one move forward. Returns the text and
     /// the octet indices that grew, for the caller's anchors.
     pub(crate) fn decode_binary(b: &crate::bytes::ByteBuffer) -> Result<(Self, Vec<usize>)> {
-        let (internal, grown) = octets_as_multibyte(&b.bytes);
+        let (internal, grown) = internal_as_multibyte(&b.bytes);
         let map = |at: ByteOffset| ByteOffset(at.0 + grown.partition_point(|&g| g < at.0));
         let mut text = Self::new(&internal)?;
-        text.boundary(map(b.point))?;
-        text.validate_range(&(map(b.restriction.start)..map(b.restriction.end)))?;
+        // Point and the narrowing inside a character move past it, as
+        // GNU's advance_to_char_boundary does.
+        let past = |at: ByteOffset| {
+            let s = text.as_str();
+            ByteOffset((map(at).0..s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len()))
+        };
+        let (point, restriction) = (past(b.point), past(b.restriction.start)..past(b.restriction.end));
         let properties: std::collections::BTreeMap<ByteOffset, _> = b.properties.iter().map(|(&at, values)| (map(at), values.clone())).collect();
         for &p in properties.keys() {
             text.boundary(p)?;
         }
-        text.point = map(b.point);
+        text.point = point;
         text.state = b.state.clone();
         text.syntax_table = b.syntax_table;
         text.category_table = b.category_table;
-        text.restriction = map(b.restriction.start)..map(b.restriction.end);
+        text.restriction = restriction;
         text.properties = crate::properties::BodyProperties::new(Properties::from_map(&properties));
         for (&at, values) in &properties {
             if at.0 < text.len_bytes() {
@@ -603,14 +773,10 @@ impl Text {
         }
         Ok((text, grown))
     }
-    /// Byte position AT once every raw-byte character before it is one
-    /// byte (`binary`).
-    pub(crate) fn raw_compaction(&self, at: usize) -> usize {
-        at - self.raw.partition_point(|&p| (p as usize) < at)
-    }
-    /// The raw-byte offsets of the whole text.
-    pub(crate) fn raw_offsets(&self) -> &[u32] {
-        &self.raw
+    /// The offsets of the placeholders that stand for raw bytes, which
+    /// `binary` makes one byte each, in order.
+    pub(crate) fn raw_byte_offsets(&self) -> Vec<u32> {
+        self.raw.iter().copied().filter(|&p| self.byte_at(p as usize).is_some_and(raw_byte_lead)).collect()
     }
     pub fn accessible(&self) -> Range<ByteOffset> {
         self.restriction.clone()
@@ -654,7 +820,7 @@ impl Text {
     }
     pub fn replace(&mut self, r: Range<ByteOffset>, inserted: &[u8]) -> Result<()> {
         self.validate_range(&r)?;
-        let (s, local) = internal_to_rope(inserted)?;
+        let (s, local) = internal_to_rope(inserted).map_err(|unheld| self.body.unheld(r.start, unheld))?;
         if r.is_empty() && s.is_empty() {
             return Ok(());
         }
@@ -687,7 +853,7 @@ impl Text {
     /// change and moves the anchors (`AnnotatedBuffer::rewrite_character').
     pub(crate) fn rewrite_unanchored(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         self.validate_range(&r)?;
-        let (s, local) = internal_to_rope(replacement)?;
+        let (s, local) = internal_to_rope(replacement).map_err(|unheld| self.body.unheld(r.start, unheld))?;
         let shift = |p: ByteOffset| if p < r.end { p } else { ByteOffset(p.0 - (r.end.0 - r.start.0) + s.len()) };
         self.point = shift(self.point);
         self.restriction = shift(self.restriction.start)..shift(self.restriction.end);
@@ -731,17 +897,18 @@ impl Text {
     }
     /// treesit_record_change of the change of OLD to INSERTED bytes, made:
     /// every parser's tree edited, CHARGE bytes against redisplay's budget
-    /// (`Registry::small_edit_due`), the linecol caches moved, and the
-    /// body's open edit entry told (typing.rs): every body write comes here.
+    /// (`Unshown`), the linecol caches moved, and the body's open edit
+    /// entry told (typing.rs): every body write comes here.
     fn ts_record(&mut self, old: Range<usize>, inserted: usize, linecols: Option<(crate::treesit::Linecol, crate::treesit::Linecol)>, charge: usize) {
         let len = self.len_bytes();
         self.body.edits.record(old.start, inserted, len);
+        self.body.unshown.charge(charge);
         if self.body.treesit.is_empty() {
             return;
         }
         let (start, old_end, new_end) = (old.start as i64 + 1, old.end as i64 + 1, (old.start + inserted) as i64 + 1);
         let linecols = linecols.map(|(s, o)| (s, o, crate::treesit::linecol_of_pos(&self.body, new_end, s)));
-        self.body.treesit.record(crate::treesit::Change { start, old_end, new_end, linecols }, &self.body, charge);
+        self.body.treesit.record(crate::treesit::Change { start, old_end, new_end, linecols }, &self.body);
         if let Some(change) = linecols {
             let (begv, zv) = (self.restriction.start.0 as i64 + 1, self.restriction.end.0 as i64 + 1);
             let body = &*self.body;
@@ -1053,6 +1220,27 @@ impl TextBody {
         s.properties = self.properties.slice(r);
         Ok(s)
     }
+    /// R of the text with each placeholder in it replaced by the stand-in of
+    /// its width from STAND_INS: a reader that takes the text as Unicode
+    /// sees no character a placeholder borrows, at the same offsets.
+    pub(crate) fn slice_standing_in(&self, r: Range<ByteOffset>, stand_ins: &[&str; 3]) -> Result<Cow<'_, str>> {
+        let text = self.slice(r.clone())?;
+        let listed = raw_in(&self.raw, r.start.0..r.end.0);
+        if listed.is_empty() {
+            return Ok(text);
+        }
+        let mut text = text.into_owned();
+        for &p in listed {
+            let at = p as usize - r.start.0;
+            let len = placeholder_len(text.as_bytes()[at]);
+            text.replace_range(at..at + len, stand_ins[len - 2]);
+        }
+        Ok(Cow::Owned(text))
+    }
+    /// The error for UNHELD, text written at byte AT.
+    fn unheld(&self, at: ByteOffset, unheld: Unheld) -> String {
+        unheld.message(self.char_of_byte(at).map_or(0, |c| c.0) + 1)
+    }
     /// Whether any raw byte is in the text.
     #[inline]
     pub fn has_raw(&self) -> bool {
@@ -1068,11 +1256,21 @@ impl TextBody {
         raw_in(&self.raw, r)
     }
     /// The character code of the scalar CH read at byte B: a placeholder
-    /// listed in `raw` is its raw byte.
+    /// listed in `raw` is the character it stands for.
     #[inline]
     pub fn code_at(&self, b: usize, ch: char) -> u32 {
         let code = u32::from(ch);
-        if (0x80..=0xff).contains(&code) && self.is_raw_at(b) { code + crate::lstring::BYTE8_OFFSET } else { code }
+        if !self.raw.is_empty() && placeholder_scalar(code) && self.is_raw_at(b) { placeholder_code(ch) } else { code }
+    }
+    /// The code the width rule counts for the scalar CH read at byte B: a
+    /// raw byte's placeholder shows as `\NNN', four columns like a C1
+    /// control; another placeholder as the character it stands for.
+    #[inline]
+    pub(crate) fn column_code(&self, b: usize, ch: char) -> u32 {
+        match self.code_at(b, ch) {
+            code if code > crate::lstring::MAX_5_BYTE_CHAR => 0x80,
+            code => code,
+        }
     }
     pub fn len_chars(&self) -> usize {
         self.chars_len
@@ -1487,7 +1685,7 @@ impl TextBody {
     /// GNU's subst-char-in-region does. The caller records the change.
     pub(crate) fn overwrite(&mut self, r: Range<ByteOffset>, replacement: &[u8]) -> Result<()> {
         self.validate_range(&r)?;
-        let (replacement, local) = internal_to_rope(replacement)?;
+        let (replacement, local) = internal_to_rope(replacement).map_err(|unheld| self.unheld(r.start, unheld))?;
         if replacement.len() != r.end.0 - r.start.0 { return Err("overwrite length differs".into()); }
         self.flush_tail();
         self.sync_syntax_properties();
@@ -1991,6 +2189,30 @@ mod tests {
         assert_eq!(grown, [0, 4]);
     }
 
+    /// Each kind of placeholder beside the Unicode character it borrows:
+    /// read back as itself, and as a stand-in of its width where a reader
+    /// takes the text as Unicode.
+    #[test]
+    fn placeholders_read_as_what_they_stand_for() {
+        // a, raw byte #xE9, #xD800, #x11F600, then é, U+E800, U+1F600.
+        let internal = [b"a\xc1\xa9\xed\xa0\x80\xf4\x9f\x98\x80".as_slice(), "é\u{e800}\u{1f600}".as_bytes()].concat();
+        let t = Text::new(&internal).unwrap();
+        assert_eq!(t.raw_in(0..t.len_bytes()), [1, 3, 6]);
+        let codes: Vec<i64> = (0..7).map(|c| TextBody::character_at(&t, TextBody::byte_of_char(&t, CharOffset(c)).unwrap()).unwrap().unwrap()).collect();
+        assert_eq!(codes, [0x61, 0x3f_ffe9, 0xd800, 0x11_f600, 0xe9, 0xe800, 0x1_f600]);
+        assert_eq!(t.internal(ByteOffset(0)..ByteOffset(t.len_bytes())).unwrap(), internal.as_slice());
+        let whole = ByteOffset(0)..ByteOffset(t.len_bytes());
+        assert_eq!(t.slice_standing_in(whole.clone(), &LETTER_STAND_INS).unwrap(), "a\u{aa}\u{3042}\u{10000}é\u{e800}\u{1f600}");
+        assert_eq!(t.slice_standing_in(whole, &COLUMN_STAND_INS).unwrap(), "a\u{80}\u{20ac}\u{10000}é\u{e800}\u{1f600}");
+        // Unibyte storage shrinks the raw byte only.
+        assert_eq!(t.binary().bytes, internal.iter().copied().enumerate().filter(|&(i, _)| i != 2).map(|(i, b)| if i == 1 { 0xe9 } else { b }).collect::<Vec<_>>());
+        // A five-byte code is refused with its position.
+        let mut t = Text::new(b"ab").unwrap();
+        let err = t.replace(2..2, b"c\xf8\x88\x80\x80\x80").unwrap_err();
+        assert!(err.starts_with("Cannot insert character #x200000 at position 4"), "{err}");
+        assert_eq!(t.as_str(), "ab");
+    }
+
     #[test]
     fn append_fast_path_updates_all_directory_boundaries() {
         let mut t = Text::new(b"").unwrap();
@@ -2052,11 +2274,12 @@ mod tests {
     }
     #[test]
     fn modes() {
-        // Text has no reinterpretation operation. Invalid encodings are not text.
+        // Text has no reinterpretation operation. Invalid encodings are not
+        // text, nor are GNU's five-byte codes; a lone surrogate's or a code's
+        // above U+10FFFF is, as a placeholder.
         for bytes in [
             &[0xff][..],
-            &[0xed, 0xa0, 0x80],
-            &[0xf4, 0x90, 0x80, 0x80],
+            &[0xf8, 0x88, 0x80, 0x80, 0x80],
         ] {
             assert!(Text::new(bytes).is_err(), "non-scalar encoding accepted");
         }

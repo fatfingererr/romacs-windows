@@ -33,20 +33,6 @@ A caller may also give `romacs-layer-show' (at WINDOW POS): after POS on
 its row in WINDOW; or (window-bottom WINDOW): at the bottom left of its text."
   :type '(choice (const bottom) (const center) (const point)))
 
-(defcustom romacs-layer-animation t
-  "How the display animates layers.
-t: a layer fades in with a short slide from the edge it is anchored
-at, fades out, tweens its height when it grows or shrinks, and its
-selection highlight (the `romacs-layer-selection' frame parameter)
-glides between rows.  `reduced': the fades only.  nil: no animation.
-Animation is the display's alone: Lisp sees each layer's final
-geometry at once, and a key ends any animation in flight.  A display
-on a software renderer (headless test displays) draws none unless the
-environment variable ROMACS_LAYER_ANIMATION is 1."
-  :type '(choice (const :tag "Fades, slides and tweens" t)
-                 (const :tag "Fades only" reduced)
-                 (const :tag "None" nil)))
-
 (defcustom romacs-layer-max-lines 12
   "Most lines a layer shows; its buffer scrolls past them."
   :type 'natnum)
@@ -301,9 +287,6 @@ text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
        (pcase-let ((`(,left ,top ,width ,height) (apply #'romacs-layer--clamp (append placed (list border)))))
          (set-frame-size frame width height t)
          (set-frame-position frame left top))
-       ;; The edge it slides in from and grows away from.
-       (set-frame-parameter frame 'romacs-layer-edge
-                            (if (memq (or position romacs-layer-position) '(bottom float)) 'bottom 'top))
        ;; A layer shown anew starts at its text's top; one re-placed while
        ;; shown keeps its viewport (a scrolled popup refitting).
        (let ((anew (not (frame-visible-p frame))))
@@ -338,8 +321,9 @@ columns and lines."
 ;; shows is ours (ledger/divergences VM2-ECHO-LAYER).
 
 (defcustom romacs-layer-toast-timeout 2.5
-  "Seconds a message toast shows before it fades, unless the next command
-clears the echo area first."
+  "Seconds a message toast shows before it hides, unless the next command
+clears the echo area first.  A command that leaves the same message
+again keeps it up this long from then."
   :type 'number)
 
 (defcustom romacs-layer-toast-max 1
@@ -379,9 +363,10 @@ shaping's, whatever the buffer the message came from.")
   "The buffers of toasts the echo area's clearing leaves (`romacs-layer-notify').")
 
 (defvar romacs-layer--toasts nil
-  "The toasts shown, newest first: each (BUFFER SHOWN TIMER TEXT COLUMNS),
+  "The toasts shown, newest first: each (BUFFER SHOWN TIMER TEXT COLUMNS KIND),
 SHOWN the text as it fits (`romacs-layer--toast-text'), TEXT the
-message, COLUMNS SHOWN's widest line as painted, measured once.")
+message, COLUMNS SHOWN's widest line as painted, measured once, KIND
+as `romacs-layer-toast' took it.")
 
 (defun romacs-layer--toast-buffer ()
   "A toast buffer no shown toast uses."
@@ -637,7 +622,6 @@ downward, newest on top; a toast that would pass its bottom waits hidden."
                        (< top (+ hy (frame-pixel-height host))) (< hy (+ top height (* 2 border))))
               (setq top (+ hy (frame-pixel-height host) gap)))))
         (set-frame-position frame (- right width (* 2 border) margin) top)
-        (set-frame-parameter frame 'romacs-layer-edge 'top)
         (if (> (+ top height (* 2 border)) bottom)
             (when (frame-visible-p frame) (make-frame-invisible frame))
           ;; A new toast shows above every other layer, the panel too.
@@ -652,8 +636,9 @@ downward, newest on top; a toast that would pass its bottom waits hidden."
   (romacs-layer--toast-stack))
 
 (defun romacs-layer-toast-clear ()
-  "Hide every toast, which fades, as the echo area clears.  Nothing to do
-when none shows: the echo area clears as every command starts."
+  "Hide every toast but the lasting ones (`romacs-layer-notify') as the
+echo area clears.  Nothing to do when none shows: the echo area clears
+after every command that leaves no message."
   (when romacs-layer--toasts
     (let ((toasts (seq-remove (lambda (toast) (memq (car toast) romacs-layer--toast-lasting))
                               romacs-layer--toasts)))
@@ -663,6 +648,14 @@ when none shows: the echo area clears as every command starts."
       (dolist (toast toasts)
         (cancel-timer (nth 2 toast))
         (romacs-layer-hide (car toast))))))
+
+(defun romacs-layer-toast-hide-text (text)
+  "Hide the toasts but the lasting ones that show TEXT: another layer
+shows it now (`romacs-layer-echo-claim-functions')."
+  (dolist (toast romacs-layer--toasts)
+    (when (and (not (memq (car toast) romacs-layer--toast-lasting)) (equal-including-properties text (nth 3 toast)))
+      (cancel-timer (nth 2 toast))
+      (romacs-layer--toast-expire (car toast)))))
 
 (defun romacs-layer-notify (text &optional kind)
   "Show TEXT as a toast that lasts its time whatever the next command is:
@@ -674,9 +667,10 @@ KIND is as for `romacs-layer-toast'."
 (defun romacs-layer-toast (text &optional kind)
   "Show TEXT as a toast for `romacs-layer-toast-timeout' seconds.
 KIND `error' draws it with `romacs-layer-toast-error''s glow.  The same
-TEXT as the newest toast shows that one longer instead.  With the most
-toasts shown, the oldest's layer shows TEXT in its place."
-  (if (equal text (nth 3 (car romacs-layer--toasts)))
+TEXT as the newest toast, faces and KIND too, shows that one longer
+instead, untouched.  With the most toasts shown, the oldest's layer shows
+TEXT in its place."
+  (if (and (equal-including-properties text (nth 3 (car romacs-layer--toasts))) (eq kind (nth 5 (car romacs-layer--toasts))))
       (timer-set-time (nth 2 (car romacs-layer--toasts))
                       (timer-relative-time nil romacs-layer-toast-timeout))
     (let ((reused nil))
@@ -703,7 +697,7 @@ toasts shown, the oldest's layer shows TEXT in its place."
                                            (romacs-layer-outline-face . ,(and (eq kind 'error) 'romacs-layer-toast-error))))
           (set-window-start (frame-root-window frame) 1))
         (push (list buffer shown (run-at-time romacs-layer-toast-timeout nil #'romacs-layer--toast-expire buffer) text
-                    (romacs-layer--toast-columns shown columns))
+                    (romacs-layer--toast-columns shown columns) kind)
               romacs-layer--toasts)
         (romacs-layer--toast-stack)))))
 

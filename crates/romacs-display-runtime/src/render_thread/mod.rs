@@ -31,6 +31,7 @@ mod legacy_frame_admission_test;
 mod lifecycle;
 mod media;
 mod models;
+mod documents;
 mod page_scenes;
 mod pane_layers;
 #[cfg(test)]
@@ -61,7 +62,6 @@ mod surface_resize;
 #[path = "tests/time_discipline_test.rs"]
 mod time_discipline_test;
 mod toolbar;
-mod transitions;
 mod ui_commands;
 mod window_commands;
 mod window_events;

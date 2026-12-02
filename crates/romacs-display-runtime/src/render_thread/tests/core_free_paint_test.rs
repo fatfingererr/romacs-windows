@@ -183,7 +183,7 @@ fn core_free_paint_scene_installs_moves_and_removes_child_frames() {
         }))
         .unwrap();
     let scene = |revision: u64, children: Vec<FrameGlyphBuffer>| {
-        Box::new(crate::thread_comm::PaintScene { root: paint(revision, Color::RED), children, text_animations: Vec::new() })
+        Box::new(crate::thread_comm::PaintScene { root: paint(revision, Color::RED), children, text_animations: Vec::new(), input: false })
     };
     let placed = |app: &RenderApp| -> Vec<(u64, f32)> {
         let frames = &app.frame_windows.primary_window().unwrap().render.compositor.child_frames.frames;
@@ -206,4 +206,36 @@ fn core_free_paint_scene_installs_moves_and_removes_child_frames() {
     producer.cmd_tx.try_send(RenderCommand::Paint(scene(5, vec![child(3, 5, 20.0)]))).unwrap();
     app.process_commands();
     assert_eq!(placed(&app), vec![(3, 20.0)], "a removed child shows again in a later scene");
+}
+
+/// A key's scene arrives marked as one: a scene ingested after it, before
+/// either draws, still carries the key, and a scene refused leaves the mark
+/// as it was.
+#[test]
+fn core_free_paint_marks_a_keys_scene_until_it_draws() {
+    use super::state::SceneDraw;
+    let (producer, render) = ThreadComms::new().split();
+    let mut app = make_test_app();
+    app.comms = render;
+    producer
+        .cmd_tx
+        .try_send(RenderCommand::Window(WindowCommand::AdoptPrimaryFrame {
+            frame: FrameRef::Frame(1),
+        }))
+        .unwrap();
+    let scene = |revision: u64, input: bool| {
+        Box::new(crate::thread_comm::PaintScene { input, ..paint(revision, Color::RED).into() })
+    };
+    producer.cmd_tx.try_send(RenderCommand::Paint(scene(1, true))).unwrap();
+    app.process_commands();
+    producer.cmd_tx.try_send(RenderCommand::Paint(scene(2, false))).unwrap();
+    app.process_commands();
+    assert_eq!(app.scene, SceneDraw::Arrived { input: true }, "the key's effect is in the newer scene too");
+    app.scene = SceneDraw::Drawn;
+    producer.cmd_tx.try_send(RenderCommand::Paint(scene(2, true))).unwrap();
+    app.process_commands();
+    assert_eq!(app.scene, SceneDraw::Drawn, "a stale scene is refused, and draws nothing");
+    producer.cmd_tx.try_send(RenderCommand::Paint(scene(3, false))).unwrap();
+    app.process_commands();
+    assert_eq!(app.scene, SceneDraw::Arrived { input: false });
 }
