@@ -291,7 +291,7 @@ mod tests {
                 CaptureSlot { name: None, binding: CaptureBinding::Late { shadow: Some(2) } },
                 CaptureSlot { name: None, binding: CaptureBinding::Lexical },
             ],
-            specials: vec![],
+            specials: std::sync::Arc::from([]),
             bare_context: false,
         };
         let forwarded = Value::reference(vm.alloc_cell(Value::UNBOUND), 5);
@@ -347,7 +347,10 @@ pub(super) enum CaptureBinding {
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(super) struct CaptureLayout {
     pub(super) slots: Vec<CaptureSlot>,
-    pub(super) specials: Vec<String>,
+    /// The local special declarations in view, as their symbols' slots in
+    /// spelling order: shared, as GNU shares the environment's tail, since a
+    /// bare context keeps every one the file declared so far.
+    pub(super) specials: std::sync::Arc<[usize]>,
     /// GNU keeps untrimmed declarations and the lexical sentinel when
     /// no lexical variable was in view.
     pub(super) bare_context: bool,
@@ -396,7 +399,7 @@ impl Vm {
     }
 
     pub(super) fn capture_layout(
-        &self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &NameSet<String>,
+        &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &NameSet<String>,
         code: Option<&[Op]>,
     ) -> CaptureLayout {
         let slots = names.iter().map(|name| {
@@ -415,30 +418,36 @@ impl Vm {
         CaptureLayout { slots, specials, bare_context }
     }
 
-    fn closure_specials(&self, in_scope: &NameSet<String>, code: Option<&[Op]>) -> Vec<String> {
+    /// IN_SCOPE's declarations a closure keeps: with CODE, those it binds or
+    /// a closure it makes keeps; none special everywhere already. A name
+    /// with no symbol yet is interned, as reading it would have.
+    fn closure_specials(&mut self, in_scope: &NameSet<String>, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
         if in_scope.is_empty() {
-            return Vec::new();
+            return std::sync::Arc::from([]);
         }
-        let mut used: NameSet<&str> = NameSet::default();
+        let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
         if let Some(code) = code {
             for op in code {
                 match *op {
-                    Op::Bind(slot, _) => { used.insert(&self.symbol_names[slot]); }
+                    Op::Bind(slot, _) => { used.insert(slot); }
                     Op::Closure(_, id, _) => {
                         if let Some(layout) = &self.functions[id].environment {
-                            used.extend(layout.specials.iter().map(String::as_str));
+                            used.extend(layout.specials.iter().copied());
                         }
                     }
                     _ => {}
                 }
             }
         }
-        let mut specials: Vec<_> = in_scope.iter().filter(|name| {
-            (code.is_none() || used.contains(name.as_str()))
-                && self.names.get(name).is_none_or(|&slot| !self.slot_is_special(slot))
-        }).cloned().collect();
-        specials.sort_unstable();
-        specials
+        let mut specials = Vec::with_capacity(in_scope.len());
+        for name in in_scope {
+            let slot = match self.names.get(name) { Some(&slot) => slot, None => self.slot(name) };
+            if (code.is_none() || used.contains(&slot)) && !self.slot_is_special(slot) {
+                specials.push(slot);
+            }
+        }
+        specials.sort_unstable_by(|&a, &b| self.symbol_names[a].cmp(&self.symbol_names[b]));
+        specials.into()
     }
 
     pub(super) fn closure_length(&mut self, value: Value) -> Result<usize> {
@@ -512,7 +521,7 @@ impl Vm {
         let entries = layout.slots.iter().enumerate().filter_map(|(index, slot)| {
             Some((slot.name.clone()?, self.lexical_capture(layout, &closure.captures, index)?))
         }).collect();
-        Some((entries, layout.specials.clone()))
+        Some((entries, layout.specials.iter().map(|&slot| self.symbol_names[slot].clone()).collect()))
     }
 
     fn lexical_capture(&self, layout: &CaptureLayout, captures: &[Value], mut index: usize) -> Option<Value> {
@@ -586,6 +595,7 @@ impl Vm {
             evaluated: true,
             interpreting: false,
         };
+        let environment = self.capture_layout(&names, outer, specials, None);
         let function = self.install_function(Function {
             capture_mutations: vec![true; names.len()],
             mapped_code: None,
@@ -602,7 +612,7 @@ impl Vm {
             lazy: Some(Arc::new(lazy)),
             pending: None,
             dynamic: Some(dynamic),
-            environment: Some(self.capture_layout(&names, outer, specials, None)),
+            environment: Some(environment),
         });
         Ok((function, names))
     }

@@ -9,7 +9,7 @@ mod cache_tests;
 mod tier;
 pub use prepared::PreparedHandle;
 pub use tier::DIRECT_NODE_LIMIT;
-const COMPILER: &str = concat!("vm2-source-ir-2:", env!("VM2_COMPILER_ID"));
+const COMPILER: &str = concat!("vm2-source-ir-3:", env!("VM2_COMPILER_ID"));
 #[derive(Clone, Copy, Default, Debug, romacs_snapshot::Snapshot)]
 pub struct SourceCacheStats {
     pub hits: u64,
