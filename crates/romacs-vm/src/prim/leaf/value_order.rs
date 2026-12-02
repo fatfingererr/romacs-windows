@@ -19,11 +19,6 @@ impl Leaf<'_> {
         &self,
         value: Value,
     ) -> std::result::Result<crate::lstring::OwnedStr, Fault> {
-        if let Ok(slot) = self.symbol_slot(value) {
-            if let Some(&name) = self.vm.obarray_symbol_names.get(&slot) {
-                return self.string_view(name);
-            }
-        }
         if let Some(name) = self.vm.kept_symbol_name(value) {
             return self.string_view(name);
         }

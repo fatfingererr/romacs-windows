@@ -142,7 +142,7 @@ fn a_call_site_does_not_keep_a_private_symbol_alive() {
     let value = vm.execute_raw(function).unwrap();
     assert_eq!(vm.display(value).unwrap(), "(private private private)");
     vm.collect(&mut []);
-    assert!(vm.obarray_symbol_names.is_empty(), "a call site keeps a dead private symbol alive");
+    assert!(vm.own_symbol_names.is_empty(), "a call site keeps a dead private symbol alive");
 }
 
 /// A call from Rust at top level ends its nesting at once and leaves no

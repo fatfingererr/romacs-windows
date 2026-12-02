@@ -4442,7 +4442,7 @@ fn remember_symbol(e: &mut Engine<'_>, site: usize, symbol: Value, closure: Valu
     let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
     if e.vm.slots.get(slot).is_none_or(|cell| cell.function != closure)
         || e.vm.macros.contains(&slot)
-        || e.vm.obarray_symbol_names.contains_key(&slot)
+        || e.vm.own_symbol_names.contains_key(&slot)
     {
         return;
     }
