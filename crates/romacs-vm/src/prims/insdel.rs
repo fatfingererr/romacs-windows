@@ -1,15 +1,16 @@
 //! GNU insdel.c through editfns.c, buffer.c and cmds.c: insert and its
 //! variants, delete-region, delete-and-extract-region, erase-buffer,
-//! delete-char and self-insert-command. Each change is GNU's bracket
-//! (prim/leaf/insdel.rs): prepare, the before hooks in Lisp when any can run
-//! (`romacs--before-change'), the edit with its undo records, then the after
-//! hooks when any can run (`romacs--after-change').
+//! delete-char and self-insert-command. Each change is GNU's: prepare (its
+//! checks, prim/leaf/insdel.rs), the native before entry (prims/change.rs),
+//! the edit with its undo records, then the native after entry.
 //!
-//! The hooks' Lisp half (lisp/vm/insdel.el) is installed by one
-//! `Step::Call' of `eval' the first time a change has Lisp to run, as
-//! minibuf.rs installs its own: a bare `Vm::new()' stays bare.
+//! The Lisp half (lisp/vm/insdel.el) is installed by one `Step::Call' of
+//! `eval' the first time a change needs it, as minibuf.rs installs its own:
+//! a bare `Vm::new()' stays bare. Its `romacs--before-change' and
+//! `romacs--after-change' bridge the changes not yet on the native entries.
 use super::*;
 use crate::insdel::Typing;
+use super::change::{self, Entered, Resume};
 
 /// Whether the Lisp half must be installed before a change runs Lisp.
 pub(crate) fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
@@ -24,17 +25,15 @@ pub(crate) fn install_half(cx: &mut Leaf<'_>, then: Then, saved: Vec<Value>) -> 
 }
 
 // Registers of an insertion between its steps:
-//   [KIND, NEXT, OPOINT, INHIBITED, BEHIND, IN-FRONT, OVERLAYS, ARGS...]
+//   [KIND, NEXT, OPOINT, BEHIND, IN-FRONT, ARGS...]
 // KIND bit 0 is inherit, bit 1 before-markers and bit 2 printed output;
 // NEXT indexes the argument being inserted, each one a change of its own as
 // general_insert_function makes it; OPOINT is point before its hooks, where
 // insert_from_string's after-change starts (a character's, as insdel.c
 // insert's, and printed output's, as print_finish's, start at point less
-// the inserted length after the edit); INHIBITED whether modification
-// hooks were inhibited when it was prepared; BEHIND and IN-FRONT the text's insert hooks; OVERLAYS the
-// (PROP . OVERLAY) hooks `romacs--before-change' found. The registers are
-// traced across the Lisp calls.
-const ARGS: usize = 7;
+// the inserted length after the edit); BEHIND and IN-FRONT the text's
+// insert hooks prepare met. The registers are traced across the Lisp calls.
+const ARGS: usize = 5;
 
 fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
     values.iter().rev().fold(Value::NIL, |tail, &v| cx.cons(v, tail))
@@ -47,7 +46,7 @@ fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
-    let mut saved = vec![fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL, Value::NIL, Value::NIL];
+    let mut saved = vec![fixnum(kind), fixnum(0), Value::NIL, Value::NIL, Value::NIL];
     saved.extend_from_slice(args);
     insert_from(cx, saved)
 }
@@ -69,51 +68,44 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         }
         let point = cx.point_char()?;
         let prepared = cx.prepare_change(point, point)?;
-        let insert_hooks = prepared.behind != Value::NIL || prepared.in_front != Value::NIL;
-        if (prepared.before || cx.after_change_runs(false, insert_hooks)?) && half_missing(cx)? {
-            return install_half(cx, inserted, saved);
-        }
-        saved[2..ARGS].copy_from_slice(&[fixnum(point), flag(prepared.inhibited), prepared.behind, prepared.in_front, Value::NIL]);
-        if prepared.before {
-            let buffer = cx.current_buffer()?;
-            let args = vec![buffer, fixnum(point), fixnum(point), Value::NIL, flag(prepared.undoable)];
-            return Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: insert_prepared, saved });
-        }
-        if let Some(step) = insert_edit(cx, &mut saved)? { return Ok(step); }
+        saved[2..ARGS].copy_from_slice(&[fixnum(point), prepared.behind, prepared.in_front]);
+        let overlays = match change::before(cx, point, point, None, prepared, Resume::InsertEdit, &saved)? {
+            Entered::Called(step) => return Ok(step),
+            Entered::Done(_, overlays) => overlays,
+        };
+        if let Entered::Called(step) = insert_one(cx, &mut saved, overlays)? { return Ok(step); }
     }
 }
 
-fn insert_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
-    saved[6] = found_overlays(cx, before);
-    match insert_edit(cx, &mut saved)? {
-        Some(step) => Ok(step),
-        None => insert_from(cx, saved),
-    }
-}
-
-/// The insertion itself, then its after hooks when any run (None when
-/// the next argument follows directly).
-fn insert_edit(cx: &mut Leaf<'_>, saved: &mut Vec<Value>) -> std::result::Result<Option<Step>, Fault> {
+/// The insertion itself, then its after entry.
+fn insert_one(cx: &mut Leaf<'_>, saved: &mut [Value], overlays: Value) -> std::result::Result<Entered, Fault> {
     let kind = saved[0].integer_value().expect("insert kind");
     let next = saved[1].integer_value().expect("argument index");
     let arg = saved[ARGS + next as usize];
-    cx.change_deactivates_mark(saved[3] != Value::NIL)?;
-    cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?;
+    if !cx.insert_plain(arg, kind & 2 != 0)? { cx.insert_change(arg, kind & 1 != 0, kind & 2 != 0)?; }
     saved[1] = fixnum(next + 1);
-    let (behind, in_front, overlays) = (saved[4], saved[5], saved[6]);
-    if !cx.after_change_runs(overlays != Value::NIL, behind != Value::NIL || in_front != Value::NIL)? { return Ok(None); }
     let point = cx.point_char()?;
     let start = match cx.string_chars(arg) {
-        Some(_) if kind & 4 == 0 => saved[2],
-        length => fixnum(point - length.unwrap_or(1) as i64),
+        Some(_) if kind & 4 == 0 => change::position(saved[2])?,
+        length => point - length.unwrap_or(1) as i64,
     };
-    let buffer = cx.current_buffer()?;
-    let args = vec![buffer, start, fixnum(point), fixnum(0), behind, in_front, overlays];
-    Ok(Some(Step::Call { f: cx.intern("romacs--after-change"), args, then: inserted, saved: saved.clone() }))
+    // The last argument of an insertion that runs nothing after it.
+    let last = ARGS + next as usize + 1 == saved.len() && kind & SELF_INSERT == 0;
+    let resume = if last { Resume::InsertReturn } else { Resume::InsertNext };
+    change::after(cx, start, point, 0, saved[3], saved[4], overlays, resume, saved)
 }
 
-fn inserted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+/// The before entry's continuation: [PRESERVE, OVERLAYS, REGISTERS..].
+pub(super) fn insert_edit(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Next {
+    let mut saved = resumed[2..].to_vec();
+    match insert_one(cx, &mut saved, resumed[1])? {
+        Entered::Called(step) => Ok(step),
+        Entered::Done(..) => insert_from(cx, saved),
+    }
+}
+
+/// The after entry's continuation.
+pub(super) fn insert_next(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     insert_from(cx, saved.to_vec())
 }
 
@@ -142,52 +134,41 @@ fn insert_printed(cx, text: Value) -> Step {
     insert_family(cx, 4, &[text])
 }}
 
-// Registers of a deletion waiting on its before hooks:
-//   [EXTRACT, LENGTH, INHIBITED]
-// The hooks return FROM where they moved it, as GNU's preserve_ptr; the
+// Registers of a deletion: [EXTRACT, LENGTH] until its edit, then
+// [RESULT]. The before entry relocates FROM, as GNU's preserve_ptr; the
 // deletion is then LENGTH characters from there, cut at ZV.
 
 /// del_range_1 for FROM..TO (FROM < TO, validated): prepare, the before
-/// hooks, the deletion, the after hooks. EXTRACT returns the text.
+/// entry, the deletion, the after entry. EXTRACT returns the text.
 fn delete_steps(cx: &mut Leaf<'_>, extract: bool, from: i64, to: i64) -> Next {
     let prepared = cx.prepare_change(from, to)?;
-    if (prepared.before || cx.after_change_runs(false, false)?) && half_missing(cx)? {
-        return install_half(cx, delete_installed, vec![flag(extract), fixnum(from), fixnum(to)]);
+    let caller = [flag(extract), fixnum(to - from)];
+    match change::before(cx, from, to, Some(from), prepared, Resume::DeleteEdit, &caller)? {
+        Entered::Called(step) => Ok(step),
+        Entered::Done(preserve, overlays) => delete_one(cx, &caller, preserve, overlays),
     }
-    if !prepared.before {
-        return delete_edit(cx, extract, from, to, prepared.inhibited, Value::NIL);
-    }
-    let buffer = cx.current_buffer()?;
-    let hooks = list(cx, &prepared.modification_hooks);
-    let args = vec![buffer, fixnum(from), fixnum(to), hooks, flag(prepared.undoable), fixnum(from)];
-    let saved = vec![flag(extract), fixnum(to - from), flag(prepared.inhibited)];
-    Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: delete_prepared, saved })
 }
 
-fn delete_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let (from, to) = (saved[1].integer_value().expect("from"), saved[2].integer_value().expect("to"));
-    delete_steps(cx, saved[0] != Value::NIL, from, to)
+/// The before entry's continuation: [PRESERVE, OVERLAYS, EXTRACT, LENGTH].
+pub(super) fn delete_edit(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Next {
+    delete_one(cx, &resumed[2..], resumed[0], resumed[1])
 }
 
-fn delete_prepared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let (preserved, overlays) = cx.pair(before).expect("romacs--before-change value");
-    let from = preserved.integer_value().expect("preserved position");
+fn delete_one(cx: &mut Leaf<'_>, caller: &[Value], preserve: Value, overlays: Value) -> Next {
+    let extract = caller[0] != Value::NIL;
+    let from = change::position(preserve)?;
     let (_, _, zv) = cx.point_extent()?;
-    let to = zv.min(from + saved[1].integer_value().expect("deletion length"));
-    delete_edit(cx, saved[0] != Value::NIL, from, to, saved[2] != Value::NIL, overlays)
-}
-
-fn delete_edit(cx: &mut Leaf<'_>, extract: bool, from: i64, to: i64, inhibited: bool, overlays: Value) -> Next {
-    cx.change_deactivates_mark(inhibited)?;
+    let to = zv.min(from + change::position(caller[1])?);
     let text = cx.delete_change(from, to, extract)?;
     let result = if extract { text } else { Value::NIL };
-    if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(result)); }
-    let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(from), fixnum(from), fixnum(to - from), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: deleted, saved: vec![result] })
+    match change::after(cx, from, from, to - from, Value::NIL, Value::NIL, overlays, Resume::DeleteDone, &[result])? {
+        Entered::Called(step) => Ok(step),
+        Entered::Done(..) => Ok(Step::Done(result)),
+    }
 }
 
-fn deleted(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+/// The after entry's continuation: [RESULT].
+pub(super) fn delete_done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(saved[0]))
 }
 
