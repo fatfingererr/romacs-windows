@@ -87,7 +87,7 @@ macro_rules! plain {
 plain!(
     [] (), [] bool, [] char, [] u8, [] u16, [] u32, [] u64, [] u128, [] usize,
     [] i8, [] i16, [] i32, [] i64, [] i128, [] isize, [] f32, [] f64, [] String, [] str,
-    [] std::path::Path, [] std::path::PathBuf,
+    [] std::path::Path, [] std::path::PathBuf, [] std::os::fd::OwnedFd, [] std::time::Instant,
     [T: Plain + ?Sized] &T, [T: Plain + ?Sized] Box<T>, [T: Plain + ?Sized] std::sync::Arc<T>, [T: Plain] Option<T>,
     [T: Plain, E: Plain] Result<T, E>, [T: Plain] Vec<T>, [T: Plain] [T], [T: Plain, const N: usize] [T; N],
     [A: Plain, B: Plain] (A, B), [A: Plain, B: Plain, C: Plain] (A, B, C),

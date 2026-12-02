@@ -1322,11 +1322,10 @@ impl Leaf<'_> {
     /// call_process's child: run ARGV synchronously with INFILE on stdin.
     /// OUTPUT is `pipe' (collect), `discard', or a file; ERROR is t (as
     /// output), nil (discard) or a file. With WAIT nil, record the child
-    /// for reaping and return nil; else (STATUS . BYTES), STATUS a wait
-    /// status, or ((quit . TOKEN) . BYTES) for a quit in the wait with
-    /// BYTES read before it, TOKEN, the caller's, then outstanding.
-    pub(crate) fn call_process_run(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                   output: CallOutput, error: CallOutput, wait: bool, token: Value) -> Out {
+    /// for reaping and return None; else its pid and the pipe its output
+    /// comes from (OUTPUT `pipe'), for `call_process_wait'.
+    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
+                                     output: CallOutput, error: CallOutput, wait: bool) -> Result<Option<(i32, Option<OwnedFd>)>> {
         use std::os::unix::ffi::OsStrExt;
         let path = |b: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b));
         let input = crate::host::open_child_input(path(infile)).map_err(|e| {
@@ -1363,18 +1362,14 @@ impl Leaf<'_> {
         drop((input, out_fd, err_fd));
         if !wait {
             self.vm.subprocesses.deleted.push((pid, None));
-            return Ok(Value::NIL);
+            return Ok(None);
         }
-        let (bytes, quit) = self.call_process_wait(pid, reader)?;
-        if let Some(quit) = quit {
-            return self.call_process_quit_result(bytes, quit, token);
-        }
-        let status = sp::wait_blocking(pid).map_err(|e| self.file_errno("Waiting for process", &e))?;
-        let text = self.make_string(bytes, false);
-        Ok(self.cons(fixnum(status.into()), text))
+        Ok(Some((pid, reader)))
     }
 
-    fn call_process_quit_result(&mut self, bytes: Vec<u8>, quit: Fault, token: Value) -> Out {
+    /// The outcome of a call-process wait that QUIT ended with BYTES read:
+    /// ((quit . TOKEN) . BYTES), TOKEN then outstanding, or the quit.
+    pub(crate) fn call_process_quit_result(&mut self, bytes: Vec<u8>, quit: Fault, token: Value) -> Out {
         // What the child wrote before the quit is the caller's to insert,
         // all of it, where GNU's call_process can drop a partly filled
         // block (VM2-CALLPROC-QUIT-OUTPUT): ((quit . TOKEN) . BYTES), after

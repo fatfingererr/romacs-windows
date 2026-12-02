@@ -603,9 +603,17 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
 // or a file name; TOKEN: the caller's fresh cons, registered as its quit's
 // token if the wait quits with output read, so the caller owns it before
-// the wait can publish it (`romacs--call-process-retire').
+// the wait can publish it (`romacs--call-process-retire').  Lent from its
+// engine: its waits are lends (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
-fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) {
+fn call_process_run(call, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Reader {
+    crate::prim::leaf::call_process(call, call_process_spawn)
+}}
+
+/// `romacs--call-process-run''s child, spawned from its ARGS: its pid and
+/// output pipe, or None when the call does not wait for it.
+fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<std::os::fd::OwnedFd>)>, Fault> {
+    let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
@@ -613,9 +621,8 @@ fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, outp
     let infile = cx.string_view(infile)?.bytes().to_vec();
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
-    // Its wait quits: the child is interrupted and reaped later.
-    cx.quittable(|cx| cx.call_process_run(&argv, &env, &dir, &infile, output, error, wait != Value::NIL, token))
-}}
+    cx.call_process_spawn(&argv, &env, &dir, &infile, output, error, wait != Value::NIL)
+}
 
 // The quit `romacs--call-process-run' took in its wait, raised again once
 // call-process has inserted the output read before it: as C-g's quit
