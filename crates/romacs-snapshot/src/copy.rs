@@ -196,8 +196,7 @@ impl Copier {
 
 /// Where a copy made in steps stopped (`Schema::copy_step`): the field or
 /// element to copy next, the fields copied so far, the part of the value
-/// made so far, the entries of a map being copied, and where the field
-/// being copied stopped.
+/// made so far, and where the field being copied stopped.
 #[derive(Default)]
 pub struct Partial {
     /// The field or element to copy next.
@@ -206,9 +205,6 @@ pub struct Partial {
     pub fields: Vec<Box<dyn Any>>,
     /// A sequence or map made so far.
     pub made: Option<Box<dyn Any>>,
-    /// The addresses of a map's or set's entries, taken as its copy began:
-    /// a later step resumes at `at` without walking the ones copied before.
-    pub entries: Option<Box<dyn Any>>,
     /// Where the field being copied stopped.
     inner: Option<Box<Partial>>,
 }
@@ -239,7 +235,6 @@ impl Partial {
         self.at = 0;
         self.fields.clear();
         self.made = None;
-        self.entries = None;
         self.inner = None;
     }
 
