@@ -61,65 +61,61 @@ fn wake_demands(app: &mut RenderApp) -> bool {
     render.has_presentable_dirty_content() || render.compositor.renderer_effects.needs_redraw()
 }
 
-/// Present the current frame: the scene's root pass onto a new target
-/// through RENDERER, read back, when there is one.
-fn present(app: &mut RenderApp, renderer: Option<&mut WgpuRenderer>) -> Option<Vec<u8>> {
+/// Present the current frame as `draw_window` does, sampled at the time
+/// it is drawn: the scene's root pass onto a new target, read back.
+fn present(app: &mut RenderApp, renderer: &mut WgpuRenderer) -> Vec<u8> {
     let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
     render.begin_presentable_render();
-    let renderer = renderer?;
+    renderer.set_frame_sample(FrameSample::new(observe_platform_now(), Duration::ZERO));
     let frame = render.compositor.current_frame.clone().unwrap();
     let target = target(renderer);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     render_frame_root_glyphs(renderer, render, &view, &frame, mapping(&frame, W, H), true);
-    Some(pixels(renderer, &target))
+    pixels(renderer, &target)
 }
 
-/// A test app on the shipped defaults, drawing through RENDERER's device.
-fn app_on(renderer: Option<&WgpuRenderer>) -> RenderApp {
+/// A renderer of its own and a test app on the shipped defaults drawing
+/// through it.
+fn app_and_renderer() -> (RenderApp, WgpuRenderer) {
+    let renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for the window switch");
+    assert_eq!(renderer.cursor_look, romacs_display_protocol::CursorLookConfig::default());
+    assert_eq!(renderer.cursor_look.style, romacs_display_protocol::CursorLookStyle::Soft);
     let mut app = make_test_app();
     app.install_backend_profile(RenderBackendProfile::hardware());
-    if let Some(renderer) = renderer {
-        app.frame_windows.primary_window_mut().unwrap().render.populate_glyph_atlas(renderer.device(), 1.0);
-    }
-    app
+    app.frame_windows.primary_window_mut().unwrap().render.populate_glyph_atlas(renderer.device(), 1.0);
+    (app, renderer)
 }
 
 #[test]
 fn a_window_switch_draws_nothing_transient() {
-    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).ok();
-    if let Some(renderer) = &renderer {
-        assert_eq!(renderer.cursor_look, romacs_display_protocol::CursorLookConfig::default());
-        assert_eq!(renderer.cursor_look.style, romacs_display_protocol::CursorLookStyle::Soft);
-    }
-    let mut app = app_on(renderer.as_ref());
+    let (mut app, mut renderer) = app_and_renderer();
     // Window 1 selected, presented and settled.
     app.ingest_paint(two_windows(1, 1).into());
     assert!(wake_demands(&mut app), "window 1's frame is drawn");
-    let mut before = present(&mut app, renderer.as_mut());
+    let mut before = present(&mut app, &mut renderer);
     let mut settled = false;
     for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(10));
         if !wake_demands(&mut app) {
             settled = true;
             break;
         }
-        before = present(&mut app, renderer.as_mut());
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        before = present(&mut app, &mut renderer);
     }
     assert!(settled, "window 1's frame never settled");
     // C-x o: the same picture, window 2's cursor selected.
     app.ingest_paint(two_windows(2, 2).into());
     assert!(wake_demands(&mut app), "the switch's frame is drawn");
-    let first = present(&mut app, renderer.as_mut());
-    for wake in 0..8 {
+    let first = present(&mut app, &mut renderer);
+    assert!(first != before, "the switch moved the lit cursor");
+    // Wakes over the next 100 ms, as long as any transient runs.
+    for wake in 0..4 {
+        std::thread::sleep(Duration::from_millis(25));
         assert!(!wake_demands(&mut app), "wake {wake} after the switch asks for a frame");
     }
-    let Some(renderer) = renderer.as_mut() else {
-        return;
-    };
-    let mut fresh = app_on(Some(renderer));
+    let (mut fresh, mut fresh_renderer) = app_and_renderer();
     fresh.ingest_paint(two_windows(2, 2).into());
     wake_demands(&mut fresh);
-    let whole = present(&mut fresh, Some(renderer));
-    assert!(first != before, "the switch moved the lit cursor");
+    let whole = present(&mut fresh, &mut fresh_renderer);
     assert!(first == whole, "the switch's first frame differs from window 2's frame drawn fresh");
 }
