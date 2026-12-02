@@ -25,9 +25,9 @@
 
 (ert-deftest romacs-agent-header-watch-words-have-the-unit-on-hover ()
   (let* ((romacs-agent-glyphs nil)
-         (unit "forge-queued-heavy-process-path-quitfix2.service")
+         (unit "romacs-dev-check-lane-c20da114.service")
          (header (romacs-agent-ui--header-text (list :harness 'claude :state 'watching :unit unit)))
-         (label "waiting: process path quitfix2")
+         (label "waiting: dev-check")
          (at (string-search label header)))
     (should at)
     (should-not (string-search unit header))
@@ -36,7 +36,7 @@
 (ert-deftest romacs-agent-header-parent-worker-hover-has-the-unit ()
   (let* ((romacs-agent-glyphs nil)
          (romacs-agent-watch--watches (make-hash-table :test #'equal))
-         (unit "forge-watch-20261130T123602-tf-autorevert-10bc5cb2-9e9627308a.service")
+         (unit "romacs-dev-check-lane-c20da114.service")
          (child (romacs-agent--make :id "child" :title "Worker" :harness 'claude :state 'idle
                                     :options '(:parent "parent"))))
     (puthash "child" (list (list :unit unit)) romacs-agent-watch--watches)
@@ -45,7 +45,7 @@
            (at (string-search workers header)))
       (should at)
       (should (equal (get-text-property at 'help-echo header)
-                     (concat "Worker: waiting: landing of tf-autorevert · " unit))))))
+                     (concat "Worker: waiting: dev-check · " unit))))))
 
 (defmacro romacs-agent-header-tests--with (&rest body)
   "BODY in the chat of `session', registered and live, its header made;

@@ -194,6 +194,7 @@ mod let_forms;
 mod symkey;
 mod display;
 mod display_stats;
+mod step_call;
 pub use display_stats::TriggerBracket;
 mod fringe;
 mod tab_bar;

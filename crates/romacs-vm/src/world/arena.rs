@@ -970,23 +970,16 @@ pub fn may_reserve() -> bool {
     matches!(address_space_limit(), Ok(None))
 }
 
-/// Give the system the whole pages between FROM and TO bytes past BASE, the
-/// spare capacity of a reserved table, whose contents are unused: the
-/// pages come back zeroed, or, in the file heap (`start_heap_file`), as
-/// the heap's file last held them.
-///
-/// # Safety
-/// Those bytes are within one allocation the caller owns, and nothing reads
-/// or holds them.
-// UNSAFE(only the caller knows the pages are its own and unused)
-pub(crate) unsafe fn release_spare(base: *mut u8, from: usize, to: usize) {
-    let start = (base as usize + from).next_multiple_of(PAGE);
-    let end = (base as usize + to) / PAGE * PAGE;
+/// Give the system the whole pages in this exclusively borrowed spare
+/// capacity. The pages come back zeroed, or as the arena file last held them.
+pub(crate) fn release_spare<T>(spare: &mut [std::mem::MaybeUninit<T>]) {
+    let base = spare.as_mut_ptr().cast::<u8>();
+    let start = base.addr().next_multiple_of(PAGE);
+    let end = (base.addr() + std::mem::size_of_val(spare)) / PAGE * PAGE;
     if end > start {
         // UNSAFE(madvise on memory has no safe wrapper: rustix's is unsafe)
-        // SAFETY: this function's contract: these whole pages lie in the
-        // caller's allocation, and nothing reads or holds them.
-        unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED) };
+        // SAFETY: the aligned range lies in the exclusive spare slice.
+        unsafe { libc::madvise(base.with_addr(start).cast(), end - start, libc::MADV_DONTNEED) };
     }
 }
 

@@ -206,7 +206,6 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            continuations: vec![],
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -335,7 +334,6 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            continuations: vec![],
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1549,9 +1547,6 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    // T2 continuation code pointers by index; a register names one by fixnum.
-    // Holds no Value, so it is not a root and needs no unwinding.
-    continuations: Vec<prim::Then>,
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1627,7 +1622,6 @@ pub(super) fn assert_opaque_rest_compaction() {
         entries: vec![],
         inline_bodies: vec![],
         free_entries: vec![],
-        continuations: vec![],
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -1940,7 +1934,6 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
-        continuations: Vec::new(),
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -3762,7 +3755,7 @@ unsafe fn enter_frame_marked(
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
-// a fixnum register through `Engine::continuations`, so it captures nothing.
+// a fixnum register through `MutatorRest::continuations`, so it captures nothing.
 //
 // While the activation runs, `e.function` is `K_FUNCTION`; the caller's is in
 // its frame. No K_CODE instruction reads it; a callee's base is the
@@ -4049,12 +4042,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
 fn attend(e: &mut Engine<'_>) {
     if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
 }
-/// THEN's index in the engine's continuations, added there if new.
-fn continuation_index(e: &mut Engine<'_>, then: prim::Then) -> usize {
-    if let Some(index) = e.continuations.iter().position(|&known| std::ptr::fn_addr_eq(known, then)) { return index }
-    e.continuations.push(then);
-    e.continuations.len() - 1
-}
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
 /// continuation ran in its own activation (which a further Call then reuses).
 #[inline(never)]
@@ -4162,7 +4149,7 @@ unsafe fn take_step(
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len();
         }
-        let index = continuation_index(e, then);
+        let index = e.vm.mutator_rest.continuations.index(then);
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4171,6 +4158,8 @@ unsafe fn take_step(
         *k.add(K_ARGS_N) = count(args.len());
         std::ptr::copy_nonoverlapping(saved.as_ptr(), k.add(K_SAVED), saved.len());
         std::ptr::copy_nonoverlapping(args.as_ptr(), k.add(K_SAVED + saved.len()), args.len());
+        e.vm.mutator_rest.step_vecs.give(saved);
+        e.vm.mutator_rest.step_vecs.give(args);
         e.stack_used = e.stack_used.max(offset + width);
         e.spread_end = 0;
         if let Some(handlers) = handlers {
@@ -4211,11 +4200,21 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
     // SAFETY: K and PC as the function's contract.
     unsafe {
         let result = *k.add(K_RES);
-        let then = e.continuations[k_count(*k.add(K_THEN))];
+        let then = e.vm.mutator_rest.continuations.get(k_count(*k.add(K_THEN)));
         let n = k_count(*k.add(K_SAVED_N));
-        let saved = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
-        let step = e.vm.resume_generated(then, result, &saved);
-        drop(saved);
+        // Copied off the register stack, which the continuation may widen; on
+        // the native stack for the common counts, as a primitive's arguments
+        // are (`Vm::call_generated`).
+        let mut small = [Value::NIL; 16];
+        let heap;
+        let saved: &[Value] = if n <= small.len() {
+            std::ptr::copy_nonoverlapping(k.add(K_SAVED), small.as_mut_ptr(), n);
+            &small[..n]
+        } else {
+            heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
+            &heap
+        };
+        let step = e.vm.resume_generated(then, result, saved);
         take_step(e, k, pc, step)
     }
 }
@@ -4829,7 +4828,10 @@ unsafe fn cached_primitive(
                 e.budget = 0;
             }
             *r.add((*pc).a) = value;
-            return if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) };
+            if e.vm.mutator.deferred_writes.is_empty() {
+                return advance(e, r, pc);
+            }
+            return drain_at(e, Pc::new(pc.add(1)));
         }
         enter_native(&mut e, r, pc, target, start, argc);
         let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
