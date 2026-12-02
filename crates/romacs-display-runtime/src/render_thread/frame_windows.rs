@@ -309,8 +309,9 @@ pub(crate) struct ChromeState {
 pub(crate) struct OverlayState {
     pub visual_bell_start: Option<romacs_display_protocol::frame_time::EventTime>,
     pub(super) fps: FpsCounter,
-    /// The start of the visible pulse (busy_toast.rs).
+    /// The start of the visible busy mark (busy_toast.rs).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
+    pub busy_glitched: bool,
 }
 
 /// One complete native input-method preedit update.
@@ -469,6 +470,7 @@ impl GuiFrameRenderState {
                     ..FpsCounter::default()
                 },
                 busy_since: None,
+                busy_glitched: false,
             },
             frame_post_src: None,
             native_content_src: None,
@@ -1573,6 +1575,13 @@ pub(crate) enum FrameKey {
 }
 
 impl FrameKey {
+    pub(super) fn native_id(self) -> super::frame_sched::NativeWindowId {
+        super::frame_sched::NativeWindowId(match self {
+            Self::Pending => 0,
+            Self::Adopted(id) => id,
+        })
+    }
+
     pub(super) fn from_primary(emacs_id: Option<u64>) -> Self {
         match emacs_id {
             Some(id) => Self::Adopted(id),

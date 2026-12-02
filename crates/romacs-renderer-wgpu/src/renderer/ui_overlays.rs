@@ -17,6 +17,21 @@ use romacs_display_protocol::{
 };
 use std::collections::HashMap;
 
+/// One line in the existing overlay glyph atlas. Positions and bounds are
+/// in device pixels relative to the line's left edge and baseline.
+pub(super) struct BadgeLine {
+    glyphs: Vec<(GlyphAtlasHandle, f32, [f32; 4])>,
+    pub width: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl BadgeLine {
+    pub(super) fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+}
+
 pub(super) fn placed_chrome_item_bounds(
     band: FrameRect,
     item: BandRect,
@@ -38,6 +53,56 @@ pub(super) fn toolbar_texture_id(
 }
 
 impl WgpuRenderer {
+    pub(super) fn shape_badge_line(
+        &self,
+        atlas: &mut WgpuGlyphAtlas,
+        face: &romacs_display_protocol::Face,
+        pieces: [(&str, Color); 3],
+    ) -> Option<BadgeLine> {
+        let mut line = BadgeLine { glyphs: Vec::new(), width: 0.0, top: 0.0, bottom: 0.0 };
+        let gap = (face.font_size * self.scale_factor * 0.42).round().max(1.0);
+        for (text, ink) in pieces {
+            // The composed atlas retains the shaped runs and pins the
+            // pages on a cache hit, even across a long still interval.
+            let handles = atlas.get_or_create_composed_atlas(
+                &self.device, &self.queue, text, face.id, face.font_size.to_bits(),
+                Some(face), SubpixelBin::Zero, SubpixelBin::Zero, SubpixelRequest::Disabled,
+            )?;
+            let first = handles.first()?.entry.metrics().bearing_x.min(0.0);
+            let origin = line.width - first;
+            let mut end = origin;
+            for handle in handles {
+                let metrics = handle.entry.metrics();
+                let rect = handle.entry.rect();
+                line.top = line.top.min(-metrics.bearing_y);
+                line.bottom = line.bottom.max(rect.height() as f32 - metrics.bearing_y);
+                end = end.max(origin + metrics.bearing_x + rect.width() as f32);
+                line.glyphs.push((handle, origin, [ink.r, ink.g, ink.b, 1.0]));
+            }
+            line.width = end + gap;
+        }
+        line.width -= gap;
+        Some(line)
+    }
+
+    pub(super) fn draw_badge_line(
+        &mut self,
+        view: &wgpu::TextureView,
+        atlas: &WgpuGlyphAtlas,
+        line: BadgeLine,
+        origin: [f32; 2],
+        screen: [f32; 2],
+    ) {
+        let scale = self.scale_factor;
+        let baseline = (origin[1] - (line.top + line.bottom) / 2.0).round();
+        let y = baseline / scale - atlas.default_font_ascent();
+        let mut glyphs = line.glyphs.into_iter()
+            .map(|(handle, x, color)| (handle, (origin[0] + x) / scale, y, color))
+            .collect::<Vec<_>>();
+        let draw = self.parameters(screen.map(|edge| edge / scale), 0.0);
+        self.render_overlay_glyphs(view, &mut glyphs, atlas, &draw);
+    }
+
     fn render_overlay_glyphs(
         &mut self,
         view: &wgpu::TextureView,

@@ -8,6 +8,7 @@
 
 pub mod call_count;
 pub mod animated_visual;
+pub mod busy_logo;
 pub mod cursor;
 pub(crate) mod effect_command;
 pub mod effect_config;

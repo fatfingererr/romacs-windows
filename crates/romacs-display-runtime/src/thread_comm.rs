@@ -572,6 +572,7 @@ impl ThreadComms {
 
         let render = RenderComms {
             input_interrupt: None,
+            busy_completion_watch: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
             maximize_primary: false,
@@ -617,6 +618,7 @@ pub(crate) struct RenderComms {
     pub maximize_primary: bool,
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
+    pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
     pub cmd_rx: CommandReceiver,

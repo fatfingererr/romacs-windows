@@ -468,7 +468,7 @@ impl RenderApp {
         if let Some(animation) = self.service_text_animations(now.into_instant()) {
             deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
         }
-        if let Some(busy) = self.busy_toast.deadline() {
+        if let Some(busy) = self.busy_toast_deadline() {
             let busy = busy.into_instant();
             deadline = Some(deadline.map_or(busy, |d| d.min(busy)));
         }
@@ -545,10 +545,6 @@ impl RenderApp {
         // The coordinator is keyed by the event frame id: 0 for the primary
         // window before Emacs adopts it, the Emacs frame id afterwards
         // (matching RedrawRequested dispatch).
-        let native_window_id = |key: &super::frame_windows::FrameKey| match key {
-            super::frame_windows::FrameKey::Pending => NativeWindowId(0),
-            super::frame_windows::FrameKey::Adopted(id) => NativeWindowId(*id),
-        };
         let legacy_repaint = Invalidation::RepaintLayers {
             layers: LayerMask::all(),
             damage: Damage::FullLayer,
@@ -566,13 +562,13 @@ impl RenderApp {
             .frame_windows
             .windows
             .keys()
-            .map(&native_window_id)
+            .map(|key| key.native_id())
             .collect();
         self.frame_coordinator
             .prune_windows(|id| id == LOOP_WINDOW || live.contains(&id));
 
         for (key, window_state) in &self.frame_windows.windows {
-            let id = native_window_id(key);
+            let id = key.native_id();
             if window_state.window().is_none() {
                 // A window with no native surface cannot render; drop any
                 // scheduling state so a stale outstanding-request token or

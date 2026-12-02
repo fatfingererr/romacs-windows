@@ -172,12 +172,16 @@ pub(super) fn draw_fps(
 /// Sample the busy mark at the expected presentation time.
 pub(in crate::render_thread::render_pass) fn draw_busy(
     renderer: &mut WgpuRenderer,
-    render: &GuiFrameRenderState,
+    render: &mut GuiFrameRenderState,
     surface_view: &wgpu::TextureView,
     frame: &FrameGlyphBuffer,
     size: (u32, u32),
 ) {
     let Some(start) = render.overlays.busy_since else { return };
     let age = renderer.frame_sample().since_at_presentation(start);
-    renderer.render_busy_logo(surface_view, frame, size, age);
+    let glitch = romacs_display_protocol::busy_logo::BusyLogoSample::at(age).glitch;
+    render.overlays.busy_glitched = glitch.is_some();
+    let caption = render.compositor.glyph_atlas.as_mut()
+        .map(|atlas| (crate::render_thread::busy_toast::LABEL, atlas));
+    renderer.render_busy_logo(surface_view, frame, size, glitch, caption);
 }

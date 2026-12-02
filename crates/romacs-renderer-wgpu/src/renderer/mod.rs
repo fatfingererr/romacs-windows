@@ -869,7 +869,7 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, busy_logo: Default::default() },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, busy_logo: None },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),

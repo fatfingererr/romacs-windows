@@ -120,6 +120,7 @@ pub struct FrameChrome {
     pub radius: u32,
     pub dim: f32,
     pub focus: Option<[u8; 3]>,
+    pub busy_caption: Option<[u8; 3]>,
     pub border: Option<[u8; 3]>,
     pub cursor: Option<[u8; 3]>,
     pub selected: u64,

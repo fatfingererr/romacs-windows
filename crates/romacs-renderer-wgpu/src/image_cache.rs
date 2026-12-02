@@ -899,31 +899,6 @@ impl ImageCache {
         &self.sampler
     }
 
-    /// Upload a small, embedded SVG icon through the chrome image path.
-    pub(crate) fn load_embedded_icon(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        svg: &[u8],
-    ) -> Option<ImageId> {
-        let colors = ImageColorContext::default()
-            .with_background_policy(romacs_display_protocol::ImageBackgroundPolicy::Transparent);
-        let pixels = Decode::decode_svg_data(
-            svg,
-            ImageSizeSpec::default(),
-            ImageRotation::None,
-            ImageRealization::default(),
-            colors,
-            ImageMaskPolicy::Preserve,
-            crate::svg::SvgResourceContext::Isolated,
-        )?;
-        let image = self.allocate_image_id();
-        let load = self.loads.generated_token(image);
-        let decoded = Self::decoded_image(load, pixels);
-        self.upload_texture(device, queue, decoded);
-        Some(image)
-    }
-
     fn query_file_intrinsic_extent(path: &str) -> Option<ImageIntrinsicExtent> {
         if let Some(extent) = crate::image_probe::probe_intrinsic_extent(
             crate::image_probe::ImageProbeSource::File(path),

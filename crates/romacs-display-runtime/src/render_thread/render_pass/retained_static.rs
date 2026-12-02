@@ -1,17 +1,16 @@
 //! The retained-static composition strategy: the fast path a compositor-only
-//! frame takes when nothing but the cursor has moved.
+//! frame takes when only the front layers have changed.
 //!
 //! Owns: the rule deciding whether a frame is eligible, the retained
 //! cursorless scene texture and its per-generation validity, and the
-//! composition of front cursors over it.
+//! composition of front cursors and the busy mark over it.
 //!
 //! Front cursors paint over retained root text
 //! (`offscreen_frame::composite_matches_full_render`). Filled boxes paint
 //! beneath text, through the ordinary scene painter.
 //!
-//! Must not: acquire or present a surface. It exists precisely for frames
-//! that change nothing but the cursor — the caller has already established
-//! that, and the eligibility rule is where that establishment is written down.
+//! Must not: acquire or present a surface. The eligibility rule establishes
+//! when composing front layers over this static picture is sufficient.
 
 use super::FrameDrawInputs;
 use crate::render_thread::frame_stats;
@@ -138,18 +137,26 @@ pub(super) fn draw(
             ))
             .blit_retained(&rs.bind_group);
     }
-    renderer.cursor_focused = render.cursor.focused();
-    renderer.render_cursor_only(
-        composition_view,
-        frame,
-        inputs.present_mapping,
-        true,
-        hovered_scroll_bar,
-    );
+    draw_front(renderer, native, render, composition_view, frame, inputs, hovered_scroll_bar);
     frame_stats::count(&frame_stats::COMPOSITE_ONLY_FRAMES);
     Ok(retained_frame_picture(
         render.compositor.retained_static.as_ref().map(|rs| &rs.models),
     ))
+}
+
+/// Draw the dynamic layers that can be sampled over the retained scene.
+fn draw_front(
+    renderer: &mut WgpuRenderer,
+    native: &GuiFrameNativeWindowState,
+    render: &mut GuiFrameRenderState,
+    view: &wgpu::TextureView,
+    frame: &FrameGlyphBuffer,
+    mapping: &FrameDrawInputs<'_>,
+    hovered_scroll_bar: Option<romacs_display_protocol::ScrollBarIdentity>,
+) {
+    renderer.cursor_focused = render.cursor.focused();
+    renderer.render_cursor_only(view, frame, mapping.present_mapping, true, hovered_scroll_bar);
+    super::chrome::transient_overlays::draw_busy(renderer, render, view, frame, native.content_size());
 }
 
 /// A blit preserves the model provenance originally recorded for the raster.
@@ -219,7 +226,6 @@ pub(in crate::render_thread) fn retained_scene_is_current(
 /// retained static scene, so their presence forces the full render path.
 pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
     render.overlays.visual_bell_start.is_some()
-        || render.overlays.busy_since.is_some()
         || render.has_ime_preedit()
         // The FPS counter is redrawn from a live timer every frame; the
         // retained scene would freeze it, so a full render is required

@@ -43,12 +43,12 @@ fn the_retained_front_layer_excludes_filled_boxes() {
 }
 
 #[test]
-fn a_visible_busy_logo_is_never_baked_into_the_retained_scene() {
+fn a_visible_busy_logo_can_use_the_retained_scene() {
     let mut render = super::GuiFrameRenderState::new_without_device(42, false);
     render.set_current_frame(Some(FrameGlyphBuffer::with_size(96.0, 64.0)));
     assert!(super::is_eligible(true, &render));
     render.overlays.busy_since = Some(romacs_display_protocol::frame_time::observe_platform_now());
-    assert!(!super::is_eligible(true, &render));
+    assert!(super::is_eligible(true, &render));
     render.overlays.busy_since = None;
     assert!(super::is_eligible(true, &render));
 }
