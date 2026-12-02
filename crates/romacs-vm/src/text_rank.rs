@@ -42,7 +42,7 @@ impl CharRank {
             return self.chars;
         }
         let (w, i) = (b / 64, b % 64);
-        self.before[w] as usize + (self.starts[w] & ((1u64 << i) - 1)).count_ones() as usize
+        self.before[w] as usize + ones(self.starts[w] & ((1u64 << i) - 1)) as usize
     }
 
     /// The byte of character C, the length for C at or past the end.
@@ -57,26 +57,40 @@ impl CharRank {
     }
 }
 
-/// The bit index of V's Nth set bit (from 0); V has more than N: whole
-/// bytes skipped by their counts, then the bits below it cleared. Measured
-/// cheaper on text than broadword select (Vigna), whose fixed cost every
-/// call pays.
+const ONES: u64 = 0x0101_0101_0101_0101;
+
+/// Each byte of V's count of set bits. Builds for baseline x86-64 have no
+/// popcnt instruction, and `count_ones` there is a call-sized sequence.
+#[inline(always)]
+fn byte_counts(v: u64) -> u64 {
+    let s = v - ((v >> 1) & 0x5555_5555_5555_5555);
+    let s = (s & 0x3333_3333_3333_3333) + ((s >> 2) & 0x3333_3333_3333_3333);
+    (s + (s >> 4)) & 0x0F0F_0F0F_0F0F_0F0F
+}
+
+/// V's set bits.
+#[inline(always)]
+fn ones(v: u64) -> u32 {
+    (byte_counts(v).wrapping_mul(ONES) >> 56) as u32
+}
+
+/// The bit index of V's Nth set bit (from 0); V has more than N. Broadword
+/// (Vigna): each byte's running count, compared with N at once, names the
+/// byte; at most seven steps find the bit within it.
 #[inline]
-fn select(mut v: u64, mut n: u32) -> u32 {
-    let mut shift = 0;
-    loop {
-        let here = (v & 0xff).count_ones();
-        if n < here {
-            break;
-        }
-        n -= here;
-        v >>= 8;
-        shift += 8;
+fn select(v: u64, n: u32) -> u32 {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // Byte i: the set bits of bytes 0..=i, at most 64, so no borrow below.
+    let running = byte_counts(v).wrapping_mul(ONES);
+    // High bit of byte i set when that count is at most N: the bytes before N's.
+    let below = (((u64::from(n) * ONES) | HIGH) - running) & HIGH;
+    let shift = (((below >> 7).wrapping_mul(ONES) >> 56) * 8) as u32;
+    let before = ((running << 8) >> shift) as u32 & 0xff;
+    let mut byte = (v >> shift) as u32 & 0xff;
+    for _ in before..n {
+        byte &= byte - 1;
     }
-    for _ in 0..n {
-        v &= v - 1;
-    }
-    shift + v.trailing_zeros()
+    shift + byte.trailing_zeros()
 }
 
 #[cfg(test)]
