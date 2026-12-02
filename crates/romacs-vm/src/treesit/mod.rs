@@ -523,6 +523,28 @@ pub(crate) struct Parser {
     pub within_reparse: bool,
 }
 
+impl Parser {
+    /// This parser deleted, as `treesit-parser-delete` leaves one, with no
+    /// runtime parser or tree: what a copy (`Schema::copy`) holds of a
+    /// parser of its source's process, where every operation but the
+    /// accessors of its Lisp values signals `treesit-parser-deleted`.
+    pub(crate) fn dead(&self) -> Self {
+        Parser {
+            buffer: self.buffer,
+            language: self.language,
+            tag: self.tag,
+            embed_level: self.embed_level,
+            notifiers: self.notifiers,
+            last_set_ranges: self.last_set_ranges,
+            native: Rc::new(RefCell::new(native::Parser::dead())),
+            core: Rc::new(RefCell::new(Core::new((0, 0), None))),
+            timestamp: self.timestamp,
+            deleted: true,
+            within_reparse: false,
+        }
+    }
+}
+
 /// GNU's `Lisp_TS_Node`: a node of the tree generation TREE, made when its
 /// parser's timestamp was TIMESTAMP.
 #[derive(Clone)]

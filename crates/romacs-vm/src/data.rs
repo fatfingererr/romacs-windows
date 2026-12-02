@@ -173,9 +173,10 @@ impl Object {
 }
 /// What a copy (`Schema::copy`) makes of an at-rest variant, whose payload
 /// is this process's: a sqlite object closed, as its clone is; a
-/// tree-sitter query uncompiled, compiled again at its first use; any other
-/// tree-sitter object, and a frozen backing, a free entry, which Lisp reads
-/// only as an invalid object.
+/// tree-sitter query uncompiled, compiled again at its first use; a parser
+/// deleted, as `treesit-parser-delete` leaves one, with no runtime parser;
+/// any other tree-sitter object, and a frozen backing, a free entry, which
+/// Lisp reads only as an invalid object.
 impl romacs_snapshot::Disarm for Object {
     fn disarmed(&self, _: &mut romacs_snapshot::Copier) -> Self {
         match self {
@@ -184,6 +185,7 @@ impl romacs_snapshot::Disarm for Object {
                 crate::treesit::Object::Query(query) => Object::Treesit(Box::new(crate::treesit::Object::Query(crate::treesit::Query {
                     language: query.language, source: query.source, compiled: None,
                 }))),
+                crate::treesit::Object::Parser(parser) => Object::Treesit(Box::new(crate::treesit::Object::Parser(parser.dead()))),
                 _ => Object::Free,
             },
             _ => Object::Free,
