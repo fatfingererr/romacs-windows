@@ -4747,6 +4747,20 @@ unsafe fn primitive(
             "invoke_full sends only the primitives that run Lisp here"
         );
         debug_assert_eq!(r, en.regs, "a call runs in the current frame");
+        // Fautoload_do_load returns FUNDEF itself unless it is an autoload:
+        // `macroexpand-1` asks it of every head it expands, and none of
+        // them needs the lend.
+        if p == Primitive::AutoloadDoLoad && (1..=3).contains(&argc) {
+            let fundef = en.vm.mutator.stack[base + start];
+            if !en.vm.autoload_object(fundef) {
+                leave_native(en);
+                *r.add((*pc).a) = fundef;
+                if en.vm.mutator.deferred_writes.is_empty() {
+                    return advance(e, r, pc);
+                }
+                return drain_at(e, Pc::new(pc.add(1)));
+            }
+        }
         orchestrate(e, (Pc::new(pc), Box::new((p, base + start, argc))), loader_body, continue_at)
     }
 }
