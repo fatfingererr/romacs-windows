@@ -83,10 +83,6 @@ impl Leaf<'_> {
         }
         out
     }
-    /// Whether any process exists, as a non-empty `process-list` says.
-    pub(crate) fn has_processes(&mut self) -> bool {
-        self.hidden_value(ALIST) != Value::NIL
-    }
     pub(crate) fn process_list(&mut self) -> Value {
         let processes = self.process_values();
         self.list(&processes)

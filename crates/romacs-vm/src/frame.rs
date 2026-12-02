@@ -9,7 +9,7 @@ pub(super) const SELECTED_FRAME: &str = "#:vm2-frame";
 /// keyboard.c internal_last_event_frame.
 const LAST_EVENT_FRAME: &str = "#:vm2-last-event-frame";
 /// keyboard.c unread_switch_frame.
-const UNREAD_SWITCH_FRAME: &str = "#:vm2-unread-switch-frame";
+pub(crate) const UNREAD_SWITCH_FRAME: &str = "#:vm2-unread-switch-frame";
 /// The fringe width a frame parameter of nil or a non-integer gives
 /// (frame.c gui_set_left_fringe).
 pub(crate) const DEFAULT_FRINGE: u32 = 8;
@@ -354,9 +354,9 @@ impl Vm {
         let slot = self.slot(UNREAD_SWITCH_FRAME);
         match self.replace_var(slot, Value::NIL) { Value::UNBOUND => Value::NIL, event => event }
     }
-    /// Whether a `switch-frame' waits in `unread_switch_frame'.
-    pub(crate) fn unread_switch_frame_waits(&mut self) -> bool {
-        let slot = self.slot(UNREAD_SWITCH_FRAME);
+    /// Whether a `switch-frame` waits in `unread_switch_frame`, SLOT its
+    /// variable's (`UNREAD_SWITCH_FRAME`, resolved once by the caller).
+    pub(crate) fn unread_switch_frame_waits_at(&self, slot: usize) -> bool {
         !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// read_key_sequence's `delayed_switch_frame' at its end: EVENT is

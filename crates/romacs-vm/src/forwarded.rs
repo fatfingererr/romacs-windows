@@ -1009,6 +1009,19 @@ static MODE_PLACES: std::sync::LazyLock<[u16; 2]> = std::sync::LazyLock::new(|| 
     ["major-mode", "mode-name"].map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
 });
 
+/// How many per-buffer built-ins there are: the length of a buffer's
+/// slots once it holds one, made at once rather than grown.
+static PER_BUFFER_COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    C_VARIABLES.iter().filter(|var| matches!(var.kind, Kind::PerBuffer { .. })).count()
+});
+
+/// The per-buffer places making and killing a buffer write or keep:
+/// `default-directory', `buffer-file-name' and `buffer-file-truename'.
+pub(crate) static LIFECYCLE_PLACES: std::sync::LazyLock<[u16; 3]> = std::sync::LazyLock::new(|| {
+    ["default-directory", "buffer-file-name", "buffer-file-truename"]
+        .map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
+});
+
 /// The names of the per-buffer built-ins local in every buffer.
 pub(crate) fn always_local_names() -> &'static [&'static str] {
     ALWAYS_LOCAL_NAMES
@@ -1202,7 +1215,7 @@ impl PerBuffer {
     fn set(&mut self, i: u16, value: Value) {
         let i = i as usize;
         if self.0.len() <= i {
-            self.0.resize(i + 1, None);
+            self.0.resize((i + 1).max(*PER_BUFFER_COUNT), None);
         }
         self.0[i] = Some(value);
     }
@@ -1649,7 +1662,7 @@ impl Vm {
     }
     /// bset_directory (BUFFER, DIRECTORY).
     pub(crate) fn set_directory_of(&mut self, buffer: usize, directory: Value) {
-        let Some(Fwd::Buffer(i)) = Forwarded::lookup("default-directory") else { unreachable!("declared") };
+        let i = LIFECYCLE_PLACES[0];
         if let Some(locals) = self.per_buffer_mut(buffer) { locals.set(i, directory); }
     }
     pub(super) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {

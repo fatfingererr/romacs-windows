@@ -6,7 +6,7 @@
 //! (PRIMITIVE-DOCTRINE section 3): every Value needed after a callback is a
 //! saved register of the continuation activation, never a Rust local.
 use super::*;
-use crate::insdel::Typing;
+use crate::known::Known;
 use crate::prim::leaf::Kind;
 
 fn symbolp(cx: &Leaf<'_>, v: Value) -> bool {
@@ -300,16 +300,16 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
     saved[POS] = fixnum(0);
     saved[NEXT_EVENT] = fixnum(0);
     saved[FLAGS] = fixnum(0);
-    let f = cx.typing_symbol(Typing::InteractiveForm);
+    let f = cx.known_symbol(Known::InteractiveForm);
     if crate::prim::name(cx.symbol_function(f)?) == Some("interactive-form") {
         // `interactive-form' is the primitive: its answer in this leaf, a
         // subr's string spec read in place (`spec_bytes'), unless it would
         // call Lisp (an autoload, an OClosure).
         if let Some(target) = spec_target(cx, function)? {
             if self_insert_spec(cx, target)? {
-                let prefix = spec_variable(cx, Typing::CurrentPrefixArg)?;
+                let prefix = spec_variable(cx, Known::CurrentPrefixArg)?;
                 let count = prefix_numeric(cx, prefix);
-                let event = spec_variable(cx, Typing::LastCommandEvent)?;
+                let event = spec_variable(cx, Known::LastCommandEvent)?;
                 let values = list(cx, &[count, event]);
                 return got_values(cx, values, &saved);
             }
@@ -329,7 +329,7 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
 /// has an `interactive-form' property: the one whose own spec
 /// `interactive-form' reads. None for a void chain or one with a property.
 fn spec_target(cx: &mut Leaf<'_>, function: Value) -> std::result::Result<Option<Value>, Fault> {
-    let property = cx.typing_symbol(Typing::InteractiveForm);
+    let property = cx.known_symbol(Known::InteractiveForm);
     let mut fun = function;
     for _ in 0..=cx.symbol_limit() {
         if fun == Value::NIL { return Ok(None); }
@@ -352,8 +352,8 @@ fn self_insert_spec(cx: &mut Leaf<'_>, target: Value) -> std::result::Result<boo
     if crate::prim::name(target) != Some("self-insert-command") {
         return Ok(false);
     }
-    for (name, symbol) in [("eval", Typing::Eval), ("list", Typing::List), ("prefix-numeric-value", Typing::PrefixNumericValue)] {
-        let symbol = cx.typing_symbol(symbol);
+    for (name, symbol) in [("eval", Known::Eval), ("list", Known::List), ("prefix-numeric-value", Known::PrefixNumericValue)] {
+        let symbol = cx.known_symbol(symbol);
         if crate::prim::name(cx.symbol_function(symbol)?) != Some(name) {
             return Ok(false);
         }
@@ -361,8 +361,8 @@ fn self_insert_spec(cx: &mut Leaf<'_>, target: Value) -> std::result::Result<boo
     Ok(true)
 }
 
-fn spec_variable(cx: &mut Leaf<'_>, name: Typing) -> std::result::Result<Value, Fault> {
-    let symbol = cx.typing_symbol(name);
+fn spec_variable(cx: &mut Leaf<'_>, name: Known) -> std::result::Result<Value, Fault> {
+    let symbol = cx.known_symbol(name);
     cx.variable_value(symbol)?.ok_or_else(|| Fault::VoidVariable(symbol))
 }
 
@@ -524,7 +524,7 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
         tail = rest;
     }
     args[1..].reverse();
-    let f = cx.typing_symbol(Typing::FuncallInteractively);
+    let f = cx.known_symbol(Known::FuncallInteractively);
     Ok(Step::Call { f, args, then: done, saved: vec![] })
 }
 
@@ -569,7 +569,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
         match c {
             b'+' => return Err(Fault::Error("‘+’ is not used in ‘interactive’ for ordinary commands".into())),
             b'*' => {
-                let read_only = cx.typing_symbol(Typing::BufferReadOnly);
+                let read_only = cx.known_symbol(Known::BufferReadOnly);
                 if cx.variable_value(read_only)?.unwrap_or(Value::NIL) != Value::NIL {
                     if saved[RECORD] != Value::NIL {
                         if spec[pos + 1..].iter().any(|b| !b"rRpP\n".contains(b)) {
@@ -594,7 +594,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
                 // `call0 (Qhandle_shift_selection)'. GNU always has it (simple.el
                 // is preloaded); in a VM2 world without simple.el it is void and
                 // the shift-selection step is skipped (VM2-CALLINT1).
-                let f = cx.typing_symbol(Typing::HandleShiftSelection);
+                let f = cx.known_symbol(Known::HandleShiftSelection);
                 if cx.symbol_function(f)? != Value::NIL && !shift_selection_idle(cx)? {
                     saved[POS] = fixnum(pos as i64 + 1);
                     return Ok(Step::Call { f, args: vec![], then: resume_prefix, saved });
@@ -613,20 +613,20 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
 /// `shift-select-mode', and no region is active only for shift selection
 /// (`transient-mark-mode' `(only . OLD)').
 fn shift_selection_idle(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    if !cx.typing_function_own(Typing::HandleShiftSelection) { return Ok(false); }
-    let value = |cx: &mut Leaf<'_>, name: Typing| -> std::result::Result<Value, Fault> {
-        let symbol = cx.typing_symbol(name);
+    if !cx.typing_function_own(Known::HandleShiftSelection) { return Ok(false); }
+    let value = |cx: &mut Leaf<'_>, name: Known| -> std::result::Result<Value, Fault> {
+        let symbol = cx.known_symbol(name);
         Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
     };
-    let shifted = value(cx, Typing::ShiftSelectMode)? != Value::NIL && value(cx, Typing::ThisCommandKeysShiftTranslated)? != Value::NIL;
-    let mode = value(cx, Typing::TransientMarkMode)?;
-    let only = cx.typing_symbol(Typing::Only);
+    let shifted = value(cx, Known::ShiftSelectMode)? != Value::NIL && value(cx, Known::ThisCommandKeysShiftTranslated)? != Value::NIL;
+    let mode = value(cx, Known::TransientMarkMode)?;
+    let only = cx.known_symbol(Known::Only);
     Ok(!shifted && cx.pair(mode).is_none_or(|(head, _)| head != only))
 }
 
 /// callint.c DEFVAR_BOOL `inhibit-mouse-event-check' (default false).
 fn inhibit_mouse_event_check(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let symbol = cx.typing_symbol(Typing::InhibitMouseEventCheck);
+    let symbol = cx.known_symbol(Known::InhibitMouseEventCheck);
     Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL)
 }
 
