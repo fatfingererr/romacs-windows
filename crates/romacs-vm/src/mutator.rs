@@ -36,6 +36,11 @@ pub(crate) struct Mutator {
     // and a slot holding another value resolves afresh (buffer.rs).
     // GC_CLASS(Cache)
     pub(crate) resolved_buffer: Option<(Value, usize)>,
+    /// While this mutator's turn is parked (`Vm::park_bindings`): the
+    /// current buffer and match buffer outside its bindings, written back
+    /// when it resumes.
+    // GC_CLASS(Root)
+    pub(crate) parked_bases: Option<[Value; 2]>,
     /// A storage kernel runs inside insdel's bracket, which checked read-only.
     // GC_CLASS(Free)
     pub(crate) change_prepared: bool,
@@ -233,6 +238,7 @@ impl Mutator {
             regexp: Default::default(),
             match_saves: Default::default(),
             resolved_buffer: Default::default(),
+            parked_bases: None,
             change_prepared: Default::default(),
             compile_depth: Default::default(),
             pending_specials: Default::default(),
