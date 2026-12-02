@@ -204,6 +204,9 @@ impl Vm {
     /// a keyboard read, with the host still attached.
     pub(super) fn redisplay_nested_input(&mut self) -> Result<()> {
         if !self.has_host_input() || self.redisplay_inhibited()? { return Ok(()); }
+        if !self.echo_current() {
+            threaded::toplevel(self, (), |mut m, gc, ()| synchronize_echo(&mut m, gc))?;
+        }
         // REENTRY(freeze_host_frame, clean): the caller's turn is parked and the host takes an owned snapshot.
         let (started, frame) = self.freeze_host_frame();
         paint_with(self, started, frame, |vm, frame| {
@@ -608,7 +611,7 @@ fn show_before_read<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<Be
     // Echo and redisplay hooks can change the timers or unread queues the
     // deadline depends on. Let Lisp compute the deadline again when they do.
     let before = wait_state(m, gc.by_ref())?;
-    let echoed = threaded::call_source(m, gc.by_ref(), ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|v| v != Value::NIL))?;
+    let echoed = synchronize_echo(m, gc.by_ref())?;
     let paint_needed = echoed || !m.leaf((), |vm, ()| with_waiting(vm, |wait| wait.host.input_pending()));
     if paint_needed {
         threaded::redisplay(m, gc.by_ref(), (), |vm, (), (started, frame)| paint(vm, started, frame))?;
@@ -618,6 +621,10 @@ fn show_before_read<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>) -> Result<Be
         return Ok(BeforeRead::Ended);
     }
     Ok(if paint_needed { BeforeRead::Painted } else { BeforeRead::NotPainted })
+}
+
+fn synchronize_echo<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<bool> {
+    threaded::call_source(m, gc, ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|value| value != Value::NIL))
 }
 
 /// The wait-state probe's printed value (`WAIT_STATE`).

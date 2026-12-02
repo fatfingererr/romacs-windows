@@ -425,6 +425,31 @@ fn the_parked_callers_read_takes_raw_typeahead() {
 }
 
 #[test]
+fn an_idle_lend_with_a_pending_message_waits_for_input_or_the_child() {
+    struct Waiting(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl HostInput for Waiting {
+        fn input_pending(&mut self) -> bool { false }
+        fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
+        fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+
+        fn wait_turn_arrival(&mut self, _: Option<Duration>, _: &[(std::os::fd::RawFd, i16)]) -> bool {
+            self.0.set(self.0.get() + 1);
+            false
+        }
+    }
+
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    let waited = std::rc::Rc::new(std::cell::Cell::new(0));
+    vm.set_host_input(Some(Box::new(Waiting(waited.clone()))));
+    text(&mut vm, r#"(progn (setq noninteractive nil romacs--echo-shown nil)
+                            (message "pending echo"))"#);
+    vm.run_owner_form("turn-A", r#"(call-process "sleep" nil nil nil "0.12")"#).unwrap();
+    assert!(waited.get() > 0, "the pending echo must not keep the scheduler running");
+}
+
+#[test]
 fn held_input_waits_for_the_owner_without_stopping_idle_work() {
     for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
         let mut vm = bootstrap();

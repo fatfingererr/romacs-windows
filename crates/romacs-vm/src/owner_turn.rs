@@ -314,7 +314,7 @@ impl Vm {
 
     fn wait_between_owner_steps(&mut self, wait: &WaitRecord, round: Option<crate::IdleRound>) -> Result<bool> {
         if self.turn_wait_ready(wait).map_err(|error| error.to_string())?.is_some() { return Ok(false); }
-        if round.is_some_and(|round| round.ran || round.message) { return Ok(true); }
+        if round.is_some_and(|round| round.ran) { return Ok(true); }
         let delay = [wait.left(), round.and_then(|round| round.delay), Some(crate::quit::QUIT_SLICE)].into_iter().flatten().min();
         let mut fds = wait.fds.clone();
         if !wait.pumps { fds.extend(self.process_wait_fds()); }
