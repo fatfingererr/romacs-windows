@@ -218,23 +218,36 @@ impl HostInput for IdleKeyboard {
     }
 }
 
+// A child cannot exit normally before a nested command or filter releases it.
+fn run_held_child(vm: &mut Vm, observation: &str) -> String {
+    vm.run_owner_form("turn-A", &format!(r#"
+      (let ((s1-wait-extent 'caller))
+        (unwind-protect
+            (list (call-process "sh" nil nil nil "-c"
+                    "i=0; while [ -e \"$1\" ] && [ \"$i\" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; test ! -e \"$1\""
+                    "romacs-test" s1-release-file)
+                  {observation})
+          (when (file-exists-p s1-release-file) (delete-file s1-release-file))))"#)).unwrap()
+}
+
 #[test]
 fn a_non_pumping_wait_runs_the_keyboard_idle_round_after_a_command() {
     let mut vm = bootstrap();
     text(&mut vm, r#"(defvar s1-wait-extent 'reader)
+      (defvar s1-release-file (make-temp-file "romacs-held-child-"))
       (global-set-key [f8] (lambda () (interactive)
       (push 'command s1-events)
       (let ((process (make-process :name "idle-output" :command '("cat")
                        :connection-type 'pipe :noquery t
-                       :filter (lambda (_process output) (push (list output s1-wait-extent) s1-events)))))
+                       :filter (lambda (_process output)
+                                 (push (list output s1-wait-extent) s1-events)
+                                 (delete-file s1-release-file)))))
         (run-at-time 0.02 nil (lambda ()
           (push (list 'idle-timer s1-wait-extent) s1-events)
           (process-send-string process "idle output"))))))"#);
     vm.set_host_input(Some(Box::new(IdleKeyboard(Some(CommandEvent::Named("f8".into()))))));
-    let got = vm.run_owner_form("turn-A", r#"(let ((s1-wait-extent 'caller))
-        (shell-command "sleep 1")
-        (list s1-wait-extent (reverse s1-events)))"#).unwrap();
-    assert_eq!(got, r#"(caller (command (idle-timer reader) ("idle output" reader)))"#);
+    let got = run_held_child(&mut vm, "(list s1-wait-extent (reverse s1-events))");
+    assert_eq!(got, r#"(0 (caller (command (idle-timer reader) ("idle output" reader))))"#);
 }
 
 fn select_a_and_show_b(vm: &mut Vm) {
@@ -248,14 +261,15 @@ fn non_pumping_wait_replays_the_owners_keys_after_the_form_ends() {
     for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
         let mut vm = bootstrap();
         select_a_and_show_b(&mut vm);
+        text(&mut vm, r#"(defvar s1-release-file (make-temp-file "romacs-held-child-"))
+          (global-set-key [f10] (lambda () (interactive) (delete-file s1-release-file)))"#);
         vm.set_gc_moving(moving);
         vm.set_gc_verify(verify);
         vm.set_gc_stress(stress);
         vm.push_owner_input([CommandEvent::Character('a' as i64), CommandEvent::Character('z' as i64),
-            CommandEvent::Named("f9".into()), CommandEvent::Character('b' as i64)]);
-        let got = vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1")
-            (list (buffer-string) (with-current-buffer "turn-B" (buffer-string))))"#).unwrap();
-        assert_eq!(got, "(\"\" \"b\")");
+            CommandEvent::Named("f9".into()), CommandEvent::Character('b' as i64), CommandEvent::Named("f10".into())]);
+        let got = run_held_child(&mut vm, r#"(list (buffer-string) (with-current-buffer "turn-B" (buffer-string)))"#);
+        assert_eq!(got, r#"(0 ("" "b"))"#, "{moving} {verify} {stress}");
         assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), "\"az\"");
         assert_eq!(text(&mut vm, "(buffer-name (window-buffer (selected-window)))"), "\"turn-B\"");
     }
