@@ -9,7 +9,7 @@
 //! The policy users change stays Lisp-visible: `auto-save-interval`,
 //! `auto-save-timeout`, `romacs-gc-idle-delay`, `romacs-gc-idle-factor` are
 //! read on every round, and `do-auto-save` runs through `romacs--auto-save`.
-use super::{Args, Done, M, Name, bound, escape, fboundp_at, put, symbol, var};
+use super::{Args, Done, M, Known, bound, escape, fboundp_at, put, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::prim::Leaf;
@@ -36,18 +36,18 @@ fn frame(vm: &mut Vm) -> RootFrame {
 /// `inhibit-quit` bound to t around it, as `read_char`'s wait runs its Lisp
 /// (a C-g typed meanwhile is the read's key, keyboard.c
 /// `quit_throw_to_read_char`, not a `quit` through the read's caller).
-fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Name, quiet: bool) -> Done<()> {
+fn call_quiet<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Known, quiet: bool) -> Done<()> {
     if !quiet { return call_into(m, gc, own, name, (), |_, ()| Args::none()); }
     let values = m.leaf((), |vm, ()| vm.root_frame(&[Value::TRUE]));
     bound(m, gc, &["inhibit-quit"], values, |m, gc| call_into(m, gc, own, name, (), |_, ()| Args::none()))
 }
 
 /// NAME called on what ARGS gives, its value in OWN's `VALUE`.
-fn call_into<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Name, a: A,
+fn call_into<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, name: Known, a: A,
     args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
     let frame = m.leaf(a, move |vm, a| {
         let Args { values: [first, second], count } = args(vm, a);
-        let call = [symbol(vm, name), first, second];
+        let call = [vm.known_symbol(name), first, second];
         vm.root_frame(&call[..=count])
     });
     super::call_to(m, gc, frame, Some((own, VALUE)))
@@ -66,22 +66,22 @@ fn answered(m: &mut M<'_, '_>, own: &RootFrame) -> bool {
 fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bool, processes: bool) -> Done<Output> {
     let mut dispatched = false;
     if read && m.leaf((), background_due) {
-        call_quiet(m, gc.by_ref(), own, Name::RomacsProcessDispatchReady, read)?;
+        call_quiet(m, gc.by_ref(), own, Known::RomacsProcessDispatchReady, read)?;
         dispatched = true;
     }
-    let notify = if read { Name::RomacsFileNotifyDispatch } else { Name::RomacsFileNotifyIdle };
+    let notify = if read { Known::RomacsFileNotifyDispatch } else { Known::RomacsFileNotifyIdle };
     if m.leaf(read, move |vm, _| fboundp_at(vm, notify)
-        && (var(vm, Name::RomacsSpecialEvents) != Value::NIL || var(vm, Name::RomacsInotifyWatchList) != Value::NIL)) {
+        && (var(vm, Known::RomacsSpecialEvents) != Value::NIL || var(vm, Known::RomacsInotifyWatchList) != Value::NIL)) {
         call_quiet(m, gc.by_ref(), own, notify, read)?;
         dispatched |= answered(m, own);
     }
-    if processes && m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsProcessIdle) && Leaf::new(vm).has_processes()) {
-        call_quiet(m, gc.by_ref(), own, Name::RomacsProcessIdle, read)?;
+    if processes && m.leaf((), |vm, ()| fboundp_at(vm, Known::RomacsProcessIdle) && Leaf::new(vm).has_processes()) {
+        call_quiet(m, gc.by_ref(), own, Known::RomacsProcessIdle, read)?;
         dispatched |= answered(m, own);
     }
-    if m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsIsolateIdle)
-        && (var(vm, Name::RomacsIsolates) != Value::NIL || var(vm, Name::RomacsIsolateWaiting) != Value::NIL)) {
-        call_quiet(m, gc.by_ref(), own, Name::RomacsIsolateIdle, read)?;
+    if m.leaf((), |vm, ()| fboundp_at(vm, Known::RomacsIsolateIdle)
+        && (var(vm, Known::RomacsIsolates) != Value::NIL || var(vm, Known::RomacsIsolateWaiting) != Value::NIL)) {
+        call_quiet(m, gc.by_ref(), own, Known::RomacsIsolateIdle, read)?;
         dispatched |= answered(m, own);
     }
     Ok(Output { dispatched })
@@ -91,9 +91,9 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
 /// waits for a command's keys outside any minibuffer read
 /// (`lisp/vm/process.el` runs them between commands only).
 fn background_due(vm: &mut Vm, (): ()) -> bool {
-    var(vm, Name::RomacsReadingCommandKeys) != Value::NIL
-        && var(vm, Name::RomacsMinibufLevel).integer_value().unwrap_or(0) == 0
-        && fboundp_at(vm, Name::RomacsProcessDispatchReady)
+    var(vm, Known::RomacsReadingCommandKeys) != Value::NIL
+        && var(vm, Known::RomacsMinibufLevel).integer_value().unwrap_or(0) == 0
+        && fboundp_at(vm, Known::RomacsProcessDispatchReady)
         && vm.background_processes_ready()
 }
 
@@ -121,7 +121,7 @@ fn seconds(vm: &mut Vm, value: Value) -> Option<f64> {
 }
 
 /// A variable holding a number, as float seconds.
-fn number(vm: &mut Vm, name: Name) -> Option<f64> {
+fn number(vm: &mut Vm, name: Known) -> Option<f64> {
     let value = var(vm, name);
     seconds(vm, value)
 }
@@ -129,9 +129,9 @@ fn number(vm: &mut Vm, name: Name) -> Option<f64> {
 /// keyboard.c `read_char`'s auto-save by event count: more than
 /// `auto-save-interval` input events, and at least 20, since the last.
 fn auto_save_due(vm: &mut Vm) -> bool {
-    let interval = var(vm, Name::AutoSaveInterval).integer_value().unwrap_or(0);
-    let events = var(vm, Name::NumNonmacroInputEvents).integer_value().unwrap_or(0);
-    let last = var(vm, Name::RomacsLastAutoSave).integer_value().unwrap_or(0);
+    let interval = var(vm, Known::AutoSaveInterval).integer_value().unwrap_or(0);
+    let events = var(vm, Known::NumNonmacroInputEvents).integer_value().unwrap_or(0);
+    let last = var(vm, Known::RomacsLastAutoSave).integer_value().unwrap_or(0);
     interval > 0 && events - last > interval.max(20)
 }
 
@@ -140,11 +140,11 @@ fn auto_save_due(vm: &mut Vm) -> bool {
 /// outside the minibuffer (four quarters up to about 50k), or None when
 /// there is nothing new to save.
 fn auto_save_delay(vm: &mut Vm) -> Done<Option<f64>> {
-    let events = var(vm, Name::NumNonmacroInputEvents).integer_value().unwrap_or(0);
-    let last = var(vm, Name::RomacsLastAutoSave).integer_value().unwrap_or(0);
-    let timeout = var(vm, Name::AutoSaveTimeout).integer_value().filter(|&t| t > 0);
+    let events = var(vm, Known::NumNonmacroInputEvents).integer_value().unwrap_or(0);
+    let last = var(vm, Known::RomacsLastAutoSave).integer_value().unwrap_or(0);
+    let timeout = var(vm, Known::AutoSaveTimeout).integer_value().filter(|&t| t > 0);
     let Some(timeout) = timeout else { return Ok(None) };
-    if var(vm, Name::Noninteractive) != Value::NIL || var(vm, Name::ExecutingKbdMacro) != Value::NIL || events <= last {
+    if var(vm, Known::Noninteractive) != Value::NIL || var(vm, Known::ExecutingKbdMacro) != Value::NIL || events <= last {
         return Ok(None);
     }
     // The size of the last buffer outside the minibuffer, which only this
@@ -152,9 +152,9 @@ fn auto_save_delay(vm: &mut Vm) -> Done<Option<f64>> {
     let minibuffer = Leaf::new(vm).windows().window_minibuffer_p(Value::NIL).map_err(|fault| super::signal(vm, fault))?;
     if minibuffer == Value::NIL {
         let shape = Leaf::new(vm).buffer_shape().map_err(|fault| super::signal(vm, fault))?;
-        put(vm, Name::RomacsLastNonMinibufferSize, Value::integer(shape.z - 1).unwrap_or(Value::NIL))?;
+        put(vm, Known::RomacsLastNonMinibufferSize, Value::integer(shape.z - 1).unwrap_or(Value::NIL))?;
     }
-    let mut size = 1 + (var(vm, Name::RomacsLastNonMinibufferSize).integer_value().unwrap_or(0) >> 8);
+    let mut size = 1 + (var(vm, Known::RomacsLastNonMinibufferSize).integer_value().unwrap_or(0) >> 8);
     let mut level = 0;
     while size > 64 {
         level += 1;
@@ -170,8 +170,8 @@ fn auto_save_delay(vm: &mut Vm) -> Done<Option<f64>> {
 /// a wait inside Lisp, counts only the objects allocated (all a collection
 /// there reclaims). Some(0.0) to collect now, Some(seconds) until then.
 fn collect_due(vm: &mut Vm, in_lisp: bool) -> Option<f64> {
-    let delay = number(vm, Name::RomacsGcIdleDelay)?;
-    let factor = var(vm, Name::RomacsGcIdleFactor).integer_value().filter(|&f| f >= 0)?;
+    let delay = number(vm, Known::RomacsGcIdleDelay)?;
+    let factor = var(vm, Known::RomacsGcIdleFactor).integer_value().filter(|&f| f >= 0)?;
     let idle = idle_seconds(vm)?;
     if input_waits(vm) { return None; }
     let share = if in_lisp {
@@ -194,13 +194,13 @@ fn timers<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, start: boo
     if start {
         start_idle(m, gc.by_ref(), own)?;
         if m.leaf((), |vm, ()| safepoint_due(vm)) {
-            call_into(m, gc.by_ref(), own, Name::RomacsSafepoint, (), |_, ()| Args::none())?;
+            call_into(m, gc.by_ref(), own, Known::RomacsSafepoint, (), |_, ()| Args::none())?;
         }
     }
     let due = m.leaf((), |vm, ()| vm.next_timer_deadline().map(|due| due.map(|left| left.as_secs_f64())).map_err(|error| escape(vm, error)))?;
     match due {
         Some(left) if left <= 0.0 => {
-            call_quiet(m, gc, own, Name::RomacsTimerCheck, quiet)?;
+            call_quiet(m, gc, own, Known::RomacsTimerCheck, quiet)?;
             Ok((true, m.leaf(own, |vm, own| seconds(vm, vm.rooted(own, VALUE)))))
         }
         due => Ok((false, due)),
@@ -214,7 +214,7 @@ fn start_idle<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()
     let redefined = m.leaf((), |vm, ()| {
         crate::prim::prims::timer::start_idle(&mut Leaf::new(vm)).map(|f| f.is_some()).map_err(|fault| super::signal(vm, fault))
     })?;
-    if redefined { call_into(m, gc, own, Name::InternalTimerStartIdle, (), |_, ()| Args::none())?; }
+    if redefined { call_into(m, gc, own, Known::InternalTimerStartIdle, (), |_, ()| Args::none())?; }
     Ok(())
 }
 
@@ -252,11 +252,11 @@ fn pass_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, auto_save
     let (timers_ran, timer_delay) = timers(m, gc.by_ref(), own, true, false)?;
     let mut saved = false;
     let mut save_delay = None;
-    if auto_save && m.leaf((), |vm, ()| fboundp_at(vm, Name::RomacsAutoSave)) {
+    if auto_save && m.leaf((), |vm, ()| fboundp_at(vm, Known::RomacsAutoSave)) {
         match m.leaf((), |vm, ()| idle_save_due(vm))? {
             Some(left) if left > 0.0 => save_delay = Some(left),
             Some(_) => {
-                call_into(m, gc.by_ref(), own, Name::RomacsAutoSave, (), |_, ()| Args::none())?;
+                call_into(m, gc.by_ref(), own, Known::RomacsAutoSave, (), |_, ()| Args::none())?;
                 saved = true;
             }
             None => {}
@@ -264,7 +264,7 @@ fn pass_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, auto_save
     }
     let ran = output.dispatched || timers_ran || saved;
     let (message, collect) = m.leaf(ran, |vm, ran| {
-        let shown = var(vm, Name::RomacsEchoShown);
+        let shown = var(vm, Known::RomacsEchoShown);
         let message = vm.current_message().unwrap_or(Value::NIL) != shown;
         let collect = if ran || message { None } else { collect_due(vm, false) };
         (message, collect)
@@ -301,9 +301,9 @@ pub(super) fn host_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, s
 }
 
 fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, seconds: Option<f64>) -> Done<()> {
-    let reading = m.leaf((), |vm, ()| var(vm, Name::RomacsReadingCommandKeys) != Value::NIL);
-    if reading && m.leaf((), |vm, ()| auto_save_due(vm) && !input_waits(vm) && fboundp_at(vm, Name::RomacsAutoSave)) {
-        call_into(m, gc.by_ref(), own, Name::RomacsAutoSave, (), |_, ()| Args::none())?;
+    let reading = m.leaf((), |vm, ()| var(vm, Known::RomacsReadingCommandKeys) != Value::NIL);
+    if reading && m.leaf((), |vm, ()| auto_save_due(vm) && !input_waits(vm) && fboundp_at(vm, Known::RomacsAutoSave)) {
+        call_into(m, gc.by_ref(), own, Known::RomacsAutoSave, (), |_, ()| Args::none())?;
     }
     let sit = if reading && seconds.is_none() { m.leaf((), |vm, ()| auto_save_delay(vm))? } else { None };
     pointer_input(m, gc.by_ref(), own, seconds, sit)?;
@@ -312,19 +312,19 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
         let quit = event.integer_value() == Some(7);
         let mut recorded = false;
         if event == Value::NIL && !sit
-            && let unread = var(vm, Name::UnreadCommandEvents)
+            && let unread = var(vm, Known::UnreadCommandEvents)
             && let Some((head, rest)) = Leaf::new(vm).pair(unread) {
             event = head;
             if let Some((tag, inner)) = Leaf::new(vm).pair(event) {
                 if tag == Value::TRUE {
                     event = inner;
-                } else if tag == symbol(vm, Name::NoRecord) {
+                } else if tag == vm.known_symbol(Known::NoRecord) {
                     event = inner;
                     recorded = true;
                 }
             }
             vm.set_rooted(own, EVENT, event);
-            super::store(vm, at, Name::UnreadCommandEvents, rest)?;
+            super::store(vm, at, Known::UnreadCommandEvents, rest)?;
         }
         let event = vm.rooted(own, EVENT);
         vm.reads.act(at).result = if event == Value::NIL {
@@ -346,15 +346,15 @@ fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, sec
         host_char(m, gc.by_ref(), own, left, sit)?;
         let pointer = m.leaf(own, |vm, own| {
             let event = vm.rooted(own, EVENT);
-            let pointer = Leaf::new(vm).pair(event).is_some_and(|(head, _)| head == symbol(vm, Name::RomacsPointer));
+            let pointer = Leaf::new(vm).pair(event).is_some_and(|(head, _)| head == vm.known_symbol(Known::RomacsPointer));
             // A key ends a run of clicks or turns (button_down_time = 0).
-            if !pointer && event != Value::NIL && var(vm, Name::RomacsPointerLast) != Value::NIL {
-                put(vm, Name::RomacsPointerLast, Value::NIL)?;
+            if !pointer && event != Value::NIL && var(vm, Known::RomacsPointerLast) != Value::NIL {
+                put(vm, Known::RomacsPointerLast, Value::NIL)?;
             }
             Ok(pointer)
         })?;
         if !pointer { return Ok(()); }
-        call_into(m, gc.by_ref(), own, Name::RomacsPointerEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+        call_into(m, gc.by_ref(), own, Known::RomacsPointerEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
         let event = m.leaf(own, |vm, own| {
             let event = vm.rooted(own, VALUE);
             vm.set_rooted(own, EVENT, event);
@@ -378,7 +378,7 @@ fn duration(seconds: f64) -> Duration {
 fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
     let timers = m.leaf(own, |vm, own| {
         vm.set_rooted(own, EVENT, Value::NIL);
-        fboundp_at(vm, Name::RomacsTimerRun)
+        fboundp_at(vm, Known::RomacsTimerRun)
     });
     let idle = timers && seconds.is_none();
     if idle { start_idle(m, gc.by_ref(), own)?; }
@@ -412,7 +412,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
             && !m.leaf((), |vm, ()| input_waits(vm)) {
             save_at = None;
             shown = None;
-            call_quiet(m, gc.by_ref(), own, Name::RomacsAutoSave, true)?;
+            call_quiet(m, gc.by_ref(), own, Known::RomacsAutoSave, true)?;
         }
         let now = crate::host::monotonic();
         let left = end.map(|end| end.saturating_duration_since(now));
@@ -424,7 +424,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // ripe already gives 0 and another round, so a timer that keeps
         // rescheduling itself never starves the keyboard or the limit.
         let (ran, delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
-            let ran = if timers { var(vm, Name::RomacsTimersRun).integer_value().unwrap_or(0) } else { 0 };
+            let ran = if timers { var(vm, Known::RomacsTimersRun).integer_value().unwrap_or(0) } else { 0 };
             let delay = if timers { vm.next_timer_deadline().ok().flatten().map(|d| d.as_secs_f64()) } else { None };
             let collect = if may_collect { collect_due(vm, true) } else { None };
             (ran, delay, collect)
@@ -443,7 +443,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // A collection held or abandoned for a key is not tried again in
         // this wait.
         if collect == Some(0.0) && current {
-            call_quiet(m, gc.by_ref(), own, Name::RomacsCollectIdle, true)?;
+            call_quiet(m, gc.by_ref(), own, Known::RomacsCollectIdle, true)?;
             if !answered(m, own) { collect_ok = false; }
         }
         let limit = match (delay, left) {
@@ -457,7 +457,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // what the binding changed. It quits as the read's caller does, as
         // GNU runs it outside the wait.
         if m.leaf(own, |vm, own| special(vm, vm.rooted(own, EVENT))) {
-            call_into(m, gc.by_ref(), own, Name::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
+            call_into(m, gc.by_ref(), own, Known::RomacsSpecialEvent, own, |vm, own| Args::one(vm.rooted(own, EVENT)))?;
             m.leaf(own, |vm, own| vm.set_rooted(own, EVENT, Value::NIL));
             shown = None;
         }
@@ -474,18 +474,18 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
 /// the debugger in the host's wait, which quits as the read's caller does.
 fn event<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame, limit: Option<f64>, current: bool) -> Done<()> {
     let taken = m.leaf(own, |vm, own| {
-        let flagged = var(vm, Name::QuitFlag) == Value::TRUE;
+        let flagged = var(vm, Known::QuitFlag) == Value::TRUE;
         let mut event = crate::prim::prims::keyboard::user_signal(&mut Leaf::new(vm));
-        let debugging = !flagged && var(vm, Name::QuitFlag) == Value::TRUE;
+        let debugging = !flagged && var(vm, Known::QuitFlag) == Value::TRUE;
         if event == Value::NIL && flagged && !debugging {
-            put(vm, Name::QuitFlag, Value::NIL)?;
+            put(vm, Known::QuitFlag, Value::NIL)?;
             event = Value::integer(7).unwrap_or(Value::NIL);
         }
         vm.set_rooted(own, EVENT, event);
         Ok(event != Value::NIL)
     })?;
     if taken { return Ok(()); }
-    call_into(m, gc, own, Name::RomacsHostEvent, (limit, current), |vm, (limit, current)| {
+    call_into(m, gc, own, Known::RomacsHostEvent, (limit, current), |vm, (limit, current)| {
         let seconds = limit.map_or(Value::NIL, |limit| Leaf::new(vm).float(limit));
         Args::two(seconds, if current { Value::TRUE } else { Value::NIL })
     })?;
@@ -504,7 +504,7 @@ fn special(vm: &mut Vm, event: Value) -> bool {
         None if event != Value::NIL && event.integer_value().is_none() && Leaf::new(vm).kind(event) == crate::prim::Kind::Symbol => event,
         None => return false,
     };
-    let map = var(vm, Name::SpecialEventMap);
+    let map = var(vm, Known::SpecialEventMap);
     // A binding only a menu filter could tell is none: no such map is made.
     vm.lookup_one_event(map, head, false, false).is_ok_and(|binding| binding != Value::NIL)
 }

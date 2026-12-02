@@ -10,21 +10,7 @@
 //! is called in Lisp, where advice and the debugger see it.
 use super::{Fault, Leaf, Next, Step, Value};
 
-/// The symbols read here, by `Vm::timer_slots` index.
-pub(crate) const TIMER_SLOT_NAMES: [&str; 6] = [
-    "timer-list",
-    "timer-idle-list",
-    "romacs-timer-pass-budget",
-    "unread-command-events",
-    "internal-timer-start-idle",
-    "romacs--timer-run",
-];
-const TIMER_LIST: usize = 0;
-const TIMER_IDLE_LIST: usize = 1;
-const PASS_BUDGET: usize = 2;
-const UNREAD_COMMAND_EVENTS: usize = 3;
-const INTERNAL_TIMER_START_IDLE: usize = 4;
-const TIMER_RUN: usize = 5;
+use crate::known::Known;
 
 defsubr! { name = "current-idle-time", gnu = "keyboard.c:4949", effect = Reads,
 fn current_idle_time(cx) {
@@ -149,8 +135,8 @@ fn choose(cx: &Leaf<'_>, ordinary: Option<(Value, i64)>, idle: Option<(Value, i6
 /// while Emacs is idle (nil otherwise). A void list is empty: a VM without
 /// `timer.el` has no timers.
 fn live_lists(cx: &mut Leaf<'_>) -> Result<(Value, Value), Fault> {
-    let timers = cx.timer_value(TIMER_LIST)?.unwrap_or(Value::NIL);
-    let idle_timers = if cx.idle_since().is_some() { cx.timer_value(TIMER_IDLE_LIST)?.unwrap_or(Value::NIL) } else { Value::NIL };
+    let timers = cx.known_value(Known::TimerList)?.unwrap_or(Value::NIL);
+    let idle_timers = if cx.idle_since().is_some() { cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL) } else { Value::NIL };
     Ok((timers, idle_timers))
 }
 
@@ -285,14 +271,14 @@ fn answer(cx: &mut Leaf<'_>, idle_form: bool, ran: bool, due: Due) -> Next {
 
 /// Run TIMER through `romacs--timer-run`, then go on with the pass.
 fn run(cx: &mut Leaf<'_>, timer: Value, saved: Vec<Value>) -> Step {
-    let f = cx.timer_symbol(TIMER_RUN);
+    let f = cx.known_symbol(Known::RomacsTimerRun);
     let args = cx.step_vec(&[timer]);
     Step::Call { f, args, then: ran, saved }
 }
 
 fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let idle_form = saved[IDLE_FORM] != Value::NIL;
-    if let Some(budget) = cx.timer_value(PASS_BUDGET)?.filter(|&budget| budget != Value::NIL) {
+    if let Some(budget) = cx.known_value(Known::RomacsTimerPassBudget)?.filter(|&budget| budget != Value::NIL) {
         let budget_micros = micros(cx, budget)?;
         let spent = now_nanos() / 1000 - saved[START].integer_value().unwrap_or(0);
         if spent > budget_micros && input_pending(cx)? {
@@ -313,7 +299,7 @@ fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `input-pending-p`: requeued input, or the host's.
 pub(crate) fn input_pending(cx: &mut Leaf<'_>) -> Result<bool, Fault> {
-    let unread = cx.timer_value(UNREAD_COMMAND_EVENTS)?.unwrap_or(Value::NIL);
+    let unread = cx.known_value(Known::UnreadCommandEvents)?.unwrap_or(Value::NIL);
     Ok(unread != Value::NIL || cx.host_input_pending())
 }
 
@@ -342,7 +328,7 @@ fn timer_start_idle(cx) -> Step {
 pub(crate) fn start_idle(cx: &mut Leaf<'_>) -> Result<Option<Value>, Fault> {
     if cx.idle_since().is_some() { return Ok(None); }
     cx.set_idle_since(Some(crate::host::monotonic()));
-    let f = cx.timer_symbol(INTERNAL_TIMER_START_IDLE);
+    let f = cx.known_symbol(Known::InternalTimerStartIdle);
     let definition = cx.symbol_function(f)?;
     if definition == Value::NIL { return Ok(None); }
     if crate::prim::name(definition) != Some("internal-timer-start-idle") { return Ok(Some(f)); }
@@ -378,7 +364,7 @@ fn internal_timer_start_idle(cx) {
 
 /// Clear the triggered flag of each timer of `timer-idle-list`.
 fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
-    let mut list = cx.timer_value(TIMER_IDLE_LIST)?.unwrap_or(Value::NIL);
+    let mut list = cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL);
     let first_slot = integer(0)?;
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.

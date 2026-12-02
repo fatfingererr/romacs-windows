@@ -274,8 +274,8 @@ mod leaf {
     impl Kind {
         /// What `type-of` names a value of this kind: None for a record,
         /// whose type is its own slot, and for what is no Lisp object.
-        pub(crate) fn type_name(self) -> Option<crate::type_names::TypeName> {
-            use crate::type_names::TypeName as T;
+        pub(crate) fn type_name(self) -> Option<crate::known::Known> {
+            use crate::known::Known as T;
             Some(match self {
                 Kind::Integer | Kind::Bignum => T::Integer,
                 Kind::Symbol => T::Symbol,
@@ -1798,10 +1798,8 @@ mod leaf {
         pub fn form_value(&mut self, form: &Form) -> std::result::Result<Value, Fault> {
             self.vm.literal(form).map_err(Fault::Error)
         }
-        /// The symbol `type-of` answers for T, interned once per VM.
-        pub(crate) fn type_symbol(&mut self, t: crate::type_names::TypeName) -> Value { self.vm.type_symbol(t) }
-        /// The list head H's symbol, interned once per VM.
-        pub(crate) fn head_symbol(&mut self, h: crate::head_symbols::Head) -> Value { self.vm.head_symbol(h) }
+        /// The symbol K names, interned once per VM.
+        pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -2340,7 +2338,7 @@ pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i
 /// refusals, `frozen/seed.rs`); a record by its kind alone.
 pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {
     let kind = Leaf::new(vm).kind(v);
-    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::type_names::TypeName::name)
+    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
 }
 
 pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {

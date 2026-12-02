@@ -12,7 +12,7 @@
 //! order, so each watcher runs where the Lisp reader's `setq` ran it.
 use super::keyremap::{self, FKEY, KEYTRAN, Scan};
 use super::read_char::{self, CharArgs};
-use super::{Done, M, Name, Store, call, escape, signal, step, store, symbol, var};
+use super::{Done, M, Known, Store, call, escape, signal, step, store, var};
 use crate::brand::Gc;
 use crate::gc::RootFrame;
 use crate::keymap::{KeyWalk, Walked};
@@ -191,13 +191,13 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
         let (continue_echo, dont_downcase_last, can_return, cmd_loop) = (flag(1), flag(2), flag(3), flag(4));
         // `read_key_sequence` (keyboard.c:10993): an interactive read shows
         // PROMPT now, unlogged.
-        let show = prompt != Value::NIL && var(vm, Name::ExecutingKbdMacro) == Value::NIL && var(vm, Name::Noninteractive) == Value::NIL;
+        let show = prompt != Value::NIL && var(vm, Known::ExecutingKbdMacro) == Value::NIL && var(vm, Known::Noninteractive) == Value::NIL;
         Ok((continue_echo, cmd_loop, (dont_downcase_last, false, can_return), show.then(|| vm.root_frame(&[prompt]))))
     })?;
     if let Some(prompt) = prompt {
         let shown = super::call_bound(m, gc.by_ref(), at, &["message-log-max"], &prompt, |_, _| Ok(vec![Value::NIL]), |vm, prompt| {
             let format = vm.make_lisp_string(b"%s".to_vec(), false);
-            Ok(vec![symbol(vm, Name::Message), format, vm.rooted(prompt, 0)])
+            Ok(vec![vm.known_symbol(Known::Message), format, vm.rooted(prompt, 0)])
         });
         m.leaf(prompt, Vm::drop_frame);
         shown?;
@@ -235,9 +235,9 @@ pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: 
 /// `romacs--sequence-end-functions`, with an escape pending (ESCAPING)
 /// kept across them.
 fn end_hooks<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, escaping: bool) -> Done<()> {
-    if !m.leaf((), |vm, ()| var(vm, Name::RomacsSequenceEndFunctions) != Value::NIL) { return Ok(()); }
+    if !m.leaf((), |vm, ()| var(vm, Known::RomacsSequenceEndFunctions) != Value::NIL) { return Ok(()); }
     let frame = m.leaf((), |vm, ()| {
-        let hooks = [symbol(vm, Name::RunHooks), symbol(vm, Name::RomacsSequenceEndFunctions)];
+        let hooks = [vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceEndFunctions)];
         vm.root_frame(&hooks)
     });
     let then = |vm: &mut Vm, (): (), value: crate::Result<Value>| value.map(|_| ()).map_err(|error| escape(vm, error));
@@ -273,9 +273,9 @@ fn body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame
 
 /// The read's start: its scans over the translation maps.
 fn begin(vm: &mut Vm, depth: usize) {
-    let indec = var(vm, Name::InputDecodeMap);
-    let fkey = if var_bound(vm, Name::LocalFunctionKeyMap) { var(vm, Name::LocalFunctionKeyMap) } else { var(vm, Name::FunctionKeyMap) };
-    let keytran = var(vm, Name::KeyTranslationMap);
+    let indec = var(vm, Known::InputDecodeMap);
+    let fkey = if var_bound(vm, Known::LocalFunctionKeyMap) { var(vm, Known::LocalFunctionKeyMap) } else { var(vm, Known::FunctionKeyMap) };
+    let keytran = var(vm, Known::KeyTranslationMap);
     let keys_start = vm.streams().keys(vm.stream()).len();
     vm.store_stream(Store::SingleStart(keys_start));
     let f = frame(vm, depth);
@@ -284,8 +284,8 @@ fn begin(vm: &mut Vm, depth: usize) {
 }
 
 /// Whether the variable NAME is bound.
-fn var_bound(vm: &mut Vm, name: Name) -> bool {
-    let slot = super::slot_of(vm, name);
+fn var_bound(vm: &mut Vm, name: Known) -> bool {
+    let slot = vm.known_slot(name);
     vm.variable_value(slot).is_ok_and(|value| value != Value::UNBOUND)
 }
 
@@ -297,7 +297,7 @@ fn replay(vm: &mut Vm, depth: usize) -> Done<()> {
     f.n = 0;
     f.first_unbound = usize::MAX;
     f.checkpoint = None;
-    store(vm, depth, Name::LastNonmenuEvent, Value::NIL)
+    store(vm, depth, Known::LastNonmenuEvent, Value::NIL)
 }
 
 /// After `replay`: the command keys cut back to the read's start, and with
@@ -312,7 +312,7 @@ fn replay_maps(vm: &mut Vm, depth: usize) -> Done<()> {
         return take_maps(vm, depth, first, second.unwrap_or(Value::NIL));
     }
     // Until the first event: a keymap, so the loop reads it.
-    let keymap = symbol(vm, Name::Keymap);
+    let keymap = vm.known_symbol(Known::Keymap);
     let binding = Leaf::new(vm).cons(keymap, Value::NIL);
     let f = frame(vm, depth);
     f.binding = binding;
@@ -323,14 +323,14 @@ fn replay_maps(vm: &mut Vm, depth: usize) -> Done<()> {
 /// GNU `active_maps (FIRST, SECOND)`: the active maps where a click among
 /// them happened, else at point, as the binding to follow.
 fn take_maps(vm: &mut Vm, depth: usize, first: Value, second: Value) -> Done<()> {
-    let click = [symbol(vm, Name::EventKind), symbol(vm, Name::MouseClick)];
+    let click = [vm.known_symbol(Known::EventKind), vm.known_symbol(Known::MouseClick)];
     let mut cx = Leaf::new(vm);
     let position = match click_start(&mut cx, click, first) {
         Value::NIL if cx.kind(first) == Kind::Symbol && first != Value::NIL && second != Value::NIL => click_start(&mut cx, click, second),
         position => position,
     };
     let maps = vm.current_active_maps(true, position).map_err(|fault| signal(vm, fault))?;
-    let keymap = symbol(vm, Name::Keymap);
+    let keymap = vm.known_symbol(Known::Keymap);
     let binding = Leaf::new(vm).cons(keymap, maps);
     let callouts = vm.reads.callouts;
     let f = frame(vm, depth);
@@ -427,7 +427,7 @@ fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
         vm.store_stream(Store::PushKey(key));
         return None;
     }
-    if var(vm, Name::ExecutingKbdMacro) != Value::NIL && read_char::at_end_of_macro(vm) && !read_char::unread_p(vm) {
+    if var(vm, Known::ExecutingKbdMacro) != Value::NIL && read_char::at_end_of_macro(vm) && !read_char::unread_p(vm) {
         frame(vm, depth).state = State::End;
         return Some(false);
     }
@@ -439,10 +439,10 @@ fn reread(vm: &mut Vm, depth: usize) -> Option<bool> {
 /// see a change in the wait.
 fn prepare_read(vm: &mut Vm, depth: usize) -> RootFrame {
     let f = frame(vm, depth);
-    if f.command && f.n > 0 && var(vm, Name::RomacsPrefixHelpFunctions) != Value::NIL {
+    if f.command && f.n > 0 && var(vm, Known::RomacsPrefixHelpFunctions) != Value::NIL {
         let checkpoint = checkpoint(vm, depth);
-        let clean = var(vm, Name::UnreadCommandEvents) == Value::NIL && var(vm, Name::ExecutingKbdMacro) == Value::NIL
-            && var(vm, Name::InhibitRecordChar) == Value::NIL;
+        let clean = var(vm, Known::UnreadCommandEvents) == Value::NIL && var(vm, Known::ExecutingKbdMacro) == Value::NIL
+            && var(vm, Known::InhibitRecordChar) == Value::NIL;
         let f = frame(vm, depth);
         f.checkpoint = Some(Box::new(checkpoint));
         f.clean = clean;
@@ -452,8 +452,8 @@ fn prepare_read(vm: &mut Vm, depth: usize) -> RootFrame {
 }
 
 fn checkpoint(vm: &mut Vm, depth: usize) -> Checkpoint {
-    let nonmenu = var(vm, Name::LastNonmenuEvent);
-    let macro_events = if var(vm, Name::DefiningKbdMacro) == Value::NIL { Value::NIL } else { var(vm, Name::RomacsKbdMacroEvents) };
+    let nonmenu = var(vm, Known::LastNonmenuEvent);
+    let macro_events = if var(vm, Known::DefiningKbdMacro) == Value::NIL { Value::NIL } else { var(vm, Known::RomacsKbdMacroEvents) };
     let (keys, single_start) = (vm.streams().keys(vm.stream()).to_vec(), vm.streams().single_key_start(vm.stream()));
     let f = frame(vm, depth);
     Checkpoint { n: f.n, mock: f.mock, binding: f.binding, maps: f.maps, maps_at: f.maps_at, first_taken: f.first_taken,
@@ -465,10 +465,10 @@ fn checkpoint(vm: &mut Vm, depth: usize) -> Checkpoint {
 /// its maps (GNU's second point) or, after a buffer change in the wait, a
 /// replay (the third). False to read again (a delayed `switch-frame`).
 fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: RootFrame) -> Done<bool> {
-    let method = m.leaf((), |vm, ()| var(vm, Name::LastNonmenuEvent) == Value::NIL);
+    let method = m.leaf((), |vm, ()| var(vm, Known::LastNonmenuEvent) == Value::NIL);
     let read = read_char::read_char(m, gc.by_ref(), depth, CharArgs { seconds: None, method, keymap_read: true });
     // `quit-flag` first, then the event classified as its watcher left it.
-    let cleared = if read.is_ok() { step(m, gc.by_ref(), depth, depth, |vm, depth| store(vm, depth, Name::QuitFlag, Value::NIL)) } else { Ok(()) };
+    let cleared = if read.is_ok() { step(m, gc.by_ref(), depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL)) } else { Ok(()) };
     let kept = m.leaf((depth, read.is_ok() && cleared.is_ok()), |vm, (depth, ok)| {
         if !ok { return false; }
         let key = vm.reads.act(depth).result;
@@ -488,17 +488,17 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
     read?;
     cleared?;
     if !kept { return Ok(false); }
-    if m.leaf((), |vm, ()| var(vm, Name::RomacsKeyReadFunctions) != Value::NIL) {
+    if m.leaf((), |vm, ()| var(vm, Known::RomacsKeyReadFunctions) != Value::NIL) {
         call(m, gc.by_ref(), depth, depth, |vm, depth| {
             let key = frame(vm, depth).key;
-            Ok(vec![symbol(vm, Name::RunHookWithArgs), symbol(vm, Name::RomacsKeyReadFunctions), key])
+            Ok(vec![vm.known_symbol(Known::RunHookWithArgs), vm.known_symbol(Known::RomacsKeyReadFunctions), key])
         })?;
     }
     // Once per sequence, after its first event and before it is looked up:
     // a choice of keymaps made here holds for the whole sequence.
     if !m.leaf(depth, |vm, depth| std::mem::replace(&mut frame(vm, depth).started, true))
-        && m.leaf((), |vm, ()| var(vm, Name::RomacsSequenceStartFunctions) != Value::NIL) {
-        call(m, gc.by_ref(), depth, (), |vm, ()| Ok(vec![symbol(vm, Name::RunHooks), symbol(vm, Name::RomacsSequenceStartFunctions)]))?;
+        && m.leaf((), |vm, ()| var(vm, Known::RomacsSequenceStartFunctions) != Value::NIL) {
+        call(m, gc.by_ref(), depth, (), |vm, ()| Ok(vec![vm.known_symbol(Known::RunHooks), vm.known_symbol(Known::RomacsSequenceStartFunctions)]))?;
     }
     m.leaf((depth, changed), |vm, (depth, changed)| {
         let f = frame(vm, depth);
@@ -519,7 +519,7 @@ fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: Ro
 fn switch_frame_p(vm: &mut Vm, key: Value) -> bool {
     let cx = Leaf::new(vm);
     let Some((head, _)) = cx.pair(key) else { return false };
-    head == symbol(vm, Name::SwitchFrame) || head == symbol(vm, Name::SelectWindow)
+    head == vm.known_symbol(Known::SwitchFrame) || head == vm.known_symbol(Known::SelectWindow)
 }
 
 /// A click in a mode line, header line or margin is looked up after its
@@ -560,7 +560,7 @@ fn lookup<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         f.first_unbound = if binding == Value::NIL { f.first_unbound.min(f.n) } else { f.first_unbound.max(f.n + 1) };
         f.n += 1;
         let key = f.key;
-        store(vm, depth, Name::LastNonmenuEvent, key)
+        store(vm, depth, Known::LastNonmenuEvent, key)
     })?;
     m.leaf(depth, |vm, depth| {
         let (keys, n) = (vm.streams().keys(vm.stream()).len(), frame(vm, depth).n);
@@ -698,7 +698,7 @@ fn fallbacks<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
         let f = frame(vm, depth);
         let (binding, key, n, settled) = (f.binding, f.key, f.n, f.scans[KEYTRAN].start >= f.n);
         if binding != Value::NIL { return false; }
-        let lower = if var(vm, Name::TranslateUpperCaseKeyBindings) == Value::NIL { None } else { unshifted(vm, key) };
+        let lower = if var(vm, Known::TranslateUpperCaseKeyBindings) == Value::NIL { None } else { unshifted(vm, key) };
         let integer = key.integer_value().is_some();
         // keyboard.c's integer upcase or shift fallback comes first.
         if let (true, Some(lower)) = (settled && integer, lower) {
@@ -749,7 +749,7 @@ fn unshifted(vm: &mut Vm, event: Value) -> Option<Value> {
 /// `help-event-list`.
 fn help_event_p(vm: &mut Vm, event: Value) -> bool {
     let head = Leaf::new(vm).pair(event).map_or(event, |(head, _)| head);
-    let (help_char, list) = (var(vm, Name::HelpChar), var(vm, Name::HelpEventList));
+    let (help_char, list) = (var(vm, Known::HelpChar), var(vm, Known::HelpEventList));
     let cx = Leaf::new(vm);
     if cx.eql(head, help_char) { return true; }
     let mut tail = list;
@@ -774,14 +774,14 @@ fn prefix_help<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<
         call(m, gc.by_ref(), depth, depth, |vm, depth| {
             let f = frame(vm, depth);
             let (prefix, key) = (f.keybuf[..f.n - 1].to_vec(), f.key);
-            let (run, hook) = (symbol(vm, Name::RunHookWithArgsUntilSuccess), symbol(vm, Name::RomacsPrefixHelpFunctions));
+            let (run, hook) = (vm.known_symbol(Known::RunHookWithArgsUntilSuccess), vm.known_symbol(Known::RomacsPrefixHelpFunctions));
             Ok(vec![run, hook, Leaf::new(vm).vector(&prefix), key])
         })?;
         m.leaf(depth, |vm, depth| vm.reads.act(depth).result != Value::NIL)
     };
     if taken { return restore(m, gc, depth); }
     m.leaf(depth, |vm, depth| {
-        let help = var(vm, Name::PrefixHelpCommand);
+        let help = var(vm, Known::PrefixHelpCommand);
         let f = frame(vm, depth);
         f.help = help;
         f.state = State::Help;
@@ -797,10 +797,10 @@ fn restore<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> 
     step(m, gc.by_ref(), depth, depth, |vm, depth| {
         let f = frame(vm, depth);
         let (Some(macro_events), key) = (f.checkpoint.as_ref().map(|c| c.macro_events), f.key) else { return Ok(()) };
-        if var(vm, Name::DefiningKbdMacro) == Value::NIL { return Ok(()); }
-        let events = var(vm, Name::RomacsKbdMacroEvents);
+        if var(vm, Known::DefiningKbdMacro) == Value::NIL { return Ok(()); }
+        let events = var(vm, Known::RomacsKbdMacroEvents);
         let unstored = Leaf::new(vm).pair(events).is_some_and(|(head, rest)| head == key && rest == macro_events);
-        if unstored { store(vm, depth, Name::RomacsKbdMacroEvents, macro_events)?; }
+        if unstored { store(vm, depth, Known::RomacsKbdMacroEvents, macro_events)?; }
         Ok(())
     })?;
     step(m, gc.by_ref(), depth, depth, |vm, depth| {
@@ -814,7 +814,7 @@ fn restore<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<()> 
         let nonmenu = c.nonmenu;
         // The keys come back last (`restore`'s third leaf).
         f.checkpoint = Some(c);
-        store(vm, depth, Name::LastNonmenuEvent, nonmenu)
+        store(vm, depth, Known::LastNonmenuEvent, nonmenu)
     })?;
     m.leaf(depth, |vm, depth| {
         let Some(c) = frame(vm, depth).checkpoint.take() else { return };
@@ -838,7 +838,7 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
             f.shift_translated = false;
         }
         // GNU's C sets it, telling no watcher (`command-loop-tests-step-watcher-shift-translated`).
-        if f.shift_translated { super::put(vm, super::Name::ThisCommandKeysShiftTranslated, Value::TRUE)?; }
+        if f.shift_translated { super::put(vm, super::Known::ThisCommandKeysShiftTranslated, Value::TRUE)?; }
         Ok(())
     })?;
     let command = step(m, gc.by_ref(), depth, depth, |vm, depth| {
@@ -856,13 +856,13 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
         vm.set_unread_switch_frame(delayed);
         vm.store_stream(Store::RawKeys(&raw));
         vm.reads.act(depth).result = command;
-        store(vm, depth, Name::RomacsKeySequenceCommand, command)?;
+        store(vm, depth, Known::RomacsKeySequenceCommand, command)?;
         Ok(command != Value::NIL && Leaf::new(vm).kind(command) == Kind::Symbol)
     })?;
     if command { remap(m, gc.by_ref(), depth)? } else { m.leaf(depth, |vm, depth| vm.reads.act(depth).result = Value::NIL) }
     step(m, gc, depth, depth, |vm, depth| {
         let remapped = vm.reads.act(depth).result;
-        store(vm, depth, Name::RomacsKeySequenceRemapped, remapped)
+        store(vm, depth, Known::RomacsKeySequenceRemapped, remapped)
     })?;
     m.leaf((depth, out), |vm, (depth, out)| {
         let f = frame(vm, depth);
@@ -878,14 +878,14 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFra
 pub(super) fn undefined<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
     let known = m.leaf(depth, |vm, depth| {
         let binding = frame(vm, depth).binding;
-        if binding == Value::NIL || binding == symbol(vm, Name::Undefined) { return Some(true); }
+        if binding == Value::NIL || binding == vm.known_symbol(Known::Undefined) { return Some(true); }
         if Leaf::new(vm).kind(binding) != Kind::Symbol { return Some(false); }
         vm.reads.act(depth).result = binding;
         None
     });
     if let Some(known) = known { return Ok(known); }
     remap(m, gc, depth)?;
-    Ok(m.leaf(depth, |vm, depth| { let undefined = symbol(vm, Name::Undefined); vm.reads.act(depth).result == undefined }))
+    Ok(m.leaf(depth, |vm, depth| { let undefined = vm.known_symbol(Known::Undefined); vm.reads.act(depth).result == undefined }))
 }
 
 /// `command-remapping` of the command in the activation's result, at point:
@@ -917,7 +917,7 @@ fn remap<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
             (f.maps, f.maps_at) = (maps, Some(callouts));
             maps
         };
-        Ok((maps, [symbol(vm, Name::Remap), command], 2, false))
+        Ok((maps, [vm.known_symbol(Known::Remap), command], 2, false))
     });
     m.leaf((depth, command, callouts, walked.is_ok()), |vm, (depth, command, callouts, walked)| {
         let [command] = vm.release_frame(command);
@@ -971,7 +971,7 @@ fn walked_to(vm: &mut Vm, at: usize, walked: crate::Result<(KeyWalk, Walked)>) -
         Ok((walk, Walked::Filter { filter, object })) => {
             let values = walk.values(vm);
             vm.reads.act(at).walk = values;
-            let call = symbol(vm, Name::RomacsMenuFilter);
+            let call = vm.known_symbol(Known::RomacsMenuFilter);
             Ok(Some(vm.root_frame(&[call, filter, object])))
         }
     }

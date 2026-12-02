@@ -6,7 +6,7 @@
 //! (PRIMITIVE-DOCTRINE section 3): every Value needed after a callback is a
 //! saved register of the continuation activation, never a Rust local.
 use super::*;
-use crate::insdel::Typing;
+use crate::known::Known;
 use crate::prim::leaf::Kind;
 
 fn symbolp(cx: &Leaf<'_>, v: Value) -> bool {
@@ -300,13 +300,13 @@ fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Va
     saved[POS] = fixnum(0);
     saved[NEXT_EVENT] = fixnum(0);
     saved[FLAGS] = fixnum(0);
-    let f = cx.typing_symbol(Typing::InteractiveForm);
+    let f = cx.known_symbol(Known::InteractiveForm);
     if crate::prim::name(cx.symbol_function(f)?) == Some("interactive-form")
         && self_insert_spec(cx, function, f)?
     {
-        let prefix = spec_variable(cx, Typing::CurrentPrefixArg)?;
+        let prefix = spec_variable(cx, Known::CurrentPrefixArg)?;
         let count = prefix_numeric(cx, prefix);
-        let event = spec_variable(cx, Typing::LastCommandEvent)?;
+        let event = spec_variable(cx, Known::LastCommandEvent)?;
         let values = list(cx, &[count, event]);
         return got_values(cx, values, &saved);
     }
@@ -322,8 +322,8 @@ fn self_insert_spec(cx: &mut Leaf<'_>, mut function: Value, property: Value) -> 
             if crate::prim::name(function) != Some("self-insert-command") {
                 return Ok(false);
             }
-            for (name, symbol) in [("eval", Typing::Eval), ("list", Typing::List), ("prefix-numeric-value", Typing::PrefixNumericValue)] {
-                let symbol = cx.typing_symbol(symbol);
+            for (name, symbol) in [("eval", Known::Eval), ("list", Known::List), ("prefix-numeric-value", Known::PrefixNumericValue)] {
+                let symbol = cx.known_symbol(symbol);
                 if crate::prim::name(cx.symbol_function(symbol)?) != Some(name) {
                     return Ok(false);
                 }
@@ -338,8 +338,8 @@ fn self_insert_spec(cx: &mut Leaf<'_>, mut function: Value, property: Value) -> 
     Ok(false)
 }
 
-fn spec_variable(cx: &mut Leaf<'_>, name: Typing) -> std::result::Result<Value, Fault> {
-    let symbol = cx.typing_symbol(name);
+fn spec_variable(cx: &mut Leaf<'_>, name: Known) -> std::result::Result<Value, Fault> {
+    let symbol = cx.known_symbol(name);
     cx.variable_value(symbol)?.ok_or_else(|| Fault::VoidVariable(symbol))
 }
 

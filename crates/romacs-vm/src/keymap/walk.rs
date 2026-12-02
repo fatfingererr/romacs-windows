@@ -8,7 +8,7 @@
 //! registers), so the collector may move what it holds.
 use super::Decoded;
 use crate::{Result, Value, Vm};
-use crate::command_loop::{Name, symbol};
+use crate::known::Known;
 
 #[cfg(test)]
 thread_local! {
@@ -209,7 +209,7 @@ impl Vm {
 impl KeyWalk {
     fn new(vm: &mut Vm, keys: Keys, length: usize, defaults: bool) -> Self {
         Self { keys, length, next: 0, byte: None, meta: None, event: Value::NIL, defaults, frames: Vec::new(), pending: Pending::None,
-               keymap: symbol(vm, Name::Keymap), limit: vm.list_limit() }
+               keymap: vm.known_symbol(Known::Keymap), limit: vm.list_limit() }
     }
     /// The walk as values for its driver to root, its prefixes as lists.
     pub(crate) fn values(&self, vm: &mut Vm) -> Vec<Value> {
@@ -246,7 +246,7 @@ impl KeyWalk {
         let byte = (header[8] != Value::NIL && Vm::image_string(header[0])).then(|| counted(header[8]));
         Ok(Self { keys: Keys::Lisp(header[0]), length: counted(header[1]), next: counted(header[2]), byte, meta,
                   event: header[5], defaults: header[6] != Value::NIL, frames, pending: PENDINGS[counted(header[7]).min(2)],
-                  keymap: symbol(vm, Name::Keymap), limit: vm.list_limit() })
+                  keymap: vm.known_symbol(Known::Keymap), limit: vm.list_limit() })
     }
 
     fn run(&mut self, vm: &mut Vm) -> Result<Walked> {

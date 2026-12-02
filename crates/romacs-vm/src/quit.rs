@@ -521,7 +521,8 @@ impl Vm {
     /// mutator that is not its process's own (`Mutator::process_signals`).
     pub(crate) fn debug_event_mask(&self) -> u8 {
         if !self.mutator.process_signals { return 0; }
-        let [variable, events @ ..] = self.debug_event_slots;
+        use crate::known::Known;
+        let [variable, events @ ..] = [Known::DebugOnEvent, Known::Sigusr2, Known::Sigusr1].map(|k| self.known_captured(k));
         let value = self.var(variable);
         events.iter().enumerate().fold(0, |mask, (i, &slot)| if value == Value::reference(slot + 1, 7) { mask | 1 << i } else { mask })
     }
