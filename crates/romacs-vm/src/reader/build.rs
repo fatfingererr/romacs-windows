@@ -48,10 +48,12 @@ impl Vm {
     }
     /// A fresh symbol outside the obarray, as `make-symbol' makes.
     pub(crate) fn uninterned_symbol(&mut self, name: &str) -> Value {
-        let value = self.generated_symbol(crate::expand::generated_id());
-        let slot = value.index_if(7).unwrap() - 1;
-        self.symbol_names[slot] = name.to_owned();
-        value
+        let string = if name.is_ascii() {
+            self.make_lisp_string(name.as_bytes().to_vec(), false)
+        } else {
+            crate::symkey::with_name(name, |view| self.make_lisp_string(view.bytes.to_vec(), view.multibyte))
+        };
+        self.uninterned_named(name.to_owned(), string)
     }
     /// Interning is stable for this VM's lifetime, independent of moving GC.
     pub(crate) fn intern(&mut self, name: &str) -> Value {

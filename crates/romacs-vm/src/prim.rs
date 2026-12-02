@@ -785,8 +785,7 @@ mod leaf {
             if key.is_ascii() {
                 return f(crate::lstring::StrView { bytes: key.as_bytes(), chars: key.len(), multibyte: true });
             }
-            let saved = self.vm.kept_symbol_name(v).or_else(||
-                self.symbol_slot(v).ok().and_then(|slot| self.vm.obarray_symbol_names.get(&slot).copied()));
+            let saved = self.vm.kept_symbol_name(v);
             if let Some(view) = saved.and_then(|name| self.vm.str_view(name)) { return f(view); }
             crate::symkey::with_name(key, f)
         }
@@ -1776,8 +1775,6 @@ mod leaf {
         }
         pub fn symbol_name_value(&mut self, symbol: Value) -> super::Out {
             if let Some(name) = self.vm.kept_symbol_name(symbol) { return Ok(name); }
-            if let Ok(slot) = self.symbol_slot(symbol)
-                && let Some(&name) = self.vm.obarray_symbol_names.get(&slot) { return Ok(name); }
             let name = self.symbol_name(symbol)?;
             let value = if name.is_ascii() {
                 self.byte_string(name.as_bytes())
@@ -1823,18 +1820,12 @@ mod leaf {
         pub fn make_named_symbol(&mut self, name: Value) -> super::Out {
             let view = self.vm.str_view(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
             let key = crate::symkey::from_name(view).into_owned();
-            let symbol = self.vm.uninterned_symbol(&key);
-            self.vm.keep_symbol_name(symbol, name);
-            Ok(symbol)
+            Ok(self.vm.uninterned_named(key, name))
         }
         /// The window tree, through window.rs's own surface: reads, writes
         /// and allocation only, never evaluation or collection.
         pub fn windows(&mut self) -> crate::window::Windows<'_> {
             crate::window::Windows::new(self.vm)
-        }
-        /// Fresh symbol slot outside the obarray; never re-enters the VM.
-        pub fn make_symbol(&mut self, name: &str) -> Value {
-            self.vm.uninterned_symbol(name)
         }
         /// GNU `get_keymap (OBJECT, 0, 0)` (keymap.c:178): OBJECT if it is a
         /// keymap, else the keymap at the end of its function chain, else

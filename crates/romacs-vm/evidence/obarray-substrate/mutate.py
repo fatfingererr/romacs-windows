@@ -17,7 +17,7 @@ MUTANTS = [
     ('mapatoms-skips-callbacks', 'src/prims/obarray.rs', 'walk(cx, vec![function, table, Value::integer(0).unwrap(), Value::UNBOUND])', '{ let _ = (cx, function, table); Ok(Step::Done(Value::NIL)) }', 'mapatoms_exact', False),
     ('gc-loses-symbol-identity', 'src/gc.rs', 't.visit_values(&mut |v| rewrite(v));', 't.visit_values(&mut |v| { rewrite(v); *v = Value::TRUE; });', 'obarray::tests::obarray_identity_moves_and_retention_is_flat', True),
     ('condition-registry-roots-dead-symbols', 'src/gc.rs', 'if !custom {', 'if true || !custom {', 'obarray::tests::obarray_condition_properties_do_not_root_dead_symbols', True),
-    ('all-live-skips-symbol-sweep', 'src/gc.rs', 'if marked == before && obarray_symbols_live.len() == self.obarray_symbol_names.len() {', 'if marked == before {', 'obarray::tests::obarray_dead_symbol_reclaimed_with_fully_live_heap', True),
+    ('all-live-skips-symbol-sweep', 'src/gc.rs', 'if marked == before && obarray_symbols_live.len() == self.own_symbol_names.len() {', 'if marked == before {', 'obarray::tests::obarray_dead_symbol_reclaimed_with_fully_live_heap', True),
     ('compiled-operands-drop-symbols', 'src/gc.rs', '| Op::Define(slot, _) | Op::DefineMacro(slot, _) | Op::ResolveHead(_, slot) =>', '=>', 'obarray::tests::obarray_compiled_call_retains_symbol_slot', True),
 ]
 results = []
