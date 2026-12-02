@@ -150,29 +150,66 @@ impl Vm {
         }
         Err(prim::Fault::Wrong("obarrayp", value))
     }
-    pub(super) fn obarray_lookup_value(&self, table: Value, bytes: &[u8], chars: usize) -> Option<Value> {
+    pub(super) fn obarray_lookup_value(&self, table: Value, bytes: &[u8], chars: usize, multibyte: bool) -> Option<Value> {
         let Object::Obarray(table) = self.object_if(table)? else { return None };
-        if table.initial {
-            // By the name's own bytes: no text is made for a lookup.
-            match &*crate::names::key_of(bytes, chars) {
-                b"nil" => Some(Value::NIL),
-                b"t" => Some(Value::TRUE),
-                key => self.names.get_bytes(key).map(|&s| Value::reference(s + 1, 7)),
+        if table.initial { self.initial_lookup(bytes, chars, multibyte) } else { table.lookup(bytes, chars) }
+    }
+    /// `intern' and `intern-soft''s common case, NAME a string looked up in
+    /// the initial obarray (OBARRAY nil while `obarray' holds it, or that
+    /// obarray itself): Some of what the obarray holds by NAME, with no
+    /// resolve, fault or text. None sends any other case the general way.
+    #[inline]
+    pub(super) fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+        let table = match obarray {
+            Value::NIL if self.obarray_slot != usize::MAX => self.var(self.obarray_slot),
+            Value::NIL => return None,
+            table => table,
+        };
+        let Some(Object::Obarray(table)) = self.object_if(table) else { return None };
+        if !table.initial { return None; }
+        let view = self.str_view(name)?;
+        Some(self.initial_lookup(view.bytes, view.chars, view.multibyte))
+    }
+    /// The symbol the initial obarray holds by the name of BYTES, by the
+    /// name's own bytes: no text is made for a lookup.
+    /// A name that is its own key, the common case, makes no key at all.
+    #[inline(always)]
+    fn initial_lookup(&self, bytes: &[u8], chars: usize, multibyte: bool) -> Option<Value> {
+        if multibyte || chars < bytes.len() { self.initial_key_lookup(bytes) } else { self.initial_unibyte_lookup(bytes, chars) }
+    }
+    /// `initial_lookup' of a unibyte name: its key once its bytes are scanned.
+    fn initial_unibyte_lookup(&self, bytes: &[u8], chars: usize) -> Option<Value> {
+        self.initial_key_lookup(&crate::names::key_of(bytes, chars, false))
+    }
+    /// The symbol the initial obarray holds by KEY: nil and t are no names'.
+    #[inline(always)]
+    fn initial_key_lookup(&self, key: &[u8]) -> Option<Value> {
+        if key.len() <= 3 {
+            match key {
+                b"nil" => return Some(Value::NIL),
+                b"t" => return Some(Value::TRUE),
+                _ => {}
             }
-        } else { table.lookup(bytes, chars) }
+        }
+        self.names.get_bytes(key).map(|&s| Value::reference(s + 1, 7))
     }
     pub(super) fn obarray_intern(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
+        let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
         // Looked up in place: the name is copied only for a new symbol.
-        if let Some(found) = self.obarray_lookup_value(table, view.bytes, view.chars) { return Ok(found); }
+        let found = if initial {
+            self.initial_lookup(view.bytes, view.chars, view.multibyte)
+        } else {
+            self.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte)
+        };
+        if let Some(found) = found { return Ok(found); }
         let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         let text = symbol_key(&bytes, chars).ok_or_else(|| prim::Fault::NotUnicode(name))?;
         // The initial obarray's names are the VM's own (`Vm::names`); its
         // Obarray object holds none of them. The lookup above missed (and
         // answers nil and t), so the new symbol takes the key it used.
         if initial {
-            let key = crate::names::key_of(&bytes, chars).into_owned().into_boxed_slice();
+            let key = crate::names::key_of(&bytes, chars, false).into_owned().into_boxed_slice();
             return Ok(Value::reference(self.new_slot(&text, key) + 1, 7));
         }
         let text = &*text;

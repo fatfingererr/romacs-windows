@@ -1,6 +1,6 @@
 //! Primitives called from compiled call sites against pinned GNU, once the
 //! sites have cached their primitive (each function runs warm first): a
-//! signaling `gethash', `puthash', `remhash' and `intern' shows its frame to
+//! signaling `gethash', `puthash', `remhash', `intern' or `float-time' shows its frame to
 //! `backtrace-frames' from `handler-bind' and from the debugger;
 //! `apply' of one; and redefining one under a warm site (`advice-add',
 //! `fset', a `defalias' chain, `fmakunbound', `debug-on-entry') takes effect
@@ -17,8 +17,14 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
 (defun pcs-put (h) (puthash 'b 2 h))
 (defun pcs-rem (h) (remhash 'b h))
 (defun pcs-intern (s) (intern s))
-(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym")))
+(defun pcs-float (time) (float-time time))
+(defun pcs-warm () (dotimes (_ 3) (pcs-get pcs-h) (pcs-put pcs-h) (pcs-rem pcs-h) (pcs-intern "pcs-sym") (pcs-float 0)))
 (pcs-warm)
+(defvar pcs-value 17)
+(defun pcs-value (s) (symbol-value s))
+(put 'pcs-value 'pcs-marker 41)
+(defun pcs-call-value (f s) (funcall f s))
+(defun pcs-call-read (f a b) (funcall f a b))
 (defmacro pcs-handled (name form)
   `(catch 'pcs (handler-bind ((error (lambda (e) (throw 'pcs (list (car e) (pcs-framed ,name)))))) ,form)))
 (defmacro pcs-debugged (name form)
@@ -32,9 +38,11 @@ const CASES: &str = r###"
 (pcs-handled 'puthash (pcs-put 'not-a-table))
 (pcs-handled 'remhash (pcs-rem 'not-a-table))
 (pcs-handled 'intern (pcs-intern 123))
+(pcs-handled 'float-time (pcs-float t))
 (pcs-debugged 'gethash (pcs-get 'not-a-table))
 (pcs-debugged 'puthash (pcs-put 'not-a-table))
 (pcs-debugged 'intern (pcs-intern 123))
+(pcs-debugged 'float-time (pcs-float t))
 (let ((h (make-hash-table))) (apply #'puthash '(k v)) 'unreached)
 (let ((h (make-hash-table))) (apply #'puthash (list 'k 'v h)) (gethash 'k h))
 (pcs-handled 'puthash (apply #'puthash '(k v not-a-table)))
@@ -47,6 +55,14 @@ const CASES: &str = r###"
 (catch 'pcs (let ((debugger (lambda (&rest _) (throw 'pcs 'entered)))) (debug-on-entry 'gethash) (unwind-protect (pcs-get pcs-h) (cancel-debug-on-entry 'gethash))))
 (pcs-get pcs-h)
 (list (eq (pcs-intern "pcs-sym") 'pcs-sym) (let ((obarray (obarray-make))) (eq (pcs-intern "pcs-sym") 'pcs-sym)))
+(list (pcs-value nil) (pcs-value t) (pcs-value 'pcs-value) (let ((pcs-value 23)) (pcs-value 'pcs-value)))
+(list (with-temp-buffer (set (make-local-variable 'pcs-value) 31) (pcs-value 'pcs-value)) (pcs-value 'pcs-value))
+(progn (defvaralias 'pcs-value-alias 'pcs-value) (pcs-value 'pcs-value-alias))
+(list (pcs-value 'enable-multibyte-characters) (with-temp-buffer (set-buffer-multibyte nil) (pcs-value 'enable-multibyte-characters)))
+(progn (pcs-call-value 'symbol-value 'pcs-value) (makunbound 'pcs-value) (pcs-handled 'symbol-value (pcs-call-value 'symbol-value 'pcs-value)))
+(list (pcs-call-read 'aref [a b] 1) (pcs-handled 'aref (pcs-call-read 'aref [a] 2)))
+(list (pcs-call-read 'assq 'b '((a . 1) (b . 2))) (pcs-handled 'assq (pcs-call-read 'assq 'b 42)))
+(list (pcs-call-read 'get 'pcs-value 'pcs-marker) (pcs-handled 'get (pcs-call-read 'get 42 'pcs-marker)))
 (let ((u (string-to-unibyte "\303\251")) (m (string 233))) (eq (pcs-intern u) (pcs-intern m)))
 "###;
 

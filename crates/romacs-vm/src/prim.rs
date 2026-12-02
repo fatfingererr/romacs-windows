@@ -285,6 +285,12 @@ mod leaf {
         pub(crate) fn new(vm: &'a mut Vm) -> Self {
             Leaf { vm }
         }
+        /// A `Step::Call` Vec holding VALUES, an emptied one reused when the
+        /// engine handed one back (`MutatorRest::step_vecs`): a call from a
+        /// hot native path allocates nothing.
+        pub(crate) fn step_vec(&mut self, values: &[Value]) -> Vec<Value> {
+            self.vm.mutator_rest.step_vecs.take(values)
+        }
         /// The input stream's command keys (`command_loop::Streams`).
         pub(crate) fn command_keys(&self) -> &[Value] {
             self.vm.streams().keys(self.vm.stream())
@@ -1702,6 +1708,12 @@ mod leaf {
             Ok(self.vm.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(bits, false)))))
         }
         pub fn resolve_obarray(&mut self, value: Value) -> super::Out { self.vm.resolve_obarray(value) }
+        /// `Vm::initial_name_lookup': NAME in the initial obarray, when
+        /// OBARRAY names it and NAME is a string.
+        #[inline]
+        pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+            self.vm.initial_name_lookup(name, obarray)
+        }
         pub fn intern_in(&mut self, table: Value, name: Value) -> super::Out { self.vm.obarray_intern(table, name) }
         /// The Lisp name NAME looks a symbol up by: a string itself, or a
         /// symbol's `symbol-name' (decoded from its key, symkey.rs).
@@ -1714,7 +1726,7 @@ mod leaf {
             let symbol = self.kind(name) == Kind::Symbol;
             let text = self.lookup_name(name)?;
             let view = self.vm.str_view(text).expect("lookup name is a string");
-            let found = self.vm.obarray_lookup_value(table, view.bytes, view.chars);
+            let found = self.vm.obarray_lookup_value(table, view.bytes, view.chars, view.multibyte);
             Ok(found.filter(|&v| !symbol || v == name).unwrap_or(Value::NIL))
         }
         pub fn unintern_in(&mut self, table: Value, name: Value) -> super::Out {
@@ -1723,7 +1735,7 @@ mod leaf {
             if found == Value::NIL {
                 let text = self.lookup_name(name)?;
                 let is_nil = self.vm.str_view(text).is_some_and(|view| view.bytes == b"nil");
-                if !is_nil || self.vm.obarray_lookup_value(table, b"nil", 3) != Some(Value::NIL) { return Ok(Value::NIL); }
+                if !is_nil || self.vm.obarray_lookup_value(table, b"nil", 3, false) != Some(Value::NIL) { return Ok(Value::NIL); }
             }
             Ok(if self.vm.obarray_unintern(table, found) { Value::TRUE } else { Value::NIL })
         }
@@ -2185,6 +2197,8 @@ mod leaf {
     mod frozen;
     mod records;
     pub(crate) use records::Source;
+    mod eieio_slots;
+    pub(crate) use eieio_slots::SlotLayout;
     mod isolate;
     mod owner_window;
     mod keeper;

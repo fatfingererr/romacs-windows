@@ -43,6 +43,7 @@ fn symbol_name(cx, symbol: Value) {
 // Default-obarray interning is sufficient for the empty-name identity witness.
 defsubr! { name = "intern", gnu = "lread.c:4771", effect = Global,
 fn intern(cx, name: Value; optional obarray: Value) {
+    if let Some(Some(found)) = cx.initial_name_lookup(name, obarray) { return Ok(found); }
     let table = cx.resolve_obarray(obarray)?;
     cx.intern_in(table, name)
 }}

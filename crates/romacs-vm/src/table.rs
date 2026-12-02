@@ -340,8 +340,12 @@ impl<'t> Stores<'t> {
 }
 
 #[derive(romacs_snapshot::Snapshot)]
+#[snapshot(copied = Table::copied)]
 pub(crate) struct Table<T> {
     entries: Storage<T>,
+    // A copy's are made anew (`copied`), as are its cards, open cards,
+    // barrier and image.
+    #[snapshot(fresh)]
     colors: Storage<u8>,
     /// No free entry of an open card lies below this (`open`): where
     /// allocation looks first, `usize::MAX` when no card is open.
@@ -362,6 +366,7 @@ pub(crate) struct Table<T> {
     sticky: u8,
     /// Which marks the colours hold: a new mark, or marks cleared, is another.
     generation: u64,
+    #[snapshot(fresh)]
     barrier: Barrier,
     /// A byte per `CARD` entries, `FRESH` when an entry of the card is
     /// handed out and `STORED` when one is stored into, and cleared when a
@@ -370,17 +375,45 @@ pub(crate) struct Table<T> {
     /// sweeps the set cards alone, and reads again only the `STORED` ones:
     /// what changed since the last collection, not the table. Never shorter
     /// than the colours need (`store_parts`).
+    #[snapshot(fresh)]
     cards: Storage<u8>,
     /// A bit per card, set while the card is open: allocation takes free
     /// entries in open cards alone (`table/open.rs`).
+    #[snapshot(fresh)]
     open: Vec<u64>,
     /// The restored image's entries (`ImageSet`).
+    #[snapshot(fresh)]
     image: ImageSet,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
     #[cfg(test)]
     pub(crate) reused: usize,
+}
+
+impl<T> Table<T> {
+    /// A copy (`Schema::copy`) as an image holds a table: dense, as a
+    /// compaction leaves it, with no image of its own yet. A free entry
+    /// keeps its index and becomes an entry in use that no Value names:
+    /// its tombstone, as the sweep left it, owns nothing, and a restore
+    /// makes it permanent with the rest (`Table::make_permanent`). Its
+    /// colours, cards, open cards, barrier and image are new
+    /// (`#[snapshot(fresh)]`); its writer colours it (`color_copied`).
+    fn copied(mut self) -> Self {
+        let len = self.entries.len();
+        (self.cursor, self.free, self.quarantined, self.reserved, self.high) = (len, 0, 0, false, len);
+        (self.marking, self.sticky, self.image_reached) = (false, 0, false);
+        self
+    }
+
+    /// A copy's colours, every entry in use and old, and its clean cards:
+    /// made by its writer (`Vm::rest_copy`), not in a step of the copy, as
+    /// they take a byte an entry.
+    pub(crate) fn color_copied(&mut self) {
+        let len = self.entries.len();
+        self.colors = Storage::from(vec![OLD | IN_USE; len]);
+        self.cards = Storage::from(vec![0; len.div_ceil(CARD)]);
+    }
 }
 
 impl<T> Default for Table<T> {
@@ -474,12 +507,14 @@ impl Table<Object> {
     /// One mutable arena access is enough when the key's hash and equality
     /// need no other heap entries. Prepare GC metadata only for tracked puts.
     #[inline]
-    pub(crate) fn put_hash_fixnum_key(&mut self, i: usize, key: Value, value: Value) -> bool {
+    pub(crate) fn put_hash_immediate_key<const FIXNUM_KEY: bool>(
+        &mut self, i: usize, key: Value, value: Value,
+    ) -> bool {
         let Some(Object::HashTable(table)) = self.entries.get_mut(i) else {
             return false;
         };
         let weak = table.weakness != crate::hash::Weakness::None;
-        table.put_fixnum_key(key, value, i >= self.image.len, || {
+        table.put_immediate_key::<FIXNUM_KEY>(key, value, i >= self.image.len, || {
             self.cards[i / CARD] = STORED;
             Stores::at(i, weak, &mut self.colors[i], &mut self.barrier, &mut self.image)
         })

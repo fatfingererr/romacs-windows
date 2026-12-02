@@ -741,13 +741,16 @@ class Source(unittest.TestCase):
 
 
 def lead_results(**overrides):
-    def made(name, gnu, romacs):
-        return pb.row(name, 'session', 'run', gnu, romacs, 3)
-    rows = [made(readme.VC_HISTORY, {'wall': 19.0, 'check': '183574 abc'}, {'wall': 3.0, 'key': .005, 'check': '183574 abc'}),
-            made(readme.OPEN_XDISP_TS, {'wall': .4}, {'wall': .77}),
-            made(readme.OPEN_HEADER_TS, {'wall': 2.0}, {'wall': 2.0}),
-            *[made(row, {'wall': 1e-7}, {'wall': 2e-8}) for row in readme.UNCOMPILED.values()],
-            made(readme.THEME, {'wall': .05}, {'wall': .06})]
+    def made(name, gnu, romacs, group='batch'):
+        return pb.row(name, group, 'run', gnu, romacs, 3)
+    rows = [made(readme.SYNTAX_XDISP_TS, {'wall': .256}, {'wall': .00163}),
+            made(readme.KEY_XDISP_TS, {'wall': .0428}, {'wall': .0025}, 'gui'),
+            made(readme.FONTIFY_XDISP_TS, {'wall': 2.01}, {'wall': .749}),
+            made(readme.OPEN_XDISP_TS, {'wall': 1.07}, {'wall': .58}, 'session'),
+            made(readme.OPEN_HEADER_TS, {'wall': 5.39, 'block': 5.26}, {'wall': 2.59, 'block': .139}, 'session'),
+            made(readme.VC_HISTORY, {'wall': 19.0, 'check': '183574 abc'}, {'wall': 3.0, 'key': .005, 'check': '183574 abc'}, 'session'),
+            made(readme.FINDFILE_FIDO, {'wall': .171}, {'wall': .115}, 'gui'),
+            made(readme.FINDFILE_ROMACS, None, {'wall': .00698}, 'gui')]
     made_results = results(rows)
     made_results['meta'].update(header_bytes=15_600_000, history_commits=183574)
     for name, change in overrides.items():
@@ -759,7 +762,7 @@ class Lead(unittest.TestCase):
     def test_every_name_in_the_template_is_filled_and_none_is_left(self):
         text = readme.lead_section(lead_results())
         self.assertNotIn('{{', text)
-        for part in ('3 s', '19 s', '183,574', '770 ms', '16 MB', '50 ms', '60 ms'):
+        for part in ('1.63 ms', '256 ms', '157×', '6.98 ms', '171 ms', '24×', '2.5 ms', '42.8 ms', '17×', '139 ms', '5.26 s', '38×', '16 MB'):
             self.assertIn(part, text)
 
     def test_the_template_keeps_the_names_of_the_draft(self):
@@ -768,9 +771,9 @@ class Lead(unittest.TestCase):
 
     def test_a_value_the_run_lacks_stops_it_and_says_which(self):
         def refuse(made):
-            made['rows'][1]['romacs']['wall_refused'] = made['rows'][1]['romacs'].pop('wall')
+            made['rows'][3]['romacs']['wall_refused'] = made['rows'][3]['romacs'].pop('wall')
         made = lead_results(x=refuse)
-        self.assertEqual(readme.lead_missing(made), ['open-xdisp-romacs'])
+        self.assertEqual(readme.lead_missing(made), ['open-xdisp-romacs', 'open-xdisp-speedup'])
         with self.assertRaises(SystemExit) as stopped:
             readme.lead_section(made)
         self.assertIn('open-xdisp-romacs', str(stopped.exception))
@@ -780,8 +783,8 @@ class Lead(unittest.TestCase):
             row = pb.row('session vc-dir', 'session', 'run', {'wall_refused': 1.0}, {'wall_refused': 1.0}, 3)
             made['rows'].append(row)
             # Each of these rows' other metrics is quoted by nothing either.
-            made['rows'][0]['romacs']['block_refused'] = 1.0
-            made['rows'][3]['gnu']['first_refused'] = 1.0
+            made['rows'][3]['romacs']['block_refused'] = 1.0
+            made['rows'][4]['gnu']['first_refused'] = 1.0
         self.assertEqual(readme.lead_missing(lead_results(x=refuse)), [])
 
     def test_the_history_row_is_upstream_masters_not_the_pins(self):
@@ -793,13 +796,13 @@ class Lead(unittest.TestCase):
 
     def test_a_log_that_differs_from_gnus_gives_no_commit_count(self):
         def partial(made):
-            made['rows'][0]['romacs']['check'] = '2000 def'
-        self.assertIn('vc-history-commits', readme.lead_missing(lead_results(x=partial)))
+            made['rows'][5]['romacs']['check'] = '2000 def'
+        made = lead_results(x=partial)
+        self.assertIsNone(readme.commits({r['row']: r for r in made['rows']}, made['meta']['history_commits']))
 
     def test_a_log_short_of_gits_count_is_no_commit_count_though_both_engines_agree(self):
-        def short(made):
-            made['meta']['history_commits'] = 194171
-        self.assertIn('vc-history-commits', readme.lead_missing(lead_results(x=short)))
+        made = lead_results()
+        self.assertIsNone(readme.commits({r['row']: r for r in made['rows']}, 194171))
 
     def test_a_run_with_no_lead_rows_lacks_every_lead_value(self):
         self.assertEqual(len(readme.lead_missing(results([]))), len(readme.lead_values(results([]))))
@@ -877,10 +880,10 @@ class Markdown(unittest.TestCase):
             self.assertRegex(begin, r'^<!-- perfbench-[a-z]+-begin -->$')
             self.assertRegex(end, r'^<!-- perfbench-[a-z]+-end -->$')
 
-    def test_the_lead_keeps_the_hero_clip_under_its_title(self):
+    def test_the_lead_opens_with_its_title_and_comparison_section(self):
         lines = [line for line in readme.LEAD.read_text().splitlines() if line]
         self.assertEqual(lines[0], '# Romacs')
-        self.assertIn('romacs.webp', lines[1])
+        self.assertIn('## Comparison with similar programs', lines)
 
 
 def installation(prefix, commit='c' * 40):

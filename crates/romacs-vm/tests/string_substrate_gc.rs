@@ -54,19 +54,27 @@ fn p1a_aset_reclassifies_slot_between_allocations() {
 
 #[test]
 fn p1a_aset_utf8_slot_invariant_both_directions() {
-    let mut vm=Vm::new(); vm.set_collection_floor(1);
-    // GNU refuses this write; D001 deliberately accepts it. Unicode-only
-    // display must now refuse normally, not panic by treating raw bytes as &str.
-    let raw=vm.eval_source("(condition-case nil (let ((s (string-to-multibyte \"a\"))) (aset s 0 4194303) s) (error nil))").unwrap();
-    assert!(raw.display().is_err(), "raw mutation must reclassify the String slot");
-    let raw=raw.root();
-    vm.declare_special_rooted("p1a-slot-invariant",&raw).unwrap();
-    let text=vm.eval_source("(progn (aset p1a-slot-invariant 0 97) p1a-slot-invariant)").unwrap().root();
-    vm.collect_garbage();
-    assert_eq!(text.get(&vm).unwrap().display().unwrap(), "\"a\"", "ASCII mutation must reclassify the RawString slot");
+    // D001 permits both a width-changing write (ASCII) and a same-width write
+    // (é). Neither may leave raw bytes in a UTF-8 String slot.
+    for (code, expected) in [(97, "a"), (233, "é")] {
+        let mut vm = Vm::new();
+        vm.set_collection_floor(1);
+        let raw = vm.eval_source(&format!(
+            "(let ((s (make-string 1 {code} t))) (aset s 0 4194303) s)"
+        )).unwrap();
+        assert!(raw.display().is_err(), "raw mutation must reclassify the String slot");
+        let raw = raw.root();
+        vm.declare_special_rooted("p1a-slot-invariant", &raw).unwrap();
+        let text = vm.eval_source(&format!(
+            "(progn (aset p1a-slot-invariant 0 {code}) p1a-slot-invariant)"
+        )).unwrap().root();
+        vm.collect_garbage();
+        assert_eq!(text.get(&vm).unwrap().display().unwrap(), format!("\"{expected}\""));
+    }
 }
+
 #[test]
-fn p1a_mapped_fill_refuses_without_panicking() {
+fn p1a_mapped_string_refuses_writes() {
     use romacs_vm::{ImageBuilder, ImageRegion};
     let dir=std::env::temp_dir().join(format!("p1a-image-fill-{}",std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -76,6 +84,7 @@ fn p1a_mapped_fill_refuses_without_panicking() {
     let mut vm=Vm::new();vm.attach_image(image).unwrap();vm.declare_special("p1a-image-string",value);
     // Image strings refuse writes with GNU's read-only error (ledger/divergences VM2-FROZEN).
     assert_eq!(printed(&mut vm,"(fillarray p1a-image-string 97)"),"(error \"Attempt to modify read-only object\" \"a\")");
+    assert_eq!(printed(&mut vm,"(aset p1a-image-string 0 98)"),"(error \"Attempt to modify read-only object\" \"a\")");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

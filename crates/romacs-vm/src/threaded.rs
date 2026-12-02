@@ -89,7 +89,7 @@ mod control_tests {
     /// A new row needs a kernel or a place here.
     const GENERIC_BYTE_OPS: &[&str] = &[
         "current-column", "current-buffer", "widen", "end-of-line", "forward-char", "forward-line",
-        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "symbol-value", "set-buffer",
+        "following-char", "preceding-char", "eolp", "eobp", "bolp", "bobp", "set-buffer",
         "forward-word", "char-syntax", "nreverse", "skip-chars-forward", "skip-chars-backward", "set",
         "fset", "substring", "move-marker", "set-marker", "match-beginning", "match-end", "upcase",
         "downcase", "string=", "string<", "string-equal", "string-lessp", "elt", "rplaca", "rplacd",
@@ -206,7 +206,6 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            continuations: vec![],
             #[cfg(debug_assertions)]
             resume: None,
         }
@@ -335,7 +334,6 @@ mod control_tests {
             entries: vec![],
             inline_bodies: vec![],
             free_entries: vec![],
-            continuations: vec![],
             #[cfg(debug_assertions)]
             resume: None,
         };
@@ -1549,9 +1547,6 @@ pub(super) struct Engine<'a> {
     entries: Vec<EntryCache>,
     inline_bodies: Vec<Option<InlineBody>>,
     free_entries: Vec<usize>,
-    // T2 continuation code pointers by index; a register names one by fixnum.
-    // Holds no Value, so it is not a root and needs no unwinding.
-    continuations: Vec<prim::Then>,
     #[cfg(debug_assertions)]
     resume: Option<(*mut Value, *const Inst)>,
 }
@@ -1627,7 +1622,6 @@ pub(super) fn assert_opaque_rest_compaction() {
         entries: vec![],
         inline_bodies: vec![],
         free_entries: vec![],
-        continuations: vec![],
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -1940,7 +1934,6 @@ fn execute_args_inner(vm: &mut Vm, function: usize, args: &[Value], native_floor
         entries: program.entries,
         inline_bodies: program.inline_bodies,
         free_entries: program.free_entries,
-        continuations: Vec::new(),
         #[cfg(debug_assertions)]
         resume: None,
     };
@@ -2298,6 +2291,7 @@ fn kernel(target: Value, argc: usize) -> Option<Handler> {
         (Primitive::Stringp, 1) => stringp,
         (Primitive::Integerp, 1) => integerp,
         (Primitive::CarSafe, 1) => car_safe,
+        (Primitive::SymbolValue, 1) => symbol_value,
         (Primitive::Aref, 2) => sequence_read,
         (Primitive::Length, 1) => length,
         (Primitive::CharAfter, 0 | 1)
@@ -2578,7 +2572,7 @@ unsafe fn global(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     unsafe {
         let i = &*pc;
         let value = match e.vm.variable_redirects.get(i.b) {
-            Some(Some(VariableRedirect::Plain)) => e.vm.var(i.b),
+            Some(Some(VariableRedirect::Plain | VariableRedirect::PlainWritable)) => e.vm.var(i.b),
             Some(Some(VariableRedirect::Forwarded(crate::forwarded::Fwd::Stream(cell)))) => e.vm.streams().cell(e.vm.stream(), *cell),
             Some(Some(VariableRedirect::Forwarded(fwd))) => e.vm.forwarded.read_now(*fwd),
             _ => Value::UNBOUND,
@@ -3762,7 +3756,7 @@ unsafe fn enter_frame_marked(
 // traces and forwards them, the layout's width being the engine's top while it
 // runs (`Suspended::top`), and an escape pops the activation like any other
 // frame. The continuation is a `fn` pointer, named by
-// a fixnum register through `Engine::continuations`, so it captures nothing.
+// a fixnum register through `MutatorRest::continuations`, so it captures nothing.
 //
 // While the activation runs, `e.function` is `K_FUNCTION`; the caller's is in
 // its frame. No K_CODE instruction reads it; a callee's base is the
@@ -4049,12 +4043,6 @@ fn read_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, read: Box<
 fn attend(e: &mut Engine<'_>) {
     if e.vm.attention & crate::ATTEND_REGION_COLLECT != 0 { e.budget = 0; }
 }
-/// THEN's index in the engine's continuations, added there if new.
-fn continuation_index(e: &mut Engine<'_>, then: prim::Then) -> usize {
-    if let Some(index) = e.continuations.iter().position(|&known| std::ptr::fn_addr_eq(known, then)) { return index }
-    e.continuations.push(then);
-    e.continuations.len() - 1
-}
 /// Act on a Step produced at `pc`: a call site, or `K_CODE[1]` when a
 /// continuation ran in its own activation (which a further Call then reuses).
 #[inline(never)]
@@ -4162,7 +4150,7 @@ unsafe fn take_step(
             e.function = K_FUNCTION;
             e.dynamic = e.vm.mutator.dynamic.len();
         }
-        let index = continuation_index(e, then);
+        let index = e.vm.mutator_rest.continuations.index(then);
         let count = |n: usize| Value::integer(n as i64).expect("register count");
         *k.add(K_RES) = Value::NIL;
         *k.add(K_THEN) = count(index);
@@ -4171,6 +4159,8 @@ unsafe fn take_step(
         *k.add(K_ARGS_N) = count(args.len());
         std::ptr::copy_nonoverlapping(saved.as_ptr(), k.add(K_SAVED), saved.len());
         std::ptr::copy_nonoverlapping(args.as_ptr(), k.add(K_SAVED + saved.len()), args.len());
+        e.vm.mutator_rest.step_vecs.give(saved);
+        e.vm.mutator_rest.step_vecs.give(args);
         e.stack_used = e.stack_used.max(offset + width);
         e.spread_end = 0;
         if let Some(handlers) = handlers {
@@ -4211,11 +4201,21 @@ unsafe fn resume_step(e: &mut Engine<'_>, k: *mut Value, pc: *const Inst) -> Con
     // SAFETY: K and PC as the function's contract.
     unsafe {
         let result = *k.add(K_RES);
-        let then = e.continuations[k_count(*k.add(K_THEN))];
+        let then = e.vm.mutator_rest.continuations.get(k_count(*k.add(K_THEN)));
         let n = k_count(*k.add(K_SAVED_N));
-        let saved = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
-        let step = e.vm.resume_generated(then, result, &saved);
-        drop(saved);
+        // Copied off the register stack, which the continuation may widen; on
+        // the native stack for the common counts, as a primitive's arguments
+        // are (`Vm::call_generated`).
+        let mut small = [Value::NIL; 16];
+        let heap;
+        let saved: &[Value] = if n <= small.len() {
+            std::ptr::copy_nonoverlapping(k.add(K_SAVED), small.as_mut_ptr(), n);
+            &small[..n]
+        } else {
+            heap = std::slice::from_raw_parts(k.add(K_SAVED), n).to_vec();
+            &heap
+        };
+        let step = e.vm.resume_generated(then, result, saved);
         take_step(e, k, pc, step)
     }
 }
@@ -4829,7 +4829,10 @@ unsafe fn cached_primitive(
                 e.budget = 0;
             }
             *r.add((*pc).a) = value;
-            return if e.vm.mutator.deferred_writes.is_empty() { advance(e, r, pc) } else { drain_at(e, Pc::new(pc.add(1))) };
+            if e.vm.mutator.deferred_writes.is_empty() {
+                return advance(e, r, pc);
+            }
+            return drain_at(e, Pc::new(pc.add(1)));
         }
         enter_native(&mut e, r, pc, target, start, argc);
         let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
@@ -4980,26 +4983,32 @@ fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
     Ok(v)
 }
 
-/// Set SLOT's variable to register REG of R when no watcher can run; None,
-/// with nothing done, when the variable is watched and the write is a lend
-/// (`set_global_lent`).
-///
-/// # Safety
-/// R must point at a live frame holding REG.
-unsafe fn set_global_now(e: &mut Engine<'_>, slot: usize, r: *mut Value, reg: usize) -> Option<Result<()>> {
-    // SAFETY: R as the function's contract (`# Safety`).
-    unsafe {
-        if e.vm.protected_variable_slot(slot) {
-            raise(e, "setting-constant", &[Value::reference(slot + 1, 7)]);
-            return Some(Err("setting constant".into()));
-        }
-        if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
-            return None;
-        }
-        // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
-        let outcome = e.vm.set_variable_value(slot, *r.add(reg));
-        Some(write_failed(e, outcome, *r.add(reg)))
+/// Store directly when SLOT holds a writable plain variable. A plain
+/// `let` saves the old value and leaves the current one in the slot.
+#[inline(always)]
+fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
+    if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
+        return false;
     }
+    e.vm.set_var(slot, value);
+    true
+}
+
+/// None leaves a watched write for `set_global_lent`.
+#[cold]
+fn set_global_checked(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<Result<()>> {
+    if e.vm.protected_variable_slot(slot) {
+        raise(e, "setting-constant", &[Value::reference(slot + 1, 7)]);
+        return Some(Err("setting constant".into()));
+    }
+    if e.vm.variable_trapped(e.vm.indirect_variable(slot)) {
+        return None;
+    }
+    let value = e.reg(reg);
+    // REENTRY(set_variable_value, clean): only a variable no watcher hears gets here: it runs no Lisp
+    let outcome = e.vm.set_variable_value(slot, value);
+    let value = e.reg(reg);
+    Some(write_failed(e, outcome, value))
 }
 /// A watched set of SLOT to register REG of the current frame, read again
 /// after the watchers.
@@ -5440,20 +5449,24 @@ numeric!(equal, numbers::op::EQUAL, |x: Value, y: Value| Some(truth(x == y)));
 numeric!(divide, numbers::op::DIV, |x: Value, y: Value| ((x.0 as i64) >> 2)
     .checked_div((y.0 as i64) >> 2)
     .and_then(Value::fixnum));
-/// A kernel whose work is one `Vm' call of its operands, UNBOUND leaving the
-/// call to the primitive.
+/// A kernel over its argument registers. UNBOUND hands the call to the
+/// general primitive path.
 macro_rules! through {
-    ($name:ident, |$vm:ident, $x:ident, $y:ident| $body:expr) => {
+    ($name:ident, |$eng:ident, $x:ident $(, $y:ident)?| $body:expr) => {
         /// # Safety
         /// R is the running engine's current frame (`Engine::regs`) and PC an
         /// instruction of the function running in it: the registers and constants
         /// its operands name lie in that frame and code, as lowering checked.
+        // UNSAFE(the threaded calling convention passes raw frame and instruction pointers)
+        // SAFETY: callers supply the live frame and validated instruction as above.
         unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
+            // UNSAFE(the register file's live frame is passed as a raw pointer)
             // SAFETY: R and PC as the function's contract (`# Safety`).
             unsafe {
                 let i = &*pc;
-                let ($x, $y) = (*r.add(i.d), *r.add(i.d + 1));
-                let $vm = &mut *e.vm;
+                let $x = *r.add(i.d);
+                $(let $y = *r.add(i.d + 1);)?
+                let $eng = &mut *e;
                 let value = $body;
                 if value == Value::UNBOUND {
                     return sealed_call(e, r, pc);
@@ -5464,12 +5477,14 @@ macro_rules! through {
         }
     };
 }
-through!(deep_equal, |vm, x, y| vm.equal_site_kernel(x, y));
-through!(member, |vm, x, y| vm.member_kernel(x, y));
-through!(get, |vm, x, y| vm.get_kernel(x, y));
-through!(nthcdr, |vm, x, y| vm.nthcdr_kernel(x, y));
-through!(max, |_vm, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
-through!(min, |_vm, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
+through!(deep_equal, |e, x, y| e.vm.equal_site_kernel(x, y));
+through!(member, |e, x, y| e.vm.member_kernel(x, y));
+through!(get, |e, x, y| e.vm.get_kernel(x, y));
+through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
+through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
+through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
+through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
+through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -5807,21 +5822,6 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
     let function = vm.slots.get(slot)?.function;
     Some(if function == Value::UNBOUND { Value::NIL } else { function })
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn symbol_function(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let Some(value) = function_cell(e.vm, *r.add(i.d)) else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
 /// `(nconc LIST TAIL)` where LIST is nil or a private list that ends within
 /// the list limit: TAIL on its last cons. Anything else (a non-list, an image
 /// cons, a cycle) is the primitive's, which signals as GNU's Fnconc does.
@@ -5950,15 +5950,6 @@ fn stepped(e: &mut Engine<'_>, outcome: Result<()>) -> bool {
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
 /// its operands name lie in that frame and code, as lowering checked.
-unsafe fn assign_global_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Option<bool> {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe { set_global_now(e, (*pc).a, r, (*pc).b).map(|outcome| stepped(e, outcome)) }
-}
-#[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
 unsafe fn bind_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Option<bool> {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe { bind_special_now(e, (*pc).a, *r.add((*pc).b)).map(|outcome| stepped(e, outcome)) }
@@ -5980,6 +5971,12 @@ unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
         Some(e.escape.is_none())
     }
 }
+/// Keep the checked write's `Result` return slot off the dispatcher's stack.
+#[cold]
+#[inline(never)]
+fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<bool> {
+    set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
+}
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -5987,7 +5984,11 @@ unsafe fn unbind_step(e: &mut Engine<'_>, pc: *const Inst) -> Option<bool> {
 unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        match assign_global_step(&mut e, r, pc) {
+        let i = &*pc;
+        if set_global_now(&mut e, i.a, *r.add(i.b)) {
+            return advance(e, r, pc);
+        }
+        match assign_global_step(&mut e, i.a, i.b) {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => orchestrate(e, Pc::new(pc), assign_lent, continue_at),
@@ -6091,11 +6092,13 @@ unsafe fn cold_step(e: &mut Engine<'_>, r: *mut Value, pc: *const Inst) -> Optio
                 }
                 Op::WriteLate(cell, reg, slot) => {
                     if late_get(e, r, cell) == Value::UNBOUND {
-                        let Some(outcome) = set_global_now(e, slot, r, reg) else {
-                            lent = true;
-                            return Ok(());
-                        };
-                        outcome?;
+                        if !set_global_now(e, slot, *r.add(reg)) {
+                            let Some(outcome) = set_global_checked(e, slot, reg) else {
+                                lent = true;
+                                return Ok(());
+                            };
+                            outcome?;
+                        }
                     } else {
                         late_set(e, r, cell, *r.add(reg));
                     }
