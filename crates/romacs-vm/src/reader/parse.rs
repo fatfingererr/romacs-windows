@@ -326,7 +326,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             _ => None,
         }
     }
-    #[inline]
+    #[inline(always)]
     fn get(&mut self) -> Result<Option<u32>> {
         match self.take_held() {
             Some(c) => Ok(Some(c)),
@@ -438,7 +438,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         Ok(())
     }
-    #[inline]
+    #[inline(always)]
     fn peek(&mut self) -> Option<u32> {
         if self.lookahead.is_none() && !self.eof && self.error.is_none() {
             match self.take_held() {
@@ -465,7 +465,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
         }
     }
-    #[inline]
+    #[inline(always)]
     fn next(&mut self) -> Result<u32> {
         let c = match self.peek() {
             Some(c) => c,
