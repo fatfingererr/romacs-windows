@@ -44,38 +44,6 @@ pub(crate) struct Prepared {
     pub hooks: Value,
 }
 
-/// The variables (and the one function) the bracket reads on every change.
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-pub(crate) struct ChangeSlots {
-    pub(crate) read_only: usize,
-    pub(crate) inhibit_read_only: usize,
-    pub(crate) inhibit_hooks: usize,
-    pub(crate) before: usize,
-    pub(crate) after: usize,
-    pub(crate) first: usize,
-    truename: usize,
-    filename: usize,
-    pub(crate) mark_active: usize,
-    pub(crate) select_regions: usize,
-    deactivate: usize,
-    /// What the change protocol reads besides (`change_due.rs`).
-    pub(crate) transient_mark: usize,
-    pub(crate) saved_selection: usize,
-    pub(crate) combine: usize,
-    pub(crate) combined: usize,
-    pub(crate) lock_pending: usize,
-    undoable: usize,
-    /// `undo-auto--undoable-change`'s helper, the two variables it reads, and
-    /// the property recording both functions as simple.el defined them.
-    undo_timer_helper: usize,
-    undo_changed_buffers: usize,
-    undo_boundary_timer: usize,
-    undo_quiet_key: usize,
-    pub(crate) inhibit_record_point: usize,
-    /// `overriding-plist-environment', which textget reads for a `category'.
-    pub(crate) environment: usize,
-}
-
 /// An insertion at point that may skip the bracket (`Vm::quiet_insertion'): whether
 /// modification hooks are inhibited, and buffer, point and modified state
 /// for its undo record when undo is on.
@@ -144,37 +112,6 @@ impl Vm {
         }
     }
 
-    pub(crate) fn change_slots(&mut self) -> ChangeSlots {
-        if let Some(slots) = self.change_slots { return slots; }
-        let slots = ChangeSlots {
-            read_only: self.slot("buffer-read-only"),
-            inhibit_read_only: self.slot("inhibit-read-only"),
-            inhibit_hooks: self.slot("inhibit-modification-hooks"),
-            before: self.slot("before-change-functions"),
-            after: self.slot("after-change-functions"),
-            first: self.slot("first-change-hook"),
-            truename: self.slot("buffer-file-truename"),
-            filename: self.slot("buffer-file-name"),
-            mark_active: self.slot("mark-active"),
-            select_regions: self.slot("select-active-regions"),
-            deactivate: self.slot("deactivate-mark"),
-            // HOST(delayed-variable): names the slot; reads go through change_value
-            transient_mark: self.slot("transient-mark-mode"),
-            saved_selection: self.slot("saved-region-selection"),
-            combine: self.slot("combine-after-change-calls"),
-            combined: self.slot("romacs--combined-changes"),
-            lock_pending: self.slot("warm-restart-lock-pending"),
-            undoable: self.slot("undo-auto--undoable-change"),
-            undo_timer_helper: self.slot("undo-auto--boundary-ensure-timer"),
-            undo_changed_buffers: self.slot("undo-auto--undoably-changed-buffers"),
-            undo_boundary_timer: self.slot("undo-auto-current-boundary-timer"),
-            undo_quiet_key: self.slot("romacs--undo-auto-definition"),
-            inhibit_record_point: self.slot("undo-inhibit-record-point"),
-            environment: self.slot("overriding-plist-environment"),
-        };
-        self.change_slots = Some(slots);
-        slots
-    }
 
     /// A variable's current value, nil when void.
     pub(crate) fn change_value(&mut self, slot: usize) -> Faulty<Value> {
@@ -183,7 +120,7 @@ impl Vm {
     }
 
     fn undo_auto_bound(&mut self) -> bool {
-        let slot = self.change_slots().undoable;
+        let slot = self.known_slot(Known::UndoAutoUndoableChange);
         !matches!(self.slots[slot].function, Value::UNBOUND | Value::NIL)
     }
 
@@ -198,19 +135,23 @@ impl Vm {
     /// call is made. Reads only, through the value-cell funnel, so a change
     /// in this state hands out no slot for writing.
     fn undo_auto_quiet(&mut self, buffer: Value) -> Faulty<bool> {
-        let slots = self.change_slots();
-        let key = Value::reference(slots.undo_quiet_key + 1, 7);
+        let undo_quiet_key_slot = self.known_slot(Known::RomacsUndoAutoDefinition);
+        let undoable_slot = self.known_slot(Known::UndoAutoUndoableChange);
+        let undo_timer_helper_slot = self.known_slot(Known::UndoAutoBoundaryEnsureTimer);
+        let undo_boundary_timer_slot = self.known_slot(Known::UndoAutoCurrentBoundaryTimer);
+        let undo_changed_buffers_slot = self.known_slot(Known::UndoAutoUndoablyChangedBuffers);
+        let key = Value::reference(undo_quiet_key_slot + 1, 7);
         let as_defined = |vm: &Self, function: usize| {
             let slot = &vm.slots[function];
             slot.function != Value::NIL && vm.plist_read(slot.plist, key) == Some(slot.function)
         };
-        if !as_defined(self, slots.undoable) || !as_defined(self, slots.undo_timer_helper) {
+        if !as_defined(self, undoable_slot) || !as_defined(self, undo_timer_helper_slot) {
             return Ok(false);
         }
-        if self.change_value(slots.undo_boundary_timer)? == Value::NIL {
+        if self.change_value(undo_boundary_timer_slot)? == Value::NIL {
             return Ok(false);
         }
-        let mut tail = self.change_value(slots.undo_changed_buffers)?;
+        let mut tail = self.change_value(undo_changed_buffers_slot)?;
         let limit = self.list_limit();
         for _ in 0..limit {
             let Ok((item, next)) = self.cons_pair(tail) else { return Ok(false) };
@@ -283,12 +224,20 @@ impl Vm {
     fn prepare_change_at(&mut self, buffer: Value, start: i64, end: i64, bytes: Option<(ByteOffset, ByteOffset)>, intervals: bool, overlays: bool) -> Faulty<Prepared> {
         #[cfg(test)]
         PREPARES.with(|n| n.set(n.get() + 1));
-        let slots = self.change_slots();
+        let read_only_slot = self.known_slot(Known::BufferReadOnly);
+        let inhibit_read_only_slot = self.known_slot(Known::InhibitReadOnly);
+        let inhibit_hooks_slot = self.known_slot(Known::InhibitModificationHooks);
+        let after_slot = self.known_slot(Known::AfterChangeFunctions);
+        let first_slot = self.known_slot(Known::FirstChangeHook);
+        let lock_pending_slot = self.known_slot(Known::WarmRestartLockPending);
+        let mark_active_slot = self.known_slot(Known::MarkActive);
+        let select_regions_slot = self.known_slot(Known::SelectActiveRegions);
+        let before_slot = self.known_slot(Known::BeforeChangeFunctions);
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         // Fbarf_if_buffer_read_only (START).
-        let read_only = self.change_value(slots.read_only)?;
+        let read_only = self.change_value(read_only_slot)?;
         if read_only != Value::NIL
-            && self.change_value(slots.inhibit_read_only)? == Value::NIL
+            && self.change_value(inhibit_read_only_slot)? == Value::NIL
             && match bytes {
                 Some((start_byte, _)) if intervals => {
                     let plist = self.char_properties(buffer, start_byte);
@@ -300,7 +249,7 @@ impl Vm {
             return Err(self.text_property_signal("buffer-read-only", &[buffer]));
         }
         let undo = self.undo_list_of(index) != Value::TRUE;
-        let inhibited = self.change_value(slots.inhibit_hooks)? != Value::NIL;
+        let inhibited = self.change_value(inhibit_hooks_slot)? != Value::NIL;
         let (mut behind, mut in_front, mut modification_hooks) = (Value::NIL, Value::NIL, Vec::new());
         if let Some((start_byte, end_byte)) = bytes.filter(|_| intervals) {
             if start == end {
@@ -320,18 +269,18 @@ impl Vm {
             prepared.overlays = !self.overlay_change_hooks(buffer, start_byte, end_byte)?.is_empty();
         }
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
-        let after = self.change_value(slots.after)?;
+        let after = self.change_value(after_slot)?;
         prepared.after = after != Value::NIL;
         prepared.others |= !prepared.modification_hooks.is_empty()
             || prepared.overlays
-            || (unmodified && self.change_value(slots.first)? != Value::NIL)
+            || (unmodified && self.change_value(first_slot)? != Value::NIL)
             // lock_file for a visited file's first change, or its
             // warm-restart retry.
-            || self.lock_due(buffer, unmodified, slots.lock_pending)?
+            || self.lock_due(buffer, unmodified, lock_pending_slot)?
             // select-active-regions saves the region before it changes.
-            || (self.change_value(slots.mark_active)? != Value::NIL
-                && self.change_value(slots.select_regions)? != Value::NIL);
-        prepared.hooks = self.change_value(slots.before)?;
+            || (self.change_value(mark_active_slot)? != Value::NIL
+                && self.change_value(select_regions_slot)? != Value::NIL);
+        prepared.hooks = self.change_value(before_slot)?;
         prepared.before = prepared.others || prepared.hooks != Value::NIL;
         Ok(prepared)
     }
@@ -340,13 +289,14 @@ impl Vm {
     /// indirect, names one in `buffer-file-truename' and `buffer-file-name'
     /// (insdel.c:2160-2174).
     fn change_locks_file(&mut self, buffer: Value) -> Faulty<bool> {
-        let slots = self.change_slots();
+        let truename_slot = self.known_slot(Known::BufferFileTruename);
+        let filename_slot = self.known_slot(Known::BufferFileName);
         let base = match self.object_if(buffer) { Some(Object::Buffer(b)) if b.base != Value::NIL => b.base, _ => buffer };
         let mut names = |slot| -> Faulty<bool> {
             let value = if base == buffer { self.change_value(slot)? } else { self.value_in_buffer(slot, base).map_err(Fault::Error)? };
             Ok(!matches!(value, Value::NIL | Value::UNBOUND))
         };
-        Ok(names(slots.truename)? && names(slots.filename)?)
+        Ok(names(truename_slot)? && names(filename_slot)?)
     }
 
     /// Whether a change of BUFFER, the current one, locks its file first:
@@ -355,7 +305,7 @@ impl Vm {
     /// half's `romacs--change-lock' then decides the rest.
     pub(crate) fn change_lock_due(&mut self, buffer: Value) -> Faulty<bool> {
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
-        let pending = self.change_slots().lock_pending;
+        let pending = self.known_slot(Known::WarmRestartLockPending);
         self.lock_due(buffer, unmodified, pending)
     }
 
@@ -384,7 +334,7 @@ impl Vm {
         } else {
             None
         };
-        let slot = self.change_slots().inhibit_read_only;
+        let slot = self.known_slot(Known::InhibitReadOnly);
         let inhibit = self.change_value(slot)?;
         if inhibit == Value::NIL || self.cons_pair(inhibit).is_ok() {
             let (read_only, category) = (Key::READ_ONLY.symbol(), Key::CATEGORY.symbol());
@@ -545,11 +495,12 @@ impl Vm {
     /// Whether signal_after_change has Lisp to run now, given whether the
     /// change met overlay hooks and (an insertion) text insert hooks.
     pub(crate) fn after_change_runs(&mut self, overlays: bool, insert_hooks: bool) -> Faulty<bool> {
-        let slots = self.change_slots();
-        if self.change_value(slots.inhibit_hooks)? != Value::NIL {
+        let inhibit_hooks_slot = self.known_slot(Known::InhibitModificationHooks);
+        let after_slot = self.known_slot(Known::AfterChangeFunctions);
+        if self.change_value(inhibit_hooks_slot)? != Value::NIL {
             return Ok(false);
         }
-        Ok(overlays || insert_hooks || self.change_value(slots.after)? != Value::NIL)
+        Ok(overlays || insert_hooks || self.change_value(after_slot)? != Value::NIL)
     }
 
     /// Whether an insertion at point of the current buffer may skip the
@@ -560,7 +511,7 @@ impl Vm {
     /// `quiet_inserted'.
     pub(crate) fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
         // Its watchers are Lisp, and this insertion is the one that runs none.
-        let ChangeSlots { deactivate, combined, .. } = self.change_slots();
+        let (deactivate, combined) = (self.known_slot(Known::DeactivateMark), self.known_slot(Known::RomacsCombinedChanges));
         if self.variable_trapped(self.indirect_variable(deactivate)) { return None; }
         let index = self.buffer_index().ok()?;
         let Object::Buffer(b) = &self.objects[index] else { return None };
@@ -625,7 +576,7 @@ impl Vm {
 
     /// deactivate-mark set by a change whose hooks were not inhibited.
     pub(crate) fn mark_deactivated(&mut self) -> Faulty<()> {
-        let deactivate = self.change_slots().deactivate;
+        let deactivate = self.known_slot(Known::DeactivateMark);
         if self.variable_trapped(self.indirect_variable(deactivate)) || !self.mutator.deferred_writes.is_empty() {
             // REENTRY(write_from_native, held): a native writer: queued for its engine's completion, or, with no engine to complete it, its watchers hold collection (rooted_write unset)
             return self.write_from_native(crate::watchers::NativeWrite::set(deactivate, Value::TRUE));
@@ -728,7 +679,7 @@ impl Vm {
     /// other, whose `deactivate-mark' no watcher hears.
     pub(crate) fn takes_prepared(&mut self) -> Faulty<bool> {
         let index = self.buffer_index().map_err(Fault::Error)?;
-        let deactivate = self.change_slots().deactivate;
+        let deactivate = self.known_slot(Known::DeactivateMark);
         Ok(matches!(self.objects[index], Object::Buffer(_))
             && self.text_family(index).is_empty()
             && !self.variable_trapped(self.indirect_variable(deactivate)))

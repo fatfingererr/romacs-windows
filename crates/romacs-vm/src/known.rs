@@ -230,6 +230,18 @@ known! {
     RomacsHostInput = "romacs--host-input",
     RomacsReadBatchInput = "romacs--read-batch-input",
     RomacsStoreKbdMacroChar = "romacs--store-kbd-macro-char",
+    // What the change bracket and the change protocol read (insdel.rs, change_due.rs).
+    InhibitReadOnly = "inhibit-read-only",
+    BufferFileName = "buffer-file-name",
+    SelectActiveRegions = "select-active-regions",
+    CombineAfterChangeCalls = "combine-after-change-calls",
+    RomacsCombinedChanges = "romacs--combined-changes",
+    WarmRestartLockPending = "warm-restart-lock-pending",
+    UndoAutoBoundaryEnsureTimer = "undo-auto--boundary-ensure-timer",
+    UndoAutoCurrentBoundaryTimer = "undo-auto-current-boundary-timer",
+    RomacsUndoAutoDefinition = "romacs--undo-auto-definition",
+    UndoInhibitRecordPoint = "undo-inhibit-record-point",
+    OverridingPlistEnvironment = "overriding-plist-environment",
     // What typing and the change bracket read (insdel.rs, typing.rs).
     PostSelfInsertHook = "post-self-insert-hook",
     TranslationTableForInput = "translation-table-for-input",

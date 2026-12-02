@@ -1445,9 +1445,6 @@ pub struct Vm {
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
-    /// The slots insdel's bracket reads on every change, once resolved.
-    // GC_CLASS(Free)
-    change_slots: Option<insdel::ChangeSlots>,
     /// The slots of the symbols the VM's Rust names (`known::Known`), each
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
@@ -2012,7 +2009,6 @@ impl Vm {
             json_empty_vector: Value::NIL,
             json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
-            change_slots: None,
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             case_symbols_slot: usize::MAX,
             print_number_index: 0,
