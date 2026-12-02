@@ -5,6 +5,8 @@ mod redisplay;
 pub(crate) use redisplay::{line_start, newlines, shown_bytes, Recentred};
 #[path = "window_config.rs"]
 mod config;
+#[path = "window_change.rs"]
+mod change;
 pub(crate) use config::WindowConfiguration;
 pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";

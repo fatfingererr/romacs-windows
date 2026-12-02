@@ -151,7 +151,7 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, mut object: Value) -> std::result::R
             }
         }
         if let Some((head, mut rest)) = cx.pair(object) {
-            if head == cx.intern("autoload") {
+            if head == cx.head_symbol(crate::head_symbols::Head::Autoload) {
                 for _ in 0..3 { match cx.pair(rest) { Some((_, next)) => rest = next, None => break } }
                 return Ok(!cx.pair(rest).is_some_and(|(kind, _)| kind != Value::NIL));
             }
@@ -159,7 +159,7 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, mut object: Value) -> std::result::R
     }
     Ok(match cx.kind(object) {
         Kind::Subr | Kind::Closure => crate::prim::name(object).and_then(super::special_forms::special_form_min).is_none(),
-        Kind::Cons => cx.pair(object).is_some_and(|(head, _)| head == cx.intern("lambda")),
+        Kind::Cons => cx.pair(object).is_some_and(|(head, _)| head == cx.head_symbol(crate::head_symbols::Head::Lambda)),
         _ => false,
     })
 }

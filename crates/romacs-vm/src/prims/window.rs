@@ -267,6 +267,16 @@ fn frame_first_window(cx; optional frame_or_window: Value) {
     cx.windows().frame_first_window(frame_or_window)
 }}
 
+defsubr! { name = "romacs--window-change-plan", gnu = "window.c:4111", effect = Reads,
+fn window_change_plan(cx) {
+    cx.windows().window_change_plan()
+}}
+
+defsubr! { name = "romacs--window-change-record", gnu = "window.c:3959", effect = Global,
+fn window_change_record(cx) {
+    cx.windows().window_change_record()
+}}
+
 defsubr! { name = "window-prev-buffers", gnu = "window.c:2322", effect = Reads,
 fn window_prev_buffers(cx; optional window: Value) {
     cx.windows().window_buffers(window, false)

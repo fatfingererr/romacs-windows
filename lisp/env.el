@@ -107,35 +107,22 @@ Use `$$' to insert a single dollar sign."
   "Set VARIABLE to VALUE in ENV, adding empty entries if KEEP-EMPTY.
 Changes ENV by side-effect, and returns its new value."
   (declare (important-return-value t))
-  (let ((pattern (concat "\\`" (regexp-quote variable) "\\(=\\|\\'\\)"))
-	(case-fold-search nil)
-	(scan env)
-	prev found)
-    ;; Handle deletions from the beginning of the list specially.
-    (if (and (null value)
-	     (not keep-empty)
-	     env
-	     (stringp (car env))
-             (string-match-p pattern (car env)))
-	(cdr env)
-      ;; Try to find existing entry for VARIABLE in ENV.
-      (while (and scan (stringp (car scan)))
-        (when (string-match-p pattern (car scan))
-	  (if value
-	      (setcar scan (concat variable "=" value))
-	    (if keep-empty
-		(setcar scan variable)
-	      (setcdr prev (cdr scan))))
-	  (setq found t
-		scan nil))
-	(setq prev scan
-	      scan (cdr scan)))
-      (if (and (not found) (or value keep-empty))
-	  (cons (if value
-		    (concat variable "=" value)
-		  variable)
-		env)
-	env))))
+  ;; Romacs: the entry is found in one native pass (`romacs--env-find'),
+  ;; as the regexp \`VARIABLE\(=\|\'\) matched each entry here.
+  (let ((found (romacs--env-find env variable)))
+    (cond
+     ;; Handle deletions from the beginning of the list specially.
+     ((and found (null (car found)) (null value) (not keep-empty))
+      (cdr env))
+     (found
+      (let ((scan (cdr found)))
+        (cond (value (setcar scan (concat variable "=" value)))
+              (keep-empty (setcar scan variable))
+              (t (setcdr (car found) (cdr scan)))))
+      env)
+     ((or value keep-empty)
+      (cons (if value (concat variable "=" value) variable) env))
+     (t env))))
 
 ;; Fixme: Should the environment be recoded if LC_CTYPE &c is set?
 
