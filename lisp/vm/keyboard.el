@@ -139,7 +139,7 @@ on.  A VM without the process prelude runs no timers."
                  (dispatched (or processes isolates background notified))
                  left)
             (and timers (romacs--timer-check))
-            (when (and save-at (<= save-at (float-time)) (not (romacs--unread-p)) (not (input-pending-p)))
+            (when (and save-at (<= save-at (float-time)) (not (romacs--unread-p)) (not (romacs--input-pending-p)))
               (setq save-at nil shown nil)
               (romacs--auto-save))
             (setq left (and end (- end (float-time))))
@@ -304,7 +304,7 @@ waits for that key itself (the GUI), idle since `current-idle-time' and
 with no input pending, as timers and process output left it: by event
 count at once, else once the idle delay has passed.  Value: t when it
 saved, else the seconds until it is due, or nil when none is."
-  (cond ((or (romacs--unread-p) (input-pending-p)) nil)
+  (cond ((or (romacs--unread-p) (romacs--input-pending-p)) nil)
         ((romacs--auto-save-due-p) (romacs--auto-save))
         (t (let ((delay (romacs--auto-save-delay)) (idle (current-idle-time)))
              (when (and delay idle)
@@ -334,7 +334,7 @@ for a wait inside Lisp (a prompt's), counts only the objects allocated,
 all a collection there reclaims."
   (let ((idle (current-idle-time)))
     (when (and (numberp romacs-gc-idle-delay) (natnump romacs-gc-idle-factor) idle
-               (not (romacs--unread-p)) (not (input-pending-p))
+               (not (romacs--unread-p)) (not (romacs--input-pending-p))
                (> (* romacs-gc-idle-factor (romacs--collection-share in-lisp)) 1))
       (let ((left (- romacs-gc-idle-delay (float-time idle))))
         (if (> left 0) left t)))))
@@ -484,7 +484,7 @@ keyboard.c:4169), unless the wait was read_char's auto-save `sit_for'
 QUIT), RECORDED when it was queued as (no-record . EVENT) and QUIT when it
 is the quit character from the keyboard; nil when the wait ended with
 none."
-  (when (and romacs--reading-command-keys (romacs--auto-save-due-p) (not (romacs--unread-p)) (not (input-pending-p)))
+  (when (and romacs--reading-command-keys (romacs--auto-save-due-p) (not (romacs--unread-p)) (not (romacs--input-pending-p)))
     (romacs--auto-save))
   (let* ((sit (and romacs--reading-command-keys (null seconds) (romacs--auto-save-delay)))
          (c (romacs--read-host-input-event seconds sit))

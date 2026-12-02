@@ -76,7 +76,7 @@ class LispLayoutTests(unittest.TestCase):
             found = [p for p in romacs if p.name == f'romacs-{name}.el']
             self.assertEqual(len(found), 1, f'romacs-{name}.el: {found}')
             self.assertFalse((ROOT / 'crates/romacs-vm-gui/src' / f'{name}.el').exists(), name)
-        for name in ('prelude', 'minibuf', 'buffer_lifecycle'):
+        for name in ('prelude', 'minibuf'):
             self.assertTrue((ROOT / 'lisp/vm' / f'{name}.el').is_file(), name)
             self.assertFalse((ROOT / 'crates/romacs-vm/src/prims' / f'{name}.el').exists(), name)
 
@@ -118,7 +118,7 @@ class LispLayoutTests(unittest.TestCase):
                         self.assertIn(notice, source)
                     for line in lines:
                         self.assertIn(line, source)
-                self.assertNotIn('This file is part of GNU Emacs.', source)
+                self.assertNotIn('This file is part of Romacs.', source)
 
     def test_ported_rust_keeps_its_notice(self):
         # src/fzf.rs ports fzf's matcher (MIT), which requires its notice.

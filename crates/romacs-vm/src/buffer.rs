@@ -699,8 +699,8 @@ impl Vm {
         self.buffer_state(buffer).ok().and_then(|s| s.order_node)
     }
     /// buffer.c other_buffer_safely, the last defence of Fkill_buffer once
-    /// `replace-buffer-in-windows' and `other-buffer' (the Lisp half,
-    /// lisp/vm/buffer_lifecycle.el) have had their say: the first buffer in
+    /// `replace-buffer-in-windows' and `other-buffer' (`kill-buffer''s
+    /// phases, prims/buffer_lifecycle.rs) have had their say: the first buffer in
     /// ORDER other than BUFFER that is live, not hidden and not the
     /// minibuffer's, a text buffer when a window will SHOW it, else a new
     /// *scratch*.

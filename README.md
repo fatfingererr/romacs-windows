@@ -80,3 +80,5 @@ From the repository root:
 cargo build --release --locked -p romacs-vm-gui
 tools/romacs
 ```
+
+See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

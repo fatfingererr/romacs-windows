@@ -7,20 +7,20 @@
 ;; Keywords: internal
 ;; Package: emacs
 
-;; This file is part of GNU Emacs.
+;; This file is part of Romacs.
 
-;; GNU Emacs is free software: you can redistribute it and/or modify
+;; Romacs is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
 
-;; GNU Emacs is distributed in the hope that it will be useful,
+;; Romacs is distributed in the hope that it will be useful,
 ;; but WITHOUT ANY WARRANTY; without even the implied warranty of
 ;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 ;; GNU General Public License for more details.
 
 ;; You should have received a copy of the GNU General Public License
-;; along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
+;; along with Romacs.  If not, see <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
 
@@ -82,9 +82,8 @@ once you are familiar with the contents of the startup screen."
 (defcustom inhibit-startup-echo-area-message nil
   "Non-nil inhibits the initial startup echo area message.
 
-The startup message is in the echo area as it provides information
-about GNU Emacs and the GNU system in general, which we want all
-users to see.  As this is the least intrusive startup message,
+The startup message is in the echo area as it says where to find
+information about Romacs.  As this is the least intrusive startup message,
 this variable gets specialized treatment to prevent the message
 from being disabled site-wide by systems administrators, while
 still allowing individual users to do so.
@@ -1861,25 +1860,10 @@ If this is nil, no message will be displayed."
 (defconst fancy-startup-text
   `((:face (variable-pitch font-lock-comment-face)
      "Welcome to "
-     :link ("GNU Emacs"
-	    ,(lambda (_button)
-               (let ((browse-url-browser-function 'eww-browse-url))
-                 (browse-url "https://www.gnu.org/software/emacs/")))
-	    "Browse https://www.gnu.org/software/emacs/")
-     ", one component of the "
-     :link
-     ,(lambda ()
-       (if (eq system-type 'gnu/linux)
-            `("GNU/Linux"
-              ,(lambda (_button)
-                 (let ((browse-url-browser-function 'eww-browse-url))
-                   (browse-url "https://www.gnu.org/gnu/linux-and-gnu.html")))
-	     "Browse https://www.gnu.org/gnu/linux-and-gnu.html")
-          `("GNU" ,(lambda (_button)
-		     (let ((browse-url-browser-function 'eww-browse-url))
-                       (browse-url "https://www.gnu.org/gnu/thegnuproject.html")))
-	    "Browse https://www.gnu.org/gnu/thegnuproject.html")))
-     " operating system.\n\n"
+     :link ("Romacs"
+	    ,(lambda (_button) (browse-url romacs-project-url))
+	    ,(concat "Browse " romacs-project-url))
+     ", a Lisp machine that runs Emacs Lisp.\n\n"
      :face variable-pitch
      :link ("Emacs Tutorial" ,(lambda (_button) (help-with-tutorial)))
      "\tLearn basic keystroke commands"
@@ -1917,14 +1901,12 @@ If this is nil, no message will be displayed."
      :link ("View Emacs Manual" ,(lambda (_button) (info-emacs-manual)))
      "\tView the Emacs manual using Info\n"
      :link ("Absence of Warranty" ,(lambda (_button) (describe-no-warranty)))
-     "\tGNU Emacs comes with "
+     "\tRomacs comes with "
      :face (variable-pitch (:slant oblique))
      "ABSOLUTELY NO WARRANTY\n"
      :face variable-pitch
      :link ("Copying Conditions" ,(lambda (_button) (describe-copying)))
-     "\tConditions for redistributing and changing Emacs\n"
-     :link ("Ordering Manuals" ,(lambda (_button) (view-order-manuals)))
-     "\tPurchasing printed copies of manuals\n"
+     "\tConditions for redistributing and changing Romacs\n"
      "\n"))
   "A list of texts to show in the middle part of splash screens.
 Each element in the list should be a list of strings or pairs
@@ -1933,25 +1915,10 @@ Each element in the list should be a list of strings or pairs
 (defconst fancy-about-text
   `((:face (variable-pitch font-lock-comment-face)
      "This is "
-     :link ("GNU Emacs"
-	    ,(lambda (_button)
-               (let ((browse-url-browser-function 'eww-browse-url))
-                 (browse-url "https://www.gnu.org/software/emacs/")))
-	    "Browse https://www.gnu.org/software/emacs/")
-     ", a text editor and more.\nIt's a component of the "
-     :link
-     ,(lambda ()
-       (if (eq system-type 'gnu/linux)
-	   `("GNU/Linux"
-	     ,(lambda (_button)
-                (let ((browse-url-browser-function 'eww-browse-url))
-                  (browse-url "https://www.gnu.org/gnu/linux-and-gnu.html")))
-	     "Browse https://www.gnu.org/gnu/linux-and-gnu.html")
-	 `("GNU" ,(lambda (_button)
-                    (let ((browse-url-browser-function 'eww-browse-url))
-                      (describe-gnu-project)))
-	   "Display info on the GNU project.")))
-     " operating system.\n"
+     :link ("Romacs"
+	    ,(lambda (_button) (browse-url romacs-project-url))
+	    ,(concat "Browse " romacs-project-url))
+     ", a Lisp machine that runs Emacs Lisp.\n"
      :face (variable-pitch font-lock-builtin-face)
      "\n"
      ,(lambda ()
@@ -1969,25 +1936,19 @@ Each element in the list should be a list of strings or pairs
 	      (view-file (expand-file-name "AUTHORS" data-directory))
 	      (goto-char (point-min))))
      "\tMany people have contributed code included in GNU Emacs\n"
-     :link ("Contributing"
-	    ,(lambda (_button) (info "(emacs)Contributing")))
-     "\tHow to report bugs and contribute improvements to Emacs\n"
+     :link ("Reporting Bugs"
+	    ,(lambda (_button) (browse-url romacs-project-url)))
+     "\tWhere to report bugs and send improvements to Romacs\n"
      "\n"
-     :link ("GNU and Freedom" ,(lambda (_button)
-                                 (let ((browse-url-browser-function 'eww-browse-url))
-                                   (describe-gnu-project))))
-     "\tWhy we developed GNU Emacs, and the GNU operating system\n"
      :link ("Absence of Warranty" ,(lambda (_button) (describe-no-warranty)))
-     "\tGNU Emacs comes with "
+     "\tRomacs comes with "
      :face (variable-pitch (:slant oblique))
      "ABSOLUTELY NO WARRANTY\n"
      :face variable-pitch
      :link ("Copying Conditions" ,(lambda (_button) (describe-copying)))
-     "\tConditions for redistributing and changing Emacs\n"
+     "\tConditions for redistributing and changing Romacs\n"
      :link ("Getting New Versions" ,(lambda (_button) (describe-distribution)))
-     "\tHow to obtain the latest version of Emacs\n"
-     :link ("Ordering Manuals" ,(lambda (_button) (view-order-manuals)))
-     "\tBuying printed manuals from the FSF\n"
+     "\tHow to obtain the latest version of Romacs\n"
      "\n"
      :link ("Emacs Tutorial" ,(lambda (_button) (help-with-tutorial)))
      "\tLearn basic Emacs keystroke commands"
@@ -2132,10 +2093,8 @@ a face or button specification."
 	;; Insert the image with a help-echo and a link.
 	(make-button (prog1 (point) (insert-image img)) (point)
 		     'face 'default
-		     'help-echo "mouse-2, RET: Browse https://www.gnu.org/"
-		     'action (lambda (_button)
-                               (let ((browse-url-browser-function 'eww-browse-url))
-                                 (browse-url "https://www.gnu.org/")))
+		     'help-echo (concat "mouse-2, RET: Browse " romacs-project-url)
+		     'action (lambda (_button) (browse-url romacs-project-url))
 		     'follow-link t)
 	(insert "\n")))))
 
@@ -2389,11 +2348,8 @@ splash screen in another window."
       ;; The convention for this piece of code is that
       ;; each piece of output starts with one or two newlines
       ;; and does not end with any newlines.
-      (insert (if startup "Welcome to GNU Emacs" "This is GNU Emacs"))
-      (insert
-       (if (eq system-type 'gnu/linux)
-	   ", one component of the GNU/Linux operating system.\n"
-	 ", a part of the GNU operating system.\n"))
+      (insert (if startup "Welcome to Romacs" "This is Romacs")
+              ", a Lisp machine that runs Emacs Lisp.\n")
 
       (if startup
 	  (if (display-mouse-p)
@@ -2483,15 +2439,11 @@ To quit a partially entered command, type Control-g.\n")
   (insert-button "(Non)Warranty"
 		 'action (lambda (_button) (describe-no-warranty))
 		 'follow-link t)
-  (insert "\t\tGNU Emacs comes with ABSOLUTELY NO WARRANTY\n")
+  (insert "\t\tRomacs comes with ABSOLUTELY NO WARRANTY\n")
   (insert-button "Copying Conditions"
 		 'action (lambda (_button) (describe-copying))
 		 'follow-link t)
-  (insert "\tConditions for redistributing and changing Emacs\n")
-  (insert-button "More Manuals / Ordering Manuals"
-		 'action (lambda (_button) (view-order-manuals))
-		 'follow-link t)
-  (insert "  How to order printed manuals from the FSF\n")
+  (insert "\tConditions for redistributing and changing Romacs\n")
 
   (insert "\nUseful tasks:\n")
   (insert-button "Visit New File"
@@ -2552,11 +2504,8 @@ To quit a partially entered command, type Control-g.\n")
                    'follow-link t)
     (insert (substitute-command-keys
              "\t   \\[help-with-tutorial]\tUndo changes\t   \\[undo]\n"))
-    (insert-button "Buy manuals"
-                   'action (lambda (_button) (view-order-manuals))
-                   'follow-link t)
     (insert (substitute-command-keys
-             "\t   \\[view-order-manuals]\tExit Emacs\t   \\[save-buffers-kill-terminal]")))
+             "Exit Emacs\t   \\[save-buffers-kill-terminal]")))
 
   ;; Say how to use the menu bar with the keyboard.
   (insert "\n")
@@ -2606,14 +2555,13 @@ If you have no Meta key, you may instead type ESC followed by the character.)"))
   (insert emacs-copyright "\n")
   (insert (substitute-command-keys
 	   "
-GNU Emacs comes with ABSOLUTELY NO WARRANTY; type \\[describe-no-warranty] for "))
+Romacs comes with ABSOLUTELY NO WARRANTY; type \\[describe-no-warranty] for "))
   (insert-button "full details"
 		 'action (lambda (_button) (describe-no-warranty))
 		 'follow-link t)
   (insert (substitute-command-keys ".
-Emacs is Free Software--Free as in Freedom--so you can redistribute copies
-of Emacs and modify it; type \\[describe-copying] to see "))
-  (insert-button "the conditions"
+Type \\[describe-copying] to see "))
+  (insert-button "the copying conditions"
 		 'action (lambda (_button) (describe-copying))
 		 'follow-link t)
   (insert (substitute-command-keys".
@@ -2636,45 +2584,32 @@ Type \\[describe-distribution] for information on "))
 		 'follow-link t)
   (insert "\t\tMany people have contributed code included in GNU Emacs\n")
 
-  (insert-button "Contributing"
+  (insert-button "Reporting Bugs"
 		 'action
-		 (lambda (_button) (info "(emacs)Contributing"))
+		 (lambda (_button) (browse-url romacs-project-url))
 		 'follow-link t)
-  (insert "\tHow to report bugs and contribute improvements to Emacs\n\n")
-
-  (insert-button "GNU and Freedom"
-		 'action (lambda (_button)
-                           (let ((browse-url-browser-function 'eww-browse-url))
-                             (describe-gnu-project)))
-		 'follow-link t)
-  (insert "\t\tWhy we developed GNU Emacs and the GNU system\n")
+  (insert "\tWhere to report bugs and send improvements to Romacs\n\n")
 
   (insert-button "Absence of Warranty"
 		 'action (lambda (_button) (describe-no-warranty))
 		 'follow-link t)
-  (insert "\tGNU Emacs comes with ABSOLUTELY NO WARRANTY\n")
+  (insert "\tRomacs comes with ABSOLUTELY NO WARRANTY\n")
 
   (insert-button "Copying Conditions"
 		 'action (lambda (_button) (describe-copying))
 		 'follow-link t)
-  (insert "\tConditions for redistributing and changing Emacs\n")
+  (insert "\tConditions for redistributing and changing Romacs\n")
 
   (insert-button "Getting New Versions"
 		 'action (lambda (_button) (describe-distribution))
 		 'follow-link t)
-  (insert "\tHow to get the latest version of GNU Emacs\n")
-
-  (insert-button "More Manuals / Ordering Manuals"
-		 'action (lambda (_button) (view-order-manuals))
-		 'follow-link t)
-  (insert "\tBuying printed manuals from the FSF\n"))
+  (insert "\tHow to get the latest version of Romacs\n"))
 
 (defun startup-echo-area-message ()
   (if (daemonp)
       "Starting Emacs daemon."
     (substitute-command-keys
-     "For information about GNU Emacs and the GNU system, type \
-\\[about-emacs].")))
+     "For information about Romacs, type \\[about-emacs].")))
 
 (defun display-startup-echo-area-message ()
   (let ((resize-mini-windows t))
