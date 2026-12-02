@@ -39,6 +39,7 @@ pub struct PaintSender {
     requests: std::sync::atomic::AtomicU64,
     /// The render thread's pane mailbox.
     panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
+    busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The pane mailbox as the ownership side posts to it: each post wakes the
@@ -107,6 +108,7 @@ impl PaintHost {
                 .map_err(|error| error.to_string())?;
         }
         let panes = std::sync::Arc::<crate::pane_mailbox::PaneMailbox>::default();
+        let busy_completion_watch = render.busy_completion_watch.clone();
         Ok((
             Self {
                 event_loop,
@@ -123,6 +125,7 @@ impl PaintHost {
                 facts,
                 requests: std::sync::atomic::AtomicU64::new(0),
                 panes,
+                busy_completion_watch,
             },
         ))
     }
@@ -183,6 +186,17 @@ pub(crate) fn trace_gpu(phase: &str) {
 }
 
 impl PaintSender {
+    /// The evaluator finished its turn or is waiting for input. Wake the
+    /// render loop if its busy mark can otherwise sleep until the next burst.
+    pub fn evaluator_idle(&self) {
+        use std::sync::atomic::Ordering;
+        if self.busy_completion_watch.load(Ordering::Acquire)
+            && self.busy_completion_watch.swap(false, Ordering::AcqRel)
+        {
+            self.proxy.wake_up();
+        }
+    }
+
     fn next_request(&self) -> u64 {
         self.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     }

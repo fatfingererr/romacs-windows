@@ -127,9 +127,23 @@ fn signal(vm: &mut Vm, fault: Fault) {
         vm.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
     }
 }
+/// A variable or symbol's name: its text, looked up each time, or a
+/// `Name`, whose slot is captured once (`slot_of`).
+trait Named: Copy {
+    fn slot(self, vm: &mut Vm) -> usize;
+}
+impl Named for &str {
+    fn slot(self, vm: &mut Vm) -> usize { vm.slot(self) }
+}
+impl Named for Name {
+    fn slot(self, vm: &mut Vm) -> usize { slot_of(vm, self) }
+}
+impl<T: Named> Named for &T {
+    fn slot(self, vm: &mut Vm) -> usize { (*self).slot(vm) }
+}
 /// The current value of the variable NAME, nil when void.
-fn var(vm: &mut Vm, name: &str) -> Value {
-    let slot = vm.slot(name);
+fn var(vm: &mut Vm, name: impl Named) -> Value {
+    let slot = name.slot(vm);
     match vm.variable_value(slot) {
         Ok(value) if value != Value::UNBOUND => value,
         _ => Value::NIL,
@@ -192,10 +206,45 @@ names! {
     TopLevel = "top-level",
     RomacsCmdError = "romacs--cmd-error",
     RomacsTopLevel1 = "romacs--top-level-1",
+    Keymap = "keymap",
+    LocalMap = "local-map",
+    Remap = "remap",
+    EventKind = "event-kind",
+    MouseClick = "mouse-click",
+    SwitchFrame = "switch-frame",
+    SelectWindow = "select-window",
+    Message = "message",
+    Noninteractive = "noninteractive",
+    ExecutingKbdMacro = "executing-kbd-macro",
+    InputDecodeMap = "input-decode-map",
+    LocalFunctionKeyMap = "local-function-key-map",
+    FunctionKeyMap = "function-key-map",
+    KeyTranslationMap = "key-translation-map",
+    LastNonmenuEvent = "last-nonmenu-event",
+    QuitFlag = "quit-flag",
+    UnreadCommandEvents = "unread-command-events",
+    InhibitRecordChar = "inhibit--record-char",
+    RomacsKbdMacroEvents = "romacs--kbd-macro-events",
+    RomacsKeyReadFunctions = "romacs--key-read-functions",
+    RomacsSequenceStartFunctions = "romacs--sequence-start-functions",
+    RomacsSequenceEndFunctions = "romacs--sequence-end-functions",
+    RomacsPrefixHelpFunctions = "romacs--prefix-help-functions",
+    RomacsMenuFilter = "romacs--menu-filter",
+    RunHookWithArgs = "run-hook-with-args",
+    RunHookWithArgsUntilSuccess = "run-hook-with-args-until-success",
+    TranslateUpperCaseKeyBindings = "translate-upper-case-key-bindings",
+    HelpChar = "help-char",
+    HelpEventList = "help-event-list",
+    PrefixHelpCommand = "prefix-help-command",
+    MinorModeOverridingMapAlist = "minor-mode-overriding-map-alist",
+    MinorModeMapAlist = "minor-mode-map-alist",
+    EmulationModeMapAlists = "emulation-mode-map-alists",
+    OverridingTerminalLocalMap = "overriding-terminal-local-map",
+    OverridingLocalMap = "overriding-local-map",
 }
 
 /// NAME's symbol slot, every name's captured on first use.
-fn slot_of(vm: &mut Vm, name: Name) -> usize {
+pub(crate) fn slot_of(vm: &mut Vm, name: Name) -> usize {
     if vm.reads.slots.is_none() {
         let slots = NAMES.map(|text| vm.slot(text));
         vm.reads.slots = Some(slots);
@@ -203,7 +252,7 @@ fn slot_of(vm: &mut Vm, name: Name) -> usize {
     vm.reads.slots.as_ref().map_or(0, |slots| slots[name as usize])
 }
 /// NAME's symbol, as `intern` makes it from its slot (reader/build.rs).
-fn symbol(vm: &mut Vm, name: Name) -> Value {
+pub(crate) fn symbol(vm: &mut Vm, name: Name) -> Value {
     Value::reference(slot_of(vm, name) + 1, 7)
 }
 /// The input-stream cell the variable at SLOT is, when its redirect is that
@@ -295,8 +344,8 @@ fn fboundp_at(vm: &mut Vm, name: Name) -> bool {
 /// by a request right after the leaf (`step`, `flush`), before anything else
 /// happens, so its watchers run as they did when the reader was Lisp: a leaf
 /// makes at most one such write, as its last effect.
-fn store(vm: &mut Vm, at: usize, name: &str, value: Value) -> Done<()> {
-    let slot = vm.slot(name);
+fn store(vm: &mut Vm, at: usize, name: impl Named, value: Value) -> Done<()> {
+    let slot = name.slot(vm);
     if vm.variable_trapped(vm.indirect_variable(slot)) {
         let act = vm.reads.act(at);
         assert!(act.write.is_none(), "one watched write per reader leaf");
