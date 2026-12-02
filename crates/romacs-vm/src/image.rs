@@ -486,6 +486,13 @@ impl Vm {
             None => self.cons_pair_past_table(v),
         }
     }
+    /// `cons_pair`, where anything but a cons is no error: a walk to a
+    /// list's end builds no refusal (a `Result`'s error is a String).
+    #[inline(always)]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        if !v.tag_is(3) { return None; }
+        self.cons_pair(v).ok()
+    }
     /// `cons_pair` of anything but a private cons: an image or frozen cons,
     /// or the refusal.
     #[cold]
