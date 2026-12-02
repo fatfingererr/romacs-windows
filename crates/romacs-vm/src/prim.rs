@@ -127,17 +127,31 @@ pub(crate) enum Step {
         saved: Vec<Value>,
     },
     /// As `Call`, under a condition case (GNU's internal_condition_case): a
-    /// signal from `f` that CONDITIONS (a handler's condition list, or t)
-    /// catch unwinds to here and runs `caught` with `(condition . data)`
-    /// and `saved`. `then`, after a normal return, runs unprotected.
+    /// signal from `f` that PROTECT catches unwinds to here and runs its
+    /// `caught` with `(condition . data)` and `saved`. Its `then`, after a
+    /// normal return, runs unprotected.
     Protected {
         f: Value,
         args: Vec<Value>,
-        then: Then,
-        caught: Then,
-        conditions: Value,
+        protect: &'static Protect,
         saved: Vec<Value>,
     },
+}
+/// A protected call's continuations and what it catches, a primitive's
+/// const (`&CONST` is `'static`): `Step::Protected` stays the size of
+/// `Call`, which every step moves.
+pub(crate) struct Protect {
+    pub(crate) then: Then,
+    pub(crate) caught: Then,
+    pub(crate) catches: Catches,
+}
+/// The conditions a protected call catches.
+#[derive(Clone, Copy)]
+pub(crate) enum Catches {
+    /// t: every signal, quit included (keyboard.c safe_run_hooks).
+    Everything,
+    /// `error' and its children.
+    Errors,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 
