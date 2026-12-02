@@ -19,22 +19,26 @@ impl Vm {
     /// that starts at PT (a display string's) is stepped over, as the row
     /// holding PT is the last to start at or before it.
     ///
-    /// A long motion goes [`MOTION_STEP`] rows at a time, each from the
-    /// row the last reached, and polls between them: C-g, `debug-on-event'
-    /// and an inspection land within one step.
+    /// A long motion down goes [`MOTION_STEP`] rows at a time, each laid
+    /// out from the row the last reached, and polls between them, so C-g,
+    /// `debug-on-event' and an inspection land within one step. Up, a step
+    /// would lay out from its line's start again, so it goes at once,
+    /// polled only by the display iterator.
     pub(crate) fn rows_vertical_motion(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
+        if lines < 0 { return self.rows_motion_step(window, pt, lines, false); }
         let (mut at, mut moved) = (pt, 0i64);
         loop {
-            let step = (lines - moved).clamp(-MOTION_STEP, MOTION_STEP);
-            let Some((reached, went)) = self.rows_motion_step(window, at, step)? else { return Ok(None) };
+            let want = (lines - moved).min(MOTION_STEP);
+            let Some((reached, went)) = self.rows_motion_step(window, at, want, moved > 0)? else { return Ok(None) };
             (at, moved) = (reached, moved + went);
-            if went != step || moved == lines { return Ok(Some((at, moved))); }
+            if went != want || moved == lines { return Ok(Some((at, moved))); }
             self.native_poll_text()?;
         }
     }
 
-    /// `rows_vertical_motion` of one step, LINES rows from byte PT.
-    fn rows_motion_step(&mut self, window: Value, pt: usize, lines: i64) -> Result<Option<(usize, i64)>> {
+    /// `rows_vertical_motion` of one step, LINES rows from byte PT; laid
+    /// out from PT when ROW_START, a row's start a step down reached.
+    fn rows_motion_step(&mut self, window: Value, pt: usize, lines: i64, row_start: bool) -> Result<Option<(usize, i64)>> {
         let buffer = self.window(window)?.buffer;
         let start = self.window(window)?.start;
         let start = usize::try_from(self.marker_position_value(start)?.integer_value().unwrap_or(1)).unwrap_or(1).max(1);
@@ -43,7 +47,7 @@ impl Vm {
             let r = b.accessible();
             (r.start.0, r.end.0, b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0)
         };
-        let line = self.visible_line_start(window, buffer, pt)?;
+        let line = if row_start { pt } else { self.visible_line_start(window, buffer, pt)? };
         // A line holding the window's start is laid out from there, as the
         // window shows it: a long line costs a window, not the line.
         let anchor = if line < start && start <= pt { start } else { line };
