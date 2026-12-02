@@ -659,14 +659,15 @@ paging ever holds live delivery back.
     the harness acted on it;
   - =unconfirmed= (=send=, from 1.1): its line was cut short as it was
     written, so it may not have gone; the draft goes no second time;
+  - =unchanged= (=select=): it asked for what the session runs on already;
   - =unknown=.
   A client takes only =written= and =queued= as a =send= taken; any
   other state is unconfirmed, never taken.
 
   What the harness then did arrives as events.
 
-Served: =send=, =answer=, =interrupt=, =start=, =projects.list=,
-=providers.list=; the others come in their slices.
+Served: =send=, =answer=, =interrupt=, =start=, =select=,
+=projects.list=, =providers.list=; the others come in their slices.
 
 | method | params | result |
 |--------+--------+--------|
@@ -686,8 +687,19 @@ Served: =send=, =answer=, =interrupt=, =start=, =projects.list=,
   decision of the serving editor's, its result the client's answer.  A
   =send= has text or images, whatever its mode: an interrupt alone is
   =agents/interrupt=.
-- *Unsupported in 1.0 (=unsupported=):* rollback, renew, fork, move to
-  another account.  Each gets a method in a minor version.
+- *=select=.*  The session runs on =model= at =effort= under instance
+  =provider=; each one not named stays as it runs now, or, under another
+  account, is that account's own.  Within its harness it takes effect
+  from its next turn, the same conversation (=written=).  Another
+  harness's goes on in a new conversation briefed on this one, the same
+  session: =written= when it was idle, =queued= while it waits for the
+  turn under way to end.  =unchanged= when it runs on that already.  It
+  needs no live harness: a session not running takes it at its next
+  start (=written=), never =not-live=.  A selection it cannot take (a rollback or renewal holds it, no such
+  instance) is =bad-params=, with why.
+- *Unsupported in 1.0 (=unsupported=):* rollback, renew, fork.  Each
+  gets a method in a minor version; another account is =select='s
+  =provider=.
 - *Attachments are references, never copies.*  =images= holds paths: a
   path on the agent's host, or =HOST:PATH= for a file on the client's
   machine, which the agent reads in place, over ssh from its host.

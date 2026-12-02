@@ -27,7 +27,7 @@ impl Vm {
         let marker = Self::native_call(b, subr("romacs--save-excursion"), &[]);
         let window = Self::excursion_call(b, SelectedWindow, &[]);
         let shown = Self::excursion_call(b, WindowBuffer, &[window]);
-        let original = Self::excursion_call(b, CurrentBuffer, &[]);
+        let original = Self::native_call(b, subr("current-buffer"), &[]);
         let was_shown = Self::excursion_call(b, Eq, &[shown, original]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));

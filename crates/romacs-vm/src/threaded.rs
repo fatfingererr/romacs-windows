@@ -4460,7 +4460,7 @@ pub(crate) fn primitive_target(p: Primitive) -> PrimitiveCall {
         | InsertInherit | KillNew | CurrentKill | YankPart | YankFinalize | YankPropertyRun
         | YankFontLockFace | YankCategory | GetProperty => Vm::annotation_primitive,
         p if (List as usize..=Memq as usize).contains(&(p as usize)) => Vm::bootstrap_primitive,
-        p if (p as usize) >= CurrentBuffer as usize => Vm::buffer_primitive,
+        p if (p as usize) >= Insert as usize => Vm::buffer_primitive,
         _ => Vm::primitive,
     }
 }
@@ -5537,7 +5537,7 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
         return None;
     }
     let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str()) {
+    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
         return None;
     }
     Some(length)

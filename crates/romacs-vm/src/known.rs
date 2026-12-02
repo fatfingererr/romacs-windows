@@ -334,6 +334,10 @@ known! {
     RomacsDrainProcess = "romacs--drain-process",
     RomacsProcWait = "romacs--proc-wait",
     RomacsReadProcessOutput = "romacs--read-process-output",
+    // What the native read hands on (prims/process_read.rs).
+    RomacsHandleProcessOutput = "romacs--handle-process-output",
+    InternalDefaultProcessFilter = "internal-default-process-filter",
+    FastReadProcessOutput = "fast-read-process-output",
     RomacsConnectFinished = "romacs--connect-finished",
     RomacsTlsFinished = "romacs--tls-finished",
     RomacsServerAcceptConnection = "romacs--server-accept-connection",
