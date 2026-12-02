@@ -202,13 +202,6 @@ fn note_owner_callback_no_catch(cx) {
     Ok(Value::NIL)
 }}
 
-// Queue COMMAND and PREFIX after the extended-command prompt in a busy buffer.
-// Return non-nil if the command was deferred.
-defsubr! { name = "romacs--defer-extended-owner-command", gnu = "romacs:keyboard", effect = Global,
-fn defer_extended_owner_command(cx, command: Value, prefix: Value) {
-    Ok(if cx.defer_extended_owner_command(command, prefix) { Value::TRUE } else { Value::NIL })
-}}
-
 // read_char's special events (focus-in, focus-out), for an embedder's loop:
 // `romacs--special-event' of the Lisp half runs the event's binding.
 defsubr! { name = "romacs--run-special-event", gnu = "keyboard.c:3113", effect = Global,

@@ -77,6 +77,15 @@ pub enum HostEvent {
     Document { id: u32, event: romacs_display_protocol::document::DocumentEvent },
 }
 
+/// The physical input already queued for the normal reader. A barrier
+/// cannot be resolved without the reader, and a close ends the session.
+#[derive(Default)]
+pub struct PendingInput {
+    pub keys: Vec<CommandEvent>,
+    pub barrier: bool,
+    pub closed: bool,
+}
+
 /// The embedder's keyboard, screen, and optional native clipboard.
 pub trait HostInput {
     /// True when an event is already queued. GNU's `read_char' does not
@@ -87,6 +96,11 @@ pub trait HostInput {
     /// cannot tell keys from other events answers whether any is queued.
     fn key_pending(&mut self) -> bool {
         self.input_pending()
+    }
+    /// Look at the pending physical keys in stream order, without taking them.
+    /// Hosts without lookahead keep pending input for the ordinary reader.
+    fn peek_input(&mut self) -> PendingInput {
+        PendingInput { barrier: self.key_pending(), ..PendingInput::default() }
     }
     /// Paint `frame`; return the layout's window ends to commit
     /// (`Vm::display_apply_layout').
@@ -110,6 +124,11 @@ pub trait HostInput {
     /// False when the host only supports waiting inside a keyboard read.
     fn wait_turn_input(&mut self, _timeout: Option<std::time::Duration>, _fds: &[(std::os::fd::RawFd, i16)]) -> bool {
         false
+    }
+    /// As `wait_turn_input`, but wait for an arrival even when an incomplete
+    /// prefix is already in the stream. Pending keys remain unread.
+    fn wait_turn_arrival(&mut self, timeout: Option<std::time::Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
+        self.wait_turn_input(timeout, fds)
     }
     /// Whether the last paint left images to send and was drawn: paint
     /// again before waiting for input.

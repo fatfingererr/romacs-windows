@@ -1,5 +1,5 @@
 //! A nested command uses its caller's native lend and a fresh execution pair.
-use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, stream::CommandKeys}, known::Known, loader::LoadActive,
+use crate::{Result, Value, Vm, binding_exchange::ParkedBindings, command_loop::{Store, keyseq::Admission, stream::CommandKeys}, known::Known, loader::LoadActive,
     macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
 
 #[derive(Default)]
@@ -14,11 +14,14 @@ pub(super) struct Turns {
     unswitchable: std::collections::BTreeMap<&'static str, usize>,
     switches: usize,
     stop: Option<SessionStop>,
+    /// The parked owner's depth. Its head key and everything behind it
+    /// wait in the stream until the owner ends. The quit word stays live.
+    held_input: Option<usize>,
+    admitted_input: usize,
     input_signal: Option<std::sync::Arc<crate::QuitSignal>>,
     last_binding_depth: usize,
     pumping_overlaps: u64,
     callback_no_catch: u64,
-    deferred_keys: Vec<DeferredKeys>,
     ready_while_buried: u64,
     buried_total: std::time::Duration,
     buried_max: std::time::Duration,
@@ -48,22 +51,14 @@ pub(super) struct ParkedTurn {
     wait: Option<WaitRecord>,
     idle_done: bool,
     debug_events: u8,
-    deferred_keys: Vec<DeferredKeys>,
     wait_observed: Option<std::time::Instant>,
     #[cfg(debug_assertions)]
     child_id: usize,
 }
 
-struct DeferredKeys {
-    events: Vec<Value>,
-    prefix: Value,
-}
-
-impl DeferredKeys {
-    fn visit(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        visit(&mut self.prefix);
-        self.events.iter_mut().for_each(visit);
-    }
+enum NestedStep {
+    Command,
+    Idle(Option<crate::IdleRound>),
 }
 
 impl Vm {
@@ -113,7 +108,6 @@ impl Vm {
             force_quit_count: std::mem::take(&mut self.force_quit_count),
             wait: wait.cloned(),
             idle_done: false,
-            deferred_keys: std::mem::take(&mut self.owner_turns.deferred_keys),
             debug_events,
             wait_observed: None,
             #[cfg(debug_assertions)]
@@ -152,7 +146,6 @@ impl Vm {
         self.owner_turns.owner_published = parked.owner_published;
         self.set_var(self.known_captured(Known::QuitFlag), parked.quit_flag);
         self.force_quit_count = parked.force_quit_count;
-        self.owner_turns.deferred_keys = parked.deferred_keys;
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
@@ -164,7 +157,6 @@ impl Vm {
 
     pub(super) fn visit_turn_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
         if let Some(owner) = &mut self.owner_turns.owner { visit(owner); }
-        for keys in &mut self.owner_turns.deferred_keys { keys.visit(visit); }
         for turn in &mut self.owner_turns.parked { turn.visit_roots(visit); }
     }
 
@@ -184,11 +176,9 @@ impl Vm {
         self.set_var(self.buffer_slot, owner);
         // REENTRY(eval_source_raw, clean): OWNER is in the turn state, and the result is consumed as text
         let result = self.eval_source_raw(form).and_then(|value| self.display(value));
-        // REENTRY(finish_owner_input, clean): the form's outcome is owned text
-        let replayed = self.finish_owner_input();
         self.clear_command_owner();
         self.finish_turn_exit();
-        result.and_then(|outcome| replayed.map(|()| outcome))
+        result
     }
 
     /// Queue host key events for the next eligible owner-turn poll.
@@ -212,11 +202,12 @@ impl Vm {
     #[inline(always)]
     pub(super) fn turn_poll_word(&self) -> u32 {
         let word = self.mutator.quit.poll_word();
-        if let Some(bus) = &self.owner_turns.input_signal {
+        let attention = if let Some(bus) = &self.owner_turns.input_signal {
             (word & !crate::quit::TURN_ATTENTION) | (bus.poll_word() & crate::quit::TURN_ATTENTION)
-        } else {
-            word
-        }
+        } else { word };
+        if self.owner_turns.held_input.is_none() { return attention; }
+        let attention = attention & !crate::quit::INPUT_PENDING;
+        if self.turn_input_signal().held_input_closed() { attention | crate::quit::TURN_EXIT } else { attention }
     }
 
     pub(super) fn owner_quantum_elapsed(&mut self) -> bool {
@@ -235,35 +226,106 @@ impl Vm {
             *self.owner_turns.unswitchable.entry(reason).or_default() += 1;
             return Ok(());
         }
-        self.owner_turns.since = None;
-        let transport = if !self.owner_turns.queued.is_empty() {
-            let keys = std::mem::take(&mut self.owner_turns.queued);
-            self.queue_command_keys(&keys)?;
-            true
-        } else {
-            let slot = self.slot("romacs--queue-transport");
-            self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND))
-        };
+        let transport = self.owner_input_transport()?;
         let idle = wait.is_some_and(|wait| !wait.pumps) && !transport && self.has_host_input();
+        self.owner_turns.since = None;
+        self.turn_input_signal().clear_input();
         while idle || self.nested_input_pending(transport) {
             if wait.is_some_and(|wait| self.turn_wait_ready(wait).is_ok_and(|ready| ready.is_some())) { break; }
-            self.owner_turns.last_binding_depth = self.mutator.dynamic.len();
-            let window = self.selected_window_value()?;
-            let owner = self.window(window)?.buffer;
-            // REENTRY(with_nested_turn, clean): the new owner becomes a traced turn root before Lisp runs
-            let outcome = self.with_nested_turn(owner, wait, |vm| vm.run_owner_command(transport))?;
-            if let Err(error) = outcome {
-                self.set_echo_area_message(Some(&error));
-                break;
+            // REENTRY(owner_input_step, clean): the wait and its outcome are native
+            match self.owner_input_step(wait, transport) {
+                Ok(NestedStep::Command) if self.owner_turns.stop.is_none() => continue,
+                Ok(NestedStep::Command) => break,
+                Ok(NestedStep::Idle(round)) => {
+                    let Some(wait) = wait else { break };
+                    if !self.wait_between_owner_steps(wait, round)? || !idle { break; }
+                }
+                Err(error) => {
+                    self.set_echo_area_message(Some(&error));
+                    break;
+                }
             }
-            if self.owner_turns.stop.is_some() { break; }
-        }
-        self.turn_input_signal().clear_input();
-        self.owner_turns.since = None;
-        if self.owner_turns.stop.is_none() && self.nested_input_pending(transport) {
-            self.turn_input_signal().note_input();
         }
         Ok(())
+    }
+
+    fn owner_input_transport(&mut self) -> Result<bool> {
+        if self.owner_turns.queued.is_empty() {
+            let slot = self.slot("romacs--queue-transport");
+            return Ok(self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND)));
+        }
+        let keys = std::mem::take(&mut self.owner_turns.queued);
+        self.queue_command_keys(&keys)?;
+        Ok(true)
+    }
+
+    fn owner_input_step(&mut self, wait: Option<&WaitRecord>, transport: bool) -> Result<NestedStep> {
+        self.owner_turns.last_binding_depth = self.mutator.dynamic.len();
+        let window = self.selected_window_value()?;
+        let owner = self.window(window)?.buffer;
+        // REENTRY(with_nested_turn, clean): the owner and caller are traced in their respective pairs
+        self.with_nested_turn(owner, wait, |vm| vm.read_admitted_owner_input(transport, wait.is_some_and(|wait| !wait.pumps)))?
+    }
+
+    fn read_admitted_owner_input(&mut self, transport: bool, idle: bool) -> Result<NestedStep> {
+        if self.owner_turns.held_input.is_none() {
+            if let Some(owner) = self.parked_buffer(self.buffer_cell()) {
+                let admission = self.busy_input_admission(transport);
+                if self.owner_turns.stop.is_some() { return Ok(NestedStep::Command); }
+                match admission {
+                    // REENTRY(read_owner_step, clean): the admission result carries no Lisp value
+                    Admission::Admit(keys) => return self.read_owner_step(transport, if transport { 0 } else { keys }),
+                    Admission::Undecided => {}
+                    Admission::Hold => self.hold_owner_input(owner),
+                }
+            } else {
+                // REENTRY(read_owner_step, clean): the selected owner is free
+                return self.read_owner_step(transport, 0);
+            }
+        }
+        if !idle { return Ok(NestedStep::Idle(None)); }
+        // REENTRY(idle_round, clean): the parked wait and its Lisp roots precede this step
+        let round = self.idle_round(true)?;
+        if round.is_some_and(|round| round.ran || round.message) {
+            // REENTRY(redisplay_nested_input, clean): the idle outcome holds no Lisp value
+            self.redisplay_nested_input()?;
+        }
+        Ok(NestedStep::Idle(round))
+    }
+
+    fn read_owner_step(&mut self, transport: bool, admitted: usize) -> Result<NestedStep> {
+        if self.nested_input_pending(transport) { self.turn_input_signal().note_input(); }
+        if admitted != 0 { self.owner_turns.admitted_input = admitted; }
+        // REENTRY(run_owner_command, clean): the normal reader owns the unchanged input stream
+        let result = self.run_owner_command(transport);
+        self.clear_owner_key_admission();
+        result.map(|()| NestedStep::Command)
+    }
+
+    pub(crate) fn take_admitted_owner_key(&mut self) -> bool {
+        if self.owner_turns.admitted_input == 0 { return false; }
+        self.owner_turns.admitted_input -= 1;
+        true
+    }
+
+    pub(crate) fn clear_owner_key_admission(&mut self) {
+        if self.owner_turns.admitted_input != 0 { self.owner_turns.admitted_input = 0; }
+    }
+
+    fn wait_between_owner_steps(&mut self, wait: &WaitRecord, round: Option<crate::IdleRound>) -> Result<bool> {
+        if self.turn_wait_ready(wait).map_err(|error| error.to_string())?.is_some() { return Ok(false); }
+        if round.is_some_and(|round| round.ran || round.message) { return Ok(true); }
+        let delay = [wait.left(), round.and_then(|round| round.delay), Some(crate::quit::QUIT_SLICE)].into_iter().flatten().min();
+        let mut fds = wait.fds.clone();
+        if !wait.pumps { fds.extend(self.process_wait_fds()); }
+        if self.owner_turns.held_input.is_none()
+            && self.with_host_input(|host| host.wait_turn_arrival(delay, &fds)).unwrap_or(false)
+        {
+            return Ok(true);
+        }
+        let round = WaitRecord::child(fds, delay, wait.quit, wait.debug_events);
+        self.block(&round).map_err(|error| error.to_string())?;
+        Ok(true)
     }
 
     /// The innermost wait pumps. A parked wait resumes in its own Lisp loop.
@@ -283,6 +345,11 @@ impl Vm {
             return ready;
         }
         if let Some(events) = self.turn_wait_ready(wait)? { return Ok(events); }
+        if wait.pumps && self.owner_turns.held_input.is_some() {
+            let timeout = wait.left().map_or(crate::quit::QUIT_SLICE, |left| left.min(crate::quit::QUIT_SLICE));
+            let bounded = WaitRecord { deadline: crate::quit::deadline_after(Some(timeout)), ..wait.clone() };
+            return self.block(&bounded);
+        }
         if wait.pumps && self.owner_turns.queued.is_empty() && !self.host_key_pending() {
             let timeout = wait.left().map_or(crate::quit::QUIT_SLICE, |left| left.min(crate::quit::QUIT_SLICE));
             let waited = self.with_host_input(|host| host.wait_turn_input(Some(timeout), &wait.fds)).unwrap_or(false);
@@ -347,92 +414,64 @@ impl Vm {
 
     pub(super) fn clear_command_owner(&mut self) {
         self.owner_turns.owner = None;
+        if self.owner_turns.held_input == Some(self.owner_turns.parked.len()) {
+            self.turn_input_signal().release_held_input();
+            self.owner_turns.held_input = None;
+        }
         if self.owner_turns.owner_published {
             self.owner_turns.owner_published = false;
             self.turn_input_signal().set_busy_owner(self.owner_turns.parked.len(), 0);
         }
     }
 
-    pub(crate) fn defer_busy_owner_keys(&mut self, buffer: Value, command: Value, last: Value) -> bool {
-        let Some(parked) = self.owner_turns.parked.iter().rposition(|turn| turn.buffer_owner() == buffer) else { return false };
-        if last.integer_value() == Some(i64::from(crate::QUIT_CHAR)) {
-            self.owner_turns.parked[parked].mutator.quit.interrupt();
-            return true;
+    pub(crate) fn route_parked_quit(&self, buffer: Value, last: Value) -> bool {
+        last.integer_value() == Some(i64::from(crate::QUIT_CHAR))
+            && self.parked_buffer(buffer).is_some_and(|owner| self.owner_turns.parked[owner].mutator.quit.interrupt())
+    }
+
+    fn parked_buffer(&self, buffer: Value) -> Option<usize> {
+        self.owner_turns.parked.iter().rposition(|turn| turn.buffer_owner() == buffer)
+    }
+
+    fn hold_owner_input(&mut self, owner: usize) {
+        self.owner_turns.held_input = Some(owner);
+        self.turn_input_signal().hold_input_for(&self.owner_turns.parked[owner].mutator.quit);
+        // The channel publishes a close before raising the quit word.
+        // Observe closes already queued when the held route was installed.
+        if self.with_host_input(|host| host.peek_input().closed).unwrap_or(false) {
+            self.note_owner_terminal_closed();
         }
-        if self.busy_owner_command_allowed(command) { return false; }
-        let keys = self.streams().raw_keys(self.stream()).to_vec();
-        self.owner_turns.parked[parked].deferred_keys.push(DeferredKeys { events: keys, prefix: Value::UNBOUND });
-        true
     }
 
-    pub(crate) fn defer_extended_owner_command(&mut self, command: Value, prefix: Value) -> bool {
-        if self.owner_turns.parked.is_empty() { return false; }
-        let buffer = self.buffer_cell();
-        let Some(parked) = self.owner_turns.parked.iter().rposition(|turn| turn.buffer_owner() == buffer) else { return false };
-        if self.busy_owner_command_allowed(command) { return false; }
-        let events = self.streams().keys(self.stream()).to_vec();
-        self.owner_turns.parked[parked].deferred_keys.push(DeferredKeys { events, prefix });
-        true
+    fn busy_input_admission(&mut self, transport: bool) -> Admission {
+        if transport {
+            let slot = self.slot("unread-command-events");
+            let list = self.variable_value(slot).unwrap_or(Value::NIL);
+            let Ok(keys) = self.list_values(list) else { return Admission::Hold; };
+            let decoded = keys.into_iter().map(|key| match self.cons_pair(key) {
+                Ok((Value::TRUE, event)) => event,
+                _ => Value::NIL,
+            }).collect::<Vec<_>>();
+            return self.admit_owner_keys(&decoded, false, false);
+        }
+        let Some(peek) = self.with_host_input(|host| host.peek_input()) else { return Admission::Undecided; };
+        if peek.closed { self.note_owner_terminal_closed(); return Admission::Undecided; }
+        if self.unread_before_owner_input() { return Admission::Hold; }
+        let keys = peek.keys.iter().map(|key| key.key_value(self).and_then(|value| value.ok()).unwrap_or(Value::NIL)).collect::<Vec<_>>();
+        self.admit_owner_keys(&keys, true, peek.barrier)
     }
 
-    fn busy_owner_command_allowed(&mut self, command: Value) -> bool {
+    fn admit_owner_keys(&mut self, keys: &[Value], physical: bool, barrier: bool) -> Admission {
+        if keys.first().is_some_and(|key| key.integer_value() == Some(i64::from(crate::QUIT_CHAR))) { return Admission::Admit(1); }
+        match self.preview_owner_keys(keys, physical) {
+            Admission::Undecided if barrier => Admission::Hold,
+            verdict => verdict,
+        }
+    }
+
+    pub(crate) fn busy_owner_command_allowed(&mut self, command: Value) -> bool {
         let slot = self.slot("romacs-busy-buffer-commands");
         self.variable_value(slot).ok().and_then(|list| self.list_values(list).ok()).is_some_and(|commands| commands.contains(&command))
-    }
-
-    /// Replay complete sequences at the command boundary, in their owner's buffer.
-    pub(super) fn finish_owner_input(&mut self) -> Result<()> {
-        if self.owner_turns.deferred_keys.is_empty() || self.owner_turns.stop.is_some() { return Ok(()); }
-        let keys = std::mem::take(&mut self.owner_turns.deferred_keys);
-        let owner = self.owner_turns.owner.unwrap_or(self.command_point.1);
-        if !self.live_buffer_value(owner) { return Ok(()); }
-        let selected = self.selected_window_value()?;
-        let buffer = self.window(selected)?.buffer;
-        let window = self.leaf_windows()?.into_iter().find(|&window| self.window(window).is_ok_and(|w| w.buffer == owner));
-        let target = window.unwrap_or(selected);
-        let sequences: Vec<_> = keys.iter().map(|sequence| {
-            let events = self.list_value(&sequence.events);
-            self.alloc_cons(sequence.prefix, events)
-        }).collect();
-        let sequences = self.list_value(&sequences);
-        let frame = self.root_frame(&[owner, selected, buffer, target, sequences]);
-        let replayed = (|| {
-            if window.is_none() { self.set_window_buffer_value(target, owner, false)?; }
-            self.select_window_value(target, false)?;
-            // REENTRY(replay_owner_input, rooted): the remaining events and windows are in the frame
-            self.replay_owner_input(&frame)
-        })();
-        let [owner, selected, buffer, target, _] = self.release_frame(frame);
-        let restored = self.restore_replay_window(owner, selected, buffer, target);
-        replayed.and(restored)
-    }
-
-    fn replay_owner_input(&mut self, frame: &crate::gc::RootFrame) -> Result<()> {
-        while let Ok((sequence, rest)) = self.cons_pair(self.rooted(frame, 4)) {
-            self.set_rooted(frame, 4, rest);
-            let (prefix, events) = self.cons_pair(sequence)?;
-            if prefix != Value::UNBOUND {
-                let slot = self.slot("prefix-arg");
-                self.assign_variable(slot, prefix)?;
-            }
-            let slot = self.slot("unread-post-input-method-events");
-            let mut queue = self.variable_value(slot)?;
-            if queue == Value::UNBOUND { queue = Value::NIL; }
-            for event in self.list_values(events)?.into_iter().rev() { queue = self.alloc_cons(event, queue); }
-            self.assign_variable(slot, queue)?;
-            // REENTRY(run_command_step, rooted): the events are in the input queue and the frame keeps the other sequences
-            self.run_command_step("romacs--run-transport-command")?;
-        }
-        Ok(())
-    }
-
-    fn restore_replay_window(&mut self, owner: Value, selected: Value, buffer: Value, target: Value) -> Result<()> {
-        if self.selected_window_value()? != target { return Ok(()); }
-        if target == selected && owner != buffer && self.live_buffer_value(buffer) && self.window(target)?.buffer == owner {
-            self.set_window_buffer_value(target, buffer, false)?;
-        }
-        if self.window(selected).is_ok_and(|window| window.live()) { self.select_window_value(selected, false)?; }
-        Ok(())
     }
 
     /// Blocking pumping waits begun with another pumping wait parked.
@@ -479,6 +518,7 @@ impl Vm {
     }
 
     fn nested_input_pending(&mut self, transport: bool) -> bool {
+        if self.owner_turns.held_input.is_some() { return false; }
         if transport {
             let slot = self.slot("unread-command-events");
             self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND))
@@ -499,7 +539,8 @@ impl Vm {
     }
 
     pub(crate) fn session_stopping_at_wait(&self) -> bool {
-        self.owner_turns.stop.is_some() && !self.mutator.quit_unwinding && !self.aftermath_held()
+        (self.owner_turns.stop.is_some() || self.owner_turns.held_input.is_some() && self.turn_input_signal().held_input_closed())
+            && !self.mutator.quit_unwinding && !self.aftermath_held()
     }
 
     fn record_session_stop(&mut self, stop: SessionStop) -> bool {
@@ -555,7 +596,6 @@ impl ParkedTurn {
         visit(&mut self.current);
         visit(&mut self.quit_flag);
         if let Some(owner) = &mut self.owner { visit(owner); }
-        for keys in &mut self.deferred_keys { keys.visit(visit); }
         let mutator = &mut self.mutator;
         mutator.external_roots.iter_mut().for_each(&mut *visit);
         mutator.parked_bases.iter_mut().flatten().for_each(&mut *visit);
@@ -578,6 +618,35 @@ mod cost;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peek_resolves_plain_translations_but_does_not_run_lisp() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw(r#"
+          (setq romacs-busy-buffer-commands '(other-window)
+                keyboard-translate-table (make-char-table nil)
+                key-translation-map (make-sparse-keymap))
+          (aset keyboard-translate-table 25 24)
+          (global-set-key [24 ?o] 'other-window)
+          (define-key key-translation-map [f5] [24 ?o])
+          (define-key key-translation-map [f6] (lambda (_) (setq peek-ran t) [24 ?o]))
+          (global-set-key [f7] '(menu-item "next" other-window :filter
+                                  (lambda (binding) (setq peek-ran t) binding)))
+        "#).unwrap();
+        let f5 = vm.intern("f5");
+        let f6 = vm.intern("f6");
+        let f7 = vm.intern("f7");
+        let prefix = Value::integer(25).unwrap();
+        let second = Value::integer(i64::from(b'o')).unwrap();
+        assert_eq!(vm.preview_owner_keys(&[prefix], true), Admission::Undecided);
+        assert_eq!(vm.preview_owner_keys(&[prefix, second], true), Admission::Admit(2));
+        assert_eq!(vm.preview_owner_keys(&[f5], true), Admission::Admit(1));
+        assert_eq!(vm.preview_owner_keys(&[f6], true), Admission::Hold);
+        assert_eq!(vm.preview_owner_keys(&[f7], true), Admission::Hold);
+        let ran = vm.eval_source_raw("(boundp 'peek-ran)").unwrap();
+        assert_eq!(ran, Value::NIL);
+    }
 
     #[test]
     fn idle_forward_char_does_not_publish_an_owner() {

@@ -12,7 +12,7 @@
 //! is loud, never silent.
 use romacs_display_runtime::paint_host::PaintSender;
 use romacs_display_runtime::thread_comm::InputEvent;
-use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, PointerAction};
+use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, PendingInput, PointerAction};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -105,7 +105,13 @@ pub struct GuiHost {
 
 /// Whether EVENT closes the window.
 #[must_use]
-pub fn closes(event: &InputEvent) -> bool { matches!(classify(event, None, false), Some(HostEvent::Closed)) }
+pub fn closes(event: &InputEvent) -> bool {
+    match event {
+        InputEvent::Tracked { event, .. } => closes(event),
+        InputEvent::WindowClose { .. } => true,
+        _ => false,
+    }
+}
 
 /// What one transport event means to a waiting prompt. By reference: a
 /// tracked event's receipt must not be cloned or dropped here, only consumed
@@ -356,6 +362,20 @@ impl HostInput for GuiHost {
         key_waits(&self.shared.borrow())
     }
 
+    fn peek_input(&mut self) -> PendingInput {
+        self.drain();
+        let shared = self.shared.borrow();
+        let mut peek = PendingInput { closed: shared.closed || shared.pending.iter().any(closes), ..PendingInput::default() };
+        for raw in &shared.pending {
+            match classify(raw, shared.on_screen(), shared.pressed) {
+                Some(HostEvent::Key(key) | HostEvent::NativeKey(key, _)) if !matches!(key, CommandEvent::Pointer(_)) => peek.keys.push(key),
+                Some(_) => { peek.barrier = true; break; }
+                None => {}
+            }
+        }
+        peek
+    }
+
     fn redisplay(&mut self, frame: HostFrame<'_>) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         // As the loop's changed_frame: a redisplay that leaves the frame as
         // either loop last painted it, with nothing presented since,
@@ -408,6 +428,10 @@ impl HostInput for GuiHost {
 
     fn wait_turn_input(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
         if self.key_pending() { return true; }
+        self.wait_turn_arrival(timeout, fds)
+    }
+
+    fn wait_turn_arrival(&mut self, timeout: Option<Duration>, fds: &[(std::os::fd::RawFd, i16)]) -> bool {
         use crate::terminal_wait::Wake;
         match crate::terminal_wait::wait(self.sender.input(), &self.terminal_ready, timeout, fds) {
             Wake::Input(event) => self.shared.borrow_mut().pending.push_back(event),

@@ -82,7 +82,7 @@ mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
 pub use subprocess::{ProcessWatch, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};

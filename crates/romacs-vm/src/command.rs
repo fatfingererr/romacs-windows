@@ -335,14 +335,9 @@ impl Vm {
         // retired, a collection due served, then what collections left.
         // REENTRY(finish_request, collector): the outcome is owned text, no Value is held
         let finished = self.finish_request(ran.as_ref().map(|_| Value::NIL).map_err(Clone::clone));
-        let replayed = if finished.is_ok() {
-            // REENTRY(finish_owner_input, clean): the finished command's outcome is owned text
-            self.finish_owner_input()
-        } else { Ok(()) };
         if owns_owner { self.clear_command_owner(); }
-        finished?;
-        replayed?;
         self.finish_turn_exit();
+        finished?;
         let (command, signal) = ran?;
         let signal = signal.map(|(condition, data)| CommandSignal { condition, data });
         let message = signal.as_ref().map(|s| format!("{}: {}", s.condition, s.data));

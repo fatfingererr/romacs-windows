@@ -47,7 +47,7 @@ pub struct QuitSignal {
     nested_owners: std::sync::Mutex<Vec<u64>>,
     // CELL(Plain)
     #[snapshot(fresh)]
-    native_quit: std::sync::Mutex<Option<std::sync::Arc<Self>>>,
+    native_quit: std::sync::Mutex<Option<std::sync::Weak<Self>>>,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -124,6 +124,8 @@ const DEADLINE: u32 = 1 << 30;
 pub(super) const INPUT_PENDING: u32 = 1 << 29;
 pub(super) const TURN_EXIT: u32 = 1 << 28;
 const TURN_PARKED: u32 = 1 << 27;
+const TURN_HELD: u32 = 1 << 26;
+const TURN_CLOSED: u32 = 1 << 25;
 pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT;
 const PRESSES: u32 = 0xffff;
 
@@ -205,19 +207,46 @@ impl QuitSignal {
     /// Once the VM has parked turns, read the key in the selected window
     /// so the command loop can choose the turn to interrupt.
     pub fn interrupt_from_host(&self) -> bool {
-        if self.count_interrupt(BUSY | TURN_PARKED) { return true; }
-        self.native_quit.lock().is_ok_and(|quit| quit.as_ref().is_some_and(|active| active.interrupt()))
+        if self.poll_word() & TURN_HELD == 0 && self.count_interrupt(BUSY | TURN_PARKED) { return true; }
+        self.native_quit.lock().is_ok_and(|route| route.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|active| active.interrupt()))
     }
+
+    pub(super) fn hold_input_for(&self, owner: &std::sync::Arc<Self>) {
+        if let Ok(mut route) = self.native_quit.lock() {
+            *route = Some(std::sync::Arc::downgrade(owner));
+            self.word.fetch_or(TURN_HELD, Ordering::Release);
+        }
+    }
+
+    pub(super) fn release_held_input(&self) {
+        if let Ok(mut route) = self.native_quit.lock() {
+            self.word.fetch_and(!(TURN_HELD | TURN_CLOSED), Ordering::Release);
+            *route = None;
+        }
+    }
+
+    /// A closed terminal still stops a reader whose keyboard head is held.
+    pub fn close_held_input(&self) {
+        let _ = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            (word & TURN_HELD != 0).then_some(word | TURN_CLOSED)
+        });
+    }
+
+    pub(super) fn held_input_closed(&self) -> bool { self.poll_word() & TURN_CLOSED != 0 }
 
     pub(super) fn route_native_quit(&self, active: &std::sync::Arc<Self>) -> bool {
         let Ok(mut route) = self.native_quit.lock() else { return false; };
         if route.is_some() || std::ptr::eq(self, active.as_ref()) { return false; }
-        *route = Some(active.clone());
+        *route = Some(std::sync::Arc::downgrade(active));
         true
     }
 
     pub(super) fn clear_native_quit(&self) {
-        if let Ok(mut route) = self.native_quit.lock() { *route = None; }
+        if let Ok(mut route) = self.native_quit.lock()
+            && self.poll_word() & TURN_HELD == 0
+        {
+            *route = None;
+        }
     }
 
     fn count_interrupt(&self, mask: u32) -> bool {
@@ -242,7 +271,7 @@ impl QuitSignal {
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
         let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
-            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED) })
+            Some(if busy { word | BUSY } else { word & (DEADLINE | TURN_EXIT | TURN_PARKED | TURN_HELD | TURN_CLOSED) })
         }).expect("the update always answers");
         if busy { 0 } else { previous & PRESSES }
     }
@@ -983,6 +1012,23 @@ pub(crate) enum ReadQuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_input_keeps_the_parked_owners_quit_route() {
+        let signal = std::sync::Arc::new(QuitSignal::new());
+        let owner = std::sync::Arc::new(QuitSignal::new());
+        signal.set_turn_parked(true);
+        signal.hold_input_for(&owner);
+        signal.clear_native_quit();
+        assert!(signal.interrupt_from_host());
+        assert_eq!(owner.take(), 1);
+        assert_eq!(signal.take(), 0);
+        signal.close_held_input();
+        assert!(signal.held_input_closed());
+        signal.release_held_input();
+        assert!(!signal.interrupt_from_host());
+        assert!(!signal.held_input_closed());
+    }
 
     #[test]
     fn busy_age_uses_the_supplied_event_time() {

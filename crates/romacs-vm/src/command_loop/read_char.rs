@@ -289,7 +289,7 @@ fn echo_kept(vm: &mut Vm, event: Value) -> bool {
 /// keyboard.c `read_char`: a host character through
 /// `keyboard-translate-table`; a nil entry, or one beyond a string or
 /// vector table, is no translation.
-fn keyboard_translate(vm: &mut Vm, event: Value) -> Value {
+pub(super) fn keyboard_translate(vm: &mut Vm, event: Value) -> Value {
     let table = var(vm, Known::KeyboardTranslateTable);
     let Some(c) = event.integer_value().filter(|&c| c >= 0) else { return event };
     let cx = Leaf::new(vm);
@@ -306,7 +306,7 @@ fn keyboard_translate(vm: &mut Vm, event: Value) -> Value {
 }
 
 /// A printable one-byte character, which an input method may translate.
-fn printable(event: Value) -> bool {
+pub(super) fn printable(event: Value) -> bool {
     event.integer_value().is_some_and(|c| (32..256).contains(&c) && c != 127)
 }
 

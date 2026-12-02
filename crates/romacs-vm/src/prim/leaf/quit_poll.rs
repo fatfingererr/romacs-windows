@@ -5,9 +5,6 @@ use crate::{Value, prim::{Fault, Leaf}};
 impl Leaf<'_> {
     pub(crate) fn note_owner_callback_no_catch(&mut self) { self.vm.note_owner_callback_no_catch(); }
 
-    pub(crate) fn defer_extended_owner_command(&mut self, command: Value, prefix: Value) -> bool {
-        self.vm.defer_extended_owner_command(command, prefix)
-    }
 
     /// BODY, a primitive's work Lisp called, whose native loops stop
     /// consistently at their polls: a C-g there quits, leaving what the loop

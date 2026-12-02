@@ -25,7 +25,7 @@ pub(crate) mod stream;
 mod dispatch;
 mod idle;
 mod keyremap;
-mod keyseq;
+pub(super) mod keyseq;
 mod read_char;
 mod step;
 mod turn;
@@ -121,6 +121,12 @@ impl Vm {
         let Some(id) = self.streams.id(n) else { return Err(format!("No input stream {n}")) };
         self.streams_idle()?;
         Ok(std::mem::replace(&mut self.mutator.current_stream, id).number())
+    }
+}
+
+impl Vm {
+    pub(crate) fn unread_before_owner_input(&mut self) -> bool {
+        self.deferred_event.is_some() || read_char::unread_p(self)
     }
 }
 

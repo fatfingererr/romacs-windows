@@ -187,6 +187,7 @@ impl Act {
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
+    pub(super) preview: Option<super::keyseq::Preview>,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -216,6 +217,7 @@ impl Reads {
     }
     /// Every Value the live reads hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(preview) = &mut self.preview { preview.pending.iter_mut().for_each(&mut *visit); }
         for act in &mut self.acts {
             visit(&mut act.result);
             if let Some((_, value)) = &mut act.write { visit(value); }

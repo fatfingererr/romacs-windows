@@ -608,6 +608,8 @@ pub trait InputInterrupt: Send + Sync {
     fn interrupt(&self, event: &InputEvent) -> bool;
     /// A physical key was published to the evaluator's input queue.
     fn key_queued(&self) {}
+    /// A native window closed while the evaluator may be holding input.
+    fn window_closed(&self) {}
     /// How long the evaluator has been busy, while it is: since it last
     /// left a wait for input.
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
@@ -753,7 +755,10 @@ impl RenderComms {
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
     ) {
         // A close orders with the render facts before it on their stream.
-        if let InputEvent::WindowClose { emacs_frame_id } = event { self.tell(Fact::FrameClosed(emacs_frame_id)); }
+        let close = if let InputEvent::WindowClose { emacs_frame_id } = event {
+            self.tell(Fact::FrameClosed(emacs_frame_id));
+            true
+        } else { false };
         Self::trace_input_received(&event);
         let event = match delivery {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
@@ -786,6 +791,7 @@ impl RenderComms {
 
         match self.input_tx.send(event) {
             Ok(()) => {
+                if close && let Some(hook) = &self.input_interrupt { hook.window_closed(); }
                 if log_delivery {
                     tracing::debug!("send_input: queued {}", event_name);
                 }

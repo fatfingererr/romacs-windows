@@ -36,7 +36,7 @@
   '(other-window switch-to-buffer select-window delete-other-windows
     split-window split-window-below split-window-right split-window-horizontally
     split-window-vertically mouse-select-window keyboard-quit previous-buffer
-    next-buffer execute-extended-command ignore))
+    next-buffer ignore))
 
 (defvar romacs-busy-buffer-commands romacs--busy-buffer-command-defaults
   "Commands allowed to run in a buffer with a parked owner turn.

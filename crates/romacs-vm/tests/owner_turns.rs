@@ -300,6 +300,15 @@ struct QuitDuringChild {
 
 impl HostInput for QuitDuringChild {
     fn input_pending(&mut self) -> bool { self.stage == 0 || self.stage == 1 && self.ready.exists() }
+    fn peek_input(&mut self) -> romacs_vm::PendingInput {
+        let keys = match self.stage {
+            0 => vec![CommandEvent::Named("f8".into())],
+            1 if self.ready.exists() => vec![CommandEvent::Character(romacs_vm::QUIT_CHAR)],
+            _ => Vec::new(),
+        };
+        romacs_vm::PendingInput { keys, ..Default::default() }
+    }
+
     fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String> {
         match self.stage {
@@ -396,22 +405,114 @@ fn select_a_and_show_b(vm: &mut Vm) {
 }
 
 #[test]
-fn non_pumping_wait_replays_the_owners_keys_after_the_form_ends() {
+fn the_parked_callers_read_takes_raw_typeahead() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (defvar s1-waiting t)
+      (setq-local input-method-function
+        (lambda (key)
+          (push (list key s1-waiting) s1-events)
+          (list (if s1-waiting ?z key)))))"#);
+    vm.push_owner_input([CommandEvent::Character(i64::from(b'x')), CommandEvent::Named("f9".into())]);
+    let got = vm.run_owner_form("turn-A", r#"(progn
+      (call-process "sleep" nil nil nil "0.12")
+      (setq s1-waiting nil)
+      (list (read-event nil t 0) s1-events (buffer-name (window-buffer (selected-window)))))"#).unwrap();
+    assert_eq!(got, r#"(120 ((120 nil)) "turn-A")"#);
+    let next = vm.command_keys(&[]).unwrap();
+    assert_eq!(next.command.as_deref(), Some("other-window"), "{next:?}");
+}
+
+#[test]
+fn held_input_waits_for_the_owner_without_stopping_idle_work() {
     for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
         let mut vm = bootstrap();
         select_a_and_show_b(&mut vm);
         text(&mut vm, r#"(defvar s1-release-file (make-temp-file "romacs-held-child-"))
-          (global-set-key [f10] (lambda () (interactive) (delete-file s1-release-file)))"#);
+          (run-at-time 0.02 nil
+            (lambda ()
+              (make-process :name "held-input-output" :command '("printf" "release")
+                            :connection-type 'pipe :noquery t
+                            :filter (lambda (_ bytes)
+                              (push bytes s1-events)
+                              (delete-file s1-release-file)))))"#);
+        vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+            CommandEvent::Character(97), CommandEvent::Character(122),
+            CommandEvent::Named("f9".into()), CommandEvent::Character(98),
+        ]))));
         vm.set_gc_moving(moving);
         vm.set_gc_verify(verify);
         vm.set_gc_stress(stress);
-        vm.push_owner_input([CommandEvent::Character('a' as i64), CommandEvent::Character('z' as i64),
-            CommandEvent::Named("f9".into()), CommandEvent::Character('b' as i64), CommandEvent::Named("f10".into())]);
         let got = run_held_child(&mut vm, r#"(list (buffer-string) (with-current-buffer "turn-B" (buffer-string)))"#);
-        assert_eq!(got, r#"(0 ("" "b"))"#, "{moving} {verify} {stress}");
-        assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), "\"az\"");
-        assert_eq!(text(&mut vm, "(buffer-name (window-buffer (selected-window)))"), "\"turn-B\"");
+        assert_eq!(got, r#"(0 ("" ""))"#, "{moving} {verify} {stress}");
+        assert_eq!(text(&mut vm, "s1-events"), r#"("release")"#);
+        for _ in 0..4 { vm.host_command().unwrap(); }
+        assert_eq!(text(&mut vm, r#"(list (with-current-buffer "turn-A" (buffer-string))
+                                         (with-current-buffer "turn-B" (buffer-string)))"#), r#"("az" "b")"#);
     }
+}
+
+struct PeekKeyboard(std::collections::VecDeque<CommandEvent>);
+
+impl PeekKeyboard {
+    fn new(keys: impl IntoIterator<Item = CommandEvent>) -> Self {
+        Self(keys.into_iter().collect())
+    }
+}
+
+impl HostInput for PeekKeyboard {
+    fn input_pending(&mut self) -> bool { !self.0.is_empty() }
+
+    fn peek_input(&mut self) -> romacs_vm::PendingInput {
+        romacs_vm::PendingInput { keys: self.0.iter().cloned().collect(), ..Default::default() }
+    }
+
+    fn redisplay(&mut self, _: HostFrame<'_>) -> Result<Vec<WindowEnd>, String> { Ok(Vec::new()) }
+
+    fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
+        Ok(self.0.pop_front().map_or(HostEvent::Timeout, HostEvent::Key))
+    }
+}
+
+#[test]
+fn a_failing_command_reporter_leaves_the_physical_input_in_order() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (global-set-key [f8] (lambda () (interactive)
+                              (call-process "sleep" nil nil nil "0.12")
+                              (error "command failed")))
+      (setq command-error-function (lambda (&rest _) (error "reporter failed"))))"#);
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new([
+        CommandEvent::Named("f8".into()), CommandEvent::Character(120),
+        CommandEvent::Named("f9".into()), CommandEvent::Character(98),
+    ]))));
+    let error = vm.host_command().unwrap_err();
+    assert!(error.contains("reporter failed"), "{error}");
+    for _ in 0..3 { vm.host_command().unwrap(); }
+    assert_eq!(text(&mut vm, r#"(list (with-current-buffer "turn-A" (buffer-string))
+                                     (with-current-buffer "turn-B" (buffer-string)))"#), r#"("x" "b")"#);
+}
+
+#[test]
+fn admitted_navigation_preserves_the_physical_read_and_macro_recording() {
+    let mut vm = bootstrap();
+    select_a_and_show_b(&mut vm);
+    text(&mut vm, r#"(progn
+      (setq keyboard-translate-table (make-char-table nil))
+      (aset keyboard-translate-table 25 24)
+      (global-set-key (kbd "C-x o") 'other-window)
+      (start-kbd-macro nil))"#);
+    vm.set_host_input(Some(Box::new(PeekKeyboard::new(
+        [25, i64::from(b'o'), i64::from(b'x')].map(CommandEvent::Character),
+    ))));
+    let observed = vm.run_owner_form("turn-A", r#"(progn
+        (call-process "sleep" nil nil nil "0.12")
+        (let ((last-kbd-macro nil))
+          (end-kbd-macro nil)
+          (list (append last-kbd-macro nil) (with-current-buffer "turn-B" (buffer-string)))))"#).unwrap();
+    assert_eq!(observed, r#"((24 111 120) "x")"#);
 }
 
 #[test]
@@ -452,7 +553,7 @@ fn control_g_reaches_the_owner_after_the_real_eval_minibuffer_closed() {
 }
 
 #[test]
-fn extended_command_reads_while_busy_and_dispatches_afterwards() {
+fn extended_command_and_its_prompt_keys_wait_together() {
     let mut vm = bootstrap();
     select_a_and_show_b(&mut vm);
     text(&mut vm, r#"(progn
@@ -467,5 +568,7 @@ fn extended_command_reads_while_busy_and_dispatches_afterwards() {
     let reads = "s1-late\r".chars().map(|c| CommandEvent::Character(i64::from(u32::from(c))));
     vm.push_owner_input(std::iter::once(CommandEvent::Named("f8".into())).chain(reads));
     assert_eq!(vm.run_owner_form("turn-A", r#"(progn (shell-command "sleep 1") (buffer-string))"#).unwrap(), "\"\"");
+    let next = vm.command_keys(&[]).unwrap();
+    assert!(next.signal.is_none(), "{next:?}");
     assert_eq!(text(&mut vm, r#"(with-current-buffer "turn-A" (buffer-string))"#), "\"late\"");
 }

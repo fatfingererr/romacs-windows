@@ -401,6 +401,11 @@ fn duration(seconds: f64) -> Duration {
 /// idle seconds with no input, it auto-saves once and waits on. A VM
 /// without the process prelude runs no timers.
 fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
+    if m.leaf((), |vm, ()| vm.take_admitted_owner_key()) {
+        // This chord is already in the host stream. No intervening
+        // timer or process callback can change the maps before its read.
+        return event(m, gc, own, Some(0.0), true);
+    }
     let timers = m.leaf(own, |vm, own| {
         vm.set_rooted(own, EVENT, Value::NIL);
         fboundp_at(vm, Known::RomacsTimerRun)

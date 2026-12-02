@@ -40,7 +40,9 @@ fn step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame) -> Done<()> 
 
 fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, out: &RootFrame, typing: &mut Option<StepId>) -> Done<()> {
     m.leaf((), |vm, ()| top(vm))?;
-    read(m, gc.by_ref(), out)?;
+    let read = read(m, gc.by_ref(), out);
+    m.leaf((), |vm, ()| vm.clear_owner_key_admission());
+    read?;
     let Some((state, tick)) = m.leaf(out, resolve)? else { return Ok(()) };
     let spec = m.leaf(out, |vm, out| {
         let label = vm.known_symbol(Known::Command);
@@ -178,7 +180,7 @@ fn resolve(vm: &mut Vm, out: &RootFrame) -> Done<Option<(RootFrame, i64)>> {
     let remapped = get(vm, Known::RomacsKeySequenceRemapped);
     let command = if remapped == Value::NIL { binding } else { remapped };
     let buffer = Leaf::new(vm).current_buffer().map_err(|fault| super::signal(vm, fault))?;
-    if vm.defer_busy_owner_keys(buffer, command, last) { return Ok(None); }
+    if vm.route_parked_quit(buffer, last) { return Ok(None); }
     vm.note_command_owner(buffer);
     let tick = modified_tick(vm)?;
     Ok(Some((vm.root_frame(&[command, buffer]), tick)))
