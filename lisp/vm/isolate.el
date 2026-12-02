@@ -851,7 +851,7 @@ files it loads are not known yet."
        (eql (aref zygote 13) isolate-job-memory-headroom)
        ;; A live image's serves until a newer image is written.
        (let ((image (romacs--isolate-zygote-image zygote)))
-         (or (null image) (eql image (plist-get (romacs--live-image-last) :generation))))
+         (or (null image) (eql image (romacs--live-image-generation))))
        (eql (aref zygote 9) (romacs--isolate-stamp (aref zygote 8)))
        (or (not (eq (aref zygote 3) 'ready))
            (eql (aref zygote 7) (romacs--isolate-stamp (aref zygote 6))))))
@@ -1030,7 +1030,7 @@ process limit with nothing on its way out, the room is made, or
       ;; its replacement.
       (setq zygote (gethash key romacs--isolate-zygotes)))
     (when (and zygote (eq (aref zygote 3) 'refused) (romacs--isolate-zygote-image zygote)
-               (not (eql (romacs--isolate-zygote-image zygote) (plist-get (romacs--live-image-last) :generation))))
+               (not (eql (romacs--isolate-zygote-image zygote) (romacs--live-image-generation))))
       (remhash key romacs--isolate-zygotes)
       (setq zygote nil))
     (when (and make (null zygote) (romacs--isolate-admit-p 'start key))
@@ -1195,7 +1195,33 @@ could not adopt its world, is refused without waiting for it
           ((eq (aref isolate 10) 'zygote)
            (let ((zygote (gethash (aref isolate 4) romacs--isolate-zygotes)))
              (when (and zygote (eq (aref zygote 1) isolate))
-               (aset zygote 15 (romacs--isolate-hello-build text))))))))
+               (aset zygote 15 (romacs--isolate-hello-build text))
+               ;; A live image's zygote that booted from its world: the
+               ;; image could not be had.
+               (when (and (romacs--isolate-zygote-image zygote)
+                          (not (equal (romacs--isolate-hello-boot text) "live")))
+                 (romacs--isolate-zygote-refile zygote))))))))
+
+(defun romacs--isolate-hello-boot (text)
+  "The boot a worker's hello TEXT names, its third line: `world', `live',
+`source' or `bare'."
+  (car (cdr (cdr (split-string text "\n")))))
+
+(defun romacs--isolate-zygote-refile (zygote)
+  "ZYGOTE, made for the session's live image, booted from the world
+instead (its worker could not have the image): that image is used no more
+\(`romacs--live-image-refused'), and ZYGOTE is the world's zygote of the
+features it was prepared with, none, unless there is one, when it ends.
+A job or owner for features the image held is then given a zygote of the
+world prepared with them."
+  (setq romacs--live-image-refused (romacs--isolate-zygote-image zygote))
+  (remhash zygote romacs--isolate-zygote-images)
+  (remhash 'live romacs--isolate-zygotes)
+  (aset zygote 2 nil)
+  (aset (aref zygote 1) 4 nil)
+  (if (gethash nil romacs--isolate-zygotes)
+      (progn (aset zygote 4 nil) (romacs--isolate-end (aref zygote 1)))
+    (puthash nil zygote romacs--isolate-zygotes)))
 
 (defun romacs--isolate-hello-build (text)
   "The build a worker's hello TEXT names, its second line: its binary

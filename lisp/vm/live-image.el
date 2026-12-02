@@ -72,18 +72,20 @@ once.  The last image's features are noted first (`romacs--live-image-last')."
   t)
 
 (defun romacs--live-image-for (require)
-  "The session's last live image, as `romacs--live-image-last' gives it,
-when a worker for REQUIRE's features may start from it: the session booted
-from a world, the image's file is there, no worker refused it, and it holds
+  "Whether a worker for REQUIRE's features may start from the session's
+last live image: the session booted from a world, an image was written
+\(`romacs--live-image-generation'), no worker refused it, and it holds
 every feature REQUIRE names.  Nil otherwise: the worker starts from the
-world."
-  (let ((image (and (eq isolate-boot 'world) isolate-world (romacs--live-image-last))))
-    (and image (not (eql (plist-get image :generation) romacs--live-image-refused))
-         (file-exists-p (plist-get image :file))
-         (let ((held (cdr romacs--live-image-features)))
-           (catch 'lacks
-             (dolist (feature require image)
-               (unless (memq feature held) (throw 'lacks nil))))))))
+world.  Every spawn asks, so it reads no file and makes no list but once
+an image, its features noted (`romacs--live-image-features')."
+  (let ((generation (and (eq isolate-boot 'world) isolate-world (romacs--live-image-generation))))
+    (when (and generation (not (eql generation romacs--live-image-refused)))
+      (unless (eql generation (car romacs--live-image-features))
+        (setq romacs--live-image-features (cons generation romacs--live-image-asked-features)))
+      (let ((held (cdr romacs--live-image-features)))
+        (catch 'lacks
+          (dolist (feature require t)
+            (unless (memq feature held) (throw 'lacks nil))))))))
 
 (defun romacs--live-image-adopted ()
   "In a worker restored from a live image: drop what the session's
