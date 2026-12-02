@@ -655,17 +655,26 @@ kept one), or `settled' if the user explicitly put it aside."
 
 (defun romacs-agent-store--row-of (row)
   "The session ROW (`romacs-agent-store--row-columns') says, made from it
-alone: one projection, whoever reads rows."
-  (pcase-let ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
-                 ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
-               row))
-    (romacs-agent--make :id id :dir dir :harness (intern harness) :provider provider :model model
-                        :title title :cwd cwd
-                        :options (append (and parent (list :parent parent)) (and effort (list :effort effort))
-                                         (and (eql plan 1) (list :plan t)) (and resume (list :resume-at resume)))
-                        :state (intern (or state "detached")) :last-time last :cost cost
-                        :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled :failed (eql failed 1)
-                        :permission-mode mode :context-used used :context-window window :plan-offer offer)))
+alone: one projection, whoever reads rows.  Its row keeps the state its
+records left; one only a supervisor's records give (running, waiting on
+an approval) reads as `romacs-agent--unsupervised-state' says once its
+supervisor's socket is gone.  A launch's starting row stands: its
+supervisor has not bound its socket yet."
+  (pcase-let* ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
+                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer)
+                row)
+               (session (romacs-agent--make :id id :dir dir :harness (intern harness) :provider provider :model model
+                                            :title title :cwd cwd
+                                            :options (append (and parent (list :parent parent)) (and effort (list :effort effort))
+                                                             (and (eql plan 1) (list :plan t)) (and resume (list :resume-at resume)))
+                                            :state (intern (or state "detached")) :last-time last :cost cost
+                                            :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled
+                                            :failed (eql failed 1) :permission-mode mode :context-used used
+                                            :context-window window :plan-offer offer)))
+    (when (and (memq (romacs-agent-state session) '(running waiting-approval))
+               (not (file-exists-p (romacs-agent--host-socket id))))
+      (setf (romacs-agent-state session) (romacs-agent--unsupervised-state session)))
+    session))
 
 (defvar romacs-agent-store--settlements (make-hash-table :test #'equal)
   "Each session id to the settlement (SEEN SETTLED RESUME) the writer was

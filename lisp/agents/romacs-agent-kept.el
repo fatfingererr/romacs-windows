@@ -720,6 +720,15 @@ unloaded."
         (message "Unloaded %d idle sessions, %d loaded" (length gone) (hash-table-count romacs-agent--sessions)))
       (length gone))))
 
+(defun romacs-agent--unsupervised (session)
+  "SESSION has no supervisor to attach to: unless its records' state
+stands, it gives way to `romacs-agent--unsupervised-state''s, and its
+views are told.  What is kept stays its records' state
+\(`romacs-agent--keep-soon')."
+  (when-let* ((state (romacs-agent--unsupervised-state session)))
+    (setf (romacs-agent-state session) state)
+    (romacs-agent--changed session)))
+
 (defun romacs-agent--load-rest (session manifest)
   "SESSION, made from MANIFEST and its kept state back: attached when its
 supervisor runs, else its journal read on here."
@@ -730,16 +739,7 @@ supervisor runs, else its journal read on here."
       (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
                                   (romacs-agent-journal-start session)))
     (romacs-agent--keep-soon session)
-    (unless (or (eq (romacs-agent-state session) 'ended)
-                ;; A per-turn harness between turns is idle, not detached.
-                (and (romacs-agent--per-turn-p session) (eq (romacs-agent-state session) 'idle)))
-      ;; No journal: no supervisor ever ran it; stopped here: ended.
-      (setf (romacs-agent-state session)
-            (cond ((romacs-agent-stopped session) (romacs-agent--ended-state session))
-                  ((or (romacs-agent--per-turn-p session) (romacs-agent--recorded-p session))
-                   'detached)
-                  (t 'unstarted)))
-      (romacs-agent--changed session))
+    (romacs-agent--unsupervised session)
     ;; A cancelled or settled one's goes nowhere.
     ;; Nor one a journaled renewal, a switch to another harness say, replaces.
     (when (and (romacs-agent-pending-selection session) (not (romacs-agent-renewing session))

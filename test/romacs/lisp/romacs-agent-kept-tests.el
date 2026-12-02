@@ -742,6 +742,53 @@ contents, so two equal states print the same."
           (should (= (romacs-agent-seq session) (length records)))
           (should (equal (romacs-agent-reply session) "bye")))))))
 
+(ert-deftest romacs-agent-kept-a-turn-kept-mid-way-with-no-supervisor-is-detached-while-folding ()
+  ;; Kept mid-turn, its records running, then more journaled and its
+  ;; supervisor gone with no exit written (2026-12-02: a lane's child,
+  ;; so, read running and its parent "waiting on its workers").  Known at
+  ;; once from its kept state, it reads detached, not running, before its
+  ;; fold as after it.
+  (romacs-agent-kept-tests--with
+    (let* ((records (cl-subseq (romacs-agent-kept-tests--claude) 0 11))
+           (head (cl-subseq records 0 7)) (tail (nthcdr 7 records)))
+      (romacs-agent-kept-tests--write dir head)
+      (let ((first (romacs-agent-kept-tests--load dir)))
+        (should (eq (romacs-agent-state first) 'detached))
+        ;; Kept as its records left it.
+        (should (eq (alist-get 'state (plist-get (romacs-agent--read-kept first) :fields)) 'running)))
+      (romacs-agent-kept-tests--write dir tail t)
+      (romacs-agent-kept-tests--with-workers
+        (setq romacs-agent-fold-bytes 10)
+        (clrhash romacs-agent--sessions)
+        (let ((session (romacs-agent--load dir)))
+          ;; Its kept fields shown meanwhile, its state laid over them.
+          (should (= (romacs-agent-seq session) 7))
+          (should (romacs-agent--folding-p session))
+          (should (eq (romacs-agent-state session) 'detached))
+          (romacs-agent-kept-tests--work (car jobs))
+          (should (= (romacs-agent-seq session) (length records)))
+          (should (eq (romacs-agent-state session) 'detached)))))))
+
+(ert-deftest romacs-agent-kept-a-fold-that-cannot-load-on-is-not-left-running ()
+  ;; Its worker kept it mid-turn, its supervisor gone, and loading on from
+  ;; there fails: it is said unfolded, and reads detached, not the running
+  ;; its kept state put back.
+  (romacs-agent-kept-tests--with
+    (let ((records (cl-subseq (romacs-agent-kept-tests--claude) 0 11)))
+      (romacs-agent-kept-tests--write dir records)
+      (romacs-agent-kept-tests--with-workers
+        (clrhash romacs-agent--sessions)
+        (let* ((session (romacs-agent--load dir)) (future (car jobs)))
+          (setf (nth 4 future) (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+                                     (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key)))
+                                 (funcall (nth 1 future) (nth 2 future))))
+          (cl-letf (((symbol-function 'romacs-agent--read-journal) (lambda (&rest _) (error "Store busy"))))
+            (funcall (nth 3 future) future)
+            (romacs-agent-kept-tests--drain))
+          (should-not (romacs-agent--folding-p session))
+          (should (= (romacs-agent-seq session) (length records)))
+          (should (eq (romacs-agent-state session) 'detached)))))))
+
 (ert-deftest romacs-agent-kept-a-kept-state-far-back-is-not-searched-for-here ()
   ;; Its kept record further back than a fold's worth of bytes: the editor
   ;; does not search the journal for it, the worker does.
