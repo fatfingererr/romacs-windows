@@ -51,6 +51,18 @@ pub(super) enum Input<'a> {
         root: usize,
     },
 }
+impl Input<'_> {
+    fn start(&self, m: &mut Mx<'_, '_, Vm>) -> (usize, bool) {
+        let stream = match self {
+            Self::String { root, .. } | Self::Buffer { root } => Some(*root),
+            _ => None,
+        };
+        m.leaf(stream, |vm, stream| {
+            let unibyte = stream.is_some_and(|root| build::unibyte_source(vm, root));
+            (vm.mutator.external_roots.len(), unibyte)
+        })
+    }
+}
 /// Bytes CODE occupies in GNU internal text.
 fn host_width(code: u32) -> usize {
     crate::lstring::char_string(code, &mut [0; 5])
@@ -62,6 +74,7 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     m: &'r mut Mx<'m, 'b, Vm>,
     gc: Option<Gc<'g, 'b>>,
     input: Input<'a>,
+    unibyte: bool,
     at: usize,
     lookahead: Option<u32>,
     error: Option<String>,
@@ -378,6 +391,9 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
         }
         self.unread_lookahead()?;
+        if self.unibyte && !token.is_ascii() {
+            token = crate::symkey::unibyte_key(&token);
+        }
         Ok((token, escaped))
     }
     fn delimiter(c: u32) -> bool {
@@ -972,12 +988,13 @@ impl Reader<'_, '_, '_, '_, '_> {
 /// past whitespace and comments, which a read that failed has too.
 pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, input: Input<'_>, b: B,
     then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
-    let mark = m.leaf((), |vm, ()| vm.mutator.external_roots.len());
+    let (mark, unibyte) = input.start(m);
     let initial_byte = match &input { Input::String { byte, .. } => *byte, _ => 0 };
     let mut reader = Reader {
         m,
         gc,
         input,
+        unibyte,
         at: 0,
         lookahead: None,
         error: None,
@@ -1044,6 +1061,7 @@ mod tests {
                 m: &mut m,
                 gc: Some(gc),
                 input: Input::Host { text: source.as_bytes(), byte: 0 },
+                unibyte: false,
                 at: 0,
                 lookahead: None,
                 error: None,

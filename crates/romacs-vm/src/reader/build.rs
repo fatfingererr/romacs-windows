@@ -21,20 +21,30 @@ impl Vm {
         if matches!(shorthands, Value::NIL | Value::UNBOUND) || token.bytes().all(|b| b"^*+-/<=>_|".contains(&b)) {
             return Ok(None);
         }
-        let mut tail = shorthands;
+        let longhand = if crate::symkey::is_unibyte_key(token) {
+            crate::symkey::with_name(token, |view| self.shorthand_bytes(view.bytes, shorthands)).map(|bytes| {
+                let view = crate::lstring::StrView { bytes: &bytes, chars: bytes.len(), multibyte: false };
+                crate::symkey::from_name(view).into_owned()
+            })
+        } else {
+            self.shorthand_bytes(token.as_bytes(), shorthands).map(|name| String::from_utf8_lossy(&name).into_owned())
+        };
+        Ok(longhand)
+    }
+    fn shorthand_bytes(&self, token: &[u8], mut tail: Value) -> Option<Vec<u8>> {
         for _ in 0..=self.list_limit() {
             let Ok((pair, next)) = self.cons_pair(tail) else { break };
             if let Ok((short, long)) = self.cons_pair(pair)
                 && let (Some(short), Some(long)) = (self.str_view(short), self.str_view(long))
-                && let Some(rest) = token.as_bytes().strip_prefix(short.bytes)
+                && let Some(rest) = token.strip_prefix(short.bytes)
             {
                 let mut name = long.bytes.to_vec();
                 name.extend_from_slice(rest);
-                return Ok(Some(String::from_utf8_lossy(&name).into_owned()));
+                return Some(name);
             }
             tail = next;
         }
-        Ok(None)
+        None
     }
     /// A fresh symbol outside the obarray, as `make-symbol' makes.
     pub(crate) fn uninterned_symbol(&mut self, name: &str) -> Value {
@@ -271,6 +281,17 @@ pub(super) fn name_call(vm: &mut Vm, name: &str) -> RootFrame {
     let function = vm.intern("char-from-name");
     let string = vm.byte_string(name.as_bytes());
     vm.root_frame(&[function, string, Value::TRUE])
+}
+
+/// GNU captures the source's representation when it starts a read.
+pub(super) fn unibyte_source(vm: &Vm, root: usize) -> bool {
+    let source = vm.mutator.external_roots[root];
+    if let Some(view) = vm.str_view(source) {
+        return !view.multibyte;
+    }
+    vm.reader_buffer_location(source).is_ok_and(|(buffer, _, _)| {
+        matches!(vm.object_if(buffer), Some(Object::ByteBuffer(_)))
+    })
 }
 
 /// The symbol NAME interned, or made uninterned.
