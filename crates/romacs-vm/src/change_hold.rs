@@ -1,12 +1,14 @@
 //! What an edit holds across the change hooks it calls, kept as entries of
 //! the binding stack so that every exit from their activation releases them:
 //! a position, as GNU's preserve and start/end markers (insdel.c
-//! PRESERVE_VALUE, PRESERVE_START_END), and a hook variable to reset should
-//! a hook escape (reset_var_on_error). Each is a binding of HOLD, an
-//! internal variable no Lisp reads: its saved value is the payload (a
-//! position's anchor in a fixnum, or the hook's symbol, nil once disarmed)
-//! and its owner the position's buffer. A primitive's body pushes them as
-//! it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
+//! PRESERVE_VALUE, PRESERVE_START_END), a hook variable to reset should
+//! a hook escape (reset_var_on_error), and the current buffer, with its
+//! point or alone (record_unwind_protect_excursion,
+//! record_unwind_current_buffer). Each is a binding of HOLD, an internal
+//! variable no Lisp reads: its saved value is the payload (a position's
+//! anchor in a fixnum, the hook's symbol, nil once disarmed, an excursion's
+//! marker or the buffer) and its owner the position's buffer. A primitive's
+//! body pushes them as it asks for a Lisp call (`Vm::bind_for_step`), and the activation that
 //! call opens unbinds them on return and on escape (`unbind_one`).
 use crate::*;
 use anchors::{Anchor, Bias};
@@ -63,6 +65,23 @@ impl Vm {
         Ok(Some(at))
     }
 
+    /// Hold the current buffer and its point for the next `Step::Call`'s
+    /// activation, as record_unwind_protect_excursion: unbinding makes them
+    /// current again, unless the buffer was killed meanwhile.
+    pub(crate) fn hold_excursion(&mut self) -> Result<()> {
+        let data = self.save_excursion_data()?;
+        self.push_hold(data, Value::NIL);
+        Ok(())
+    }
+
+    /// Hold the current buffer for the next `Step::Call`'s activation, as
+    /// record_unwind_current_buffer: unbinding makes it current again,
+    /// unless it was killed meanwhile.
+    pub(crate) fn hold_current_buffer(&mut self) {
+        let buffer = self.buffer_cell();
+        self.push_hold(buffer, Value::NIL);
+    }
+
     /// The anchors of the positions held in BUFFERS.
     pub(crate) fn held_anchors(&self, buffers: &[Value]) -> Vec<Anchor> {
         // HOST(dynamic:saved): reads the holds' anchors, no saved value
@@ -102,6 +121,19 @@ impl Vm {
     /// nil in its hook's binding where it now is, as GNU's `*location =
     /// Qnil` does, which no watcher hears.
     pub(crate) fn release_hold(&mut self, payload: Value, owner: Value) -> Result<()> {
+        // Unbinding runs in an escape too, where it must not fail: a killed
+        // buffer's excursion or current buffer is let go.
+        match self.object_if(payload) {
+            Some(Object::Marker(m)) => {
+                if self.live_buffer_value(m.buffer) { self.restore_excursion_data(payload)?; }
+                return Ok(());
+            }
+            Some(Object::Buffer(_) | Object::ByteBuffer(_)) => {
+                if self.live_buffer_value(payload) { self.set_buffer_cell(payload); }
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Some(bits) = payload.integer_value() {
             let anchor = Anchor::from_bits((bits + FIXNUM_OFFSET) as u64);
             if self.live_buffer_value(owner)

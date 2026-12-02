@@ -150,11 +150,11 @@ fn a_quit_in_a_reads_wait_stays_a_quit() {
 fn a_quit_in_a_hosts_snapshot_does_not_outlive_it() {
     let (mut vm, signal) = busy_vm();
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    eval(&mut vm, "(defun romacs--run-window-change-functions () (while t))");
+    eval(&mut vm, "(progn (defun quit-async-spin (_) (while t)) (setq window-buffer-change-functions '(quit-async-spin)) (switch-to-buffer (get-buffer-create \"quit-async\")))");
     let presser = press(&signal, Duration::from_millis(200), 1);
     assert!(vm.frame_snapshot(800, 600).is_err(), "the press ended the window change functions");
     presser.join().unwrap();
-    eval(&mut vm, "(defun romacs--run-window-change-functions () nil)");
+    eval(&mut vm, "(setq window-buffer-change-functions nil)");
     assert_eq!(eval(&mut vm, "(eval '(+ 1 1) t)"), "2");
 }
 

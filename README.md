@@ -56,7 +56,7 @@ curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 ```
 
 Romacs runs on x86_64 Linux with glibc 2.39 or newer, such as Ubuntu 24.04,
-Debian 13 and Arch, in a Wayland session with a Vulkan driver.  The installer
+Debian 13 and Arch, in a Wayland or X11 session with a Vulkan driver.  The installer
 checks the download against its `SHA256SUMS`, installs under `~/.local`, and
 asks before using `sudo`, only to add missing system libraries.
 
@@ -71,7 +71,7 @@ curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
 
 ## Build and run
 
-On Linux with a Wayland session, install the Rust toolchain specified in
+On Linux with a Wayland or X11 session, install the Rust toolchain specified in
 `rust-toolchain.toml` and the native dependencies in `nix/dependencies.nix`.
 
 From the repository root:
@@ -80,3 +80,5 @@ From the repository root:
 cargo build --release --locked -p romacs-vm-gui
 tools/romacs
 ```
+
+See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

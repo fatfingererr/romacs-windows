@@ -258,7 +258,7 @@ impl crate::HostInput for PanickingPoll {
 #[test]
 fn a_panic_out_of_a_site_leaf_forgets_the_site() {
     let mut vm = Vm::new();
-    vm.eval_source_raw("(defun spare-poll () (input-pending-p))").unwrap();
+    vm.eval_source_raw("(defun spare-poll () (romacs--input-pending-p))").unwrap();
     vm.set_host_input(Some(Box::new(PanickingPoll)));
     let caught = vm.catching(|vm| vm.eval_source_raw("(spare-poll)"));
     assert!(caught.is_err(), "the host panic propagates");
