@@ -103,7 +103,7 @@ impl Vm {
 
     /// `print-unreadable-function', nil when unbound.
     pub(crate) fn print_unreadable_function(&mut self) -> Result<Value> {
-        let slot = self.slot("print-unreadable-function");
+        let slot = self.known_slot(Known::PrintUnreadableFunction);
         Ok(Some(self.variable_value(slot)?).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL))
     }
 
@@ -129,28 +129,25 @@ impl Vm {
     fn print_options(&mut self, unreadable: Unreadable) -> Result<PrintOptions> {
         // `print-symbols-bare' only changes how a positioned symbol prints,
         // and Romacs makes none (ledger/divergences VM2-SYMPOS1).
-        for name in ["float-output-format", "print-integers-as-characters", "print-charset-text-property"] {
-            let slot = self.slot(name);
+        for known in [Known::FloatOutputFormat, Known::PrintIntegersAsCharacters, Known::PrintCharsetTextProperty] {
+            let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
             // Text properties print unpruned, which is GNU's `t'.
-            let supported = v == Value::UNBOUND || v == Value::NIL || (name == "print-charset-text-property" && v == Value::TRUE);
-            if !supported { return Err(format!("printing {name} is not supported")); }
+            let supported = v == Value::UNBOUND || v == Value::NIL || (known == Known::PrintCharsetTextProperty && v == Value::TRUE);
+            if !supported { return Err(format!("printing {} is not supported", self.symbol_names[slot])); }
         }
         let mut options = PrintOptions { unreadable, ..PrintOptions::default() };
-        for (key, name) in [("length", "print-length"), ("level", "print-level"), ("quoted", "print-quoted"),
-            ("escape-newlines", "print-escape-newlines"), ("escape-nonascii", "print-escape-nonascii"),
-            ("escape-multibyte", "print-escape-multibyte"), ("escape-control-characters", "print-escape-control-characters"),
-            ("circle", "print-circle"), ("gensym", "print-gensym")] {
-            let slot = self.slot(name);
+        for (option, known) in PrintOption::VARIABLES {
+            let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
-            if v != Value::UNBOUND { options.set(key, v); }
+            if v != Value::UNBOUND { options.set(option, v); }
         }
         Ok(options)
     }
 
     fn print_render_as(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, unreadable: Unreadable) -> Result<(String, Unreadable)> {
         let mut options = self.print_options(unreadable)?;
-        let continuous = self.slot("print-continuous-numbering");
+        let continuous = self.known_slot(Known::PrintContinuousNumbering);
         let mut continuous = !matches!(self.variable_value(continuous)?, Value::NIL | Value::UNBOUND);
         // An overriding number table is bound for this call only, as
         // print_bind_overrides binds it; `t' binds every default.
@@ -169,7 +166,7 @@ impl Vm {
                 "number-table" => bound_table = Some(v),
                 // Its calls are made before the print (prims/printing.rs).
                 "unreadable-function" | "unreadeable-function" => {}
-                _ if options.set(&key, v) => {}
+                _ if let Some(option) = PrintOption::named(&key) => options.set(option, v),
                 _ => return Err("unsupported printing override".into()),
             }
         }
@@ -178,7 +175,7 @@ impl Vm {
         options.target = target;
         // print.c print: the number table and its index survive between
         // calls only while print-continuous-numbering and the table are set.
-        let table_slot = self.slot("print-number-table");
+        let table_slot = self.known_slot(Known::PrintNumberTable);
         let mut table = match bound_table { Some(table) => table, None => self.variable_value(table_slot)? };
         if !continuous || matches!(table, Value::NIL | Value::UNBOUND) {
             self.print_number_index = 0;
@@ -209,16 +206,16 @@ impl Vm {
     /// cl-print's own printing.
     pub(super) fn print_preprocess_only(&mut self, object: Value) -> Result<()> {
         let mut options = PrintOptions::default();
-        for (key, name) in [("circle", "print-circle"), ("gensym", "print-gensym")] {
-            let slot = self.slot(name);
+        for (option, known) in [(PrintOption::Circle, Known::PrintCircle), (PrintOption::Gensym, Known::PrintGensym)] {
+            let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
-            if v != Value::UNBOUND { options.set(key, v); }
+            if v != Value::UNBOUND { options.set(option, v); }
         }
         if !options.circle { return Ok(()); }
         self.print_number_index = 0;
-        let slot = self.slot("print-number-table");
+        let slot = self.known_slot(Known::PrintNumberTable);
         let table = self.variable_value(slot)?;
-        let continuous = self.slot("print-continuous-numbering");
+        let continuous = self.known_slot(Known::PrintContinuousNumbering);
         let continuous = !matches!(self.variable_value(continuous)?, Value::NIL | Value::UNBOUND);
         self.print_preprocess(object, true, &mut options, continuous, table)?;
         self.publish_print_number_table(Some(slot), table, options.graph.get_mut(), true)
@@ -814,22 +811,46 @@ pub(crate) const PRINT_STOPPED: &str = "print stopped for a quit poll";
 /// Objects printed between two looks at the quit probe; GNU's
 /// `print_object` looks at each (`maybe_quit` at `print_obj`).
 const PRINT_POLL: u32 = 4096;
+/// A print setting a variable or an override sets (print.c's
+/// print_bind_overrides keys).
+#[derive(Clone, Copy)]
+enum PrintOption { Length, Level, Quoted, Newlines, Nonascii, Multibyte, Controls, Circle, Gensym }
+impl PrintOption {
+    /// Each setting with the variable that holds it.
+    const VARIABLES: [(PrintOption, Known); 9] = [(Self::Length, Known::PrintLength), (Self::Level, Known::PrintLevel),
+        (Self::Quoted, Known::PrintQuoted), (Self::Newlines, Known::PrintEscapeNewlines),
+        (Self::Nonascii, Known::PrintEscapeNonascii), (Self::Multibyte, Known::PrintEscapeMultibyte),
+        (Self::Controls, Known::PrintEscapeControlCharacters), (Self::Circle, Known::PrintCircle), (Self::Gensym, Known::PrintGensym)];
+    /// The setting an override's KEY names.
+    fn named(key: &str) -> Option<Self> {
+        Some(match key {
+            "length" => Self::Length,
+            "level" => Self::Level,
+            "quoted" => Self::Quoted,
+            "escape-newlines" => Self::Newlines,
+            "escape-nonascii" => Self::Nonascii,
+            "escape-multibyte" => Self::Multibyte,
+            "escape-control-characters" => Self::Controls,
+            "circle" => Self::Circle,
+            "gensym" => Self::Gensym,
+            _ => return None,
+        })
+    }
+}
 impl PrintOptions {
-    fn set(&mut self, key: &str, value: Value) -> bool {
+    fn set(&mut self, option: PrintOption, value: Value) {
         let on = value != Value::NIL;
-        match key {
-            "length" => self.length = value.integer_value().and_then(|n| usize::try_from(n).ok()),
-            "level" => self.level = value.integer_value(),
-            "quoted" => self.quoted = on,
-            "escape-newlines" => self.newlines = on,
-            "escape-nonascii" => self.nonascii = on,
-            "escape-multibyte" => self.multibyte = on,
-            "escape-control-characters" => self.controls = on,
-            "circle" => self.circle = on,
-            "gensym" => self.gensym = on,
-            _ => return false,
+        match option {
+            PrintOption::Length => self.length = value.integer_value().and_then(|n| usize::try_from(n).ok()),
+            PrintOption::Level => self.level = value.integer_value(),
+            PrintOption::Quoted => self.quoted = on,
+            PrintOption::Newlines => self.newlines = on,
+            PrintOption::Nonascii => self.nonascii = on,
+            PrintOption::Multibyte => self.multibyte = on,
+            PrintOption::Controls => self.controls = on,
+            PrintOption::Circle => self.circle = on,
+            PrintOption::Gensym => self.gensym = on,
         }
-        true
     }
 }
 
